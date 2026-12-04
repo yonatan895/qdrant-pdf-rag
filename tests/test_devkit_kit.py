@@ -4,6 +4,7 @@ pack.sh runs against a stub skopeo serving a synthetic OCI layout; its kit is in
 own install.sh against a stub registry, crossing the real producer-to-consumer boundary.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -1587,9 +1588,10 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
     notes = "COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
     profile = "COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
-    guidance = "COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md"
-    assert later[-3:] == [notes, profile, guidance]
-    later = later[:-3]
+    guidance = [f"COPY --chmod=0644 images/devkit/agents/instructions/{name} /etc/opencode/instructions/{name}"
+                for name in ("search.md", "habits.md")]
+    assert later[-4:] == [notes, profile, *guidance]
+    later = later[:-4]
     assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
     # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
     # --chmod would make /etc/opencode/plugins unsearchable).
@@ -1613,6 +1615,16 @@ def test_wrapper_runs_every_worker_standalone_with_the_catalogue_fetch_off(tmp_p
     done = _run_wrapper(tmp_path, "run", "Write RESULT.txt", OPENCODE_DISABLE_MODELS_FETCH="0")
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "Write RESULT.txt"]
+
+
+def test_wrapper_deletes_one_session_offline_in_a_private_server_and_nothing_else(tmp_path):
+    done = _run_wrapper(tmp_path, "session", "delete", "ses_ab12", OPENCODE_DISABLE_MODELS_FETCH="0")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["fetch=1", "session", "delete", "ses_ab12", "--standalone"]
+    for args in (("session", "list"), ("session", "delete", "x"), ("session", "delete", "ses_a;b"),
+                 ("session", "delete", "ses_a", "ses_b"), ("session", "export", "ses_a")):
+        refused = _run_wrapper(tmp_path, *args)
+        assert refused.returncode == 2 and refused.stdout == "", args
 
 
 TUI_ONLY = ("mfr-opencode: the controller TUI takes only --continue, --session and --prompt; it starts in "
@@ -2167,14 +2179,8 @@ def test_mfr_test_stops_a_run_that_never_returns_and_its_children(tmp_path):
     assert done.returncode == 124
     assert done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
     child = int(marker.read_text())
-    for _ in range(50):  # the whole process group is ended, not only the runner
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
-    else:
-        raise AssertionError("the hung test's child process survived the limit")
+    # The whole process group is ended, not only the runner.
+    assert _gone(child), "the hung test's child process survived the limit"
 
 
 @pytest.mark.parametrize("value", ["0", "3601", "ten", "-5", ""])
@@ -2183,6 +2189,31 @@ def test_mfr_test_refuses_a_limit_outside_its_range_before_running_anything(tmp_
     done = _run_mfr_test(tmp_path, f": > {ran}\n", MFR_TEST_LIMIT_S=value)
     assert done.returncode == 2 and not ran.exists()
     assert done.stderr == "mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600\n"
+
+
+@pytest.mark.parametrize("flag", [["--limit", "1"], ["--limit=1"]])
+def test_mfr_test_limit_flag_sets_the_limit_ahead_of_the_environment(tmp_path, flag):
+    # The flag is how a headless worker sets the limit: an environment prefix is not allowed to it.
+    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\nsleep 300\n', *flag, "tests/test_x.py", "-q",
+                         MFR_TEST_LIMIT_S="3600")
+    assert done.returncode == 124
+    assert done.stdout.splitlines() == ["-m", "pytest", "tests/test_x.py", "-q"]
+    assert done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
+
+
+def test_mfr_test_reads_limit_only_as_its_first_argument(tmp_path):
+    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\n', "-q", "--limit", "5")
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.splitlines() == ["-m", "pytest", "-q", "--limit", "5"]
+
+
+@pytest.mark.parametrize("flag", [["--limit", "0"], ["--limit", "3601"], ["--limit=ten"], ["--limit", "-5"],
+                                  ["--limit="], ["--limit"]])
+def test_mfr_test_refuses_a_limit_flag_outside_the_same_range(tmp_path, flag):
+    ran = tmp_path / "ran"
+    done = _run_mfr_test(tmp_path, f": > {ran}\n", *flag, MFR_TEST_LIMIT_S="600")
+    assert done.returncode == 2 and not ran.exists()
+    assert done.stderr == "mfr-test: --limit must be a whole number of seconds from 1 to 3600\n"
 
 
 FAILING_RUN = 'printf "F..s\\n1 failed, 2 passed, 1 skipped in 0.04s\\n"; exit 1\n'
@@ -2295,6 +2326,95 @@ def test_a_summary_line_with_an_overlong_number_changes_neither_the_run_nor_its_
     assert (run["exit"], run["failed"]) == (3, None)
 
 
+def _base_repo(tmp_path):
+    """A worker worktree as start leaves it: a repository, a meta record naming the base, a brief config."""
+    repo = tmp_path / "w-one"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "src/m.py").write_text("BROKEN\n")
+    (repo / "tests/test_old.py").write_text("old\n")
+    for args in (("init", "-q", "-b", "main"), ("add", "."),
+                 ("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")):
+        _git(repo, *args)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    briefs = tmp_path / ".briefs"
+    briefs.mkdir()
+    (briefs / "w-one.json").write_text("{}\n")
+    (briefs / "w-one.meta.json").write_text(json.dumps({"base": base}) + "\n")
+    # The worker's fix and its new test; the test is untracked, the fix uncommitted.
+    (repo / "src/m.py").write_text("FIXED\n")
+    (repo / "tests/test_new.py").write_text("new\n")
+    (repo / "README").write_text("not a test file\n")
+    return repo, base, briefs
+
+
+# Stands in for pytest: fails unless the source is fixed, and says where it ran and which tests it saw.
+BASE_BODY = ('echo "$PWD|$(cat tests/test_new.py 2>/dev/null)|$(test -f README && echo readme)" >> "$RUNS"\n'
+             'grep -q FIXED src/m.py\n')
+
+
+def _mfr_test_base(tmp_path, repo, briefs, *args, **env):
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\n" + BASE_BODY)
+    fake.chmod(0o755)
+    full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "RUNS": str(tmp_path / "runs"),
+            "OPENCODE_CONFIG": str(briefs / "w-one.json"), "MFR_WORKER": "w-one",
+            "MFR_LEDGER_DIR": str(tmp_path / "ledger"), "TMPDIR": str(tmp_path / "tmp"), **env}
+    (tmp_path / "ledger").mkdir(exist_ok=True)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "--base", *args],
+                          capture_output=True, text=True, env=full, cwd=repo, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def test_mfr_test_base_runs_the_new_tests_on_the_recorded_base_then_here(tmp_path):
+    repo, base, briefs = _base_repo(tmp_path)
+    done = _mfr_test_base(tmp_path, repo, briefs, "tests/test_new.py")
+    # The exit is the worker tree's, as a plain run's; both exits are printed and in the ledger.
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == f"mfr-test: base {base[:12]} exit 1; worktree exit 0; test files copied 1\n"
+    base_run, here_run = (tmp_path / "runs").read_text().splitlines()
+    # The base run had the worker's new test but not its fix or other files, outside the worktree.
+    where, test, readme = base_run.split("|")
+    assert Path(where).resolve().is_relative_to((tmp_path / "tmp").resolve()) and (test, readme) == ("new", "")
+    assert here_run.split("|", 1) == [str(repo.resolve()), "new|readme"]
+    record = json.loads((tmp_path / "ledger/w-one.jsonl").read_text())
+    assert {k: record[k] for k in ("k", "w", "base", "base_exit", "exit", "files")} == {
+        "k": "base-test", "w": "w-one", "base": base, "base_exit": 1, "exit": 0, "files": 1}
+    # The temporary worktree is gone, and the worker's tree is as it was.
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert list((tmp_path / "tmp").iterdir()) == []
+    assert [line.strip() for line in _git(repo, "status", "--porcelain").splitlines()] == [
+        "M src/m.py", "?? README", "?? tests/test_new.py"]
+
+
+def test_mfr_test_base_refuses_without_a_recorded_base_before_any_test(tmp_path):
+    repo, _, briefs = _base_repo(tmp_path)
+    (briefs / "w-one.meta.json").write_text(json.dumps({"base": None}) + "\n")
+    done = _mfr_test_base(tmp_path, repo, briefs)
+    assert (done.returncode, done.stderr) == (
+        2, "mfr-test: --base needs the base mfr-agent-workers recorded for this worker; none was found\n")
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "ledger/w-one.jsonl").exists()
+
+
+def test_mfr_test_base_cleans_up_after_a_base_run_that_never_returns(tmp_path):
+    repo, base, briefs = _base_repo(tmp_path)
+    fake_body = 'grep -q FIXED src/m.py || sleep 30\n'
+    fake = tmp_path / "fake-python"
+    (tmp_path / "tmp").mkdir()
+    fake.write_text("#!/bin/sh\n" + fake_body)
+    fake.chmod(0o755)
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "--base"], capture_output=True,
+                          text=True, cwd=repo, check=False, stdin=subprocess.DEVNULL, timeout=60,
+                          env={"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_TEST_LIMIT_S": "1",
+                               "OPENCODE_CONFIG": str(briefs / "w-one.json"), "TMPDIR": str(tmp_path / "tmp")})
+    assert done.returncode == 0
+    assert done.stderr.splitlines() == ["mfr-test: stopped at the 1 s limit; a test did not return",
+                                        f"mfr-test: base {base[:12]} exit 124; worktree exit 0; test files copied 1"]
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
 @pytest.fixture
 def workers_repo(tmp_path):
     repo = tmp_path / "repo"
@@ -2322,14 +2442,50 @@ def workers_repo(tmp_path):
     tasks.write_text("# id<TAB>task\none\tWrite RESULT.txt\nbad\tFail on purpose\n")
     home = tmp_path / "home"  # a fresh HOME: no OpenCode state database yet
     home.mkdir()
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "MFR_HC_BIN": str(hc), "HC_LOG": str(log), "HOME": str(home)}
+    # An empty notes directory: in a worker's container the default one is the live advisor's.
+    notes = tmp_path / "no-notes"
+    notes.mkdir()
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "MFR_HC_BIN": str(hc), "HC_LOG": str(log), "HOME": str(home),
+           "MFR_NOTES_DIR": str(notes), "MFR_NOTES_ACKS": str(tmp_path / "no-acks.jsonl")}
     return {"repo": repo, "tasks": tasks, "log": log, "env": env, "tmp": tmp_path}
 
 
+# start refuses below a free-space floor, so the tests fix the filesystems they see: this harness runs the
+# script with os.statvfs answering TEST_DISK_GIB ("<free GiB>,<size GiB>[,<free inodes>]", default 1000 GiB
+# free of 2000 and no inode count) for every path; the script itself has no switch for it.
+DISK_HARNESS = (
+    "import os, runpy, sys\n"
+    "def answer(spec):\n"
+    "    v = spec.split(',')\n"
+    "    free, size, inodes = int(v[0]) << 30, int(v[1]) << 30, int(v[2]) if len(v) > 2 else 0\n"
+    "    return os.statvfs_result((4096, 4096, size // 4096, free // 4096, free // 4096,"
+    " 10 ** 7 if inodes else 0, inodes, inodes, 0, 255))\n"
+    "main = answer(os.environ.pop('TEST_DISK_GIB', '1000,2000'))\n"
+    "root = answer(os.environ.pop('TEST_DISK_ROOT_GIB')) if 'TEST_DISK_ROOT_GIB' in os.environ else main\n"
+    "os.statvfs = lambda path: root if str(path) == '/' else main\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
 def _workers(ctx, *args):
-    return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), *args],
-                          capture_output=True, text=True, env=ctx["env"], cwd=ctx["tmp"], check=False,
+    return subprocess.run([sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"),
+                           *args], capture_output=True, text=True, env=ctx["env"], cwd=ctx["tmp"], check=False,
                           stdin=subprocess.DEVNULL)
+
+
+def test_start_keeps_each_workers_scratch_directory_out_of_git_once(workers_repo):
+    ctx = workers_repo
+    exclude = ctx["repo"] / ".git/info/exclude"
+    exclude.write_text("# the repository's own line, kept\nrefdocs-cache/")  # no final newline
+    for prefix in ("w", "v"):
+        done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), "--prefix", prefix)
+        assert done.returncode == 0, done.stdout + done.stderr
+    assert exclude.read_text() == "# the repository's own line, kept\nrefdocs-cache/\n/.scratch/\n"
+    tree = ctx["tmp"] / "agent-worktrees/w-one"
+    (tree / ".scratch").mkdir()
+    (tree / ".scratch/notes.txt").write_text("x\n")
+    (tree / "kept.txt").write_text("x\n")
+    assert _git(tree, "status", "--porcelain", "--untracked-files=all").splitlines() == ["?? kept.txt"]
 
 
 def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_repo):
@@ -2346,15 +2502,21 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     # The brief travels as instructions (sent on every step), never as the prompt; hc run passes no
     # environment, so the wrapper takes the config and the ledger's worker name as flags, and no env
     # wrapper stands in front of it. The labels put each worker in herdr-app's view. Each worker runs
-    # under the supervisor that holds its wall-clock limit (default 3300 s).
-    supervisor = f"{sys.executable} {REPO / 'images/devkit/bin/mfr-agent-workers'} supervise --limit 3300 --"
+    # under the supervisor that holds its wall-clock limit (default 3300 s) and waits in the start queue
+    # (default 4 at once, 20 s apart); hc run passes no environment, so the queue's settings are flags.
+    supervisor = f"{sys.executable} {REPO / 'images/devkit/bin/mfr-agent-workers'} supervise --limit 3300"
+    tickets = [re.search(r" --ticket ([0-9]{20}-[0-9]{4}) ", call).group(1) for call in calls[1:]]
+    assert [t[-4:] for t in tickets] == ["0000", "0001"] and tickets[0][:20] == tickets[1][:20]
     assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent "
-                         f"--label herdr.space=mfr --label herdr.tab=w-{i} -- {supervisor} mfr-opencode run "
-                         f"--mfr-config {briefs / f'w-{i}.json'} --mfr-worker w-{i} {start_line}"
-                         for i in ("one", "bad")]
+                         f"--label herdr.space=mfr --label herdr.tab=w-{i} -- {supervisor} --queue {briefs / 'queue'} "
+                         f"--ticket {ticket} --max-parallel 4 --stagger 20 --ledgers /work/.mfr/ledger -- "
+                         f"mfr-opencode run --mfr-config {briefs / f'w-{i}.json'} --mfr-worker w-{i} {start_line}"
+                         for i, ticket in zip(("one", "bad"), tickets, strict=True)]
+    assert "pacing max-parallel=4 stagger=20" in done.stdout.splitlines()
     assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
+    # Headless workers never undo, so their config turns OpenCode's snapshots off.
     assert json.loads((briefs / "w-one.json").read_text()) == {
-        "instructions": [str(briefs / "w-one.md")],
+        "instructions": [str(briefs / "w-one.md")], "snapshot": False,
         "tools": {"execute": False, "question": False, "subagent": False, "task": False}}
     # The briefs live outside every worktree, so a worker cannot commit one.
     assert _git(worktrees / "w-one", "status", "--porcelain") == ""
@@ -2448,6 +2610,305 @@ def test_workers_refuse_a_malformed_tasks_file_before_any_start(workers_repo, ta
     assert done.returncode == 2 and done.stderr.startswith("mfr-agent-workers: ")
     assert not ctx["log"].exists()
 
+
+def test_start_refuses_two_lines_with_the_same_brief_unless_allowed(workers_repo):
+    ctx = workers_repo
+    (ctx["tmp"] / "same.md").write_text("Fix the quick action\n")
+    # The same brief inline and through a file: compared after the file is read.
+    ctx["tasks"].write_text("a\tFix the quick action\nb\tOther\nc\t@same.md\n")
+    hc = ctx["tmp"] / "hc-fixed"  # the controller drops HC_* before it calls hc: log to a fixed path
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\n')
+    hc.chmod(0o755)
+    controller = {"MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock", "MFR_HC_BIN": str(hc)}
+    for env in ({}, controller):  # in mfr-agents, then from the controller (before any handoff file)
+        refused = _workers({**ctx, "env": {**ctx["env"], **env}}, "start", "--repo", str(ctx["repo"]),
+                           "--tasks", str(ctx["tasks"]))
+        assert refused.returncode == 2
+        assert refused.stderr == ("mfr-agent-workers: workers a and c have the same brief; no worker was started "
+                                  "(--allow-duplicate starts both)\n")
+        assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-a.md").exists()
+    allowed = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), "--allow-duplicate")
+    assert allowed.returncode == 0, allowed.stdout + allowed.stderr
+    assert [c.split(" --cwd")[0] for c in ctx["log"].read_text().splitlines() if c.startswith("run ")] == [
+        "run --bg --name w-a", "run --bg --name w-b", "run --bg --name w-c"]
+
+
+def test_start_forwards_the_pacing_flags_from_the_controller(workers_repo):
+    ctx = workers_repo
+    ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
+    # The controller drops every HC_* variable before it calls hc, so this hc logs to a fixed path.
+    hc = ctx["tmp"] / "hc-fixed"
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\n')
+    hc.chmod(0o755)
+    ctx["env"]["MFR_HC_BIN"] = str(hc)
+    done = _workers(ctx, "start", "--repo", "/work/repo", "--tasks", str(ctx["tasks"]), "--max-parallel", "2",
+                    "--stagger", "5", "--allow-duplicate")
+    assert done.returncode == 0, done.stdout + done.stderr
+    forwarded = [c for c in ctx["log"].read_text().splitlines() if c.startswith("run --name mfr-start-")]
+    assert len(forwarded) == 1 and forwarded[0].endswith(" --max-parallel 2 --stagger 5 --allow-duplicate")
+    for flag, value in (("--max-parallel", "0"), ("--stagger", "601")):
+        ctx["log"].unlink(missing_ok=True)
+        refused = _workers(ctx, "start", "--repo", "/work/repo", "--tasks", str(ctx["tasks"]), flag, value)
+        assert refused.returncode == 2 and not ctx["log"].exists()
+
+
+def test_the_pacing_comes_from_the_flags_then_the_environment(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tx\n")
+    ctx["env"]["MFR_AGENTS_MAX_PARALLEL"] = "7"
+    ctx["env"]["MFR_LEDGER_DIR"] = str(ctx["tmp"] / "ledger")
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), "--stagger", "0")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "pacing max-parallel=7 stagger=0" in done.stdout.splitlines()
+    call = ctx["log"].read_text().splitlines()[-1]
+    assert " --max-parallel 7 --stagger 0 --ledgers " + str(ctx["tmp"] / "ledger") + " -- " in call
+    ctx["log"].unlink()
+    ctx["tasks"].write_text("two\tx\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]),
+                    "--max-parallel", "2").returncode == 0
+    assert " --max-parallel 2 --stagger 20 " in ctx["log"].read_text().splitlines()[-1]
+    for flag, value, message in (
+            ("--max-parallel", "0", "--max-parallel (or MFR_AGENTS_MAX_PARALLEL) must be a whole number from 1 to 64"),
+            ("--max-parallel", "65", "--max-parallel (or MFR_AGENTS_MAX_PARALLEL) must be a whole number from 1 to 64"),
+            ("--stagger", "601", "--stagger must be a whole number of seconds from 0 to 600"),
+            ("--stagger", "-1", "--stagger must be a whole number of seconds from 0 to 600")):
+        ctx["log"].unlink(missing_ok=True)
+        ctx["tasks"].write_text("three\tx\n")
+        refused = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), f"{flag}={value}")
+        assert (refused.returncode, refused.stderr) == (2, f"mfr-agent-workers: {message}\n")
+        assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-three.md").exists()
+
+
+def test_start_links_the_pinned_task_runner_into_each_worktree(workers_repo):
+    ctx = workers_repo
+    repo = ctx["repo"]
+    (repo / "scripts/tools").mkdir(parents=True)
+    (repo / "scripts/tools/task-pin.txt").write_text("binary-sha256: " + "0" * 64 + "\n")
+    (repo / ".gitignore").write_text(".tools/\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "pin")
+    runner = repo / ".tools/bin/task"  # the clone's own pinned runner, ignored by git
+    runner.parent.mkdir(parents=True)
+    runner.write_text("#!/bin/sh\n")
+    runner.chmod(0o755)
+    done = _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "task-runner=linked" in done.stdout.splitlines()
+    for name in ("w-one", "w-bad"):
+        tree = ctx["tmp"] / "agent-worktrees" / name
+        linked = tree / ".tools/bin/task"
+        assert linked.is_symlink() and linked.resolve() == runner.resolve()
+        # A real ignored directory, so nothing shows for a worker to commit.
+        assert not (tree / ".tools").is_symlink() and _git(tree, "status", "--porcelain") == ""
+
+
+@pytest.fixture
+def start_queue(tmp_path):
+    """The start queue with a fake clock: sleep advances it, and a hook runs on each sleep."""
+    module = _load_workers()
+    state = {"now": 1_000_000.0, "slept": [], "said": [], "hooks": []}
+
+    def sleep(seconds):
+        state["slept"].append(seconds)
+        state["now"] += seconds
+        for hook in list(state["hooks"]):
+            hook(state)
+        if len(state["slept"]) > 500:
+            raise AssertionError("the queue never started")
+
+    def make(ticket="00000000000000000002-0000", slots=2, stagger_s=0):
+        return module.StartQueue(tmp_path / "queue", ticket, slots, stagger_s, tmp_path / "ledger",
+                                 clock=lambda: state["now"], sleep=sleep, jitter=lambda lo, hi: (lo + hi) / 2,
+                                 say=state["said"].append)
+
+    (tmp_path / "ledger").mkdir()
+    return module, make, state, tmp_path
+
+
+def _locked(path):
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_the_start_queue_starts_the_oldest_live_ticket_first(start_queue):
+    module, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    # A dead earlier ticket (its supervisor died, its lock with it) is removed, never waited for.
+    queue.mkdir()
+    (queue / "wait-00000000000000000001-0000").write_text("")
+    slot = make().wait()
+    assert state["slept"] == [] and not list(queue.glob("wait-*"))
+    os.close(slot)
+    # A live earlier ticket goes first: this one waits until it is gone.
+    earlier = _locked(queue / "wait-00000000000000000001-0001")
+
+    def leave(s):
+        if len(s["slept"]) == 3:
+            os.unlink(queue / "wait-00000000000000000001-0001")
+            os.close(earlier)
+
+    state["hooks"].append(leave)
+    slot = make().wait()
+    assert len(state["slept"]) == 3 and state["said"] == [module.QUEUED_LINE.format(slots=2)]
+    assert not (queue / "wait-00000000000000000002-0000").exists()
+    os.close(slot)
+
+
+def test_the_start_queue_runs_at_most_max_parallel_and_holds_the_slot(start_queue):
+    _, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    running = [_locked(queue / "slot-0"), _locked(queue / "slot-1")]
+
+    def end_one(s):
+        if len(s["slept"]) == 4 and running:
+            os.close(running.pop())  # a worker ends; the kernel frees its slot
+
+    state["hooks"].append(end_one)
+    slot = make(slots=2).wait()
+    assert len(state["slept"]) == 4 and state["said"] == [
+        "mfr-agent-workers: queued; waiting for a start slot (max-parallel 2)"]
+    # The slot stays locked while the worker runs: a third start waits.
+    third = make(ticket="00000000000000000003-0000", slots=2)
+    state["hooks"] = [lambda s: (_ for _ in ()).throw(TimeoutError) if len(s["slept"]) > 6 else None]
+    with pytest.raises(TimeoutError):
+        third.wait()
+    assert not (queue / "wait-00000000000000000003-0000").exists()  # an ended waiter leaves no ticket
+    os.close(slot)
+    os.close(running[0])
+
+
+def test_the_start_queue_staggers_two_starts(start_queue):
+    _, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    queue.mkdir()
+    (queue / "last-start").write_text(f"{state['now'] - 5:.3f}\n")
+    os.close(make(stagger_s=20).wait())
+    assert sum(state["slept"]) == pytest.approx(15)
+    assert float((queue / "last-start").read_text()) == pytest.approx(state["now"])
+    # A last start dated in the future (a bad clock, a worker's write) does not hold the queue.
+    state["slept"].clear()
+    (queue / "last-start").write_text(f"{state['now'] + 3600:.3f}\n")
+    os.close(make(ticket="00000000000000000003-0000", stagger_s=20).wait())
+    assert state["slept"] == []
+
+
+def test_the_start_queue_holds_after_a_model_retry_then_jitters(start_queue):
+    module, make, state, tmp = start_queue
+    ledger = tmp / "ledger/w-a.jsonl"
+    now_ms = int(state["now"] * 1000)
+    ledger.write_text(json.dumps({"v": 1, "k": "step", "t": now_ms - 10_000, "retry": 2}) + "\n")
+    slot = make().wait()
+    # Held until the retry is over 60 s old (52 s more, in 2 s polls), then the jitter (0 to 10 s; 5 here).
+    assert state["said"] == [module.HELD_LINE]
+    assert sum(state["slept"][:-1]) == pytest.approx(52) and state["slept"][-1] == 5
+    os.close(slot)
+    # No hold: a retry of 0, an old one, one dated in the future, another record kind, garbage.
+    state["said"].clear()
+    state["slept"].clear()
+    now_ms = int(state["now"] * 1000)
+    lines = [{"k": "step", "t": now_ms - 1000, "retry": 0}, {"k": "step", "t": now_ms - 61_000, "retry": 3},
+             {"k": "step", "t": now_ms + 3_600_000, "retry": 1}, {"k": "end", "t": now_ms, "retry": 4}]
+    ledger.write_text("".join(json.dumps(line) + "\n" for line in lines) + "{not json step\n")
+    os.mkfifo(tmp / "ledger/fifo.jsonl")  # a worker-made FIFO must not block the reader
+    os.close(make(ticket="00000000000000000003-0000").wait())
+    assert state["said"] == [] and state["slept"] == []
+    assert module.recent_retry(tmp / "missing", state["now"]) is False
+
+
+def test_every_waiter_held_by_a_retry_draws_its_own_jitter(start_queue):
+    module, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    earlier = _locked(queue / "wait-00000000000000000001-0000")  # a waiter ahead of this one, still live
+    now_ms = int(state["now"] * 1000)
+    (tmp / "ledger/w-a.jsonl").write_text(json.dumps({"k": "step", "t": now_ms - 59_000, "retry": 1}) + "\n")
+    draws = []
+
+    def jitter(lo, hi):
+        draws.append((lo, hi))
+        return 3
+
+    def leave(s):
+        if len(s["slept"]) == 4:
+            os.unlink(queue / "wait-00000000000000000001-0000")
+            os.close(earlier)
+
+    state["hooks"].append(leave)
+    waiter = make()
+    waiter.jitter = jitter
+    os.close(waiter.wait())
+    # Held although another was ahead of it, then its own 0 to 10 s draw, then its turn.
+    assert state["said"][0] == module.HELD_LINE and draws == [(0, 10)] and 3 in state["slept"]
+
+
+def test_a_queued_supervisor_ends_on_a_signal_without_starting_the_worker(tmp_path):
+    queue = tmp_path / "queue"
+    held = [_locked(queue / "slot-0")]
+    ran = tmp_path / "ran"
+    proc = subprocess.Popen([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+                             "--limit", "60", "--queue", str(queue), "--ticket", "00000000000000000001-0000",
+                             "--max-parallel", "1", "--stagger", "0", "--ledgers", str(tmp_path), "--",
+                             "sh", "-c", f": > {ran}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    import select
+    ready, _, _ = select.select([proc.stderr], [], [], 20)  # the queued line: it is waiting, with handlers set
+    assert ready, "the supervisor never reported that it is queued"
+    assert proc.stderr.readline() == "mfr-agent-workers: queued; waiting for a start slot (max-parallel 1)\n"
+    proc.send_signal(signal.SIGTERM)
+    _, err = proc.communicate(timeout=20)
+    assert proc.returncode == 143 and not ran.exists() and err == ""
+    assert not list(queue.glob("wait-*"))
+    # The next ordinary start: once the slot is free, the worker runs and its exit passes through.
+    os.close(held.pop())
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+                           "--limit", "60", "--queue", str(queue), "--ticket", "00000000000000000002-0000",
+                           "--max-parallel", "1", "--stagger", "0", "--ledgers", str(tmp_path), "--",
+                           "sh", "-c", f": > {ran}; exit 3"], capture_output=True, text=True, timeout=30,
+                          stdin=subprocess.DEVNULL, check=False)
+    assert done.returncode == 3 and ran.exists()
+
+
+def test_collect_lists_workers_whose_branches_change_the_same_file(workers_repo, tmp_path):
+    ctx = workers_repo
+    ctx["tasks"].write_text("a\tone\nb\ttwo\nc\tthree\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    for name, files in (("w-a", ("src/x.py", "tests/test_x.py")), ("w-b", ("src/x.py", "tests/test_x.py")),
+                        ("w-c", ("docs/y.md",))):
+        tree = ctx["tmp"] / "agent-worktrees" / name
+        for path in files:
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_text(name)
+        _git(tree, "add", ".")
+        _git(tree, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", name)
+    expected = ["overlap=w-a,w-b files=2", "overlaps=1 compared=3",
+                "workers=3 failures=0 stale-decisions=0 advisor=absent"]
+    here = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
+                    "--repo", str(ctx["repo"]))
+
+    def listed(out):  # the disk report (its own test) sits between the overlaps and the summary
+        return [line for line in out.splitlines() if not line.startswith(("disk", "hint:"))]
+
+    assert listed(here.stdout)[-3:] == expected, here.stdout + here.stderr
+    # From the controller: through the review clone, never git in the workers' repository.
+    ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
+    controller = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
+                          "--repo", str(ctx["repo"]))
+    assert listed(controller.stdout)[-3:] == expected, controller.stdout + controller.stderr
+    clone = ctx["tmp"] / "home/review/repo"
+    assert "refs/remotes/worker/agents/w-a" in _git(clone, "for-each-ref", "--format=%(refname)")
+    # A worker whose base is not recorded is left out of the comparison, and the count says so.
+    meta = ctx["tmp"] / "agent-worktrees/.briefs/w-b.meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "base": None}))
+    ctx["env"].pop("MFR_WORKERS_HC_SOCKET")
+    partial = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
+                       "--worktrees", str(ctx["tmp"] / "agent-worktrees"))
+    assert listed(partial.stdout)[-2] == "overlaps=0 compared=2", partial.stdout + partial.stderr
+    # Without --repo or --worktrees nothing is listed, and the summary stays last.
+    bare = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"))
+    assert not [line for line in bare.stdout.splitlines() if line.startswith("overlap")]
+
 DECISIONS = (b"# Standing decisions, newest last\n"
              b"- 2026-12-01 Client error messages stay byte-identical.\n"
              b"  check: added=raise HTTPException paths=src/**/*.py\n"
@@ -2486,7 +2947,10 @@ def test_start_records_the_decisions_hash_and_collect_flags_a_later_change(worke
 
     current = collect("--repo", str(ctx["repo"]), "--strict-decisions")
     assert current.returncode == 0, current.stdout + current.stderr
-    assert [line.rsplit(" ", 1)[1] for line in current.stdout.splitlines()[:-1]] == ["decisions=current"] * 2
+    # Neither worker committed anything, so no two changed the same file.
+    assert "overlaps=0 compared=2" in current.stdout.splitlines()
+    assert [line.rsplit(" ", 1)[1] for line in current.stdout.splitlines() if line.startswith("worker=")] == [
+        "decisions=current"] * 2
     assert current.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=0 advisor=absent"
     # The maintainer adds a decision (in place): work done before it was not under it.
     with path.open("ab") as handle:
@@ -2635,7 +3099,7 @@ def test_a_decisions_file_no_worker_could_be_held_to_starts_nothing(workers_repo
 
 
 def _limits(ctx):
-    return [c.split(" supervise ")[1].split(" -- ")[0] for c in ctx["log"].read_text().splitlines()
+    return [c.split(" supervise ")[1].split(" --queue ")[0] for c in ctx["log"].read_text().splitlines()
             if c.startswith("run --bg")]
 
 
@@ -2675,10 +3139,14 @@ def _supervise(tmp_path, script, *limit):
 
 
 def _gone(pid):
+    """The process no longer runs. A killed process its parent has not reaped yet (a zombie) counts as
+    gone: a run inside a worker leaves it to the worker's own supervisor, which reaps only at its end."""
     for _ in range(50):
         try:
             os.kill(pid, 0)
-        except ProcessLookupError:
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except (ProcessLookupError, FileNotFoundError):
             return True
         time.sleep(0.1)
     return False
@@ -2730,14 +3198,16 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     hc.write_text(
         "#!/bin/sh\n"
         'case "$1:$2" in\n'
-        '  wait:w-slow|wait:w-own) code=124;; wait:w-bad) code=3;; *) code=0;;\n'
+        '  wait:w-slow|wait:w-own) code=124;; wait:w-bad) code=3;; wait:w-full) code=125;; *) code=0;;\n'
         "esac\n"
         'case "$1" in\n'
         '  wait) printf \'{"ended":true,"reason":"exit","exit_code":%s}\\n\' "$code";;\n'
         '  read) echo "DONE $2"\n'
-        '        [ "$2" = w-slow ] && echo "mfr-agent-workers: worker stopped at its time limit of 3300 s (worker rc 143)";;\n'
+        '        [ "$2" = w-slow ] && echo "mfr-agent-workers: worker stopped at its time limit of 3300 s (worker rc 143)"\n'
+        '        [ "$2" = w-full ] && echo "mfr-agent-workers: worker stopped: under 2 GiB free on its worktree\'s '
+        'filesystem (worker rc 143)";;\n'
         "esac\n")
-    ctx["tasks"].write_text("one\tx\nbad\tx\nslow\tx\nown\tx\n")
+    ctx["tasks"].write_text("one\tx\nbad\tx\nslow\tx\nown\tx\nfull\tx\n")
     done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     lines = done.stdout.splitlines()
     assert done.returncode == 1
@@ -2746,7 +3216,545 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[2].startswith("worker=w-slow ended=True reason=exit exit_code=124 ok=no stopped=time-limit log=")
     # Exit 124 without the supervisor's line is the worker's own failure, not the limit.
     assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
-    assert lines[4] == "workers=4 failures=3 stale-decisions=0 advisor=absent"
+    # Exit 125 with the supervisor's disk line: stopped at the disk floor, not a test failure.
+    assert lines[4].startswith("worker=w-full ended=True reason=exit exit_code=125 ok=no stopped=disk log=")
+    # Without --repo or --worktrees the disk line reports /work where it exists (a worker's container).
+    assert lines[-1] == "workers=5 failures=4 stale-decisions=0 advisor=absent"
+
+
+@pytest.mark.parametrize(("disk", "floor_env", "refused"), [
+    ("19,100", None, "has 19.0 GiB free, below its floor of 20.0 GiB"),
+    ("21,100", None, None),
+    ("21,5000", None, None),                                      # no share of the size: 20 GiB is the floor
+    ("29,100", "30", "has 29.0 GiB free, below its floor of 30.0 GiB"),   # the site raises the 20 GiB
+    ("31,100", "30", None),
+    ("3,100", "2", None),                                         # the site may lower it, to 2 GiB at least
+    ("1,100", "2", "has 1.0 GiB free, below its floor of 2.0 GiB"),
+    ("500,1000,99999", None, "has 99999 inodes free, below its floor of 100000"),
+    ("500,1000,100000", None, None),
+])
+def test_start_refuses_below_the_free_space_floor_before_it_writes_anything(workers_repo, disk, floor_env, refused):
+    ctx = workers_repo
+    ctx["env"]["TEST_DISK_GIB"] = disk
+    if floor_env:
+        ctx["env"]["MFR_AGENT_MIN_FREE_GIB"] = floor_env
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    if refused is None:
+        assert done.returncode == 0, done.stdout + done.stderr
+        return
+    assert done.returncode == 2
+    # The worktrees' filesystem is checked first; the harness gives / the same answer.
+    assert done.stderr == (f"mfr-agent-workers: the worktrees' filesystem {refused}; prune finished workers "
+                           "(mfr-agent-workers prune) or free space; no worker was started\n")
+    assert not (ctx["tmp"] / "agent-worktrees").exists() and not ctx["log"].exists()
+    # The next ordinary operation: with the space back, the same batch starts.
+    ctx["env"]["TEST_DISK_GIB"] = "1000,2000"
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_start_checks_the_containers_own_filesystem_too(workers_repo):
+    ctx = workers_repo
+    # Plenty under the worktrees, little at / (the overlay, where /tmp and caches land).
+    ctx["env"]["TEST_DISK_ROOT_GIB"] = "5,100"
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 2
+    assert done.stderr == ("mfr-agent-workers: the container's filesystem (/) has 5.0 GiB free, below its floor of "
+                           "20.0 GiB; prune finished workers (mfr-agent-workers prune) or free space; no worker "
+                           "was started\n")
+    assert not ctx["log"].exists()
+
+
+@pytest.mark.parametrize("value", ["1", "0", "1048577", "lots"])
+def test_start_refuses_a_free_space_floor_under_the_stop_floor_or_not_a_number(workers_repo, value):
+    ctx = workers_repo
+    ctx["env"]["MFR_AGENT_MIN_FREE_GIB"] = value
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 2
+    assert done.stderr == ("mfr-agent-workers: MFR_AGENT_MIN_FREE_GIB must be a whole number of GiB from 2 to "
+                           "1048576; no worker was started\n")
+    assert not ctx["log"].exists()
+
+
+def test_collect_reports_the_worktrees_disk_use_and_hints_at_prune_past_its_soft_limit(workers_repo):
+    ctx = workers_repo
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"), "--repo", str(ctx["repo"]))
+    ctx["env"]["TEST_DISK_GIB"] = "300,400"
+    lines = _workers(ctx, *collect).stdout.splitlines()
+    # The worker lines, the overlaps and the summary are as before; the disk line comes before the summary.
+    assert lines[2:] == ["overlaps=0 compared=2", "disk_free_gib=300.0 disk_used_pct=25 worktrees=2 worktrees_gib=0.0",
+                         "workers=2 failures=1 stale-decisions=0 advisor=absent"]
+    hint = ("hint: under 20% free or over 50 worktrees; mfr-agent-workers prune removes finished workers whose "
+            "work GitLab holds")
+    ctx["env"]["TEST_DISK_GIB"] = "79,400"  # under 20% free
+    assert _workers(ctx, *collect).stdout.splitlines()[3:5] == [
+        "disk_free_gib=79.0 disk_used_pct=80 worktrees=2 worktrees_gib=0.0", hint]
+    del ctx["env"]["TEST_DISK_GIB"]
+    for n in range(49):  # 51 worktrees in all: past the soft limit of 50
+        (ctx["tmp"] / "agent-worktrees" / f"w-extra-{n}").mkdir()
+    lines = _workers(ctx, *collect).stdout.splitlines()
+    assert lines[2:] == ["overlaps=0 compared=2", "disk_free_gib=1000.0 disk_used_pct=50 worktrees=51 worktrees_gib=0.0", hint,
+                         "workers=2 failures=1 stale-decisions=0 advisor=absent"]
+
+
+def test_a_worker_is_stopped_like_at_its_time_limit_when_its_filesystem_runs_out(tmp_path):
+    script = tmp_path / "w.sh"
+    script.write_text('trap "echo got-term; exit 143" TERM\nwhile :; do sleep 0.1; done\n')
+    argv = [sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+            "--limit", "60", "--check-every", "0.2", "--", "sh", str(script)]
+    env = {**os.environ, "TEST_DISK_GIB": "1,100"}  # under the 2 GiB floor
+    done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=30, check=False,
+                          stdin=subprocess.DEVNULL, cwd=tmp_path)
+    assert (done.returncode, done.stdout) == (125, "got-term\n")
+    assert done.stderr == ("mfr-agent-workers: worker stopped: under 2 GiB free on its worktree's filesystem "
+                           "(worker rc 143)\n")
+    # Above the floor the worker keeps its own exit code.
+    ok = subprocess.run([*argv[:-2], "sh", "-c", "exit 3"], capture_output=True, text=True,
+                        env={**env, "TEST_DISK_GIB": "3,100"}, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    assert ok.returncode == 3
+
+
+# --- prune -----------------------------------------------------------------------------------
+
+FAKE_GITLAB = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+with open(os.environ["GL_LOG"], "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "fetch":
+    ref = sys.argv[3]
+    done = subprocess.run(["git", "--git-dir", os.environ["GL_BARE"], "rev-parse", "--verify", "--quiet",
+                           "refs/heads/" + ref], capture_output=True, text=True)
+    if done.returncode != 0:
+        print("mfr-gitlab: GL011 the GitLab request failed", file=sys.stderr)
+        sys.exit(3)
+    sha = done.stdout.strip()
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/" + ref, sha])  # as the real client's fetch does
+    print(json.dumps({"ref": ref, "sha": sha}))
+elif sys.argv[1] == "mr-list":
+    path = os.environ["GL_MRS"]
+    print(open(path).read() if os.path.exists(path) else '{"merge_requests": []}')
+"""
+
+# The kit wrapper's name: the warm-up turn as before, and the session deletion prune asks of it.
+FAKE_MFR_OPENCODE = """#!/usr/bin/env python3
+import os, sqlite3, sys
+with open(os.environ["HC_LOG"], "a") as log:
+    log.write("mfr-opencode " + " ".join(sys.argv[1:]) + "\\n")
+db = os.path.join(os.environ["HOME"], ".local/share/opencode/opencode.db")
+if sys.argv[1:3] == ["session", "delete"]:
+    if os.environ.get("OC_FAIL"):
+        sys.exit(1)
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("DELETE FROM session_v2 WHERE id = ?", (sys.argv[3],))
+    conn.commit()
+    conn.close()
+    sys.exit(0)
+os.makedirs(os.path.dirname(db), exist_ok=True)
+open(db, "a").close()
+"""
+
+PRUNED_IDS = ("done", "ahead", "dirty", "young", "idle")
+
+
+def _commit(tree, name):
+    (tree / f"{name}.txt").write_text(name + "\n")
+    _git(tree, "add", f"{name}.txt")
+    _git(tree, "-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", name)
+
+
+@pytest.fixture
+def pruning(workers_repo):
+    """Five started workers, ten days old unless young: done (its branch on GitLab at its HEAD), ahead (a
+    commit GitLab lacks), dirty (on GitLab, plus an untracked file), young (on GitLab, started now) and
+    idle (never committed). Each has a ledger naming its session, a handed-over brief, an OpenCode
+    session with messages and a snapshot store; w-done also has a session its ledger does not name."""
+    import datetime
+    import sqlite3
+    ctx = workers_repo
+    tmp = ctx["tmp"]
+    state = tmp / "state"
+    (tmp / "mfr-opencode").write_text(FAKE_MFR_OPENCODE)
+    (tmp / "mfr-notes").write_text("#!/bin/sh\necho 0\n")  # the advisor is up and has no open notes
+    (tmp / "mfr-notes").chmod(0o755)
+    ctx["tasks"].write_text("".join(f"{ident}\tTask {ident}\n" for ident in PRUNED_IDS))
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    worktrees = tmp / "agent-worktrees"
+    bare = tmp / "gitlab.git"
+    _git(tmp, "init", "-q", "--bare", str(bare))
+    gl = tmp / "mfr-gitlab"
+    gl.write_text(FAKE_GITLAB)
+    gl.chmod(0o755)
+    hc = Path(ctx["env"]["MFR_HC_BIN"])
+    hc.write_text(hc.read_text().replace('case "$1" in\n', 'case "$1" in\n'
+                                          '  ls) [ -n "$HC_LS_FAIL" ] && exit 1; cat "$HC_LIVE" 2>/dev/null || echo "[]";;\n', 1))
+    data = Path(ctx["env"]["HOME"]) / ".local/share/opencode"
+    db = data / "opencode.db"
+    db.unlink()
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent_id TEXT)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT,"
+                     " FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE)")
+    handoff = state / "handoff/w-20261124T000000Z-0123abcd"
+    handoff.mkdir(parents=True)
+    (handoff / "tasks.txt").write_text("".join(f"{i}\t@{i}.md\n" for i in PRUNED_IDS))
+    (state / "ledger").mkdir()
+    notes = tmp / "notes"
+    notes.mkdir()
+    old = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for n, ident in enumerate(PRUNED_IDS):
+        name = f"w-{ident}"
+        tree = worktrees / name
+        if ident != "idle":
+            _commit(tree, ident)
+            _git(tree, "push", "-q", str(bare), f"agents/{name}")
+        if ident != "young":
+            meta = worktrees / ".briefs" / f"{name}.meta.json"
+            meta.write_text(json.dumps({**json.loads(meta.read_text()), "started": old}, sort_keys=True) + "\n")
+        session = f"ses_{ident}{n}"
+        (state / "ledger" / f"{name}.jsonl").write_text(f'{{"k":"start","w":"{name}","s":"{session}"}}\n')
+        (handoff / f"{ident}.md").write_text(f"brief {ident}\n")
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("INSERT INTO session_v2 VALUES (?, ?, NULL)", (session, str(tree)))
+            conn.executemany("INSERT INTO session_message VALUES (?, ?, ?)",
+                             [(f"m{n}-{i}", session, "x" * 4000) for i in range(64)])
+        store = data / "snapshot/project" / hashlib.sha1(str(tree).encode()).hexdigest()
+        store.mkdir(parents=True)
+        (store / "HEAD").write_text("ref: refs/heads/main\n")
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:  # the database ties it to w-done; the ledger does not
+        conn.execute("INSERT INTO session_v2 VALUES ('ses_other', ?, NULL)", (str(worktrees / "w-done"),))
+    (notes / "w-done.md").write_text("note\n")
+    _commit(worktrees / "w-ahead", "more")
+    (worktrees / "w-dirty" / "scratch.txt").write_text("unsaved\n")
+    ctx["env"].update({"MFR_STATE_DIR": str(state), "MFR_NOTES_DIR": str(notes), "MFR_GITLAB_BIN": str(gl),
+                       "GL_BARE": str(bare), "GL_LOG": str(tmp / "gl.log"), "GL_MRS": str(tmp / "mrs.json"),
+                       "HC_LIVE": str(tmp / "live.json"), "MFR_GL_SOCKET": str(tmp / "run/gitlab.sock")})
+    ctx["log"].unlink()
+    ctx.update(worktrees=worktrees, briefs=worktrees / ".briefs", state=state, db=db, data=data, bare=bare,
+               notes=notes, handoff=handoff)
+    return ctx
+
+
+def _prune(ctx, *extra):
+    return _workers(ctx, "prune", "--repo", str(ctx["repo"]), *extra)
+
+
+def _session_ids(ctx):
+    import sqlite3
+    with contextlib.closing(sqlite3.connect(ctx["db"])) as conn:
+        return sorted(row[0] for row in conn.execute("SELECT id FROM session_v2"))
+
+
+def _archive(ctx, name):
+    found = sorted((ctx["state"] / "archive").glob(f"{name}-2*"))
+    return found[-1] if found else None
+
+
+def test_prune_removes_only_workers_whose_work_gitlab_holds_and_keeps_their_evidence(pruning):
+    ctx = pruning
+    briefs = ctx["briefs"]
+    originals = {path: path.read_bytes() for path in (
+        briefs / "w-done.md", briefs / "w-done.json", briefs / "w-done.meta.json",
+        ctx["state"] / "ledger/w-done.jsonl", ctx["handoff"] / "done.md", ctx["notes"] / "w-done.md")}
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    archive, idle = _archive(ctx, "w-done"), _archive(ctx, "w-idle")
+    assert done.stdout.splitlines() == [
+        "worker=w-ahead pruned=no reason=not-on-gitlab",
+        "worker=w-dirty pruned=no reason=uncommitted-changes",
+        f"worker=w-done pruned=yes proof=branch sessions=1 archive={archive}",
+        # A worker that never committed has nothing GitLab could lack.
+        f"worker=w-idle pruned=yes proof=base sessions=1 archive={idle}",
+        "worker=w-young pruned=no reason=younger-than-7d",
+        "pruned=2 kept=3 failed=0 sessions=2 compact=off"]
+    # The evidence, byte for byte, in the archive with the terminal's log; the originals gone, the
+    # advisor's notes left where the advisor keeps them.
+    for path, data in originals.items():
+        kind = "handoff" if path.parent == ctx["handoff"] else path.parent.name
+        assert (archive / kind / path.name).read_bytes() == data
+        assert path.exists() == (path.parent == ctx["notes"])
+    assert (archive / "terminal.log").read_text() == "DONE w-done\n"
+    record = json.loads((archive / "prune.json").read_text())
+    head = _git(ctx["bare"], "rev-parse", "refs/heads/agents/w-done").strip()
+    assert {k: record[k] for k in ("name", "branch", "head", "proof", "state", "sessions")} == {
+        "name": "w-done", "branch": "agents/w-done", "head": head, "proof": "branch", "state": "done", "sessions": 1}
+    # The proof was a read of the remote branch; the kept workers were read too, never assumed.
+    reads = (ctx["tmp"] / "gl.log").read_text().splitlines()
+    assert {"fetch --ref agents/w-done", "fetch --ref agents/w-ahead", "mr-list --state all"} <= set(reads)
+    # Worktree, branch, sessions both sides name, snapshot store and terminal gone; nothing of the others.
+    for name in ("w-done", "w-idle"):
+        assert not (ctx["worktrees"] / name).exists()
+        assert f"agents/{name}" not in _git(ctx["repo"], "branch", "--list")
+    assert _session_ids(ctx) == ["ses_ahead1", "ses_dirty2", "ses_other", "ses_young3"]
+    assert len(list((ctx["data"] / "snapshot/project").iterdir())) == 3
+    calls = ctx["log"].read_text().splitlines()
+    assert {"rm w-done", "rm w-idle", "mfr-opencode session delete ses_done0"} <= set(calls)
+    for kept in ("ahead", "dirty", "young"):
+        assert (ctx["worktrees"] / f"w-{kept}").is_dir() and (briefs / f"w-{kept}.md").is_file()
+    # The handoff directory stays while a brief in it belongs to a kept worker.
+    assert (ctx["handoff"] / "tasks.txt").is_file()
+    # The next ordinary operations. GitLab still holds agents/w-done at a commit main lacks, and the broker
+    # pushes fast-forward only, so start refuses that name from main; w-idle (never pushed) starts again on
+    # a fresh branch and ledger, collect reads it, and a second prune leaves it (young) and the archive alone.
+    ctx["tasks"].write_text("done\tAgain\n")
+    refused = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert refused.returncode == 2
+    assert refused.stderr == ("mfr-agent-workers: agents/w-done on GitLab holds commits --base lacks, so worker "
+                              "w-done could never push; use another --prefix or id\n")
+    ctx["tasks"].write_text("idle\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["worktrees"] / "w-idle").is_dir() and not (ctx["state"] / "ledger/w-idle.jsonl").exists()
+    collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                         "--repo", str(ctx["repo"]))
+    assert collected.returncode == 0 and collected.stdout.startswith("worker=w-idle ended=True"), collected.stdout
+    rerun = _prune(ctx)
+    assert "worker=w-idle pruned=no reason=younger-than-7d" in rerun.stdout.splitlines()
+    assert json.loads((archive / "prune.json").read_text())["state"] == "done"
+
+
+def test_prune_takes_a_merge_request_at_the_same_head_as_proof_and_nothing_less(pruning):
+    ctx = pruning
+    head = _git(ctx["worktrees"] / "w-done", "rev-parse", "HEAD").strip()
+    _git(ctx["bare"], "update-ref", "-d", "refs/heads/agents/w-done")  # merged, and the branch deleted
+    rows = [{"iid": 1, "state": "merged", "branch": "agents/w-done", "sha": head},
+            {"iid": 2, "state": "merged", "branch": "agents/w-ahead",
+             "sha": _git(ctx["bare"], "rev-parse", "refs/heads/agents/w-ahead").strip()}]  # not its HEAD
+    (ctx["tmp"] / "mrs.json").write_text(json.dumps({"merge_requests": rows}))
+    lines = _prune(ctx).stdout.splitlines()
+    assert any(line.startswith("worker=w-done pruned=yes proof=merge-request ") for line in lines)
+    assert "worker=w-ahead pruned=no reason=not-on-gitlab" in lines
+    assert (ctx["tmp"] / "gl.log").read_text().splitlines().count("mr-list --state all") == 1
+
+
+def test_prune_keeps_a_running_worker_and_refuses_while_hc_cannot_say(pruning):
+    ctx = pruning
+    (ctx["tmp"] / "live.json").write_text(json.dumps([{"name": "w-done"}]))
+    sleeper = subprocess.Popen(["sleep", "60"], cwd=ctx["worktrees"] / "w-idle")
+    try:
+        lines = _prune(ctx).stdout.splitlines()
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+    # A live terminal, or any process working in the tree, keeps it.
+    assert "worker=w-done pruned=no reason=running" in lines
+    assert "worker=w-idle pruned=no reason=running" in lines
+    assert (ctx["worktrees"] / "w-done").is_dir() and (ctx["worktrees"] / "w-idle").is_dir()
+    ctx["env"]["HC_LS_FAIL"] = "1"
+    refused = _prune(ctx)
+    assert refused.returncode == 2
+    assert refused.stderr == ("mfr-agent-workers: hc could not list the workers' terminals, so no worker is known "
+                              "to have ended; nothing was removed\n")
+    del ctx["env"]["HC_LS_FAIL"]
+    (ctx["tmp"] / "live.json").unlink()
+    assert "worker=w-done pruned=yes" in _prune(ctx).stdout
+
+
+def test_prune_keeps_a_worker_with_open_advisor_notes(pruning):
+    ctx = pruning
+    notes = ctx["tmp"] / "mfr-notes"
+    notes.write_text('#!/bin/sh\n[ "$3" = w-done ] && echo 1 || echo 0\n')  # list --worker <name> --count
+    notes.chmod(0o755)
+    lines = _prune(ctx).stdout.splitlines()
+    assert "worker=w-done pruned=no reason=open-advisor-notes" in lines
+    assert any(line.startswith("worker=w-idle pruned=yes ") for line in lines)
+
+
+def test_prune_keeps_every_worker_while_the_advisor_cannot_count_its_notes(pruning):
+    ctx = pruning
+    # Advisor off or down: mfr-notes answers unknown, which is no evidence of no open notes.
+    (ctx["tmp"] / "mfr-notes").write_text("#!/bin/sh\necho unknown\nexit 3\n")
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    for name in ("w-done", "w-idle"):
+        assert f"worker={name} pruned=no reason=advisor-notes-unknown" in lines
+        assert (ctx["worktrees"] / name).is_dir()
+    assert lines[-1].startswith("pruned=0 kept=5 failed=0 ")
+    # A person's --force overrides it for the named worker only.
+    forced = _prune(ctx, "--force", "w-done").stdout.splitlines()
+    assert any(line.startswith("worker=w-done pruned=yes proof=forced ") for line in forced), forced
+    assert "worker=w-idle pruned=no reason=advisor-notes-unknown" in forced
+
+
+def test_a_forced_prune_archives_what_only_the_tree_holds(pruning):
+    ctx = pruning
+    (ctx["worktrees"] / "w-ahead" / "ahead.txt").write_text("changed\n")
+    done = _prune(ctx, "--force", "w-dirty", "--force", "w-ahead")
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    for name in ("w-ahead", "w-dirty"):
+        assert any(line.startswith(f"worker={name} pruned=yes proof=forced ") for line in lines), lines
+        assert not (ctx["worktrees"] / name).exists()
+    dirty, ahead = _archive(ctx, "w-dirty"), _archive(ctx, "w-ahead")
+    with tarfile.open(dirty / "untracked.tar.gz") as tar:
+        assert [(m.name, tar.extractfile(m).read()) for m in tar.getmembers()] == [("scratch.txt", b"unsaved\n")]
+    assert "+changed" in (ahead / "forced.diff").read_text()
+    # The commits GitLab lacks travel in a bundle from the worker's base.
+    check = _git(ctx["repo"], "bundle", "list-heads", str(ahead / "commits.bundle"))
+    assert check.split()[1] == "refs/heads/agents/w-ahead"
+
+
+def test_a_prune_stopped_midway_converges_on_the_next_run(pruning):
+    ctx = pruning
+    ctx["env"]["OC_FAIL"] = "1"  # OpenCode fails the session deletion: w-done stops after its archive
+    stopped = _prune(ctx)
+    assert stopped.returncode == 1
+    # One worker's failure stops no other: w-idle is tried too and fails the same way; the sweep and the
+    # summary still run.
+    assert stopped.stderr == "".join(f"mfr-agent-workers: OpenCode could not delete a session of {name} (rc 1); the "
+                                     "next prune continues\n" for name in ("w-done", "w-idle"))
+    lines = stopped.stdout.splitlines()
+    assert "worker=w-done pruned=no reason=failed" in lines and lines[-1].startswith("pruned=0 kept=3 failed=2 ")
+    archive = _archive(ctx, "w-done")
+    assert json.loads((archive / "prune.json").read_text())["state"] == "removing"
+    assert (ctx["worktrees"] / "w-done").is_dir() and (ctx["briefs"] / "w-done.meta.json").is_file()
+    del ctx["env"]["OC_FAIL"]
+    resumed = _prune(ctx)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert f"worker=w-done pruned=yes proof=branch sessions=1 archive={archive}" in resumed.stdout.splitlines()
+    assert json.loads((archive / "prune.json").read_text())["state"] == "done"
+    assert not (ctx["worktrees"] / "w-done").exists() and not (ctx["briefs"] / "w-done.meta.json").exists()
+    assert len(list((ctx["state"] / "archive").glob("w-done-*"))) == 1
+    # A third run has nothing left to do for it.
+    assert "w-done" not in _prune(ctx).stdout
+
+
+def test_a_stopped_removal_decides_afresh_when_the_tree_changed_since(pruning):
+    ctx = pruning
+    ctx["env"]["OC_FAIL"] = "1"
+    assert _prune(ctx).returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    (ctx["worktrees"] / "w-done" / "new.txt").write_text("new\n")  # after the verdict, before the removal
+    kept = _prune(ctx)
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    lines = kept.stdout.splitlines()
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in lines
+    assert any(line.startswith("worker=w-idle pruned=yes ") for line in lines)  # the others go on
+    assert (ctx["worktrees"] / "w-done/new.txt").is_file() and "ses_done0" in _session_ids(ctx)
+    first = _archive(ctx, "w-done")
+    assert json.loads((first / "prune.json").read_text())["state"] == "abandoned-uncommitted-changes"
+    # Decided afresh: kept while the file is there, pruned (into a new archive) once it is gone.
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in _prune(ctx).stdout.splitlines()
+    (ctx["worktrees"] / "w-done" / "new.txt").unlink()
+    done = _prune(ctx)
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in done.stdout.splitlines())
+    assert json.loads((_archive(ctx, "w-done") / "prune.json").read_text())["state"] == "done"
+    assert _archive(ctx, "w-done") != first
+
+
+def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
+    ctx = pruning
+    ctx["env"]["OC_FAIL"] = "1"
+    assert _prune(ctx).returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    _commit(ctx["worktrees"] / "w-done", "late")  # after the verdict, before the removal
+    moved = _prune(ctx)
+    assert moved.returncode == 0
+    assert "worker=w-done pruned=no reason=head-moved" in moved.stdout.splitlines()
+    assert (ctx["worktrees"] / "w-done").is_dir() and "ses_done0" in _session_ids(ctx)
+    # Decided afresh next time: the new commit is not on GitLab.
+    assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
+
+
+def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
+    ctx = pruning
+    before = sorted(p.name for p in ctx["worktrees"].iterdir())
+    done = _prune(ctx, "--dry-run")
+    assert done.returncode == 0
+    assert done.stdout.splitlines() == [
+        "worker=w-ahead pruned=no reason=not-on-gitlab", "worker=w-dirty pruned=no reason=uncommitted-changes",
+        "worker=w-done pruned=would proof=branch", "worker=w-idle pruned=would proof=base",
+        "worker=w-young pruned=no reason=younger-than-7d", "pruned=0 kept=3 failed=0 sessions=0 compact=off"]
+    assert sorted(p.name for p in ctx["worktrees"].iterdir()) == before
+    assert not (ctx["state"] / "archive").exists() and len(_session_ids(ctx)) == 6
+
+
+def test_start_and_prune_never_run_beside_each_other(pruning):
+    import fcntl
+    ctx = pruning
+    with open(ctx["worktrees"] / ".lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_SH)  # a start in progress
+        refused = _prune(ctx)
+        assert refused.returncode == 2
+        assert refused.stderr == ("mfr-agent-workers: a prune or start is running on these worktrees; try again "
+                                  "when it ends\n")
+        ctx["tasks"].write_text("beside\tx\n")
+        assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+        fcntl.flock(held, fcntl.LOCK_EX)  # a prune in progress
+        ctx["tasks"].write_text("later\tx\n")
+        blocked = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+        assert blocked.returncode == 2 and "a prune or start is running" in blocked.stderr
+        assert not (ctx["worktrees"] / "w-later").exists()
+
+
+def test_compact_shrinks_the_database_only_when_asked(pruning):
+    ctx = pruning
+    before = ctx["db"].stat().st_size
+    plain = _prune(ctx)
+    assert plain.stdout.splitlines()[-1].endswith(" compact=off") and ctx["db"].stat().st_size == before
+    for name in ("w-ahead", "w-dirty"):
+        assert _prune(ctx, "--force", name).returncode == 0
+    compacted = _prune(ctx, "--compact")
+    found = re.fullmatch(r"pruned=0 kept=1 failed=0 sessions=0 compact=done db_bytes_before=(\d+) db_bytes_after=(\d+)",
+                         compacted.stdout.splitlines()[-1])
+    assert found and int(found[2]) < int(found[1]) <= before, compacted.stdout
+    assert ctx["db"].stat().st_size == int(found[2])
+
+
+def test_prune_sweeps_what_the_workers_side_left_behind(pruning):
+    ctx = pruning
+    old = time.time() - 30 * 86400
+    ctl = ctx["state"] / "ledger/ctl-51.jsonl"
+    ctl.write_text('{"k":"start"}\n')
+    os.utime(ctl, (old, old))
+    fresh = ctx["state"] / "ledger/ctl-52.jsonl"
+    fresh.write_text('{"k":"start"}\n')
+    spool = ctx["tmp"] / "run/spool"
+    spool.mkdir(parents=True)
+    stale, recent, broker = spool / ("a" * 32 + ".bundle"), spool / ("b" * 32 + ".bundle"), spool / "out-x.bundle"
+    for path in (stale, recent, broker):
+        path.write_text("x")
+    os.utime(stale, (old, old))
+    os.utime(broker, (old, old))
+    empty = ctx["state"] / "handoff/w-20261101T000000Z-89abcdef"
+    empty.mkdir()
+    (empty / "tasks.txt").write_text("gone\t@gone.md\n")
+    assert _prune(ctx).returncode == 0
+    assert (ctx["state"] / "archive/controller/ctl-51.jsonl").read_text() == '{"k":"start"}\n'
+    assert not ctl.exists() and fresh.exists()
+    # Only a client's own stale push bundle; the broker sweeps its outgoing ones itself.
+    assert not stale.exists() and recent.exists() and broker.exists()
+    assert not empty.exists() and ctx["handoff"].is_dir()
+
+
+def test_prune_from_the_controller_runs_in_the_workers_container_and_drops_its_own_copies(workers_repo, tmp_path):
+    ctx = workers_repo
+    hc = Path(ctx["env"]["MFR_HC_BIN"])
+    # hc runs without the HC_* variables in the controller, so the log path is written in.
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\n'
+                  'echo "worker=w-a pruned=yes proof=branch sessions=1 archive=/work/.mfr/archive/w-a-x"\n'
+                  'echo "pruned=1 kept=0 failed=0 sessions=1 compact=off"\n')
+    home = Path(ctx["env"]["HOME"])
+    (home / "agent-logs").mkdir()
+    (home / "agent-logs/w-a.log").write_text("log\n")
+    (home / "agent-logs/w-b.log").write_text("log\n")
+    clone = home / "review/repo"
+    _git(home, "init", "-q", str(clone))
+    _git(clone, "-c", "user.name=R", "-c", "user.email=r@example.invalid", "commit", "-q", "--allow-empty", "-m", "r")
+    for name in ("w-a", "w-b"):
+        _git(clone, "update-ref", f"refs/remotes/worker/agents/{name}", "HEAD")
+    ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
+    done = _workers(ctx, "prune", "--repo", "/work/repo", "--force", "w-a", "--compact")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == "pruned=1 kept=0 failed=0 sessions=1 compact=off"
+    call = ctx["log"].read_text().splitlines()[0]
+    assert re.fullmatch(r"run --name mfr-prune-[0-9a-f]{8} --no-parent --cwd /work/\.mfr --timeout 3600 -- \S+ -I "
+                        r"\S+/mfr-agent-workers prune --repo /work/repo --force w-a --compact", call), call
+    assert not (home / "agent-logs/w-a.log").exists() and (home / "agent-logs/w-b.log").exists()
+    refs = _git(clone, "for-each-ref", "--format=%(refname)", "refs/remotes/worker/")
+    assert refs.split() == ["refs/remotes/worker/agents/w-b"]
 
 
 def test_collect_reports_each_workers_provider_retries_from_its_ledgers_end_record(workers_repo):
@@ -2770,7 +3778,7 @@ def test_collect_reports_each_workers_provider_retries_from_its_ledgers_end_reco
     lines = done.stdout.splitlines()
     assert [line.split(" retries=", 1)[1].split()[0] for line in lines[:6]] == ["3"] + ["unknown"] * 5
     assert lines[0].endswith(" decisions=absent")  # the line still ends in decisions=
-    assert lines[6].startswith("workers=6 failures=")
+    assert lines[-1].startswith("workers=6 failures=")  # after the disk line where /work exists
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
 
@@ -2807,14 +3815,37 @@ def _site(tmp_path, text=SITE_ENV, **override):
 
 def _agents_account(monkeypatch):
     """Account name for MFR_VM_AGENTS_USER. A kit CI job runs as an arbitrary uid with no
-    passwd entry; give it one, as the VM's agents user has."""
+    passwd entry, and the workers' container gives that uid a numeric name (the uid itself);
+    either way give it an entry Site accepts, as the VM's agents user has."""
     try:
-        return pwd.getpwuid(os.getuid()).pw_name
+        name = pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
-        entry = pwd.struct_passwd(("agents", "x", os.getuid(), os.getgid(), "", "/nonexistent", "/sbin/nologin"))
-        real = pwd.getpwuid
-        monkeypatch.setattr(pwd, "getpwuid", lambda uid: entry if uid == os.getuid() else real(uid))
-        return "agents"
+        name = None
+    if name is not None and vm.USER.fullmatch(name) and name != "root":
+        return name
+    entry = pwd.struct_passwd(("agents", "x", os.getuid(), os.getgid(), "", "/nonexistent", "/sbin/nologin"))
+    real = pwd.getpwuid
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: entry if uid == os.getuid() else real(uid))
+    return "agents"
+
+
+@pytest.mark.parametrize("name", ["1000770000", "root", "Agents", None, "kit_user"])
+def test_the_agents_account_fixture_gives_every_uid_a_name_start_accepts(tmp_path, monkeypatch, name):
+    real = pwd.getpwuid
+
+    def entry(uid):
+        if uid != os.getuid():
+            return real(uid)
+        if name is None:
+            raise KeyError(f"getpwuid(): uid not found: {uid}")
+        return pwd.struct_passwd((name, "x", uid, os.getgid(), "", "/work", "/bin/sh"))
+
+    monkeypatch.setattr(pwd, "getpwuid", entry)
+    account = _agents_account(monkeypatch)
+    # A plain name is kept; a numeric, root, upper-case or missing one becomes the stub entry.
+    assert account == ("kit_user" if name == "kit_user" else "agents")
+    assert pwd.getpwuid(os.getuid()).pw_name == account
+    assert vm.load_site(_site(tmp_path, MFR_VM_AGENTS_USER=account)).user == account
 
 
 def _no_passwd_entry(monkeypatch):
@@ -3205,6 +4236,7 @@ exit 0
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("KUBECONFIG", raising=False)
     monkeypatch.setattr(vm, "preflight", lambda *args, **kwargs: None)
+    monkeypatch.setattr(vm, "free_bytes", lambda path: 1 << 40)  # the host's disk is the test's to set
     shut = [_listen("127.0.0.2") for _ in range(6)]
     ports = [s.getsockname()[1] for s in shut]
     for s in shut:
@@ -3507,6 +4539,49 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     for bad in ("0", "86401", "1h"):
         with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
             vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
+    # Likewise how many workers run at once: the site key reaches mfr-agents only when set.
+    assert not [a for a in argv if "MAX_PARALLEL" in a]
+    paced = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_MAX_PARALLEL="12")))
+    assert [a for a in paced if "MAX_PARALLEL" in a] == ["--env=MFR_AGENTS_MAX_PARALLEL=12"]
+    for bad in ("0", "65", "four"):
+        with pytest.raises(vm.Refused, match="^MFR_VM_MAX_PARALLEL is not a whole number from 1 to 64"):
+            vm.load_site(_site(tmp_path, MFR_VM_MAX_PARALLEL=bad))
+
+    # Likewise the free-space floor on /work: only a site that sets it passes it on, raised or lowered
+    # to the 2 GiB stop floor at least.
+    assert not [a for a in argv if "MIN_FREE" in a]
+    for value in ("64", "2"):
+        chosen = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_MIN_FREE_GIB=value)))
+        assert [a for a in chosen if "MIN_FREE" in a] == [f"--env=MFR_AGENT_MIN_FREE_GIB={value}"]
+    for bad in ("1", "0", "1048577", "20G"):
+        with pytest.raises(vm.Refused, match="^MFR_VM_MIN_FREE_GIB is not a whole number of GiB from 2 to 1048576$"):
+            vm.load_site(_site(tmp_path, MFR_VM_MIN_FREE_GIB=bad))
+
+
+def test_start_refuses_before_any_container_while_a_place_the_containers_grow_in_is_short_of_space(
+        start_host, capsys, monkeypatch):
+    ctx = start_host
+    site = vm.load_site(ctx["site"])
+    monkeypatch.setattr(vm, "free_bytes", lambda path: (5 << 30) if path == site.side else (1 << 40))
+    assert vm.main(["start", "--site-env", str(ctx["site"])]) == 2
+    assert capsys.readouterr().err.endswith(
+        "under 20 GiB free for MFR_VM_SIDE; prune finished workers (mfr-agent-workers prune), remove old kit "
+        "images or free space; no container was started\n")
+    assert not [ln for ln in ctx["log"].read_text().splitlines() if ln.startswith("podman run")]
+    # The image store too, as podman info names it; the site key raises the floor for all of them.
+    monkeypatch.setattr(vm, "free_bytes", lambda path: (30 << 30) if str(path) == "/srv/graph" else (1 << 40))
+    fake = Path(shutil.which("podman"))
+    fake.write_text(fake.read_text().replace('case "$1 $2" in\n', 'case "$1 $2" in\n  "info --format") echo /srv/graph ;;\n', 1))
+    assert vm.main(["start", "--site-env", str(ctx["site"])]) == 0
+    raised = ctx["site"].with_name("raised.env")
+    raised.write_text(ctx["site"].read_text() + "MFR_VM_MIN_FREE_GIB=32\n")
+    assert vm.main(["start", "--site-env", str(raised)]) == 2
+    assert "under 32 GiB free for Podman's image store;" in capsys.readouterr().err
+    # A site that lowers the floor starts with 5 GiB free where the default refused.
+    monkeypatch.setattr(vm, "free_bytes", lambda path: (5 << 30) if path == site.side else (1 << 40))
+    lowered = ctx["site"].with_name("lowered.env")
+    lowered.write_text(ctx["site"].read_text() + "MFR_VM_MIN_FREE_GIB=2\n")
+    assert vm.main(["start", "--site-env", str(lowered)]) == 0, capsys.readouterr().err
 
 
 NEWUSER = 0x10000000
@@ -4119,6 +5194,12 @@ def _load_advisor():
 adv = _load_advisor()
 
 
+def test_the_advisor_ignores_the_base_test_record_mfr_test_writes():
+    raw = json.dumps({"v": 1, "t": 1, "w": "w-1", "s": None, "n": None, "k": "base-test", "base": "a" * 40,
+                      "base_exit": 1, "exit": 0, "files": 1}).encode()
+    assert adv.parse_record(raw, "w-1", 1) is None
+
+
 class AdvisorWorld:
     """A /work as the workers leave it: a repository, worker w-1's worktree on agents/w-1 with its
     brief and meta record beside it, the ledger directory; the notes and state outside /work."""
@@ -4381,6 +5462,17 @@ def test_a_killed_or_timed_out_test_run_is_inconclusive_for_the_verify_gap(world
         assert c3[0]["valid"] == [{"type": "cmd", "n": conclusive, "exit": 1}]
 
 
+def test_a_worker_stopped_at_the_disk_floor_is_no_failed_test_run_for_the_verify_gap(world):
+    """supervise stops the worker at the disk floor (exit 125, which only collect reads, as
+    stopped=disk); the test call the stop cut short died by its signal, so C3 sees the last passing run."""
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    world.shell("mfr-test tests/test_a.py", 0)
+    world.shell("mfr-test", 143)
+    world.record("end", outcome="succeeded")
+    assert [c for c in world.candidates() if c["check"] == "C3"] == []
+
+
 def _masked_run(world, body=FAILING_RUN, wrapper='$MFR_TEST_CMD tests/test_a.py; echo "EXIT=$?"'):
     """A worker's masked test call: the real mfr-test writes its run record, the ledger gets the shell's
     exit (0) with the call's end time and duration, as the follower writes them."""
@@ -4497,6 +5589,30 @@ def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_ho
     c8 = next(n for n in world.notes_list() if n["check"] == "C8")
     assert c8["text"].startswith("You should know · The permission policy refused 3 shell commands")
     assert "- `git push origin HEAD` -> exit none (ledger " in c8["text"]
+
+
+def test_the_advisor_forgets_a_pruned_ledger_and_reads_a_restarted_name_afresh(world):
+    world.shell("mfr-test", 0)
+    world.record("end", outcome="succeeded")
+    advisor = adv.Advisor(adv.Config(world.env()))
+    advisor.scan()
+    first = [r["k"] for r in advisor.ledgers["w-1"].records]
+    assert first[-2:] == ["tool", "end"] and advisor.ledgers["w-1"].ended
+    # mfr-agent-workers prune moves the ledger into its archive: the advisor drops it.
+    archived = world.tmp / "archived.jsonl"
+    world.ledger.rename(archived)
+    advisor.scan()
+    assert "w-1" not in advisor.ledgers
+    # A later start of the same name writes a new, shorter ledger: read from its first line.
+    world.n = 0
+    world.record("start", cwd=str(world.wt))
+    advisor.scan()
+    assert [r["k"] for r in advisor.ledgers["w-1"].records] == ["start"]
+    assert not advisor.ledgers["w-1"].ended
+    # Replaced in place by another file (a new inode) between two scans: the same.
+    archived.rename(world.ledger)
+    advisor.scan()
+    assert [r["k"] for r in advisor.ledgers["w-1"].records] == first
 
 
 def test_a_forged_or_moved_evidence_item_is_dropped_and_counted(world):
@@ -4965,11 +6081,12 @@ def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
     """The managed config's instructions reach every worker and the controller, and a project, user or
     brief config cannot drop them; opencode_policy_contracts.py proves that on the pinned binary."""
     config = json.loads((AGENTS / "opencode.json").read_text())
-    assert config["instructions"] == ["/etc/opencode/instructions/search.md"]
+    assert config["instructions"] == ["/etc/opencode/instructions/search.md", "/etc/opencode/instructions/habits.md"]
     shipped = sorted(p.name for p in (AGENTS / "instructions").iterdir())
-    assert shipped == ["search.md"]
+    assert shipped == ["habits.md", "search.md"]
+    # Sent with every request: both files together stay short.
+    assert sum(len((AGENTS / "instructions" / name).read_bytes()) for name in shipped) <= 700
     text = (AGENTS / "instructions/search.md").read_bytes()
-    assert len(text) <= 600
     for phrase in (b"grep tool", b"`rg`", b"never `grep -r`", b"glob tool", b"`fd`", b"never `find`",
                    b"ast-grep run -p", b"read tool", b".gitignore", b"| grep x"):
         assert phrase in text, phrase
@@ -4987,6 +6104,22 @@ def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
     # Guidance only: grep and find keep their shell permission.
     shell = config["permission"]["shell"]
     assert shell["grep *"] == shell["find *"] == "allow" and config["permission"]["bash"] == shell
+
+
+def test_the_worker_habits_name_only_forms_the_shell_profile_allows():
+    """The habits guidance (docs/agents-vm.md#worker-habits) steers a headless worker away from forms its
+    run would refuse; every form it recommends is allowed and every form it warns against is not.
+    opencode_follower_contracts.py runs both on the pinned binary."""
+    text = (AGENTS / "instructions/habits.md").read_text()
+    for phrase in ("One command per shell call", "no newlines", "VAR=x prefixes", "mfr-test unpiped",
+                   "--limit <s>", ".scratch/", "not /tmp", "mfr-test --base", "not git stash"):
+        assert phrase in text, phrase
+    shell = json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"]
+    for command in ("mfr-test --limit 900 tests/test_x.py", "mfr-test --base tests/test_x.py",
+                    "mkdir -p .scratch", "ls .scratch"):
+        assert decide(shell, command) == "allow", command
+    assert decide(shell, "MFR_TEST_LIMIT_S=900 mfr-test tests/test_x.py") == "ask"
+    assert decide(shell, "git stash push -- src/x.py") == "deny"
 
 
 def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_directory():

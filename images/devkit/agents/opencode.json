@@ -4,7 +4,7 @@
   "enabled_providers": ["site-litellm"],
   "model": "site-litellm/{env:MFR_LLM_MODEL}",
   "small_model": "site-litellm/{env:MFR_LLM_MODEL}",
-  "instructions": ["/etc/opencode/instructions/search.md"],
+  "instructions": ["/etc/opencode/instructions/search.md", "/etc/opencode/instructions/habits.md"],
   "provider": {
     "site-litellm": {
       "npm": "@ai-sdk/openai-compatible",
@@ -582,7 +582,8 @@
           "*pytest *cache_dir*": "deny",
           "find * -fprint*": "deny",
           "find * -fls*": "deny",
-          "*safe.directory*": "deny"
+          "*safe.directory*": "deny",
+          "*mfr-agent-workers prune*--force*": "deny"
         },
         "bash": {
           "*": "ask",
@@ -729,7 +730,8 @@
           "*pytest *cache_dir*": "deny",
           "find * -fprint*": "deny",
           "find * -fls*": "deny",
-          "*safe.directory*": "deny"
+          "*safe.directory*": "deny",
+          "*mfr-agent-workers prune*--force*": "deny"
         }
       }
     }

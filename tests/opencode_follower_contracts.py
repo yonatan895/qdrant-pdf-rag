@@ -6,8 +6,8 @@ and its plugins in /etc/opencode/plugins, as in the image. Workers start through
 mfr-agent-workers uses (mfr-opencode run --mfr-config ... --mfr-worker ...). The standing-decisions
 file is a single-file read-only bind, as agents_vm.py mounts it, so a save by rename on the host shows
 the old inode with no links inside. Needs unshare, bwrap and MFR_OPENCODE_BIN naming the pinned binary;
-the hc test also needs MFR_HC_BIN naming the pinned herdr-core. Otherwise it skips (not a pass). Run it
-after changing the follower plugin, the launch line, the OpenCode pin or the herdr-core pin:
+the hc tests also need MFR_HC_BIN naming the pinned herdr-core. Otherwise it skips (not a pass). Run it
+after changing the follower plugin, the launch line, the start queue, the OpenCode pin or the herdr-core pin:
 
     MFR_OPENCODE_BIN=/path/to/opencode MFR_HC_BIN=/path/to/herdr-core \
         mfr-pytest -m 2000 <checkout> tests/opencode_follower_contracts.py
@@ -256,6 +256,38 @@ def test_every_refused_call_writes_one_refusal_record_and_the_end_counts_them(bi
         assert absent not in raw, absent
 
 
+# The forms the kit's habits guidance names (docs/agents-vm.md#worker-habits), then the refused forms of the
+# 2026-12-04 calibration they replace: an environment prefix, git stash, a /tmp write and a multi-line
+# command, which is refused whole for one unlisted line (lines that are each allowed pass, run on the pin).
+SANCTIONED = [{"tool": "shell", "args": {"command": "mkdir -p .scratch"}},
+              {"tool": "write", "args": {"path": ".scratch/notes.txt", "content": "scratch"}},
+              {"tool": "shell", "args": {"command": "mfr-test --limit 30 tests/test_none.py"}},
+              {"tool": "shell", "args": {"command": "mfr-test --base tests/test_none.py"}},
+              {"tool": "shell", "args": {"command": "git status"}}]
+REPLACED = [{"tool": "shell", "args": {"command": "MFR_TEST_LIMIT_S=30 mfr-test tests/test_none.py"}},
+            {"tool": "shell", "args": {"command": "mkdir -p .scratch\ncp README.md .scratch/r"}},
+            {"tool": "shell", "args": {"command": "git stash push -- README.md"}},
+            {"tool": "write", "args": {"path": "/tmp/opencode/notes.txt", "content": "scratch"}}]
+
+
+def test_a_worker_using_the_habits_forms_meets_no_refusal_and_the_replaced_forms_are_refused(binary, tmp_path):
+    sb, _ = _worker(binary, tmp_path)
+    mode = json.loads(sb.host("/work/stub-mode.json").read_text(encoding="utf-8"))
+    sb.write_json("/work/stub-mode.json", {**mode, "script": SANCTIONED + REPLACED})
+    (sb.repo / "README.md").write_text("readme\n", encoding="utf-8")
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    ledger = _ledger(sb)
+    order = [r["call"] for r in ledger if r["k"] == "tool" and r["phase"] == "before"]
+    assert len(order) == len(SANCTIONED + REPLACED), result.output
+    refused = [(order.index(r["call"]), r["kind"], r["pattern"]) for r in ledger if r["k"] == "refusal"]
+    at = len(SANCTIONED)
+    assert refused == [(at, "ask-rejected", None), (at + 1, "ask-rejected", None), (at + 2, "deny", "git stash*"),
+                       (at + 3, "external-directory", None)], refused
+    assert (sb.repo / ".scratch/notes.txt").read_text(encoding="utf-8") == "scratch"
+    assert ledger[-1]["refusals"] == len(REPLACED)
+
+
 def test_the_follower_changes_no_refusal_and_an_unwritable_ledger_changes_no_outcome(binary, tmp_path):
     # The same script with the plugin, with the plugin and a read-only ledger directory, and without it:
     # every call gets the same result, and the refused edit and write change nothing.
@@ -298,6 +330,130 @@ def test_hc_runs_the_launch_line_with_its_labels_and_reports_the_exit(binary, hc
                            "mfr-opencode", "run", "--mfr-config", "/work/briefs/w-1.json", "--mfr-worker", "w-1",
                            "Start now"], got["argv"]
     assert _ledger(sb)[-1]["outcome"] == "succeeded"
+
+
+QUEUE_SCRIPT = r"""
+mkdir -p /work/home/run && chmod 700 /work/home/run
+hc server start > /dev/null || exit 90
+mkdir -p /work/home/.local/share/opencode && : > /work/home/.local/share/opencode/opencode.db
+python3 /work/disk_harness.py /opt/kit/mfr-agent-workers start --repo /work/repo --tasks /work/tasks.txt --max-parallel 2 \
+    --stagger 0 > /work/start.out 2>&1 || exit 91
+python3 /opt/kit/mfr-agent-workers collect --repo /work/repo --tasks /work/tasks.txt --timeout 150 \
+    --logs /work/logs > /work/collect.out 2>&1
+echo "collect-rc=$?" >> /work/collect.out
+hc server stop > /dev/null
+"""
+# Stands in for mfr-opencode: records when each worker runs.
+FAKE_WORKER = """#!/bin/sh
+name=$5  # run --mfr-config <config> --mfr-worker <name> <start line>
+echo "start $name $(date +%s.%N)" >> /work/runs.log
+sleep 6
+echo "end $name $(date +%s.%N)" >> /work/runs.log
+"""
+
+
+def test_a_batch_of_six_with_max_parallel_two_never_runs_more_than_two(binary, hc_binary, tmp_path):
+    """Paced starts under the pinned hc (docs/agents-vm.md#paced-starts): start gives all six workers their
+    terminals at once, their supervisors' queue lets two run at a time, and collect sees all six end."""
+    sb = oc.Sandbox(tmp_path / "sb", binary, binds=[(hc_binary, "/opt/hc/hc")])
+    sb.env.update({"PATH": "/work/bin:/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
+    (sb.work / "bin").mkdir()
+    (sb.work / "bin/mfr-opencode").write_text(FAKE_WORKER, encoding="utf-8")
+    (sb.work / "bin/mfr-opencode").chmod(0o755)
+    names = [f"t{i}" for i in range(6)]
+    (sb.work / "tasks.txt").write_text("".join(f"{n}\ttask {n}\n" for n in names), encoding="utf-8")
+    (sb.work / "disk_harness.py").write_text(DISK_HARNESS, encoding="utf-8")  # the sandbox's / is a small tmpfs
+    result = sb.run(QUEUE_SCRIPT, timeout=300)
+    assert result.rc == 0, result.output
+    started = (sb.work / "start.out").read_text(encoding="utf-8")
+    assert "pacing max-parallel=2 stagger=0" in started, started
+    events = []
+    for line in (sb.work / "runs.log").read_text(encoding="utf-8").splitlines():
+        kind, name, when = line.split()
+        events.append((float(when), 0 if kind == "end" else 1, name))
+    assert sorted(n for _, k, n in events if k == 1) == sorted(f"w-{n}" for n in names)
+    assert sorted(n for _, k, n in events if k == 0) == sorted(f"w-{n}" for n in names)
+    running = peak = 0
+    for _, starts, _ in sorted(events):
+        running += 1 if starts else -1
+        peak = max(peak, running)
+    assert peak == 2, sorted(events)
+    collected = (sb.work / "collect.out").read_text(encoding="utf-8").splitlines()
+    assert collected[-2:] == ["workers=6 failures=0 stale-decisions=0 advisor=absent", "collect-rc=0"], collected
+
+
+# start refuses under 20 GiB free on / and the sandbox's root is a small tmpfs: the contract runs the
+# kit's script with os.statvfs reporting plenty (the guard has its own unit tests); OpenCode, hc and git
+# are the real ones.
+DISK_HARNESS = """import os, runpy, sys
+os.statvfs = lambda path: os.statvfs_result((4096, 4096, 1 << 30, 1 << 29, 1 << 29, 0, 0, 0, 0, 255))
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+PRUNE_SCRIPT = r"""
+mkdir -p /work/home/run && chmod 700 /work/home/run
+hc server start > /dev/null || exit 90
+W="python3 /work/disk_harness.py /opt/kit/mfr-agent-workers"
+sessions() { python3 -c 'import sqlite3, sys; c = sqlite3.connect("/work/home/.local/share/opencode/opencode.db"); print(" ".join(sorted(r[0] for r in c.execute("SELECT directory FROM session_v2 WHERE directory LIKE ?", ("/work/agent-worktrees/%",)))))'; }
+size() { python3 -c 'import os; p = "/work/home/.local/share/opencode/opencode.db"; print(sum(os.path.getsize(f) for f in (p, p + "-wal") if os.path.exists(f)))'; }
+$W start --repo /work/repo --tasks /work/tasks.txt > /work/start-1.out 2>&1 || exit 91
+hc wait w-1 --timeout 90 --json > /dev/null; hc wait w-2 --timeout 90 --json > /dev/null
+sessions > /work/sessions-before.txt; size > /work/size-before.txt
+$W prune --repo /work/repo --older-than 0 > /work/prune-unknown.out 2>&1 || exit 94
+mkdir -p /work/.mfr/notes && python3 -c 'import json, time; print(json.dumps({"epoch": int(time.time())}))' > /work/.mfr/notes/advisor.json
+$W prune --repo /work/repo --older-than 0 --compact > /work/prune.out 2> /work/prune.err || exit 92
+sessions > /work/sessions-after.txt; size > /work/size-after.txt
+ls /work/agent-worktrees > /work/trees-after.txt
+$W collect --tasks /work/tasks.txt --repo /work/repo --timeout 5 --logs /work/logs > /work/collect-pruned.out 2>&1
+echo "rc=$?" >> /work/collect-pruned.out
+$W start --repo /work/repo --tasks /work/tasks.txt > /work/start-2.out 2>&1 || exit 93
+hc wait w-1 --timeout 90 --json > /work/wait-2.json; hc wait w-2 --timeout 90 --json > /dev/null
+sessions > /work/sessions-again.txt
+hc server stop > /dev/null
+"""
+
+
+def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, hc_binary, tmp_path):
+    """Two workers that never commit run to their end under the pinned OpenCode and hc; prune keeps both
+    while mfr-notes cannot count their notes (no advisor heartbeat), then, with one, (age 0, --compact)
+    removes both: their worktrees, branches and sessions go, the database is no larger, a
+    collect of the pruned ids answers without waiting, and the next ordinary start of the same ids works
+    (docs/agents-vm.md#retention-and-disk). The advisor's side of a restarted name is unit-tested only."""
+    sb, _ = _worker(binary, tmp_path, binds=[(hc_binary, "/opt/hc/hc")])
+    sb.env.update({"PATH": "/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
+    sb.model([], final="DONE")
+    (sb.work / "disk_harness.py").write_text(DISK_HARNESS, encoding="utf-8")
+    # Two different briefs: start refuses a batch whose briefs are the same.
+    (sb.work / "tasks.txt").write_text("1\tReply DONE\n2\tReply DONE as well\n", encoding="utf-8")
+    result = sb.run(PRUNE_SCRIPT, timeout=400)
+    assert result.rc == 0, result.output
+    trees = ["/work/agent-worktrees/w-1", "/work/agent-worktrees/w-2"]
+    assert (sb.work / "sessions-before.txt").read_text().split() == trees
+    # With no advisor heartbeat mfr-notes answers unknown, and unknown keeps every worker.
+    unknown = (sb.work / "prune-unknown.out").read_text().splitlines()
+    assert unknown[:2] == [f"worker=w-{n} pruned=no reason=advisor-notes-unknown" for n in (1, 2)], unknown
+    lines = (sb.work / "prune.out").read_text().splitlines()
+    assert [line.split(" archive=")[0] for line in lines[:2]] == [
+        "worker=w-1 pruned=yes proof=base sessions=1", "worker=w-2 pruned=yes proof=base sessions=1"], lines
+    assert re.fullmatch(r"pruned=2 kept=0 failed=0 sessions=2 compact=done db_bytes_before=\d+ db_bytes_after=\d+", lines[-1])
+    # The pruned sessions are gone, and with --compact the database is no larger.
+    assert (sb.work / "sessions-after.txt").read_text().split() == []
+    assert int((sb.work / "size-after.txt").read_text()) <= int((sb.work / "size-before.txt").read_text())
+    assert (sb.work / "trees-after.txt").read_text().split() == []
+    # collect of the pruned ids answers at once (their terminals are gone) and says so.
+    collected = (sb.work / "collect-pruned.out").read_text().splitlines()
+    assert [line.split(" log=")[0] for line in collected if line.startswith("worker=")] == [
+        f"worker=w-{n} ended=None reason=None exit_code=None ok=no" for n in (1, 2)], collected
+    assert collected[-1] == "rc=1"
+    # The evidence survived; the names start again, on fresh ledgers, and run to their end.
+    archived = sorted((sb.work / ".mfr/archive").glob("w-1-*"))
+    assert len(archived) == 1 and (archived[0] / "ledger/w-1.jsonl").is_file()
+    assert json.loads((archived[0] / "prune.json").read_text())["state"] == "done"
+    assert json.loads((sb.work / "wait-2.json").read_text())["exit_code"] == 0
+    assert (sb.work / "sessions-again.txt").read_text().split() == trees
+    ledger = _ledger(sb)
+    assert ledger[0]["k"] == "start" and ledger[-1]["outcome"] == "succeeded"
 
 
 def test_a_masked_test_run_keeps_its_exit_in_mfr_tests_record_inside_the_calls_time(binary, tmp_path):
