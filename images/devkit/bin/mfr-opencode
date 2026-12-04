@@ -6,8 +6,8 @@
 #                                  the same, exporting OPENCODE_CONFIG=<file> and MFR_WORKER=<name>
 #                                  (how mfr-agent-workers starts a worker: hc run passes no
 #                                  environment, and an env wrapper hides the agent from hc)
-#   mfr-opencode [args]            the controller TUI: opencode --standalone [args], started
-#                                  in /etc/opencode/controller (below)
+#   mfr-opencode [args]            the controller TUI: /usr/local/bin/opencode --standalone [args],
+#                                  started in /etc/opencode/controller (below)
 #
 # - OPENCODE_DISABLE_MODELS_FETCH=1 (without it OpenCode fetches its model catalogue
 #   even with the hardened config), plus the autoupdate and LSP-download switches. The
@@ -27,13 +27,23 @@
 #   wins over XDG_CONFIG_HOME) and every other OPENCODE_* variable of the caller removed
 #   (several name code to load: native modules, a config). A directory argument
 #   (which moves the TUI before it looks) and --server (whose plugin list the TUI loads)
-#   are refused; it takes only --continue, --session and --prompt.
+#   are refused; it takes only --continue, --session and --prompt (and --print-logs, which
+#   copies OpenCode's own log lines to the terminal's stderr).
+# - The controller also runs with OPENCODE_DISABLE_PROJECT_CONFIG=1: --session can open a
+#   worker's session, whose directory then becomes the project, and that project's
+#   opencode.json (a provider module, a formatter command), AGENTS.md and instructions
+#   would load in the controller. Its own AGENTS.md still loads, from the config directory.
+#   OPENCODE_DISABLE_CLAUDE_CODE=1 keeps ~/.claude files out of its prompt.
+# - It drops the caller's variables that name native code, assets or startup code to load
+#   (OTUI_*, OPENTUI_*, BUN_*, FFF_*, NODE_*, LD_*, BASH_ENV, ENV, ZDOTDIR, CLAUDE_CONFIG_DIR),
+#   pins SHELL, and always runs the kit's binary: MFR_OPENCODE_BIN applies to run only, and
+#   the TUI (and what its shell tool starts) does not inherit it.
 # The hardened config itself is the managed file /etc/opencode/opencode.json, which no
 # user or project config overrides. Messages are fixed text.
 set -eu
 
 die() { echo "mfr-opencode: $1" >&2; exit 2; }
-OPENCODE=${MFR_OPENCODE_BIN:-/usr/local/bin/opencode}
+KIT_OPENCODE=/usr/local/bin/opencode
 
 for arg in "$@"; do
     case "$arg" in
@@ -61,10 +71,10 @@ case "${1:-}" in
                 *) break;;
             esac
         done
-        exec "$OPENCODE" run --standalone "$@";;
+        exec "${MFR_OPENCODE_BIN:-$KIT_OPENCODE}" run --standalone "$@";;
     serve|service|web|upgrade|uninstall)
         die "this subcommand runs or replaces the shared OpenCode service; workers run --standalone (docs/agents-vm.md#required-settings)";;
-    -v|--version|-h|--help) exec "$OPENCODE" "$1";;
+    -v|--version|-h|--help) exec "$KIT_OPENCODE" "$1";;
 esac
 
 CONTROLLER=/etc/opencode/controller
@@ -78,11 +88,15 @@ for arg in "$@"; do
     esac
 done
 [ -z "$value" ] || die "the controller TUI takes only --continue, --session and --prompt; it starts in $CONTROLLER (docs/agents-vm.md#controller-plugins)"
-for name in $(env | sed -n 's/^\(OPENCODE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+for name in $(env | sed -n -e 's/^\(\(OPENCODE\|OTUI\|OPENTUI\|BUN\|FFF\|NODE\|LD\)_[A-Za-z0-9_]*\)=.*/\1/p' \
+                      -e 's/^\(BASH_ENV\|ENV\|ZDOTDIR\|CLAUDE_CONFIG_DIR\)=.*/\1/p'); do
     unset "$name"
 done
+unset MFR_OPENCODE_BIN
+if [ -x /bin/bash ]; then SHELL=/bin/bash; else SHELL=/bin/sh; fi
 if [ ! -d "$CONTROLLER" ] || [ -w "$CONTROLLER" ] || ! cd "$CONTROLLER"; then
     die "$CONTROLLER is missing or writable; the controller TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)"
 fi
-export OPENCODE_CONFIG_DIR="$CONTROLLER" OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
-exec "$OPENCODE" --standalone "$@"
+export SHELL OPENCODE_CONFIG_DIR="$CONTROLLER" OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1 \
+    OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
+exec "$KIT_OPENCODE" --standalone "$@"
