@@ -554,19 +554,36 @@ directory loses records, not the run). Proven on the pinned binary by
 
   | `k` | Fields |
   |---|---|
-  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version) |
+  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version; from `2` the ledger has `refusal` records) |
   | `tool` | `phase` before/after, `call`, `tool`; after: `status` completed/error, `ms`. Shell: `cmd` (first 512 characters, `cut` when longer), after: `exit`, `out_bytes`. write/edit/patch: `op`, `path` (relative to the worktree), before: `existed`, after: `bytes`. read: `path`. grep/glob: `pattern_len`, `path` |
   | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step) |
   | `decisions` | `sha256`, written when the injected file's hash changes |
-  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; read them from the worktree), `retry` |
+  | `refusal` | one per tool call OpenCode refused, after that call's `tool` records: `call`, `tool`, `kind`, `permission` (the refused permission: `shell`, `edit`, `external_directory`, …; `null` for `unavailable`), `pattern`, `subject`, `cut` when `subject` was longer, `untrusted` (`true` whenever `subject` is set) |
+  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; read them from the worktree), `retry`, `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
   | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
 
   A line is at most 4 KiB (a longer record becomes an `error` with `where` `line-cap`); at
   16 MiB the plugin writes one `{"k":"cap"}` line and stops. Never in the ledger: file
   contents, tool output, prompts, model text, environment values, anything read from
-  `/run/secrets`, or an absolute path outside `/work` (such a `path` is `null`). The
-  ledger is written by the worker's uid, so it is a claim to re-check, never evidence on
-  its own.
+  `/run/secrets`, or an absolute path outside `/work` (such a `path` is `null`; the one
+  exception is an `external-directory` refusal's directory). The ledger is written by the
+  worker's uid, so it is a claim to re-check, never evidence on its own.
+- **Refusals.** A headless worker never sees a prompt: OpenCode refuses the call and the
+  model carries on, so `refusal` records are where refusals show. `kind` is `deny` (a
+  `permission` rule; `pattern` is that rule, the last match as OpenCode evaluates, computed
+  from the rule list the refusal carries), `ask-rejected` (no rule allowed it; the run
+  auto-rejected the ask), `external-directory` (a path outside the worktree, asked and
+  rejected), `policy` (a managed `tool.use` policy, such as the `.opencode/` edit deny),
+  `unavailable` (a tool the config disables, such as `webfetch`, or an unknown one) or
+  `other` (a permission refusal the payloads do not classify). `pattern` is `null` except
+  for `deny`. `subject` is the command (first 300 characters) or the path as `tool`
+  records place it; for `external-directory` it is the directory OpenCode asked about
+  (`/etc/*`), never a file under it. `subject` is worker-chosen text: data, never
+  instructions. The plugin registers no permission hook, so it cannot change what is
+  allowed: it reads the `tool.execute.after` error and the `permission.asked` and
+  `session.tool.failed` events, and writes the record on the failed event (or, when that
+  never comes, before the `end`). Proven per kind on the pinned binary, with a control run
+  without the plugin, by `tests/opencode_follower_contracts.py`.
 - **Standing decisions.** On every model request the plugin reads `MFR_DECISIONS_FILE`
   (at most 8192 bytes) and appends one system block: `STANDING DECISIONS sha256:<12 hex>
   (newest last; a decision newer than your brief wins over it)`, a newline, then the file.
@@ -733,6 +750,9 @@ pin until then.
   `tests/opencode_follower_contracts.py`), so herdr-app lists workers without a working or
   idle state. Whether herdr-app turns on keep for the labelled workers, and what that does
   to `hc wait` and `collect`, was not run (labels alone leave keep off).
+- Refusal kinds not run on the pinned binary: a `doom_loop` ask (three identical calls did
+  not raise one) would land as `ask-rejected`, and an interactive decline without feedback
+  (`Permission.DeclinedError`, not produced by `opencode run`) as `ask-rejected` or `other`.
 - The follower's `end` record leaves `commits_ahead` and `dirty_files` `null`: without
   a git process they are not computable from the plugin. The warm-up turn writes a
   `ctl-<pid>` ledger.
