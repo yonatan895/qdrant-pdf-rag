@@ -581,7 +581,8 @@
           "*pytest *cache_dir*": "deny",
           "find * -fprint*": "deny",
           "find * -fls*": "deny",
-          "*safe.directory*": "deny"
+          "*safe.directory*": "deny",
+          "*mfr-agent-workers prune*--force*": "deny"
         },
         "bash": {
           "*": "ask",
@@ -728,7 +729,8 @@
           "*pytest *cache_dir*": "deny",
           "find * -fprint*": "deny",
           "find * -fls*": "deny",
-          "*safe.directory*": "deny"
+          "*safe.directory*": "deny",
+          "*mfr-agent-workers prune*--force*": "deny"
         }
       }
     }

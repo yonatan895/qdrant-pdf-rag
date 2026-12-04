@@ -435,8 +435,8 @@ def disk_lines(worktrees: Path | None) -> list[str]:
                          "mfr-agent-workers prune removes finished workers whose work GitLab holds")
         return lines
     if used > 100 - HINT_FREE_PCT:
-        return [line, f"hint: under {HINT_FREE_PCT}% free; mfr-agent-workers prune removes finished workers "
-                      "whose work GitLab holds"]
+        return [line, (f"hint: under {HINT_FREE_PCT}% free; mfr-agent-workers prune removes finished workers "
+                       "whose work GitLab holds")]
     return [line]
 
 
@@ -892,6 +892,7 @@ class Pruner:
         head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
         if not head or not COMMIT.fullmatch(head):
             return Verdict(name, keep="not-on-its-branch")
+        proof: str | None
         if name in self.forced:
             proof = "forced"
         else:
@@ -942,6 +943,8 @@ class Pruner:
         """Sessions, snapshot store, worktree, branch and finished terminal, then the evidence into the
         archive (the meta record last); returns the sessions deleted."""
         record, target = verdict.record or {}, verdict.archive
+        if target is None:
+            raise Refused(f"worker {verdict.name} has no archive yet; nothing was removed")
         name, tree, branch = verdict.name, Path(record["worktree"]), f"refs/heads/{record['branch']}"
         if tree.is_dir() and git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != record["head"]:
             record["state"] = "abandoned-head-moved"
