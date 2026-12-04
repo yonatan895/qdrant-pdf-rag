@@ -205,6 +205,27 @@ def test_the_runtime_uid_cannot_write_the_managed_config_or_the_kit_plugin_direc
         "controller-notes refused"]
 
 
+PATH_WRITES = r"""
+for d in $(echo "$PATH" | tr : ' '); do
+    [ -d "$d" ] || { echo "$d missing"; continue; }
+    [ -w "$d" ] && echo "$d writable" || echo "$d ok"
+done
+mkdir -p /opt/app-root/src/bin /opt/app-root/src/.local/bin 2>/dev/null
+printf '#!/bin/sh\necho planted\n' > /opt/app-root/src/bin/sh 2>/dev/null && chmod +x /opt/app-root/src/bin/sh
+cp /opt/app-root/src/bin/sh /opt/app-root/src/.local/bin/git 2>/dev/null
+sh -c 'echo real'; git --version >/dev/null && echo git-real
+"""
+
+
+@pytest.mark.parametrize("user", [SMOKE_USER, "2000:0"])
+def test_path_lists_only_directories_neither_the_worker_nor_the_controller_uid_can_write(image, user):
+    run = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", user, image, "sh", "-c", PATH_WRITES],
+                         capture_output=True, text=True, timeout=120, check=False)
+    lines = run.stdout.splitlines()
+    assert [line for line in lines if not line.endswith(" ok")] == ["real", "git-real"], lines
+    assert not [line for line in lines if "app-root/src" in line], lines
+
+
 # A worker run as the runtime uid, offline, against the stub model inside the container: it reaches the
 # stub only through the managed config's provider, so this proves OpenCode reads that config.
 WORKER_RUN = r"""

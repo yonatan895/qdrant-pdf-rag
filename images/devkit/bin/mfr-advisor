@@ -24,8 +24,9 @@ Checks (closed list, docs/agents-vm.md#advisor): C1 decision-conflict, C2 stale-
 C3 verify-gap, C4 false-done, C5 scope, C6 test-weakening, C7 loop-or-stall, C8 boundary-pressure.
 All are mechanical; the optional model stage (MFR_ADVISOR_MODEL=on, off by default) only judges C1
 for decisions without a check hint. Notes go to <notes>/notes.jsonl and <notes>/<worker>.md; hc
-labels mfr.notes, mfr.note, mfr.state and mfr.last carry ids and counts only. Messages are fixed
-text plus ids and counts.
+labels mfr.notes, mfr.note, mfr.state and mfr.last carry ids and counts only; hc reaches the
+workers' core at MFR_ADVISOR_HC_SOCKET when set, else at the socket under MFR_ADVISOR_HC_HOME. Messages
+are fixed text plus ids and counts.
 """
 from __future__ import annotations
 
@@ -110,10 +111,13 @@ class Config:
         self.ledgers = Path(env.get("MFR_LEDGER_DIR") or self.work / ".mfr/ledger")
         self.notes = Path(env.get("MFR_ADVISOR_NOTES") or "/srv/mfr-notes")
         self.state_dir = Path(env.get("MFR_ADVISOR_STATE") or "/srv/mfr-advisor")
-        self.acks = Path(env.get("MFR_ADVISOR_ACKS") or self.work / ".mfr/acks.jsonl")
+        self.acks = Path(env.get("MFR_ADVISOR_ACKS") or "/srv/mfr-acks/acks.jsonl")
         self.decisions = env.get("MFR_DECISIONS_FILE") or ""
         self.hc = env.get("MFR_HC_BIN") or "hc"
         self.hc_home = Path(env.get("MFR_ADVISOR_HC_HOME") or self.work / "home")
+        # The workers' core socket when it is not under that HOME (on the VM, MFR_VM_SIDE/hc read-only;
+        # docs/agents-vm.md#controller-isolation).
+        self.hc_socket = env.get("MFR_ADVISOR_HC_SOCKET") or ""
         self.interval = _seconds(env.get("MFR_ADVISOR_INTERVAL_S"), DEFAULT_INTERVAL_S, "MFR_ADVISOR_INTERVAL_S")
         self.tick = _seconds(env.get("MFR_ADVISOR_TICK_S"), TICK_S, "MFR_ADVISOR_TICK_S")
         try:
@@ -951,10 +955,11 @@ class State:
 
 
 def acked_ids(cfg: Config) -> set[str]:
-    """Ids acknowledged with mfr-notes ack. The file is under /work, so any worker can write it:
-    an ack only clears a label count, it is never evidence."""
+    """Ids acknowledged with mfr-notes ack. On the VM the file is in the controller's volume, read-only
+    here and absent from the workers' container (docs/agents-vm.md#advisor); an ack only clears a label
+    count, it is never evidence."""
     out = set()
-    for raw in (read_untrusted(cfg.acks, cfg.work, 4 << 20) or b"").split(b"\n"):
+    for raw in (read_untrusted(cfg.acks, cfg.acks.parent, 4 << 20) or b"").split(b"\n"):
         with contextlib.suppress(ValueError):
             rec = json.loads(raw)
             if isinstance(rec, dict) and isinstance(rec.get("id"), str) and NOTE_ID.fullmatch(rec["id"]):
@@ -998,13 +1003,17 @@ class Advisor:
     def hc_env(self) -> dict[str, str] | None:
         """The same HOME as mfr-agents' core, read-only here, so the client can never start a core
         of its own. None while that core's socket is not there."""
-        sock = self.cfg.hc_home / ".local/state/herdr-core/default/default.sock"
+        sock = Path(self.cfg.hc_socket) if self.cfg.hc_socket else \
+            self.cfg.hc_home / ".local/state/herdr-core/default/default.sock"
         try:
             if not stat.S_ISSOCK(os.stat(sock).st_mode):
                 return None
         except OSError:
             return None
-        return {"PATH": self.cfg.path, "HOME": str(self.cfg.hc_home), "LC_ALL": "C"}
+        env = {"PATH": self.cfg.path, "HOME": str(self.cfg.hc_home), "LC_ALL": "C"}
+        if self.cfg.hc_socket:
+            env["HC_SOCKET"] = self.cfg.hc_socket
+        return env
 
     def hc(self, *args: str) -> object | None:
         env = self.hc_env()

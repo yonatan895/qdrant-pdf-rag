@@ -4,14 +4,25 @@
     mfr-notes list [--worker NAME] [--all] [--count]
     mfr-notes show ID
     mfr-notes ack ID --reason TEXT
+    mfr-notes relay
 
 The notes are written by the mfr-advisor container into MFR_NOTES_DIR (default
 /work/.mfr/notes, a read-only mount in mfr-agents). list shows the open notes (--all: acknowledged
 ones too), one line each: id, worker, check, open or acked, headline. --count prints the number of
 open notes, or "unknown" with exit 3 when the advisor has not written its heartbeat in the last
 two minutes (it is off or down). show prints one note. ack records that a person or the
-controller read the note and decided, in MFR_NOTES_ACKS (default /work/.mfr/acks.jsonl): that
-file is under /work, so any worker can write it too; an ack is a claim, never a merge gate.
+controller read the note and decided, in MFR_NOTES_ACKS (default /srv/mfr-acks/acks.jsonl): on the
+VM that directory is the controller's own volume, read-only in the advisor and absent from the
+workers' container, so no worker can write, change or delete an ack, and a file a worker leaves
+under /work is never read. An ack is a claim by the controller, never a merge gate.
+relay, run by the controller's container on every pass of its main loop, types
+`[mfr-advisor] note <id> for <worker>: /work/.mfr/notes/<worker>.md` into the controller's own
+terminal MFR_ADVISOR_CONTROLLER (default ctl) with `hc send --if idle`, once for each note that
+appeared since its first pass (which only records what is there), on the first pass that finds that
+terminal idle; while it is busy or absent the note stays pending (and open in mfr-notes list) and
+the next pass tries again; what it has handled is in
+~/.local/state/mfr-notes/relayed.json. The advisor never reaches the controller's hc core
+(docs/agents-vm.md#controller-isolation).
 Messages are fixed text plus ids.
 """
 from __future__ import annotations
@@ -22,6 +33,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -42,7 +54,7 @@ def notes_dir() -> Path:
 
 
 def acks_file() -> Path:
-    return Path(os.environ.get("MFR_NOTES_ACKS") or "/work/.mfr/acks.jsonl")
+    return Path(os.environ.get("MFR_NOTES_ACKS") or "/srv/mfr-acks/acks.jsonl")
 
 
 def _jsonl(path: Path, limit: int) -> list[dict]:
@@ -141,6 +153,43 @@ def ack(args: argparse.Namespace) -> int:
     return 0
 
 
+def send_line(target: str, note: dict) -> bool:
+    """Type the fixed sentence (never note text) into the controller's own core; True once hc typed it.
+    A busy or absent terminal, or hc failing, leaves the note pending for the next pass."""
+    line = f"[mfr-advisor] note {note['id']} for {note['worker']}: /work/.mfr/notes/{note['worker']}.md"
+    try:
+        done = subprocess.run([os.environ.get("MFR_HC_BIN") or "hc", "send", "--json", "--if", "idle", target, line],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30,
+                              env={key: value for key, value in os.environ.items() if not key.startswith("HC_")})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def relay(_args: argparse.Namespace) -> int:
+    target = os.environ.get("MFR_ADVISOR_CONTROLLER") or "ctl"
+    if not WORKER.fullmatch(target):
+        raise Refused("MFR_ADVISOR_CONTROLLER is not a terminal name")
+    state = Path.home() / ".local/state/mfr-notes/relayed.json"
+    current = [n for n in notes() if WORKER.fullmatch(n["worker"])]
+    try:
+        seen = set(json.loads(state.read_text(encoding="utf-8")))
+        first = False
+    except (OSError, ValueError, TypeError):
+        seen, first = set(), True
+    for note in current:
+        if note["id"] in seen:
+            continue
+        if not first and not send_line(target, note):
+            break  # busy or absent: this note and the ones after it wait for the next pass
+        seen.add(note["id"])
+    state.parent.mkdir(parents=True, exist_ok=True)
+    staged = state.with_suffix(".new")
+    staged.write_text(json.dumps(sorted(seen)), encoding="utf-8")
+    staged.replace(state)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mfr-notes", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -153,9 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     ak = sub.add_parser("ack")
     ak.add_argument("id")
     ak.add_argument("--reason", required=True)
+    sub.add_parser("relay")
     args = parser.parse_args(argv)
     try:
-        return {"list": list_notes, "show": show, "ack": ack}[args.command](args)
+        return {"list": list_notes, "show": show, "ack": ack, "relay": relay}[args.command](args)
     except Refused as error:
         print(f"mfr-notes: {error}", file=sys.stderr)
         return 2

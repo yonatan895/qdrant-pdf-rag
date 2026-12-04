@@ -5,6 +5,11 @@
                               [--time-limit SECONDS]
     mfr-agent-workers collect --tasks FILE [--prefix NAME] [--timeout SECONDS] [--logs DIR]
                               [--repo DIR | --worktrees DIR] [--strict-decisions]
+    mfr-agent-workers hc ARGS...              hc against the workers' core (read, send, kill, ls, attach)
+    mfr-agent-workers review --repo DIR [--into DIR]
+                                              fetch a worker repository's branches into a review clone
+    mfr-agent-workers observe [NAME | controller/NAME]
+                                              view a terminal with OSC, DCS, APC, PM and SOS strings removed
 
 The tasks file holds one worker per line, `<id><TAB><task>`; `#` lines and blank lines
 are skipped. An id is 1 to 32 of [a-z0-9-], starting with a letter or digit. A task
@@ -68,6 +73,19 @@ It exits 0 only when every worker ended by exiting 0,
 and with --strict-decisions only when none is stale either. The workers keep running if
 this process, its terminal or the viewer goes away; collect again from any shell.
 Messages are fixed text plus ids, exit codes and the limit.
+
+In the controller's container (docs/agents-vm.md#controller-isolation), which runs as its own uid
+and sees /work read-only, MFR_WORKERS_HC_SOCKET names the workers' hc core. Every hc call then goes
+to that socket, without the HC_* variables of the controller's own core (they would point hc at that
+core, or make a worker terminal the parent). start runs in the workers' container: the tasks and
+their briefs, read here, are written there with `hc file write` under /work/.mfr/handoff/, and start
+itself runs there in a foreground hc terminal, its output and exit code passed through. collect runs
+here (hc wait and read, the meta files read-only) and saves logs under ~/agent-logs by default.
+`hc ARGS` runs hc against the workers' core. `review` fetches a worker repository's branches into
+a review clone the controller owns (default ~/review/<name>), as refs/remotes/worker/*: git there
+reads no system or global configuration, no hooks or fsmonitor, and only the file protocol. Git
+itself refuses the workers' repositories to the controller's uid (another user's), so their
+configuration and hooks never run there; read the clone instead.
 """
 from __future__ import annotations
 
@@ -85,6 +103,13 @@ from pathlib import Path
 from types import FrameType
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+WORKERS_SOCKET_ENV = "MFR_WORKERS_HC_SOCKET"  # set in the controller's container only
+HANDOFF = Path("/work/.mfr/handoff")
+START_WAIT_S = 3600  # the forwarded start's hc run check-in: the warm-up alone may take 600 s
+# Fetch a worker repository's branches as data: no configuration but the command line's, no hooks,
+# no fsmonitor, only the file protocol, every object checked.
+REVIEW_GIT = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
+              "-c", "protocol.file.allow=always", "-c", "transfer.fsckObjects=true")
 WORKER = "mfr-opencode"
 WARM_UP = "Reply with the single word OK. Do not use any tool."
 START = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
@@ -154,6 +179,22 @@ def tasks(path: Path, *, briefs: bool = True) -> list[tuple[str, str]]:
 
 def hc() -> str:
     return os.environ.get("MFR_HC_BIN", "hc")
+
+
+def workers_socket() -> str | None:
+    """The workers' hc core seen from the controller's container, or None elsewhere."""
+    return os.environ.get(WORKERS_SOCKET_ENV) or None
+
+
+def hc_env() -> dict[str, str] | None:
+    """The environment for hc: unchanged in the workers' container; in the controller's, HC_SOCKET names
+    the workers' core and no other HC_* variable is kept."""
+    socket = workers_socket()
+    if socket is None:
+        return None
+    env = {key: value for key, value in os.environ.items() if not key.startswith("HC_")}
+    env["HC_SOCKET"] = socket
+    return env
 
 
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
@@ -403,7 +444,44 @@ def supervise(args: argparse.Namespace) -> int:
     return TIME_LIMIT_RC
 
 
+def forward_start(args: argparse.Namespace) -> int:
+    """start, from the controller: the tasks and briefs go to the workers' container, and start runs there."""
+    work = tasks(args.tasks)
+    if args.time_limit is not None:
+        time_limit(args.time_limit)
+    if not ID.fullmatch(args.prefix):
+        raise Refused("--prefix must match the id pattern")
+    if not args.base or args.base.startswith("-"):
+        raise Refused("--base must name a commit, not an option")
+    if not args.repo.is_absolute() or (args.worktrees is not None and not args.worktrees.is_absolute()):
+        raise Refused("in the controller --repo and --worktrees are absolute paths, as the workers' container "
+                      "sees them")
+    env = hc_env()
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+    token = os.urandom(4).hex()
+    handoff = HANDOFF / f"{args.prefix}-{stamp}-{token}"
+    files = [(f"{ident}.md", task + "\n") for ident, task in work]
+    files.append(("tasks.txt", "".join(f"{ident}\t@{ident}.md\n" for ident, _ in work)))
+    for name, text in files:
+        done = subprocess.run([hc(), "file", "write", str(handoff / name)], input=text, capture_output=True,
+                              text=True, env=env, check=False)
+        if done.returncode != 0:
+            raise Refused("the tasks could not be handed to the workers' container (hc file write failed); "
+                          "no worker was started")
+    argv = [hc(), "run", "--name", f"mfr-start-{token}", "--no-parent", "--cwd", str(HANDOFF), "--timeout",
+            str(START_WAIT_S), "--", sys.executable, "-I", str(Path(__file__).resolve()), "start",
+            "--repo", str(args.repo), "--tasks", str(handoff / "tasks.txt"), "--base", args.base,
+            "--prefix", args.prefix]
+    if args.worktrees is not None:
+        argv += ["--worktrees", str(args.worktrees)]
+    if args.time_limit is not None:
+        argv += ["--time-limit", args.time_limit]
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+
+
 def start(args: argparse.Namespace) -> int:
+    if workers_socket() is not None:
+        return forward_start(args)
     work = tasks(args.tasks)
     limit = time_limit(args.time_limit)
     if not ID.fullmatch(args.prefix):
@@ -468,7 +546,9 @@ def open_notes(name: str) -> str:
 
 def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
-    logs = args.logs.resolve()
+    env = hc_env()
+    logs = args.logs or (Path.home() / "agent-logs" if workers_socket() is not None else Path("agent-logs"))
+    logs = logs.resolve()
     logs.mkdir(parents=True, exist_ok=True)
     briefs = None
     if args.worktrees or args.repo:
@@ -479,14 +559,14 @@ def collect(args: argparse.Namespace) -> int:
     advisor = "absent"
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
-        waited = run([hc(), "wait", name, "--timeout", str(args.timeout), "--json"])
+        waited = run([hc(), "wait", name, "--timeout", str(args.timeout), "--json"], env=env)
         try:
             state = json.loads(waited.stdout or "{}")
         except ValueError:
             state = {}
         if not isinstance(state, dict):
             state = {}
-        read = run([hc(), "read", name])
+        read = run([hc(), "read", name], env=env)
         (logs / f"{name}.log").write_text(read.stdout, encoding="utf-8")
         ok = state.get("ended") is True and state.get("reason") == "exit" and state.get("exit_code") == 0
         # Exit 124 alone could be the worker's own code; the supervisor's line confirms the limit.
@@ -515,6 +595,210 @@ def collect(args: argparse.Namespace) -> int:
     return 1 if bad or (stale and args.strict_decisions) else 0
 
 
+def hc_passthrough(args: argparse.Namespace) -> int:
+    argv = [hc(), *args.hc_argv]
+    os.execvpe(argv[0], argv, hc_env() or dict(os.environ))
+    return 127  # not reached
+
+
+# --- observe: view a terminal with worker-controlled control strings removed ----------------------
+
+STRING_INTRODUCERS = frozenset(b"]P_^X")  # after ESC: OSC, DCS, APC, PM, SOS
+C1_STRINGS = frozenset((0x9D, 0x90, 0x9F, 0x9E, 0x98))  # their single-byte C1 forms
+STRING_LIMIT = 4096  # bytes of an unterminated string dropped before output resumes
+ESC, BEL, CAN, SUB, ST_C1, C1_LEAD = 0x1B, 0x07, 0x18, 0x1A, 0x9C, 0xC2
+
+
+class ControlStringFilter:
+    """Remove every OSC, DCS, APC, PM and SOS string (7-bit, raw C1 and UTF-8-encoded C1 forms) from a
+    terminal byte stream and keep everything else, CSI and SGR included. The state carries across
+    chunks: at most one held byte (an ESC or a UTF-8 lead byte 0xC2) between calls. A string is dropped
+    up to its terminator (BEL, ESC \\, ST, or CAN/SUB, which abort it); one still open after
+    STRING_LIMIT bytes is given up and output resumes, so a lost terminator cannot blank the view."""
+
+    def __init__(self, limit: int = STRING_LIMIT) -> None:
+        self.limit = limit
+        self.held = b""          # ESC or 0xC2 awaiting the next byte
+        self.in_string = False
+        self.string_len = 0
+        self.string_esc = False  # an ESC seen inside a string
+        self.utf8_left = 0       # continuation bytes still expected outside strings
+
+    def feed(self, data: bytes) -> bytes:
+        out = bytearray()
+        for byte in data:
+            self._byte(byte, out)
+        return bytes(out)
+
+    def _open_string(self) -> None:
+        self.in_string, self.string_len, self.string_esc = True, 0, False
+
+    def _byte(self, byte: int, out: bytearray) -> None:
+        if self.in_string:
+            self.string_len += 1
+            if self.string_esc:
+                self.string_esc = False
+                self.in_string = False
+                if byte != 0x5C:  # ESC then anything but \ ends the string and starts a new sequence
+                    self.held = bytes((ESC,))
+                    self._byte(byte, out)
+                return
+            if byte in (BEL, ST_C1, CAN, SUB):
+                self.in_string = False
+            elif byte == ESC:
+                self.string_esc = True
+            elif self.string_len > self.limit:
+                self.in_string = False  # unterminated: give it up; what follows is plain output
+            return
+        if self.held == bytes((ESC,)):
+            self.held = b""
+            if byte in STRING_INTRODUCERS:
+                self._open_string()
+            elif byte == ESC:
+                out.append(ESC)
+                self.held = bytes((ESC,))
+            else:
+                out += bytes((ESC, byte))
+            return
+        if self.held == bytes((C1_LEAD,)):
+            self.held = b""
+            if byte in C1_STRINGS:
+                self._open_string()
+                return
+            out.append(C1_LEAD)
+            self.utf8_left = 0
+            if not 0x80 <= byte <= 0xBF:
+                self._byte(byte, out)
+            else:
+                out.append(byte)
+            return
+        if self.utf8_left and 0x80 <= byte <= 0xBF:
+            self.utf8_left -= 1
+            out.append(byte)
+            return
+        self.utf8_left = 0
+        if byte == ESC:
+            self.held = bytes((ESC,))
+        elif byte == C1_LEAD:
+            self.held = bytes((C1_LEAD,))
+            self.utf8_left = 1
+        elif byte in C1_STRINGS:
+            self._open_string()
+        else:
+            if 0xC3 <= byte <= 0xDF:
+                self.utf8_left = 1
+            elif 0xE0 <= byte <= 0xEF:
+                self.utf8_left = 2
+            elif 0xF0 <= byte <= 0xF4:
+                self.utf8_left = 3
+            out.append(byte)
+
+
+def filtered_pty(argv: list[str], env: dict[str, str]) -> int:
+    """Run argv on a pty of our own and copy its output through ControlStringFilter; the person's keys
+    reach it unchanged (hc attach --observe types nothing and detaches on Ctrl+\\)."""
+    import fcntl
+    import pty
+    import select
+    import termios
+    import tty
+
+    master, slave = pty.openpty()
+    stdin, stdout = sys.stdin.fileno(), sys.stdout.fileno()
+
+    def copy_size(*_: object) -> None:
+        with contextlib.suppress(OSError):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(stdin, termios.TIOCGWINSZ, b"\0" * 8))
+
+    copy_size()
+    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+                             pass_fds=(), close_fds=True)
+    os.close(slave)
+    saved = None
+    with contextlib.suppress(termios.error, OSError):
+        saved = termios.tcgetattr(stdin)
+        tty.setraw(stdin)
+    signal.signal(signal.SIGWINCH, copy_size)
+    keep = ControlStringFilter()
+    sources = [master, stdin]
+    try:
+        while True:
+            try:
+                ready, _, _ = select.select(sources, [], [])
+            except InterruptedError:
+                continue
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                os.write(stdout, keep.feed(data))
+            if stdin in ready:
+                data = os.read(stdin, 1024)
+                if data:
+                    os.write(master, data)
+                else:
+                    sources = [master]  # no more input; the view goes on
+    finally:
+        if saved is not None:
+            termios.tcsetattr(stdin, termios.TCSAFLUSH, saved)
+        os.close(master)
+    return child.wait()
+
+
+def observe(args: argparse.Namespace) -> int:
+    """View-only: with no name, both cores' terminal lists; with one, hc attach --observe through the
+    filter (controller/<name> in this container's own core, any other name in the workers')."""
+    own = {key: value for key, value in os.environ.items() if not key.startswith("HC_")}
+    workers = hc_env() or dict(os.environ)
+    keep = ControlStringFilter()
+    if args.name is None:
+        code = 0
+        for heading, env in (("workers:", workers), ("controller (attach as controller/<name>):", own)):
+            done = subprocess.run([hc(), "ls"], stdin=subprocess.DEVNULL, capture_output=True, env=env, check=False)
+            sys.stdout.buffer.write(heading.encode() + b"\n" + keep.feed(done.stdout))
+            sys.stdout.buffer.flush()
+            code = max(code, done.returncode)
+        return code
+    controller = args.name.startswith("controller/")
+    name = args.name.removeprefix("controller/")
+    if not OBSERVE_NAME.fullmatch(name) or ".." in name or (controller and "/" in name):
+        raise Refused("name one terminal (for example w-1) or nothing to list them")
+    return filtered_pty([hc(), "attach", "--observe", name], own if controller else workers)
+
+
+OBSERVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
+
+
+
+def review(args: argparse.Namespace) -> int:
+    """Fetch the branches of a worker repository into a review clone this user owns."""
+    source = str(args.repo)
+    if not args.repo.is_absolute() or ":" in source:
+        raise Refused("--repo is an absolute path to a worker repository")
+    into = args.into or Path.home() / "review" / args.repo.name
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"})
+
+    def git(*git_args: str) -> subprocess.CompletedProcess[str]:
+        return run(["git", *REVIEW_GIT, *git_args], env=env)
+
+    if not (into / ".git").exists() and git("init", "-q", "-b", "review", str(into)).returncode != 0:
+        raise Refused("the review clone could not be created")
+    fetched = git("-C", str(into), "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules", source,
+                  "+refs/heads/*:refs/remotes/worker/*")
+    if fetched.returncode != 0:
+        raise Refused(f"the fetch from the worker repository failed (exit {fetched.returncode})")
+    refs = git("-C", str(into), "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes/worker/")
+    lines = refs.stdout.splitlines()
+    for line in lines:
+        print(line)
+    print(f"review={into} refs={len(lines)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mfr-agent-workers", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -530,10 +814,17 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--tasks", type=Path, required=True)
     c.add_argument("--prefix", default="w")
     c.add_argument("--timeout", type=int, default=3600)
-    c.add_argument("--logs", type=Path, default=Path("agent-logs"))
+    c.add_argument("--logs", type=Path, help="default: agent-logs, in the controller ~/agent-logs")
     c.add_argument("--repo", type=Path)  # as given to start; --worktrees wins, as there
     c.add_argument("--worktrees", type=Path)
     c.add_argument("--strict-decisions", action="store_true")
+    h = sub.add_parser("hc", help="hc against the workers' core")
+    h.add_argument("hc_argv", nargs=argparse.REMAINDER)
+    o = sub.add_parser("observe", help="view one terminal, its control strings removed, or list both cores")
+    o.add_argument("name", nargs="?")
+    r = sub.add_parser("review", help="fetch a worker repository's branches into a review clone")
+    r.add_argument("--repo", type=Path, required=True)
+    r.add_argument("--into", type=Path)
     v = sub.add_parser("supervise", help="internal: the program hc runs for one worker")
     v.add_argument("--limit", type=int, required=True)
     v.add_argument("--grace", type=int, default=GRACE_S)
@@ -542,6 +833,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "supervise":
             return supervise(args)
+        if args.command == "hc":
+            return hc_passthrough(args)
+        if args.command == "review":
+            return review(args)
+        if args.command == "observe":
+            return observe(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)

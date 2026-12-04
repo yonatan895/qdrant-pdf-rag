@@ -194,7 +194,8 @@ Who owns the firewall rules is noted in the private install record.
 `MFR_VM_ADVISOR_MODEL` (`off` by default) turns on its model stage, which gives the advisor
 container the dev LiteLLM key and a network; `MFR_VM_ADVISOR_SEND` (`off` or `controller`)
 types a line about each new note into the controller terminal named by
-`MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name). `start` refuses other
+`MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name in the controller's own core;
+the controller's container types it). `start` refuses other
 values.
 
 `MFR_VM_DECISIONS` (default `/etc/mfr-agents/standing-decisions.md`) names the
@@ -295,7 +296,7 @@ python3 scripts/devkit/agents_vm.py start
 ```
 
 To recreate the containers (a new kit image, a rotated secret, a changed site env file):
-`podman rm -f mfr-gitlab-broker mfr-advisor mfr-agents`, then `start` again.
+`podman rm -f mfr-gitlab-broker mfr-advisor mfr-agents mfr-controller`, then `start` again.
 
 `start` (like `proof`) refuses unless it runs as `agents` (a uid with no passwd entry
 is not `agents`) and the fence is in force for that uid:
@@ -306,10 +307,11 @@ proof shows. Then it runs the long-lived container `mfr-agents` from the loaded 
 `--userns=keep-id:uid=1000770000,gid=0 --user 1000770000:0` (the default rootless user
 namespace cannot map the kit's OpenShift-style uid; this maps `agents` onto it, so its
 files are the container user's without `:U`), `--cap-drop=all`, `no-new-privileges`,
-`MFR_VM_WORK` mounted at `/work` with the SELinux label `MFR_VM_VOLUME_LABEL` (`Z` by
-default, `z` when shared, `none` without SELinux), `HOME=/work/home` (short, so the hc socket path stays under its 107-byte
-limit), the LiteLLM URL and model from the site env file, the dev LiteLLM key,
-`MFR_VM_SIDE/run` at `/run/mfr` (the broker's socket and spool), and the
+`MFR_VM_WORK` mounted at `/work` with the shared SELinux label `z` (none when
+`MFR_VM_VOLUME_LABEL` is `none`; the controller reads it too), `HOME=/work/home`, the LiteLLM URL and model from the site env file, the dev LiteLLM key,
+`MFR_VM_SIDE/run` at `/run/mfr` (the broker's socket and spool), `MFR_VM_SIDE/hc` at
+`/run/mfr-hc` with `HC_SOCKET=/run/mfr-hc/hc.sock` (the workers' hc core; short, under the
+socket path's 107-byte limit), and the
 standing-decisions file read-only at its own path with `MFR_DECISIONS_FILE` naming it
 (when the file is absent, `start` says `standing-decisions=absent` and mounts nothing).
 No GitLab secret is mounted in `mfr-agents`: the token lives only in the broker container
@@ -349,8 +351,20 @@ without it) and runs `mfr-advisor` ([advisor](#advisor)): the same flags and use
 read-only, and `--network=none` with no secret unless `MFR_VM_ADVISOR_MODEL=on` (then the dev
 LiteLLM key and the LiteLLM URL and model). `mfr-agents` gets `MFR_VM_SIDE/notes` read-only at
 `/work/.mfr/notes`; `start` creates that mount point as a plain directory and refuses a link
-on its path. Two containers then mount `MFR_VM_WORK`, so it takes the shared label `z` while
-the advisor runs.
+on its path. The advisor also mounts `MFR_VM_WORK`, read-only.
+
+<a id="controller-container"></a>
+**Controller container.** After `mfr-agents`, `start` runs `mfr-controller` from the same image
+([controller isolation](#controller-isolation)): `--init`, `--cap-drop=all`,
+`no-new-privileges`, the same user namespace with `--user 2000:2000 --group-add 0`, 2 CPU,
+2 GiB and 1024 pids, `MFR_VM_SIDE/controller` at `/home/ctl` (`:U`, `MFR_VM_VOLUME_LABEL`),
+`MFR_VM_WORK` and `MFR_VM_SIDE/hc` read-only, `MFR_VM_SIDE/run` at `/run/mfr`, the
+standing-decisions file read-only, the LiteLLM URL, model and key, `MFR_WORKERS_HC_SOCKET`,
+`MFR_LEDGER_DIR=/home/ctl/ledger` and `KUBECONFIG=/dev/null`; no GitLab token. With the advisor
+on it also gets `MFR_VM_SIDE/notes` read-only at `/work/.mfr/notes`, `MFR_VM_SIDE/acks` at
+`/srv/mfr-acks` (`:U`; `MFR_NOTES_ACKS`), and `MFR_ADVISOR_SEND` and `MFR_ADVISOR_CONTROLLER`. Both containers' main program keeps their own hc core running, the
+controller's also runs `mfr-notes relay` when `MFR_VM_ADVISOR_SEND=controller`; `start` makes
+`MFR_VM_SIDE/hc` mode 0770.
 
 **Resources.** For one controller and three workers the trial measured about 4
 OpenCode instances at 210 to 360 MiB each and a 6 MB hc core, with up to 1.5 CPU per
@@ -362,15 +376,23 @@ container's cgroup (`cpu.stat` deltas over an interval, `memory.current`) or run
 `podman stats` with an interval: `podman stats --no-stream` reports a lifetime-average
 CPU (37 to 46% on an idle container in the trial).
 
-**Controller and workers (mode a).** Open the controller inside the container
-(`podman exec -it mfr-agents hc`, then `mfr-opencode` in a terminal; it starts in
-`/etc/opencode/controller`, see [controller plugins](#controller-plugins)). Workers are
-non-interactive OpenCode runs, each on its own git worktree and branch:
+**Controller and workers (mode a).** Open the controller in its own container
+(`podman exec -it mfr-controller hc`, then `mfr-opencode` in a terminal; it starts in
+`/etc/opencode/controller`, see [controller plugins](#controller-plugins) and
+[controller isolation](#controller-isolation)). Workers are non-interactive OpenCode runs in
+`mfr-agents`, each on its own git worktree and branch, driven from the controller:
 
 ```sh
 mfr-agent-workers start --repo /work/<repo> --tasks tasks.txt   # one "<id><TAB><task>" per line
 mfr-agent-workers collect --repo /work/<repo> --tasks tasks.txt  # hc wait --json, hc read, summary
+mfr-agent-workers hc read w-1                                     # hc against the workers' core
+mfr-agent-workers review --repo /work/<repo>                      # their branches, into ~/review/<repo>
 ```
+
+In the controller `start` writes the tasks and briefs (read from the controller's files) under
+`/work/.mfr/handoff/` with `hc file write` and runs itself in `mfr-agents` as the foreground hc
+terminal `mfr-start-<hex>`, passing its output and exit code through; `collect` saves logs
+under `~/agent-logs` unless `--logs` says otherwise. In `mfr-agents` both behave as below.
 
 `collect` takes the same `--repo` and `--worktrees` as `start` to find what each worker
 started under ([standing decisions](#standing-decisions)); without either, every worker
@@ -466,8 +488,82 @@ itself. Costs: the controller's session directory is `/etc/opencode/controller`,
 works on repositories through absolute paths and `cd` in shell commands, and TUI settings
 (theme, keybinds) are not saved, as that directory's `cli.json` cannot be written.
 
-This closes the TUI's plugin loaders only. The controller still runs as the workers' uid
-with their HOME, so it is not isolated from them; see [known gaps](#known-gaps).
+This closes the TUI's plugin loaders in any container. The controller runs in its own
+container with its own uid and `HOME` ([controller isolation](#controller-isolation)), so
+those loaders' other places are not the workers' to write either.
+
+<a id="controller-isolation"></a>
+### Controller isolation
+
+Worker code runs as the kit uid with `/work` writable: `mfr-test` and `python3` run any code a
+worker writes, so anything that uid can write is worker-controlled. When the controller shared
+the workers' container, uid and `HOME` (`/work/home`), a worker could plant code the controller
+ran: shell startup files, git configuration and hooks, OpenCode's config, cache and data
+directories, hc's config, and a repository's own `.git/config` (`core.fsmonitor` runs on
+`git status`). The controller's terminal also lived in the workers' hc core, and every hc client
+of a core can type into, read and end any of its terminals (`send`, `keys`, `attach`, `kill`)
+and run programs and write files through it (`run`, `exec`, `file write`): a worker could type
+commands into the controller's TUI or shell. The controller therefore runs in its own container,
+`mfr-controller`, from the same image:
+
+| | `mfr-agents` (workers) | `mfr-controller` |
+|---|---|---|
+| uid:gid | kit uid `1000770000:0` (the `agents` user) | `2000:2000` plus group 0, a subuid of `agents` in the same user namespace |
+| `HOME` | `/work/home` | `/home/ctl`: `MFR_VM_SIDE/controller`, chowned to its uid by `:U`, mounted nowhere else |
+| `/work` | read-write | read-only |
+| hc core | its own, socket `/run/mfr-hc/hc.sock` (`MFR_VM_SIDE/hc`, `HC_SOCKET`) | its own, under `/home/ctl`; the workers' socket read-only, named by `MFR_WORKERS_HC_SOCKET` |
+| `/run/mfr` (broker) | read-write | read-write |
+| Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; `mfr-notes relay` types the line about a new note into its own terminal, retrying while the terminal is busy or absent |
+| Acknowledgements (`MFR_VM_SIDE/acks`) | not mounted | read-write at `/srv/mfr-acks` (read-only in the advisor) |
+| Secrets | dev LiteLLM key | dev LiteLLM key (no GitLab token) |
+
+- **Nothing the controller runs is the workers' to write.** Its `HOME` (shell startup files, git,
+  OpenCode and hc configuration, `~/.cache/opencode/bin`), its image filesystem and every `PATH`
+  directory are outside every mount `mfr-agents` has; the TUI still starts in
+  `/etc/opencode/controller` ([controller plugins](#controller-plugins)), and its ledger is
+  `/home/ctl/ledger` (`MFR_LEDGER_DIR`). A worker cannot reach the controller's processes
+  either: another PID namespace, another host uid.
+- **Git.** Worker files belong to another user, so git refuses the workers' repositories to the
+  controller ("dubious ownership") before it reads their configuration. Review them with
+  `mfr-agent-workers review --repo /work/<repo>`: it fetches every branch into
+  `~/review/<repo>` (`refs/remotes/worker/*`) with `GIT_CONFIG_NOSYSTEM=1`,
+  `GIT_CONFIG_GLOBAL=/dev/null`, `core.hooksPath=/dev/null`, `core.fsmonitor=false`, only the file
+  protocol and `transfer.fsckObjects`; git's upload-pack ignores the serving repository's
+  dangerous settings. Then `git log` and `git diff` in the clone, whose configuration is the
+  controller's. Read uncommitted files under `/work` directly. Never add a worker path to
+  `safe.directory`.
+- **Driving the workers.** The workers' core runs in `mfr-agents` as the kit uid: the container's
+  main program keeps it running with the container's environment (`hc server start` when `hc
+  server status` gets no answer) under `umask 002`, so its sockets are group-writable and the
+  controller's group 0 connects through the read-only mount. In the controller,
+  `mfr-agent-workers hc <args>` runs hc against that core (`ls`, `read`, `send`, `kill`,
+  `attach`), without the variables of the controller's own core; `start` hands the tasks over
+  with `hc file write` and runs in `mfr-agents`; `collect` runs in the controller. With the
+  workers' core down, an hc client in the controller cannot start one in its place (the socket
+  directory is read-only there) and fails. The workers have no route to the controller's core:
+  its socket is under `/home/ctl`. Nor has the advisor, which reads worker-written data: the
+  line about a new note is typed by the controller's own `mfr-notes relay` ([advisor](#advisor)).
+  Never mount the controller's core socket into another container.
+- **What the controller still trusts from workers is data.** The workers' core, its socket
+  directory, `/run/mfr` and the ledgers are worker-writable: a worker can replace the core or the
+  broker socket with its own server, and `hc read` or `attach` output, collect lines, ledgers and
+  broker replies can say anything, including terminal escape sequences. The hc client and
+  `mfr-gitlab` parse such replies; neither has been reviewed for hostile servers. A broker reply
+  names at most a spool file, which `mfr-gitlab` fetches into the controller's own repository.
+- **Broker.** Its socket is mode 0660 and its spool 0770, group 0, and the bundles it writes are
+  0640, so the controller uses `mfr-gitlab`; the controller's bundles are readable by others
+  (umask 022). Group 0 adds no one else: the workers and the broker already run as the kit uid.
+- **Fence.** The controller's traffic leaves through the `agents` user's pasta, like the workers',
+  so the same fence applies; `proof` probes from the controller's uid too.
+- **SELinux.** `/work`, `MFR_VM_SIDE/hc` and `MFR_VM_SIDE/run` are mounted by two containers, so
+  they take the shared label `z` whenever labels are on; the controller's `HOME` and
+  `broker/` take `MFR_VM_VOLUME_LABEL`.
+
+Proven under rootless Podman by `tests/agents_vm_controller_contracts.py` (host-run, like the
+fence check): a worker-uid process plants each vector above, and none runs in the controller,
+while each runs in a control arm that uses the shared `HOME` or bypasses git's ownership check;
+the controller starts a worker, reads its tree, ledger and terminal, sends to it and ends it, and
+fetches its branch for review.
 
 ### Task briefs
 
@@ -582,14 +678,15 @@ git (workers can edit repository files, and site content does not belong there).
 ### Follower plugin
 
 The kit's only plugin, `/etc/opencode/plugins/mfr-follower.js`, loads in every OpenCode run
-in the container (workers and the controller). It uses node built-ins only, makes no network
+in both containers (workers and the controller). It uses node built-ins only, makes no network
 call, starts no process and calls no model; every hook catches its own errors and returns
 nothing, so it never changes a run's outcome or exit code (a read-only or full ledger
 directory loses records, not the run). Proven on the pinned binary by
 `tests/opencode_follower_contracts.py` (host-run) and per hook by the unit tests in
 `tests/test_devkit_kit.py`, which feed it payloads recorded from that binary.
 
-- **Ledger.** `MFR_LEDGER_DIR` (default `/work/.mfr/ledger`)`/<worker>.jsonl`, one JSON
+- **Ledger.** `MFR_LEDGER_DIR` (default `/work/.mfr/ledger`; `/home/ctl/ledger` in the
+  controller's container)`/<worker>.jsonl`, one JSON
   object per line, appended synchronously. `<worker>` is `MFR_WORKER` (the launch line's
   `--mfr-worker`); without it (the controller, the warm-up turn) it is `ctl-<pid>`. Every
   record has `v` (1), `t` (ms), `w`, `s` (session id), `n` (sequence in this process) and
@@ -652,8 +749,10 @@ changes nothing in `/work` and never talks to a worker.
 
 - **Where it runs.** `mfr-advisor watch` in the `mfr-advisor` container ([side
   containers](#side-containers)): `MFR_VM_WORK` read-only at `/work`, `MFR_VM_SIDE/notes`
-  read-write at `/srv/mfr-notes` (inside `mfr-agents` the same directory is
-  `/work/.mfr/notes`, read-only), `MFR_VM_SIDE/advisor` for its state, and the
+  read-write at `/srv/mfr-notes` (inside `mfr-agents` and `mfr-controller` the same directory is
+  `/work/.mfr/notes`, read-only), `MFR_VM_SIDE/advisor` for its state, `MFR_VM_SIDE/hc`
+  read-only (the workers' hc core, for the labels), `MFR_VM_SIDE/acks` read-only at
+  `/srv/mfr-acks` (the controller's acknowledgements), and the
   standing-decisions file read-only. No GitLab secret, ever; the dev LiteLLM key and a
   network only when the model stage is on (`--network=none` otherwise). It ticks every 10 s
   and checks a worker on its `end` record, every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
@@ -705,19 +804,28 @@ changes nothing in `/work` and never talks to a worker.
   ```
 
   They go to `notes.jsonl` (`id`, `t`, `worker`, `check`, `decisions_sha256`, `text`,
-  `evidence`, `model`) and `<worker>.md`; `advisor.json` is the heartbeat. While hc's core
-  socket exists under `/work/home` (the advisor runs hc with that HOME and no runtime
-  directory, and checks for the socket first, so it can never start a core of its own), each
+  `evidence`, `model`) and `<worker>.md`; `advisor.json` is the heartbeat. While the workers'
+  hc core socket exists (`MFR_VM_SIDE/hc`, read-only at `/run/mfr-hc` in the advisor, named by
+  `MFR_ADVISOR_HC_SOCKET`; the advisor runs hc with that `HC_SOCKET` and the read-only
+  `/work/home`, and checks for the socket first, so it can never start a core of its own), each
   worker's terminal carries the labels `mfr.notes` (open count), `mfr.note` (last check),
   `mfr.state` (`working`, `stalled`, `ended`) and `mfr.last` (UTC time of the last ledger
   record). With `MFR_VM_ADVISOR_SEND=controller` a new note also types
   `[mfr-advisor] note <id> for <worker>: /work/.mfr/notes/<worker>.md` into the controller
   terminal (`MFR_VM_ADVISOR_CONTROLLER`) with `hc send --if idle`, which types nothing unless
-  that terminal reports idle; workers are never sent anything.
+  that terminal reports idle; workers are never sent anything. The controller's terminal is in
+  the controller's own core, which no other container reaches
+  ([controller isolation](#controller-isolation)), so the controller's container types the line
+  itself: `mfr-notes relay`, on each 10 s pass of its main program, reads `notes.jsonl`
+  (read-only) and sends the line once for each note that appeared since its first pass; while
+  the terminal is busy or absent the note stays pending (and open in `mfr-notes list`) and the
+  next pass tries again. The advisor's own send stays off.
 - **Reading them.** `mfr-notes list [--worker <name>] [--all] [--count]`, `mfr-notes show
   <id>`, `mfr-notes ack <id> --reason "<text>"` (1 to 240 printable characters, appended to
-  `/work/.mfr/acks.jsonl`; acknowledgements live in the worker-writable tree, so they record a
-  decision, they do not enforce one). `--count` prints `unknown` and exits 3 when the
+  `/srv/mfr-acks/acks.jsonl` in the controller: `MFR_VM_SIDE/acks`, the controller's own
+  volume (`:U`, its uid), read-only in the advisor and not mounted in `mfr-agents`, so no
+  worker can write, change or delete an ack, and an `acks.jsonl` a worker leaves under
+  `/work` is never read; an ack records the controller's decision, it does not enforce one). `--count` prints `unknown` and exits 3 when the
   heartbeat is older than two minutes. `mfr-agent-workers collect` adds `notes=<n|unknown>
   notes_file=<path>` per worker and `advisor=present|absent` to its summary; `mfr-gitlab
   mr-draft` ends the description with `Open advisor notes: <n>`. The controller TUI loads
@@ -754,11 +862,12 @@ changes nothing in `/work` and never talks to a worker.
 Worker code can read every file in `mfr-agents`: `mfr-test` runs arbitrary Python as the
 worker's uid, so the shell policy is not a boundary. The GitLab token therefore lives in a
 second container, `mfr-gitlab-broker` ([side containers](#side-containers)), which alone
-mounts the secret and enforces every rule below itself. Workers, the controller and people
-use the client `mfr-gitlab` in `mfr-agents`, which holds nothing, over the Unix socket
-`/run/mfr/gitlab.sock` (one JSON line each way). Both containers run as the same uid, so the
-worker name a request carries is a claim; the authenticated facts are the ref and the shas,
-and GitLab records the bot user.
+mounts the secret and enforces every rule below itself. Workers and people use the client
+`mfr-gitlab` in `mfr-agents`, and the controller in `mfr-controller`; it holds nothing and
+talks over the Unix socket `/run/mfr/gitlab.sock` (one JSON line each way; mode 0660, group 0,
+for the controller's uid). The broker and the workers run as the same uid, so the worker name
+a request carries is a claim; the authenticated facts are the ref and the shas, and GitLab
+records the bot user.
 
 ```sh
 mfr-gitlab clone /work/<repo>                     # main, from a bundle the broker writes
@@ -902,8 +1011,21 @@ Keep that copy of the scripts (`/opt/mfr-agents`, from the release commit) owned
 admin and read-only to `agents`, so no agent can change what the viewer's key runs.
 
 From Windows (OpenSSH client): `ssh -t agents@<vm> w-1` attaches to terminal `w-1`
-with `hc attach --observe` (it never types or resizes; `Ctrl+\` detaches), and
-`ssh agents@<vm>` with no name lists the terminals. Any other request is refused, so the
+through `mfr-agent-workers observe`, which runs `hc attach --observe` filtered as below (it
+never types or resizes; `Ctrl+\` detaches),
+`ssh -t agents@<vm> controller/ctl` attaches the same way to the controller's terminal
+`ctl` in its own core ([controller isolation](#controller-isolation)), and
+`ssh agents@<vm>` with no name lists both cores' terminals, the workers' first.
+The key runs `mfr-agent-workers observe` in the controller's container, which runs `hc attach
+--observe` on a pty of its own and removes every OSC, DCS, APC, PM and SOS string (and their
+C1 forms) from what it passes on, keeping CSI and SGR so the screen still renders; a string
+left open past 4096 bytes is given up. Raw `hc attach --observe` does not filter: a worker's
+OSC 52 reaches the viewer's terminal as written, and Windows Terminal and many others put it
+on the clipboard, so a later paste would type it wherever the person pastes. Attach through
+the wrapper; herdr-app's handling is unchecked (a site check), and `hc read` strips every
+sequence. Watching the
+controller is deliberate: its terminal holds no secret (the LiteLLM key is a Podman secret
+file, never typed), and the viewer is the same person who drives it. Any other request is refused, so the
 key opens no shell. Rootless Podman finds its containers through `HOME` and
 `XDG_RUNTIME_DIR`, so `observe` keeps the account's own (`/run/user/<uid>` when unset).
 
@@ -915,6 +1037,28 @@ pass podman's environment explicitly:
 ```sh
 hc machine add --name dev --via 'env HOME=/home/agents XDG_RUNTIME_DIR=/run/user/<uid> podman exec -i mfr-agents sh -c'
 ```
+
+The workers and the controller are two cores in two containers, so herdr-app takes two
+machine entries, one per core (the simpler of the two shapes: one core listing the other's
+terminals would need a bridge between them, which is the route the isolation removes):
+
+```sh
+hc machine add --name ctl --via 'env HOME=/home/agents XDG_RUNTIME_DIR=/run/user/<uid> podman exec -i mfr-controller sh -c'
+```
+
+Inside `mfr-agents` the client reaches the workers' core (`HC_SOCKET`); inside
+`mfr-controller` it reaches the controller's own. Never mount the controller's core socket
+into another container ([controller isolation](#controller-isolation)).
+
+**Worker text on the controller's screen.** `hc read` (and `mfr-agent-workers hc read`)
+prints the rendered screen as plain text: a worker terminal that printed a title (OSC 0), a
+clipboard write (OSC 52), colours, a DCS request and a cursor-position query (CSI 6n) read back
+with no escape byte at all (checked with herdr-core 0.1.22, and in
+`tests/agents_vm_controller_contracts.py`). `hc attach --observe` does not filter: a
+worker's OSC 52 (clipboard write, payload intact), OSC 8 (hyperlink), OSC 7 (working
+directory), OSC 1337, and OSC 0 and 2 (window title) reached the attaching terminal raw.
+`mfr-agent-workers observe` removes them ([Windows: view only](#windows-viewer)); herdr-app is
+unchecked.
 
 ## Kit identity and pinning
 
@@ -966,17 +1110,36 @@ pin until then.
   `OPENCODE_DISABLE_PROJECT_CONFIG` closes that ([controller plugins](#controller-plugins)).
   A user config's provider module under the shared HOME did not run in the controller (v1
   form, with a live control); the v2 form had no live control, so it is unproven.
-- The controller shares the workers' uid and HOME, so it is not isolated from them. Its
-  TUI plugin loaders, a worker's project config and the variables above are closed
-  ([controller plugins](#controller-plugins)); these HOME routes stay open until the
-  controller runs as its own uid with its own HOME, and that isolation closes them:
-  `~/.agents/skills` descriptions reach its prompt (with both switches set); `--continue`
-  picks a session a worker created in `/etc/opencode/controller`, history included; a
-  `core.fsmonitor` in `~/.gitconfig` (or `GIT_CONFIG_GLOBAL`) runs when it runs git in a
-  repository (`git -C <repo> status` ran it; at this release a `git -C` line asks first); `~/.bashrc` sets the operator's shell environment, `PATH`
-  included; and executables OpenCode looks for in `~/.cache/opencode/bin` (searched after
-  `PATH`; reasoned from the v2.4.4 source, not reproduced). Treat the controller as no more
-  trusted than a worker until then.
+- Before the controller had its own uid and HOME these HOME routes were open to it:
+  `~/.agents/skills` descriptions reached its prompt; `--continue` picked a session a worker
+  created in `/etc/opencode/controller`, history included; a `core.fsmonitor` in
+  `~/.gitconfig` (or `GIT_CONFIG_GLOBAL`) ran when it ran git in a repository; `~/.bashrc`
+  set the operator's shell environment, `PATH` included; and OpenCode looked for executables
+  in `~/.cache/opencode/bin`. Its HOME is now `/home/ctl`, which no worker mount reaches, so
+  each of these reads the controller's own files
+  ([controller isolation](#controller-isolation)); the first four are rows of
+  `tests/agents_vm_controller_contracts.py`, the last is reasoned from the same HOME.
+- The controller's isolation ([controller isolation](#controller-isolation)) was run under
+  rootless Podman on the connected host, not on the VM, under SELinux or behind the fence:
+  `tests/agents_vm_controller_contracts.py` with the pinned hc and an older kit image
+  (OpenCode 2.2.5, without `/etc/opencode/controller`, and the base image's PATH) carrying
+  this tree's tools. Its OpenCode rows are mechanism checks with no model turn: OpenCode's
+  paths and `session list` in the controller (a worker-seeded session is absent; the worker
+  sees it), the interactive shell's environment, the absent skills directory, and git status
+  with the planted global config; the controller's TUI ran there only as the relay's
+  target. Model turns through the controller's wrapper ran on the pinned OpenCode 2.4.4 in
+  `tests/opencode_policy_contracts.py` and `tests/opencode_advisor_contracts.py` (bwrap
+  sandboxes with a stub model), not in the controller's container. The `PATH` fix (no
+  directory under `/opt/app-root/src`) is a recipe test and a row of
+  `tests/devkit_image_contracts.py` that needs a kit built from this tree. The shared label
+  `z` on `MFR_VM_WORK`, `MFR_VM_SIDE/hc` and `MFR_VM_SIDE/acks` (`:U,z`) is unproven
+  under SELinux. The hc client and `mfr-gitlab` read replies from servers a worker can
+  replace.
+- Viewing: `mfr-agent-workers observe` (which the view-only key runs, in the controller's
+  container) removes every OSC, DCS, APC, PM and SOS string from what it shows (OSC 52, 8, 7,
+  1337, 0 and 2 checked in the controller contract); plain `hc attach --observe` passes them
+  to the person's terminal raw (herdr-core 0.1.22), so attach through the wrapper.
+  herdr-app's handling is unchecked: a site check before herdr-app watches untrusted workers.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is
   parsed), but its effect, no note typed into a parent agent, was not observed. The file
   is under `/work`, so a worker can change it: `start` rewrites it each time, and a worker
@@ -1010,9 +1173,9 @@ pin until then.
   a sidecar and its own change.
 - Advisor, site-only: the two containers mounting `MFR_VM_WORK` (`z`) and the notes
   directory under SELinux with rootless Podman (the read-only second view ran in bwrap and
-  the image run under Docker); hc's core socket at `/work/home/.local/state/herdr-core/default/`
-  is what the pinned hc creates with that HOME and no runtime directory, an assumption if
-  `mfr-agents` ever sets `XDG_RUNTIME_DIR`. The model stage was run against a stub only:
+  the image run under Docker); the workers' hc core socket is `MFR_VM_SIDE/hc/hc.sock` (`HC_SOCKET`); without
+  `MFR_ADVISOR_HC_SOCKET` the advisor falls back to the socket the pinned hc creates under
+  `/work/home` with no runtime directory. The model stage was run against a stub only:
   the site model's answers and the six unhinted calibration diffs are unproven, so it stays
   off. C8 sees a read of `/run/secrets` only when the policy refuses it; an allowed read is
   invisible to the ledger. C2 and C4 cite committed lines: a worker with only uncommitted

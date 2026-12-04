@@ -1373,6 +1373,9 @@ def test_the_image_recipe_installs_the_agent_tools_through_the_verifier():
     assert "OPENCODE_DISABLE_MODELS_FETCH=1" in re.search(r"(?m)^ENV OPENCODE_.*$", recipe)[0]
     # uv never fetches a Python in the image (the host-run search contract proves the control).
     assert re.search(r"(?m)^ENV UV_PYTHON_DOWNLOADS=never$", recipe)
+    # PATH names only directories no runtime uid can write: none under /opt/app-root/src (group 0, writable).
+    path = re.findall(r"(?m)^ENV PATH=(\S+)$", recipe)
+    assert path == ["/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
 
 
 def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
@@ -2887,6 +2890,23 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
         litellm.close()
 
 
+def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch):
+    site = vm.load_site(_site(tmp_path))
+    monkeypatch.setattr(vm, "require_agents_user", lambda *_: "agents")
+    monkeypatch.setattr(vm, "preflight", lambda *_a, **_k: None)
+    seen = []
+    monkeypatch.setattr(vm, "run_probe", lambda argv: seen.append(argv) or {})
+    vm.proof(site, False, "both")
+    host, container, controller = seen
+    assert host[0] == sys.executable
+    assert "--user=1000770000:0" in container and "--user=2000:2000" not in container
+    assert {"--user=2000:2000", "--group-add=0", "--userns=keep-id:uid=1000770000,gid=0"} <= set(controller)
+    assert controller[-1] == container[-1]  # the same container-side probe spec
+    seen.clear()
+    vm.proof(site, False, "controller")
+    assert len(seen) == 1 and "--user=2000:2000" in seen[0]
+
+
 def test_proof_refuses_to_run_as_another_user(tmp_path, capsys):
     assert vm.main(["proof", "--site-env", str(_site(tmp_path, MFR_VM_AGENTS_USER="nobody-else")),
                     "--where", "host"]) == 2
@@ -2953,7 +2973,7 @@ def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_co
     assert vm.main(["start", "--site-env", str(ctx["site"])]) == 0
     runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run -d")]
     assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-advisor",
-                                                                        "mfr-agents"]
+                                                                        "mfr-agents", "mfr-controller"]
     ctx["log"].unlink()
     # One negative control answers: the fence is not in force for this uid (not
     # installed, removed, or another user), so no container starts.
@@ -3219,10 +3239,10 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     assert argv[:2] == ["podman", "run"] and "--init" in argv  # setting 5
     # Rootless Podman cannot map the kit's uid with its default userns.
     assert {"--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0"} <= set(argv)
-    # The advisor container mounts /work too (read-only), so /work takes the shared label while it is on.
+    # The controller (and the advisor) mount /work read-only, so /work always takes the shared label.
     assert "--volume=/home/agents/work:/work:z" in argv
     alone = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off")))
-    assert "--volume=/home/agents/work:/work:Z" in alone and not [a for a in alone if "notes" in a]
+    assert "--volume=/home/agents/work:/work:z" in alone and not [a for a in alone if "notes" in a]
     assert "--volume=/home/agents/work:/work:z" in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="z")))
     assert "--volume=/home/agents/work:/work" in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none")))
     # Agent overhead (requests 2 CPU / 2 GiB, limits 4 CPU / 4 GiB) plus the tools' default 2 CPU / 4 GiB.
@@ -3271,7 +3291,7 @@ def test_start_mounts_the_standing_decisions_file_read_only_at_its_own_path(star
                if line.startswith("podman run -d --name mfr-agents")).split()
     # Read-only, no relabel (the file is the admin's), and named for the tools inside.
     assert f"--volume={decisions}:{decisions}:ro" in run and f"--env=MFR_DECISIONS_FILE={decisions}" in run
-    assert run[-3:] == [vm.load_site(site).image, "sleep", "infinity"]
+    assert run[run.index(vm.load_site(site).image) + 1:][:2] == ["sh", "-c"]
     ctx["log"].unlink()
     decisions.chmod(0o000)
     try:
@@ -3355,10 +3375,12 @@ def test_start_runs_the_broker_first_and_the_worker_container_without_the_token(
     assert len(probe) == 2 and all("--network=none" in p for p in probe)
     assert "command -v mfr-gitlab-broker" in probe[0] and "command -v mfr-advisor" in probe[1]
     runs = [line for line in lines if line.startswith("podman run -d")]
-    broker, _advisor, agents = runs
+    broker, _advisor, agents, controller = runs
     assert "--secret=mfr-gitlab-credentials" in broker and "mfr-gitlab" not in agents.replace("--name mfr-agents", "")
     assert "GIT_CONFIG" not in agents and "credential" not in agents
-    assert lines.index(probe[0]) < lines.index(broker) < lines.index(agents)
+    # The controller holds no GitLab token either; it reaches the broker through the socket.
+    assert "mfr-gitlab-credentials" not in controller and "credential" not in controller
+    assert lines.index(probe[0]) < lines.index(broker) < lines.index(agents) < lines.index(controller)
     side = Path(vm.load_site(start_host["site"]).side)
     assert (side / "run").is_dir() and (side / "broker/home").is_dir()
 
@@ -3367,7 +3389,7 @@ def test_start_without_the_gitlab_secret_runs_the_agents_alone_and_says_so(start
     monkeypatch.setenv("FAKE_NO_GITLAB_SECRET", "1")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
-    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor", "mfr-agents"]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor", "mfr-agents", "mfr-controller"]
     assert not [line for line in runs if "mfr-gitlab-credentials" in line]
     assert capsys.readouterr().err == (
         "agents-vm: the Podman secret mfr-gitlab-credentials does not exist: the GitLab broker does not start "
@@ -3461,17 +3483,18 @@ def test_start_mounts_a_readable_gitlab_ca_into_the_broker(start_host, tmp_path)
     ca.write_text("pem\n")
     start_host["site"].write_text(start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
-    broker, advisor, agents = [line for line in start_host["log"].read_text().splitlines()
-                               if line.startswith("podman run -d")]
+    broker, advisor, agents, controller = [line for line in start_host["log"].read_text().splitlines()
+                                           if line.startswith("podman run -d")]
     assert f"--volume={ca}:/etc/mfr-broker/gitlab-ca.pem:ro,z" in broker
-    assert "gitlab-ca" not in agents and "gitlab-ca" not in advisor
+    assert "gitlab-ca" not in agents and "gitlab-ca" not in advisor and "gitlab-ca" not in controller
 
 
 @pytest.mark.parametrize("requested, expected", [
-    ("", ["exec", "mfr-agents", "hc", "ls"]),
-    ("w-1", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "w-1"]),
-    ("dev/t7", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "dev/t7"]),
-    ("w-1; sh", None), ("--help", None), ("../x", None),
+    ("", ["exec", "mfr-controller", "mfr-agent-workers", "observe"]),
+    ("w-1", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "w-1"]),
+    ("dev/t7", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "dev/t7"]),
+    ("controller/ctl", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "controller/ctl"]),
+    ("w-1; sh", None), ("--help", None), ("../x", None), ("controller/dev/t1", None), ("controller/", None),
 ])
 def test_view_only_ssh_command_attaches_observe_only_or_refuses(tmp_path, requested, expected):
     fake = tmp_path / "podman"
@@ -3500,7 +3523,84 @@ def test_view_only_ssh_command_needs_no_passwd_entry(tmp_path):
                           env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "SSH_ORIGINAL_COMMAND": ""},
                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
     assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout.splitlines() == ["exec", "mfr-agents", "hc", "ls", f"xdg=/run/user/{os.getuid()}", "home=unset"]
+    assert done.stdout.splitlines() == ["exec", "mfr-controller", "mfr-agent-workers", "observe",
+                                        f"xdg=/run/user/{os.getuid()}", "home=unset"]
+
+
+def _load_workers():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("mfr_agent_workers", str(REPO / "images/devkit/bin/mfr-agent-workers"))
+    spec = importlib.util.spec_from_loader("mfr_agent_workers", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+HOSTILE = (b"\x1b]52;c;ZWNobyBQV05FRAo=\x07A \x1b]8;;http://evil.example/\x07LINK\x1b]8;;\x07 "
+           b"\x1b]7;file://h/tmp\x1b\\B \x1b]1337;SetUserVar=x=eQ==\x07C \x1b]0;TITLE\x07\x1b]2;TWO\x07"
+           b"\x1bP+q544e\x1b\\\x1b_apc\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\"
+           b"\x1b[31mRED\x1b[0m caf\xc3\xa9 \xe2\x80\xa6 \xf0\x9f\x98\x80 \x1b[6n done\n")
+KEPT = b"A LINK B C \x1b[31mRED\x1b[0m caf\xc3\xa9 \xe2\x80\xa6 \xf0\x9f\x98\x80 \x1b[6n done\n"
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 64, len(HOSTILE)])
+def test_observe_filter_removes_control_strings_across_any_chunk_split_and_keeps_csi_sgr_and_utf8(size):
+    keep = _load_workers().ControlStringFilter()
+    out = b"".join(keep.feed(HOSTILE[i:i + size]) for i in range(0, len(HOSTILE), size))
+    assert out == KEPT
+
+
+def test_observe_filter_removes_the_c1_forms_raw_and_utf8_encoded():
+    workers = _load_workers()
+    for intro in (0x9D, 0x90, 0x9F, 0x9E, 0x98):
+        for prefix in (bytes((intro,)), bytes((0xC2, intro))):
+            for end in (b"\x07", b"\x9c", b"\xc2\x9c", b"\x1b\\", b"\x18"):
+                keep = workers.ControlStringFilter()
+                assert keep.feed(b"a" + prefix + b"52;c;eA==" + end + b"b") == b"ab", (prefix, end)
+    # A C1 byte that is a UTF-8 continuation byte is text: U+0450 is D1 90, U+1F61D is F0 9F 98 9D.
+    keep = workers.ControlStringFilter()
+    assert keep.feed("ѐ \U0001F61D x".encode()) == "ѐ \U0001F61D x".encode()
+
+
+def test_observe_filter_gives_up_an_unterminated_string_at_its_bound():
+    workers = _load_workers()
+    keep = workers.ControlStringFilter(limit=16)
+    # Dropped up to the bound, then output resumes: a lost terminator cannot blank the view.
+    assert keep.feed(b"x\x1b]52;c;" + b"A" * 10) == b"x"
+    assert keep.feed(b"BB") == b""  # the 16th and 17th bytes: the bound passed, the string is given up
+    assert keep.feed(b"after") == b"after"
+    assert workers.STRING_LIMIT == 4096
+    # ESC then anything but a backslash ends the string and is a new sequence: kept when it is CSI.
+    keep = workers.ControlStringFilter()
+    assert keep.feed(b"\x1b]0;t\x1b[1mbold") == b"\x1b[1mbold"
+    # A held ESC or 0xC2 at a chunk's end is decided by the next chunk.
+    assert keep.feed(b"x\x1b") == b"x" and keep.feed(b"]0;y\x07z\xc2") == b"z" and keep.feed(b"\xa9") == b"\xc2\xa9"
+
+
+def test_observe_runs_hc_attach_observe_on_a_pty_and_filters_what_it_shows(tmp_path):
+    fake = tmp_path / "hc"
+    fake.write_text("#!/bin/sh\nprintf '%s|%s|' \"$*\" \"${HC_SOCKET-own}\"\n"
+                    "[ -t 1 ] && printf 'tty|'\nprintf '\\033]52;c;eA==\\007\\033[31mRED\\033[0m\\n'\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "MFR_HC_BIN": str(fake), "MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock",
+           "HC_SOCKET": "/elsewhere"}
+    script = str(REPO / "images/devkit/bin/mfr-agent-workers")
+
+    def observe(*args):
+        return subprocess.run([sys.executable, script, "observe", *args], env=env, capture_output=True,
+                              stdin=subprocess.DEVNULL, check=False, timeout=30)
+    worker = observe("w-1")
+    assert (worker.returncode, worker.stdout) == (0, b"attach --observe w-1|/run/mfr-hc/hc.sock|tty|\x1b[31mRED\x1b[0m\r\n")
+    ctl = observe("controller/ctl")
+    assert ctl.stdout == b"attach --observe ctl|own|tty|\x1b[31mRED\x1b[0m\r\n"
+    listed = observe()
+    assert listed.stdout == (b"workers:\nls|/run/mfr-hc/hc.sock|\x1b[31mRED\x1b[0m\n"
+                             b"controller (attach as controller/<name>):\nls|own|\x1b[31mRED\x1b[0m\n")
+    for bad in ("../x", "controller/dev/t1", "w-1; sh", "controller/"):
+        refused = observe(bad)
+        assert (refused.returncode, refused.stderr) == (
+            2, b"mfr-agent-workers: name one terminal (for example w-1) or nothing to list them\n"), bad
 
 
 def test_the_example_site_env_renders_once_its_kit_placeholders_are_filled(tmp_path):
@@ -4164,6 +4264,32 @@ def test_labels_and_the_controller_line_go_through_hc_only_while_its_core_socket
     assert sends == [f"send --if idle ctl [mfr-advisor] note {ident} for w-1: /work/.mfr/notes/w-1.md"]
 
 
+def test_the_advisor_labels_through_the_workers_core_socket_it_is_given(world):
+    hc_log = world.tmp / "hc.log"
+    fake = world.tmp / "fake-hc"
+    fake.write_text(FAKE_HC.replace("{log}", str(hc_log)).replace('"$HOME"', '"$HOME|$HC_SOCKET"'))
+    fake.chmod(0o755)
+    world.shell("git push origin HEAD", None, "error")
+    short = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+    sock = short / "hc.sock"
+    env = {"MFR_HC_BIN": str(fake), "MFR_ADVISOR_HC_SOCKET": str(sock)}
+    try:
+        # No socket there: hc is never run, even with one under /work/home.
+        assert _with_core_socket(world, lambda: world.once(**env)).returncode == 0
+        assert not hc_log.exists()
+        server = socket.socket(socket.AF_UNIX)
+        try:
+            server.bind(str(sock))
+            assert world.once(**env).returncode == 0
+        finally:
+            server.close()
+    finally:
+        shutil.rmtree(short)
+    calls = hc_log.read_text().splitlines()
+    assert calls and all(c.endswith(f"|{sock}|XDG=unset") for c in calls), calls
+    assert [c for c in calls if c.startswith("label t3 ")] and not [c for c in calls if c.startswith("send ")]
+
+
 class _ModelStub(BaseHTTPRequestHandler):
     answers: ClassVar[list] = []
     requests: ClassVar[list] = []
@@ -4318,6 +4444,63 @@ def test_mfr_notes_lists_shows_acks_and_counts_open_notes(tmp_path):
         assert (refused.returncode, refused.stderr) == (2, message)
 
 
+RELAY_HC = """#!/bin/sh
+printf '%s|HC_SOCKET=%s\\n' "$*" "${HC_SOCKET-unset}" >> "{log}"
+case "$1" in
+  send) [ -e "$FAKE_BUSY" ] && { echo '{"error":{"kind":"status_mismatch"}}'; exit 10; }
+        [ -e "$FAKE_ABSENT" ] && { echo '{"error":{"kind":"not_found"}}' >&2; exit 1; }
+        echo '{"started":true}' ;;
+esac
+"""
+
+
+def test_the_controller_relays_each_new_note_line_into_its_own_terminal_until_it_is_typed(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    log = tmp_path / "hc.log"
+    fake = tmp_path / "hc"
+    fake.write_text(RELAY_HC.replace("{log}", str(log)))
+    fake.chmod(0o755)
+    home = tmp_path / "home"
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_HC_BIN": str(fake), "HOME": str(home), "HC_SOCKET": "/elsewhere",
+           "MFR_ADVISOR_CONTROLLER": "ctl", "FAKE_BUSY": str(tmp_path / "busy"), "FAKE_ABSENT": str(tmp_path / "absent"),
+           "MFR_NOTES_ACKS": str(tmp_path / "acks/acks.jsonl")}
+    state = home / ".local/state/mfr-notes/relayed.json"
+
+    def write(*rows):
+        (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": w, "check": "C3",
+                                                              "text": "x\x1b[2J"}) + "\n" for n, w in rows))
+    write((1, "w-1"))
+    # The first pass records what is there and types nothing.
+    assert _notes_cli(env, "relay").returncode == 0 and not log.exists()
+    write((1, "w-1"), (2, "w-2"), (3, "../x"))
+    sent = f"send --json --if idle ctl [mfr-advisor] note {2:016x} for w-2: /work/.mfr/notes/w-2.md|HC_SOCKET=unset"
+    # A busy controller, then none at all: nothing typed, the note stays pending (and open in list).
+    for cause in ("busy", "absent"):
+        (tmp_path / cause).touch()
+        assert _notes_cli(env, "relay").returncode == 0
+        (tmp_path / cause).unlink()
+        assert json.loads(state.read_text()) == [f"{1:016x}"]
+        assert f"{2:016x} w-2 C3 open" in _notes_cli(env, "list").stdout
+    assert _notes_cli(env, "relay").returncode == 0
+    assert _notes_cli(env, "relay").returncode == 0  # typed once
+    # The fixed sentence only, into the controller's own core (no HC_SOCKET from outside), never note text.
+    assert log.read_text().splitlines() == [sent, sent, sent]
+    assert json.loads(state.read_text()) == [f"{1:016x}", f"{2:016x}"]
+    bad = _notes_cli({**env, "MFR_ADVISOR_CONTROLLER": "dev/t1"}, "relay")
+    assert (bad.returncode, bad.stderr) == (2, "mfr-notes: MFR_ADVISOR_CONTROLLER is not a terminal name\n")
+    # The controller's acknowledgement goes to its own acks file, never through hc and never under /work.
+    log.unlink()
+    done = _notes_cli(env, "ack", f"{2:016x}", "--reason", "read it")
+    assert (done.returncode, done.stdout) == (0, f"note {2:016x} acked\n") and not log.exists()
+    assert json.loads((tmp_path / "acks/acks.jsonl").read_text())["id"] == f"{2:016x}"
+    # By default the acks are /srv/mfr-acks/acks.jsonl (the controller's volume): a file under /work is not read.
+    source = NOTES_BIN.read_text()
+    assert source.count('"/srv/mfr-acks/acks.jsonl"') == 1 and "/work/.mfr/acks" not in source
+    default = {k: v for k, v in env.items() if k != "MFR_NOTES_ACKS"}
+    assert f"{2:016x} w-2 C3 open" in _notes_cli(default, "list").stdout
+
+
 def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(workers_repo):
     ctx = workers_repo
     ctx["tasks"].write_text("one\tWrite RESULT.txt\n")
@@ -4361,24 +4544,76 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
             "--cpus=1", "--memory=1024m", "--memory-swap=1024m", "--pids-limit=256"} <= set(argv)
     assert _flag_values(argv, "--volume=") == [
         "/home/agents/work:/work:ro,z", "/home/agents/side/notes:/srv/mfr-notes:z",
-        "/home/agents/side/advisor:/srv/mfr-advisor:Z",
+        "/home/agents/side/advisor:/srv/mfr-advisor:Z", "/home/agents/side/hc:/run/mfr-hc:ro,z",
+        "/home/agents/side/acks:/srv/mfr-acks:ro,z",
         "/etc/mfr-agents/standing-decisions.md:/etc/mfr-agents/standing-decisions.md:ro"]
+    # The controller's acknowledgements, read-only; mfr-agents has no route to them.
+    assert "--env=MFR_ADVISOR_ACKS=/srv/mfr-acks/acks.jsonl" in argv
+    assert not [a for a in vm.run_args(site) if "acks" in a]
     # The model stage is off: no key, no network, no LiteLLM address, and never a GitLab secret.
     assert _flag_values(argv, "--secret=") == [] and not [a for a in argv if "LLM" in a or "gitlab" in a.lower()]
-    assert {"--env=MFR_ADVISOR_MODEL=off", "--env=MFR_ADVISOR_SEND=off", "--env=MFR_ADVISOR_CONTROLLER=ctl"} <= set(argv)
+    # The advisor reaches only the workers' hc core (labels); it never types into the controller.
+    assert {"--env=MFR_ADVISOR_MODEL=off", "--env=MFR_ADVISOR_SEND=off",
+            "--env=MFR_ADVISOR_HC_SOCKET=/run/mfr-hc/hc.sock"} <= set(argv)
+    assert not [a for a in argv if "ADVISOR_CONTROLLER" in a or "/home/agents/side/controller" in a]
     # mfr-agents sees the notes read-only inside its /work.
     assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in vm.run_args(site)
     on = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on", MFR_VM_ADVISOR_SEND="controller",
                                             MFR_VM_ADVISOR_CONTROLLER="w-ctl")), [])
     assert _flag_values(on, "--secret=") == ["mfr-dev-litellm"] and "--network=none" not in on
-    assert {"--env=MFR_ADVISOR_MODEL=on", "--env=MFR_ADVISOR_SEND=controller", "--env=MFR_ADVISOR_CONTROLLER=w-ctl",
-            "--env=MFR_LLM_MODEL=site-reasoning"} <= set(on)
+    assert {"--env=MFR_ADVISOR_MODEL=on", "--env=MFR_ADVISOR_SEND=off", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(on)
+    # The line about a new note is the controller's own: its keeper relays into its terminal.
+    relay_site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_SEND="controller", MFR_VM_ADVISOR_CONTROLLER="w-ctl"))
+    ctl = vm.controller_args(relay_site)
+    assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in ctl
+    assert {"--env=MFR_ADVISOR_SEND=controller", "--env=MFR_ADVISOR_CONTROLLER=w-ctl"} <= set(ctl)
+    assert "mfr-notes relay" in vm.keeper("022", relay=True)[-1] and "relay" not in vm.keeper("022")[-1]
     plain = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none")), [])
     assert _flag_values(plain, "--volume=") == ["/home/agents/work:/work:ro", "/home/agents/side/notes:/srv/mfr-notes",
-                                                "/home/agents/side/advisor:/srv/mfr-advisor"]
+                                                "/home/agents/side/advisor:/srv/mfr-advisor",
+                                                "/home/agents/side/hc:/run/mfr-hc:ro", "/home/agents/side/acks:/srv/mfr-acks:ro"]
     off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))
     assert [name for name, _ in vm.side_containers(off, True)] == ["mfr-gitlab-broker"]
     assert [name for name, _ in vm.side_containers(site, False)] == ["mfr-advisor"]
+
+
+def test_controller_container_runs_as_its_own_uid_with_work_and_the_workers_core_read_only(tmp_path):
+    site = vm.load_site(_site(tmp_path))
+    argv = vm.controller_args(site)
+    assert argv[:6] == ["podman", "run", "-d", "--name", "mfr-controller", "--init"]
+    assert {"--pull=never", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=2000:2000", "--group-add=0",
+            "--cpus=2", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=1024"} <= set(argv)
+    # Its own HOME (chowned to its uid), nothing of the workers' writable.
+    assert _flag_values(argv, "--volume=") == [
+        "/home/agents/side/controller:/home/ctl:U,Z", "/home/agents/work:/work:ro,z",
+        "/home/agents/side/hc:/run/mfr-hc:ro,z", "/home/agents/side/run:/run/mfr:z",
+        "/home/agents/side/notes:/work/.mfr/notes:ro,z", "/home/agents/side/acks:/srv/mfr-acks:U,z"]
+    assert "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl" in argv
+    assert {"--env=HOME=/home/ctl", "--env=KUBECONFIG=/dev/null", "--env=MFR_WORKERS_HC_SOCKET=/run/mfr-hc/hc.sock",
+            "--env=MFR_LEDGER_DIR=/home/ctl/ledger", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(argv)
+    assert not [a for a in argv if a.startswith("--env=HC_")]
+    # The dev LiteLLM key only; never the GitLab token (the broker's socket is enough).
+    assert _flag_values(argv, "--secret=") == ["mfr-dev-litellm"] and "gitlab" not in " ".join(argv).lower()
+    plain = vm.controller_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none", MFR_VM_ADVISOR="off")))
+    assert _flag_values(plain, "--volume=") == ["/home/agents/side/controller:/home/ctl:U", "/home/agents/work:/work:ro",
+                                                "/home/agents/side/hc:/run/mfr-hc:ro", "/home/agents/side/run:/run/mfr"]
+    # mfr-agents shares its hc core's socket (group-writable, umask 002); the controller's core stays private.
+    run = vm.run_args(site)
+    assert "--volume=/home/agents/side/hc:/run/mfr-hc:z" in run and "--env=HC_SOCKET=/run/mfr-hc/hc.sock" in run
+    assert not [a for a in run if "/home/ctl" in a or "side/controller" in a]
+    assert vm.keeper("002")[-1].startswith("umask 002;") and vm.keeper("022")[-1].startswith("umask 022;")
+
+
+def test_start_runs_the_controller_last_with_its_keeper_and_a_private_hc_directory(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    site = vm.load_site(start_host["site"])
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    agents, controller = runs[-2], runs[-1]
+    assert "--name mfr-controller " in controller and "--name mfr-agents " in agents
+    assert agents.split(site.image, 1)[1].startswith(" sh -c umask 002;")
+    assert controller.split(site.image, 1)[1].startswith(" sh -c umask 022;")
+    assert (site.side / "hc").stat().st_mode & 0o777 == 0o770 and (site.side / "controller").is_dir()
 
 
 @pytest.mark.parametrize("override, message", [
@@ -4411,7 +4646,8 @@ def test_start_runs_the_advisor_and_creates_the_notes_mount_point_without_follow
     start_host["site"].write_text(text + "MFR_VM_ADVISOR=off\n")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
-    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-agents"]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-agents",
+                                                                          "mfr-controller"]
     # A link the workers left at the mount point is refused, never followed.
     monkeypatch.delenv("FAKE_NO_ADVISOR_TOOLS")
     start_host["site"].write_text(text)

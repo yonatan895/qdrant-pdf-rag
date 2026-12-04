@@ -125,6 +125,10 @@ RUN mkdir -p /work \
     && chmod g=u /work /opt/app-root/src
 
 ENV PYTHONDONTWRITEBYTECODE=1
+# The base image's PATH also lists /opt/app-root/src/bin and /opt/app-root/src/.local/bin, which do not
+# exist under a directory group 0 can write: a worker could create them and put an sh or git there. Only
+# directories no runtime uid can write (docs/agents-vm.md#controller-isolation).
+ENV PATH=/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # OpenCode offline switches for any invocation; mfr-opencode sets them again itself.
 ENV OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
 # uv uses the image's Python and never fetches one (without this, a missing version is downloaded).

@@ -68,6 +68,21 @@ SECRETS = ("mfr-dev-litellm",)  # the separate dev LiteLLM key
 # in mfr-agents, whose shell policy is not a boundary (worker code can read any file there).
 GITLAB_SECRET = "mfr-gitlab-credentials"
 BROKER = "mfr-gitlab-broker"
+# The controller (docs/agents-vm.md#controller-isolation): the person's OpenCode TUI, git and shell run in
+# their own container as CONTROLLER_UID, a subuid of the agents user in the same user namespace as
+# mfr-agents. Every worker file belongs to the kit uid, another user to the controller: git refuses the
+# workers' repositories there, and nothing the controller runs is the workers' to write. Its supplementary
+# group 0 (the agents user's group) reads the decisions file and reaches the workers' hc core and the broker.
+CONTROLLER = "mfr-controller"
+CONTROLLER_UID = 2000
+CONTROLLER_USER = f"--user={CONTROLLER_UID}:{CONTROLLER_UID}"
+CONTROLLER_GROUPS = "--group-add=0"
+CONTROLLER_HOME = "/home/ctl"
+CONTROLLER_CPUS, CONTROLLER_MIB, CONTROLLER_PIDS = 2, 2048, 1024
+# The workers' hc core listens in MFR_VM_SIDE/hc, not in /work/home's private state directory, so the
+# controller can connect through a read-only mount.
+HC_DIR = "/run/mfr-hc"
+HC_SOCKET = f"{HC_DIR}/hc.sock"
 # Tools the side containers run; start refuses an image without them.
 SIDE_TOOLS = ("mfr-gitlab-broker", "mfr-gitlab")
 BROKER_CPUS, BROKER_MIB, BROKER_PIDS = 1, 512, 256
@@ -79,6 +94,10 @@ ADVISOR_TOOLS = ("mfr-advisor", "mfr-notes")
 ADVISOR_CPUS, ADVISOR_MIB, ADVISOR_PIDS = 1, 1024, 256
 # Where the notes appear in mfr-agents (read-only) and in the advisor (read-write).
 NOTES_MOUNT, ADVISOR_NOTES, ADVISOR_STATE = "/work/.mfr/notes", "/srv/mfr-notes", "/srv/mfr-advisor"
+# Acknowledgements of the advisor's notes: the controller's own volume (MFR_VM_SIDE/acks, chowned to its uid),
+# read-only in the advisor, absent from mfr-agents (docs/agents-vm.md#advisor).
+ACKS_MOUNT = "/srv/mfr-acks"
+ACKS_FILE = f"{ACKS_MOUNT}/acks.jsonl"
 GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){1,9}")
 # The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
@@ -597,9 +616,9 @@ def require_agents_user(site: Site, action: str) -> str:
 
 def proof(site: Site, fence_off: bool, where: str) -> tuple[int, dict]:
     me = require_agents_user(site, "the proof")
-    if where in ("container", "both"):
+    if where in ("container", "controller", "both"):
         preflight(site)
-    places = ("host", "container") if where == "both" else (where,)
+    places = ("host", "container", "controller") if where == "both" else (where,)
     runs: dict[str, dict] = {}
     record: dict[str, object] = {
         "mode": "fence-off" if fence_off else "fenced", "user": me,
@@ -607,12 +626,15 @@ def proof(site: Site, fence_off: bool, where: str) -> tuple[int, dict]:
         "time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "runs": runs}
     failed = False
     for place in places:
-        spec, allowed, blocked_labels = probe_spec(site, place)
+        spec, allowed, blocked_labels = probe_spec(site, "host" if place == "host" else "container")
         encoded = json.dumps(spec)
         if place == "host":
             argv = [sys.executable, "-I", "-c", PROBE, encoded]
         else:
-            argv = ["podman", "run", "--rm", "--init", "--pull=never", USERNS, RUN_USER, site.image,
+            # The controller's uid is a subuid, but its traffic, like the workers', leaves through
+            # the agents user's pasta: the same fence must hold for it.
+            user = [RUN_USER] if place == "container" else [CONTROLLER_USER, CONTROLLER_GROUPS]
+            argv = ["podman", "run", "--rm", "--init", "--pull=never", USERNS, *user, site.image,
                     "python3", "-I", "-c", PROBE, encoded]
         results = run_probe(argv)
         problems = verdict(results, allowed, blocked_labels, fence_off)
@@ -638,9 +660,12 @@ def run_args(site: Site) -> list[str]:
             f"--memory-reservation={REQUEST_MIB}m", f"--cpu-shares={REQUEST_CPUS * 1024}",
             "--pids-limit=4096", "--cap-drop=all", "--security-opt=no-new-privileges",
             USERNS, RUN_USER,
-            f"--volume={site.work}:/work{work_suffix(site)}",
-            # The broker's socket and spool, shared with the broker container.
+            # Shared with the controller (and the advisor), which mount it read-only.
+            f"--volume={site.work}:/work{shared_suffix(site)}",
+            # The broker's socket and spool, shared with the broker container and the controller.
             f"--volume={site.side / 'run'}:/run/mfr{shared_suffix(site)}",
+            # The workers' hc core socket, which the controller reaches read-only.
+            f"--volume={site.side / 'hc'}:{HC_DIR}{shared_suffix(site)}", f"--env=HC_SOCKET={HC_SOCKET}",
             "--env=HOME=/work/home",
             # No OpenShift credentials anywhere on this path: the image's oc/kubectl find none.
             "--env=KUBECONFIG=/dev/null",
@@ -652,6 +677,18 @@ def run_args(site: Site) -> list[str]:
         argv.append(f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}")
     argv += [f"--secret={name}" for name in SECRETS]
     return argv
+
+
+def keeper(umask: str, relay: bool = False) -> list[str]:
+    """A container's main program: keep an hc core running with the container's environment (hc server
+    status starts one when none answers). In mfr-agents umask 002 makes the core's sockets group-writable,
+    so the controller's group 0 can connect; nothing else there is that group's but the kit uid's. With
+    relay (the controller, MFR_VM_ADVISOR_SEND=controller) each pass also types the line about each new
+    advisor note into the controller's own terminal (mfr-notes relay)."""
+    step = " mfr-notes relay >/dev/null 2>&1;" if relay else ""
+    loop = (f"umask {umask}; while :; do hc server status >/dev/null 2>&1 || hc server start >/dev/null 2>&1;"
+            f"{step} sleep 10; done")
+    return ["sh", "-c", loop]
 
 
 def decisions_args(site: Site) -> list[str]:
@@ -679,19 +716,16 @@ def shared_suffix(site: Site) -> str:
     return "" if site.volume_suffix == "" else ":z"
 
 
-def work_suffix(site: Site) -> str:
-    """/work's label: shared when the advisor mounts it too, else MFR_VM_VOLUME_LABEL."""
-    return shared_suffix(site) if site.advisor else site.volume_suffix
-
-
 def read_only(suffix: str) -> str:
     return ":ro" + ("," + suffix[1:] if suffix else "")
 
 
 def advisor_args(site: Site, decisions: list[str]) -> list[str]:
     """The advisor: /work read-only, the notes and its state read-write, the standing decisions
-    read-only, no GitLab secret. Without the model stage it has no network and no key; hc's
-    socket under /work/home is a file, so the labels need neither."""
+    read-only, no GitLab secret. Without the model stage it has no network and no key; the workers'
+    hc core socket is a file (read-only here), so the labels need neither. It never reaches the
+    controller's core: with MFR_VM_ADVISOR_SEND=controller the controller types the line itself
+    (docs/agents-vm.md#controller-isolation)."""
     model = ["--env=MFR_ADVISOR_MODEL=on", f"--env=MFR_LLM_BASE_URL={site.base_url}",
              f"--env=MFR_LLM_MODEL={site.model}", *[f"--secret={name}" for name in SECRETS]] \
         if site.advisor_model else ["--network=none", "--env=MFR_ADVISOR_MODEL=off"]
@@ -702,10 +736,13 @@ def advisor_args(site: Site, decisions: list[str]) -> list[str]:
             f"--volume={site.work}:/work{read_only(shared_suffix(site))}",
             f"--volume={site.side / 'notes'}:{ADVISOR_NOTES}{shared_suffix(site)}",
             f"--volume={site.side / 'advisor'}:{ADVISOR_STATE}{site.volume_suffix}",
+            f"--volume={site.side / 'hc'}:{HC_DIR}{read_only(shared_suffix(site))}",
+            f"--volume={site.side / 'acks'}:{ACKS_MOUNT}{read_only(shared_suffix(site))}",
             *decisions,
             f"--env=HOME={ADVISOR_STATE}/home", "--env=KUBECONFIG=/dev/null",
             f"--env=MFR_ADVISOR_NOTES={ADVISOR_NOTES}", f"--env=MFR_ADVISOR_STATE={ADVISOR_STATE}",
-            f"--env=MFR_ADVISOR_SEND={site.advisor_send}", f"--env=MFR_ADVISOR_CONTROLLER={site.advisor_controller}",
+            f"--env=MFR_ADVISOR_HC_SOCKET={HC_SOCKET}", f"--env=MFR_ADVISOR_ACKS={ACKS_FILE}",
+            "--env=MFR_ADVISOR_SEND=off",
             *model, site.image, ADVISOR, "watch"]
 
 
@@ -727,6 +764,35 @@ def broker_args(site: Site) -> list[str]:
             f"--env=MFR_GL_PROJECT={site.gitlab_project}", f"--env=MFR_GL_TARGET={site.gitlab_target}",
             f"--env=MFR_GL_HOST={site.gitlab_host}", *ca, f"--secret={GITLAB_SECRET}",
             site.image, BROKER]
+
+
+def controller_args(site: Site) -> list[str]:
+    """The controller's container: its own uid and HOME (MFR_VM_SIDE/controller, chowned to that uid by
+    :U), the workers' trees and hc socket read-only, the broker socket, the dev LiteLLM key and no
+    GitLab token. Its egress leaves through the agents user's pasta, so the fence applies."""
+    ro = read_only(shared_suffix(site))
+    home = ":U" + (f",{site.volume_suffix.lstrip(':')}" if site.volume_suffix else "")
+    argv = ["podman", "run", "-d", "--name", CONTROLLER, "--init", "--pull=never",
+            f"--cpus={CONTROLLER_CPUS}", f"--memory={CONTROLLER_MIB}m", f"--memory-swap={CONTROLLER_MIB}m",
+            f"--pids-limit={CONTROLLER_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
+            USERNS, CONTROLLER_USER, CONTROLLER_GROUPS,
+            f"--volume={site.side / 'controller'}:{CONTROLLER_HOME}{home}",
+            f"--volume={site.work}:/work{ro}",
+            f"--volume={site.side / 'hc'}:{HC_DIR}{ro}",
+            f"--volume={site.side / 'run'}:/run/mfr{shared_suffix(site)}",
+            f"--env=HOME={CONTROLLER_HOME}", "--env=KUBECONFIG=/dev/null",
+            f"--env=MFR_WORKERS_HC_SOCKET={HC_SOCKET}", f"--env=MFR_LEDGER_DIR={CONTROLLER_HOME}/ledger",
+            f"--env=MFR_LLM_BASE_URL={site.base_url}", f"--env=MFR_LLM_MODEL={site.model}"]
+    if site.advisor:
+        # The advisor's notes, read-only, where mfr-agents has them; the line about a new note is typed
+        # into the controller's terminal by the controller itself (keeper, mfr-notes relay).
+        shared = shared_suffix(site).lstrip(":")
+        argv += [f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{ro}",
+                 f"--volume={site.side / 'acks'}:{ACKS_MOUNT}:U" + (f",{shared}" if shared else ""),
+                 f"--env=MFR_NOTES_ACKS={ACKS_FILE}",
+                 f"--env=MFR_ADVISOR_SEND={site.advisor_send}",
+                 f"--env=MFR_ADVISOR_CONTROLLER={site.advisor_controller}"]
+    return argv + [f"--secret={name}" for name in SECRETS]
 
 
 def readable_file(path: Path) -> bool:
@@ -996,9 +1062,10 @@ def start(site: Site) -> int:
         print(f"agents-vm: the Podman secret {GITLAB_SECRET} does not exist: the GitLab broker does not "
               "start and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)", file=sys.stderr)
     # quiet_hc creates work/home itself, by descriptor: a link the workers left there is refused, not followed.
-    for directory in (site.side / "run", site.side / "broker" / "home", site.side / "notes",
-                      site.side / "advisor" / "home", site.work):
+    for directory in (site.side / "run", site.side / "broker" / "home", site.side / "hc", site.side / "controller",
+                      site.side / "notes", site.side / "acks", site.side / "advisor" / "home", site.work):
         directory.mkdir(parents=True, exist_ok=True)
+    (site.side / "hc").chmod(0o770)  # the kit uid and group 0 (the controller); no one else
     quiet_hc(site.work)
     if site.advisor:
         plain_dirs(site.work, (".mfr", "notes"))
@@ -1006,19 +1073,23 @@ def start(site: Site) -> int:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False)
         if done.returncode != 0:
             return done.returncode
-    done = subprocess.run([*run_args(site), *mount, site.image, "sleep", "infinity"], stdin=subprocess.DEVNULL,
-                          check=False)
-    return done.returncode
+    for argv in ([*run_args(site), *mount, site.image, *keeper("002")],
+                 [*controller_args(site), *mount, site.image,
+                  *keeper("022", relay=site.advisor and site.advisor_send == "controller")]):
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False)
+        if done.returncode != 0:
+            return done.returncode
+    return 0
 
 
 def observe() -> int:
-    """Forced command of a view-only key: never a shell, never typing into a terminal."""
+    """Forced command of a view-only key: never a shell, never typing into a terminal. It runs
+    mfr-agent-workers observe in the controller's container (its uid is not the workers', so no worker
+    can reach the process that filters what the viewer's terminal receives)."""
     requested = os.environ.get("SSH_ORIGINAL_COMMAND", "").strip()
-    if not requested:
-        argv = ["podman", "exec", CONTAINER, "hc", "ls"]
-    elif TERMINAL.fullmatch(requested) and ".." not in requested:
-        argv = ["podman", "exec", "-it", CONTAINER, "hc", "attach", "--observe", requested]
-    else:
+    name = requested.removeprefix("controller/")
+    if requested and not (TERMINAL.fullmatch(name) and ".." not in name
+                          and (name == requested or "/" not in name)):
         print("observe: name one terminal (for example w-1) or nothing to list them", file=sys.stderr)
         return 2
     # Rootless Podman finds containers via HOME and XDG_RUNTIME_DIR: keep the account's own
@@ -1028,6 +1099,8 @@ def observe() -> int:
         with contextlib.suppress(KeyError):
             env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    argv = ["podman", "exec", CONTROLLER, "mfr-agent-workers", "observe"] if not requested else \
+        ["podman", "exec", "-it", CONTROLLER, "mfr-agent-workers", "observe", requested]
     os.execvpe(argv[0], argv, env)
     return 127  # not reached
 
@@ -1049,7 +1122,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--remove", action="store_true")
         if name == "proof":
             p.add_argument("--fence-off", action="store_true")
-            p.add_argument("--where", choices=("host", "container", "both"), default="both")
+            p.add_argument("--where", choices=("host", "container", "controller", "both"), default="both")
             p.add_argument("--output", type=Path)
     sub.add_parser("observe")
     args = parser.parse_args(argv)
