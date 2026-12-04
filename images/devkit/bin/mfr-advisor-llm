@@ -178,6 +178,9 @@ class Relay:
         else:
             self.calls.append(now)
             answer = post(self.cfg, messages)
+        # A call may take a minute: beat again before answering, so the advisor's retry, which comes
+        # at once, finds the relay alive.
+        self.heartbeat(time.time())
         with contextlib.suppress(OSError):
             write_atomic(self.responses / path.name, json.dumps(answer) + "\n")
 

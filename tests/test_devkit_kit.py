@@ -6005,6 +6005,12 @@ def test_the_relay_posts_only_the_messages_to_its_own_url_model_and_key(tmp_path
     assert "relay-key-value" not in json.dumps(answer) and sorted(answer) == ["body", "status", "v"]
     assert list(relay.requests.iterdir()) == []
     assert json.loads((relay.cfg.spool / "relay.json").read_text())["epoch"] > 0
+    # The heartbeat is fresh when an answer lands, however long the call took: the advisor's retry
+    # follows at once and needs it.
+    (relay.cfg.spool / "relay.json").write_text(json.dumps({"epoch": int(time.time()) - 600}))
+    relay.handle(_relay_request(relay, 2, {"v": 1, "messages": messages}), time.time())
+    assert time.time() - json.loads((relay.cfg.spool / "relay.json").read_text())["epoch"] < 5
+    assert _relay_answer(relay, 2)["status"] == 200
 
 
 def test_the_relay_refuses_links_fifos_large_stale_and_malformed_requests_without_a_call(tmp_path, model_stub):
