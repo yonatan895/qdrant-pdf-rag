@@ -894,11 +894,14 @@ instructions, turns off the tools a worker does not need and turns snapshots off
 long before the model's limit, so a brief sent as the first message is gone a few dozen
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
 begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta
-record, before it writes anything, so a repeated id never changes the brief of a worker
-that is running. A start that fails before a worker's worktree exists (a failed warm-up, a
-failed worktree step) removes that worker's brief, config and meta record, and the branch git
-made for it at the base, so the same start runs again once the cause is gone; a start killed
-in that window leaves them, and the next `prune` clears the name ([retention and
+record, then claims each name by linking its meta record into place, whole and only where
+none is, before it writes anything else: of starts of one name at once one claims it, the
+others are refused as already started and touch nothing, and a repeated id never changes the
+brief of a worker that is running. A start that fails before a worker's worktree exists (a
+failed warm-up, a failed worktree step) removes the brief, config and meta record it claimed
+(the record last), and the branch git made for it at the base, so the same start runs again
+once the cause is gone; a start killed in that window leaves the meta record, and the next
+`prune` clears the name ([retention and
 disk](#retention-and-disk)). It also refuses a batch in which two briefs are the same bytes (the same
 task twice runs on two branches and makes two drafts that conflict), unless
 `--allow-duplicate` is given. With a [standing-decisions file](#standing-decisions), the brief begins

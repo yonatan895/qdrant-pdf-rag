@@ -513,12 +513,31 @@ def disk_lines(worktrees: Path | None) -> list[str]:
     return [line]
 
 
+def claim(briefs: Path, name: str, meta: dict) -> None:
+    """Claim a worker name for this start: its meta record of what the worker starts under, linked into place
+    whole and only where no record is, so of starts of one name at once exactly one claims it, and a start
+    killed after its claim leaves a record the next prune clears. Only the claimer writes the brief and
+    config or removes anything of the worker."""
+    record = briefs / f"{name}.meta.json"
+    staging = briefs / f".{name}.{os.getpid()}.{os.urandom(4).hex()}.claim"
+    try:
+        with staging.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(meta, sort_keys=True) + "\n")
+        os.link(staging, record)
+    except FileExistsError:
+        raise Refused(f"worker {name} was already started here; use another --prefix or id") from None
+    except OSError:
+        raise Refused("a worker brief could not be written; no worker was started") from None
+    finally:
+        with contextlib.suppress(OSError):
+            staging.unlink()
+
+
 def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
-    """The brief, the per-worker config that loads it as instructions and the meta record of
-    what the worker started under; returns the config."""
+    """The brief and the per-worker config that loads it as instructions, for a name this start claimed;
+    returns the config."""
     brief = briefs / f"{name}.md"
     config = briefs / f"{name}.json"
-    record = briefs / f"{name}.meta.json"
     head = f"STANDING DECISIONS sha256:{meta['decisions_sha256']}\n\n" if meta["decisions_sha256"] else ""
     try:
         brief.write_text(head + "TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
@@ -526,18 +545,15 @@ def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
         # of the worktree under OpenCode's data directory (docs/agents-vm.md#retention-and-disk).
         config.write_text(json.dumps({"instructions": [str(brief)], "snapshot": False,
                                       "tools": dict.fromkeys(WORKER_TOOLS_OFF, False)}) + "\n", encoding="utf-8")
-        record.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     except OSError:
-        # Leave no half-written brief behind: it would read as "already started" next time.
-        for leftover in (brief, config, record):
-            with contextlib.suppress(OSError):
-                leftover.unlink()
+        # The caller drops what this start claimed: a half-written brief would read as "already started".
         raise Refused("a worker brief could not be written; no worker was started") from None
     return config
 
 
 def drop_brief(briefs: Path, name: str) -> None:
-    """The brief, config and meta record write_brief wrote for a worker that never started."""
+    """The brief, config and meta record of a worker this start claimed and never started; the meta record
+    last, so a start killed here leaves a name the next prune clears."""
     for path in (briefs / f"{name}.md", briefs / f"{name}.json", briefs / f"{name}.meta.json"):
         with contextlib.suppress(OSError):
             path.unlink()
@@ -992,7 +1008,6 @@ def start(args: argparse.Namespace) -> int:
         if not gitlab_allows(repo, name, args.base):
             raise Refused(f"agents/{name} on GitLab holds commits --base lacks, so worker {name} could never "
                           "push; use another --prefix or id")
-    exclude_scratch(repo)
     data = standing_decisions()
     # The commit the workers branch from, recorded as a hash (the worktrees still take --base
     # itself, so a remote-tracking base keeps its upstream); an unresolvable --base still fails
@@ -1003,16 +1018,18 @@ def start(args: argparse.Namespace) -> int:
             "decisions_bytes": len(data) if data is not None else None,
             "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base": base}
-    written: list[str] = []
+    # The check above refuses early; the claim decides, so a start that loses it writes and removes nothing.
+    claimed: list[str] = []
     try:
-        configs = {}
-        for ident, task in work:
-            configs[ident] = write_brief(briefs, f"{args.prefix}-{ident}", task, meta)
-            written.append(f"{args.prefix}-{ident}")
+        for ident, _ in work:
+            claim(briefs, f"{args.prefix}-{ident}", meta)
+            claimed.append(f"{args.prefix}-{ident}")
+        exclude_scratch(repo)
+        configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
         warm_up(repo)
     except BaseException:
-        # No worker was started: the briefs go too, so the same start can run again.
-        for name in written:
+        # No worker was started: what this start claimed goes, so the same start can run again.
+        for name in claimed:
             drop_brief(briefs, name)
         raise
     # Every worker gets its hc terminal now; its supervisor waits in the start queue
