@@ -11,6 +11,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -1395,7 +1396,9 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
                   "If you lose track, re-read that block and continue. Start now.")
     # The brief travels as instructions (sent on every step), never as the prompt; hc drops
     # the caller's environment, so the per-worker config is passed through env.
-    assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent -- "
+    # Each worker runs under the supervisor that holds its wall-clock limit (default 3300 s).
+    supervisor = f"{sys.executable} {REPO / 'images/devkit/bin/mfr-agent-workers'} supervise --limit 3300 --"
+    assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent -- {supervisor} "
                          f"env OPENCODE_CONFIG={briefs / f'w-{i}.json'} mfr-opencode run {start_line}"
                          for i in ("one", "bad")]
     assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
@@ -1492,6 +1495,121 @@ def test_workers_refuse_a_malformed_tasks_file_before_any_start(workers_repo, ta
     done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     assert done.returncode == 2 and done.stderr.startswith("mfr-agent-workers: ")
     assert not ctx["log"].exists()
+
+
+def _limits(ctx):
+    return [c.split(" supervise ")[1].split(" -- ")[0] for c in ctx["log"].read_text().splitlines()
+            if c.startswith("run --bg")]
+
+
+def test_the_worker_time_limit_comes_from_the_flag_then_the_environment(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tx\n")
+    ctx["env"]["MFR_AGENT_TIME_LIMIT_S"] = "1200"
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    assert _limits(ctx) == ["--limit 1200"]
+    ctx["log"].unlink()
+    flagged = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]),
+                       "--prefix", "x", "--time-limit", "90")
+    assert flagged.returncode == 0, flagged.stdout + flagged.stderr
+    assert _limits(ctx) == ["--limit 90"]
+
+
+@pytest.mark.parametrize("flag, env", [("0", None), ("86401", None), ("ten", None), (None, "-5"), (None, "1.5")])
+def test_workers_refuse_a_time_limit_outside_its_range_before_any_start(workers_repo, flag, env):
+    ctx = workers_repo
+    if env is not None:
+        ctx["env"]["MFR_AGENT_TIME_LIMIT_S"] = env
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]),
+                    *(["--time-limit", flag] if flag is not None else []))
+    assert done.returncode == 2
+    assert done.stderr == ("mfr-agent-workers: the worker time limit (--time-limit or MFR_AGENT_TIME_LIMIT_S) "
+                           "must be a whole number of seconds from 1 to 86400\n")
+    assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
+
+
+def _supervise(tmp_path, script, *limit):
+    worker = tmp_path / "worker.sh"
+    worker.write_text("#!/bin/sh\n" + script)
+    worker.chmod(0o755)
+    return subprocess.Popen([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+                             *limit, "--", str(worker)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def _gone(pid):
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_worker_that_ends_within_its_time_limit_keeps_its_exit_code(tmp_path, code):
+    proc = _supervise(tmp_path, f"echo working\nexit {code}\n", "--limit", "30")
+    out, err = proc.communicate(timeout=30)
+    assert (proc.returncode, out, err) == (code, "working\n", "")
+
+
+def test_a_worker_past_its_time_limit_gets_sigterm_and_the_supervisor_exits_124(tmp_path):
+    began = time.monotonic()
+    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1")
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 124 and time.monotonic() - began < 10  # SIGTERM ended it, not the grace
+    assert err == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 143)\n"
+
+
+def test_a_worker_that_ignores_sigterm_is_killed_with_what_it_started_after_the_grace(tmp_path):
+    pids = tmp_path / "pids"
+    # The worker and its background child ignore SIGTERM, as a hung job might.
+    proc = _supervise(tmp_path, f"trap '' TERM\nsleep 300 &\necho $$ $! > {pids}\nsleep 300\n",
+                      "--limit", "1", "--grace", "1")
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 124
+    assert err.splitlines()[-1] == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 137)"
+    worker, background = map(int, pids.read_text().split())
+    assert _gone(worker) and _gone(background), "a process of the stopped worker survived the limit"
+
+
+def test_a_signal_to_the_supervisor_reaches_the_worker_and_is_not_a_time_limit(tmp_path):
+    ready = tmp_path / "ready"
+    proc = _supervise(tmp_path, f"trap 'echo got-term; exit 143' TERM\n: > {ready}\nwhile :; do sleep 0.1; done\n",
+                      "--limit", "60")
+    for _ in range(100):
+        if ready.exists():
+            break
+        time.sleep(0.05)
+    proc.send_signal(signal.SIGTERM)  # what hc kill sends the terminal's program
+    out, err = proc.communicate(timeout=30)
+    assert (proc.returncode, out, err) == (143, "got-term\n", "")
+
+
+def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure(workers_repo):
+    ctx = workers_repo
+    hc = Path(ctx["env"]["MFR_HC_BIN"])
+    hc.write_text(
+        "#!/bin/sh\n"
+        'case "$1:$2" in\n'
+        '  wait:w-slow|wait:w-own) code=124;; wait:w-bad) code=3;; *) code=0;;\n'
+        "esac\n"
+        'case "$1" in\n'
+        '  wait) printf \'{"ended":true,"reason":"exit","exit_code":%s}\\n\' "$code";;\n'
+        '  read) echo "DONE $2"\n'
+        '        [ "$2" = w-slow ] && echo "mfr-agent-workers: worker stopped at its time limit of 3300 s (worker rc 143)";;\n'
+        "esac\n")
+    ctx["tasks"].write_text("one\tx\nbad\tx\nslow\tx\nown\tx\n")
+    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    lines = done.stdout.splitlines()
+    assert done.returncode == 1
+    assert lines[0].startswith("worker=w-one ended=True reason=exit exit_code=0 ok=yes log=")
+    assert lines[1].startswith("worker=w-bad ended=True reason=exit exit_code=3 ok=no log=")
+    assert lines[2].startswith("worker=w-slow ended=True reason=exit exit_code=124 ok=no stopped=time-limit log=")
+    # Exit 124 without the supervisor's line is the worker's own failure, not the limit.
+    assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
+    assert lines[4] == "workers=4 failures=3"
 
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
@@ -1947,6 +2065,13 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     assert "--env=MFR_LLM_MODEL=site-reasoning" in argv
     bigger = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_TOOL_CPUS="4", MFR_VM_TOOL_MEMORY_MIB="8192")))
     assert {"--cpus=8", "--memory=12288m", "--memory-reservation=2048m"} <= set(bigger)
+    # The worker time limit reaches mfr-agent-workers only when the site sets it; it owns the default.
+    assert not [a for a in argv if "TIME_LIMIT" in a]
+    limited = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S="5400")))
+    assert [a for a in limited if "TIME_LIMIT" in a] == ["--env=MFR_AGENT_TIME_LIMIT_S=5400"]
+    for bad in ("0", "86401", "1h"):
+        with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
+            vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
 
 
 @pytest.mark.parametrize("requested, expected", [

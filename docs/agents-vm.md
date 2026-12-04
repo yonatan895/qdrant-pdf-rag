@@ -244,11 +244,39 @@ mfr-agent-workers collect --tasks tasks.txt                      # hc wait --jso
 ```
 
 `start` writes each brief beside the worktrees and runs `hc run --bg --name w-<id> --cwd
-<worktree> --no-parent -- env OPENCODE_CONFIG=<brief config> mfr-opencode run "<fixed
-start line>"` for each line ([task briefs](#task-briefs)). `hc wait` falls back to the process exit, so no OpenCode
+<worktree> --no-parent -- <python> mfr-agent-workers supervise --limit <seconds> -- env
+OPENCODE_CONFIG=<brief config> mfr-opencode run "<fixed start line>"` for each line
+([task briefs](#task-briefs), [time limit](#worker-time-limit)). `hc wait` falls back to the process exit, so no OpenCode
 plugin is needed. The workers keep running if the controller, its terminal or a viewer
 goes away; `collect` again from any shell. The workers commit on their branches; a
 person pushes and opens merge requests (the shell policy denies `git push`).
+
+<a id="worker-time-limit"></a>
+**Worker time limit.** OpenCode `run` waits without limit for the background jobs its
+prompt started, and since v2.3.1 a shell command that outlives its own timeout moves to
+the background instead of being stopped. A worker whose test or server never exits would
+otherwise run until someone ends it (in the pin-bump probe a 5 s command timeout gave a
+152 s run, against 6.6 s before). Each worker therefore runs under `mfr-agent-workers
+supervise`, the program its hc terminal runs, so the timer holds when `start`, the
+controller or a viewer goes away. The limit is `start --time-limit <seconds>`, else
+`MFR_AGENT_TIME_LIMIT_S` in the environment (set for the container by the optional site
+key `MFR_VM_WORKER_TIME_LIMIT_S`), else **3300 s**; whole seconds from 1 to 86400, and
+`start` refuses anything else before it writes a brief. At the limit the supervisor sends
+the worker SIGTERM (OpenCode v2.4.4 cancels its background jobs and exits 143), after
+10 s SIGKILLs the worker and every process below it, prints `mfr-agent-workers: worker
+stopped at its time limit of <N> s (worker rc <rc>)` and exits 124. `collect` marks that
+worker `stopped=time-limit` (exit 124 together with that line in its log); other lines
+are unchanged. A signal sent to the supervisor (`hc kill`) is passed on to the worker,
+and the worker's own exit code is kept.
+
+Why 3300 s: in the 2026-12-03 calibration with a hosted flash-class model, the longest
+run that completed took 2,445 s, on a shared host where 45 to 61% of a run's wall time
+was waiting for a test slot. Three runs were cut by the calibration's own caps (two at
+1,802 s that had already produced valid work, one at about 2,760 s), so how long the
+slowest runs would have taken is not known. 3300 s leaves about 35% above the longest
+completed run and ends before `collect`'s default 3600 s wait, so a default `collect`
+sees the stop. With a longer limit, give `collect --timeout` more than the
+limit plus 10 s, or it reports the worker as not ended.
 
 ### Task briefs
 

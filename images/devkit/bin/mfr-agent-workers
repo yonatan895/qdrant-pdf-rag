@@ -2,6 +2,7 @@
 """Start and collect OpenCode workers under herdr-core, mode (a) of #1172.
 
     mfr-agent-workers start   --repo DIR --tasks FILE [--base REF] [--prefix NAME] [--worktrees DIR]
+                              [--time-limit SECONDS]
     mfr-agent-workers collect --tasks FILE [--prefix NAME] [--timeout SECONDS] [--logs DIR]
 
 The tasks file holds one worker per line, `<id><TAB><task>`; `#` lines and blank lines
@@ -18,6 +19,7 @@ worker its own git worktree and branch (`agents/<prefix>-<id>`, from
 `<prefix>-<id>`:
 
     hc run --bg --name <prefix>-<id> --cwd <worktree> --no-parent -- \
+        <python> <this script> supervise --limit <seconds> -- \
         env OPENCODE_CONFIG=<briefs>/<prefix>-<id>.json mfr-opencode run "<start line>"
 
 The brief is not the prompt. start writes it to <briefs>/<prefix>-<id>.md (<briefs> is
@@ -29,11 +31,23 @@ step (#1196). hc does not pass the caller's environment on, hence `env`. The man
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
 container; docs/agents-vm.md#required-settings).
 
+Each worker has a wall-clock time limit: --time-limit, else MFR_AGENT_TIME_LIMIT_S, else
+3300 s (1 to 86400). OpenCode `run` waits without limit for the background jobs its
+prompt started, and a command that outlives its own timeout is moved to the background,
+so a hung test would otherwise hold the worker for good. `supervise` is the program hc
+runs: it starts the worker, forwards SIGTERM, SIGHUP and SIGINT to it (so `hc kill`
+still ends it), and passes its exit code through. At the limit it prints a fixed line,
+sends the worker SIGTERM, then SIGKILL to the worker and everything below it after
+10 s, and exits 124. The timer lives in the hc terminal, so it holds when this process
+or the controller goes away (docs/agents-vm.md#worker-time-limit).
+
 mfr-opencode adds --standalone and the offline settings (docs/agents-vm.md). collect
 runs `hc wait --json` for each worker, saves `hc read` to <logs>/<name>.log and prints
-one line per worker. It exits 0 only when every worker ended by exiting 0. The
-workers keep running if this process, its terminal or the viewer goes away; collect
-again from any shell. Messages are fixed text plus ids and exit codes.
+one line per worker; a worker stopped at its time limit (exit 124 and the supervisor's
+line in its log) gets `stopped=time-limit` on its line. It exits 0 only when every
+worker ended by exiting 0. The workers keep running if this process, its terminal or
+the viewer goes away; collect again from any shell. Messages are fixed text plus ids,
+exit codes and the limit.
 """
 from __future__ import annotations
 
@@ -42,9 +56,11 @@ import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from types import FrameType
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 WORKER = "mfr-opencode"
@@ -53,6 +69,17 @@ START = ("Carry out the task in your instructions under the heading TASK BRIEF. 
          "If you lose track, re-read that block and continue. Start now.")
 # Tools a worker turn never needs; each one costs prompt tokens on every step (#1196).
 WORKER_TOOLS_OFF = ("execute", "question", "subagent", "task")
+# Wall-clock limit per worker. The longest completed calibration run of the hosted
+# flash-class model took 2,445 s on a shared host (where about half of a run's wall time
+# was waiting for a test slot); 3,300 s leaves about 35% on top and ends before collect's
+# default 3,600 s wait, so a default collect reports the stop
+# (docs/agents-vm.md#worker-time-limit).
+DEFAULT_TIME_LIMIT_S = 3300
+MAX_TIME_LIMIT_S = 86400
+TIME_LIMIT_ENV = "MFR_AGENT_TIME_LIMIT_S"
+GRACE_S = 10  # between SIGTERM and SIGKILL at the limit
+TIME_LIMIT_RC = 124
+TIME_LIMIT_LINE = "mfr-agent-workers: worker stopped at its time limit of {limit} s (worker rc {rc})"
 
 
 class Refused(Exception):
@@ -137,8 +164,98 @@ def write_brief(briefs: Path, name: str, task: str) -> Path:
     return config
 
 
+def time_limit(flag: str | None) -> int:
+    """--time-limit, else MFR_AGENT_TIME_LIMIT_S, else the default; whole seconds 1 to 86400."""
+    raw = flag if flag is not None else os.environ.get(TIME_LIMIT_ENV) or str(DEFAULT_TIME_LIMIT_S)
+    if not raw.isdecimal() or not 1 <= int(raw) <= MAX_TIME_LIMIT_S:
+        raise Refused(f"the worker time limit (--time-limit or {TIME_LIMIT_ENV}) must be a whole number "
+                      f"of seconds from 1 to {MAX_TIME_LIMIT_S}")
+    return int(raw)
+
+
+def descendants(root: int) -> list[int]:
+    """Every live process below root, read from /proc (Linux)."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            # Field 4 of stat, after the parenthesised command name (which may hold spaces).
+            ppid = int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            children.setdefault(ppid, []).append(int(entry.name))
+    found: list[int] = []
+    queue = [root]
+    while queue:
+        for pid in children.get(queue.pop(), []):
+            found.append(pid)
+            queue.append(pid)
+    return found
+
+
+def kill_below(root: int) -> None:
+    for _ in range(3):  # a process may fork while the tree is read
+        pids = descendants(root)
+        if not pids:
+            return
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def subreaper() -> None:
+    """Become the reaper of orphans below this process, so a worker's detached children
+    stay findable for the kill at the limit (prctl PR_SET_CHILD_SUBREAPER; Linux)."""
+    with contextlib.suppress(Exception):
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)
+
+
+def exit_code(returncode: int) -> int:
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def supervise(args: argparse.Namespace) -> int:
+    """Run the worker under its wall-clock limit; this is the program hc runs."""
+    command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
+    if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0:
+        raise Refused("supervise needs a limit from 1 to 86400 s and a command after --")
+    subreaper()
+    try:
+        child = subprocess.Popen(command)
+    except OSError:
+        raise Refused("the worker could not be started") from None
+
+    def forward(signum: int, _frame: FrameType | None) -> None:
+        with contextlib.suppress(OSError):
+            child.send_signal(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, forward)
+    try:
+        return exit_code(child.wait(timeout=args.limit))
+    except subprocess.TimeoutExpired:
+        pass
+    with contextlib.suppress(OSError):
+        child.send_signal(signal.SIGTERM)
+    try:
+        child.wait(timeout=args.grace)
+    except subprocess.TimeoutExpired:
+        below = descendants(child.pid)
+        with contextlib.suppress(OSError):
+            child.kill()
+        for pid in below:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        child.wait()
+    kill_below(os.getpid())  # whatever the worker left behind, reparented here
+    with contextlib.suppress(OSError):
+        print(TIME_LIMIT_LINE.format(limit=args.limit, rc=exit_code(child.returncode)), file=sys.stderr, flush=True)
+    return TIME_LIMIT_RC
+
+
 def start(args: argparse.Namespace) -> int:
     work = tasks(args.tasks)
+    limit = time_limit(args.time_limit)
     if not ID.fullmatch(args.prefix):
         raise Refused("--prefix must match the id pattern")
     if not args.base or args.base.startswith("-"):
@@ -170,6 +287,7 @@ def start(args: argparse.Namespace) -> int:
             continue
         config = configs[ident]
         done = run([hc(), "run", "--bg", "--name", name, "--cwd", str(path), "--no-parent", "--",
+                    sys.executable, str(Path(__file__).resolve()), "supervise", "--limit", str(limit), "--",
                     "env", f"OPENCODE_CONFIG={config}", WORKER, "run", START])
         state = "started" if done.returncode == 0 else f"failed step=hc-run rc={done.returncode}"
         failed += done.returncode != 0
@@ -194,9 +312,12 @@ def collect(args: argparse.Namespace) -> int:
         read = run([hc(), "read", name])
         (logs / f"{name}.log").write_text(read.stdout, encoding="utf-8")
         ok = state.get("ended") is True and state.get("reason") == "exit" and state.get("exit_code") == 0
+        # Exit 124 alone could be the worker's own code; the supervisor's line confirms the limit.
+        stopped = (" stopped=time-limit" if state.get("exit_code") == TIME_LIMIT_RC
+                   and TIME_LIMIT_LINE.split("{")[0] in read.stdout else "")
         bad += not ok
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
-              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'} log={logs / (name + '.log')}")
+              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')}")
     print(f"workers={len(work)} failures={bad}")
     return 1 if bad else 0
 
@@ -210,13 +331,21 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--base", default="HEAD")
     s.add_argument("--prefix", default="w")
     s.add_argument("--worktrees", type=Path)
+    s.add_argument("--time-limit", help=f"seconds per worker (default: {TIME_LIMIT_ENV}, else "
+                   f"{DEFAULT_TIME_LIMIT_S})")
     c = sub.add_parser("collect")
     c.add_argument("--tasks", type=Path, required=True)
     c.add_argument("--prefix", default="w")
     c.add_argument("--timeout", type=int, default=3600)
     c.add_argument("--logs", type=Path, default=Path("agent-logs"))
+    v = sub.add_parser("supervise", help="internal: the program hc runs for one worker")
+    v.add_argument("--limit", type=int, required=True)
+    v.add_argument("--grace", type=int, default=GRACE_S)
+    v.add_argument("command_argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
+        if args.command == "supervise":
+            return supervise(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)
