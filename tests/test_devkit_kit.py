@@ -1512,6 +1512,10 @@ MFR_VM_BLOCKED=qdrant=203.0.113.6:6333 agent=203.0.113.7:8000 openshift-api=203.
 MFR_VM_KIT_IMAGE=localhost/qdrant-pdf-rag-devkit:testkey
 MFR_VM_KIT_DIGEST=sha256:%s
 MFR_VM_WORK=/home/agents/work
+MFR_VM_SIDE=/home/agents/side
+MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git
+MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4
+MFR_VM_GITLAB_PROJECT=group/project
 """ % ("ab" * 32)
 
 
@@ -1810,7 +1814,9 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
     env = _site(tmp_path, MFR_VM_AGENTS_USER=_agents_account(monkeypatch), MFR_VM_DNS="127.0.0.53",
                 MFR_VM_GITLAB="127.0.0.1", MFR_VM_GITLAB_PORTS=str(gitlab.getsockname()[1]),
                 MFR_VM_GITLAB_HOST="localhost", MFR_VM_LITELLM="127.0.0.1",
-                MFR_VM_LITELLM_PORTS=str(litellm.getsockname()[1]), MFR_VM_BLOCKED=blocked_env)
+                MFR_VM_LITELLM_PORTS=str(litellm.getsockname()[1]), MFR_VM_BLOCKED=blocked_env,
+                MFR_VM_GITLAB_REPO_URL="https://localhost/group/project.git",
+                MFR_VM_GITLAB_API="https://localhost/api/v4")
     try:
         record = tmp_path / "proof.json"
         assert vm.main(["proof", "--site-env", str(env), "--where", "host", "--output", str(record)]) == 0
@@ -1871,7 +1877,10 @@ def start_host(tmp_path, monkeypatch):
 echo "podman $*" >> "{log}"
 case "$1 $2" in
   "image inspect") echo "sha256:{'ab' * 32}" ;;
+  "secret exists") [ "$3" = mfr-gitlab-credentials ] && [ -n "$FAKE_NO_GITLAB_SECRET" ] && exit 1 ;;
+  "run --rm") [ -n "$FAKE_NO_SIDE_TOOLS" ] && exit 1 ;;
 esac
+exit 0
 """)
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
@@ -1884,15 +1893,15 @@ esac
         s.close()
     blocked_env = " ".join(f"{label}=127.0.0.2:{port}" for label, port in zip(vm.BLOCKED_LABELS, ports, strict=True))
     site = _site(tmp_path, MFR_VM_AGENTS_USER=_agents_account(monkeypatch), MFR_VM_BLOCKED=blocked_env,
-                 MFR_VM_WORK=str(tmp_path / "work"))
+                 MFR_VM_WORK=str(tmp_path / "work"), MFR_VM_SIDE=str(tmp_path / "side"))
     return {"log": log, "site": site, "ports": dict(zip(vm.BLOCKED_LABELS, ports, strict=True))}
 
 
 def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_control(start_host, capsys):
     ctx = start_host
     assert vm.main(["start", "--site-env", str(ctx["site"])]) == 0
-    runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")]
-    assert len(runs) == 1 and "--name mfr-agents" in runs[0]
+    runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-agents"]
     ctx["log"].unlink()
     # One negative control answers: the fence is not in force for this uid (not
     # installed, removed, or another user), so no container starts.
@@ -1947,6 +1956,100 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     assert "--env=MFR_LLM_MODEL=site-reasoning" in argv
     bigger = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_TOOL_CPUS="4", MFR_VM_TOOL_MEMORY_MIB="8192")))
     assert {"--cpus=8", "--memory=12288m", "--memory-reservation=2048m"} <= set(bigger)
+
+
+def _flag_values(argv, prefix):
+    return [a[len(prefix):] for a in argv if a.startswith(prefix)]
+
+
+def test_the_gitlab_token_is_mounted_only_in_the_broker_container(tmp_path):
+    """Worker code can read any file of mfr-agents (mfr-test runs arbitrary Python), so the
+    token and the credential-helper wiring live only in the broker container."""
+    site = vm.load_site(_site(tmp_path))
+    agents = vm.run_args(site)
+    assert _flag_values(agents, "--secret=") == ["mfr-dev-litellm"]
+    assert not [a for a in agents if "GIT_CONFIG" in a or "gitlab-credentials" in a or "credential" in a]
+    assert "--volume=/home/agents/side/run:/run/mfr:z" in agents
+    broker = vm.broker_args(site)
+    assert broker[:6] == ["podman", "run", "-d", "--name", "mfr-gitlab-broker", "--init"]
+    assert broker[-2:] == ["localhost/qdrant-pdf-rag-devkit:testkey", "mfr-gitlab-broker"]
+    assert _flag_values(broker, "--secret=") == ["mfr-gitlab-credentials"]
+    assert {"--pull=never", "--restart=on-failure", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0", "--env=KUBECONFIG=/dev/null"} <= set(broker)
+    # No /work, no LiteLLM key, no GIT_CONFIG_* in its container environment (the broker sets
+    # git's configuration for its own git processes only).
+    assert _flag_values(broker, "--volume=") == ["/home/agents/side/run:/run/mfr:z",
+                                                 "/home/agents/side/broker:/srv/mfr-broker:Z"]
+    assert not [a for a in broker if "/work" in a or "litellm" in a or "GIT_CONFIG" in a]
+    assert dict(v.split("=", 1) for v in _flag_values(broker, "--env=") if v.startswith("MFR_GL_")) == {
+        "MFR_GL_REPO_URL": "https://gitlab.site.example/group/project.git",
+        "MFR_GL_API": "https://gitlab.site.example/api/v4", "MFR_GL_PROJECT": "group/project",
+        "MFR_GL_TARGET": "main", "MFR_GL_HOST": "gitlab.site.example"}
+    assert {"--cpus=1", "--memory=512m", "--memory-swap=512m", "--pids-limit=256"} <= set(broker)
+
+
+@pytest.mark.parametrize("label, shared, private", [("Z", ":z", ":Z"), ("z", ":z", ":z"), ("none", "", "")])
+def test_the_socket_directory_two_containers_share_takes_the_shared_label(tmp_path, label, shared, private):
+    site = vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL=label))
+    assert f"--volume=/home/agents/side/run:/run/mfr{shared}" in vm.run_args(site)
+    assert f"--volume=/home/agents/work:/work{private}" in vm.run_args(site)
+    assert _flag_values(vm.broker_args(site), "--volume=") == [f"/home/agents/side/run:/run/mfr{shared}",
+                                                               f"/home/agents/side/broker:/srv/mfr-broker{private}"]
+
+
+def test_start_runs_the_broker_first_and_the_worker_container_without_the_token(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    lines = start_host["log"].read_text().splitlines()
+    probe = [line for line in lines if line.startswith("podman run --rm")]
+    assert len(probe) == 1 and "--network=none" in probe[0] and "command -v mfr-gitlab-broker" in probe[0]
+    runs = [line for line in lines if line.startswith("podman run -d")]
+    broker, agents = runs
+    assert "--secret=mfr-gitlab-credentials" in broker and "mfr-gitlab" not in agents.replace("--name mfr-agents", "")
+    assert "GIT_CONFIG" not in agents and "credential" not in agents
+    assert lines.index(probe[0]) < lines.index(broker) < lines.index(agents)
+    side = Path(vm.load_site(start_host["site"]).side)
+    assert (side / "run").is_dir() and (side / "broker/home").is_dir()
+
+
+def test_start_without_the_gitlab_secret_runs_the_agents_alone_and_says_so(start_host, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_GITLAB_SECRET", "1")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert len(runs) == 1 and "--name mfr-agents" in runs[0] and "mfr-gitlab-credentials" not in runs[0]
+    assert capsys.readouterr().err == (
+        "agents-vm: the Podman secret mfr-gitlab-credentials does not exist: the GitLab broker does not start "
+        "and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)\n")
+
+
+def test_start_refuses_a_kit_image_without_the_broker_before_any_container(start_host, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_SIDE_TOOLS", "1")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == ("agents-vm: the kit image lacks mfr-gitlab-broker or mfr-gitlab; load a kit "
+                                       "built from this release (docs/agents-vm.md#load-the-kit-image)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+
+
+@pytest.mark.parametrize("override, message", [
+    ({"MFR_VM_SIDE": "side"}, "MFR_VM_SIDE is not an absolute path"),
+    ({"MFR_VM_SIDE": "/home/agents/work/side"}, "MFR_VM_SIDE must lie outside MFR_VM_WORK"),
+    ({"MFR_VM_SIDE": "/home/agents"}, "MFR_VM_SIDE must lie outside MFR_VM_WORK"),
+    ({"MFR_VM_SIDE": "/home/agents/work/"}, "MFR_VM_SIDE must lie outside MFR_VM_WORK"),
+    ({"MFR_VM_GITLAB_REPO_URL": "http://gitlab.site.example/g/p.git"}, "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_REPO_URL": "https://other.example/g/p.git"}, "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_REPO_URL": "https://bot:t@gitlab.site.example/g/p.git"},
+     "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_REPO_URL": "ssh://gitlab.site.example/g/p.git"}, "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_API": "https://gitlab.site.example/api/v4?x=1"}, "MFR_VM_GITLAB_API is not an https URL"),
+    ({"MFR_VM_GITLAB_PROJECT": "group/../other"}, "MFR_VM_GITLAB_PROJECT is not"),
+    ({"MFR_VM_GITLAB_PROJECT": "-1"}, "MFR_VM_GITLAB_PROJECT is not"),
+    ({"MFR_VM_GITLAB_TARGET": "agents/x"}, "MFR_VM_GITLAB_TARGET is not"),
+    ({"MFR_VM_GITLAB_TARGET": "main --force"}, "MFR_VM_GITLAB_TARGET is not"),
+])
+def test_site_refuses_a_side_directory_or_gitlab_target_the_broker_cannot_keep_apart(tmp_path, capsys, override,
+                                                                                     message):
+    assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, **override)), "--uid", "1500",
+                    "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().err.startswith("agents-vm: " + message)
 
 
 @pytest.mark.parametrize("requested, expected", [
