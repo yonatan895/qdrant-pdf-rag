@@ -12,10 +12,14 @@ by its `tests/test_specs_<model>.py`:
 - `serving_gate.py`: the publication model's steps beside agent pods' caches,
   probes and requests;
 - `gap_import.py`: the gap release import and its patch ledger across
-  crashes, reruns and operators.
+  crashes, reruns and operators;
+- `agent_notes.py`: the agents VM advisor's notes from candidate to relay
+  and acknowledgement (docs/agents-vm.md#advisor).
 
 Trace conformance (`conformance.py`, `completion_conformance.py`,
-`gap_import_conformance.py` for the real gap import shell script) records the
+`gap_import_conformance.py` for the real gap import shell script; the agents VM's
+models share `agents_conformance.py`, their projections live in their
+`tests/test_specs_<model>_conformance.py`) records the
 real code with a test-side recorder, projects the stored state after every
 event onto the model and requires a model step for every change; its unit-lane
 mutants (one real step skipped or moved) must fail on a named event. A step
