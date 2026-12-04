@@ -1174,6 +1174,9 @@ class Advisor:
         summary = {"emitted": 0, "dropped": 0, "suppressed": 0}
         candidates.sort(key=lambda c: PRIORITY.index(c["check"]))
         lines = ledger_lines(self.cfg, worker)
+        # A check killed after its append and before its save left the note on file: it is recorded as
+        # emitted, not appended again (each note is emitted once).
+        on_file = {n.get("id") for n in worker_notes(self.cfg, worker)}
         cmds = {r["line"]: r.get("cmd") for r in ledger.shells()}
         runs = {r["line"]: r for r in test_runs(self.cfg, worker)}
         for cand in candidates:
@@ -1185,6 +1188,9 @@ class Advisor:
             ordered = sorted(json.dumps(i, sort_keys=True) for i in items)
             key = hashlib.sha256("|".join([worker, cand["check"], *ordered]).encode()).hexdigest()
             if key in self.state.emitted:
+                continue
+            if key[:16] in on_file:
+                self.state.emitted[key] = now
                 continue
             recent = [t for t in self.state.recent.get(worker, []) if now - t < 3600]
             if len(recent) >= RATE_PER_HOUR:

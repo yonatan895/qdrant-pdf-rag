@@ -1126,7 +1126,9 @@ changes nothing in `/work` and never talks to a worker.
   (`dropped_no_evidence`). A refusal's `subject` is worker-chosen text and never shown.
 - **Notes.** At most 3 per worker an hour, the most consequential first (C1, C6, C4, C3, C8,
   C2, C5, C7); the rest wait, counted as `suppressed`, and leave when the hour frees. Each
-  note is emitted once (key: worker, check and its evidence). Fixed templates, control
+  note is emitted once (key: worker, check and its evidence), also after the advisor was killed
+  between its append and the save of its state: a key whose note `notes.jsonl` already holds
+  is recorded, not appended again. Fixed templates, control
   characters stripped, fields capped:
 
   ```text

@@ -17,8 +17,9 @@ Advisor `A` (one check of one worker; the hourly limit is not modelled):
   start   a check begins while some candidate's key is not in the emitted set
           (`due`, then `check`); its memory is the saved state.json.
   note k  `valid_items` re-reads the ledger and the branch: with no item that holds
-          the candidate is dropped; else a key already emitted is skipped; else
-          `emit` appends the record to `notes.jsonl` (and `<worker>.md`, not
+          the candidate is dropped; else a key already emitted is skipped; else a
+          key whose id `notes.jsonl` already holds (a check killed before its save)
+          is recorded as emitted; else `emit` appends the record to `notes.jsonl` (and `<worker>.md`, not
           projected) and adds the key to the in-memory emitted set.
   save    `State.save` at the end of the check: state.json holds the emitted keys.
 Relay `R` (`relay`, one pass on each 10 s pass of the controller's main program;
@@ -62,8 +63,7 @@ Abstractions (what the model cannot express)
   prune and the draft treat as not none); acks of ids not on file are refused
   (`find`) and not modelled.
 
-Violations on main, pinned as expected: a check killed between its append and its
-save emits the note again (`core`), against the contract's "each note is emitted once". A change to a modelled step updates this model, its
+Violations on main: none pinned. A change to a modelled step updates this model, its
 Broken flags and their tests in the same PR (docs/testing.md, executable specs).
 """
 
@@ -134,9 +134,9 @@ def _evidence_holds(s: State, k: int) -> bool:
 
 
 def _already_on_file(cfg: Config, s: State, k: int) -> bool:
-    """Whether `emit` finds the note in `notes.jsonl` already: it does not look; the
-    emitted keys live in memory until the save."""
-    return False
+    """`check` records a key whose note `notes.jsonl` already holds (a check killed
+    after its append and before its save) instead of appending it again."""
+    return k in s.lines
 
 
 def _view_acks(cfg: Config, s: State, view: str) -> frozenset[int]:
@@ -284,14 +284,10 @@ WITNESSES = {
     "planted-ack": lambda s: bool(s.planted - s.acks),
 }
 
-NOTE_TWICE = ("a check killed after it appended a note and before it saved its state appends that note "
-              "again on the next check (the emitted keys live only in memory until the save): notes.jsonl holds "
-              "it twice and mfr-notes --count counts it twice")
-
 CONFIGS = {
     # Crashes of the advisor and of a relay pass, a busy or absent controller, a
     # worker rewriting the evidence a candidate cites.
-    "core": Config("core", expected=(("EachNoteEmittedOnce", NOTE_TWICE),), witnesses=("dropped-then-emitted", "typed-after-a-wait", "acked", "killed-before-the-save",
+    "core": Config("core", witnesses=("dropped-then-emitted", "typed-after-a-wait", "acked", "killed-before-the-save",
                                       "typed-twice")),
     # A worker leaves an acks file under /work.
     "planted": Config("planted", crashes=False, evidence_moves=False, terminal_moves=False, planting=True,

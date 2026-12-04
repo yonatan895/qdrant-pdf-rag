@@ -31,13 +31,11 @@ from tests.specs.checker import CRASH, Report, check
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (27138, 23),
+    "core": (16054, 23),
     "planted": (282, 13),
 }
 # The expected violations on main and the last step of their shortest trace.
-EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
-    ("core", "EachNoteEmittedOnce"): (5, "A: re-check the evidence of 0 and append note 0"),
-}
+EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 @cache

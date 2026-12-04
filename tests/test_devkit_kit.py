@@ -5591,8 +5591,6 @@ def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_ho
     assert "- `git push origin HEAD` -> exit none (ledger " in c8["text"]
 
 
-@pytest.mark.xfail(strict=True, reason="a check killed after it appended a note and before it saved its state "
-                   "appends that note again on the next check")
 def test_a_note_is_emitted_once_also_when_the_advisor_was_killed_before_its_save(world, monkeypatch):
     world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
     world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")
