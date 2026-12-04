@@ -909,8 +909,11 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   the suffix takes past 500 is GL005), so `ci.skip`, `ci.variable`, `auto_merge`, `target_project`
   and every other option are impossible. A title or description with a line that starts
   with `/` after leading whitespace is refused (GL006): GitLab would run it as a quick
-  action (`/approve`, `/merge`, `/target_branch`) as the bot user. A `/` elsewhere in a
-  line is plain text. A push whose new commits (those the remote lacks) carry `[ci skip]`
+  action (`/approve`, `/merge`, `/target_branch`) as the bot user. The lines are those
+  after GitLab's conversion of each literal `\n` in a push-option description into a
+  newline, applied the same way to a literal `\r` and to every such sequence, even one
+  after another backslash (`a\\n/merge` is refused): the check sees at least every line
+  GitLab can make. A `/` elsewhere in a line is plain text. A push whose new commits (those the remote lacks) carry `[ci skip]`
   or `[skip ci]` in any case, or with `-` or `_` for the space, is refused (GL007), as
   the `ci.skip` option would be. GitLab creates the merge request only when the
   push updates the branch: use `mr-draft` instead of `push` for the commits that should
@@ -1188,4 +1191,5 @@ pin until then.
   issue the bot's role can read. A garbage bundle can answer GL011 instead of GL003, a
   no-op push spends push budget, and an absent sha prints as `None`.
 - Whether GitLab runs quick actions from a description set by push option is not probed;
-  the broker refuses such lines either way.
+  the broker refuses either way every title or description in which a line, after that
+  conversion, starts with `/`.
