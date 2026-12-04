@@ -131,7 +131,7 @@ uv --version
 uv venv /tmp/v >/dev/null 2>&1; echo "venv-rc=$?"
 UV_OFFLINE=1 uv pip install --python /tmp/v/bin/python --no-index --find-links /tmp/empty nothing 2>&1
 echo "install-rc=$?"
-UV_PYTHON_DOWNLOADS=never uv venv --python 3.12 /tmp/v2 2>&1; echo "never-rc=$?"
+UV_PYTHON_DOWNLOADS=never uv venv --python 3.12 --python-preference only-managed /tmp/v2 2>&1; echo "never-rc=$?"
 """
 
 
@@ -146,5 +146,5 @@ def test_uv_works_offline_and_never_fetches_a_python_when_told_not_to(binary, to
     assert result.sinks == []
     # Control: without UV_PYTHON_DOWNLOADS=never the same missing Python is fetched from the network.
     control = _sandbox(binary, tmp_path / "control", tools, "uv", "uvx").run(
-        "uv venv --python 3.12 /tmp/v2 2>&1; echo rc=$?", timeout=120)
+        "uv venv --python 3.12 --python-preference only-managed /tmp/v2 2>&1; echo rc=$?", timeout=120)
     assert control.sinks, control.output
