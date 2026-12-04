@@ -2892,8 +2892,8 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
         litellm.close()
 
 
-def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch):
-    site = vm.load_site(_site(tmp_path))
+def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch, seccomp_default):
+    site = vm.load_site(_site(tmp_path, MFR_VM_SIDE=str(tmp_path / "side")))
     monkeypatch.setattr(vm, "require_agents_user", lambda *_: "agents")
     monkeypatch.setattr(vm, "preflight", lambda *_a, **_k: None)
     seen = []
@@ -2904,6 +2904,8 @@ def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch):
     assert "--user=1000770000:0" in container and "--user=2000:2000" not in container
     assert {"--user=2000:2000", "--group-add=0", "--userns=keep-id:uid=1000770000,gid=0"} <= set(controller)
     assert controller[-1] == container[-1]  # the same container-side probe spec
+    no_userns = f"--security-opt=seccomp={site.side / vm.SECCOMP_FILE}"
+    assert no_userns in container and no_userns in controller and (site.side / vm.SECCOMP_FILE).is_file()
     seen.clear()
     vm.proof(site, False, "controller")
     assert len(seen) == 1 and "--user=2000:2000" in seen[0]
@@ -2937,8 +2939,26 @@ def test_container_proof_checks_its_own_loopback_which_opencode_workers_need(tmp
     assert vm.verdict(results, allowed, blocked, fence_off=True)[0].startswith("container:loopback must connect")
 
 
+# A default profile in the shape Podman's containers-common ships: the three gated calls in one allow
+# rule with others, one in an old single-name rule, and an unrelated rule of its own.
+SECCOMP_DEFAULT = {"defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 38,
+                   "syscalls": [{"names": ["read", "clone", "clone3", "unshare", "setns"], "action": "SCMP_ACT_ALLOW"},
+                                {"name": "unshare", "action": "SCMP_ACT_ALLOW"},
+                                {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+                                 "excludes": {"caps": ["CAP_SYS_ADMIN"]}}]}
+
+
 @pytest.fixture
-def start_host(tmp_path, monkeypatch):
+def seccomp_default(tmp_path, monkeypatch):
+    root = tmp_path / "seccomp-root"
+    (root / "usr/share/containers").mkdir(parents=True)
+    (root / "usr/share/containers/seccomp.json").write_text(json.dumps(SECCOMP_DEFAULT))
+    monkeypatch.setattr(vm, "SECCOMP_ROOT", root)
+    return root
+
+
+@pytest.fixture
+def start_host(tmp_path, monkeypatch, seccomp_default):
     """`start` as the agents user against a fake podman; preflight's host checks pass."""
     log = tmp_path / "podman.log"
     fake = tmp_path / "bin/podman"
@@ -3262,6 +3282,76 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     for bad in ("0", "86401", "1h"):
         with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
             vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
+
+
+NEWUSER = 0x10000000
+GATED = [
+    {"names": ["unshare"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+    {"names": ["unshare"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}]},
+    {"names": ["clone"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}],
+     "excludes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}],
+     "excludes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 1, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}],
+     "includes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 1, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}],
+     "includes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38},
+]
+
+
+def test_the_no_userns_profile_gates_clone_and_unshare_and_keeps_the_rest_of_the_default():
+    """clone and unshare stay allowed without CLONE_NEWUSER and answer EPERM with it; clone3, whose flags
+    seccomp cannot read, answers ENOSYS so libc falls back to clone. The default's other rules are kept."""
+    profile = vm.no_userns_profile(SECCOMP_DEFAULT)
+    assert {k: v for k, v in profile.items() if k != "syscalls"} == {"defaultAction": "SCMP_ACT_ERRNO",
+                                                                     "defaultErrnoRet": 38}
+    assert profile["syscalls"] == [
+        {"names": ["read", "setns"], "action": "SCMP_ACT_ALLOW"},
+        {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1, "excludes": {"caps": ["CAP_SYS_ADMIN"]}},
+        *GATED]
+    assert SECCOMP_DEFAULT["syscalls"][0]["names"] == ["read", "clone", "clone3", "unshare", "setns"]  # not mutated
+    for bad in ([], {"syscalls": {}}, {"syscalls": [1]}, {"syscalls": [{"names": "clone"}]}):
+        with pytest.raises(vm.Refused, match="^Podman's default seccomp profile is not a profile"):
+            vm.no_userns_profile(bad)
+
+
+def test_the_no_userns_profile_comes_from_the_vms_own_default_and_an_etc_override_wins(tmp_path, seccomp_default):
+    site = vm.load_site(_site(tmp_path, MFR_VM_SIDE=str(tmp_path / "side")))
+    path = vm.write_seccomp(site)
+    assert path == site.side / "seccomp-no-userns.json" and path.stat().st_mode & 0o777 == 0o644
+    assert json.loads(path.read_text())["syscalls"][2:] == GATED
+    override = {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"names": ["write", "clone"], "action": "SCMP_ACT_ALLOW"}]}
+    (seccomp_default / "etc/containers").mkdir(parents=True)
+    (seccomp_default / "etc/containers/seccomp.json").write_text(json.dumps(override))
+    assert json.loads(vm.write_seccomp(site).read_text())["syscalls"] == [
+        {"names": ["write"], "action": "SCMP_ACT_ALLOW"}, *GATED]
+    assert sorted(p.name for p in site.side.iterdir()) == ["seccomp-no-userns.json"]
+    (seccomp_default / "etc/containers/seccomp.json").write_text("{not json")
+    with pytest.raises(vm.Refused, match="^Podman's default seccomp profile is not a profile"):
+        vm.write_seccomp(site)
+    with pytest.raises(vm.Refused, match=r"^no default seccomp profile \(/usr/share/containers/seccomp.json\)"):
+        vm.write_seccomp(site, root=tmp_path / "empty")
+
+
+def test_every_container_start_runs_carries_the_no_userns_profile(start_host):
+    """The two image probes and the four containers: none can create a user namespace
+    (agents_vm_controller_contracts.py proves it under rootless Podman)."""
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    side = vm.load_site(start_host["site"]).side
+    no_userns = f"--security-opt=seccomp={side / 'seccomp-no-userns.json'}"
+    runs = [line.split() for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
+    assert len(runs) == 6 and all(no_userns in run for run in runs)
+    assert json.loads((side / "seccomp-no-userns.json").read_text())["syscalls"][2:] == GATED
+    site = vm.load_site(start_host["site"])
+    for argv in (vm.run_args(site), vm.controller_args(site), vm.broker_args(site), vm.advisor_args(site, [])):
+        assert no_userns in argv and "--cap-drop=all" in argv
 
 
 def test_start_refuses_a_dangling_link_at_the_work_home_before_any_container(start_host, capsys, tmp_path):
