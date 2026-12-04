@@ -197,6 +197,10 @@ class Site:
         if self.worker_time_limit and not (self.worker_time_limit.isdecimal()
                                            and 1 <= int(self.worker_time_limit) <= 86400):
             raise Refused("MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds from 1 to 86400")
+        # Optional: raises the free-space floor mfr-agent-workers start keeps on /work (it owns the default).
+        self.min_free_gib = values.get("MFR_VM_MIN_FREE_GIB") or ""
+        if self.min_free_gib and not (self.min_free_gib.isdecimal() and 20 <= int(self.min_free_gib) <= 1 << 20):
+            raise Refused("MFR_VM_MIN_FREE_GIB is not a whole number of GiB from 20 to 1048576")
         label = values.get("MFR_VM_VOLUME_LABEL") or "Z"
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
@@ -672,6 +676,8 @@ def run_args(site: Site) -> list[str]:
             f"--env=MFR_LLM_BASE_URL={site.base_url}", f"--env=MFR_LLM_MODEL={site.model}"]
     if site.worker_time_limit:
         argv.append(f"--env=MFR_AGENT_TIME_LIMIT_S={site.worker_time_limit}")
+    if site.min_free_gib:
+        argv.append(f"--env=MFR_AGENT_MIN_FREE_GIB={site.min_free_gib}")
     if site.advisor:
         # The advisor's notes, read-only inside the worktree mount.
         argv.append(f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}")
@@ -1015,6 +1021,32 @@ def _quiet_hc(work: Path) -> None:
             os.close(fd)
 
 
+MIN_FREE_GIB = 20  # mfr-agent-workers' own floor for /work; MFR_VM_MIN_FREE_GIB only raises it
+
+
+def free_bytes(path: Path) -> int:
+    """Free bytes an unprivileged writer may use on the filesystem holding path (or its nearest parent)."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    stat = os.statvfs(path)
+    return stat.f_bavail * stat.f_frsize
+
+
+def disk_problems(site: Site, graph_root: str) -> list[str]:
+    """The host directories the containers grow under that have less free than the floor: the workers'
+    /work, the side containers' state, and Podman's image store (old kit images stay there)."""
+    floor = max(MIN_FREE_GIB, int(site.min_free_gib or 0)) << 30
+    places = [("MFR_VM_WORK", site.work), ("MFR_VM_SIDE", site.side)]
+    if graph_root.startswith("/"):
+        places.append(("Podman's image store", Path(graph_root)))
+    low = []
+    for label, path in places:
+        with contextlib.suppress(OSError):
+            if free_bytes(path) < floor:
+                low.append(label)
+    return low
+
+
 def start(site: Site) -> int:
     preflight(site)
     require_agents_user(site, "start")
@@ -1033,6 +1065,11 @@ def start(site: Site) -> int:
         return subprocess.run(["podman", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               check=False)
 
+    low = disk_problems(site, podman("info", "--format", "{{.Store.GraphRoot}}").stdout.strip())
+    if low:
+        floor = max(MIN_FREE_GIB, int(site.min_free_gib or 0))
+        raise Refused(f"under {floor} GiB free for " + ", ".join(low) + "; prune finished workers "
+                      "(mfr-agent-workers prune), remove old kit images or free space; no container was started")
     inspected = podman("image", "inspect", "--format", "{{.Digest}}", site.image)
     if inspected.returncode != 0 or inspected.stdout.strip() != site.image_digest:
         raise Refused("MFR_VM_KIT_IMAGE is not loaded at MFR_VM_KIT_DIGEST; load the kit image first "

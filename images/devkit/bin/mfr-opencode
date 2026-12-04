@@ -6,6 +6,8 @@
 #                                  the same, exporting OPENCODE_CONFIG=<file> and MFR_WORKER=<name>
 #                                  (how mfr-agent-workers starts a worker: hc run passes no
 #                                  environment, and an env wrapper hides the agent from hc)
+#   mfr-opencode session delete <id>
+#                                  delete one session in a private server (mfr-agent-workers prune)
 #   mfr-opencode [args]            the controller TUI: /usr/local/bin/opencode --standalone [args],
 #                                  started in /etc/opencode/controller (below)
 #
@@ -72,6 +74,14 @@ case "${1:-}" in
             esac
         done
         exec "${MFR_OPENCODE_BIN:-$KIT_OPENCODE}" run --standalone "$@";;
+    session)
+        # Only what mfr-agent-workers prune needs: delete one session by id, offline, in a private server.
+        # The follower loads there too; its ledger directory is made unreachable so no stray ledger appears.
+        [ "$#" -eq 3 ] && [ "$2" = delete ] || die "only 'session delete <id>' is available (mfr-agent-workers prune)"
+        case "$3" in ses_*) ;; *) die "a session id starts with ses_";; esac
+        case "$3" in *[!A-Za-z0-9_]*) die "a session id starts with ses_";; esac
+        export MFR_LEDGER_DIR=/dev/null/ledger
+        exec "${MFR_OPENCODE_BIN:-$KIT_OPENCODE}" session delete "$3" --standalone;;
     serve|service|web|upgrade|uninstall)
         die "this subcommand runs or replaces the shared OpenCode service; workers run --standalone (docs/agents-vm.md#required-settings)";;
     -v|--version|-h|--help) exec "$KIT_OPENCODE" "$1";;

@@ -96,9 +96,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import time
 from pathlib import Path
 from types import FrameType
 
@@ -136,6 +139,24 @@ GRACE_S = 10  # between SIGTERM and SIGKILL at the limit
 TIME_LIMIT_RC = 124
 TIME_LIMIT_LINE = "mfr-agent-workers: worker stopped at its time limit of {limit} s (worker rc {rc})"
 NOTES_DIR = "/work/.mfr/notes"  # the advisor's notes, mounted read-only (docs/agents-vm.md#advisor)
+
+# Disk defaults the maintainer can tune (docs/agents-vm.md#retention-and-disk). start refuses while the
+# worktrees' filesystem or the container's own (/, where /tmp and pytest's files land) has under 20 GiB
+# or 100,000 inodes free; MFR_AGENT_MIN_FREE_GIB (the site key MFR_VM_MIN_FREE_GIB) only raises the
+# 20 GiB. supervise stops a worker, as at its time limit, when its worktree's filesystem falls under
+# 2 GiB. collect hints at prune under 20% free or past 50 worktrees. In the 2026-12-04 run of the site
+# layout a worktree of this repository was 22 MB and about 1,100 inodes.
+MIN_FREE_GIB = 20
+MAX_FREE_GIB = 1 << 20
+MIN_FREE_ENV = "MFR_AGENT_MIN_FREE_GIB"
+MIN_FREE_INODES = 100_000
+STOP_FREE_GIB = 2
+DISK_CHECK_S = 30
+DISK_RC = 125
+DISK_LINE = "mfr-agent-workers: worker stopped: under {floor} GiB free on its worktree's filesystem (worker rc {rc})"
+HINT_FREE_PCT = 20
+HINT_WORKTREES = 50
+GIB = 1 << 30
 
 
 class Refused(Exception):
@@ -334,6 +355,88 @@ def warm_up(cwd: Path) -> None:
     print("warm-up=done")
 
 
+def statvfs(path: Path) -> os.statvfs_result:
+    """The filesystem holding path, or its nearest existing parent."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return os.statvfs(path)
+
+
+def disk(path: Path) -> tuple[int, int]:
+    """(free bytes an unprivileged writer may use, size in bytes) of the filesystem holding path."""
+    stat = statvfs(path)
+    return stat.f_bavail * stat.f_frsize, stat.f_blocks * stat.f_frsize
+
+
+def free_floor() -> int:
+    """The free bytes start requires: 20 GiB, or the larger MFR_AGENT_MIN_FREE_GIB."""
+    raw = os.environ.get(MIN_FREE_ENV) or str(MIN_FREE_GIB)
+    if not raw.isdecimal() or not MIN_FREE_GIB <= int(raw) <= MAX_FREE_GIB:
+        raise Refused(f"{MIN_FREE_ENV} must be a whole number of GiB from {MIN_FREE_GIB} to {MAX_FREE_GIB} "
+                      "(it only raises the free-space floor); no worker was started")
+    return int(raw) * GIB
+
+
+def disk_guard(worktrees: Path) -> None:
+    """Refuse start before it writes anything while the worktrees' filesystem or the container's own is
+    short of free space or inodes."""
+    floor = free_floor()
+    for label, path in (("the worktrees' filesystem", worktrees), ("the container's filesystem (/)", Path("/"))):
+        try:
+            stat = statvfs(path)
+        except OSError:
+            raise Refused(f"the free space of {label} could not be read; no worker was started") from None
+        free = stat.f_bavail * stat.f_frsize
+        if free < floor:
+            raise Refused(f"{label} has {free / GIB:.1f} GiB free, below its floor of {floor / GIB:.1f} GiB; "
+                          "prune finished workers (mfr-agent-workers prune) or free space; no worker was started")
+        if stat.f_files and stat.f_favail < MIN_FREE_INODES:
+            raise Refused(f"{label} has {stat.f_favail} inodes free, below its floor of {MIN_FREE_INODES}; "
+                          "prune finished workers (mfr-agent-workers prune) or free space; no worker was started")
+
+
+def tree_bytes(root: Path) -> int:
+    """Bytes allocated under root, links not followed; unreadable entries count as nothing."""
+    total = 0
+    stack = [root]
+    while stack:
+        with contextlib.suppress(OSError), os.scandir(stack.pop()) as entries:
+            for entry in entries:
+                with contextlib.suppress(OSError):
+                    info = entry.stat(follow_symlinks=False)
+                    total += info.st_blocks * 512
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+    return total
+
+
+def disk_lines(worktrees: Path | None) -> list[str]:
+    """collect's report of the worktrees' filesystem and, with a worktrees directory, its worktrees."""
+    if worktrees is None and not Path("/work").is_dir():
+        return []
+    try:
+        free, size = disk(worktrees or Path("/work"))
+    except OSError:
+        return ["disk=unknown"]
+    used = 100 * (size - free) / size if size else 0.0
+    line = f"disk_free_gib={free / GIB:.1f} disk_used_pct={used:.0f}"
+    if worktrees is None or not worktrees.is_dir():
+        return [line]
+    with contextlib.suppress(OSError):
+        names = [entry for entry in worktrees.iterdir() if entry.is_dir() and not entry.is_symlink()
+                 and not entry.name.startswith(".")]
+        held = sum(tree_bytes(entry) for entry in names)
+        lines = [f"{line} worktrees={len(names)} worktrees_gib={held / GIB:.1f}"]
+        if len(names) > HINT_WORKTREES or used > 100 - HINT_FREE_PCT:
+            lines.append(f"hint: under {HINT_FREE_PCT}% free or over {HINT_WORKTREES} worktrees; "
+                         "mfr-agent-workers prune removes finished workers whose work GitLab holds")
+        return lines
+    if used > 100 - HINT_FREE_PCT:
+        return [line, f"hint: under {HINT_FREE_PCT}% free; mfr-agent-workers prune removes finished workers "
+                      "whose work GitLab holds"]
+    return [line]
+
+
 def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
     """The brief, the per-worker config that loads it as instructions and the meta record of
     what the worker started under; returns the config."""
@@ -343,7 +446,9 @@ def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
     head = f"STANDING DECISIONS sha256:{meta['decisions_sha256']}\n\n" if meta["decisions_sha256"] else ""
     try:
         brief.write_text(head + "TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
-        config.write_text(json.dumps({"instructions": [str(brief)],
+        # snapshot: false: a headless worker never uses undo, and each snapshot store is a git repository
+        # of the worktree under OpenCode's data directory (docs/agents-vm.md#retention-and-disk).
+        config.write_text(json.dumps({"instructions": [str(brief)], "snapshot": False,
                                       "tools": dict.fromkeys(WORKER_TOOLS_OFF, False)}) + "\n", encoding="utf-8")
         record.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     except OSError:
@@ -406,9 +511,9 @@ def exit_code(returncode: int) -> int:
 
 
 def supervise(args: argparse.Namespace) -> int:
-    """Run the worker under its wall-clock limit; this is the program hc runs."""
+    """Run the worker under its wall-clock limit and the disk floor; this is the program hc runs."""
     command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
-    if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0:
+    if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0 or args.check_every <= 0:
         raise Refused("supervise needs a limit from 1 to 86400 s and a command after --")
     subreaper()
     try:
@@ -422,10 +527,17 @@ def supervise(args: argparse.Namespace) -> int:
 
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, forward)
-    try:
-        return exit_code(child.wait(timeout=args.limit))
-    except subprocess.TimeoutExpired:
-        pass
+    deadline = time.monotonic() + args.limit
+    stopped_rc, line = TIME_LIMIT_RC, TIME_LIMIT_LINE.format(limit=args.limit, rc="{rc}")
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            return exit_code(child.wait(timeout=min(left, args.check_every)))
+        except subprocess.TimeoutExpired:
+            pass
+        with contextlib.suppress(OSError):
+            if disk(Path.cwd())[0] < STOP_FREE_GIB * GIB:
+                stopped_rc, line = DISK_RC, DISK_LINE.format(floor=STOP_FREE_GIB, rc="{rc}")
+                break
     with contextlib.suppress(OSError):
         child.send_signal(signal.SIGTERM)
     try:
@@ -440,8 +552,8 @@ def supervise(args: argparse.Namespace) -> int:
         child.wait()
     kill_below(os.getpid())  # whatever the worker left behind, reparented here
     with contextlib.suppress(OSError):
-        print(TIME_LIMIT_LINE.format(limit=args.limit, rc=exit_code(child.returncode)), file=sys.stderr, flush=True)
-    return TIME_LIMIT_RC
+        print(line.format(rc=exit_code(child.returncode)), file=sys.stderr, flush=True)
+    return stopped_rc
 
 
 def forward_start(args: argparse.Namespace) -> int:
@@ -490,7 +602,8 @@ def start(args: argparse.Namespace) -> int:
         raise Refused("--base must name a commit, not an option")
     repo = args.repo.resolve()
     worktrees = (args.worktrees or repo.parent / "agent-worktrees").resolve()
-    worktrees.mkdir(parents=True, exist_ok=True)
+    disk_guard(worktrees)
+    lock = work_lock(worktrees, shared=True)  # noqa: F841 - held until start returns: no prune runs beside it
     briefs = worktrees / ".briefs"
     try:
         briefs.mkdir(exist_ok=True)
@@ -550,9 +663,10 @@ def collect(args: argparse.Namespace) -> int:
     logs = args.logs or (Path.home() / "agent-logs" if workers_socket() is not None else Path("agent-logs"))
     logs = logs.resolve()
     logs.mkdir(parents=True, exist_ok=True)
-    briefs = None
+    briefs = worktrees = None
     if args.worktrees or args.repo:
-        briefs = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve() / ".briefs"
+        worktrees = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve()
+        briefs = worktrees / ".briefs"
     bad = stale = 0
     problem = ""
     notes_dir = os.environ.get("MFR_NOTES_DIR") or NOTES_DIR
@@ -571,7 +685,9 @@ def collect(args: argparse.Namespace) -> int:
         ok = state.get("ended") is True and state.get("reason") == "exit" and state.get("exit_code") == 0
         # Exit 124 alone could be the worker's own code; the supervisor's line confirms the limit.
         stopped = (" stopped=time-limit" if state.get("exit_code") == TIME_LIMIT_RC
-                   and TIME_LIMIT_LINE.split("{")[0] in read.stdout else "")
+                   and TIME_LIMIT_LINE.split("{")[0] in read.stdout else
+                   " stopped=disk-floor" if state.get("exit_code") == DISK_RC
+                   and DISK_LINE.split("{")[0] in read.stdout else "")
         bad += not ok
         # Read after the wait, which can last an hour: the file may have changed meanwhile.
         try:
@@ -591,8 +707,478 @@ def collect(args: argparse.Namespace) -> int:
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
               file=sys.stderr)
+    for line in disk_lines(worktrees):
+        print(line)
     print(f"workers={len(work)} failures={bad} stale-decisions={stale} advisor={advisor}")
     return 1 if bad or (stale and args.strict_decisions) else 0
+
+
+# --- prune: remove finished workers whose work GitLab holds ------------------------------------
+
+# Defaults the maintainer can tune (docs/agents-vm.md#retention-and-disk).
+DEFAULT_PRUNE_DAYS = 7
+STATE_DIR_ENV = "MFR_STATE_DIR"  # /work/.mfr: ledgers, handoff, archive
+PRUNE_RECORD = "prune.json"
+SPOOL_AGE_S = 86400  # a client push bundle this old was left by a crash (the client removes its own)
+HANDOFF_RUN = re.compile(r"(?P<prefix>[a-z0-9][a-z0-9-]{0,31})-\d{8}T\d{6}Z-[0-9a-f]{8}")
+WORKER_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,64}")  # <prefix>-<id>
+SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,64}")
+CLIENT_BUNDLE = re.compile(r"[0-9a-f]{32}\.bundle")
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get(STATE_DIR_ENV) or "/work/.mfr")
+
+
+def ledger_dir() -> Path:
+    return Path(os.environ.get("MFR_LEDGER_DIR") or state_dir() / "ledger")
+
+
+def notes_dir() -> Path:
+    return Path(os.environ.get("MFR_NOTES_DIR") or NOTES_DIR)
+
+
+def live_terminals() -> set[str] | None:
+    """Names of the workers' core's live terminals, or None when hc cannot say."""
+    done = run([hc(), "ls", "--json"], env=hc_env())
+    try:
+        listed = json.loads(done.stdout or "null")
+    except ValueError:
+        return None
+    rows = listed.get("terminals") if isinstance(listed, dict) else listed
+    if done.returncode != 0 or not isinstance(rows, list):
+        return None
+    return {str(row.get("name")) for row in rows if isinstance(row, dict) and row.get("name")}
+
+
+def processes_in(tree: Path) -> bool:
+    """Whether any process in this container has its working directory in tree."""
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal() and int(entry.name) != os.getpid():
+            with contextlib.suppress(OSError):
+                cwd = Path(os.readlink(entry / "cwd"))
+                if cwd == tree or tree in cwd.parents:
+                    return True
+    return False
+
+
+def database_open(db: Path) -> bool:
+    """Whether any process this user can see holds OpenCode's database (or its WAL) open: a running
+    OpenCode, worker or person's, keeps it open for its whole life."""
+    held = {str(db), f"{db}-wal"}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal() and int(entry.name) != os.getpid():
+            with contextlib.suppress(OSError):
+                for fd in (entry / "fd").iterdir():
+                    with contextlib.suppress(OSError):
+                        if os.readlink(fd) in held:
+                            return True
+    return False
+
+
+def read_meta(path: Path) -> dict:
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def started_at(meta: dict) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.strptime(meta["started"], STAMP).replace(tzinfo=datetime.UTC)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def git_out(*argv: str, cwd: Path | None = None) -> str | None:
+    done = run(["git", *argv], cwd=cwd)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+class GitLab:
+    """What GitLab holds, read through mfr-gitlab; merge requests are read at most once per prune."""
+
+    def __init__(self) -> None:
+        self.binary = os.environ.get("MFR_GITLAB_BIN") or "mfr-gitlab"
+        self.rows: list | None = None
+
+    def call(self, cwd: Path, *argv: str) -> object:
+        try:
+            done = run([self.binary, *argv], cwd=cwd, timeout=1300)
+            return json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    def holds(self, tree: Path, branch: str, head: str) -> str | None:
+        """"branch" when a fresh read of the remote branch answers head, "merge-request" when one of the
+        newest merge requests of that branch has head as its sha; None otherwise (absent, moved, failed)."""
+        fetched = self.call(tree, "fetch", "--ref", branch)
+        if isinstance(fetched, dict) and fetched.get("sha") == head:
+            return "branch"
+        if self.rows is None:
+            listed = self.call(tree, "mr-list", "--state", "all")
+            rows = listed.get("merge_requests") if isinstance(listed, dict) else None
+            self.rows = rows if isinstance(rows, list) else []
+        if any(isinstance(row, dict) and row.get("branch") == branch and row.get("sha") == head for row in self.rows):
+            return "merge-request"
+        return None
+
+
+class Verdict:
+    """What prune decided for one worker: keep (with the reason) or remove (with the proof)."""
+
+    def __init__(self, name: str, keep: str | None = None, proof: str | None = None, head: str | None = None,
+                 record: dict | None = None, archive: Path | None = None) -> None:
+        self.name, self.keep, self.proof, self.head, self.record, self.archive = name, keep, proof, head, record, archive
+
+
+class Pruner:
+    """prune in the workers' container: verdict() decides from evidence only, remove() acts on a
+    remove verdict; each removal step converges when a crash makes the next prune repeat it."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.repo = args.repo.resolve()
+        self.worktrees = (args.worktrees or self.repo.parent / "agent-worktrees").resolve()
+        self.briefs = self.worktrees / ".briefs"
+        self.archive_root = state_dir() / "archive"
+        self.days = prune_days(args.older_than)
+        self.forced = set(args.force or ())
+        self.now = datetime.datetime.now(datetime.UTC)
+        self.gitlab = GitLab()
+        self.live: set[str] = set()
+        self.pending = self.unfinished()
+
+    def unfinished(self) -> dict[str, tuple[Path, dict]]:
+        """Archives whose record says a removal began and did not finish."""
+        found: dict[str, tuple[Path, dict]] = {}
+        with contextlib.suppress(OSError):
+            for entry in sorted(self.archive_root.iterdir()):
+                record = read_meta(entry / PRUNE_RECORD)
+                if record.get("state") == "removing" and WORKER_NAME.fullmatch(str(record.get("name"))):
+                    found[record["name"]] = (entry, record)
+        return found
+
+    def names(self) -> list[str]:
+        started = {path.name[:-len(".meta.json")] for path in self.briefs.glob("*.meta.json")}
+        return sorted(name for name in started | set(self.pending) | self.forced if WORKER_NAME.fullmatch(name))
+
+    def verdict(self, name: str) -> Verdict:
+        tree = self.worktrees / name
+        meta = read_meta(self.briefs / f"{name}.meta.json")
+        started = started_at(meta)
+        pending = self.pending.get(name)
+        if pending and started is not None and pending[1].get("started") != started.strftime(STAMP):
+            pending = None  # the name was started again after that prune: another worker
+        if name in self.live or (tree.is_dir() and processes_in(tree)):
+            return Verdict(name, keep="running")
+        if pending:
+            return Verdict(name, proof=pending[1].get("proof"), head=pending[1].get("head"), record=pending[1],
+                           archive=pending[0])
+        if started is None:
+            return Verdict(name, keep="age-unknown")
+        if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
+            return Verdict(name, keep=f"younger-than-{self.days}d")
+        notes = open_notes(name)
+        if notes not in ("0", "unknown") and name not in self.forced:
+            return Verdict(name, keep="open-advisor-notes")
+        branch = f"agents/{name}"
+        if not tree.is_dir() or git_out("-C", str(tree), "symbolic-ref", "-q", "HEAD") != f"refs/heads/{branch}":
+            return Verdict(name, keep="not-on-its-branch")
+        head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        if not head or not COMMIT.fullmatch(head):
+            return Verdict(name, keep="not-on-its-branch")
+        if name in self.forced:
+            proof = "forced"
+        else:
+            status = run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=all"])
+            if status.returncode != 0 or status.stdout.strip():
+                return Verdict(name, keep="uncommitted-changes")
+            # A worker that never committed has nothing GitLab could lack.
+            proof = "base" if head == meta.get("base") else self.gitlab.holds(tree, branch, head)
+            if proof is None:
+                return Verdict(name, keep="not-on-gitlab")
+        return Verdict(name, proof=proof, head=head, record={
+            "name": name, "branch": branch, "head": head, "base": meta.get("base"), "proof": proof,
+            "state": "removing", "started": started.strftime(STAMP), "worktree": str(tree),
+            "pruned": self.now.strftime(STAMP)})
+
+    def begin(self, verdict: Verdict) -> None:
+        """The archive with its record (state "removing"), built aside and renamed into place; for a forced
+        worker also what only its tree holds: the diff, the untracked files and the commits since its base."""
+        record = verdict.record or {}
+        stem = self.archive_root / f"{verdict.name}-{record['started'].replace('-', '').replace(':', '')}"
+        target, n = stem, 1
+        while target.exists():  # an earlier attempt for the same start that was abandoned
+            n += 1
+            target = stem.with_name(f"{stem.name}-{n}")
+        staging = target.parent / f".{target.name}.{os.urandom(4).hex()}"
+        staging.mkdir(parents=True)
+        try:
+            if verdict.proof == "forced":
+                tree = Path(record["worktree"])
+                diff = run(["git", "-C", str(tree), "diff", "--binary", "HEAD"])
+                (staging / "forced.diff").write_text(diff.stdout, encoding="utf-8")
+                untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
+                with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
+                    for rel in filter(None, untracked.stdout.split("\0")):
+                        tar.add(tree / rel, arcname=rel, recursive=False)
+                base = record.get("base")
+                if base and base != record["head"]:
+                    run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
+                         f"refs/heads/{record['branch']}", f"^{base}"])
+            write_record(staging, record)
+            os.rename(staging, target)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        verdict.archive = target
+
+    def remove(self, verdict: Verdict) -> int:
+        """Sessions, snapshot store, worktree, branch and finished terminal, then the evidence into the
+        archive (the meta record last); returns the sessions deleted."""
+        record, target = verdict.record or {}, verdict.archive
+        name, tree, branch = verdict.name, Path(record["worktree"]), f"refs/heads/{record['branch']}"
+        if tree.is_dir() and git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != record["head"]:
+            record["state"] = "abandoned-head-moved"
+            write_record(target, record)
+            raise Refused(f"worker {name} moved its HEAD during prune; it was kept")
+        sessions = self.delete_sessions(name, tree)
+        with contextlib.suppress(OSError):
+            key = hashlib.sha1(str(tree).encode(), usedforsecurity=False).hexdigest()
+            for project in (state_db().parent / "snapshot").iterdir():
+                if (project / key).is_dir() and not (project / key).is_symlink():
+                    shutil.rmtree(project / key)
+        if tree.exists():
+            argv = ["git", "-C", str(self.repo), "worktree", "remove", str(tree)]
+            if verdict.proof == "forced":
+                argv[5:5] = ["--force", "--force"]
+            done = run(argv)
+            if done.returncode != 0:  # the last gate: git refuses modified and untracked files
+                raise Refused(f"git refused to remove the worktree of {name} (rc {done.returncode}); "
+                              "it was kept, and the next prune decides again")
+        run(["git", "-C", str(self.repo), "worktree", "prune"])
+        if git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
+            run(["git", "-C", str(self.repo), "update-ref", "-d", branch, record["head"]])
+        read = run([hc(), "read", name], env=hc_env())
+        if read.returncode == 0 and read.stdout:
+            (target / "terminal.log").write_text(read.stdout, encoding="utf-8")
+        run([hc(), "rm", name], env=hc_env())
+        for path in self.evidence(name):
+            kind = "handoff" if path.parent.parent.name == "handoff" else path.parent.name
+            (target / kind).mkdir(exist_ok=True)
+            shutil.copyfile(path, target / kind / path.name)
+        for path in sorted(self.evidence(name), key=lambda p: p.name.endswith(".meta.json")):
+            if path.parent != notes_dir():  # the advisor owns its notes; they are mounted read-only
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        record["state"], record["sessions"] = "done", record.get("sessions", 0) + sessions
+        write_record(target, record)
+        return sessions
+
+    def evidence(self, name: str) -> list[Path]:
+        """Brief, config and meta record, ledger, advisor notes and the handed-over brief."""
+        paths = [self.briefs / f"{name}.md", self.briefs / f"{name}.json", ledger_dir() / f"{name}.jsonl",
+                 notes_dir() / f"{name}.md", *handoff_files(name), self.briefs / f"{name}.meta.json"]
+        return [path for path in paths if path.is_file() and not path.is_symlink()]
+
+    def delete_sessions(self, name: str, tree: Path) -> int:
+        """Delete through OpenCode the sessions both the ledger and the database tie to this worker."""
+        claimed = set()
+        with contextlib.suppress(OSError):
+            for raw in (ledger_dir() / f"{name}.jsonl").read_bytes().splitlines():
+                with contextlib.suppress(ValueError, AttributeError):
+                    session = json.loads(raw).get("s")
+                    if isinstance(session, str) and SESSION_ID.fullmatch(session):
+                        claimed.add(session)
+        ids = [ident for ident in session_ids(tree) if ident in claimed]
+        for ident in ids:
+            done = run(["mfr-opencode", "session", "delete", ident], timeout=120)
+            if done.returncode != 0:
+                raise Refused(f"OpenCode could not delete a session of {name} (rc {done.returncode}); "
+                              "the next prune continues")
+        return len(ids)
+
+    def sweep(self) -> None:
+        """What the workers' side owns beyond the workers: handoff directories with no brief left, old
+        controller ledgers from before its isolation (into the archive) and push bundles a crashed client
+        left in the broker spool."""
+        tidy_handoff()
+        horizon = (self.now - datetime.timedelta(days=self.days)).timestamp()
+        with contextlib.suppress(OSError):
+            for path in ledger_dir().glob("ctl-*.jsonl"):
+                if path.is_file() and not path.is_symlink() and path.stat().st_mtime < horizon:
+                    (self.archive_root / "controller").mkdir(parents=True, exist_ok=True)
+                    os.replace(path, self.archive_root / "controller" / path.name)
+        spool = Path(os.environ.get("MFR_GL_SOCKET") or "/run/mfr/gitlab.sock").parent / "spool"
+        with contextlib.suppress(OSError):
+            for path in spool.iterdir():
+                if CLIENT_BUNDLE.fullmatch(path.name) and path.is_file() and not path.is_symlink() \
+                        and path.stat().st_mtime < time.time() - SPOOL_AGE_S:
+                    path.unlink()
+
+
+def session_ids(tree: Path) -> list[str]:
+    """Top-level OpenCode sessions whose directory is tree, read-only from its database."""
+    import sqlite3
+    db = state_db()
+    if not db.exists():
+        return []
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as conn:
+            rows = conn.execute("SELECT id FROM session_v2 WHERE directory = ? AND parent_id IS NULL",
+                                (str(tree),)).fetchall()
+    except sqlite3.Error:
+        raise Refused("OpenCode's state database could not be read; nothing more was removed") from None
+    return [row[0] for row in rows if isinstance(row[0], str) and SESSION_ID.fullmatch(row[0])]
+
+
+def handoff_files(name: str) -> list[Path]:
+    """The briefs start handed over for this worker (handoff/<prefix>-<stamp>-<hex>/<id>.md)."""
+    found = []
+    with contextlib.suppress(OSError):
+        for run_dir in (state_dir() / "handoff").iterdir():
+            match = HANDOFF_RUN.fullmatch(run_dir.name)
+            if match and name.startswith(match["prefix"] + "-"):
+                candidate = run_dir / (name[len(match["prefix"]) + 1:] + ".md")
+                if candidate.is_file() and not candidate.is_symlink():
+                    found.append(candidate)
+    return found
+
+
+def tidy_handoff() -> None:
+    """Remove handoff directories none of whose briefs are left."""
+    with contextlib.suppress(OSError):
+        for run_dir in (state_dir() / "handoff").iterdir():
+            if HANDOFF_RUN.fullmatch(run_dir.name) and not run_dir.is_symlink() and not any(run_dir.glob("*.md")):
+                with contextlib.suppress(OSError):
+                    (run_dir / "tasks.txt").unlink(missing_ok=True)
+                    run_dir.rmdir()
+
+
+def write_record(target: Path, record: dict) -> None:
+    staging = target / f".{PRUNE_RECORD}.{os.urandom(4).hex()}"
+    staging.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    with open(staging, "rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(staging, target / PRUNE_RECORD)
+
+
+def compact() -> str:
+    """--compact: checkpoint the WAL and VACUUM OpenCode's database while no OpenCode process runs."""
+    import sqlite3
+    db = state_db()
+    if not db.exists():
+        return "compact=absent"
+    if database_open(db):
+        return "compact=skipped reason=database-open"
+    files = (db, Path(f"{db}-wal"))
+    before = sum(p.stat().st_size for p in files if p.exists())
+    with contextlib.suppress(OSError):
+        if disk(db)[0] < 2 * before:
+            return "compact=skipped reason=disk"
+    try:
+        with contextlib.closing(sqlite3.connect(str(db), timeout=0, isolation_level=None)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.Error:
+        return "compact=skipped reason=busy"
+    after = sum(p.stat().st_size for p in files if p.exists())
+    return f"compact=done db_bytes_before={before} db_bytes_after={after}"
+
+
+def work_lock(worktrees: Path, shared: bool):
+    """The worktrees' lock: start holds it shared, prune exclusive, so no prune runs beside a start."""
+    import fcntl
+    worktrees.mkdir(parents=True, exist_ok=True)
+    handle = open(worktrees / ".lock", "a")  # noqa: SIM115 - held for the command's life
+    try:
+        fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise Refused("a prune or start is running on these worktrees; try again when it ends") from None
+    return handle
+
+
+def prune_days(raw: str | None) -> int:
+    value = raw if raw is not None else str(DEFAULT_PRUNE_DAYS)
+    if not value.isdecimal() or int(value) > 3650:
+        raise Refused("--older-than must be a whole number of days from 0 to 3650")
+    return int(value)
+
+
+def forward_prune(args: argparse.Namespace) -> int:
+    """prune, from the controller: it runs in the workers' container, where the worktrees are writable,
+    as a foreground hc terminal; then the controller drops its own copies for the pruned workers (their
+    review refs and collect logs)."""
+    prune_days(args.older_than)
+    if not args.repo.is_absolute() or (args.worktrees is not None and not args.worktrees.is_absolute()):
+        raise Refused("in the controller --repo and --worktrees are absolute paths, as the workers' container "
+                      "sees them")
+    if any(not WORKER_NAME.fullmatch(name) for name in args.force or ()):
+        raise Refused("--force names a worker (for example w-1)")
+    token = os.urandom(4).hex()
+    argv = [hc(), "run", "--name", f"mfr-prune-{token}", "--no-parent", "--cwd", str(HANDOFF.parent), "--timeout",
+            str(START_WAIT_S), "--", sys.executable, "-I", str(Path(__file__).resolve()), "prune",
+            "--repo", str(args.repo)]
+    if args.worktrees is not None:
+        argv += ["--worktrees", str(args.worktrees)]
+    if args.older_than is not None:
+        argv += ["--older-than", args.older_than]
+    for name in args.force or ():
+        argv += ["--force", name]
+    argv += ["--compact"] if args.compact else []
+    argv += ["--dry-run"] if args.dry_run else []
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=hc_env(), check=False)
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    for line in done.stdout.splitlines():
+        found = re.fullmatch(r"worker=([a-z0-9][a-z0-9-]{0,64}) pruned=yes .*", line)
+        if found:
+            name = found.group(1)
+            (Path.home() / "agent-logs" / f"{name}.log").unlink(missing_ok=True)
+            for clone in (Path.home() / "review").glob("*/.git"):
+                run(["git", *REVIEW_GIT, "-C", str(clone.parent), "update-ref", "-d",
+                     f"refs/remotes/worker/agents/{name}"])
+    return done.returncode
+
+
+def prune(args: argparse.Namespace) -> int:
+    if workers_socket() is not None:
+        return forward_prune(args)
+    pruner = Pruner(args)
+    lock = work_lock(pruner.worktrees, shared=False)
+    try:
+        live = live_terminals()
+        if live is None:
+            raise Refused("hc could not list the workers' terminals, so no worker is known to have ended; "
+                          "nothing was removed")
+        pruner.live = live
+        pruned = kept = sessions = 0
+        for name in pruner.names():
+            verdict = pruner.verdict(name)
+            if verdict.keep:
+                print(f"worker={name} pruned=no reason={verdict.keep}")
+                kept += 1
+                continue
+            if args.dry_run:
+                print(f"worker={name} pruned=would proof={verdict.proof}")
+                continue
+            if verdict.archive is None:
+                pruner.begin(verdict)
+            count = pruner.remove(verdict)
+            sessions += count
+            pruned += 1
+            print(f"worker={name} pruned=yes proof={verdict.proof} sessions={count} archive={verdict.archive}")
+        if not args.dry_run:
+            pruner.sweep()
+        outcome = compact() if args.compact and not args.dry_run else "compact=off"
+        print(f"pruned={pruned} kept={kept} sessions={sessions} {outcome}")
+        return 0
+    finally:
+        lock.close()
 
 
 def hc_passthrough(args: argparse.Namespace) -> int:
@@ -829,9 +1415,19 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("review", help="fetch a worker repository's branches into a review clone")
     r.add_argument("--repo", type=Path, required=True)
     r.add_argument("--into", type=Path)
+    p = sub.add_parser("prune", help="remove finished workers whose branch GitLab holds, keeping their evidence")
+    p.add_argument("--repo", type=Path, required=True)
+    p.add_argument("--worktrees", type=Path)
+    p.add_argument("--older-than", help=f"days since the worker started (default {DEFAULT_PRUNE_DAYS})")
+    p.add_argument("--force", action="append", metavar="NAME",
+                   help="a person only: remove this worker without the GitLab proof, archiving its diff, "
+                   "untracked files and commits")
+    p.add_argument("--compact", action="store_true", help="then VACUUM OpenCode's database (no OpenCode may run)")
+    p.add_argument("--dry-run", action="store_true")
     v = sub.add_parser("supervise", help="internal: the program hc runs for one worker")
     v.add_argument("--limit", type=int, required=True)
     v.add_argument("--grace", type=int, default=GRACE_S)
+    v.add_argument("--check-every", type=float, default=DISK_CHECK_S)
     v.add_argument("command_argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
@@ -843,6 +1439,8 @@ def main(argv: list[str] | None = None) -> int:
             return review(args)
         if args.command == "observe":
             return observe(args)
+        if args.command == "prune":
+            return prune(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)
