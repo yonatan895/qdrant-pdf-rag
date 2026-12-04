@@ -48,7 +48,7 @@ TABLE: list[tuple[str, str, str]] = [
     # Python, lint and the time-limited test wrapper, by name, absolute path, env prefix and timeout.
     ("python3 --version", ALLOW, RULE), ('python -c "print(1)"', ALLOW, RULE),
     ('/usr/bin/python3 -c "print(2)"', ALLOW, RULE), ("ruff --version", ALLOW, RULE),
-    ("mfr-test --version", ALLOW, RULE),
+    ("mfr-test --version", ALLOW, RULE), ("mfr-test --base --version", ALLOW, RULE),
     # Local git.
     ("git status --short", ALLOW, RULE), ("git diff src/config.py", ALLOW, RULE),
     ("git add src/config.py", ALLOW, RULE), ('git commit --allow-empty -m "fix push handling"', ALLOW, RULE),
@@ -103,6 +103,7 @@ TABLE: list[tuple[str, str, str]] = [
     # Denied: a test runner given a directory, which pytest clears (--basetemp) or writes its cache into
     # (--rootdir, a cache_dir override); plain mfr-test above still runs.
     ("mfr-test --basetemp=/tmp/x", DENY, RULE), ("mfr-test tests --basetemp /work/home", DENY, RULE),
+    ("mfr-test --base --basetemp=/tmp/y", DENY, RULE), ("mfr-test --base --rootdir=/tmp -q", DENY, RULE),
     ("mfr-test --rootdir=/work/home -q", DENY, RULE), ("mfr-test -o cache_dir=/work/home/c", DENY, RULE),
     ("mfr-test --override-ini=cache_dir=/tmp/c", DENY, RULE), ("python3 -m pytest --basetemp=/tmp/x", DENY, RULE),
     ("/work/w1/.venv/bin/python -m pytest --rootdir=/tmp", DENY, RULE),

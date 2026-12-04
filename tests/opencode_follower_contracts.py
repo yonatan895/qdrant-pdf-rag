@@ -6,8 +6,8 @@ and its plugins in /etc/opencode/plugins, as in the image. Workers start through
 mfr-agent-workers uses (mfr-opencode run --mfr-config ... --mfr-worker ...). The standing-decisions
 file is a single-file read-only bind, as agents_vm.py mounts it, so a save by rename on the host shows
 the old inode with no links inside. Needs unshare, bwrap and MFR_OPENCODE_BIN naming the pinned binary;
-the hc test also needs MFR_HC_BIN naming the pinned herdr-core. Otherwise it skips (not a pass). Run it
-after changing the follower plugin, the launch line, the OpenCode pin or the herdr-core pin:
+the hc tests also need MFR_HC_BIN naming the pinned herdr-core. Otherwise it skips (not a pass). Run it
+after changing the follower plugin, the launch line, the start queue, the OpenCode pin or the herdr-core pin:
 
     MFR_OPENCODE_BIN=/path/to/opencode MFR_HC_BIN=/path/to/herdr-core \
         mfr-pytest -m 2000 <checkout> tests/opencode_follower_contracts.py
@@ -281,3 +281,52 @@ def test_hc_runs_the_launch_line_with_its_labels_and_reports_the_exit(binary, hc
                            "mfr-opencode", "run", "--mfr-config", "/work/briefs/w-1.json", "--mfr-worker", "w-1",
                            "Start now"], got["argv"]
     assert _ledger(sb)[-1]["outcome"] == "succeeded"
+
+
+QUEUE_SCRIPT = r"""
+mkdir -p /work/home/run && chmod 700 /work/home/run
+hc server start > /dev/null || exit 90
+mkdir -p /work/home/.local/share/opencode && : > /work/home/.local/share/opencode/opencode.db
+python3 /opt/kit/mfr-agent-workers start --repo /work/repo --tasks /work/tasks.txt --max-parallel 2 \
+    --stagger 0 > /work/start.out 2>&1 || exit 91
+python3 /opt/kit/mfr-agent-workers collect --repo /work/repo --tasks /work/tasks.txt --timeout 150 \
+    --logs /work/logs > /work/collect.out 2>&1
+echo "collect-rc=$?" >> /work/collect.out
+hc server stop > /dev/null
+"""
+# Stands in for mfr-opencode: records when each worker runs.
+FAKE_WORKER = """#!/bin/sh
+name=$5  # run --mfr-config <config> --mfr-worker <name> <start line>
+echo "start $name $(date +%s.%N)" >> /work/runs.log
+sleep 6
+echo "end $name $(date +%s.%N)" >> /work/runs.log
+"""
+
+
+def test_a_batch_of_six_with_max_parallel_two_never_runs_more_than_two(binary, hc_binary, tmp_path):
+    """Paced starts under the pinned hc (docs/agents-vm.md#paced-starts): start gives all six workers their
+    terminals at once, their supervisors' queue lets two run at a time, and collect sees all six end."""
+    sb = oc.Sandbox(tmp_path / "sb", binary, binds=[(hc_binary, "/opt/hc/hc")])
+    sb.env.update({"PATH": "/work/bin:/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
+    (sb.work / "bin").mkdir()
+    (sb.work / "bin/mfr-opencode").write_text(FAKE_WORKER, encoding="utf-8")
+    (sb.work / "bin/mfr-opencode").chmod(0o755)
+    names = [f"t{i}" for i in range(6)]
+    (sb.work / "tasks.txt").write_text("".join(f"{n}\ttask {n}\n" for n in names), encoding="utf-8")
+    result = sb.run(QUEUE_SCRIPT, timeout=300)
+    assert result.rc == 0, result.output
+    started = (sb.work / "start.out").read_text(encoding="utf-8")
+    assert "pacing max-parallel=2 stagger=0" in started, started
+    events = []
+    for line in (sb.work / "runs.log").read_text(encoding="utf-8").splitlines():
+        kind, name, when = line.split()
+        events.append((float(when), 0 if kind == "end" else 1, name))
+    assert sorted(n for _, k, n in events if k == 1) == sorted(f"w-{n}" for n in names)
+    assert sorted(n for _, k, n in events if k == 0) == sorted(f"w-{n}" for n in names)
+    running = peak = 0
+    for _, starts, _ in sorted(events):
+        running += 1 if starts else -1
+        peak = max(peak, running)
+    assert peak == 2, sorted(events)
+    collected = (sb.work / "collect.out").read_text(encoding="utf-8").splitlines()
+    assert collected[-2:] == ["workers=6 failures=0 stale-decisions=0 advisor=absent", "collect-rc=0"], collected

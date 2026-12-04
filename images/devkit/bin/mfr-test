@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the project's tests for a coding worker, under a time limit (#1196).
 
-    mfr-test [pytest arguments]        python3 -m pytest [pytest arguments]
+    mfr-test [pytest arguments]          python3 -m pytest [pytest arguments]
+    mfr-test --base [pytest arguments]   the same tests on the worker's base, then here
 
 A worker has no way to notice that a test never returns: one that awaits forever (for
 example "red evidence" written against unfixed code) holds the worker, and the
@@ -10,16 +11,41 @@ after MFR_TEST_LIMIT_S seconds (default 600, 1 to 3600), ends the whole process 
 and exits 124. Otherwise it exits with pytest's own code. The hardened OpenCode config
 allows this wrapper and denies bare pytest, so a worker cannot run tests without the
 limit. Messages are fixed text.
+
+--base proves red-before (docs/agents-vm.md#red-before). It reads the base commit
+mfr-agent-workers start recorded for this worker (the meta record beside the brief config
+OPENCODE_CONFIG names), checks that commit out in a temporary worktree outside the worker's
+tree, copies the worker's test files into it (every file changed or added against the base,
+committed or not, under a tests/ or test/ directory or named test_*.py, *_test.py or
+conftest.py), runs the same pytest arguments there, then runs them in the worker's tree, each
+under the limit. It prints both exits, appends one `base-test` record to the worker's ledger
+(MFR_LEDGER_DIR, default /work/.mfr/ledger, `<MFR_WORKER>.jsonl`), removes the temporary
+worktree and exits with the worker tree's code, as a plain run would. No recorded base, or a
+base that cannot be checked out, exits 2 before any test runs.
 """
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
 
 DEFAULT_LIMIT_S = 600
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+WORKER = re.compile(r"[a-z0-9][a-z0-9-]{0,64}")
+TEST_DIRS = frozenset(("tests", "test"))
+TEST_NAME = re.compile(r"test_.*\.py|.*_test\.py|conftest\.py")
+
+
+class Stop(Exception):
+    pass
 
 
 def limit() -> int:
@@ -30,11 +56,11 @@ def limit() -> int:
     return int(raw)
 
 
-def main(argv: list[str]) -> int:
-    seconds = limit()
+def run_limited(argv: list[str], seconds: int, cwd: str | None = None) -> int:
     runner = os.environ.get("MFR_TEST_PYTHON") or sys.executable
     try:
-        child = subprocess.Popen([runner, "-m", "pytest", *argv], stdin=subprocess.DEVNULL, start_new_session=True)
+        child = subprocess.Popen([runner, "-m", "pytest", *argv], stdin=subprocess.DEVNULL, start_new_session=True,
+                                 cwd=cwd)
     except OSError:
         print("mfr-test: the test runner could not be started", file=sys.stderr)
         return 2
@@ -53,10 +79,125 @@ def main(argv: list[str]) -> int:
                 continue
         print(f"mfr-test: stopped at the {seconds} s limit; a test did not return", file=sys.stderr)
         return 124
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Stop):
         with contextlib.suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGTERM)
+        raise
+
+
+def git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(["git", *args], stdin=subprocess.DEVNULL, capture_output=True, cwd=cwd, check=False)
+
+
+def recorded_base() -> str | None:
+    """The base in the meta record beside the brief config: <briefs>/<name>.json -> <name>.meta.json."""
+    config = os.environ.get("OPENCODE_CONFIG", "")
+    if not config.endswith(".json"):
+        return None
+    try:
+        meta = json.loads(Path(config[:-len(".json")] + ".meta.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    base = meta.get("base") if isinstance(meta, dict) else None
+    return base if isinstance(base, str) and COMMIT.fullmatch(base) else None
+
+
+def is_test_file(path: str) -> bool:
+    parts = PurePosixPath(path).parts
+    return bool(parts) and (any(part in TEST_DIRS for part in parts[:-1]) or bool(TEST_NAME.fullmatch(parts[-1])))
+
+
+def test_files(top: str, base: str) -> list[str] | None:
+    """The worker's test files that differ from the base: changed or added, committed or not."""
+    changed = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", base, "--", cwd=top)
+    added = git("ls-files", "-z", "--others", "--exclude-standard", cwd=top)
+    if changed.returncode != 0 or added.returncode != 0:
+        return None
+    names = {name.decode("utf-8", "surrogateescape") for name in (changed.stdout + added.stdout).split(b"\0") if name}
+    return sorted(name for name in names if is_test_file(name))
+
+
+def ledger_record(base: str, base_exit: int, exit_code: int, files: int) -> None:
+    """One base-test record in the worker's ledger, appended like the follower plugin's."""
+    worker = os.environ.get("MFR_WORKER", "")
+    if not WORKER.fullmatch(worker):
+        return
+    ledger = Path(os.environ.get("MFR_LEDGER_DIR") or "/work/.mfr/ledger") / f"{worker}.jsonl"
+    line = json.dumps({"v": 1, "t": int(time.time() * 1000), "w": worker, "s": None, "n": None, "k": "base-test",
+                       "base": base, "base_exit": base_exit, "exit": exit_code, "files": files}) + "\n"
+    with contextlib.suppress(OSError):
+        fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+
+
+def refuse(message: str) -> int:
+    print(f"mfr-test: {message}", file=sys.stderr)
+    return 2
+
+
+def with_base(argv: list[str], seconds: int) -> int:
+    base = recorded_base()
+    if base is None:
+        return refuse("--base needs the base mfr-agent-workers recorded for this worker; none was found")
+    found = git("rev-parse", "--show-toplevel")
+    if found.returncode != 0:
+        return refuse("--base runs inside a git worktree")
+    top = os.path.realpath(found.stdout.decode().strip())
+    here = os.path.relpath(os.path.realpath(os.getcwd()), top)
+    files = test_files(top, base)
+    if files is None:
+        return refuse("--base could not list the test files changed against the base")
+    scratch = os.path.realpath(tempfile.mkdtemp(prefix="mfr-test-base-"))
+    if scratch == top or scratch.startswith(top + os.sep):
+        shutil.rmtree(scratch, ignore_errors=True)
+        return refuse("--base needs a temporary directory outside the worktree")
+    tree = os.path.join(scratch, "base")
+
+    def stop(signum: int, _frame: object) -> None:
+        raise Stop(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, stop)
+    try:
+        added = git("worktree", "add", "--detach", "--quiet", tree, base, cwd=top)
+        if added.returncode != 0:
+            return refuse("--base could not check the recorded base out")
+        for name in files:
+            target = os.path.join(tree, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(target)
+            shutil.copy2(os.path.join(top, name), target, follow_symlinks=False)
+        workdir = os.path.join(tree, here) if os.path.isdir(os.path.join(tree, here)) else tree
+        base_exit = run_limited(argv, seconds, cwd=workdir)
+        exit_code = run_limited(argv, seconds)
+    except Stop:
+        return 143
+    except KeyboardInterrupt:
         return 130
+    finally:
+        git("worktree", "remove", "--force", tree, cwd=top)
+        shutil.rmtree(scratch, ignore_errors=True)
+        git("worktree", "prune", cwd=top)
+    print(f"mfr-test: base {base[:12]} exit {base_exit}; worktree exit {exit_code}; test files copied {len(files)}",
+          file=sys.stderr)
+    ledger_record(base, base_exit, exit_code, len(files))
+    return exit_code
+
+
+def main(argv: list[str]) -> int:
+    seconds = limit()
+    if "--base" in argv:  # anywhere, so it never reaches pytest
+        return with_base([arg for arg in argv if arg != "--base"], seconds)
+    try:
+        return run_limited(argv, seconds)
+    except KeyboardInterrupt:
+        return 130
+    except Stop:
+        return 143
 
 
 if __name__ == "__main__":
