@@ -1028,6 +1028,49 @@ def test_a_full_listen_queue_that_never_drains_answers_gl020_after_the_connect_w
         shutil.rmtree(short, ignore_errors=True)
 
 
+@pytest.mark.xfail(strict=True, reason="the client reads a failed send as GL020 though the broker's answer is queued")
+def test_a_refusal_sent_before_the_client_writes_its_request_is_still_read(monkeypatch):
+    # A busy broker answers GL021 on accept and closes without reading the request. A client
+    # that writes after that close gets EPIPE, but the answer is waiting in its socket.
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    path = short / "gitlab.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    closed = threading.Event()
+    plain = socket.socket
+
+    class LateWriter(plain):
+        def __init__(self, *args, fileno=None, **kwargs):
+            super().__init__(*args, fileno=fileno, **kwargs)
+            self.late = fileno is None  # the client's own socket, not one accept() made
+
+        def sendall(self, data, *args):
+            if self.late:
+                assert closed.wait(10)  # the client writes only after the broker has answered and closed
+            return super().sendall(data, *args)
+
+    def busy():
+        connection, _ = listener.accept()
+        connection.sendall(b'{"ok": false, "code": "GL021", "message": "the rate limit is reached"}\n')
+        connection.close()
+        closed.set()
+
+    try:
+        listener.bind(str(path))
+        listener.listen(1)
+        server = threading.Thread(target=busy)
+        server.start()
+        monkeypatch.setenv("MFR_GL_SOCKET", str(path))
+        monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+        monkeypatch.setattr(gl.socket, "socket", LateWriter)
+        answer = _call_code("mr-list")
+        monkeypatch.setattr(gl.socket, "socket", plain)
+        server.join(10)
+        assert answer == "GL021"
+    finally:
+        listener.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
 def test_a_burst_of_clients_gets_one_answer_each_and_none_reads_the_broker_as_unreachable(env, monkeypatch):
     monkeypatch.setenv("MFR_GL_SOCKET", str(env["short"] / "gitlab.sock"))
     monkeypatch.setenv("MFR_GL_WORKER", "w-1")
