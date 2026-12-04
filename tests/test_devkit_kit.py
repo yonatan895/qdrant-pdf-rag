@@ -1263,7 +1263,7 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert list(provider["models"]) == ["{env:MFR_LLM_MODEL}"]
     # 4,096 and 8,192 were too small for OpenCode's own compaction summary; with the
     # roughly 18,000-token prompts it sends, 12,000 still fits the 32,000 context.
-    assert provider["models"]["{env:MFR_LLM_MODEL}"]["limit"] == {"context": 32000, "output": 12000}
+    assert provider["models"]["{env:MFR_LLM_MODEL}"]["limit"] == {"context": 262144, "output": 12000}
     # Setting 4: an explicit shell policy (v2 renamed bash to shell; both are set alike).
     shell = config["permission"]["shell"]
     assert config["permission"]["bash"] == shell

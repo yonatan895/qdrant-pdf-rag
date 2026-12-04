@@ -93,10 +93,12 @@ Also set: `autoupdate: false`, `share: disabled`, `webfetch` and `websearch` den
 `MFR_LLM_BASE_URL` with the model `MFR_LLM_MODEL`, and its key is read from the Podman
 secret `/run/secrets/mfr-dev-litellm`: the **separate dev LiteLLM key**
 ([ADR-0009 §2](adr/0009-gap-fork.md#2-isolation-of-development-from-the-live-release)), never a
-production key. The image holds no key. Model limits are a
-conservative 32,000-token context and 12,000-token output: 4,096 and 8,192 were too
-small for OpenCode's own compaction summary, which then ends the run, and OpenCode
-sends prompts of up to about 18,000 tokens, so 12,000 still fits the context.
+production key. The image holds no key. Model limits are the site model's 262,144-token
+(256k) context, the window the site serves (the maintainer's decision of 2026-12-04; the
+earlier 32,000 was a stand-in for a smaller test model), and a 12,000-token output:
+4,096 and 8,192 were too small for OpenCode's own compaction summary, which then ends
+the run. OpenCode compacts against the declared context, so a site whose LiteLLM route
+serves a smaller window must lower this value, or requests fail at the end of a long run.
 
 Probed on v2.2.5 in a container, not on the VM: with the managed file in place, a config
 named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded as well
