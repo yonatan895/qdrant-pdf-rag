@@ -1028,7 +1028,6 @@ def test_a_full_listen_queue_that_never_drains_answers_gl020_after_the_connect_w
         shutil.rmtree(short, ignore_errors=True)
 
 
-@pytest.mark.xfail(strict=True, reason="the client reads a failed send as GL020 though the broker's answer is queued")
 def test_a_refusal_sent_before_the_client_writes_its_request_is_still_read(monkeypatch):
     # A busy broker answers GL021 on accept and closes without reading the request. A client
     # that writes after that close gets EPIPE, but the answer is waiting in its socket.

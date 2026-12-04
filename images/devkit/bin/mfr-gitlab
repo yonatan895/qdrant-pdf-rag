@@ -32,6 +32,7 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -106,7 +107,10 @@ def call(op: str, args: dict) -> object:
             conn.connect(str(socket_path()))
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("@ll", 0, 0))
             conn.settimeout(TIMEOUT_S)
-            conn.sendall(request)
+            # A busy broker answers on accept and closes without reading the request: the send
+            # then fails, but that answer is waiting in the socket, so it is read either way.
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                conn.sendall(request)
             raw = b""
             while b"\n" not in raw and len(raw) <= RESPONSE_MAX:
                 chunk = conn.recv(65536)
