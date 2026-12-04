@@ -1,13 +1,14 @@
 #!/bin/sh
 # OpenCode with the dev kit's required offline settings (#1172; docs/agents-vm.md#required-settings).
 #
-#   mfr-opencode run "<task>"      a worker turn: opencode run --standalone "<task>"
+#   mfr-opencode run "<task>"      a worker turn: opencode run --standalone --agent build "<task>"
 #   mfr-opencode run --mfr-config <file> --mfr-worker <name> "<task>"
 #                                  the same, exporting OPENCODE_CONFIG=<file> and MFR_WORKER=<name>
 #                                  (how mfr-agent-workers starts a worker: hc run passes no
 #                                  environment, and an env wrapper hides the agent from hc)
 #   mfr-opencode [args]            the controller TUI: /usr/local/bin/opencode --standalone [args],
-#                                  started in /etc/opencode/controller (below)
+#                                  started in /etc/opencode/controller (below), whose opencode.json
+#                                  makes the managed config's "controller" agent the default
 #
 # - OPENCODE_DISABLE_MODELS_FETCH=1 (without it OpenCode fetches its model catalogue
 #   even with the hardened config), plus the autoupdate and LSP-download switches. The
@@ -56,6 +57,13 @@ export OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DI
 
 case "${1:-}" in
     run) shift
+        # A worker always runs the build agent: a project config's default_agent could otherwise select
+        # the controller's profile (docs/agents-vm.md#controller-profile).
+        for arg in "$@"; do
+            case "$arg" in
+                --agent|--agent=*) die "a worker runs the build agent; --agent is refused (docs/agents-vm.md#controller-profile)";;
+            esac
+        done
         # The kit's own flags, only directly after run; MFR_WORKER names the follower plugin's ledger.
         while [ $# -gt 0 ]; do
             case "$1" in
@@ -71,7 +79,7 @@ case "${1:-}" in
                 *) break;;
             esac
         done
-        exec "${MFR_OPENCODE_BIN:-$KIT_OPENCODE}" run --standalone "$@";;
+        exec "${MFR_OPENCODE_BIN:-$KIT_OPENCODE}" run --standalone --agent build "$@";;
     serve|service|web|upgrade|uninstall)
         die "this subcommand runs or replaces the shared OpenCode service; workers run --standalone (docs/agents-vm.md#required-settings)";;
     -v|--version|-h|--help) exec "$KIT_OPENCODE" "$1";;
@@ -97,6 +105,7 @@ if [ -x /bin/bash ]; then SHELL=/bin/bash; else SHELL=/bin/sh; fi
 if [ ! -d "$CONTROLLER" ] || [ -w "$CONTROLLER" ] || ! cd "$CONTROLLER"; then
     die "$CONTROLLER is missing or writable; the controller TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)"
 fi
+[ -f "$CONTROLLER/opencode.json" ] || die "$CONTROLLER/opencode.json is missing; it selects the controller's permission profile (docs/agents-vm.md#controller-profile)"
 export SHELL OPENCODE_CONFIG_DIR="$CONTROLLER" OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1 \
     OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
 exec "$KIT_OPENCODE" --standalone "$@"

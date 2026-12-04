@@ -104,6 +104,9 @@ COPY --chmod=0644 images/devkit/agents/plugins/mfr-follower.js /etc/opencode/plu
 # the repository, where an AGENTS.md would instruct the repository's own agents); workers start in
 # their worktrees and never load it.
 COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md
+# The TUI's config directory: its opencode.json makes the managed config's controller agent, with its own
+# permission profile, the default (docs/agents-vm.md#controller-profile); workers run --agent build.
+COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json
 # The kit's search guidance (docs/agents-vm.md#search-tools), named by the managed config's instructions,
 # so every worker and the controller get it; one file into the root-owned 0755 directory made above.
 COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md

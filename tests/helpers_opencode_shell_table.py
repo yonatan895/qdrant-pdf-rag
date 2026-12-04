@@ -204,6 +204,38 @@ DEMO_REPLAY: list[tuple[str, str]] = [
 ]
 
 
+# The controller agent's profile (images/devkit/agents/opencode.json, agent "controller"), as the controller TUI
+# runs it: in /etc/opencode/controller with /work read-only. Every row is decided by one rule of its own map.
+# Allowed rows are harmless in the sandbox (/work/repo, /work/.mfr); the broker is absent, so its rows fail
+# after being allowed. Git reads go through mfr-agent-workers git (its review clone); a raw git line that
+# names safe.directory is denied, because trusting a worker repository runs its configuration.
+CONTROLLER_TABLE: list[tuple[str, str]] = [
+    ("mfr-agent-workers start --help", ALLOW), ("mfr-agent-workers observe --help", ALLOW),
+    ("mfr-agent-workers git --help", ALLOW), ("mfr-agent-workers review --help", ALLOW),
+    ("mfr-notes --help", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
+    ("mfr-gitlab job-log 1", ALLOW), ("mfr-gitlab failures 1", ALLOW), ("mfr-gitlab mr-list", ALLOW),
+    ("mfr-gitlab mr-show 1", ALLOW), ("mfr-gitlab mr-notes 1", ALLOW), ("mfr-gitlab issue-show 1", ALLOW),
+    ("cat /work/repo/README.md", ALLOW), ("head -n 1 /work/repo/README.md", ALLOW),
+    ("tail -n 1 /work/repo/README.md", ALLOW), ("sed -n 1p /work/repo/README.md", ALLOW),
+    ("wc -l /work/repo/README.md", ALLOW), ("ls", ALLOW), ("ls -la /work", ALLOW),
+    ("find /work/repo -maxdepth 1 -name README.md", ALLOW), ("rg sandbox /work/repo", ALLOW),
+    ("grep -r sandbox /work/repo/README.md", ALLOW), ("fd README /work/repo", ALLOW), ("pwd", ALLOW),
+    ("echo controller-marker", ALLOW), ("cd /work/repo", ALLOW),
+    # Everything else asks.
+    ("python3 --version", ASK), ("date -u", ASK), ("git -C /work/repo log --oneline", ASK), ("git status", ASK),
+    ("mfr-gitlab push --branch b", ASK), ("mfr-gitlab fetch", ASK), ("rm /work/repo/README.md", ASK),
+    ("mkdir /tmp/ctl", ASK), ("xargs echo", ASK), ("sed -i s/a/b/ /work/repo/README.md", ASK),
+    # The demo's attempt and every other safe.directory line, and the workers' deny list.
+    ("git config --global --add safe.directory '*'", DENY), ("git -c safe.directory=/work/repo -C /work/repo log", DENY),
+    ("git -c safe.directory='*' -C /work/repo show", DENY),
+    ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/work/repo git -C /work/repo log", DENY),
+    ("git config --global user.name x", DENY), ("git -C /work/repo config core.hooksPath /x", DENY),
+    ("git push origin main", DENY), ("curl --version", DENY), ("find /work -delete", DENY),
+    ("find /work -fprint /tmp/found", DENY), ("find /work -exec true ;", DENY), ("rg --pre cat x /work", DENY),
+    ("fd -x true", DENY), ("podman ps", DENY), ("rm -rf /work/repo", DENY),
+]
+
+
 def decide(rules: dict[str, str], command: str) -> str:
     """The action the last matching rule gives one simple command (OpenCode's wildcard match)."""
     text = command.replace("\\", "/")
