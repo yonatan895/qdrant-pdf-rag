@@ -3857,6 +3857,44 @@ def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning
     assert not (ctx["briefs"] / f"{name}.meta.json").exists()
 
 
+@pytest.mark.xfail(strict=True, reason="start judges a pruned name by a tracking ref nothing clears")
+def test_a_pruned_name_starts_again_once_gitlab_no_longer_holds_its_branch(pruning):
+    ctx = pruning
+    repo, bare = ctx["repo"], ctx["bare"]
+    _git(repo, "push", "-q", str(bare), "main")  # GitLab answers for its main branch
+    # w-ahead's draft was closed unmerged and GitLab deleted its branch; its push had set the tracking ref.
+    ahead = _git(ctx["worktrees"] / "w-ahead", "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/agents/w-ahead", ahead)
+    (ctx["tmp"] / "mrs.json").write_text(json.dumps({"merge_requests": [
+        {"branch": "agents/w-ahead", "sha": ahead, "state": "closed"}]}))
+    _git(bare, "update-ref", "-d", "refs/heads/agents/w-ahead")
+    pruned = _prune(ctx)
+    lines = pruned.stdout.splitlines()
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=merge-request ") for line in lines), lines
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in lines), lines
+    refusal = ("mfr-agent-workers: agents/w-done on GitLab holds commits --base lacks, so worker w-done could never "
+               "push; use another --prefix or id\n")
+    start = ("start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    ctx["tasks"].write_text("done\tAgain\n")
+    # GitLab still holds agents/w-done at a commit main lacks: refused, as before.
+    held = _workers(ctx, *start)
+    assert (held.returncode, held.stderr) == (2, refusal)
+    # GitLab deletes it; while GitLab cannot be asked, start still refuses.
+    _git(bare, "update-ref", "-d", "refs/heads/agents/w-done")
+    down = ctx["tmp"] / "gitlab-down"
+    down.write_text("#!/bin/sh\necho 'mfr-gitlab: GL020 the broker is not reachable' >&2\nexit 3\n")
+    down.chmod(0o755)
+    unasked = _workers({**ctx, "env": {**ctx["env"], "MFR_GITLAB_BIN": str(down)}}, *start)
+    assert (unasked.returncode, unasked.stderr) == (2, refusal)
+    # Asked, GitLab answers for main and not for the branch: both names start, and the stale refs are gone.
+    for ident in ("done", "ahead"):
+        ctx["tasks"].write_text(f"{ident}\tAgain\n")
+        again = _workers(ctx, *start)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert (ctx["worktrees"] / f"w-{ident}").is_dir()
+    assert _git(repo, "for-each-ref", "refs/remotes/origin/agents/") == ""
+
+
 def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
     ctx = pruning
     before = sorted(p.name for p in ctx["worktrees"].iterdir())
