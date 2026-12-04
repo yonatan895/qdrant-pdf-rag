@@ -37,6 +37,7 @@ this file.
 | Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
 | Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
+| Search guidance | `/etc/opencode/instructions/search.md` (directory root:root 0755, file 0644), the managed config's `instructions`: every worker's and the controller's system prompt ([search tools](#search-tools)) | `images/devkit/agents/instructions/search.md` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
 | Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md` |
@@ -59,7 +60,11 @@ return `ripgrep execution failed` and the attempt shows as DNS and TLS to github
 same archive (`rg-pin.txt`), so the tools answer offline.
 
 For agents: prefer `rg` over `grep -r`, `fd` over `find` for name searches, `python3`
-for JSON (the kit has no `jq`), and `ast-grep run -p '<pattern>' -l python` for structural Python search. `grep`,
+for JSON (the kit has no `jq`), and `ast-grep run -p '<pattern>' -l python` for structural Python search.
+The model is told this by the managed config's `instructions`, the kit's `search.md` (grep and glob tools
+first, the read tool for whole files); a project, user or brief config that lists its own or no
+instructions does not drop it (executed on v2.4.4: `tests/opencode_policy_contracts.py`). It is guidance
+only: the permission profile is unchanged. `grep`,
 `find`, `sed` and `awk` stay: the gap scripts call them
 (`tests/helpers_devkit_commands.py`; the agents' tools are `AGENT_COMMANDS` there). The
 shell permission profile, not this list, decides which of these a worker may run.
@@ -128,7 +133,7 @@ named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded 
 (the worker repeated a phrase found only in its instructions file, and the tools set to
 false were gone). Managed `policies` outrank a project's (setting 6, executed). Re-probed
 on v2.4.4 in the sandbox: the brief's instructions and the managed `instructions` reach
-every request, and an edited managed instructions file arrives as a `<system-update>`
+every request (the search guidance: `tests/opencode_policy_contracts.py`), and an edited managed instructions file arrives as a `<system-update>`
 message on the next step. Permission keys that a project, user or brief config adds do not
 widen the managed ones (setting 4, executed on v2.4.4). On the VM, check the delivery once: start one worker whose brief asks it to repeat
 a phrase. The egress fence, not the

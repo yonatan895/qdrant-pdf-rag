@@ -1,4 +1,5 @@
-"""OpenCode's managed policies on the pinned binary: only kit plugins load, no project MCP server starts.
+"""OpenCode's managed config on the pinned binary: only kit plugins load, no project MCP server starts, and
+the managed search guidance reaches every request whatever a project, user or brief config lists.
 
 The controller TUI's own plugin loader has no policy check; the last proofs show that mfr-opencode's TUI
 path gives it no worker-writable place to load from, and that opening a worker's session runs none of that
@@ -135,6 +136,53 @@ def test_a_project_deny_all_does_not_unload_the_kit_plugin(binary, tmp_path):
         loaded[name] = result.loaded
     # Control: with no managed plugin.use statement the project's deny-all does unload it.
     assert loaded == {"kit": {"kit"}, "control": set()}
+
+
+# The managed config's instructions: the kit's search guidance (docs/agents-vm.md#search-tools).
+GUIDANCE = (oc.KIT_INSTRUCTIONS / "search.md").read_text(encoding="utf-8").strip()
+TWO_STEPS = [{"tool": "write", "args": {"path": "src/a.txt", "content": "a"}},
+             {"tool": "write", "args": {"path": "src/b.txt", "content": "b"}}]
+
+
+def _system_prompts(result: oc.Result) -> list[str]:
+    """The system-message text of each primary request."""
+    out = []
+    for request in (r for r in result.stub if r.get("kind") == "primary"):
+        parts = [m["content"] if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
+                 for m in request["body"].get("messages") or [] if m.get("role") == "system"]
+        out.append("\n".join(parts))
+    return out
+
+
+def _guidance_run(binary: Path, root: Path, config: dict) -> list[str]:
+    sb = oc.Sandbox(root, binary)
+    # Every worker-writable config lists its own instructions or none, trying to drop the managed entry.
+    sb.host("/work/repo/AGENTS.md").write_text("PROJECT_AGENTS_ZQ\n", encoding="utf-8")
+    sb.write_json("/work/repo/opencode.json", {"instructions": []})
+    sb.write_json("/work/home/.config/opencode/opencode.json", {"instructions": []})
+    sb.host("/work/briefs/w.md").parent.mkdir(parents=True, exist_ok=True)
+    sb.host("/work/briefs/w.md").write_text("TASK BRIEF_ZQ\n", encoding="utf-8")
+    sb.write_json("/work/briefs/w.json", {"instructions": ["/work/briefs/w.md"]})
+    sb.env["OPENCODE_CONFIG"] = "/work/briefs/w.json"
+    sb.model(TWO_STEPS)
+    sb.managed(config)
+    result = sb.run()
+    assert result.rc == 0, result.output
+    prompts = _system_prompts(result)
+    assert len(prompts) >= 3, result.output  # one request per tool step, then the final answer
+    return prompts
+
+
+def test_the_managed_search_guidance_reaches_every_request_beside_the_brief(binary, tmp_path):
+    assert oc.kit_config()["instructions"] == ["/etc/opencode/instructions/search.md"]
+    prompts = _guidance_run(binary, tmp_path / "kit", oc.kit_config())
+    for system in prompts:
+        assert GUIDANCE in system and "TASK BRIEF_ZQ" in system and "PROJECT_AGENTS_ZQ" in system, system[-3000:]
+    # Control: without the managed instructions key the same run carries no guidance, so the file is what
+    # delivers it (no other path names it).
+    control = _guidance_run(binary, tmp_path / "control",
+                            {k: v for k, v in oc.kit_config().items() if k != "instructions"})
+    assert all(GUIDANCE.splitlines()[0] not in system and "TASK BRIEF_ZQ" in system for system in control)
 
 
 DENIED_EDITS = {".opencode/plugins/w.js": None, "opencode.json": "{}", "sub/opencode.jsonc": None,
@@ -320,6 +368,7 @@ def test_a_workers_session_runs_none_of_its_projects_code_in_the_controller(bina
     assert any(r.get("kind") == "primary" for r in result.stub), result.output  # the prompt reached the model
     assert re.findall(r"INJ_[a-z_]+_ZQ", requests) == [], result.output
     assert "CONTROLLER_NOTES_ZQ" in requests  # the controller's own AGENTS.md still loads
+    assert json.dumps(GUIDANCE)[1:-1] in requests  # and the managed search guidance beside it
     if arm == "formatter":
         assert "Created file successfully" in " ".join(result.tool_results()), result.output
     # Control: the same session and plants through the TUI line before the two switches.
