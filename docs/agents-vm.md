@@ -1078,7 +1078,11 @@ unpushed.
 **Who marks a draft ready.** Agents push `agents/<name>` and open draft merge requests.
 The `wip` pipeline at the branch's head sha is the mechanical recheck of a worker's report,
 in place of someone else rerunning its tests. Only a person marks a draft ready, and only
-with a green pipeline at that sha and no open advisor note. Two conditions bound this:
+with a green pipeline at that sha and no open advisor note. Advisor notes steer that review
+and prove nothing: worker code runs as the same uid as the follower plugin and `mfr-test` that
+write the evidence, and can rewrite it, so the absence of notes never shows a run was clean.
+A ready decision rests on the pipeline result and on the person reading the diff, including any
+change to CI configuration or tests, which decides what the pipeline checks. Two conditions bound this:
 
 - **Precondition.** After a push, agent-authored `.gitlab-ci.yml` and tests run on the
   `wip` runners with no person in the loop, so the CI namespace's isolation proof
