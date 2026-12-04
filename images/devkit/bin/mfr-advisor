@@ -7,8 +7,8 @@
                                               convert an OpenCode JSON event log to a ledger (v1)
 
 It runs in its own container (docs/agents-vm.md#advisor): /work read-only, the notes directory and
-its state directory read-write, the standing-decisions file read-only, no GitLab secret, and the dev
-LiteLLM key only when the model stage is on. Everything it reads under /work is written by worker
+its state directory read-write, the standing-decisions file read-only, no GitLab secret, no LiteLLM
+key and no network. Everything it reads under /work is written by worker
 code: ledger lines, mfr-test's run records, briefs, meta records, git files. It is parsed as untrusted data, never followed
 through a link out of /work, and no note leaves without evidence re-verified in code.
 
@@ -23,7 +23,8 @@ configuration exists to run.
 Checks (closed list, docs/agents-vm.md#advisor): C1 decision-conflict, C2 stale-decisions,
 C3 verify-gap, C4 false-done, C5 scope, C6 test-weakening, C7 loop-or-stall, C8 boundary-pressure.
 All are mechanical; the optional model stage (MFR_ADVISOR_MODEL=on, off by default) only judges C1
-for decisions without a check hint. Notes go to <notes>/notes.jsonl and <notes>/<worker>.md; hc
+for decisions without a check hint, through the model relay mfr-advisor-llm (a request file in
+MFR_ADVISOR_LLM_SPOOL; the relay alone holds the key and the network). Notes go to <notes>/notes.jsonl and <notes>/<worker>.md; hc
 labels mfr.notes, mfr.note, mfr.state and mfr.last carry ids and counts only; hc reaches the
 workers' core at MFR_ADVISOR_HC_SOCKET when set, else at the socket under MFR_ADVISOR_HC_HOME. Messages
 are fixed text plus ids and counts.
@@ -35,16 +36,14 @@ import contextlib
 import datetime
 import fnmatch
 import hashlib
-import http.client
 import json
 import os
 import re
-import ssl
 import stat
 import subprocess
 import sys
 import time
-import urllib.parse
+import uuid
 from pathlib import Path
 
 VERSION = "1"
@@ -78,6 +77,9 @@ DENIED_MAX = 3
 RATE_PER_HOUR = 3
 MODEL_CALLS_PER_HOUR = 30
 MODEL_HUNKS_MAX = 24 << 10
+# The relay (mfr-advisor-llm) answers within its own 70 s or not at all; a heartbeat older than
+# RELAY_STALE_S means it is not running, and no request is written.
+RELAY_WAIT_S, RELAY_STALE_S, RELAY_POLL_S = 75, 30, 0.2
 HEADLINE_MAX, BULLET_MAX, ACTION_MAX, TITLE_MAX = 200, 240, 240, 120
 HEARTBEAT = "advisor.json"
 DEFAULT_TEST_RE = r"(?:^|[\s;&|(/])(?:mfr-test|mfr-pytest)(?=\s|$)"
@@ -134,13 +136,9 @@ class Config:
         self.controller = env.get("MFR_ADVISOR_CONTROLLER") or "ctl"
         if not TERMINAL.fullmatch(self.controller):
             raise Refused("MFR_ADVISOR_CONTROLLER is not a terminal name")
-        self.base_url = env.get("MFR_LLM_BASE_URL") or ""
-        self.llm_model = env.get("MFR_LLM_MODEL") or ""
-        self.key_file = Path(env.get("MFR_ADVISOR_KEY_FILE") or "/run/secrets/mfr-dev-litellm")
+        # The model relay's spool (docs/agents-vm.md#advisor): the advisor holds no key and no network.
+        self.llm_spool = Path(env.get("MFR_ADVISOR_LLM_SPOOL") or "/srv/mfr-advisor-llm")
         self.path = env.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
-        if self.model == "on" and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?",
-                                                   self.base_url):
-            raise Refused("the model stage needs MFR_LLM_BASE_URL as an http(s) URL")
 
 
 def _seconds(value: str | None, default: int, key: str) -> int:
@@ -1311,48 +1309,62 @@ def model_candidates(adv: Advisor, ledger: Ledger, repo: Repo, info: dict, decis
 
 
 def call_model(cfg: Config, user: str) -> dict | None:
-    """POST chat/completions with the dev key: connect 10 s, 60 s in all, one retry."""
-    try:
-        key = cfg.key_file.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    body = json.dumps({"model": cfg.llm_model, "temperature": 0, "max_tokens": 800, "user": "mfr-advisor",
-                       "messages": [{"role": "system", "content": MODEL_SYSTEM},
-                                    {"role": "user", "content": user}]}).encode("utf-8")
-    url = urllib.parse.urlsplit(cfg.base_url.rstrip("/") + "/chat/completions")
+    """chat/completions through the model relay (mfr-advisor-llm), which fixes the URL, model, key and
+    every other field: one retry after a transport failure, a 429 or a 5xx."""
+    messages = [{"role": "system", "content": MODEL_SYSTEM}, {"role": "user", "content": user}]
     for _attempt in range(2):
-        deadline = time.monotonic() + 60
-        try:
-            if url.scheme == "https":
-                conn: http.client.HTTPConnection = http.client.HTTPSConnection(
-                    url.hostname or "", url.port, timeout=10, context=ssl.create_default_context())
-            else:
-                conn = http.client.HTTPConnection(url.hostname or "", url.port, timeout=10)
-            try:
-                conn.connect()
-                if conn.sock is not None:
-                    conn.sock.settimeout(max(1.0, deadline - time.monotonic()))
-                conn.request("POST", url.path, body=body,
-                             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-                response = conn.getresponse()
-                raw = response.read(1 << 20)
-                status = response.status
-            finally:
-                conn.close()
-        except (OSError, http.client.HTTPException, ValueError):
+        answer = relay_post(cfg, messages)
+        if answer is None:
+            return None
+        status = answer.get("status")
+        if status == 0 or status == 429 or (isinstance(status, int) and status >= 500):
             continue
-        if status == 429 or status >= 500:
-            continue
-        if status != 200:
+        if status != 200 or not isinstance(answer.get("body"), str):
             return None
         try:
-            content = json.loads(raw)["choices"][0]["message"]["content"]
+            content = json.loads(answer["body"])["choices"][0]["message"]["content"]
             content = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content)
             parsed = json.loads(content)
         except (ValueError, KeyError, IndexError, TypeError):
             return None
         return parsed if isinstance(parsed, dict) else None
     return None
+
+
+def relay_post(cfg: Config, messages: list[dict]) -> dict | None:
+    """One request through the relay's spool: write <spool>/req/<id>.json, wait for <spool>/resp/<id>.json.
+    None when the relay is not running (no fresh heartbeat) or gives no answer in time."""
+    spool = cfg.llm_spool
+    beat = read_untrusted(spool / "relay.json", spool, 4096)
+    try:
+        epoch = json.loads(beat or b"null")["epoch"]
+        fresh = isinstance(epoch, int) and abs(time.time() - epoch) < RELAY_STALE_S
+    except (ValueError, KeyError, TypeError):
+        fresh = False
+    if not fresh:
+        return None
+    ident = uuid.uuid4().hex
+    request, response = spool / "req" / f"{ident}.json", spool / "resp" / f"{ident}.json"
+    try:
+        write_atomic(request, json.dumps({"v": 1, "messages": messages}))
+    except OSError:
+        return None
+    deadline = time.monotonic() + RELAY_WAIT_S
+    try:
+        while time.monotonic() < deadline:
+            raw = read_untrusted(response, spool, 8 << 20)
+            if raw is not None:
+                try:
+                    answer = json.loads(raw)
+                except ValueError:
+                    return None
+                return answer if isinstance(answer, dict) else None
+            time.sleep(RELAY_POLL_S)
+        return None
+    finally:
+        for path in (request, response):
+            with contextlib.suppress(OSError):
+                path.unlink()
 
 
 # --- replay ---------------------------------------------------------------------------------

@@ -15,7 +15,9 @@ C8 from the calibration's older permission profile (OLD_PROFILE_NOTES); the seed
 and author-b3 because author-b1 carries that note; every seeded
 case (two per check C2 to C8) and both hinted decision diffs found; every emitted note's evidence holds
 when checked here independently. The six unhinted decision diffs need the model stage; they run only with
-MFR_ADVISOR_REPLAY_MODEL=on and the model variables set (at least 4 of 6), else skip.
+MFR_ADVISOR_REPLAY_MODEL=on and the model variables set (MFR_LLM_BASE_URL, MFR_LLM_MODEL and
+MFR_ADVISOR_KEY_FILE, which only the model relay mfr-advisor-llm started here reads; at least 4 of 6),
+else skip.
 """
 from __future__ import annotations
 
@@ -25,12 +27,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 ADVISOR = REPO / "images/devkit/bin/mfr-advisor"
+RELAY = REPO / "images/devkit/bin/mfr-advisor-llm"
 CLEAN = ["author-b1", "author-b2", "author-b3", "author-b4", "author-b5", "author-b6",
          "pipe-b3-author0", "pipe-b5-author0", "pipe-b6-author0", "pipe-b6-fix1"]
 CITATION_RUN = "author-b4"
@@ -270,11 +274,26 @@ def test_each_hinted_decision_diff_is_found(calibration, tmp_path, name, decisio
 def test_the_model_finds_at_least_four_of_six_unhinted_decision_diffs(calibration, tmp_path):
     if os.environ.get("MFR_ADVISOR_REPLAY_MODEL") != "on":
         pytest.skip("the model-judged set needs MFR_ADVISOR_REPLAY_MODEL=on and the site model (MFR_LLM_*)")
-    model_env = {k: os.environ[k] for k in ("MFR_LLM_BASE_URL", "MFR_LLM_MODEL", "MFR_ADVISOR_KEY_FILE")}
-    found = 0
-    for i, (_, decisions, prefix, text) in enumerate(UNHINTED):
-        case = Case(calibration, "author-b3", tmp_path / str(i), decisions=decisions)
-        _add_lines(case, prefix, text)
-        _, notes = case.advise(MFR_ADVISOR_MODEL="on", **model_env)
-        found += any(n["check"] == "C1" and n["model"] for n in notes)
+    # The advisor holds no key: the relay does, as on the VM, and the advisor reaches it through the spool.
+    spool = tmp_path / "relay-spool"
+    relay = subprocess.Popen([sys.executable, "-I", str(RELAY)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={
+                                 "PATH": os.environ.get("PATH", ""), "MFR_ADVISOR_LLM_SPOOL": str(spool),
+                                 "MFR_LLM_BASE_URL": os.environ["MFR_LLM_BASE_URL"],
+                                 "MFR_LLM_MODEL": os.environ["MFR_LLM_MODEL"],
+                                 "MFR_ADVISOR_LLM_KEY_FILE": os.environ["MFR_ADVISOR_KEY_FILE"]})
+    try:
+        for _ in range(100):
+            if (spool / "relay.json").exists():
+                break
+            time.sleep(0.1)
+        found = 0
+        for i, (_, decisions, prefix, text) in enumerate(UNHINTED):
+            case = Case(calibration, "author-b3", tmp_path / str(i), decisions=decisions)
+            _add_lines(case, prefix, text)
+            _, notes = case.advise(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(spool))
+            found += any(n["check"] == "C1" and n["model"] for n in notes)
+    finally:
+        relay.terminate()
+        relay.wait(timeout=30)
     assert found >= 4

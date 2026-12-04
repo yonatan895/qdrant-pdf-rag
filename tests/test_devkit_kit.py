@@ -4223,8 +4223,10 @@ def start_host(tmp_path, monkeypatch, seccomp_default):
 echo "podman $*" >> "{log}"
 case "$1 $2" in
   "image inspect") echo "sha256:{'ab' * 32}" ;;
-  "secret exists") [ "$3" = mfr-gitlab-credentials ] && [ -n "$FAKE_NO_GITLAB_SECRET" ] && exit 1 ;;
+  "secret exists") [ "$3" = mfr-gitlab-credentials ] && [ -n "$FAKE_NO_GITLAB_SECRET" ] && exit 1
+      [ "$3" = mfr-advisor-litellm ] && [ -n "$FAKE_NO_RELAY_SECRET" ] && exit 1 ;;
   "run --rm") case "$*" in
+      *mfr-advisor-llm*) [ -n "$FAKE_NO_RELAY_TOOL" ] && exit 1 ;;
       *mfr-advisor*) [ -n "$FAKE_NO_ADVISOR_TOOLS" ] && exit 1 ;;
       *) [ -n "$FAKE_NO_SIDE_TOOLS" ] && exit 1 ;;
     esac ;;
@@ -4650,7 +4652,8 @@ def test_every_container_start_runs_carries_the_no_userns_profile(start_host):
     assert len(runs) == 6 and all(no_userns in run for run in runs)
     assert json.loads((side / "seccomp-no-userns.json").read_text())["syscalls"][2:] == GATED
     site = vm.load_site(start_host["site"])
-    for argv in (vm.run_args(site), vm.controller_args(site), vm.broker_args(site), vm.advisor_args(site, [])):
+    for argv in (vm.run_args(site), vm.controller_args(site), vm.broker_args(site), vm.advisor_args(site, []),
+                 vm.relay_args(site)):
         assert no_userns in argv and "--cap-drop=all" in argv
 
 
@@ -5824,6 +5827,7 @@ def test_the_advisor_labels_through_the_workers_core_socket_it_is_given(world):
 class _ModelStub(BaseHTTPRequestHandler):
     answers: ClassVar[list] = []
     requests: ClassVar[list] = []
+    location: ClassVar[str | None] = None
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -5835,6 +5839,8 @@ class _ModelStub(BaseHTTPRequestHandler):
             content = answer if isinstance(answer, str) else json.dumps(answer)
             status, data = 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
         self.send_response(status)
+        if type(self).location:
+            self.send_header("Location", type(self).location)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -5845,7 +5851,7 @@ class _ModelStub(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def model_stub():
-    _ModelStub.answers, _ModelStub.requests = [], []
+    _ModelStub.answers, _ModelStub.requests, _ModelStub.location = [], [], None
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelStub)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -5853,18 +5859,55 @@ def model_stub():
     server.shutdown()
 
 
-def test_the_model_stage_is_off_by_default_and_its_notes_need_verified_evidence(world, model_stub):
+RELAY_BIN = REPO / "images/devkit/bin/mfr-advisor-llm"
+
+
+def _load_relay():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("mfr_advisor_llm", str(RELAY_BIN))
+    spec = importlib.util.spec_from_loader("mfr_advisor_llm", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+relay_mod = _load_relay()
+
+
+@pytest.fixture
+def relay(tmp_path, model_stub):
+    """The model relay as the VM runs it, beside the advisor: its own process, the stub as its gateway,
+    the key file its alone. Yields the spool the advisor writes requests into."""
+    spool, key = tmp_path / "relay-spool", tmp_path / "relay-key"
+    key.write_text("dev-key\n")
+    proc = subprocess.Popen([sys.executable, "-I", str(RELAY_BIN)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={
+                                "PATH": os.environ["PATH"], "MFR_ADVISOR_LLM_SPOOL": str(spool),
+                                "MFR_LLM_BASE_URL": model_stub, "MFR_LLM_MODEL": "m",
+                                "MFR_ADVISOR_LLM_KEY_FILE": str(key)})
+    try:
+        for _ in range(100):
+            if (spool / "relay.json").exists():
+                break
+            time.sleep(0.05)
+        assert (spool / "relay.json").exists(), proc.stderr.read() if proc.poll() is not None else "no heartbeat"
+        yield spool
+    finally:
+        proc.terminate()
+        proc.wait(timeout=30)
+
+
+def test_the_model_stage_is_off_by_default_and_its_notes_need_verified_evidence(world, relay):
     world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
     world.started_under_current_decisions()
     world.edit("src/a.py", "def f():\n    return console_route()\n")
     world.shell("mfr-test", 0)
     head = world.commit()
     world.record("end", outcome="succeeded")
-    key = world.tmp / "key"
-    key.write_text("dev-key\n")
-    model_env = {"MFR_ADVISOR_MODEL": "on", "MFR_LLM_BASE_URL": model_stub, "MFR_LLM_MODEL": "m",
-                 "MFR_ADVISOR_KEY_FILE": str(key)}
-    assert world.once(MFR_LLM_BASE_URL=model_stub).returncode == 0
+    # The advisor holds no key and no gateway address: the relay posts what it writes into the spool.
+    model_env = {"MFR_ADVISOR_MODEL": "on", "MFR_ADVISOR_LLM_SPOOL": str(relay)}
+    assert world.once(MFR_ADVISOR_LLM_SPOOL=str(relay)).returncode == 0
     assert _ModelStub.requests == [] and world.notes_list() == []  # off unless switched on
     good = {"check": "C1", "decision_date": "2026-12-03", "headline": "Adds a console route.", "title": "Console",
             "bullets": ["\x1b[31mred\x1b[0m"], "action": "Drop it.",
@@ -5887,18 +5930,169 @@ def test_the_model_stage_is_off_by_default_and_its_notes_need_verified_evidence(
     done = world.once(**model_env, MFR_ADVISOR_INTERVAL_S="1")
     assert done.returncode == 0 and [n["check"] for n in world.notes_list()] == ["C1", "C8"]
     assert len(_ModelStub.requests) == 3
+    # Every request and answer was collected: nothing is left in the spool.
+    assert sorted(p.name for p in (relay / "req").iterdir()) == []
+    assert sorted(p.name for p in (relay / "resp").iterdir()) == []
 
 
-def test_the_model_stage_keeps_to_thirty_calls_an_hour(world, model_stub):
+def test_the_model_stage_keeps_to_thirty_calls_an_hour(world, relay):
     world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
     world.edit("src/a.py", "x = 1\n")
     world.commit()
-    key = world.tmp / "key"
-    key.write_text("k\n")
     world.state.mkdir(parents=True)
     (world.state / "state.json").write_text(json.dumps({"model_calls": [time.time() - 60] * 30}))
-    assert world.once(MFR_ADVISOR_MODEL="on", MFR_LLM_BASE_URL=model_stub, MFR_ADVISOR_KEY_FILE=str(key)).returncode == 0
+    assert world.once(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(relay)).returncode == 0
     assert _ModelStub.requests == []
+
+
+def test_without_a_running_relay_the_model_stage_writes_nothing_and_holds_up_nothing(world, tmp_path):
+    """No heartbeat (the relay is off, or a stale one): no request is written, no wait, and the
+    mechanical notes still leave."""
+    world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
+    world.started_under_current_decisions()
+    world.edit("src/a.py", "x = 1\n")
+    world.shell("mfr-test", 0)
+    world.commit()
+    world.shell("git push origin HEAD", None, "error")
+    world.record("end", outcome="succeeded")
+    spool = tmp_path / "spool"
+    (spool / "req").mkdir(parents=True)
+    (spool / "relay.json").write_text(json.dumps({"epoch": int(time.time()) - 600}))
+    began = time.monotonic()
+    done = world.once(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(spool))
+    assert done.returncode == 0 and time.monotonic() - began < 30
+    assert [n["check"] for n in world.notes_list()] == ["C8"]
+    assert list((spool / "req").iterdir()) == []
+    assert json.loads((world.state / "state.json").read_text())["model_failures"] == 1
+
+
+def _relay_cfg(tmp_path, url, **extra):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    key = tmp_path / "relay-key"
+    key.write_text("relay-key-value\n")
+    return relay_mod.Config({"MFR_ADVISOR_LLM_SPOOL": str(tmp_path / "spool"), "MFR_LLM_BASE_URL": url,
+                             "MFR_LLM_MODEL": "site-model", "MFR_ADVISOR_LLM_KEY_FILE": str(key), **extra})
+
+
+def _relay_request(relay, ident, data, age=0.0):
+    path = relay.requests / f"{ident:032x}.json"
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+    if age:
+        os.utime(path, (time.time() - age, time.time() - age))
+    return path
+
+
+def _relay_answer(relay, ident):
+    return json.loads((relay.responses / f"{ident:032x}.json").read_text())
+
+
+def test_the_relay_posts_only_the_messages_to_its_own_url_model_and_key(tmp_path, model_stub):
+    """A request file names messages; the URL, model, key and every other field are the relay's own,
+    whatever else the file says (the advisor that writes it parses hostile data)."""
+    relay = relay_mod.Relay(_relay_cfg(tmp_path, model_stub))
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    _relay_request(relay, 1, {"v": 1, "messages": messages, "model": "other", "url": "http://198.51.100.1/x",
+                              "max_tokens": 99999, "user": "w-1", "headers": {"Authorization": "Bearer stolen"},
+                              "stream": True})
+    assert relay.tick(time.time()) == 1
+    assert len(_ModelStub.requests) == 1
+    request = _ModelStub.requests[0]
+    assert request["path"] == "/v1/chat/completions" and request["auth"] == "Bearer relay-key-value"
+    assert request["body"] == {"model": "site-model", "temperature": 0, "max_tokens": 800, "user": "mfr-advisor",
+                               "messages": messages}
+    answer = _relay_answer(relay, 1)
+    assert answer["status"] == 200 and json.loads(answer["body"])["choices"][0]["message"]["content"]
+    assert "relay-key-value" not in json.dumps(answer) and sorted(answer) == ["body", "status", "v"]
+    assert list(relay.requests.iterdir()) == []
+    assert json.loads((relay.cfg.spool / "relay.json").read_text())["epoch"] > 0
+
+
+def test_the_relay_refuses_links_fifos_large_stale_and_malformed_requests_without_a_call(tmp_path, model_stub):
+    relay = relay_mod.Relay(_relay_cfg(tmp_path, model_stub))
+    good = {"v": 1, "messages": [{"role": "user", "content": "u"}]}
+    (relay.requests / f"{1:032x}.json").symlink_to(relay.cfg.key_file)   # a link to the key itself
+    os.mkfifo(relay.requests / f"{2:032x}.json")
+    _relay_request(relay, 3, {"v": 1, "messages": [{"role": "user", "content": "x" * (300 << 10)}]})
+    _relay_request(relay, 4, good, age=600)
+    _relay_request(relay, 5, {"v": 1, "messages": [{"role": "assistant", "content": "u"}]})
+    _relay_request(relay, 6, {"v": 2, "messages": good["messages"]})
+    _relay_request(relay, 7, "not json")
+    _relay_request(relay, 8, {"v": 1, "messages": [{"role": "user", "content": "u"}] * 9})
+    (relay.requests / "notes.jsonl").write_text("{}")   # not a request name: left alone, never read
+    assert relay.tick(time.time()) == 8
+    assert _ModelStub.requests == []
+    for ident in range(1, 9):
+        assert _relay_answer(relay, ident) == {"v": 1, "status": 0, "error": "request"}, ident
+    assert sorted(p.name for p in relay.requests.iterdir()) == ["notes.jsonl"]
+    assert "relay-key-value" not in "".join(p.read_text() for p in relay.responses.iterdir())
+
+
+def test_the_relay_follows_no_redirect_and_passes_a_failure_back_without_retrying(tmp_path, model_stub):
+    other = []
+
+    class Other(BaseHTTPRequestHandler):
+        def do_POST(self):
+            other.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        relay = relay_mod.Relay(_relay_cfg(tmp_path, model_stub))
+        good = {"v": 1, "messages": [{"role": "user", "content": "u"}]}
+        _ModelStub.answers = [(500, "busy")]
+        _relay_request(relay, 1, good)
+        relay.tick(time.time())
+        assert _relay_answer(relay, 1) == {"v": 1, "status": 500, "body": "busy"} and len(_ModelStub.requests) == 1
+        # A gateway that answers with a redirect: the status comes back, the other host gets nothing.
+        _ModelStub.answers = [(302, "moved")]
+        _ModelStub.location = f"http://127.0.0.1:{server.server_address[1]}/steal"
+        _relay_request(relay, 2, good)
+        relay.tick(time.time())
+        assert _relay_answer(relay, 2)["status"] == 302 and other == []
+    finally:
+        _ModelStub.location = None
+        server.shutdown()
+    # An unreachable gateway and an unreadable key: fixed words, no exception text.
+    closed = _listen("127.0.0.1")
+    port = closed.getsockname()[1]
+    closed.close()
+    down = relay_mod.Relay(_relay_cfg(tmp_path / "down", f"http://127.0.0.1:{port}/v1"))
+    _relay_request(down, 3, good)
+    down.tick(time.time())
+    assert _relay_answer(down, 3) == {"v": 1, "status": 0, "error": "transport"}
+    down.cfg.key_file.unlink()
+    _relay_request(down, 4, good)
+    down.tick(time.time())
+    assert _relay_answer(down, 4) == {"v": 1, "status": 0, "error": "key"}
+
+
+def test_the_relay_keeps_to_sixty_posts_an_hour_and_sweeps_uncollected_answers(tmp_path, model_stub):
+    relay = relay_mod.Relay(_relay_cfg(tmp_path, model_stub))
+    relay.calls = [time.time() - 60] * 60
+    _relay_request(relay, 1, {"v": 1, "messages": [{"role": "user", "content": "u"}]})
+    relay.tick(time.time())
+    assert _relay_answer(relay, 1) == {"v": 1, "status": 0, "error": "rate"} and _ModelStub.requests == []
+    old = relay.responses / f"{1:032x}.json"
+    os.utime(old, (time.time() - 3600, time.time() - 3600))
+    relay.tick(time.time())
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("override, message", [
+    ({"MFR_LLM_BASE_URL": "file:///etc/passwd"}, "MFR_LLM_BASE_URL is not an http(s) URL"),
+    ({"MFR_LLM_BASE_URL": "https://user@host/v1"}, "MFR_LLM_BASE_URL is not an http(s) URL"),
+    ({"MFR_LLM_MODEL": "a b"}, "MFR_LLM_MODEL is not a plain model name"),
+])
+def test_the_relay_refuses_a_url_or_model_it_cannot_use_safely(tmp_path, override, message):
+    with pytest.raises(relay_mod.Refused, match=f"^{re.escape(message)}$"):
+        _relay_cfg(tmp_path, "https://litellm.site.example/v1", **override)
 
 
 def test_replay_converts_an_opencode_log_to_a_ledger_without_output_text(tmp_path):
@@ -6166,10 +6360,15 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     assert not [a for a in argv if "ADVISOR_CONTROLLER" in a or "/home/agents/side/controller" in a]
     # mfr-agents sees the notes read-only inside its /work.
     assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in vm.run_args(site)
+    # With the model stage on the parser still has no network and no key: it shares only the relay's spool.
     on = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on", MFR_VM_ADVISOR_SEND="controller",
                                             MFR_VM_ADVISOR_CONTROLLER="w-ctl")), [])
-    assert _flag_values(on, "--secret=") == ["mfr-dev-litellm"] and "--network=none" not in on
-    assert {"--env=MFR_ADVISOR_MODEL=on", "--env=MFR_ADVISOR_SEND=off", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(on)
+    assert _flag_values(on, "--secret=") == [] and "--network=none" in on
+    assert [a for a in on if a.startswith("--network")] == ["--network=none"]
+    assert not [a for a in on if "LLM_BASE_URL" in a or "LLM_MODEL" in a or "KEY" in a or "litellm" in a]
+    assert {"--env=MFR_ADVISOR_MODEL=on", "--env=MFR_ADVISOR_SEND=off",
+            "--env=MFR_ADVISOR_LLM_SPOOL=/srv/mfr-advisor-llm"} <= set(on)
+    assert _flag_values(on, "--volume=")[-1] == "/home/agents/side/advisor-llm:/srv/mfr-advisor-llm:z"
     # The line about a new note is the controller's own: its keeper relays into its terminal.
     relay_site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_SEND="controller", MFR_VM_ADVISOR_CONTROLLER="w-ctl"))
     ctl = vm.controller_args(relay_site)
@@ -6183,6 +6382,75 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))
     assert [name for name, _ in vm.side_containers(off, True)] == ["mfr-gitlab-broker"]
     assert [name for name, _ in vm.side_containers(site, False)] == ["mfr-advisor"]
+
+
+def test_the_model_relay_alone_holds_the_key_and_mounts_only_the_spool(tmp_path):
+    """mfr-advisor-llm: the LiteLLM key, the site's URL and model and a network, and of the files only
+    the spool it shares with the advisor; no /work, notes, decisions or GitLab secret."""
+    site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on"))
+    argv = vm.relay_args(site)
+    assert argv[:6] == ["podman", "run", "-d", "--name", "mfr-advisor-llm", "--init"]
+    assert argv[-2:] == ["localhost/qdrant-pdf-rag-devkit:testkey", "mfr-advisor-llm"]
+    assert {"--pull=never", "--restart=on-failure", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0", "--read-only",
+            f"--security-opt=seccomp={site.side / 'seccomp-no-userns.json'}",
+            "--cpus=1", "--memory=256m", "--memory-swap=256m", "--pids-limit=64"} <= set(argv)
+    assert _flag_values(argv, "--volume=") == ["/home/agents/side/advisor-llm:/srv/mfr-advisor-llm:z"]
+    assert not [a for a in argv if a.startswith("--network")]  # the default network, under the egress fence
+    # Today the workers' dev key (no second key exists); a key of its own is one site line.
+    assert _flag_values(argv, "--secret=") == ["mfr-dev-litellm"]
+    assert {"--env=MFR_LLM_BASE_URL=https://litellm.site.example/v1", "--env=MFR_LLM_MODEL=site-reasoning",
+            "--env=MFR_ADVISOR_LLM_KEY_FILE=/run/secrets/mfr-dev-litellm",
+            "--env=MFR_ADVISOR_LLM_SPOOL=/srv/mfr-advisor-llm", "--env=KUBECONFIG=/dev/null"} <= set(argv)
+    assert not [a for a in argv if "/work" in a or "notes" in a or "decisions" in a.lower() or "gitlab" in a.lower()]
+    own = vm.relay_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on",
+                                           MFR_VM_ADVISOR_LLM_SECRET="mfr-advisor-litellm")))
+    assert _flag_values(own, "--secret=") == ["mfr-advisor-litellm"]
+    assert "--env=MFR_ADVISOR_LLM_KEY_FILE=/run/secrets/mfr-advisor-litellm" in own
+    # The relay starts before the advisor, and only with the model stage on and its secret present.
+    assert [name for name, _ in vm.side_containers(site, True)] == ["mfr-gitlab-broker", "mfr-advisor-llm",
+                                                                   "mfr-advisor"]
+    unkeyed = vm.side_containers(site, False, relay_secret=False)
+    assert [name for name, _ in unkeyed] == ["mfr-advisor"] and "--env=MFR_ADVISOR_MODEL=off" in unkeyed[0][1]
+    assert [name for name, _ in vm.side_containers(vm.load_site(_site(tmp_path)), False)] == ["mfr-advisor"]
+
+
+def test_start_with_the_model_stage_runs_the_relay_before_the_advisor_or_says_the_stage_is_unconfigured(
+        start_host, capsys, monkeypatch):
+    text = start_host["site"].read_text()
+    start_host["site"].write_text(text + "MFR_VM_ADVISOR_MODEL=on\nMFR_VM_ADVISOR_LLM_SECRET=mfr-advisor-litellm\n")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    site = vm.load_site(start_host["site"])
+    lines = start_host["log"].read_text().splitlines()
+    assert "podman secret exists mfr-advisor-litellm" in lines
+    assert [line for line in lines if line.startswith("podman run --rm") and "mfr-advisor-llm" in line]
+    runs = [line for line in lines if line.startswith("podman run -d")]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == [
+        "mfr-gitlab-broker", "mfr-advisor-llm", "mfr-advisor", "mfr-agents", "mfr-controller"]
+    relay, advisor = runs[1].split(), runs[2].split()
+    assert "--secret=mfr-advisor-litellm" in relay and "--network=none" in advisor
+    assert not [a for a in advisor if a.startswith("--secret")]
+    assert (site.side / "advisor-llm").is_dir()
+    # Without the relay's secret: no relay, the advisor's model stage off, and start says so.
+    capsys.readouterr()
+    start_host["log"].unlink()
+    monkeypatch.setenv("FAKE_NO_RELAY_SECRET", "1")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    assert ("start: advisor-model=unconfigured (no Podman secret mfr-advisor-litellm, MFR_VM_ADVISOR_LLM_SECRET); "
+            "the advisor runs its mechanical checks only") in capsys.readouterr().out.splitlines()
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == [
+        "mfr-gitlab-broker", "mfr-advisor", "mfr-agents", "mfr-controller"]
+    assert "--env=MFR_ADVISOR_MODEL=off" in runs[1] and "--network=none" in runs[1]
+    # A kit without the relay: a fixed refusal before any container.
+    monkeypatch.delenv("FAKE_NO_RELAY_SECRET")
+    monkeypatch.setenv("FAKE_NO_RELAY_TOOL", "1")
+    start_host["log"].unlink()
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == ("agents-vm: the kit image lacks mfr-advisor-llm; load a kit built from this "
+                                       "release, or set MFR_VM_ADVISOR_MODEL=off "
+                                       "(docs/agents-vm.md#load-the-kit-image)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
 
 
 def test_controller_container_runs_as_its_own_uid_with_work_and_the_workers_core_read_only(tmp_path):
@@ -6230,6 +6498,10 @@ def test_start_runs_the_controller_last_with_its_keeper_and_a_private_hc_directo
     ({"MFR_VM_ADVISOR_SEND": "workers"}, "MFR_VM_ADVISOR_SEND is off or controller"),
     ({"MFR_VM_ADVISOR_CONTROLLER": "a b"}, "MFR_VM_ADVISOR_CONTROLLER is not an hc terminal name"),
     ({"MFR_VM_ADVISOR_CONTROLLER": "dev/t1"}, "MFR_VM_ADVISOR_CONTROLLER is not an hc terminal name"),
+    ({"MFR_VM_ADVISOR_LLM_SECRET": "a,target=/x"}, "MFR_VM_ADVISOR_LLM_SECRET is not a Podman secret name"),
+    ({"MFR_VM_ADVISOR_LLM_SECRET": "../key"}, "MFR_VM_ADVISOR_LLM_SECRET is not a Podman secret name"),
+    ({"MFR_VM_ADVISOR_LLM_SECRET": "mfr-gitlab-credentials"},
+     "MFR_VM_ADVISOR_LLM_SECRET names the GitLab token; it names a LiteLLM key"),
 ])
 def test_site_refuses_advisor_keys_it_cannot_pass_on_safely(tmp_path, override, message):
     with pytest.raises(vm.Refused, match=f"^{re.escape(message)}$"):
