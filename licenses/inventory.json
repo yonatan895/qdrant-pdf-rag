@@ -2000,44 +2000,6 @@
         "bind": {
           "files": [
             {
-              "name": "COPYING",
-              "notice": true,
-              "path": "images/devkit/agents/jq-LICENSE",
-              "sha256": "ad2b4a266b2268939c1446979759706077421cf906a203aa188c6f396e8cfd74"
-            },
-            {
-              "name": "ONIGURUMA-COPYING",
-              "notice": true,
-              "path": "images/devkit/agents/jq-ONIGURUMA-COPYING",
-              "sha256": "70ba5469ea0bab6e18a32d7009068f996503168d27be57747e08da34337ff26f"
-            }
-          ],
-          "license": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later",
-          "license-also": "ONIGURUMA-COPYING=70ba5469ea0bab6e18a32d7009068f996503168d27be57747e08da34337ff26f",
-          "license-sha256": "ad2b4a266b2268939c1446979759706077421cf906a203aa188c6f396e8cfd74",
-          "pin": "images/devkit/agents/jq-pin.txt",
-          "sha256": "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
-          "version": "1.8.2"
-        },
-        "class": "unknown",
-        "distributed_by_repo": true,
-        "id": "kit-tool:jq",
-        "kind": "tool",
-        "license_declared": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later (license: line of images/devkit/agents/jq-pin.txt): COPYING at tag jq-1.8.2 (MIT, with the dtoa, decNumber ICU and BSD notices), the builtin oniguruma (BSD-2-Clause), and glibc linked statically (LGPL-2.1-or-later)",
-        "license_spdx": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later",
-        "name": "jq 1.8.2 (statically linked x86_64 binary in the image, /usr/local/bin/jq)",
-        "obligation": "The release asset is the binary alone. The image carries jq's COPYING and oniguruma's COPYING under /usr/share/licenses/jq/ (digests pinned in jq-pin.txt) and the kit notices carry both. The binary links glibc statically: LGPL-2.1-or-later section 6 asks that users can relink it with a modified glibc, which the upstream static build does not offer. Owner decision: accept that for a dev-only tool, or take UBI 9 BaseOS's jq 1.6 RPM (dynamic) through an RPM-image republish.",
-        "ships_in": [
-          "dev workspace image"
-        ],
-        "spdx_basis": "upstream-project-license",
-        "status": "pending-owner-decision"
-      },
-      {
-        "approval_ref": null,
-        "bind": {
-          "files": [
-            {
               "name": "LICENSE",
               "notice": true,
               "path": "images/devkit/agents/ast-grep-LICENSE",

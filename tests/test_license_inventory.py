@@ -667,7 +667,7 @@ def test_rpm_license_tags_with_grouping_are_kept_whole_not_reassociated():
 # The licence texts committed beside the agent tool pins, which the kit records bind.
 AGENT_LICENCE_TEXTS = tuple(f"images/devkit/agents/{name}" for name in (
     "herdr-core-LICENSE", "opencode-LICENSE", "rg-LICENSE", "rg-UNLICENSE", "fd-LICENSE", "fd-LICENSE-APACHE",
-    "jq-LICENSE", "jq-ONIGURUMA-COPYING", "ast-grep-LICENSE", "uv-LICENSE", "uv-LICENSE-APACHE"))
+    "ast-grep-LICENSE", "uv-LICENSE", "uv-LICENSE-APACHE"))
 
 
 @pytest.fixture
@@ -761,12 +761,10 @@ def test_agent_tool_records_bind_their_pins_and_licence_texts():
         licence = REPO / f"images/devkit/agents/{tool}-LICENSE"
         assert entry["bind"]["files"] == [{"name": "LICENSE", "notice": True, "path": licence.relative_to(REPO).as_posix(),
                                            "sha256": hashlib.sha256(licence.read_bytes()).hexdigest()}]
-    # The agents' search tools: a dual licence binds both texts; jq's static glibc awaits the owner.
+    # The agents' search tools: a dual licence binds both texts.
     for tool, spdx, cls, status, texts in (
             ("rg", "MIT OR Unlicense", "permissive", "declared", ("LICENSE", "UNLICENSE")),
             ("fd", "MIT OR Apache-2.0", "permissive", "declared", ("LICENSE", "LICENSE-APACHE")),
-            ("jq", "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later", "unknown",
-             "pending-owner-decision", ("LICENSE", "ONIGURUMA-COPYING")),
             ("ast-grep", "MIT", "permissive", "declared", ("LICENSE",)),
             ("uv", "MIT OR Apache-2.0", "permissive", "declared", ("LICENSE", "LICENSE-APACHE"))):
         entry = kit[f"kit-tool:{tool}"]

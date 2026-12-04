@@ -461,8 +461,7 @@ def test_kit_notices_name_every_kit_component_and_carry_the_pinned_oras_licence(
     for _, pin in li.KIT_TOOL_PINS:
         assert f"pin: {li.kit_pin_path(pin)} " in notices, pin
     for tool, name in (("herdr-core", "LICENSE"), ("opencode", "LICENSE"), ("rg", "LICENSE"), ("rg", "UNLICENSE"),
-                       ("fd", "LICENSE"), ("fd", "LICENSE-APACHE"), ("jq", "LICENSE"), ("jq", "ONIGURUMA-COPYING"),
-                       ("ast-grep", "LICENSE"), ("uv", "LICENSE"), ("uv", "LICENSE-APACHE")):
+                       ("fd", "LICENSE"), ("fd", "LICENSE-APACHE"), ("ast-grep", "LICENSE"), ("uv", "LICENSE"), ("uv", "LICENSE-APACHE")):
         text = (REPO / f"images/devkit/agents/{tool}-{name}").read_text().rstrip()
         assert f"### kit-tool:{tool}: images/devkit/agents/{tool}-{name}\n{text}" in notices
     assert "image:ubi9-python-314-minimal" in notices and "project:mainframe-rag" in notices
@@ -1106,12 +1105,6 @@ ISSUE_PINS = {
         "binary-sha256": "bd664fa3c5c4919234adf2b489c4b7ec47282e8e926c012e3f67112cf9f8c182",
         "license": "MIT OR Apache-2.0",
     },
-    "jq-pin.txt": {
-        "version": "1.8.2",
-        "sha256": "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
-        "binary-sha256": "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
-        "license": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later",
-    },
     "ast-grep-pin.txt": {
         "version": "0.51.3",
         "sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47",
@@ -1126,7 +1119,7 @@ ISSUE_PINS = {
     },
 }
 # Each dual licence's second text, committed beside the first and pinned in license-also.
-SECOND_LICENCES = {"rg": "UNLICENSE", "fd": "LICENSE-APACHE", "jq": "ONIGURUMA-COPYING", "uv": "LICENSE-APACHE"}
+SECOND_LICENCES = {"rg": "UNLICENSE", "fd": "LICENSE-APACHE", "uv": "LICENSE-APACHE"}
 
 
 def test_agent_tool_pins_are_the_issue_digests_and_their_licences_are_pinned():
@@ -1148,9 +1141,6 @@ def test_agent_tool_pins_are_the_issue_digests_and_their_licences_are_pinned():
         assert hashlib.sha256((AGENTS / f"{tool}-{name}").read_bytes()).hexdigest() == also[name], tool
     assert "Apache License" in (AGENTS / "uv-LICENSE-APACHE").read_text()
     assert "unencumbered software released into the public domain" in (AGENTS / "rg-UNLICENSE").read_text()
-    # jq's release asset is the binary itself.
-    jq = li.read_pin(REPO, "images/devkit/agents/jq-pin.txt")
-    assert (jq["format"], jq["binary"]) == ("raw", jq["asset"])
 
 
 def _fake_tool_archive(path: Path, members: dict[str, bytes], *, link: str | None = None) -> None:
@@ -1183,25 +1173,21 @@ def _fake_zip(path: Path, members: dict[str, bytes], *, link: str | None = None)
 
 def _search_tool_fakes(pins: Path, archives: Path) -> dict[str, dict[str, bytes]]:
     """Stand-ins for the search tools' assets in each shape: a tar under one directory with
-    two licence texts (rg, fd), a raw binary (jq), a zip with an extra binary not installed
+    two licence texts (rg, fd), a zip with an extra binary not installed
     (ast-grep), and a tar holding two binaries and no licence (uv)."""
     rg = {"rg": b"#!/bin/sh\necho 'ripgrep 15.2.0 (rev x)'\n", "LICENSE-MIT": b"MIT (rg test copy)\n",
           "UNLICENSE": b"Unlicense (test copy)\n", "COPYING": b"dual (test copy)\n"}
     fd = {"fd": b"#!/bin/sh\necho 'fd 10.5.2'\n", "LICENSE-MIT": b"MIT (fd test copy)\n",
           "LICENSE-APACHE": b"Apache (fd test copy)\n"}
-    jq = {"jq-linux-amd64": b"#!/bin/sh\necho jq-1.8.2\n", "LICENSE": b"jq COPYING (test copy)\n",
-          "ONIGURUMA-COPYING": b"oniguruma (test copy)\n"}
     ast_grep = {"ast-grep": b"#!/bin/sh\necho 'ast-grep 0.51.3'\n", "sg": b"#!/bin/sh\necho sg\n",
                 "LICENSE": b"MIT (ast-grep test copy)\n"}
     uv = {"uv": b"#!/bin/sh\necho 'uv 0.13.12 (x)'\n", "uvx": b"#!/bin/sh\necho uvx\n",
           "LICENSE": b"MIT (uv test copy)\n", "LICENSE-APACHE": b"Apache (uv test copy)\n"}
     _fake_tool_archive(archives / "rg.tar.gz", {f"rg-x/{k}": v for k, v in rg.items()})
     _fake_tool_archive(archives / "fd.tar.gz", {f"fd-x/{k}": v for k, v in fd.items()})
-    (archives / "jq-linux-amd64").write_bytes(jq["jq-linux-amd64"])
     _fake_zip(archives / "ast-grep.zip", {k: v for k, v in ast_grep.items() if k != "LICENSE"})
     _fake_tool_archive(archives / "uv.tar.gz", {f"uv-x/{k}": uv[k] for k in ("uv", "uvx")})
-    for name, data in (("jq-LICENSE", jq["LICENSE"]), ("jq-ONIGURUMA-COPYING", jq["ONIGURUMA-COPYING"]),
-                       ("ast-grep-LICENSE", ast_grep["LICENSE"]), ("uv-LICENSE", uv["LICENSE"]),
+    for name, data in (("ast-grep-LICENSE", ast_grep["LICENSE"]), ("uv-LICENSE", uv["LICENSE"]),
                        ("uv-LICENSE-APACHE", uv["LICENSE-APACHE"])):
         (pins / name).write_bytes(data)
 
@@ -1217,15 +1203,12 @@ def _search_tool_fakes(pins: Path, archives: Path) -> dict[str, dict[str, bytes]
     pin("fd", "10.5.2", "fd.tar.gz", fd["fd"],
         f"archive-dir: fd-x\nbinary: fd\nlicense: MIT OR Apache-2.0\nlicense-member: LICENSE-MIT\n"
         f"license-sha256: {_sha(fd['LICENSE-MIT'])}\nlicense-also: LICENSE-APACHE={_sha(fd['LICENSE-APACHE'])}\n")
-    pin("jq", "1.8.2", "jq-linux-amd64", jq["jq-linux-amd64"],
-        f"format: raw\nbinary: jq-linux-amd64\nlicense: MIT\nlicense-sha256: {_sha(jq['LICENSE'])}\n"
-        f"license-also: ONIGURUMA-COPYING={_sha(jq['ONIGURUMA-COPYING'])}\n")
     pin("ast-grep", "0.51.3", "ast-grep.zip", ast_grep["ast-grep"],
         f"format: zip\nbinary: ast-grep\nlicense: MIT\nlicense-sha256: {_sha(ast_grep['LICENSE'])}\n")
     pin("uv", "0.13.12", "uv.tar.gz", uv["uv"],
         f"archive-dir: uv-x\nbinary: uv\nbinaries-also: uvx={_sha(uv['uvx'])}\nlicense: MIT OR Apache-2.0\n"
         f"license-sha256: {_sha(uv['LICENSE'])}\nlicense-also: LICENSE-APACHE={_sha(uv['LICENSE-APACHE'])}\n")
-    return {"rg": rg, "fd": fd, "jq": jq, "ast-grep": ast_grep, "uv": uv}
+    return {"rg": rg, "fd": fd, "ast-grep": ast_grep, "uv": uv}
 
 
 @pytest.fixture
@@ -1280,17 +1263,15 @@ def test_agent_tools_install_only_verified_bytes_with_the_hc_link(agent_archives
     assert (out / "licenses/opencode/LICENSE").read_bytes() == ctx["oc_licence"]
     # The search tools: binaries from each asset shape, never ast-grep's sg (a system command).
     assert sorted(p.name for p in (out / "bin").iterdir()) == [
-        "ast-grep", "fd", "hc", "herdr-core", "jq", "opencode", "rg", "uv", "uvx"]
-    for name, data in (("rg", ctx["rg"]["rg"]), ("fd", ctx["fd"]["fd"]), ("jq", ctx["jq"]["jq-linux-amd64"]),
-                       ("ast-grep", ctx["ast-grep"]["ast-grep"]), ("uv", ctx["uv"]["uv"]), ("uvx", ctx["uv"]["uvx"])):
+        "ast-grep", "fd", "hc", "herdr-core", "opencode", "rg", "uv", "uvx"]
+    for name, data in (("rg", ctx["rg"]["rg"]), ("fd", ctx["fd"]["fd"]), ("ast-grep", ctx["ast-grep"]["ast-grep"]), ("uv", ctx["uv"]["uv"]), ("uvx", ctx["uv"]["uvx"])):
         assert (out / "bin" / name).read_bytes() == data and os.access(out / "bin" / name, os.X_OK), name
     licences = {p.relative_to(out / "licenses").as_posix(): p.read_bytes()
                 for p in (out / "licenses").rglob("*") if p.is_file()}
     assert {k: v for k, v in licences.items() if not k.startswith(("herdr-core/", "opencode/"))} == {
         "rg/LICENSE": ctx["rg"]["LICENSE-MIT"], "rg/UNLICENSE": ctx["rg"]["UNLICENSE"],
         "rg/COPYING": ctx["rg"]["COPYING"], "fd/LICENSE": ctx["fd"]["LICENSE-MIT"],
-        "fd/LICENSE-APACHE": ctx["fd"]["LICENSE-APACHE"], "jq/LICENSE": ctx["jq"]["LICENSE"],
-        "jq/ONIGURUMA-COPYING": ctx["jq"]["ONIGURUMA-COPYING"], "ast-grep/LICENSE": ctx["ast-grep"]["LICENSE"],
+        "fd/LICENSE-APACHE": ctx["fd"]["LICENSE-APACHE"], "ast-grep/LICENSE": ctx["ast-grep"]["LICENSE"],
         "uv/LICENSE": ctx["uv"]["LICENSE"], "uv/LICENSE-APACHE": ctx["uv"]["LICENSE-APACHE"]}
 
 
@@ -1340,15 +1321,15 @@ HERDR_ASSET, OC_ASSET = "herdr-core-linux-x86_64.tar.gz", "opencode-linux-x64.ta
     (lambda c: _repin(c, "opencode-pin.txt", "sha256", "PENDING"),
      "opencode-pin.txt sha256 is not 64 lowercase hex"),
     # The search tools' shapes: members under one directory, a second licence text, a second
-    # binary, a zip, and a raw asset.
+    # binary, and a zip.
     (lambda c: _refit_archive(c, "rg.tar.gz", "rg-pin.txt", {**{f"rg-x/{k}": v for k, v in c["rg"].items()},
                                                              "rg-x/UNLICENSE": b"changed\n"}),
      "the rg licence UNLICENSE does not match its digest in the license-also of rg-pin.txt"),
     (lambda c: _refit_archive(c, "rg.tar.gz", "rg-pin.txt", {k: v for k, v in c["rg"].items()}),
      "rg.tar.gz has no member rg-x/rg"),
     (lambda c: (c["pins"] / "uv-LICENSE-APACHE").unlink(), "uv-LICENSE-APACHE is missing"),
-    (lambda c: (c["pins"] / "jq-ONIGURUMA-COPYING").write_bytes(b"changed\n"),
-     "the jq licence ONIGURUMA-COPYING does not match its digest in the license-also of jq-pin.txt"),
+    (lambda c: (c["pins"] / "uv-LICENSE-APACHE").write_bytes(b"changed\n"),
+     "the uv licence LICENSE-APACHE does not match its digest in the license-also of uv-pin.txt"),
     (lambda c: _refit_archive(c, "uv.tar.gz", "uv-pin.txt", {"uv-x/uv": c["uv"]["uv"], "uv-x/uvx": b"other\n"}),
      "uvx does not match its digest in the binaries-also of uv-pin.txt"),
     (lambda c: _repin(c, "uv-pin.txt", "license-also", "LICENSE-APACHE"),
@@ -1359,11 +1340,7 @@ HERDR_ASSET, OC_ASSET = "herdr-core-linux-x86_64.tar.gz", "opencode-linux-x64.ta
     (lambda c: (_fake_zip(c["archives"] / "ast-grep.zip", {"sg": b"x"}),
                 _repin(c, "ast-grep-pin.txt", "sha256", _sha((c["archives"] / "ast-grep.zip").read_bytes()))),
      "ast-grep.zip has no member ast-grep"),
-    (lambda c: _repin(c, "jq-pin.txt", "binary-sha256", "0" * 64),
-     "jq-pin.txt raw asset must be the binary itself, with no members"),
-    (lambda c: _repin(c, "jq-pin.txt", "format", "rpm"), "jq-pin.txt format is not one of tar, zip, raw"),
-    (lambda c: (c["archives"] / "jq-linux-amd64").write_bytes(b"#!/bin/sh\necho jq-1.8.2 tampered\n"),
-     "jq-linux-amd64 does not match the sha256 in jq-pin.txt"),
+    (lambda c: _repin(c, "ast-grep-pin.txt", "format", "raw"), "ast-grep-pin.txt format is not one of tar, zip"),
 ])
 def test_agent_tools_refuse_any_digest_mismatch_and_install_nothing(agent_archives, damage, message):
     damage(agent_archives)

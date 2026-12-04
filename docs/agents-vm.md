@@ -32,7 +32,7 @@ this file.
 |---|---|---|
 | herdr-core 0.1.22 | `/usr/local/bin/herdr-core` and the link `hc` (the remote-machine probe looks for `herdr-core`) | `images/devkit/agents/herdr-core-pin.txt`: archive, binary, LICENSE and THIRD-PARTY-NOTICES digests |
 | OpenCode 2.4.4 | `/usr/local/bin/opencode` | `images/devkit/agents/opencode-pin.txt`: archive and binary digests; the licence is the v2.4.4 tag's `LICENSE` (the archive has none), kept as `opencode-LICENSE` |
-| Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `jq` 1.8.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
+| Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
 | Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place plugins load from (setting 6) | `images/Containerfile.devkit` |
@@ -55,8 +55,8 @@ return `ripgrep execution failed` and the attempt shows as DNS and TLS to github
 (executed in the sandbox: `tests/opencode_search_contracts.py`, host-run). The kit pins that
 same archive (`rg-pin.txt`), so the tools answer offline.
 
-For agents: prefer `rg` over `grep -r`, `fd` over `find` for name searches, `jq` for
-JSON, and `ast-grep run -p '<pattern>' -l python` for structural Python search. `grep`,
+For agents: prefer `rg` over `grep -r`, `fd` over `find` for name searches, `python3`
+for JSON (the kit has no `jq`), and `ast-grep run -p '<pattern>' -l python` for structural Python search. `grep`,
 `find`, `sed` and `awk` stay: the gap scripts call them
 (`tests/helpers_devkit_commands.py`; the agents' tools are `AGENT_COMMANDS` there). The
 shell permission profile, not this list, decides which of these a worker may run.

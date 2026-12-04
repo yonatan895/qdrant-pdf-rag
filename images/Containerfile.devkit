@@ -11,7 +11,7 @@
 #     are bind-mounted for the install only, so the image holds no wheelhouse (D-7);
 #   - Task, Helm 4 and oc/kubectl from scripts/tools/*-pin.txt;
 #   - the agent tools (#1172): herdr-core (with an `hc` link), OpenCode, and the agents'
-#     search and inspection tools rg, fd, jq, ast-grep and uv/uvx from
+#     search and inspection tools rg, fd, ast-grep and uv/uvx from
 #     images/devkit/agents/*-pin.txt, downloaded here on the connected side and verified
 #     by install_agent_tools.py before anything is installed; their licence texts under
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file

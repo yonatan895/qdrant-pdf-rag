@@ -65,7 +65,7 @@ SIGNING_CLOSURE = (
     'docs/runbooks/devkit-windows.md', 'images.txt', 'images/Containerfile.devkit',
     'images/Containerfile.devkit-rpms', 'images/devkit-packages.txt', 'images/devkit/agents/ast-grep-pin.txt',
     'images/devkit/agents/fd-pin.txt', 'images/devkit/agents/herdr-core-pin.txt',
-    'images/devkit/agents/jq-pin.txt', 'images/devkit/agents/opencode-pin.txt',
+    'images/devkit/agents/opencode-pin.txt',
     'images/devkit/agents/rg-pin.txt', 'images/devkit/agents/uv-pin.txt',
     'licenses/inventory.json', 'locks/cp314-linux-x86_64.json',
     'pyproject.toml', 'requirements.build.lock.txt', 'requirements.dev.lock.txt', 'requirements.lock.txt',

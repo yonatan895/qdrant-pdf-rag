@@ -586,10 +586,10 @@ KIT_TOOL_PINS = (("go-task/task", "task-pin.txt"), ("helm", "helm-pin.txt"),
                  ("herdr-core (hc)", "images/devkit/agents/herdr-core-pin.txt"),
                  ("opencode", "images/devkit/agents/opencode-pin.txt"),
                  ("ripgrep (rg)", "images/devkit/agents/rg-pin.txt"), ("fd", "images/devkit/agents/fd-pin.txt"),
-                 ("jq", "images/devkit/agents/jq-pin.txt"), ("ast-grep", "images/devkit/agents/ast-grep-pin.txt"),
+                 ("ast-grep", "images/devkit/agents/ast-grep-pin.txt"),
                  ("uv (uv, uvx)", "images/devkit/agents/uv-pin.txt"))
 # Pin fields a kit tool record binds: any change needs a license re-review. license-also lists a
-# tool's further licence texts as NAME=sha256 (a dual licence's other text, a bundled library's).
+# tool's further licence texts as NAME=sha256 (a dual licence's other text).
 KIT_TOOL_FIELDS = ("version", "sha256", "license", "license-sha256", "license-also")
 KIT_FIX = "record it in licenses/inventory.json devkit (docs/licensing.md#dev-kit)"
 
@@ -951,7 +951,7 @@ def render_kit_notices(root: Path, inventory: dict, kit_dir: Path) -> str:
     for entry in components:
         if entry["id"] in shared:
             lines += component_lines(entry)
-    lines += ["", ("TOOLS (task, helm, oc, herdr-core/hc, opencode, rg, fd, jq, ast-grep and uv/uvx in the image "
+    lines += ["", ("TOOLS (task, helm, oc, herdr-core/hc, opencode, rg, fd, ast-grep and uv/uvx in the image "
                    "under /usr/local/bin, their licence texts under /usr/share/licenses; oras.exe and oras beside it)"),
               "-" * 78]
     for entry in components:

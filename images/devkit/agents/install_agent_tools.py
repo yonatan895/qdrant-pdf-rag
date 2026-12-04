@@ -3,13 +3,12 @@
 
 Runs during the connected-side kit build (images/Containerfile.devkit, stage
 agent-tools) and nowhere else: the air gap never builds the image. For each pin in
-PINS (herdr-core, OpenCode, ripgrep, fd, jq, ast-grep, uv) it
+PINS (herdr-core, OpenCode, ripgrep, fd, ast-grep, uv) it
 
   1. downloads the pin's origin over HTTPS (or, with --archives DIR, reads DIR/<asset>),
   2. refuses the asset unless its sha256 equals the pin's sha256,
   3. extracts only the named regular-file members (binaries, licences, notices) from a
-     tar or zip archive, optionally under one top-level directory (archive-dir), or takes
-     a raw asset as the binary itself (format: raw),
+     tar or zip archive, optionally under one top-level directory (archive-dir),
   4. refuses any member whose sha256 differs from its pin, or a committed licence
      text (images/devkit/agents/<tool>-LICENSE or <tool>-<name>) whose sha256 differs,
   5. checks `<binary> --version` names the pinned version,
@@ -39,9 +38,9 @@ from pathlib import Path
 # (pin file, installed name, extra links to the installed name). No link may shadow a system
 # command: ast-grep's archive also holds `sg`, which is shadow-utils' sg in the base image.
 PINS = (("herdr-core-pin.txt", "herdr-core", ("hc",)), ("opencode-pin.txt", "opencode", ()),
-        ("rg-pin.txt", "rg", ()), ("fd-pin.txt", "fd", ()), ("jq-pin.txt", "jq", ()),
-        ("ast-grep-pin.txt", "ast-grep", ()), ("uv-pin.txt", "uv", ()))
-FORMATS = ("tar", "zip", "raw")
+        ("rg-pin.txt", "rg", ()), ("fd-pin.txt", "fd", ()), ("ast-grep-pin.txt", "ast-grep", ()),
+        ("uv-pin.txt", "uv", ()))
+FORMATS = ("tar", "zip")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 CHUNK = 1 << 20
@@ -79,10 +78,6 @@ def read_pin(path: Path) -> dict[str, str]:
         raise Refused(f"{path.name} format is not one of {', '.join(FORMATS)}")
     for field in ("license-also", "binaries-also"):
         named_digests(path.name, fields, field)
-    if fields["format"] == "raw" and (
-            fields["binary"] != fields["asset"] or fields["binary-sha256"] != fields["sha256"]
-            or any(f in fields for f in ("archive-dir", "license-member", "notices-member", "binaries-also"))):
-        raise Refused(f"{path.name} raw asset must be the binary itself, with no members")
     if not fields["origin"].startswith("https://") or not fields["origin"].endswith("/" + fields["asset"]):
         raise Refused(f"{path.name} origin is not an https URL that names its asset")
     return fields
@@ -193,10 +188,7 @@ def stage_tool(pins: Path, pin_name: str, installed: str, links: tuple[str, ...]
 
     binary = stage / "bin" / installed
     binary.parent.mkdir(parents=True, exist_ok=True)
-    if fmt == "raw":
-        shutil.copyfile(archive, binary)
-    else:
-        extract(pin["binary"], binary)
+    extract(pin["binary"], binary)
     if sha256_file(binary) != pin["binary-sha256"]:
         raise Refused(f"{pin['binary']} does not match the binary-sha256 in {pin_name}")
     extra_binaries = []

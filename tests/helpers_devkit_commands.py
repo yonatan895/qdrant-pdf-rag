@@ -85,7 +85,6 @@ KIT_COMMANDS: dict[str, str] = {
 AGENT_COMMANDS: dict[str, str] = {
     "ast-grep": "tool:ast-grep",
     "fd": "tool:fd",
-    "jq": "tool:jq",
     "rg": "tool:rg",
     "uv": "tool:uv",
     "uvx": "tool:uv",
