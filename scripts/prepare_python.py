@@ -126,37 +126,44 @@ def prepare_kit(root: Path, kit: Path, venv: Path) -> None:
     if not layers or any("\n" in str(path) or "\r" in str(path) for path in layers):
         raise locks.LockError("the dev kit image's installed environment is unavailable")
     venv = venv.absolute()
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-    # site.addsitedir, not a bare path line, so the image's own .pth files still apply.
-    purelib = Path(sysconfig.get_path("purelib", scheme="venv", vars={"base": str(venv), "platbase": str(venv)}))
-    (purelib / KIT_LAYER).write_text(
-        "".join(f"import site; site.addsitedir({str(path)!r})\n" for path in layers), encoding="utf-8")
-    # A native tool's module finds its binary beside the interpreter (`python -m ruff`), so
-    # link the image's native executables; its Python entry points run the image's python.
-    for tool in sorted(scripts.iterdir()):
-        link = venv / "bin" / tool.name
-        if tool.is_symlink() or not tool.is_file() or os.path.lexists(link):
-            continue
-        with tool.open("rb") as handle:
-            if handle.read(4) == b"\x7fELF":
-                link.symlink_to(tool)
-    python = venv / "bin/python"
-    env = {key: value for key, value in os.environ.items() if not key.startswith("PIP_")}
-    env["PIP_CONFIG_FILE"] = os.devnull
-    command = [str(python), "-I", "-m", "pip", "--isolated"]
-    subprocess.run(command + ["install", "--no-index", "--no-cache-dir", "--no-deps",
-                              "--no-build-isolation", "-e", str(root)], env=env, check=True)
-    subprocess.run(command + ["check"], env=env, check=True)
-    subprocess.run([str(python), "-I", str(root / "scripts/dependency_lock.py"),
-                    "--root", str(root), "installed", "--profile", "dev", "--project"],
-                   env=env, check=True)
-    provided = json.loads(subprocess.run([str(python), "-I", "-c", TOP_LEVEL_NAMES], env=env, check=True,
-                                         capture_output=True, text=True).stdout)
-    project = locks.canonical(tomllib.loads((root / "pyproject.toml").read_text())["project"]["name"])
-    for name in checkout_top_level(root):
-        if any(locks.canonical(owner) != project for owner in provided.get(name, ())):
-            raise locks.LockError(f"the checkout's src/{name} shadows a locked distribution's "
-                                  f"top-level module {name}; rename it")
+    created = not os.path.lexists(venv)
+    try:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        # site.addsitedir, not a bare path line, so the image's own .pth files still apply.
+        purelib = Path(sysconfig.get_path("purelib", scheme="venv", vars={"base": str(venv), "platbase": str(venv)}))
+        (purelib / KIT_LAYER).write_text(
+            "".join(f"import site; site.addsitedir({str(path)!r})\n" for path in layers), encoding="utf-8")
+        # A native tool's module finds its binary beside the interpreter (`python -m ruff`), so
+        # link the image's native executables; its Python entry points run the image's python.
+        for tool in sorted(scripts.iterdir()):
+            link = venv / "bin" / tool.name
+            if tool.is_symlink() or not tool.is_file() or os.path.lexists(link):
+                continue
+            with tool.open("rb") as handle:
+                if handle.read(4) == b"\x7fELF":
+                    link.symlink_to(tool)
+        python = venv / "bin/python"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("PIP_")}
+        env["PIP_CONFIG_FILE"] = os.devnull
+        command = [str(python), "-I", "-m", "pip", "--isolated"]
+        subprocess.run(command + ["install", "--no-index", "--no-cache-dir", "--no-deps",
+                                  "--no-build-isolation", "-e", str(root)], env=env, check=True)
+        subprocess.run(command + ["check"], env=env, check=True)
+        subprocess.run([str(python), "-I", str(root / "scripts/dependency_lock.py"),
+                        "--root", str(root), "installed", "--profile", "dev", "--project"],
+                       env=env, check=True)
+        provided = json.loads(subprocess.run([str(python), "-I", "-c", TOP_LEVEL_NAMES], env=env, check=True,
+                                             capture_output=True, text=True).stdout)
+        project = locks.canonical(tomllib.loads((root / "pyproject.toml").read_text())["project"]["name"])
+        for name in checkout_top_level(root):
+            if any(locks.canonical(owner) != project for owner in provided.get(name, ())):
+                raise locks.LockError(f"the checkout's src/{name} shadows a locked distribution's "
+                                      f"top-level module {name}; rename it")
+    except BaseException:
+        # A run that created this environment owns it until completion (as prepare does).
+        if created:
+            shutil.rmtree(venv, ignore_errors=True)
+        raise
 
 
 def checkout_top_level(root: Path) -> list[str]:

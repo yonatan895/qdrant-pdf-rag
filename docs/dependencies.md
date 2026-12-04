@@ -53,13 +53,16 @@ environment, then runs the verified pip wheel under the selected interpreter.
 It ignores inherited pip settings and disables indexes and build isolation for
 installation. It refuses local symlink environment destinations; use an owned
 venv, or explicitly select an owned CI interpreter with `--python`.
+A `--venv` run (with or without `--kit`) that creates the environment directory
+removes it again on any failure or refusal, so no partial environment is left
+for a later run; a directory that already existed is left in place.
 The wheelhouse must contain exactly the selected profile's wheels; maintain
 separate runtime and dev directories. Missing/corrupt/incompatible/unselected
 wheels fail verification before installation. The one exception is the
 explicit `--allow-extra-wheels` opt-in that only `dev:setup` passes:
 with `--venv` and `--wheelhouse` it names the unselected wheels, links the
 selected members into a staging directory inside the venv directory (created
-empty if absent, and removed again on refusal), verifies (or, when connected,
+if absent), verifies (or, when connected,
 acquires into) that directory with the same strict owner before creating the
 environment in it, installs from it and removes it. The extras are never read and the mixed wheelhouse is
 never modified; a missing, corrupt or symlinked selected wheel still fails

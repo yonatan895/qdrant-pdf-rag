@@ -797,6 +797,49 @@ def test_kit_mode_refuses_an_unusable_target_or_image_environment_before_any_pro
     assert damage == "symlink-venv" or not venv.exists()
 
 
+@pytest.mark.parametrize("fail_at", [*range(5), "shadow"])
+def test_kit_mode_failure_after_venv_creation_leaves_no_environment_and_the_next_run_completes(
+        locked, monkeypatch, fail_at):
+    """Every kit step after `python -m venv` can fail, the shadowing refusal included: the run
+    removes the environment it created, and the next ordinary --kit run completes."""
+    root, _, _ = locked
+    kit, image_site = _kit_image(root)
+    venv = root / "kit-venv"
+    argv = ["--root", str(root), "--kit", str(kit), "--venv", str(venv)]
+    calls = _kit_run(monkeypatch, root, image_site)
+    if fail_at == "shadow":
+        (root / "src/example.py").write_text("")
+    else:
+        step = prepare_python.subprocess.run
+
+        def failing(command, **kwargs):
+            result = step(command, **kwargs)
+            if len(calls) - 1 == fail_at:
+                raise subprocess.CalledProcessError(1, command)
+            return result
+
+        monkeypatch.setattr(prepare_python.subprocess, "run", failing)
+    assert prepare_python.main(argv) == 2
+    assert len(calls) == (5 if fail_at == "shadow" else fail_at + 1)
+    assert not venv.exists(), "a failed kit run removes the environment it created"
+    (root / "src/example.py").unlink(missing_ok=True)
+    _kit_run(monkeypatch, root, image_site)
+    assert prepare_python.main(argv) == 0
+    assert (venv / "bin/python").is_file()
+
+
+def test_kit_mode_failure_keeps_an_environment_it_did_not_create(locked, monkeypatch):
+    root, _, _ = locked
+    kit, image_site = _kit_image(root)
+    venv = root / "kit-venv"
+    venv.mkdir()
+    (venv / "kept").write_text("owner data")
+    _kit_run(monkeypatch, root, image_site)
+    (root / "src/example.py").write_text("")
+    assert prepare_python.main(["--root", str(root), "--kit", str(kit), "--venv", str(venv)]) == 2
+    assert (venv / "kept").read_text() == "owner data"
+
+
 def test_kit_image_environment_is_the_running_interpreters_site_and_scripts():
     import site
     import sysconfig
@@ -1249,6 +1292,16 @@ def test_the_next_ordinary_run_completes_after_a_failed_preparation(locked, monk
     assert prepare_python.main(argv) == 0
     assert len(recorder.calls) == 6
     assert (venv / 'bin/python').is_file()
+
+
+def test_a_failed_preparation_keeps_an_environment_it_did_not_create(locked, monkeypatch):
+    root, _, wheels = locked
+    venv = root / 'worktree-venv'
+    venv.mkdir()
+    (venv / 'kept').write_text('owner data')
+    monkeypatch.setattr(prepare_python.subprocess, 'run', _SetupFailure(2))
+    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv)]) == 2
+    assert (venv / 'kept').read_text() == 'owner data'
 
 
 @pytest.mark.parametrize('connected', [False, True])
