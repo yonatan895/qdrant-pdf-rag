@@ -4806,8 +4806,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1404#issuecomment-7358239726",
-    "approved_digest": "ff6433745a159428ed0f4f1c374e637c2e9791c30eb6da854f36d0427b149975"
+    "approval_ref": "maintainer decision 2026-12-04, working session: \"I approve\" (release scope digest af254a88: OpenCode 2.4.4, herdr-core 0.1.22 and the agent tool reference docs)",
+    "approved_digest": "af254a8800f4953575a0448546b14cf3ac028285cb219405130ede893f8aceed"
   },
   "schema_version": 1
 }
