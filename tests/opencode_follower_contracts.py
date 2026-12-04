@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests import helpers_opencode_sandbox as oc
+from tests import test_devkit_kit as kit
 
 DECISIONS = "/etc/mfr-agents/standing-decisions.md"
 FIRST = "- 2026-12-01 first decision\n"
@@ -473,3 +474,36 @@ def test_a_masked_test_run_keeps_its_exit_in_mfr_tests_record_inside_the_calls_t
     [run] = [json.loads(line) for line in runs]
     assert (run["w"], run["exit"], run["failed"], run["passed"], run["argv"]) == ("w-1", 1, 1, 1, ["tests/test_x.py"])
     assert shell["t"] - shell["ms"] <= run["t"] and run["t"] + run["ms"] <= shell["t"]
+
+
+# The follower plugin's unit cases from test_devkit_kit.py on the pinned OpenCode's own runtime (BUN_BE_BUN=1),
+# which is what loads the plugin in the image; CI runs them on node only. The same test functions and the
+# follower and advisor fixtures are imported; this module's js_runtime fixture names the pinned binary.
+@pytest.fixture
+def js_runtime() -> tuple[list[str], dict[str, str]]:
+    path, why = oc.pinned_binary()
+    if path is None:
+        pytest.skip(f"OpenCode runtime: {why}")
+    return [str(path)], {"BUN_BE_BUN": "1"}
+
+
+follower = kit.follower
+world = kit.world
+test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_payloads = kit.test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_payloads
+test_follower_records_each_refused_call_once_with_its_kind_from_a_recorded_headless_run = kit.test_follower_records_each_refused_call_once_with_its_kind_from_a_recorded_headless_run
+test_follower_records_a_refusal_once_whatever_order_its_events_arrive_in = kit.test_follower_records_a_refusal_once_whatever_order_its_events_arrive_in
+test_follower_refusal_subject_is_cut_at_300_characters_and_never_holds_contents = kit.test_follower_refusal_subject_is_cut_at_300_characters_and_never_holds_contents
+test_follower_refusals_lose_records_not_the_run_when_the_ledger_is_unwritable = kit.test_follower_refusals_lose_records_not_the_run_when_the_ledger_is_unwritable
+test_follower_records_a_reused_call_id_once_per_call = kit.test_follower_records_a_reused_call_id_once_per_call
+test_follower_names_the_deny_rule_as_opencode_matches_it = kit.test_follower_names_the_deny_rule_as_opencode_matches_it
+test_follower_never_records_contents_output_prompts_env_values_or_outside_paths = kit.test_follower_never_records_contents_output_prompts_env_values_or_outside_paths
+test_follower_caps_a_line_at_4_kib_and_the_ledger_at_16_mib_then_stops = kit.test_follower_caps_a_line_at_4_kib_and_the_ledger_at_16_mib_then_stops
+test_follower_injects_the_decisions_with_their_hash_and_a_rewrite_reaches_the_next_request = kit.test_follower_injects_the_decisions_with_their_hash_and_a_rewrite_reaches_the_next_request
+test_follower_injects_the_fixed_unavailable_line_and_one_error_record_never_stale_text = (
+    kit.test_follower_injects_the_fixed_unavailable_line_and_one_error_record_never_stale_text)
+test_follower_takes_a_file_of_exactly_8_kib_and_adds_nothing_without_a_file = kit.test_follower_takes_a_file_of_exactly_8_kib_and_adds_nothing_without_a_file
+test_a_throwing_fs_never_escapes_a_hook_or_setup = kit.test_a_throwing_fs_never_escapes_a_hook_or_setup
+test_a_read_only_ledger_directory_loses_records_not_the_run = kit.test_a_read_only_ledger_directory_loses_records_not_the_run
+test_without_a_valid_worker_name_the_ledger_is_named_after_the_process = kit.test_without_a_valid_worker_name_the_ledger_is_named_after_the_process
+test_failed_interrupted_and_unreported_runs_end_failed_with_their_retries = kit.test_failed_interrupted_and_unreported_runs_end_failed_with_their_retries
+test_the_advisor_reads_the_refusal_records_the_follower_writes_from_a_recorded_run = kit.test_the_advisor_reads_the_refusal_records_the_follower_writes_from_a_recorded_run
