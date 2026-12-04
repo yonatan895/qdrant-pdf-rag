@@ -81,6 +81,27 @@ def test_server_logger_disabled_by_uvicorn_stays_disabled(monkeypatch):
     assert (error.handlers, error.propagate) == ([], True)
 
 
+def test_a_tests_logging_setup_never_outlives_the_stream_it_was_bound_to(monkeypatch):
+    import io
+    import sys
+
+    from mainframe_rag.logs import _SERVER_LOGGERS
+    from tests.helpers_logging import SERVER_LOGGERS, restored_logging
+
+    assert SERVER_LOGGERS == _SERVER_LOGGERS
+    root = logging.getLogger()
+    servers = [logging.getLogger(name) for name in SERVER_LOGGERS]
+    before = (root.handlers[:], root.level, [(s.handlers[:], s.propagate) for s in servers])
+    stream = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stream)
+    with restored_logging():
+        configure_logging("DEBUG")
+        assert [h.stream for h in root.handlers] == [stream]
+    stream.close()
+    assert (root.handlers, root.level, [(s.handlers, s.propagate) for s in servers]) == before
+    assert not any(getattr(h, "stream", None) is stream for h in root.handlers)
+
+
 def test_configure_logging_is_idempotent(monkeypatch):
     root = logging.getLogger()
     # Swap the handler list so pytest's capture handler is restored afterwards.

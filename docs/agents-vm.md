@@ -131,7 +131,7 @@ warm-up and 0 of 18 with one, under both runtimes. Re-measured on v2.4.4 in the 
 10 of 32 cold-start workers failed (`Standalone server exited before reporting
 readiness`, `already exists` in the log), 0 of 32 after a warm-up.
 `mfr-agent-workers start` runs one `mfr-opencode run` warm-up whenever the state
-database does not exist yet, and starts no worker if it fails.
+database does not exist yet, and starts no worker if it fails (the briefs it wrote go too).
 
 Since v2.2.6 `opencode run` waits, with no time limit, for the background jobs its
 prompt started, and since v2.3.1 a shell command that outlives its timeout (default
@@ -802,7 +802,10 @@ decides each worker that has a meta record from evidence only:
   agents/<name>` answers the worktree's HEAD sha (`proof=branch`), or, when it does not (a
   merged branch GitLab deleted answers GL011), a row of one `mr-list --state all` (the 100
   newest merge requests) for that branch has that sha (`proof=merge-request`). A clean worker
-  whose HEAD is still its base needs no proof (`proof=base`). A branch that cannot be proven
+  whose HEAD is still its base needs no proof (`proof=base`). A name with a meta record but no
+  worktree, and no branch or one still at its base, is what a killed start left: nothing of a
+  worker exists, and under the exclusive lock no start is between its briefs and its
+  worktrees, so it goes at any age (`proof=no-worktree`). A branch that cannot be proven
   is kept; a person can `--force` it. Each `fetch` is one of the broker's 300 reads an hour.
 - **Removal**, in order: an archive `/work/.mfr/archive/<name>-<started>/` with its record
   `prune.json` (`state: removing`, the proof, HEAD and base) is built aside and renamed into
@@ -818,17 +821,32 @@ decides each worker that has a meta record from evidence only:
   go, HEAD and a clean tree are checked again; a worker that moved or changed is kept
   (`reason=head-moved` or `uncommitted-changes`, as is `git-refused` at the last gate) and
   its record marked `abandoned-<reason>`, so the next run decides afresh. A run stopped
-  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and
-  continues from the step it reached, unless the name was started again since. One worker's
+  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and,
+  unless the name was started again since, proves the worker again before it continues from the
+  step it reached. The record is evidence, not authority: only its own name's worktree and branch
+  are touched. With the tree still there the fresh verdict is repeated at the recorded HEAD (a
+  forced removal needs `--force` again and gets a new archive); with only the branch left, its
+  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`. A worker
+  that fails is kept and the record marked `abandoned-<reason>`. One worker's
   failure (`reason=failed`, its fixed message on stderr) never stops the others.
 - **Starting the name again.** A pruned name can start again, on a fresh branch and ledger,
   except while GitLab still holds `agents/<name>` at commits the new `--base` lacks: the
   broker pushes fast-forward only, so `start` refuses that name (`agents/<name> on GitLab
   holds commits --base lacks, so worker <name> could never push; use another --prefix or
-  id`), judged from `refs/remotes/origin/agents/<name>` as the last `mfr-gitlab` fetch left it.
+  id`), judged from `refs/remotes/origin/agents/<name>`. When that ref holds commits `--base`
+  lacks, `start` asks GitLab again (`mfr-gitlab fetch --ref agents/<name>`): a fresh answer
+  moves the ref, and a refused fetch while `fetch --ref main` answers means GitLab deleted the
+  branch (after a merge or a closed draft), so the stale ref goes and the name starts. While
+  GitLab cannot be asked the refusal stands. Each such fetch is one of the broker's reads.
 - **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
   tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
-  `commits.bundle` (the branch from its base). It is meant for a person in a shell: the
+  `commits.bundle` (the branch from its base, or the whole branch when the meta record names no
+  base the repository has). It never skips the running check or the archive: nothing goes unless
+  `git diff`, `ls-files` and `git bundle create` exit 0 and the bundle is a non-empty file that `git
+  bundle verify` accepts and whose one ref is the branch at HEAD (a HEAD at or under its base
+  needs none). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
+  hold what only its tree holds; nothing of it was removed` on stderr, exit 1) and no archive
+  is left, so the next prune decides afresh. It is meant for a person in a shell: the
   controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
   abbreviated options. That is a guard against the model, not a boundary: a command line
   spelled otherwise, or `mfr-agent-workers hc` (allowed), could still reach it.
@@ -876,8 +894,15 @@ instructions, turns off the tools a worker does not need and turns snapshots off
 long before the model's limit, so a brief sent as the first message is gone a few dozen
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
 begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta
-record, before it writes anything, so a repeated id never changes the brief of a worker
-that is running. It also refuses a batch in which two briefs are the same bytes (the same
+record, then claims each name by linking its meta record into place, whole and only where
+none is, before it writes anything else: of starts of one name at once one claims it, the
+others are refused as already started and touch nothing, and a repeated id never changes the
+brief of a worker that is running. A start that fails before a worker's worktree exists (a
+failed warm-up, a failed worktree step) removes the brief, config and meta record it claimed
+(the record last), and the branch git made for it at the base, so the same start runs again
+once the cause is gone; a start killed in that window leaves the meta record, and the next
+`prune` clears the name ([retention and
+disk](#retention-and-disk)). It also refuses a batch in which two briefs are the same bytes (the same
 task twice runs on two branches and makes two drafts that conflict), unless
 `--allow-duplicate` is given. With a [standing-decisions file](#standing-decisions), the brief begins
 with `STANDING DECISIONS sha256:<64 hex>`, and `.briefs/<name>.meta.json` records

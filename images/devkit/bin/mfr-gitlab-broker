@@ -1255,18 +1255,26 @@ class Broker:
                 broker.serve_connection(self.request)
                 broker.maintain()
 
+        stop = threading.Event()
+
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
 
+            def server_close(self) -> None:
+                stop.set()  # the audit flusher lives exactly as long as the server
+                super().server_close()
+
         server = Server(str(path), Handler)
         os.chmod(path, 0o660)  # the kit uid and group 0, the controller's (docs/agents-vm.md#controller-isolation)
-        threading.Thread(target=self.flush_audit, daemon=True).start()
+        threading.Thread(target=self.flush_audit, args=(stop,), daemon=True).start()
         return server
 
-    def flush_audit(self) -> None:
-        """Write each minute's coalesced audit lines once the minute is over."""
-        while True:
-            time.sleep(10)
+    def flush_audit(self, stop: threading.Event) -> None:
+        """Write each minute's coalesced audit lines once the minute is over, until the server closes.
+
+        Waiting on the event, not time.sleep, also keeps the loop's cadence when a test replaces
+        time.sleep."""
+        while not stop.wait(10):
             try:
                 self.audit.flush()
             except OSError:
