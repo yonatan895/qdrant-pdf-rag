@@ -12,7 +12,7 @@ container's CPU and memory allowance, until a person looks. mfr-test stops the r
 after --limit seconds (read only as the first argument), else MFR_TEST_LIMIT_S seconds
 (default 600; either 1 to 3600), ends the whole process group and exits 124. Otherwise it
 exits with pytest's own code. The hardened OpenCode config allows this wrapper and denies
-bare pytest, so a worker cannot run tests without the limit. Messages are fixed text.
+bare pytest, which steers a worker onto the limit. Messages are fixed text.
 
 Each run of a worker (MFR_WORKER, the follower plugin's worker name) appends one JSON line
 to MFR_TEST_RUNS_DIR/<worker>.jsonl (default /work/.mfr/tests, beside the ledgers): its

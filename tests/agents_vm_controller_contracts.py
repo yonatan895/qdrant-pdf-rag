@@ -16,7 +16,9 @@ over the image's. A stand-in mfr-opencode in the workers' container plays the wo
 these containers, which never mount the host's /run/user; each container checks that before hc runs.
 
 A worker-uid process plants each vector, and the test shows it runs in a control arm (the shared HOME, or
-git's ownership check bypassed) and not in the controller."""
+git's ownership check bypassed) and not in the controller. No container start runs (the workers', the
+controller's, the broker's and the advisor's) can create a user namespace, through any call, while a
+container without the profile can (docs/agents-vm.md#container-boundary)."""
 from __future__ import annotations
 
 import hashlib
@@ -256,6 +258,7 @@ class Pair:
                           self.site.work):
             directory.mkdir(parents=True, exist_ok=True)
         (self.site.side / "hc").chmod(0o770)
+        vm.write_seccomp(self.site)  # from this host's own Podman default, as start does on the VM
         vm.quiet_hc(self.site.work)
         vm.plain_dirs(self.site.work, (".mfr", "notes"))
         mount = vm.decisions_args(self.site)
@@ -475,9 +478,18 @@ def test_the_controller_types_the_line_about_a_new_advisor_note_into_its_own_ter
     assert (acked.returncode, acked.stdout) == (0, f"note {2:016x} acked\n"), acked.stdout + acked.stderr
     assert pair.sh(pair.controller, "stat -c %u /srv/mfr-acks /srv/mfr-acks/acks.jsonl").stdout.split() == \
         [str(vm.CONTROLLER_UID)] * 2
-    # A worker can neither reach the acks nor forge one: mfr-agents has no such mount, and an acks file it
-    # plants under /work is never read (note 1 stays open for the controller).
-    assert pair.sh(pair.agents, "ls /srv/mfr-acks 2>/dev/null; echo rc=$?").stdout.strip() == "rc=2"
+    # A worker reads the acks (its draft merge request counts only open notes) but can neither write nor
+    # forge one: the mount exists read-only in mfr-agents, and an acks file it plants under /work is never
+    # read (note 1 stays open for the controller).
+    mounts = pair.sh(pair.agents, "awk '$5 == \"/srv/mfr-acks\" {print $6}' /proc/self/mountinfo").stdout.split()
+    assert len(mounts) == 1 and "ro" in mounts[0].split(","), mounts
+    worker = pair.sh(pair.agents, "grep -c 'read it' \"$MFR_NOTES_ACKS\";"
+                     " touch /srv/mfr-acks/x 2>/dev/null; echo create=$?;"
+                     " echo y >> /srv/mfr-acks/acks.jsonl 2>/dev/null; echo change=$?;"
+                     " rm -f /srv/mfr-acks/acks.jsonl 2>/dev/null; echo delete=$?").stdout.split()
+    assert worker == ["1", "create=1", "change=1", "delete=1"], worker
+    # mfr-notes in mfr-agents (as mfr-gitlab mr-draft runs it) sees the controller's ack.
+    assert f"{2:016x} w-one C4 acked" in pair.sh(pair.agents, "mfr-notes list --all").stdout
     forged = json.dumps({"id": f"{1:016x}", "t": "2026-12-04T00:00:00Z", "by": "ctl", "reason": "forged"})
     pair.sh(pair.agents, f"mkdir -p /work/.mfr && printf '%s\\n' '{forged}' >> /work/.mfr/acks.jsonl")
     listed = _podman("exec", pair.controller, "mfr-notes", "list", "--all").stdout
@@ -666,3 +678,65 @@ def test_the_controller_reaches_the_broker_and_its_spool(pair):
     modes = pair.sh(pair.controller, "stat -c '%a %g' /run/mfr/gitlab.sock /run/mfr/spool").stdout.split()
     assert modes == ["660", "0", "770", "0"]
     pair.sh(pair.controller, "touch /run/mfr/spool/probe && rm /run/mfr/spool/probe")
+
+
+# Each way into a new user namespace, from python3 as a worker reaches it: unshare(2), clone(2) and clone3(2)
+# with CLONE_NEWUSER, and the unshare command. A clone that works has its child leave at once.
+NEWUSER_PROBE = r"""
+import ctypes, errno, os, platform, subprocess
+NEWUSER, SIGCHLD = os.CLONE_NEWUSER, 17
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+CLONE, CLONE3 = {"x86_64": (56, 435), "aarch64": (220, 435)}[platform.machine()]
+def raw(nr, *args):
+    rc = libc.syscall(ctypes.c_long(nr), *(ctypes.c_long(a) for a in args))
+    if rc == 0:
+        os._exit(0)
+    if rc > 0:
+        os.waitpid(rc, 0)
+        return "created"
+    return errno.errorcode[ctypes.get_errno()]
+args = (ctypes.c_uint64 * 11)(NEWUSER, 0, 0, 0, SIGCHLD, 0, 0, 0, 0, 0, 0)
+out = {"clone3": raw(CLONE3, ctypes.addressof(args), ctypes.sizeof(args)),
+       "clone": raw(CLONE, NEWUSER | SIGCHLD, 0, 0, 0, 0),
+       "unshare-cmd": subprocess.run(["unshare", "-rm", "true"], capture_output=True).returncode}
+try:
+    os.unshare(NEWUSER)
+    out["unshare"] = "created"
+except OSError as e:
+    out["unshare"] = errno.errorcode[e.errno]
+print(sorted(out.items()))
+"""
+REFUSED = [("clone", "EPERM"), ("clone3", "ENOSYS"), ("unshare", "EPERM"), ("unshare-cmd", 1)]
+CREATED = [("clone", "created"), ("clone3", "created"), ("unshare", "created"), ("unshare-cmd", 0)]
+
+# The worker's own path under the profile: git, mfr-test with a thread and a subprocess, and the agent tools.
+WORKER_PATH = r"""set -eu
+cd /work && rm -rf userns-path && git init -q -b main userns-path && cd userns-path
+printf 'import subprocess, threading\ndef test_path():\n    t = threading.Thread(target=print); t.start(); t.join()\n    assert subprocess.run(["git", "--version"]).returncode == 0\n' > test_path.py
+git add test_path.py && git -c user.email=w@example.com -c user.name=W commit -q -m path
+mfr-test -q -p no:cacheprovider test_path.py >/dev/null && echo mfr-test=0
+opencode --version >/dev/null && uv --version >/dev/null && rg --version >/dev/null && fd --version >/dev/null \
+    && ast-grep --version >/dev/null && echo tools=ok
+cd /work && rm -rf userns-path
+"""
+
+
+def test_no_container_can_create_a_user_namespace_and_the_worker_path_still_runs(pair):
+    image = pair.image
+    probe = ["python3", "-I", "-c", NEWUSER_PROBE]
+    for container in (pair.agents, pair.controller, pair.broker):
+        done = _podman("exec", container, *probe)
+        assert done.stdout.strip() == str(REFUSED), (container, done.stdout, done.stderr[-2000:])
+    advisor = vm.advisor_args(pair.site, [])
+    assert advisor[-3:] == [pair.site.image, vm.ADVISOR, "watch"]
+    (pair.site.side / "advisor/home").mkdir(parents=True, exist_ok=True)
+    kept = [a for a in advisor[5:-3] if not a.startswith(("--secret=", "--network=", "--restart="))]
+    done = _podman("run", "--rm", "--network=none", *kept, image, *probe)
+    assert done.stdout.strip() == str(REFUSED), ("advisor", done.stdout, done.stderr[-2000:])
+    # Control arm: the agents container's user, capabilities and no-new-privileges, without the profile.
+    control = [a for a in vm.run_args(pair.site) if a.startswith(("--user", "--cap-drop", "--security-opt=no-new"))]
+    assert not [a for a in control if "seccomp" in a]
+    done = _podman("run", "--rm", "--network=none", *control, image, *probe)
+    assert done.stdout.strip() == str(CREATED), done.stdout + done.stderr[-2000:]
+    assert pair.sh(pair.agents, WORKER_PATH, timeout=300).stdout.split() == ["mfr-test=0", "tools=ok"]

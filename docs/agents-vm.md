@@ -120,7 +120,7 @@ setting has a single owner:
 | 1 | `OPENCODE_DISABLE_MODELS_FETCH=1` | the hardened config alone still fetches the model catalogue | the image `ENV`, and `mfr-opencode` sets it again whatever the caller's environment says |
 | 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone` and takes only `--continue`, `--session` and `--prompt` ([controller plugins](#controller-plugins)); `serve`, `service`, `web`, `upgrade` and `uninstall` are refused, and so is every other subcommand |
 | 3 | provider `headerTimeout` and `chunkTimeout` of 30 s, and no total `timeout` | a silently dropped LiteLLM path hung over 300 s without them; with them a hung provider or a stalled stream ends the run after about attempts × 30 s (rc 1 at about 135 s on v2.4.4). A total `timeout` caps a whole response, however steadily it streams: at 30 s it cut a 45 s stream on every retry and the run failed on v2.2.5 and v2.4.4, while the same stream completes under the header and chunk limits | the managed config |
-| 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config, a guardrail against mistakes rather than the boundary (`mfr-test` and `python3` run any code the worker writes; the container, the fence and the absence of credentials are the boundary). Unlisted commands `ask` (a headless `opencode run` rejects them and the model continues). Allowed: reads, search and inspection (`cat`, `rg`, `fd`, `ast-grep run` and `scan`, `sed -n`, `find`, `stat`, `nl`, `which`, `date`, `ps`, `df`, `du`, `free`, `id`, `realpath`, `readlink`, bare `mount`...), scratch files (`mkdir`, `touch`, `rm` of files), `python3` and `/usr/bin/python3`, `ruff`, `mypy`, `mfr-test` (it keeps its own time limit), local git reads and commits, tag listing (bare `git tag`, `git tag -l` and `--list`; git refuses a create, delete or force in list mode, and every other tag form asks), the context and lint tasks, `mfr-gitlab` and `mfr-notes`. No allow has a `*` before a later word, because a `*` spans words: `git -C * log*` would allow `git -C . config core.hooksPath /x log`. So `git -C` (a worker runs in its own worktree, where plain git does the same), a venv tool or `mfr-test` by absolute path, an `MFR_` or `TMPDIR=` prefix and a `timeout` wrapper ask. Denied after every allow (the last matching rule wins): remote, config and destructive git (push, remote, config, stash, `reset --hard`, clean, checkout, switch, rebase, merge, pull, fetch, clone, worktree, submodule, gc, `branch -D`), each also after `git -C` and `git -c`; a `git -C` tag line ending in the word `tag` after its arguments; recursive `rm`; `find -delete`, `-exec` and `-ok`; `rg --pre` and `--hostname-bin`, `fd -x`/`-X`/`--exec`/`--exec-batch`, `ast-grep -U`/`--update-all`/`-i`/`--interactive` (a rewrite's operand is not resolved, so it could land outside the worktree); a `TMPDIR=` prefix whose value holds a blank or `..`; a test runner (`mfr-test` or any `pytest` form) given `--basetemp` (pytest clears that directory first), `--rootdir` or a `cache_dir` override (pytest writes its cache there); pip, bare pytest, uv, npm, dnf, sudo; curl, wget, ssh, scp, nc, gh, glab, oc, kubectl, helm, podman, docker, skopeo. `external_directory` asks, except the notes mount `/work/.mfr/notes`. `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions`. Agent rules follow the global ones, and a project, `HOME` or markdown agent's `agent.build` permission block widened the whole profile (`curl` and `git config` ran); so the managed config restates the profile as the `build` agent's, `mfr-opencode run` adds `--agent build` and refuses `--agent` (a project's `default_agent` selected the [controller profile](#controller-profile) otherwise). Every command of `tests/helpers_opencode_shell_table.py` (chains, pipes, substitutions, env prefixes, absolute paths, `timeout` wrappers, the `git -C` and `git -c` form of every denied verb, out-of-worktree paths) and replays of the 2026-12-03 calibration's rejected calls and the 2026-12-04 interactive demo's asked calls get their tabled decision on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with control arms; there, project, user and brief configs that allow everything do not widen it. CI evaluates the rows one rule decides with a port of the matcher |
+| 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config, a steer for the model, not a security boundary (`mfr-test` and `python3` run any code the worker writes, including any command a rule refused; the [container boundary](#container-boundary) is the boundary). Unlisted commands `ask` (a headless `opencode run` rejects them and the model continues). Allowed: reads, search and inspection (`cat`, `rg`, `fd`, `ast-grep run` and `scan`, `sed -n`, `find`, `stat`, `nl`, `which`, `date`, `ps`, `df`, `du`, `free`, `id`, `realpath`, `readlink`, bare `mount`...), scratch files (`mkdir`, `touch`, `rm` of files), `python3` and `/usr/bin/python3`, `ruff`, `mypy`, `mfr-test` (it keeps its own time limit), local git reads and commits, tag listing (bare `git tag`, `git tag -l` and `--list`; git refuses a create, delete or force in list mode, and every other tag form asks), the context and lint tasks, `mfr-gitlab` and `mfr-notes`. No allow has a `*` before a later word, because a `*` spans words: `git -C * log*` would allow `git -C . config core.hooksPath /x log`. So `git -C` (a worker runs in its own worktree, where plain git does the same), a venv tool or `mfr-test` by absolute path, an `MFR_` or `TMPDIR=` prefix and a `timeout` wrapper ask. Denied after every allow (the last matching rule wins): remote, config and destructive git (push, remote, config, stash, `reset --hard`, clean, checkout, switch, rebase, merge, pull, fetch, clone, worktree, submodule, gc, `branch -D`), each also after `git -C` and `git -c`; a `git -C` tag line ending in the word `tag` after its arguments; recursive `rm`; `find -delete`, `-exec` and `-ok`; `rg --pre` and `--hostname-bin`, `fd -x`/`-X`/`--exec`/`--exec-batch`, `ast-grep -U`/`--update-all`/`-i`/`--interactive` (a rewrite's operand is not resolved, so it could land outside the worktree); a `TMPDIR=` prefix whose value holds a blank or `..`; a test runner (`mfr-test` or any `pytest` form) given `--basetemp` (pytest clears that directory first), `--rootdir` or a `cache_dir` override (pytest writes its cache there); pip, bare pytest, uv, npm, dnf, sudo; curl, wget, ssh, scp, nc, gh, glab, oc, kubectl, helm, podman, docker, skopeo. `external_directory` asks, except the notes mount `/work/.mfr/notes`. `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions`. Every command of `tests/helpers_opencode_shell_table.py` (chains, pipes, substitutions, env prefixes, absolute paths, `timeout` wrappers, the `git -C` and `git -c` form of every denied verb, out-of-worktree paths) and replays of the 2026-12-03 calibration's rejected calls and the 2026-12-04 interactive demo's asked calls get their tabled decision on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with control arms; there, project, user and brief configs that allow everything do not widen it. CI evaluates the rows one rule decides with a port of the matcher |
 | 5 | the container runs with `--init` | under a `sleep` PID 1 the exited service became a zombie (Podman: 3 orphans gave 3 zombies without it, 0 with it) | `agents_vm.py start` and the proof's container probe |
 | 6 | managed `policies`: `plugin.use` deny `*`, allow `/etc/opencode/plugins/*`, deny `*..*`; `mcp.use` deny `*`; `tool.use` deny `edit:*.opencode/*`, `edit:*opencode.json`, `edit:*opencode.jsonc` | a plugin runs any code outside the shell policy (a denied `curl` reached the network) and can turn `ask` into `allow`; a worker's write tool created `.opencode/plugins/x.js`, which loaded on the next run; a project config could load its own plugin or MCP server, or deny the kit's plugin | the managed config, in this order (the last matching statement wins; managed statements outrank every other config). The policies bind OpenCode's server: every `opencode run` and the controller TUI's private server; the TUI's own plugin loader has none ([controller plugins](#controller-plugins)). The policy matches the raw plugin path, so `/etc/opencode/plugins/../..` matched the allow until the `*..*` deny followed it. Proven on the pinned binary by `tests/opencode_policy_contracts.py`, each with a control arm: plugins from the project's `.opencode/plugins/` and `opencode.json`, the user config under `HOME` and the brief config do not load, a project deny-all does not unload a kit plugin, no project or brief MCP server starts, and the write, edit and patch tools are refused on those paths. `/etc/opencode` must stay searchable: with it at mode 0644 (what `COPY --chmod=0644` made of it) OpenCode silently ran on its default provider, tried `opencode.ai` and loaded project plugins |
 
@@ -351,6 +351,7 @@ proof shows. Then it runs the long-lived container `mfr-agents` from the loaded 
 `--userns=keep-id:uid=1000770000,gid=0 --user 1000770000:0` (the default rootless user
 namespace cannot map the kit's OpenShift-style uid; this maps `agents` onto it, so its
 files are the container user's without `:U`), `--cap-drop=all`, `no-new-privileges`,
+the no-user-namespace seccomp profile ([container boundary](#container-boundary)),
 `MFR_VM_WORK` mounted at `/work` with the shared SELinux label `z` (none when
 `MFR_VM_VOLUME_LABEL` is `none`; the controller reads it too), `HOME=/work/home`, the LiteLLM URL and model from the site env file, the dev LiteLLM key,
 `MFR_VM_SIDE/run` at `/run/mfr` (the broker's socket and spool), `MFR_VM_SIDE/hc` at
@@ -372,12 +373,37 @@ key, a value over several lines), or when a directory on the path or the file ca
 written (nothing is left staged). A link at the file is replaced, never followed. On python3
 before 3.11 (no `tomllib`) it accepts only an absent file or the one it writes.
 
+<a id="container-boundary"></a>
+**Container boundary.** The shell permission rules (setting 4) and the edit denies steer the
+model; they are not a security boundary. A worker runs any command a rule refused through
+`python3` or `mfr-test`, which it needs. The boundary is the container: its uid (the kit uid,
+or the controller's own), its mounts (what it can read and write), its network (the egress
+fence) and its secrets (the dev LiteLLM key; the GitLab token only in the broker). So no
+container may make a user namespace, which would give a worker private mounts (over
+`/run/secrets`, say) and a network namespace of its own. Every container `start` runs, and
+the probe containers of `start` and `proof`, carry
+`--security-opt=seccomp=MFR_VM_SIDE/seccomp-no-userns.json`. `start` (and `proof`) derives
+that file from Podman's own default profile (`/etc/containers/seccomp.json` when the admin
+put one there, else containers-common's `/usr/share/containers/seccomp.json`; refused with
+neither): `clone`, `clone3` and `unshare` leave every rule and come back gated. `clone`
+and `unshare` with `CLONE_NEWUSER` answer EPERM and otherwise run as before; `clone3`
+answers ENOSYS, since seccomp cannot read its flags, and glibc and the tools' runtimes fall back
+to `clone`. The rest of the default stays as it is. Rootless Podman refuses
+`--sysctl user.max_user_namespaces=0` ("not allowed"), which leaves a profile. Nothing in the
+kit needs a user namespace: under the profile the contract below runs git, `mfr-test`, hc's
+cores and the `--version` of OpenCode, uv, rg, fd and ast-grep, and a full OpenCode worker run
+with a shell call passed once by hand. The bwrap sandbox of the OpenCode contracts runs on the
+host, not in a kit container. `tests/agents_vm_controller_contracts.py` proves the refusal in all four
+containers (`unshare`, `clone`, `clone3` and the `unshare` command, with a control arm
+without the profile) and the worker path under it. This takes away namespaces, not the bypass:
+a refused command still runs, with the container's rights.
+
 <a id="side-containers"></a>
 **Side containers.** Before `mfr-agents`, `start` checks that the image holds
 `mfr-gitlab-broker` and `mfr-gitlab` (a container probe with no network; an older kit is
 refused with a fixed message) and runs `mfr-gitlab-broker` from the same image:
-`--init`, `--restart=on-failure`, `--cap-drop=all`, `no-new-privileges`, the same
-user mapping, 1 CPU, 512 MiB and 256 pids, `MFR_VM_SIDE/run` at `/run/mfr`,
+`--init`, `--restart=on-failure`, `--cap-drop=all`, `no-new-privileges`, the
+no-user-namespace profile, the same user mapping, 1 CPU, 512 MiB and 256 pids, `MFR_VM_SIDE/run` at `/run/mfr`,
 `MFR_VM_SIDE/broker` at `/srv/mfr-broker`, the GitLab site keys as `MFR_GL_*` and the
 secret `mfr-gitlab-credentials`, plus `MFR_VM_GITLAB_CA_FILE` read-only at
 `/etc/mfr-broker/gitlab-ca.pem` when set. It has no `/work` and no LiteLLM key. The directory both
@@ -394,13 +420,14 @@ without it) and runs `mfr-advisor` ([advisor](#advisor)): the same flags and use
 `/srv/mfr-notes`, `MFR_VM_SIDE/advisor` at `/srv/mfr-advisor`, the standing-decisions file
 read-only, and `--network=none` with no secret unless `MFR_VM_ADVISOR_MODEL=on` (then the dev
 LiteLLM key and the LiteLLM URL and model). `mfr-agents` gets `MFR_VM_SIDE/notes` read-only at
-`/work/.mfr/notes`; `start` creates that mount point as a plain directory and refuses a link
+`/work/.mfr/notes` and `MFR_VM_SIDE/acks` read-only at `/srv/mfr-acks` (`MFR_NOTES_ACKS`, so
+`mfr-gitlab mr-draft` counts only unacknowledged notes); `start` creates the notes mount point as a plain directory and refuses a link
 on its path. The advisor also mounts `MFR_VM_WORK`, read-only.
 
 <a id="controller-container"></a>
 **Controller container.** After `mfr-agents`, `start` runs `mfr-controller` from the same image
 ([controller isolation](#controller-isolation)): `--init`, `--cap-drop=all`,
-`no-new-privileges`, the same user namespace with `--user 2000:2000 --group-add 0`, 2 CPU,
+`no-new-privileges`, the no-user-namespace profile, the same user namespace with `--user 2000:2000 --group-add 0`, 2 CPU,
 2 GiB and 1024 pids, `MFR_VM_SIDE/controller` at `/home/ctl` (`:U`, `MFR_VM_VOLUME_LABEL`),
 `MFR_VM_WORK` and `MFR_VM_SIDE/hc` read-only, `MFR_VM_SIDE/run` at `/run/mfr`, the
 standing-decisions file read-only, the LiteLLM URL, model and key, `MFR_WORKERS_HC_SOCKET`,
@@ -452,10 +479,14 @@ config> --mfr-worker w-<id> "<fixed start line>"` for each line ([task briefs](#
 brief config and the worker name as flags and exports `OPENCODE_CONFIG` and `MFR_WORKER`
 itself; the worker name names its [ledger](#follower-plugin). The labels put the workers in
 herdr-app's view (space `mfr`, one tab per worker). `hc wait` falls back to the process
-exit, so `collect` needs no plugin. The workers keep running if the controller, its terminal or a viewer
+exit, so `collect` needs no plugin; with one, each worker's line also gives `retries=<n>`, the
+provider retries (a rate limit, say) its run met: the `retry_total` of the last `end` record in its
+[ledger](#follower-plugin), read as the worker's data (no link, a regular file, its last 64 KiB;
+`unknown` without such a record). The workers keep running if the controller, its terminal or a viewer
 goes away; `collect` again from any shell. The workers commit on their branches and
-push them with `mfr-gitlab` ([GitLab broker](#gitlab-broker)); the shell policy keeps
-denying `git push`, `git remote` and `git config`.
+push them with `mfr-gitlab` ([GitLab broker](#gitlab-broker)); the shell policy denies
+`git push`, `git remote` and `git config` to steer the model there, but the token's absence
+from `mfr-agents` is what stops a push ([container boundary](#container-boundary)).
 
 <a id="worker-time-limit"></a>
 **Worker time limit.** OpenCode `run` waits without limit for the background jobs its
@@ -646,7 +677,7 @@ commands into the controller's TUI or shell. The controller therefore runs in it
 | hc core | its own, socket `/run/mfr-hc/hc.sock` (`MFR_VM_SIDE/hc`, `HC_SOCKET`) | its own, under `/home/ctl`; the workers' socket read-only, named by `MFR_WORKERS_HC_SOCKET` |
 | `/run/mfr` (broker) | read-write | read-write |
 | Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; `mfr-notes relay` types the line about a new note into its own terminal, retrying while the terminal is busy or absent |
-| Acknowledgements (`MFR_VM_SIDE/acks`) | not mounted | read-write at `/srv/mfr-acks` (read-only in the advisor) |
+| Acknowledgements (`MFR_VM_SIDE/acks`) | read-only at `/srv/mfr-acks` (`MFR_NOTES_ACKS`, for `mfr-gitlab mr-draft`'s count) | read-write at `/srv/mfr-acks` (read-only in the advisor) |
 | Secrets | dev LiteLLM key | dev LiteLLM key (no GitLab token) |
 
 - **Nothing the controller runs is the workers' to write.** Its `HOME` (shell startup files, git,
@@ -860,7 +891,8 @@ repository:
   (`mfr-test --limit <s>`, else `MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit), and records each run's exit
   and counts where a shell wrapper cannot mask them ([test runs](#test-runs)). The hardened config allows
   it, denies bare `pytest`, and of the task runner allows a worker only `--list` and the
-  context, lint and typecheck tasks, so `run-task.sh test` is not a way round the limit. A worker cannot tell that a test never returns: one that
+  context, lint and typecheck tasks, which steers the model onto the limit (it is not a boundary:
+  `python3` can still start pytest without it). A worker cannot tell that a test never returns: one that
   awaited forever held its worker for the rest of its hour, and on a host where test
   runs share a lock it blocked every other worker for 21 minutes. A test that is
   expected to hang on unfixed code needs its own timeout.
@@ -969,12 +1001,12 @@ directory loses records, not the run). Proven on the pinned binary by
 
   | `k` | Fields |
   |---|---|
-  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version; from `2` the ledger has `refusal` records) |
+  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version; from `2` the ledger has `refusal` records, from `3` the `end` record has `retry_total`) |
   | `tool` | `phase` before/after, `call`, `tool`; after: `status` completed/error, `ms`. Shell: `cmd` (first 512 characters, `cut` when longer), after: `exit`, `out_bytes`. write/edit/patch: `op`, `path` (relative to the worktree), before: `existed`, after: `bytes`. read: `path`. grep/glob: `pattern_len`, `path` |
-  | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step) |
+  | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step; the count starts again after each step) |
   | `decisions` | `sha256`, written when the injected file's hash changes |
   | `refusal` | one per tool call OpenCode refused, after that call's `tool` records: `call`, `tool`, `kind`, `permission` (the refused permission: `shell`, `edit`, `external_directory`, …; `null` for `unavailable`), `pattern`, `subject`, `cut` when `subject` was longer, `untrusted` (`true` whenever `subject` is set) |
-  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry`, `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
+  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry` (the provider retries after the last step only), `retry_total` (every provider retry this execution met), `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
   | `base-test` | written by `mfr-test --base`, not the plugin ([red-before](#red-before)); `n` is `null`: `base` (the recorded base commit), `base_exit` and `exit` (pytest's exit on the base and in the worktree; 124 at the limit), `files` (test files copied) |
   | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
 
@@ -1116,7 +1148,7 @@ changes nothing in `/work` and never talks to a worker.
 - **Reading them.** `mfr-notes list [--worker <name>] [--all] [--count]`, `mfr-notes show
   <id>`, `mfr-notes ack <id> --reason "<text>"` (1 to 240 printable characters, appended to
   `/srv/mfr-acks/acks.jsonl` in the controller: `MFR_VM_SIDE/acks`, the controller's own
-  volume (`:U`, its uid), read-only in the advisor and not mounted in `mfr-agents`, so no
+  volume (`:U`, its uid), read-only in the advisor and in `mfr-agents`, so no
   worker can write, change or delete an ack, and an `acks.jsonl` a worker leaves under
   `/work` is never read; an ack records the controller's decision, it does not enforce one). `--count` prints `unknown` and exits 3 when the
   heartbeat is older than two minutes. `mfr-agent-workers collect` adds `notes=<n|unknown>
@@ -1388,6 +1420,9 @@ pin until then.
   a git process they are not computable from the plugin; the advisor computes them. The warm-up turn writes a
   `ctl-<pid>` ledger.
 - An interactive `hc attach` from a host TTY was not run in the trial.
+- The no-user-namespace profile ran on the connected host's Podman default (rootless Podman
+  5.7.0, crun, x86_64); the site VM's default profile, SELinux policy and an s390 host were
+  not run.
 - Standing decisions: a file saved by rename keeps its old text in the container until a
   restart; `mfr-agent-workers` reports it and the follower plugin sends the fixed
   unavailable line instead of that text. SELinux reading of the root-owned file without

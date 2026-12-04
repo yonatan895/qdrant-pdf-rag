@@ -63,6 +63,19 @@ HOSTNAME = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za
 TERMINAL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,254}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# No container the kit starts may create a user namespace: a worker's interpreter can run any command
+# the shell policy refused, and a namespace of its own gives it private mounts over /run/secrets and
+# its own network namespace (docs/agents-vm.md#container-boundary). Rootless Podman refuses
+# --sysctl user.max_user_namespaces, so start derives a seccomp profile from Podman's own default
+# (the first of SECCOMP_DEFAULTS) that refuses clone and unshare with CLONE_NEWUSER (EPERM) and
+# clone3 (ENOSYS: its flags sit in memory seccomp cannot read; libc falls back to clone). It lives in
+# MFR_VM_SIDE, which no container mounts.
+SECCOMP_ROOT = Path("/")
+SECCOMP_DEFAULTS = ("etc/containers/seccomp.json", "usr/share/containers/seccomp.json")
+SECCOMP_FILE = "seccomp-no-userns.json"
+SECCOMP_GATED = ("clone", "clone3", "unshare")
+CLONE_NEWUSER = 0x10000000
+EPERM, ENOSYS = 1, 38
 SECRETS = ("mfr-dev-litellm",)  # the separate dev LiteLLM key
 # git-credential-store line for the project token: mounted in the broker container only, never
 # in mfr-agents, whose shell policy is not a boundary (worker code can read any file there).
@@ -95,7 +108,8 @@ ADVISOR_CPUS, ADVISOR_MIB, ADVISOR_PIDS = 1, 1024, 256
 # Where the notes appear in mfr-agents (read-only) and in the advisor (read-write).
 NOTES_MOUNT, ADVISOR_NOTES, ADVISOR_STATE = "/work/.mfr/notes", "/srv/mfr-notes", "/srv/mfr-advisor"
 # Acknowledgements of the advisor's notes: the controller's own volume (MFR_VM_SIDE/acks, chowned to its uid),
-# read-only in the advisor, absent from mfr-agents (docs/agents-vm.md#advisor).
+# read-only in the advisor and in mfr-agents, where mfr-gitlab mr-draft counts the open notes
+# (docs/agents-vm.md#advisor).
 ACKS_MOUNT = "/srv/mfr-acks"
 ACKS_FILE = f"{ACKS_MOUNT}/acks.jsonl"
 GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -627,6 +641,7 @@ def proof(site: Site, fence_off: bool, where: str) -> tuple[int, dict]:
     me = require_agents_user(site, "the proof")
     if where in ("container", "controller", "both"):
         preflight(site)
+        write_seccomp(site)
     places = ("host", "container", "controller") if where == "both" else (where,)
     runs: dict[str, dict] = {}
     record: dict[str, object] = {
@@ -643,7 +658,7 @@ def proof(site: Site, fence_off: bool, where: str) -> tuple[int, dict]:
             # The controller's uid is a subuid, but its traffic, like the workers', leaves through
             # the agents user's pasta: the same fence must hold for it.
             user = [RUN_USER] if place == "container" else [CONTROLLER_USER, CONTROLLER_GROUPS]
-            argv = ["podman", "run", "--rm", "--init", "--pull=never", USERNS, *user, site.image,
+            argv = ["podman", "run", "--rm", "--init", "--pull=never", seccomp_arg(site), USERNS, *user, site.image,
                     "python3", "-I", "-c", PROBE, encoded]
         results = run_probe(argv)
         problems = verdict(results, allowed, blocked_labels, fence_off)
@@ -658,6 +673,76 @@ def proof(site: Site, fence_off: bool, where: str) -> tuple[int, dict]:
     return (1 if failed else 0), record
 
 
+# --- seccomp: no user namespaces ------------------------------------------------
+
+
+def no_userns_profile(default: object) -> dict:
+    """Podman's default profile with clone, clone3 and unshare taken out of every rule and put back
+    gated: clone and unshare only without CLONE_NEWUSER (clone's flags are its second argument on
+    s390), clone3 never. Everything else the default allows or refuses stays as it is."""
+    if not isinstance(default, dict) or not isinstance(default.get("syscalls"), list):
+        raise Refused("Podman's default seccomp profile is not a profile; the admin reinstalls containers-common")
+    profile = dict(default)
+    rules = []
+    for rule in default["syscalls"]:
+        if not isinstance(rule, dict):
+            raise Refused("Podman's default seccomp profile is not a profile; the admin reinstalls containers-common")
+        names = rule.get("names") if "names" in rule else [rule.get("name")]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise Refused("Podman's default seccomp profile is not a profile; the admin reinstalls containers-common")
+        kept = [n for n in names if n not in SECCOMP_GATED]
+        if kept:
+            rules.append({**{k: v for k, v in rule.items() if k != "name"}, "names": kept})
+
+    def flag(index: int, value: int) -> list[dict]:
+        return [{"index": index, "value": CLONE_NEWUSER, "valueTwo": value, "op": "SCMP_CMP_MASKED_EQ"}]
+
+    s390 = ["s390", "s390x"]
+    for names, index, arches in ((["unshare"], 0, {}), (["clone"], 0, {"excludes": {"arches": s390}}),
+                                 (["clone"], 1, {"includes": {"arches": s390}})):
+        rules.append({"names": names, "action": "SCMP_ACT_ALLOW", "args": flag(index, 0), **arches})
+        rules.append({"names": names, "action": "SCMP_ACT_ERRNO", "errnoRet": EPERM,
+                      "args": flag(index, CLONE_NEWUSER), **arches})
+    rules.append({"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": ENOSYS})
+    profile["syscalls"] = rules
+    return profile
+
+
+def write_seccomp(site: Site, root: Path | None = None) -> Path:
+    """Write MFR_VM_SIDE/seccomp-no-userns.json from the VM's default profile (an admin override in
+    /etc/containers first, as Podman reads it), replacing the file whole. Refused without one."""
+    for relative in SECCOMP_DEFAULTS:
+        source = (root or SECCOMP_ROOT) / relative
+        try:
+            text = source.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError):
+            raise Refused("Podman's default seccomp profile is unreadable; the admin reinstalls containers-common") \
+                from None
+        try:
+            default = json.loads(text)
+        except ValueError:
+            raise Refused("Podman's default seccomp profile is not a profile; the admin reinstalls containers-common") \
+                from None
+        break
+    else:
+        raise Refused("no default seccomp profile (/usr/share/containers/seccomp.json); the admin installs "
+                      "containers-common (docs/agents-vm.md#container-boundary)")
+    site.side.mkdir(parents=True, exist_ok=True)
+    target = site.side / SECCOMP_FILE
+    staged = site.side / (SECCOMP_FILE + ".new")
+    staged.write_text(json.dumps(no_userns_profile(default), indent=1) + "\n", encoding="utf-8")
+    staged.chmod(0o644)
+    os.replace(staged, target)
+    return target
+
+
+def seccomp_arg(site: Site) -> str:
+    """Every container the kit starts carries this; write_seccomp makes the file first."""
+    return f"--security-opt=seccomp={site.side / SECCOMP_FILE}"
+
+
 # --- container -----------------------------------------------------------------
 
 
@@ -667,7 +752,7 @@ def run_args(site: Site) -> list[str]:
     argv = ["podman", "run", "-d", "--name", CONTAINER, "--init", "--pull=never",
             f"--cpus={cpus}", f"--memory={mib}m", f"--memory-swap={mib}m",
             f"--memory-reservation={REQUEST_MIB}m", f"--cpu-shares={REQUEST_CPUS * 1024}",
-            "--pids-limit=4096", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--pids-limit=4096", "--cap-drop=all", "--security-opt=no-new-privileges", seccomp_arg(site),
             USERNS, RUN_USER,
             # Shared with the controller (and the advisor), which mount it read-only.
             f"--volume={site.work}:/work{shared_suffix(site)}",
@@ -686,8 +771,11 @@ def run_args(site: Site) -> list[str]:
     if site.min_free_gib:
         argv.append(f"--env=MFR_AGENT_MIN_FREE_GIB={site.min_free_gib}")
     if site.advisor:
-        # The advisor's notes, read-only inside the worktree mount.
-        argv.append(f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}")
+        # The advisor's notes, read-only inside the worktree mount, and the controller's acknowledgements,
+        # read-only: a worker's draft merge request counts only the notes still open, and no worker can ack.
+        argv += [f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}",
+                 f"--volume={site.side / 'acks'}:{ACKS_MOUNT}{read_only(shared_suffix(site))}",
+                 f"--env=MFR_NOTES_ACKS={ACKS_FILE}"]
     argv += [f"--secret={name}" for name in SECRETS]
     return argv
 
@@ -745,7 +833,7 @@ def advisor_args(site: Site, decisions: list[str]) -> list[str]:
     return ["podman", "run", "-d", "--name", ADVISOR, "--init", "--pull=never", "--restart=on-failure",
             f"--cpus={ADVISOR_CPUS}", f"--memory={ADVISOR_MIB}m", f"--memory-swap={ADVISOR_MIB}m",
             f"--pids-limit={ADVISOR_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
-            USERNS, RUN_USER,
+            seccomp_arg(site), USERNS, RUN_USER,
             f"--volume={site.work}:/work{read_only(shared_suffix(site))}",
             f"--volume={site.side / 'notes'}:{ADVISOR_NOTES}{shared_suffix(site)}",
             f"--volume={site.side / 'advisor'}:{ADVISOR_STATE}{site.volume_suffix}",
@@ -769,7 +857,7 @@ def broker_args(site: Site) -> list[str]:
     return ["podman", "run", "-d", "--name", BROKER, "--init", "--pull=never", "--restart=on-failure",
             f"--cpus={BROKER_CPUS}", f"--memory={BROKER_MIB}m", f"--memory-swap={BROKER_MIB}m",
             f"--pids-limit={BROKER_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
-            USERNS, RUN_USER,
+            seccomp_arg(site), USERNS, RUN_USER,
             f"--volume={site.side / 'run'}:/run/mfr{shared_suffix(site)}",
             f"--volume={site.side / 'broker'}:/srv/mfr-broker{site.volume_suffix}",
             "--env=HOME=/srv/mfr-broker/home", "--env=KUBECONFIG=/dev/null",
@@ -788,7 +876,7 @@ def controller_args(site: Site) -> list[str]:
     argv = ["podman", "run", "-d", "--name", CONTROLLER, "--init", "--pull=never",
             f"--cpus={CONTROLLER_CPUS}", f"--memory={CONTROLLER_MIB}m", f"--memory-swap={CONTROLLER_MIB}m",
             f"--pids-limit={CONTROLLER_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
-            USERNS, CONTROLLER_USER, CONTROLLER_GROUPS,
+            seccomp_arg(site), USERNS, CONTROLLER_USER, CONTROLLER_GROUPS,
             f"--volume={site.side / 'controller'}:{CONTROLLER_HOME}{home}",
             f"--volume={site.work}:/work{ro}",
             f"--volume={site.side / 'hc'}:{HC_DIR}{ro}",
@@ -1091,14 +1179,15 @@ def start(site: Site) -> int:
     if not mount:
         print("start: standing-decisions=absent (no file at MFR_VM_DECISIONS); the workers start without one")
     probe = " && ".join(f"command -v {tool} >/dev/null" for tool in SIDE_TOOLS)
-    if podman("run", "--rm", "--pull=never", "--network=none", USERNS, RUN_USER, site.image,
+    write_seccomp(site)
+    if podman("run", "--rm", "--pull=never", "--network=none", seccomp_arg(site), USERNS, RUN_USER, site.image,
               "sh", "-c", probe).returncode != 0:
         raise Refused("the kit image lacks mfr-gitlab-broker or mfr-gitlab; load a kit built from this "
                       "release (docs/agents-vm.md#load-the-kit-image)")
     if site.advisor:
         probe = " && ".join(f"command -v {tool} >/dev/null" for tool in ADVISOR_TOOLS)
-        if podman("run", "--rm", "--pull=never", "--network=none", USERNS, RUN_USER, site.image,
-                  "sh", "-c", probe).returncode != 0:
+        if podman("run", "--rm", "--pull=never", "--network=none", seccomp_arg(site), USERNS, RUN_USER,
+                  site.image, "sh", "-c", probe).returncode != 0:
             raise Refused("the kit image lacks mfr-advisor or mfr-notes; load a kit built from this release, or "
                           "set MFR_VM_ADVISOR=off (docs/agents-vm.md#load-the-kit-image)")
     gitlab_secret = podman("secret", "exists", GITLAB_SECRET).returncode == 0
