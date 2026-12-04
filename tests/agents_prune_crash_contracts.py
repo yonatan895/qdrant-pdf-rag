@@ -15,7 +15,8 @@ import os
 import pytest
 
 from tests import test_devkit_kit as kit
-from tests.test_devkit_kit import pruning, workers_repo  # noqa: F401 - fixtures
+
+pruning, workers_repo = kit.pruning, kit.workers_repo  # fixtures
 
 # Kills prune (the caller, when it is mfr-agent-workers) at its {k}-th external call, then runs the real tool.
 CRASH_AT = """#!/bin/sh
@@ -48,7 +49,7 @@ def _arm(ctx, k: int) -> None:
 
 
 @pytest.mark.parametrize("k", range(1, CALLS + 1))
-def test_a_prune_killed_at_any_call_converges_on_the_next_run(pruning, k):  # noqa: F811
+def test_a_prune_killed_at_any_call_converges_on_the_next_run(pruning, k):
     ctx = pruning
     briefs = ctx["briefs"]
     originals = {path: path.read_bytes() for name, ident in (("w-done", "done"), ("w-idle", "idle")) for path in (
