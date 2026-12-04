@@ -21,7 +21,7 @@ Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier
 | Item | In the image | Pin and check |
 |---|---|---|
 | herdr-core 0.1.15 | `/usr/local/bin/herdr-core` and the link `hc` (the remote-machine probe looks for `herdr-core`) | `images/devkit/agents/herdr-core-pin.txt`: archive, binary, LICENSE and THIRD-PARTY-NOTICES digests |
-| OpenCode 2.2.5 | `/usr/local/bin/opencode` | `images/devkit/agents/opencode-pin.txt`: archive and binary digests; the licence is the v2.2.5 tag's `LICENSE` (the archive has none), kept as `opencode-LICENSE` |
+| OpenCode 2.4.4 | `/usr/local/bin/opencode` | `images/devkit/agents/opencode-pin.txt`: archive and binary digests; the licence is the v2.4.4 tag's `LICENSE` (the archive has none), kept as `opencode-LICENSE` |
 | Licence texts | `/usr/share/licenses/herdr-core/` and `/usr/share/licenses/opencode/` | the kit records `kit-tool:herdr-core` and `kit-tool:opencode` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence | `images/devkit/agents/opencode.json` |
 | Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test` | `images/devkit/bin/` |
@@ -35,8 +35,14 @@ the gap. A version change is a dedicated pin-bump PR that changes the kit key.
 <a id="required-settings"></a>
 ## Required settings
 
-The trial verdict accepted OpenCode v2.2.5 with five settings. Each one has a single
-owner:
+The trial verdict accepted OpenCode v2.2.5 with five settings. The bump to v2.4.4 re-ran
+the probes for settings 1 to 4 offline, in a user and network namespace with a stub
+provider: removing any one of them still breaks what it guards (the catalogue fetch
+reached `models.opencode.ai`; a hung provider held the run past 200 s; with no
+`shell` or `bash` rule an unlisted command ran unprompted), except setting 2, whose
+plain run left no service behind on v2.4.4. `--standalone` stays: it is the documented
+private-server mode and costs nothing. Setting 5 needs Podman and was not re-run. Each
+setting has a single owner:
 
 | # | Setting | Why | Enforced by |
 |---|---|---|---|
@@ -49,9 +55,17 @@ owner:
 One more, from the Podman trial: **a serial warm-up turn before parallel workers on a
 fresh HOME.** Concurrent cold starts race to create OpenCode's `opencode.db` schema
 (`table account_state already exists`); the trial lost 4 of 33 workers without a
-warm-up and 0 of 18 with one, under both runtimes. `mfr-agent-workers start` runs one
-`mfr-opencode run` warm-up whenever the state database does not exist yet, and starts
-no worker if it fails.
+warm-up and 0 of 18 with one, under both runtimes. Re-measured on v2.4.4 in the sandbox:
+10 of 32 cold-start workers failed (`Standalone server exited before reporting
+readiness`, `already exists` in the log), 0 of 32 after a warm-up.
+`mfr-agent-workers start` runs one `mfr-opencode run` warm-up whenever the state
+database does not exist yet, and starts no worker if it fails.
+
+Since v2.2.6 `opencode run` waits, with no time limit, for the background jobs its
+prompt started, and since v2.3.1 a shell command that outlives its timeout (default
+120 s) moves to the background instead of being stopped. A worker whose test or server
+never exits therefore keeps running: `mfr-agent-workers collect` reports it as not
+ended after `--timeout`, and a SIGTERM ends it (exit code 143 on v2.4.4).
 
 While a `--standalone` run lasts, its private `serve --stdio --port 0` child holds an
 ephemeral `127.0.0.1` listener inside the container's network namespace (a random port,
@@ -72,7 +86,10 @@ sends prompts of up to about 18,000 tokens, so 12,000 still fits the context.
 Probed on v2.2.5 in a container, not on the VM: with the managed file in place, a config
 named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded as well
 (the worker repeated a phrase found only in its instructions file, and the tools set to
-false were gone). Not verified on v2.2.5 and left to the site run: that
+false were gone). Re-probed on v2.4.4 in the sandbox: the brief's instructions and the
+managed `instructions` reach every request, and an edited managed instructions file
+arrives as a `<system-update>` message on the next step. Not verified on v2.2.5 and
+left to the site run: that
 `/etc/opencode/opencode.json` outranks a project `opencode.json` (OpenCode's
 documentation says so); permission keys that a project config adds next to the managed
 ones. On the VM, check the delivery once: start one worker whose brief asks it to repeat

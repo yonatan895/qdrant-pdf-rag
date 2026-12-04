@@ -695,7 +695,7 @@ def _edit(path, old, new):
     (lambda t: _edit(t / "images/devkit-packages.txt", "libcbor-0:0.7.0-5.el9.x86_64\n", ""),
      "devkit:rpm:libcbor: recorded RPM libcbor-0:0.7.0-5.el9.x86_64 is not in images/devkit-packages.txt"),
     # An agent tool is re-pinned: a pin-bump PR re-reviews its licence.
-    (lambda t: _edit(t / "images/devkit/agents/opencode-pin.txt", "version: 2.2.5", "version: 2.2.6"),
+    (lambda t: _edit(t / "images/devkit/agents/opencode-pin.txt", "version: 2.4.4", "version: 2.4.5"),
      "devkit:kit-tool:opencode: images/devkit/agents/opencode-pin.txt differs from the record"),
     # Its committed licence text drifts from the pinned, recorded bytes.
     (lambda t: _edit(t / "images/devkit/agents/opencode-LICENSE", "MIT License", "MIT-ish License"),
@@ -739,7 +739,7 @@ def test_every_tool_pin_the_devkit_image_reads_is_a_kit_tool_pin():
 
 
 def test_agent_tool_records_bind_their_pins_and_licence_texts():
-    """herdr-core (Apache-2.0) and OpenCode (MIT, the v2.2.5 tag's LICENSE: the archive has
+    """herdr-core (Apache-2.0) and OpenCode (MIT, the v2.4.4 tag's LICENSE: the archive has
     none) are kit tools whose licence texts the kit notices carry."""
     kit = {e["id"]: e for e in real_inventory()["devkit"]["components"]}
     for tool, spdx in (("herdr-core", "Apache-2.0"), ("opencode", "MIT")):

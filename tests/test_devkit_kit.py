@@ -1083,9 +1083,9 @@ ISSUE_PINS = {
         "license": "Apache-2.0",
     },
     "opencode-pin.txt": {
-        "version": "2.2.5",
-        "sha256": "09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e",
-        "binary-sha256": "8d060e1d2fbb9bb44cf09ae6ed1f3f6a7cff070b5227e2f90970132b23a92050",
+        "version": "2.4.4",
+        "sha256": "c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
+        "binary-sha256": "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40",
         "license": "MIT",
     },
 }
@@ -1100,7 +1100,7 @@ def test_agent_tool_pins_are_the_issue_digests_and_their_licences_are_pinned():
         licence = (AGENTS / f"{tool}-LICENSE").read_bytes()
         assert hashlib.sha256(licence).hexdigest() == pin["license-sha256"]
     # OpenCode's archive holds no licence: the tag's LICENSE is the source, by commit.
-    assert "9bbb8ce18c80f099e0e448775f59d965ead40a21/LICENSE" in li.read_pin(
+    assert "5b84793faccfc258d866080ae3d9bdc3586c6ae9/LICENSE" in li.read_pin(
         REPO, "images/devkit/agents/opencode-pin.txt")["license-source"]
     assert (AGENTS / "opencode-LICENSE").read_text().startswith("MIT License\n")
     assert "Apache License" in (AGENTS / "herdr-core-LICENSE").read_text()
