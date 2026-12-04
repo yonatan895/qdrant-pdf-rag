@@ -1742,7 +1742,7 @@ PAYLOADS = json.loads((FIXTURES / "follower-payloads.json").read_text())
 DECISIONS_HEAD = "STANDING DECISIONS sha256:{} (newest last; a decision newer than your brief wins over it)\n"
 
 
-@pytest.fixture(params=["node", "opencode"])
+@pytest.fixture(params=["node", pytest.param("opencode", marks=pytest.mark.integration)])
 def js_runtime(request) -> tuple[list[str], dict[str, str]]:
     """node, or the OpenCode binary's own runtime (BUN_BE_BUN=1), which is what loads the plugin."""
     if request.param == "node":
