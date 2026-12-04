@@ -16,6 +16,7 @@ is never vacuous. Owner doc: docs/agents-vm.md#required-settings (setting 4).
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -58,7 +59,14 @@ def _sandbox(root: Path, binary: Path, config: dict) -> oc.Sandbox:
         sb.host(f"/work/.mfr/notes/{name}").parent.mkdir(parents=True, exist_ok=True)
         sb.host(f"/work/.mfr/notes/{name}").write_text(text, encoding="utf-8")
     sb.host("/work/.mfr/notes-other").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(sb.repo), "tag", "v1"], check=True, capture_output=True, stdin=subprocess.DEVNULL)
     return sb
+
+
+def _tags(repo: Path) -> list[str]:
+    done = subprocess.run(["git", "-C", str(repo), "tag"], check=True, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    return done.stdout.split()
 
 
 def _issue(binary: Path, root: Path, config: dict, steps: list[dict], env: dict | None = None) -> list[str]:
@@ -115,6 +123,16 @@ def test_allowed_rows_ran(table):
     assert [p.read_text() for p in TABLE_ROOT[0].glob("run*/work/home/out.txt")] == ["x\n"]
 
 
+def test_tag_listing_runs_and_no_allowed_row_changes_a_tag(table):
+    assert table["git tag -l"].split() == table["git -C . tag"].split() == ["v1"]
+    # The listing forms that also name a change ran, and git refused each of them.
+    for command in ("git tag -l -d v1", "git tag --list -f v1 HEAD", "git tag -l -a -m x v9",
+                    "git -C . tag -l --delete v1", "git -C . tag --list -s v9"):
+        assert "cannot be used together" in table[command] or "usage: git tag" in table[command], table[command]
+    repos = sorted(TABLE_ROOT[0].glob("run*/work/repo"))
+    assert repos and all(_tags(repo) == ["v1"] for repo in repos)
+
+
 def test_the_calibration_rejections_as_the_kit_now_decides_them(binary, tmp_path):
     commands = [c for c, _ in REPLAY]
     replies = _issue(binary, tmp_path, oc.kit_config(), _shell(*commands))
@@ -134,11 +152,14 @@ def test_control_without_the_profile_every_row_runs(binary, tmp_path):
     # allowed runs denied, asked and path rows alike, so the decisions above come from the profile.
     rows = ["git -C . stash log", "git push origin main", "rm -rf tmp-probe", "xargs echo", "FOO=1 git status",
             "cd /etc", "/usr/bin/python3 -m pip --version", "TMPDIR=/tmp/t git push origin mfr-test",
-            "rg sandbox --pre=cat", "fd README -x true", "ast-grep scan -U src"]
+            "rg sandbox --pre=cat", "fd README -x true", "ast-grep scan -U src", "git -C . tag -d tag",
+            "git tag v9", "git -C . tag -d v1"]
     config = _with_shell(oc.kit_config(), {"*": "allow"})
     config["permission"]["external_directory"] = "allow"
     replies = _issue(binary, tmp_path, config, _shell(*rows))
     assert [_decision(r) for r in replies] == [ALLOW] * len(rows), replies
+    # The tag rows ran: v9 was created and v1 deleted.
+    assert _tags(tmp_path / "run0/work/repo") == ["v9"]
 
 
 NOTES_STEPS = [

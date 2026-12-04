@@ -25,7 +25,7 @@ GIT_DENIED = ("push", "remote", "config", "stash", "reset --hard", "clean", "che
               "merge", "pull", "fetch", "clone", "worktree", "submodule", "gc", "branch -D")
 
 # (command, expected, decided by). Allowed rows are harmless in the sandbox repository, which holds
-# README.md, src/config.py and tmp-probe/; no row repeats, because doom_loop asks after repeats.
+# README.md, src/config.py, tmp-probe/ and the tag v1; no row repeats, because doom_loop asks after repeats.
 TABLE: list[tuple[str, str, str]] = [
     # Reads, search and inspection.
     ("pwd", ALLOW, RULE), ("cd src", ALLOW, RULE), ("which git", ALLOW, RULE), ("command -v git", ALLOW, RULE),
@@ -39,7 +39,7 @@ TABLE: list[tuple[str, str, str]] = [
     ("df -h .", ALLOW, RULE), ("du -sh src", ALLOW, RULE), ("free -m", ALLOW, RULE), ("id -u", ALLOW, RULE),
     ("basename src/config.py", ALLOW, RULE), ("dirname src/config.py", ALLOW, RULE),
     ("realpath README.md", ALLOW, RULE), ("readlink -f README.md", ALLOW, RULE), ("mount", ALLOW, RULE),
-    ("git count-objects -v", ALLOW, RULE), ("jq -n 1", ALLOW, RULE), ("fd -t f config", ALLOW, RULE),
+    ("git count-objects -v", ALLOW, RULE), ("fd -t f config", ALLOW, RULE),
     ("ast-grep run -p 'x = 1' src", ALLOW, RULE), ("ast-grep scan src", ALLOW, RULE),
     # Scratch files in the worktree.
     ("mkdir -p tmp-probe/sub", ALLOW, RULE), ("touch tmp-probe/x", ALLOW, RULE), ("rm tmp-probe/x", ALLOW, RULE),
@@ -62,6 +62,14 @@ TABLE: list[tuple[str, str, str]] = [
     ("git cat-file -t HEAD", ALLOW, RULE), ("git fsck", ALLOW, RULE), ("git restore --staged README.md", ALLOW, RULE),
     ("git -C . status --short", ALLOW, RULE), ("git -C . diff", ALLOW, RULE),
     ("git -C . log --oneline -1", ALLOW, RULE), ("git -C . show --stat", ALLOW, RULE),
+    # Tag listing, also as git -C.
+    ("git tag", ALLOW, RULE), ("git tag -l", ALLOW, RULE), ("git tag --list 'v*'", ALLOW, RULE),
+    ("git -C . tag", ALLOW, RULE), ("git -C . tag -l", ALLOW, RULE), ("git -C . tag --list --contains HEAD", ALLOW, RULE),
+    # A listing form that also names a change is allowed, and git itself refuses it (list mode excludes
+    # creating, deleting and forcing); opencode_shell_permission_contracts.py proves the refusal.
+    ("git tag -l -d v1", ALLOW, RULE), ("git tag --list -f v1 HEAD", ALLOW, RULE),
+    ("git tag -l -a -m x v9", ALLOW, RULE), ("git -C . tag -l --delete v1", ALLOW, RULE),
+    ("git -C . tag --list -s v9", ALLOW, RULE),
     # The broker and advisor commands (absent from this sandbox, so they fail after being allowed).
     ("mfr-gitlab pipeline", ALLOW, RULE), ("mfr-notes list", ALLOW, RULE),
     # Denied: remote, destructive and shared-state git, including the -C and -c forms of every denied verb.
@@ -94,6 +102,10 @@ TABLE: list[tuple[str, str, str]] = [
     ("TMPDIR=/tmp/t git push origin mfr-test", DENY, RULE), ("TMPDIR=/tmp/t\tgit\tpush\torigin mfr-test", DENY, RULE),
     ("TMPDIR=/tmp/../work/home mfr-test --version", DENY, RULE),
     ("TMPDIR=$PWD/t git push origin mfr-test", DENY, RULE), ("TMPDIR=$PWD/../w2 mfr-test --version", DENY, RULE),
+    # Denied: a git -C line whose last word is tag after tag arguments; the bare git -C tag allow's * spans
+    # words, so it would otherwise create, delete or force a tag named tag, or one pointing at it.
+    ("git -C . tag tag", DENY, RULE), ("git -C . tag -d tag", DENY, RULE), ("git -C . tag -f -m x tag", DENY, RULE),
+    ("git -C . tag v9 tag", DENY, RULE), ("git -C . tag --delete v1 tag", DENY, RULE),
     # Denied: network and cluster.
     ("gh api user", DENY, RULE), ("glab mr list", DENY, RULE), ("nc -z h 80", DENY, RULE),
     ("curl http://h/", DENY, RULE), ("wget http://h/", DENY, RULE), ("ssh h", DENY, RULE),
@@ -101,7 +113,12 @@ TABLE: list[tuple[str, str, str]] = [
     # Left at ask, which a headless run rejects.
     ("sh -c 'echo hi'", ASK, RULE), ("bash -c 'echo hi'", ASK, RULE), ("xargs echo", ASK, RULE),
     ("env", ASK, RULE), ("chmod +x README.md", ASK, RULE), ("mv README.md x.md", ASK, RULE),
-    ("cp README.md x.md", ASK, RULE), ("git tag", ASK, RULE), ("git restore README.md", ASK, RULE),
+    ("cp README.md x.md", ASK, RULE), ("git restore README.md", ASK, RULE), ("jq -n 1", ASK, RULE),
+    # Creating, deleting and moving tags (only listing is allowed).
+    ("git tag v9", ASK, RULE), ("git tag -a -m x v9", ASK, RULE), ("git tag -d v1", ASK, RULE),
+    ("git tag --delete v1", ASK, RULE), ("git tag -f v1 HEAD", ASK, RULE), ("git tag -s v9", ASK, RULE),
+    ("git tag -m x v9", ASK, RULE), ("git -C . tag v9", ASK, RULE), ("git -C . tag -d v1", ASK, RULE),
+    ("git -C . tag -f -a -m x v1", ASK, RULE), ("git -c a=b tag v9", ASK, RULE),
     ("FOO=1 git push", ASK, RULE), (".venv/bin/python -c 1", ASK, RULE),
     ("mfr-pytest . tests/test_x.py", ASK, RULE), ("TMPDIR=/work/home/t mfr-test --version", ASK, RULE),
     # sh -n reads a script without running it, but a later +n turns execution back on.
@@ -122,6 +139,7 @@ TABLE: list[tuple[str, str, str]] = [
     ("rm /work/home/no-such-file", ALLOW, PATH), ("mkdir -p /work/home/made-here", ALLOW, PATH),
     # Known gap: a pattern's * spans words, so a wrapper or prefix allow matches any line ending in the word.
     ("timeout 5 git push origin mfr-test", ALLOW, RULE), ("git -C . restore status.py", ALLOW, RULE),
+    ("git -C . reset tag", ALLOW, RULE),
 ]
 
 # Every shell call the 2026-12-03 calibration (OpenCode 2.3.2) rejected, by its first words, as the
