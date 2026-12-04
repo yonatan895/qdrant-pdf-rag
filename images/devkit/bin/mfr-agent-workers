@@ -19,16 +19,22 @@ worker its own git worktree and branch (`agents/<prefix>-<id>`, from
 --base, default HEAD) and launches it in the background as the hc terminal
 `<prefix>-<id>`:
 
-    hc run --bg --name <prefix>-<id> --cwd <worktree> --no-parent -- \
+    hc run --bg --name <prefix>-<id> --cwd <worktree> --no-parent \
+        --label herdr.space=mfr --label herdr.tab=<prefix>-<id> -- \
         <python> <this script> supervise --limit <seconds> -- \
-        env OPENCODE_CONFIG=<briefs>/<prefix>-<id>.json mfr-opencode run "<start line>"
+        mfr-opencode run --mfr-config <briefs>/<prefix>-<id>.json --mfr-worker <prefix>-<id> "<start line>"
 
 The brief is not the prompt. start writes it to <briefs>/<prefix>-<id>.md (<briefs> is
 `.briefs` under the worktrees directory, outside every worktree) and a small config
 beside it that loads the file as OpenCode instructions and turns off the tools a worker
 does not need. OpenCode drops old turns well before the model's limit, so a brief sent
 as the first message is forgotten a few dozen steps in; instructions are sent every
-step (#1196). hc does not pass the caller's environment on, hence `env`. The managed
+step. hc run passes no environment, so mfr-opencode takes the config and the worker
+name as flags and exports OPENCODE_CONFIG and MFR_WORKER itself (an `env` wrapper in front
+made hc see the agent as "env"; with the supervisor in front hc names the
+interpreter). MFR_WORKER names the kit follower plugin's ledger,
+/work/.mfr/ledger/<prefix>-<id>.jsonl (docs/agents-vm.md#follower-plugin). The two labels
+put the workers in herdr-app's view, space "mfr", one tab per worker. The managed
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
 container and on 2.4.4 in a sandbox; docs/agents-vm.md#required-settings).
 
@@ -436,9 +442,10 @@ def start(args: argparse.Namespace) -> int:
             failed += 1
             continue
         config = configs[ident]
-        done = run([hc(), "run", "--bg", "--name", name, "--cwd", str(path), "--no-parent", "--",
+        done = run([hc(), "run", "--bg", "--name", name, "--cwd", str(path), "--no-parent",
+                    "--label", "herdr.space=mfr", "--label", f"herdr.tab={name}", "--",
                     sys.executable, str(Path(__file__).resolve()), "supervise", "--limit", str(limit), "--",
-                    "env", f"OPENCODE_CONFIG={config}", WORKER, "run", START])
+                    WORKER, "run", "--mfr-config", str(config), "--mfr-worker", name, START])
         state = "started" if done.returncode == 0 else f"failed step=hc-run rc={done.returncode}"
         failed += done.returncode != 0
         print(f"worker={name} start={state} worktree={path}")

@@ -18,8 +18,10 @@ layer needs real privilege and was not run. The standing-decisions mount runs un
 real rootless Podman in `tests/agents_vm_decisions_contracts.py` (host-run, like the
 fence check). The GitLab broker runs across two kit containers in
 `tests/devkit_gitlab_broker_contracts.py` (host-run, Docker; a skip is not a pass).
+The follower plugin, the launch line and hc's view of a worker run on the
+pinned binaries in the same sandbox with `tests/opencode_follower_contracts.py`.
 Source of authority: this file and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
-Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier),
+Decision owners: `images/devkit/agents/` (pins, licences, config, plugins, build verifier),
 `images/devkit/bin/mfr-opencode`, `mfr-agent-workers`, `mfr-gitlab` and
 `mfr-gitlab-broker`, `scripts/devkit/agents_vm.py` (fence, proof, containers, viewer), and
 this file.
@@ -33,6 +35,7 @@ this file.
 | Licence texts | `/usr/share/licenses/herdr-core/` and `/usr/share/licenses/opencode/` | the kit records `kit-tool:herdr-core` and `kit-tool:opencode` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place plugins load from (setting 6) | `images/Containerfile.devkit` |
+| Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
 | Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)) | `images/devkit/bin/` |
 
 Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
@@ -321,10 +324,14 @@ started under ([standing decisions](#standing-decisions)); without either, every
 is `decisions=stale` while a decisions file exists.
 
 `start` writes each brief beside the worktrees and runs `hc run --bg --name w-<id> --cwd
-<worktree> --no-parent -- <python> mfr-agent-workers supervise --limit <seconds> -- env
-OPENCODE_CONFIG=<brief config> mfr-opencode run "<fixed start line>"` for each line
-([task briefs](#task-briefs), [time limit](#worker-time-limit)). `hc wait` falls back to the process exit, so no OpenCode
-plugin is needed. The workers keep running if the controller, its terminal or a viewer
+<worktree> --no-parent --label herdr.space=mfr --label herdr.tab=w-<id> -- <python>
+mfr-agent-workers supervise --limit <seconds> -- mfr-opencode run --mfr-config <brief config>
+--mfr-worker w-<id> "<fixed start line>"` for each line ([task briefs](#task-briefs),
+[time limit](#worker-time-limit)). `hc run` passes no environment, so `mfr-opencode` takes the
+brief config and the worker name as flags and exports `OPENCODE_CONFIG` and `MFR_WORKER`
+itself; the worker name names its [ledger](#follower-plugin). The labels put the workers in
+herdr-app's view (space `mfr`, one tab per worker). `hc wait` falls back to the process
+exit, so `collect` needs no plugin. The workers keep running if the controller, its terminal or a viewer
 goes away; `collect` again from any shell. The workers commit on their branches and
 push them with `mfr-gitlab` ([GitLab broker](#gitlab-broker)); the shell policy keeps
 denying `git push`, `git remote` and `git config`.
@@ -461,6 +468,56 @@ git (workers can edit repository files, and site content does not belong there).
   against the new decisions. Stale is reported, not a failure; `--strict-decisions` makes
   it exit 1. The meta record lies in a worker-writable tree, so the flag is a report,
   never a merge gate.
+- **What a worker sees.** The [follower plugin](#follower-plugin) adds the file's current
+  text to the system prompt of every model request, so a decision added mid-run reaches the
+  worker's next step.
+
+<a id="follower-plugin"></a>
+### Follower plugin
+
+The kit's only plugin, `/etc/opencode/plugins/mfr-follower.js`, loads in every OpenCode run
+in the container (workers and the controller). It uses node built-ins only, makes no network
+call, starts no process and calls no model; every hook catches its own errors and returns
+nothing, so it never changes a run's outcome or exit code (a read-only or full ledger
+directory loses records, not the run). Proven on the pinned binary by
+`tests/opencode_follower_contracts.py` (host-run) and per hook by the unit tests in
+`tests/test_devkit_kit.py`, which feed it payloads recorded from that binary.
+
+- **Ledger.** `MFR_LEDGER_DIR` (default `/work/.mfr/ledger`)`/<worker>.jsonl`, one JSON
+  object per line, appended synchronously. `<worker>` is `MFR_WORKER` (the launch line's
+  `--mfr-worker`); without it (the controller, the warm-up turn) it is `ctl-<pid>`. Every
+  record has `v` (1), `t` (ms), `w`, `s` (session id), `n` (sequence in this process) and
+  `k`:
+
+  | `k` | Fields |
+  |---|---|
+  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version) |
+  | `tool` | `phase` before/after, `call`, `tool`; after: `status` completed/error, `ms`. Shell: `cmd` (first 512 characters, `cut` when longer), after: `exit`, `out_bytes`. write/edit/patch: `op`, `path` (relative to the worktree), before: `existed`, after: `bytes`. read: `path`. grep/glob: `pattern_len`, `path` |
+  | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step) |
+  | `decisions` | `sha256`, written when the injected file's hash changes |
+  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; read them from the worktree), `retry` |
+  | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
+
+  A line is at most 4 KiB (a longer record becomes an `error` with `where` `line-cap`); at
+  16 MiB the plugin writes one `{"k":"cap"}` line and stops. Never in the ledger: file
+  contents, tool output, prompts, model text, environment values, anything read from
+  `/run/secrets`, or an absolute path outside `/work` (such a `path` is `null`). The
+  ledger is written by the worker's uid, so it is a claim to re-check, never evidence on
+  its own.
+- **Standing decisions.** On every model request the plugin reads `MFR_DECISIONS_FILE`
+  (at most 8192 bytes) and appends one system block: `STANDING DECISIONS sha256:<12 hex>
+  (newest last; a decision newer than your brief wins over it)`, a newline, then the file.
+  An in-place edit reaches the next request. A file that is unreadable, over 8192 bytes, not
+  UTF-8, or replaced on the host (the mount's inode has no links left, the check
+  `mfr-agent-workers` makes) sends the fixed line `STANDING DECISIONS unavailable` instead,
+  never the old text, and writes one `error` record. No `MFR_DECISIONS_FILE`, or no file
+  there, sends nothing. A changed file costs one prompt-cache miss.
+- **Viewer.** hc names a terminal's agent after the program it started. A worker starts
+  under its [time-limit supervisor](#worker-time-limit), so under the pinned hc it shows as
+  agent `python3` (the interpreter that runs `mfr-agent-workers supervise`; without the
+  supervisor it showed as `mfr-opencode`, and behind an `env` wrapper as `env`). A
+  headless run reports no working or idle status: the labels and the ledger, not the agent
+  name, are where a worker and its progress show.
 
 <a id="gitlab-broker"></a>
 ## GitLab broker
@@ -607,13 +664,20 @@ pin until then.
 - The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
 - The systemd layer (cgroup eBPF, `IPAddressAllow=localhost`) needs real privilege; it
   was reasoned from `systemd.resource-control(5)`, not executed.
-- Mode (b), the OpenCode plugin that reports OSC 7501 status, was not run on v2.
+- Mode (b), an OpenCode plugin that reports OSC 7501 status, was not run on v2; the
+  follower plugin does not report status. hc 0.1.22 shows a headless worker as agent
+  `mfr-opencode` with no status (run on a scratch core by
+  `tests/opencode_follower_contracts.py`), so herdr-app lists workers without a working or
+  idle state. Whether herdr-app turns on keep for the labelled workers, and what that does
+  to `hc wait` and `collect`, was not run (labels alone leave keep off).
+- The follower's `end` record leaves `commits_ahead` and `dirty_files` `null`: without
+  a git process they are not computable from the plugin. The warm-up turn writes a
+  `ctl-<pid>` ledger.
 - An interactive `hc attach` from a host TTY was not run in the trial.
-- Standing decisions: the file's text does not reach a worker's prompt yet; the brief
-  carries only its hash until the follower plugin injects the text. A file saved by
-  rename keeps its old text in the container until a restart (detected and reported by
-  `mfr-agent-workers`, not by anything that reads the file later). SELinux reading of the
-  root-owned file without a relabel, on the site's policy, was not run.
+- Standing decisions: a file saved by rename keeps its old text in the container until a
+  restart; `mfr-agent-workers` reports it and the follower plugin sends the fixed
+  unavailable line instead of that text. SELinux reading of the root-owned file without
+  a relabel, on the site's policy, was not run.
 - The OpenCode binary bundles JavaScript dependencies whose notices it does not list
   ([licensing](licensing.md#dev-kit)).
 - Kits built before setting 6 have `/etc/opencode` at mode 0644: their workers run

@@ -4,7 +4,8 @@ runtime uid cannot change OpenCode's managed config or its kit plugin directory.
 Checks KIT_COMMANDS against the image (test_devkit_kit.py checks the recipe). Needs Docker and
 MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skips (not a pass).
 Run after changing the kit's RPMs, tools, base or /etc/opencode, or when a gap script calls a new
-command. The plugin-directory check fails on a kit pinned before that directory existed."""
+command. The plugin-directory check fails on a kit pinned before that directory existed, and the
+follower-plugin checks on a kit built before that plugin was added."""
 from __future__ import annotations
 
 import hashlib
@@ -160,9 +161,10 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
 
 # Each attempt as the runtime uid; "refused" unless the write took effect.
 MANAGED_WRITES = r"""
-for d in /etc/opencode /etc/opencode/plugins; do stat -c "%n %u:%g %a" "$d"; done
+for d in /etc/opencode /etc/opencode/plugins /etc/opencode/plugins/mfr-follower.js; do stat -c "%n %u:%g %a" "$d"; done
 try() { if sh -c "$2" 2>/dev/null; then echo "$1 written"; else echo "$1 refused"; fi; }
 try plugin-file 'echo x > /etc/opencode/plugins/x.js'
+try kit-plugin-overwrite 'echo x > /etc/opencode/plugins/mfr-follower.js'
 try plugin-dir-rename 'mv /etc/opencode/plugins /etc/opencode/p2'
 try plugin-dir-chmod 'chmod 0777 /etc/opencode/plugins'
 try config-overwrite 'echo {} > /etc/opencode/opencode.json'
@@ -176,8 +178,8 @@ def test_the_runtime_uid_cannot_write_the_managed_config_or_the_kit_plugin_direc
                           "sh", "-c", MANAGED_WRITES], capture_output=True, text=True, timeout=120, check=False)
     assert run.returncode == 0, run.stderr[-2000:]
     assert run.stdout.splitlines() == [
-        "/etc/opencode 0:0 755", "/etc/opencode/plugins 0:0 755",
-        "plugin-file refused", "plugin-dir-rename refused", "plugin-dir-chmod refused",
+        "/etc/opencode 0:0 755", "/etc/opencode/plugins 0:0 755", "/etc/opencode/plugins/mfr-follower.js 0:0 644",
+        "plugin-file refused", "kit-plugin-overwrite refused", "plugin-dir-rename refused", "plugin-dir-chmod refused",
         "config-overwrite refused", "config-rename refused"]
 
 
@@ -188,9 +190,12 @@ set -u
 mkdir -p /tmp/h /tmp/r && cd /tmp/r
 python3 -I /probe/helpers_opencode_stub.py 4010 /tmp/stub.jsonl /tmp/mode.json &
 i=0; while [ ! -e /tmp/stub.jsonl.ready ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-HOME=/tmp/h MFR_LLM_BASE_URL=http://127.0.0.1:4010/v1 MFR_LLM_MODEL=site-model \
-  timeout 120 mfr-opencode run "Start now" >/tmp/run.log 2>&1
+printf '{"instructions": ["/tmp/brief.md"]}' > /tmp/w-1.json && printf 'TASK BRIEF\n' > /tmp/brief.md
+HOME=/tmp/h MFR_LLM_BASE_URL=http://127.0.0.1:4010/v1 MFR_LLM_MODEL=site-model MFR_LEDGER_DIR=/tmp/ledger \
+  timeout 120 mfr-opencode run --mfr-config /tmp/w-1.json --mfr-worker w-1 "Start now" >/tmp/run.log 2>&1
 echo "rc=$?"
+python3 -I -c 'import json; print(json.dumps([[r["k"], r["w"], r.get("outcome")] for r in map(json.loads, open("/tmp/ledger/w-1.jsonl"))]))' \
+  2>/dev/null || echo '"no ledger"'
 python3 -I -c 'import json, os; p = "/tmp/stub.jsonl"; rs = map(json.loads, open(p)) if os.path.exists(p) else []
 print(json.dumps(sorted({(r["kind"], r["body"].get("model")) for r in rs if "body" in r})))'
 """
@@ -206,3 +211,6 @@ def test_a_worker_as_the_runtime_uid_runs_on_the_managed_config(image, tmp_path)
     lines = run.stdout.splitlines()
     assert lines[:1] == ["rc=0"], run.stdout[-2000:] + run.stderr[-2000:]
     assert ["primary", "site-model"] in json.loads(lines[-1]), lines
+    # The kit's follower plugin loaded from /etc/opencode/plugins and kept the worker's ledger, named by
+    # the launch line's --mfr-worker (docs/agents-vm.md#follower-plugin).
+    assert json.loads(lines[1]) == [["start", "w-1", None], ["step", "w-1", None], ["end", "w-1", "succeeded"]], lines

@@ -1,0 +1,207 @@
+"""The kit's follower plugin on the pinned OpenCode: ledger, decisions injection and the launch line.
+
+Host-run, never collected by CI: runs the pinned OpenCode in the sandbox of helpers_opencode_sandbox.py
+(user, net, mount and pid namespaces plus bwrap; a stub model; egress sinks) with the kit's managed config
+and its plugins in /etc/opencode/plugins, as in the image. Workers start through the launch line
+mfr-agent-workers uses (mfr-opencode run --mfr-config ... --mfr-worker ...). The standing-decisions
+file is a single-file read-only bind, as agents_vm.py mounts it, so a save by rename on the host shows
+the old inode with no links inside. Needs unshare, bwrap and MFR_OPENCODE_BIN naming the pinned binary;
+the hc test also needs MFR_HC_BIN naming the pinned herdr-core. Otherwise it skips (not a pass). Run it
+after changing the follower plugin, the launch line, the OpenCode pin or the herdr-core pin:
+
+    MFR_OPENCODE_BIN=/path/to/opencode MFR_HC_BIN=/path/to/herdr-core \
+        mfr-pytest -m 2000 <checkout> tests/opencode_follower_contracts.py
+
+The hc test runs its own core inside the sandbox (HOME and the runtime directory under the probe's
+/work), never the host's. Owner doc: docs/agents-vm.md#follower-plugin.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+from tests import helpers_opencode_sandbox as oc
+
+DECISIONS = "/etc/mfr-agents/standing-decisions.md"
+FIRST = "- 2026-12-01 first decision\n"
+SECOND = "- 2026-12-01 first decision\n- 2026-12-04 second decision\n"
+HEAD = "STANDING DECISIONS sha256:{} (newest last; a decision newer than your brief wins over it)\n"
+UNAVAILABLE = "STANDING DECISIONS unavailable"
+LAUNCH = 'mfr-opencode run --mfr-config /work/briefs/{name}.json --mfr-worker {name} "Start now"'
+# mfr-agent-workers start puts its time-limit supervisor in front of the launch line.
+SUPERVISED = "python3 /opt/kit/mfr-agent-workers supervise --limit 3300 -- " + LAUNCH
+SCRIPT = [{"tool": "shell", "args": {"command": "git status"}},
+          {"tool": "write", "args": {"path": "src/x.txt", "content": "abc"}}]
+HC_PIN = oc.REPO / "images/devkit/agents/herdr-core-pin.txt"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.fixture(scope="module")
+def binary() -> Path:
+    why = oc.unavailable()
+    if why:
+        pytest.skip(f"OpenCode sandbox: {why}")
+    path, why = oc.pinned_binary()
+    if path is None:
+        pytest.skip(f"OpenCode sandbox: {why}")
+    return path
+
+
+def _worker(binary: Path, root: Path, *, on_primary: dict | None = None, env: dict | None = None,
+            binds: list | None = None) -> tuple[oc.Sandbox, Path]:
+    """A sandbox with the decisions file bound from the host, a brief config, and the stub's script."""
+    root.mkdir(parents=True, exist_ok=True)
+    decisions = root / "host-decisions.md"
+    decisions.write_text(FIRST, encoding="utf-8")
+    sb = oc.Sandbox(root / "sb", binary, binds=[(decisions, DECISIONS), *(binds or [])],
+                    env={"MFR_DECISIONS_FILE": DECISIONS, **(env or {})})
+    sb.host("/work/briefs/w-1.md").parent.mkdir(parents=True, exist_ok=True)
+    sb.host("/work/briefs/w-1.md").write_text("TASK BRIEF\n\nWrite src/x.txt\n", encoding="utf-8")
+    sb.write_json("/work/briefs/w-1.json", {"instructions": ["/work/briefs/w-1.md"]})
+    mode: dict = {"script": SCRIPT, "final": "DONE"}
+    if on_primary:
+        mode["on_primary"] = {str(n): {**act, "path": str(decisions)} for n, act in on_primary.items()}
+    sb.write_json("/work/stub-mode.json", mode)
+    return sb, decisions
+
+
+def _ledger(sb: oc.Sandbox, name: str = "w-1") -> list[dict]:
+    path = sb.work / ".mfr/ledger" / f"{name}.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def _decisions_text(result: oc.Result) -> list[str]:
+    """Per primary request, the system-prompt text from the first STANDING DECISIONS line on."""
+    out = []
+    for request in (r for r in result.stub if r.get("kind") == "primary"):
+        parts = []
+        for message in request["body"].get("messages", []):
+            if message.get("role") == "system":
+                content = message.get("content")
+                parts += [content] if isinstance(content, str) else [p.get("text", "") for p in content or []]
+        system = "\n".join(parts)
+        at = system.rfind("STANDING DECISIONS")
+        out.append(system[at:] if at >= 0 else "")
+    return out
+
+
+def test_a_worker_run_writes_start_tool_step_and_end_to_its_ledger(binary, tmp_path):
+    sb, _ = _worker(binary, tmp_path)
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    assert result.sinks == []  # the plugin loads offline and sends nothing
+    ledger = _ledger(sb)
+    assert [r["n"] for r in ledger] == list(range(len(ledger)))
+    assert [(r["k"], r.get("phase"), r.get("tool")) for r in ledger if r["k"] != "step"] == [
+        ("start", None, None), ("tool", "before", "shell"), ("tool", "after", "shell"),
+        ("tool", "before", "write"), ("tool", "after", "write"), ("end", None, None)]
+    start, end = ledger[0], ledger[-1]
+    version = re.search(r"^version: *(\S+)$", oc.PIN.read_text(encoding="utf-8"), re.MULTILINE)
+    assert start["w"] == "w-1" and start["cwd"] == "/work/repo" and start["opencode"] == version.group(1)
+    assert start["decisions_sha256"] == _sha(FIRST)
+    assert start["brief_sha256"] == _sha("TASK BRIEF\n\nWrite src/x.txt\n")
+    shell = next(r for r in ledger if r.get("tool") == "shell" and r.get("phase") == "after")
+    assert (shell["cmd"], shell["exit"], shell["status"]) == ("git status", 0, "completed")
+    write = next(r for r in ledger if r.get("tool") == "write" and r.get("phase") == "after")
+    assert (write["path"], write["bytes"]) == ("src/x.txt", 3)
+    assert end["outcome"] == "succeeded" and end["head"] == start["head"]
+    assert sum(r["k"] == "step" for r in ledger) == 3 and all(r["tokens_in"] == 100 for r in ledger if r["k"] == "step")
+    raw = (sb.work / ".mfr/ledger/w-1.jsonl").read_text(encoding="utf-8")
+    for absent in ("abc", "Start now", "TASK BRIEF", "first decision", "sandbox-not-a-key", "/run/secrets"):
+        assert absent not in raw, absent
+
+
+def test_the_decisions_reach_every_request_and_an_in_place_edit_reaches_the_next(binary, tmp_path):
+    # The stub rewrites the host file in place while it serves request 1; request 2 carries the new text.
+    sb, _ = _worker(binary, tmp_path, on_primary={1: {"content": SECOND}})
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    first, second = HEAD.format(_sha(FIRST)[:12]) + FIRST, HEAD.format(_sha(SECOND)[:12]) + SECOND
+    assert _decisions_text(result) == [first, first, second]
+    assert [r["sha256"] for r in _ledger(sb) if r["k"] == "decisions"] == [_sha(SECOND)]
+
+
+def test_a_save_by_rename_on_the_host_injects_the_unavailable_line_never_the_old_text(binary, tmp_path):
+    sb, _ = _worker(binary, tmp_path, on_primary={1: {"content": SECOND, "replace": True}})
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    first = HEAD.format(_sha(FIRST)[:12]) + FIRST
+    assert _decisions_text(result) == [first, first, UNAVAILABLE]
+    errors = [r for r in _ledger(sb) if r["k"] == "error"]
+    assert [(r["where"], set(r)) for r in errors] == [("decisions-replaced", {"v", "t", "w", "s", "n", "k", "where"})]
+
+
+def test_a_read_only_ledger_directory_leaves_the_run_and_the_injection_alone(binary, tmp_path):
+    sb, _ = _worker(binary, tmp_path, env={"MFR_LEDGER_DIR": "/etc/opencode/ledger"})
+    (sb.root / "etc-opencode/ledger").mkdir()  # inside the read-only /etc/opencode bind
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    assert list((sb.root / "etc-opencode/ledger").iterdir()) == []
+    assert _decisions_text(result) == [HEAD.format(_sha(FIRST)[:12]) + FIRST] * 3
+
+
+def test_a_worker_stopped_by_sigterm_exits_143_and_its_ledger_ends_failed(binary, tmp_path):
+    # The stub holds request 1 for 30 s; the run is stopped while it waits, as hc kill or a restart would.
+    sb, _ = _worker(binary, tmp_path, on_primary={1: {"content": FIRST, "sleep": 30}})
+    result = sb.run(f"{LAUNCH.format(name='w-1')} & p=$!; sleep 6; kill -TERM $p; wait $p; echo worker-rc=$?")
+    assert result.rc == 0 and "worker-rc=143" in result.output, result.output
+    ledger = _ledger(sb)
+    assert [(r["k"], r.get("outcome")) for r in ledger if r["k"] in ("start", "end")] == [
+        ("start", None), ("end", "failed")]
+
+
+@pytest.fixture(scope="module")
+def hc_binary(binary) -> Path:
+    named = os.environ.get("MFR_HC_BIN", "")
+    if not Path(named).is_file():
+        pytest.skip("MFR_HC_BIN names no herdr-core binary")
+    want = re.search(r"^binary-sha256: *([0-9a-f]{64})$", HC_PIN.read_text(encoding="utf-8"), re.MULTILINE)
+    assert want, "herdr-core-pin.txt has no binary-sha256"
+    if hashlib.sha256(Path(named).read_bytes()).hexdigest() != want.group(1):
+        pytest.skip("MFR_HC_BIN is not the binary pinned in herdr-core-pin.txt")
+    return Path(named)
+
+
+HC_SCRIPT = r"""
+mkdir -p /work/home/run && chmod 700 /work/home/run
+hc server start > /dev/null || exit 90
+mfr-opencode run "warm up" > /dev/null 2>&1
+hc run --bg --json --name w-1 --cwd /work/repo --no-parent --label herdr.space=mfr --label herdr.tab=w-1 \
+    -- LAUNCH > /work/hc-run.json
+sleep 3
+hc ls --json > /work/hc-ls-live.json
+hc wait w-1 --timeout 90 --json > /work/hc-wait.json
+hc get w-1 --json > /work/hc-get.json
+hc server stop > /dev/null
+"""
+
+
+def test_hc_runs_the_launch_line_with_its_labels_and_reports_the_exit(binary, hc_binary, tmp_path):
+    """The launch line of mfr-agent-workers, time-limit supervisor included, under the pinned hc. hc names
+    the agent after the program it started (the supervisor's interpreter, python3 here; mfr-opencode when
+    it ran first, env behind an env wrapper) and a headless run reports no status, so the viewer's
+    working/idle state comes from elsewhere (docs/agents-vm.md#follower-plugin, known gaps)."""
+    sb, _ = _worker(binary, tmp_path, on_primary={1: {"content": FIRST, "sleep": 8}},
+                    binds=[(hc_binary, "/opt/hc/hc")])
+    sb.env.update({"PATH": "/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
+    result = sb.run(HC_SCRIPT.replace("LAUNCH", SUPERVISED.format(name="w-1")), timeout=200)
+    assert result.rc == 0, result.output
+    live = json.loads((sb.work / "hc-ls-live.json").read_text())["terminals"]
+    assert [(t["name"], t["state"], t["agent"]) for t in live] == [("w-1", "live", "python3")]
+    waited = json.loads((sb.work / "hc-wait.json").read_text())
+    assert {k: waited[k] for k in ("ended", "reason", "exit_code", "status")} == {
+        "ended": True, "reason": "exit", "exit_code": 0, "status": None}
+    got = json.loads((sb.work / "hc-get.json").read_text())
+    assert got["labels"] == {"herdr.space": "mfr", "herdr.tab": "w-1"} and got["keep"] is False
+    assert got["argv"] == ["python3", "/opt/kit/mfr-agent-workers", "supervise", "--limit", "3300", "--",
+                           "mfr-opencode", "run", "--mfr-config", "/work/briefs/w-1.json", "--mfr-worker", "w-1",
+                           "Start now"], got["argv"]
+    assert _ledger(sb)[-1]["outcome"] == "succeeded"
