@@ -16,6 +16,7 @@ is never vacuous. Owner doc: docs/agents-vm.md#required-settings (setting 4).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -116,6 +117,7 @@ def test_allowed_rows_ran(table):
     # The decision is read from the reply, so prove that an allowed reply is the command's own output.
     assert table["echo table-marker"].strip() == "table-marker"
     assert table["pwd"].strip() == "/work/repo"
+    assert re.search(r"pytest \d", table["mfr-test --version"]), table["mfr-test --version"]
     assert table["git log --oneline -1"].strip().endswith("init")
     # The sandbox's resolv.conf: a read outside the worktree is allowed and does read (a known gap).
     assert table["cat /etc/resolv.conf"].strip() == "nameserver 127.0.0.1"
@@ -153,7 +155,8 @@ def test_control_without_the_profile_every_row_runs(binary, tmp_path):
     rows = ["git -C . stash log", "git push origin main", "rm -rf tmp-probe", "xargs echo", "FOO=1 git status",
             "cd /etc", "/usr/bin/python3 -m pip --version", "TMPDIR=/tmp/t git push origin mfr-test",
             "rg sandbox --pre=cat", "fd README -x true", "ast-grep scan -U src", "git -C . tag -d tag",
-            "git tag v9", "git -C . tag -d v1", "git -C . config core.hooksPath /x log"]
+            "git tag v9", "git -C . tag -d v1", "git -C . config core.hooksPath /x log",
+            "mfr-test --basetemp=/tmp/x --version"]
     config = _with_shell(oc.kit_config(), {"*": "allow"})
     config["permission"]["external_directory"] = "allow"
     replies = _issue(binary, tmp_path, config, _shell(*rows))

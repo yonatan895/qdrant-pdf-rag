@@ -100,6 +100,13 @@ TABLE: list[tuple[str, str, str]] = [
     # a tag named tag, or one pointing at it).
     ("git -C . tag tag", DENY, RULE), ("git -C . tag -d tag", DENY, RULE), ("git -C . tag -f -m x tag", DENY, RULE),
     ("git -C . tag v9 tag", DENY, RULE), ("git -C . tag --delete v1 tag", DENY, RULE),
+    # Denied: a test runner given a directory, which pytest clears (--basetemp) or writes its cache into
+    # (--rootdir, a cache_dir override); plain mfr-test above still runs.
+    ("mfr-test --basetemp=/tmp/x", DENY, RULE), ("mfr-test tests --basetemp /work/home", DENY, RULE),
+    ("mfr-test --rootdir=/work/home -q", DENY, RULE), ("mfr-test -o cache_dir=/work/home/c", DENY, RULE),
+    ("mfr-test --override-ini=cache_dir=/tmp/c", DENY, RULE), ("python3 -m pytest --basetemp=/tmp/x", DENY, RULE),
+    ("/work/w1/.venv/bin/python -m pytest --rootdir=/tmp", DENY, RULE),
+    ("/work/w1/.venv/bin/pytest -o cache_dir=/tmp/c", DENY, RULE),
     # Denied: network and cluster.
     ("gh api user", DENY, RULE), ("glab mr list", DENY, RULE), ("nc -z h 80", DENY, RULE),
     ("curl http://h/", DENY, RULE), ("wget http://h/", DENY, RULE), ("ssh h", DENY, RULE),

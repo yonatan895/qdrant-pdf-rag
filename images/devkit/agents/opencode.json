@@ -229,7 +229,13 @@
       "ast-grep * --interactive*": "deny",
       "TMPDIR=* * mfr-test*": "deny",
       "TMPDIR=*\t* mfr-test*": "deny",
-      "TMPDIR=*..* mfr-test*": "deny"
+      "TMPDIR=*..* mfr-test*": "deny",
+      "*mfr-test *--basetemp*": "deny",
+      "*mfr-test *--rootdir*": "deny",
+      "*mfr-test *cache_dir*": "deny",
+      "*pytest *--basetemp*": "deny",
+      "*pytest *--rootdir*": "deny",
+      "*pytest *cache_dir*": "deny"
     },
     "bash": {
       "*": "ask",
@@ -421,7 +427,13 @@
       "ast-grep * --interactive*": "deny",
       "TMPDIR=* * mfr-test*": "deny",
       "TMPDIR=*\t* mfr-test*": "deny",
-      "TMPDIR=*..* mfr-test*": "deny"
+      "TMPDIR=*..* mfr-test*": "deny",
+      "*mfr-test *--basetemp*": "deny",
+      "*mfr-test *--rootdir*": "deny",
+      "*mfr-test *cache_dir*": "deny",
+      "*pytest *--basetemp*": "deny",
+      "*pytest *--rootdir*": "deny",
+      "*pytest *cache_dir*": "deny"
     }
   }
 }
