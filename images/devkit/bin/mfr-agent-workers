@@ -8,6 +8,8 @@
     mfr-agent-workers hc ARGS...              hc against the workers' core (read, send, kill, ls, attach)
     mfr-agent-workers review --repo DIR [--into DIR]
                                               fetch a worker repository's branches into a review clone
+    mfr-agent-workers git --repo DIR [--into DIR] {log,show,diff} [ARGS]
+                                              the same fetch, then that git read in the review clone
     mfr-agent-workers observe [NAME | controller/NAME]
                                               view a terminal with OSC, DCS, APC, PM and SOS strings removed
 
@@ -99,6 +101,7 @@ import re
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 
@@ -777,30 +780,64 @@ OBSERVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
 
 
 
-def review(args: argparse.Namespace) -> int:
-    """Fetch the branches of a worker repository into a review clone this user owns."""
-    source = str(args.repo)
-    if not args.repo.is_absolute() or ":" in source:
-        raise Refused("--repo is an absolute path to a worker repository")
-    into = args.into or Path.home() / "review" / args.repo.name
+def _review_git() -> tuple[dict[str, str], Callable[..., subprocess.CompletedProcess[str]]]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"})
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
+                "GIT_PAGER": "cat"})
 
     def git(*git_args: str) -> subprocess.CompletedProcess[str]:
         return run(["git", *REVIEW_GIT, *git_args], env=env)
 
+    return env, git
+
+
+def fetch_review(repo: Path, into: Path | None) -> Path:
+    """Fetch the branches of a worker repository into a review clone this user owns; the clone's path."""
+    source = str(repo)
+    if not repo.is_absolute() or ":" in source:
+        raise Refused("--repo is an absolute path to a worker repository")
+    into = into or Path.home() / "review" / repo.name
+    _, git = _review_git()
     if not (into / ".git").exists() and git("init", "-q", "-b", "review", str(into)).returncode != 0:
         raise Refused("the review clone could not be created")
     fetched = git("-C", str(into), "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules", source,
                   "+refs/heads/*:refs/remotes/worker/*")
     if fetched.returncode != 0:
         raise Refused(f"the fetch from the worker repository failed (exit {fetched.returncode})")
+    return into
+
+
+def review(args: argparse.Namespace) -> int:
+    """Fetch the branches of a worker repository into a review clone this user owns."""
+    into = fetch_review(args.repo, args.into)
+    _, git = _review_git()
     refs = git("-C", str(into), "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes/worker/")
     lines = refs.stdout.splitlines()
     for line in lines:
         print(line)
     print(f"review={into} refs={len(lines)}")
     return 0
+
+
+# git_read: the verbs, and the options refused because they write a file, run a program, read outside
+# the clone or verify a signature with a program the configuration names.
+GIT_READS = ("log", "show", "diff")
+GIT_READ_REFUSED = ("--output", "--ext-diff", "--textconv", "--no-index", "--show-signature",
+                    "--open-files-in-pager", "--exec", "--upload-pack")
+
+
+def git_read(args: argparse.Namespace) -> int:
+    """log, show or diff of a worker repository's branches, in the review clone after a fresh fetch: git
+    never reads the worker repository's configuration, attributes or hooks (they are not in the clone)."""
+    for arg in args.git_argv:
+        if any(arg == option or arg.startswith(option + "=") for option in GIT_READ_REFUSED) or arg == "-O" \
+                or arg.startswith("-O"):
+            raise Refused("git takes log, show or diff and no option that writes a file or runs a program")
+    into = fetch_review(args.repo, args.into)
+    env, _ = _review_git()
+    done = subprocess.run(["git", *REVIEW_GIT, "--no-pager", "-C", str(into), args.verb, "--no-ext-diff",
+                           "--no-textconv", *args.git_argv], env=env, stdin=subprocess.DEVNULL, check=False)
+    return done.returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -829,6 +866,11 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("review", help="fetch a worker repository's branches into a review clone")
     r.add_argument("--repo", type=Path, required=True)
     r.add_argument("--into", type=Path)
+    g = sub.add_parser("git", help="log, show or diff of a worker repository's branches, in its review clone")
+    g.add_argument("--repo", type=Path, required=True)
+    g.add_argument("--into", type=Path)
+    g.add_argument("verb", choices=GIT_READS)
+    g.add_argument("git_argv", nargs=argparse.REMAINDER)
     v = sub.add_parser("supervise", help="internal: the program hc runs for one worker")
     v.add_argument("--limit", type=int, required=True)
     v.add_argument("--grace", type=int, default=GRACE_S)
@@ -841,6 +883,8 @@ def main(argv: list[str] | None = None) -> int:
             return hc_passthrough(args)
         if args.command == "review":
             return review(args)
+        if args.command == "git":
+            return git_read(args)
         if args.command == "observe":
             return observe(args)
         return start(args) if args.command == "start" else collect(args)
