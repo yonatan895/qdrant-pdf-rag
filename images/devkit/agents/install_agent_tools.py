@@ -3,13 +3,15 @@
 
 Runs during the connected-side kit build (images/Containerfile.devkit, stage
 agent-tools) and nowhere else: the air gap never builds the image. For each pin in
-PINS (herdr-core, OpenCode) it
+PINS (herdr-core, OpenCode, ripgrep, fd, jq, ast-grep, uv) it
 
   1. downloads the pin's origin over HTTPS (or, with --archives DIR, reads DIR/<asset>),
-  2. refuses the archive unless its sha256 equals the pin's sha256,
-  3. extracts only the named regular-file members (binary, licence, notices),
+  2. refuses the asset unless its sha256 equals the pin's sha256,
+  3. extracts only the named regular-file members (binaries, licences, notices) from a
+     tar or zip archive, optionally under one top-level directory (archive-dir), or takes
+     a raw asset as the binary itself (format: raw),
   4. refuses any member whose sha256 differs from its pin, or a committed licence
-     text (images/devkit/agents/<tool>-LICENSE) whose sha256 differs,
+     text (images/devkit/agents/<tool>-LICENSE or <tool>-<name>) whose sha256 differs,
   5. checks `<binary> --version` names the pinned version,
 
 and only then moves the verified files into --bin-dir and --license-dir. Any refusal
@@ -25,15 +27,21 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
-# (pin file, installed name, extra links to the installed name)
-PINS = (("herdr-core-pin.txt", "herdr-core", ("hc",)), ("opencode-pin.txt", "opencode", ()))
+# (pin file, installed name, extra links to the installed name). No link may shadow a system
+# command: ast-grep's archive also holds `sg`, which is shadow-utils' sg in the base image.
+PINS = (("herdr-core-pin.txt", "herdr-core", ("hc",)), ("opencode-pin.txt", "opencode", ()),
+        ("rg-pin.txt", "rg", ()), ("fd-pin.txt", "fd", ()), ("jq-pin.txt", "jq", ()),
+        ("ast-grep-pin.txt", "ast-grep", ()), ("uv-pin.txt", "uv", ()))
+FORMATS = ("tar", "zip", "raw")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 CHUNK = 1 << 20
@@ -62,14 +70,33 @@ def read_pin(path: Path) -> dict[str, str]:
     for field in ("sha256", "binary-sha256", "license-sha256", "notices-sha256"):
         if field in fields and not HEX64.fullmatch(fields[field]):
             raise Refused(f"{path.name} {field} is not 64 lowercase hex")
-    for field in ("asset", "binary", "license-member", "notices-member"):
+    for field in ("asset", "binary", "license-member", "notices-member", "archive-dir"):
         if field in fields and not NAME.fullmatch(fields[field]):
             raise Refused(f"{path.name} {field} is not a plain file name")
     if ("notices-member" in fields) != ("notices-sha256" in fields):
         raise Refused(f"{path.name} names notices-member and notices-sha256 together or neither")
+    if fields.setdefault("format", "tar") not in FORMATS:
+        raise Refused(f"{path.name} format is not one of {', '.join(FORMATS)}")
+    for field in ("license-also", "binaries-also"):
+        named_digests(path.name, fields, field)
+    if fields["format"] == "raw" and (
+            fields["binary"] != fields["asset"] or fields["binary-sha256"] != fields["sha256"]
+            or any(f in fields for f in ("archive-dir", "license-member", "notices-member", "binaries-also"))):
+        raise Refused(f"{path.name} raw asset must be the binary itself, with no members")
     if not fields["origin"].startswith("https://") or not fields["origin"].endswith("/" + fields["asset"]):
         raise Refused(f"{path.name} origin is not an https URL that names its asset")
     return fields
+
+
+def named_digests(pin_name: str, fields: dict[str, str], field: str) -> list[tuple[str, str]]:
+    """'NAME=sha256 NAME=sha256' of an optional list field, as pairs; refused unless well formed."""
+    pairs: list[tuple[str, str]] = []
+    for item in fields.get(field, "").split():
+        name, _, digest = item.partition("=")
+        if not NAME.fullmatch(name) or not HEX64.fullmatch(digest) or name in {n for n, _ in pairs}:
+            raise Refused(f"{pin_name} {field} is not a list of NAME=sha256")
+        pairs.append((name, digest))
+    return pairs
 
 
 def sha256_file(path: Path) -> str:
@@ -107,8 +134,11 @@ def download(origin: str, target: Path) -> None:
     raise Refused(f"the download of {target.name} failed ({last})")
 
 
-def extract_member(archive: Path, member: str, target: Path) -> None:
+def extract_member(archive: Path, member: str, target: Path, fmt: str = "tar") -> None:
     """Extract exactly one regular-file member by name, refusing links and duplicates."""
+    if fmt == "zip":
+        _extract_zip_member(archive, member, target)
+        return
     found = None
     with tarfile.open(archive, "r:*") as handle:
         for info in handle:
@@ -125,6 +155,22 @@ def extract_member(archive: Path, member: str, target: Path) -> None:
         raise Refused(f"{archive.name} has no member {member}")
 
 
+def _extract_zip_member(archive: Path, member: str, target: Path) -> None:
+    try:
+        handle = zipfile.ZipFile(archive)
+    except (zipfile.BadZipFile, OSError):
+        raise Refused(f"{archive.name} is not a readable zip archive") from None
+    with handle:
+        infos = [i for i in handle.infolist() if i.filename.removeprefix("./") == member]
+        if not infos:
+            raise Refused(f"{archive.name} has no member {member}")
+        mode = infos[0].external_attr >> 16
+        if len(infos) > 1 or infos[0].is_dir() or (mode and not stat.S_ISREG(mode)):
+            raise Refused(f"{archive.name} holds {member} more than once or not as a regular file")
+        with handle.open(infos[0]) as stream, target.open("wb") as out:
+            shutil.copyfileobj(stream, out, CHUNK)
+
+
 def stage_tool(pins: Path, pin_name: str, installed: str, links: tuple[str, ...], archives: Path | None,
                stage: Path) -> None:
     pin = read_pin(pins / pin_name)
@@ -139,16 +185,32 @@ def stage_tool(pins: Path, pin_name: str, installed: str, links: tuple[str, ...]
             raise Refused(f"{pin['asset']} is missing from the archive directory")
     if sha256_file(archive) != pin["sha256"]:
         raise Refused(f"{pin['asset']} does not match the sha256 in {pin_name}")
+    fmt = pin["format"]
+    prefix = f"{pin['archive-dir']}/" if "archive-dir" in pin else ""
+
+    def extract(member: str, target: Path) -> None:
+        extract_member(archive, prefix + member, target, fmt)
+
     binary = stage / "bin" / installed
     binary.parent.mkdir(parents=True, exist_ok=True)
-    extract_member(archive, pin["binary"], binary)
+    if fmt == "raw":
+        shutil.copyfile(archive, binary)
+    else:
+        extract(pin["binary"], binary)
     if sha256_file(binary) != pin["binary-sha256"]:
         raise Refused(f"{pin['binary']} does not match the binary-sha256 in {pin_name}")
+    extra_binaries = []
+    for name, digest in named_digests(pin_name, pin, "binaries-also"):
+        target = stage / "bin" / name
+        extract(name, target)
+        if sha256_file(target) != digest:
+            raise Refused(f"{name} does not match its digest in the binaries-also of {pin_name}")
+        extra_binaries.append(target)
     licences = stage / "licenses" / installed
     licences.mkdir(parents=True)
     licence = licences / "LICENSE"
     if "license-member" in pin:
-        extract_member(archive, pin["license-member"], licence)
+        extract(pin["license-member"], licence)
     else:
         # No licence in the archive: the pinned upstream text committed beside the pin.
         committed = pins / f"{installed}-LICENSE"
@@ -162,10 +224,23 @@ def stage_tool(pins: Path, pin_name: str, installed: str, links: tuple[str, ...]
         raise Refused(f"{committed.name} does not match the license-sha256 in {pin_name}")
     if "notices-member" in pin:
         notices = licences / pin["notices-member"]
-        extract_member(archive, pin["notices-member"], notices)
+        extract(pin["notices-member"], notices)
         if sha256_file(notices) != pin["notices-sha256"]:
             raise Refused(f"the {installed} notices do not match the notices-sha256 in {pin_name}")
-    binary.chmod(0o755)
+    # Further licence texts (a dual licence's other text), from the archive when the pin takes its
+    # licence from there, else committed beside the pin as <tool>-<name>.
+    for name, digest in named_digests(pin_name, pin, "license-also"):
+        text, committed = licences / name, pins / f"{installed}-{name}"
+        if "license-member" in pin:
+            extract(name, text)
+        elif committed.is_file() and not committed.is_symlink():
+            shutil.copyfile(committed, text)
+        else:
+            raise Refused(f"{committed.name} is missing")
+        if sha256_file(text) != digest or (committed.is_file() and sha256_file(committed) != digest):
+            raise Refused(f"the {installed} licence {name} does not match its digest in the license-also of {pin_name}")
+    for path in (binary, *extra_binaries):
+        path.chmod(0o755)
     for path in licences.iterdir():
         path.chmod(0o644)
     home = work / "home"

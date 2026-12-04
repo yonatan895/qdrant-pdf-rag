@@ -1,0 +1,33 @@
+# ripgrep pin for the dev workspace image (docs/agents-vm.md#search-tools).
+#
+# OpenCode's grep, glob and file-search tools run ripgrep: `rg` on PATH, else
+# ~/.local/share/opencode/bin/rg, else a download of this exact archive from github.com, whose
+# sha256 the pinned OpenCode 2.4.4 embeds (the same value as sha256 below; it appears in the
+# binary's bytes). Without rg on PATH those tools fail in the gap. ripgrep 16.0.0 exists; this pin
+# stays on the version OpenCode was built and tested against.
+#
+# Verification performed 2026-12-04 on the connected host:
+#   gh api repos/BurntSushi/ripgrep/releases/tags/15.2.0 lists the asset with digest
+#   sha256:33e15bcf…149c, equal to the downloaded archive's sha256. tar lists rg, COPYING,
+#   LICENSE-MIT and UNLICENSE under ripgrep-15.2.0-x86_64-unknown-linux-musl/ (with docs and
+#   completions, not installed). rg is a static-pie musl binary; it prints "ripgrep 15.2.0".
+#   Licence: MIT OR Unlicense (COPYING); the image carries all three texts, and rg-LICENSE
+#   (LICENSE-MIT) and rg-UNLICENSE are byte-identical copies of the archive's.
+#
+# The kit build downloads the asset from origin on the connected side only and verifies
+# every digest before it installs anything (images/devkit/agents/install_agent_tools.py, run by
+# images/Containerfile.devkit). Nothing from the asset runs except the binary's --version, after
+# its digest matches.
+
+version: 15.2.0
+asset: ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz
+sha256: 33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
+archive-dir: ripgrep-15.2.0-x86_64-unknown-linux-musl
+binary: rg
+binary-sha256: e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849
+origin: https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz
+license: MIT OR Unlicense
+license-member: LICENSE-MIT
+license-sha256: 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f
+license-also: UNLICENSE=7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c COPYING=01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f
+platforms: linux-amd64 only

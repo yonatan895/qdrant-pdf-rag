@@ -10,7 +10,8 @@
 #     environment, with the two lock files at /opt/devkit/locks/. The wheels themselves
 #     are bind-mounted for the install only, so the image holds no wheelhouse (D-7);
 #   - Task, Helm 4 and oc/kubectl from scripts/tools/*-pin.txt;
-#   - the agent tools (#1172): herdr-core (with an `hc` link) and OpenCode from
+#   - the agent tools (#1172): herdr-core (with an `hc` link), OpenCode, and the agents'
+#     search and inspection tools rg, fd, jq, ast-grep and uv/uvx from
 #     images/devkit/agents/*-pin.txt, downloaded here on the connected side and verified
 #     by install_agent_tools.py before anything is installed; their licence texts under
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file
@@ -81,7 +82,7 @@ RUN --mount=type=bind,source=scripts/tools,target=/opt/devkit-build/scripts/tool
     install -m 0755 /tmp/oc/oc /out/oc; \
     ln -s oc /out/kubectl
 
-# Download and verify herdr-core and OpenCode against images/devkit/agents/*-pin.txt
+# Download and verify the agent tools against images/devkit/agents/*-pin.txt
 # (archive, binary, licence and notices digests, then `--version`), and stage them in
 # /out. Only the verified files leave this stage; the downloads stay behind.
 FROM rpms AS agent-tools
@@ -129,6 +130,8 @@ RUN mkdir -p /work \
 ENV PYTHONDONTWRITEBYTECODE=1
 # OpenCode offline switches for any invocation; mfr-opencode sets them again itself.
 ENV OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
+# uv uses the image's Python and never fetches one (without this, a missing version is downloaded).
+ENV UV_PYTHON_DOWNLOADS=never
 USER 1001
 WORKDIR /work
 CMD ["sleep", "infinity"]

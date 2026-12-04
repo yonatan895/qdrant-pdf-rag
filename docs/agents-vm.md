@@ -32,7 +32,8 @@ this file.
 |---|---|---|
 | herdr-core 0.1.22 | `/usr/local/bin/herdr-core` and the link `hc` (the remote-machine probe looks for `herdr-core`) | `images/devkit/agents/herdr-core-pin.txt`: archive, binary, LICENSE and THIRD-PARTY-NOTICES digests |
 | OpenCode 2.4.4 | `/usr/local/bin/opencode` | `images/devkit/agents/opencode-pin.txt`: archive and binary digests; the licence is the v2.4.4 tag's `LICENSE` (the archive has none), kept as `opencode-LICENSE` |
-| Licence texts | `/usr/share/licenses/herdr-core/` and `/usr/share/licenses/opencode/` | the kit records `kit-tool:herdr-core` and `kit-tool:opencode` ([licensing](licensing.md#dev-kit)) |
+| Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `jq` 1.8.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
+| Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place plugins load from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
@@ -43,6 +44,25 @@ Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The 
 licence or the notices when a digest differs, and checks `--version`, before anything
 is installed. Nothing is piped to a shell, and nothing is downloaded at run time or in
 the gap. A version change is a dedicated pin-bump PR that changes the kit key.
+
+<a id="search-tools"></a>
+### Search tools
+
+OpenCode's grep and glob tools run ripgrep: `rg` on PATH, else
+`~/.local/share/opencode/bin/rg`, else a download of the ripgrep 15.2.0 archive from
+github.com, checked against the digest OpenCode 2.4.4 embeds. Without `rg` on PATH both tools
+return `ripgrep execution failed` and the attempt shows as DNS and TLS to github.com
+(executed in the sandbox: `tests/opencode_search_contracts.py`, host-run). The kit pins that
+same archive (`rg-pin.txt`), so the tools answer offline.
+
+For agents: prefer `rg` over `grep -r`, `fd` over `find` for name searches, `jq` for
+JSON, and `ast-grep run -p '<pattern>' -l python` for structural Python search. `grep`,
+`find`, `sed` and `awk` stay: the gap scripts call them
+(`tests/helpers_devkit_commands.py`; the agents' tools are `AGENT_COMMANDS` there). The
+shell permission profile, not this list, decides which of these a worker may run.
+`uv` is for agents only: no project tooling calls it, and the image sets
+`UV_PYTHON_DOWNLOADS=never`, so it uses the image's Python and fetches none; an install
+without an index fails at once (`UV_OFFLINE=1 uv pip install --no-index …`).
 
 <a id="required-settings"></a>
 ## Required settings

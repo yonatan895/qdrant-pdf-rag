@@ -1,7 +1,7 @@
-"""Dev kit image contracts: every command the gap scripts call is in the built image, and the
-runtime uid cannot change OpenCode's managed config or its kit plugin directory.
+"""Dev kit image contracts: every command the gap scripts call and every agent tool is in the built
+image, and the runtime uid cannot change OpenCode's managed config or its kit plugin directory.
 
-Checks KIT_COMMANDS against the image (test_devkit_kit.py checks the recipe). Needs Docker and
+Checks KIT_COMMANDS and AGENT_COMMANDS against the image (test_devkit_kit.py checks the recipe). Needs Docker and
 MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skips (not a pass).
 Run after changing the kit's RPMs, tools, base or /etc/opencode, or when a gap script calls a new
 command. The plugin-directory check fails on a kit pinned before that directory existed, and the
@@ -18,11 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers_devkit_commands import KIT_COMMANDS
+from tests.helpers_devkit_commands import AGENT_COMMANDS, KIT_COMMANDS
 
 REPO = Path(__file__).resolve().parent.parent
 # The arbitrary non-root UID in group 0 that OpenShift restricted-v2 assigns (devkit.yml).
 SMOKE_USER = "1000770000:0"
+COMMANDS = {**KIT_COMMANDS, **AGENT_COMMANDS}
 
 
 def _image() -> str:
@@ -53,14 +54,14 @@ def resolved(image) -> dict[str, tuple[str, str]]:
         'o=-; case "$p" in /*) o=$(rpm -qf --qf "%{NAME}" "$p" 2>/dev/null) || o=-;; esac; '
         'printf "%s\\t%s\\t%s\\n" "$c" "$p" "$o"; done')
     run = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", SMOKE_USER, image,
-                          "sh", "-c", probe, "sh", *sorted(KIT_COMMANDS)],
+                          "sh", "-c", probe, "sh", *sorted(COMMANDS)],
                          capture_output=True, text=True, timeout=120, check=False)
     assert run.returncode == 0, run.stderr[-2000:]
     out: dict[str, tuple[str, str]] = {}
     for line in run.stdout.splitlines():
         name, path, owner = line.split("\t")
         out[name] = (path, owner)
-    assert set(out) == set(KIT_COMMANDS)
+    assert set(out) == set(COMMANDS)
     return out
 
 
@@ -71,7 +72,7 @@ def test_every_gap_command_is_on_the_kit_images_path(resolved):
 
 def test_each_command_comes_from_its_recorded_provider(resolved):
     wrong = []
-    for name, provider in sorted(KIT_COMMANDS.items()):
+    for name, provider in sorted(COMMANDS.items()):
         path, owner = resolved[name]
         kind, _, detail = provider.partition(":")
         if kind == "rpm":
@@ -85,6 +86,15 @@ def test_each_command_comes_from_its_recorded_provider(resolved):
         if not ok:
             wrong.append(f"{name}: recorded {provider}, image has {path} (rpm {owner})")
     assert wrong == []
+
+
+def test_no_agent_tool_shadows_a_system_command_and_each_runs_offline(image):
+    probe = ('for c in "$@"; do for d in /usr/bin /bin /usr/sbin /opt/app-root/bin; do '
+             '[ -e "$d/$c" ] && echo "shadows $d/$c"; done; "$c" --version >/dev/null 2>&1 || echo "$c fails"; done')
+    run = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", SMOKE_USER, image,
+                          "sh", "-c", probe, "sh", *sorted(AGENT_COMMANDS)],
+                         capture_output=True, text=True, timeout=120, check=False)
+    assert (run.returncode, run.stdout) == (0, ""), run.stdout + run.stderr[-2000:]
 
 
 def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
