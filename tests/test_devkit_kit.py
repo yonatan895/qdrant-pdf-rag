@@ -1535,7 +1535,7 @@ def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_pay
     strip = [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "ms")} for r in records]
     assert strip[0] == {"k": "start", "cwd": str(repo), "branch": "agents/w-one", "head": head,
                         "brief_sha256": _sha((follower["briefs"] / "w-one.md").read_bytes()),
-                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "1"}
+                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "2"}
     tool = lambda phase, call, name, **f: {"k": "tool", "phase": phase, "call": call, "tool": name, **f}
     done = {"status": "completed"}
     assert strip[1:] == [
@@ -1555,9 +1555,146 @@ def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_pay
         tool("before", "call_8", "shell", cmd="curl http://x"),
         tool("after", "call_8", "shell", status="error", cmd="curl http://x", exit=None, out_bytes=None),
         {"k": "step", "tokens_in": 100, "tokens_out": 10, "retry": 0},
-        {"k": "end", "outcome": "succeeded", "head": head, "commits_ahead": None, "dirty_files": None, "retry": 0},
+        {"k": "end", "outcome": "succeeded", "head": head, "commits_ahead": None, "dirty_files": None, "retry": 0,
+         "refusals": 0},
     ]
     assert all(isinstance(r["ms"], int) for r in records if r.get("phase") == "after")
+
+
+REFUSAL_STEPS = PAYLOADS["refusals"]["steps"]
+
+
+def _refusal(call: str, tool: str | None, kind: str, permission: str | None, subject: str | None,
+             pattern: str | None = None) -> dict:
+    record = {"k": "refusal", "call": call, "tool": tool, "kind": kind, "permission": permission,
+              "pattern": pattern, "subject": subject}
+    return {**record, "untrusted": True} if subject is not None else record
+
+
+# The recorded run's refusals: an allowed command and invalid arguments add none.
+RECORDED_REFUSALS = [
+    _refusal("call_3", "shell", "deny", "shell", "git push origin main", pattern="git push*"),
+    _refusal("call_4", "shell", "ask-rejected", "shell", "make build"),
+    _refusal("call_5", "read", "external-directory", "external_directory", "/etc/*"),
+    _refusal("call_6", "write", "policy", "edit", ".opencode/x"),
+    _refusal("call_8", "webfetch", "unavailable", None, None),
+    _refusal("call_11", "write", "external-directory", "external_directory", "/work/home/*"),
+]
+
+
+def _refusals(records: list[dict]) -> list[dict]:
+    return [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n")} for r in records if r["k"] == "refusal"]
+
+
+def test_follower_records_each_refused_call_once_with_its_kind_from_a_recorded_headless_run(follower):
+    out, records, ledger = follower["run"]([_context(), *REFUSAL_STEPS])
+    assert all(r == {**r, "returned": "undefined", "threw": False} for r in out["results"])
+    assert _refusals(records) == RECORDED_REFUSALS
+    assert all(r["s"] == "ses_follower" for r in records if r["k"] == "refusal")
+    # Each refusal follows its call's after record (or, for a tool that never ran, its before record).
+    order = [(r["k"], r.get("call")) for r in records if r["k"] in ("tool", "refusal")]
+    assert order.index(("refusal", "call_3")) == order.index(("tool", "call_3")) + 2
+    assert records[-1]["k"] == "end" and records[-1]["refusals"] == len(RECORDED_REFUSALS)
+    raw = ledger.read_text()
+    for absent in ('"rules"', "hostname", "non-interactive", "Blocked by", "example.invalid"):
+        assert absent not in raw, absent
+
+
+def _moved(steps: list[dict], match, after) -> list[dict]:
+    """steps with the first step matching `match` moved to just after the first step matching `after`."""
+    out = list(steps)
+    step = out.pop(next(i for i, s in enumerate(out) if match(s)))
+    out.insert(next(i for i, s in enumerate(out) if after(s)) + 1, step)
+    return out
+
+
+def _is(kind: str, call: str):
+    def match(step: dict) -> bool:
+        if "hook" in step:
+            return step["hook"] == kind and step["payload"]["id"] == call
+        data = step["event"]["data"]
+        return step["event"]["type"] == kind and call in (data.get("id"), (data.get("source") or {}).get("id"))
+    return match
+
+
+def test_follower_records_a_refusal_once_whatever_order_its_events_arrive_in(follower):
+    # permission.asked delivered after the after hook (events lag hooks), and a failed event delivered twice.
+    late = _moved(REFUSAL_STEPS, _is("permission.asked", "call_5"), _is("tool.execute.after", "call_5"))
+    again = [s for s in REFUSAL_STEPS if _is("session.tool.failed", "call_3")(s)]
+    late = _moved(late + again, _is("session.tool.failed", "call_3"), _is("session.tool.failed", "call_4"))
+    _, records, ledger = follower["run"]([_context(), *late])
+    assert _refusals(records) == [RECORDED_REFUSALS[1], RECORDED_REFUSALS[0], *RECORDED_REFUSALS[2:]]
+    ledger.unlink()
+    # No session.tool.failed events at all (the stream stopped): the end writes the permission refusals
+    # once, before itself; a disabled tool is known only from its failed event.
+    quiet = [s for s in REFUSAL_STEPS if not ("event" in s and s["event"]["type"] == "session.tool.failed")]
+    _, records, _ = follower["run"]([_context(), *quiet])
+    assert _refusals(records) == [r for r in RECORDED_REFUSALS if r["kind"] != "unavailable"]
+    assert records[-1]["k"] == "end" and records[-1]["refusals"] == len(RECORDED_REFUSALS) - 1
+    assert [r["k"] for r in records[-6:]] == ["refusal"] * 5 + ["end"]
+
+
+def test_follower_refusal_subject_is_cut_at_300_characters_and_never_holds_contents(follower):
+    long = "git push " + "x" * 400
+    steps = []
+    for step in REFUSAL_STEPS:
+        step = json.loads(json.dumps(step))
+        if "hook" in step and step["payload"]["id"] == "call_3":
+            step["payload"]["input"]["command"] = long
+            if step["hook"] == "tool.execute.after":
+                step["payload"]["error"]["error"]["resources"] = [long]
+        if "hook" in step and step["payload"]["id"] == "call_6":
+            step["payload"]["input"]["content"] = "CONTENT-MARKER"
+        if "hook" in step and step["payload"]["id"] == "call_5":
+            step["payload"]["input"]["path"] = "/run/secrets/mfr-dev-litellm"
+        steps.append(step)
+    _, records, ledger = follower["run"]([_context(), *steps])
+    by_call = {r["call"]: r for r in records if r["k"] == "refusal"}
+    assert by_call["call_3"]["subject"] == long[:300] and by_call["call_3"]["cut"] is True
+    assert by_call["call_3"]["pattern"] == "git push*"
+    raw = ledger.read_text()
+    assert "CONTENT-MARKER" not in raw and "mfr-dev-litellm" not in raw
+
+
+def test_follower_refusals_lose_records_not_the_run_when_the_ledger_is_unwritable(follower):
+    out, records, _ = follower["run"]([_context(), *REFUSAL_STEPS], fs="throw")
+    assert (out["setup"], out["cleanup"]) == ("ok", "ok")
+    assert all((r["returned"], r["threw"]) == ("undefined", False) for r in out["results"]) and records == []
+
+
+def test_follower_records_a_reused_call_id_once_per_call(follower):
+    # A provider may reuse a tool call id across steps: each refused call still gets its record.
+    call_3 = [s for s in REFUSAL_STEPS if "hook" in s and s["payload"]["id"] == "call_3"
+              or "event" in s and s["event"]["data"].get("id") == "call_3"]
+    _, records, _ = follower["run"]([_context(), *call_3, *call_3, PAYLOADS["refusals"]["steps"][-1]])
+    assert _refusals(records) == [RECORDED_REFUSALS[0]] * 2 and records[-1]["refusals"] == 2
+
+
+@pytest.mark.parametrize(("rules", "resources", "pattern"), [
+    ([{"action": "shell", "resource": "git push*", "effect": "deny"}], ["git push"], "git push*"),
+    # Last match wins: a later allow overrides an earlier deny.
+    ([{"action": "shell", "resource": "rm *", "effect": "deny"},
+      {"action": "shell", "resource": "rm *", "effect": "allow"}], ["rm x"], None),
+    # A trailing " *" also matches the bare command; ? is one character.
+    ([{"action": "shell", "resource": "gh *", "effect": "deny"}], ["gh"], "gh *"),
+    ([{"action": "*", "resource": "c?rl*", "effect": "deny"}], ["curl x"], "c?rl*"),
+    # Compound commands: the first resource a deny matched.
+    ([{"action": "shell", "resource": "*", "effect": "allow"},
+      {"action": "shell", "resource": "git push*", "effect": "deny"}], ["echo a", "git push origin main"],
+     "git push*"),
+    ([{"action": "shell", "resource": "a.b(c)", "effect": "deny"}], ["aXb(c)"], None),
+], ids=["deny", "last-match", "bare-command", "any-action", "compound", "literal-regex-characters"])
+def test_follower_names_the_deny_rule_as_opencode_matches_it(follower, rules, resources, pattern):
+    steps = [{"hook": "tool.execute.before", "payload": {"tool": "shell", "sessionID": "ses_follower", "id": "c1",
+                                                          "input": {"command": " && ".join(resources)}}},
+             {"hook": "tool.execute.after", "payload": {
+                 "tool": "shell", "sessionID": "ses_follower", "id": "c1", "input": {"command": " && ".join(resources)},
+                 "status": "error", "error": {"_tag": "Tool.Error", "error": {
+                     "_tag": "Permission.BlockedError", "rules": rules, "permission": "shell", "resources": resources}}}},
+             {"event": {"type": "session.tool.failed", "data": {
+                 "sessionID": "ses_follower", "id": "c1", "error": {"type": "permission.rejected"}}}}]
+    _, records, _ = follower["run"](steps)
+    assert [(r["kind"], r["pattern"]) for r in records if r["k"] == "refusal"] == [("deny", pattern)]
 
 
 def test_follower_never_records_contents_output_prompts_env_values_or_outside_paths(follower):

@@ -184,6 +184,82 @@ hc server stop > /dev/null
 """
 
 
+# One call per refusal kind a headless worker meets, between allowed calls (docs/agents-vm.md#follower-plugin).
+REFUSING = [{"tool": "shell", "args": {"command": "git status"}},
+            {"tool": "shell", "args": {"command": "git push origin main"}},
+            {"tool": "shell", "args": {"command": "make build"}},
+            {"tool": "read", "args": {"path": "/etc/hostname"}},
+            {"tool": "edit", "args": {"path": ".opencode/x", "oldString": "hello", "newString": "bye"}},
+            {"tool": "write", "args": {"path": ".opencode/y", "content": "CONTENT-MARKER"}},
+            {"tool": "webfetch", "args": {"url": "http://example.invalid/"}},
+            {"tool": "read", "args": {"path": "missing.txt"}},  # fails, but nothing refused it
+            {"tool": "shell", "args": {"command": "echo ok"}}]
+
+
+def _refusing(binary: Path, root: Path, **kw) -> oc.Sandbox:
+    sb, _ = _worker(binary, root, **kw)
+    mode = json.loads(sb.host("/work/stub-mode.json").read_text(encoding="utf-8"))
+    sb.write_json("/work/stub-mode.json", {**mode, "script": REFUSING})
+    (sb.repo / ".opencode").mkdir()
+    (sb.repo / ".opencode/x").write_text("hello\n", encoding="utf-8")
+    return sb
+
+
+def test_every_refused_call_writes_one_refusal_record_and_the_end_counts_them(binary, tmp_path):
+    sb = _refusing(binary, tmp_path)
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    ledger = _ledger(sb)
+    calls = {r["call"]: r["tool"] for r in ledger if r["k"] == "tool" and r["phase"] == "before"}
+    order = list(calls)
+    refusals = [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "k", "call")}
+                | {"at": order.index(r["call"])} for r in ledger if r["k"] == "refusal"]
+    untrusted = {"untrusted": True}
+    assert refusals == [
+        {"at": 1, "tool": "shell", "kind": "deny", "permission": "shell", "pattern": "git push*",
+         "subject": "git push origin main", **untrusted},
+        {"at": 2, "tool": "shell", "kind": "ask-rejected", "permission": "shell", "pattern": None,
+         "subject": "make build", **untrusted},
+        {"at": 3, "tool": "read", "kind": "external-directory", "permission": "external_directory", "pattern": None,
+         "subject": "/etc/*", **untrusted},
+        {"at": 4, "tool": "edit", "kind": "policy", "permission": "edit", "pattern": None, "subject": ".opencode/x",
+         **untrusted},
+        {"at": 5, "tool": "write", "kind": "policy", "permission": "edit", "pattern": None, "subject": ".opencode/y",
+         **untrusted},
+        {"at": 6, "tool": "webfetch", "kind": "unavailable", "permission": None, "pattern": None, "subject": None},
+    ], refusals
+    # The allowed git status and echo, and the read of a missing file: no refusal.
+    assert [calls[c] for c in order] == [s["tool"] for s in REFUSING]
+    missing = next(r for r in ledger if r["k"] == "tool" and r["phase"] == "after" and r["call"] == order[7])
+    assert (missing["tool"], missing["status"], missing["path"]) == ("read", "error", "missing.txt")
+    end = ledger[-1]
+    assert (end["k"], end["outcome"], end["refusals"]) == ("end", "succeeded", 6)
+    raw = (sb.work / ".mfr/ledger/w-1.jsonl").read_text(encoding="utf-8")
+    for absent in ("CONTENT-MARKER", "hostname", "example.invalid", '"rules"', "non-interactive"):
+        assert absent not in raw, absent
+
+
+def test_the_follower_changes_no_refusal_and_an_unwritable_ledger_changes_no_outcome(binary, tmp_path):
+    # The same script with the plugin, with the plugin and a read-only ledger directory, and without it:
+    # every call gets the same result, and the refused edit and write change nothing.
+    outcomes = {}
+    for name, kw in (("plugin", {}), ("read-only", {"env": {"MFR_LEDGER_DIR": "/etc/opencode/ledger"}}),
+                     ("no-plugin", {})):
+        sb = _refusing(binary, tmp_path / name, **kw)
+        if name == "read-only":
+            (sb.root / "etc-opencode/ledger").mkdir()
+        if name == "no-plugin":
+            (sb.root / "etc-opencode/plugins/mfr-follower.js").unlink()
+        result = sb.run(LAUNCH.format(name="w-1"))
+        assert result.rc == 0, result.output
+        assert (sb.repo / ".opencode/x").read_text(encoding="utf-8") == "hello\n"
+        assert not (sb.repo / ".opencode/y").exists()
+        outcomes[name] = result.tool_results()
+    assert len(outcomes["plugin"]) == len(REFUSING)
+    assert outcomes["plugin"] == outcomes["read-only"] == outcomes["no-plugin"]
+    assert not list((tmp_path / "read-only/sb/etc-opencode/ledger").iterdir())
+
+
 def test_hc_runs_the_launch_line_with_its_labels_and_reports_the_exit(binary, hc_binary, tmp_path):
     """The launch line of mfr-agent-workers, time-limit supervisor included, under the pinned hc. hc names
     the agent after the program it started (the supervisor's interpreter, python3 here; mfr-opencode when
