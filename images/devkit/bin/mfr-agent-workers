@@ -1534,7 +1534,7 @@ class Pruner:
                     base = record.get("base")
                     known = isinstance(base, str) and COMMIT.fullmatch(base) and run(
                         ["git", "-C", str(self.repo), "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0
-                    done = run(["git", "-C", str(tree), "bundle", "create", "--quiet", str(staging / "commits.bundle"),
+                    done = run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
                                 f"refs/heads/{record['branch']}", *([f"^{base}"] if known else [])])
                     if done.returncode != 0:
                         raise incomplete
@@ -1557,7 +1557,8 @@ class Pruner:
     def holds_commits(self, archive: Path, record: dict) -> bool:
         """Whether archive keeps the commits of the record's HEAD: none beyond its base, or a commits.bundle
         that is a regular non-empty file, that git bundle verify accepts here, and whose one ref is the
-        branch at that HEAD (verify alone accepts a bundle cut short inside its pack)."""
+        branch at that HEAD. Neither check reads the pack, so a bundle cut short inside it passes: the
+        exit code of git bundle create is what guards the pack."""
         if self.under_base(record):
             return True
         head, bundle = record.get("head"), archive / "commits.bundle"
