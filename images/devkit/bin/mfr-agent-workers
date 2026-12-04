@@ -61,7 +61,10 @@ one line per worker, ending in `decisions=current|stale|absent`: the hash in the
 meta file against the file now (found through the same --repo and --worktrees as start;
 a missing or malformed meta file is stale while a decisions file exists). A worker
 stopped at its time limit (exit 124 and the supervisor's line in its log) gets
-`stopped=time-limit` on its line. It exits 0 only when every worker ended by exiting 0,
+`stopped=time-limit` on its line. Each line also names the worker's open advisor notes,
+`notes=<n>` and `notes_file=/work/.mfr/notes/<name>.md` (`notes=unknown` while the advisor is
+off or down, which the summary reports as `advisor=absent`; docs/agents-vm.md#advisor).
+It exits 0 only when every worker ended by exiting 0,
 and with --strict-decisions only when none is stale either. The workers keep running if
 this process, its terminal or the viewer goes away; collect again from any shell.
 Messages are fixed text plus ids, exit codes and the limit.
@@ -107,6 +110,7 @@ TIME_LIMIT_ENV = "MFR_AGENT_TIME_LIMIT_S"
 GRACE_S = 10  # between SIGTERM and SIGKILL at the limit
 TIME_LIMIT_RC = 124
 TIME_LIMIT_LINE = "mfr-agent-workers: worker stopped at its time limit of {limit} s (worker rc {rc})"
+NOTES_DIR = "/work/.mfr/notes"  # the advisor's notes, mounted read-only (docs/agents-vm.md#advisor)
 
 
 class Refused(Exception):
@@ -452,6 +456,16 @@ def start(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def open_notes(name: str) -> str:
+    """The worker's open advisor notes as mfr-notes counts them, or "unknown" (advisor off or down)."""
+    try:
+        done = run([os.environ.get("MFR_NOTES_BIN") or "mfr-notes", "list", "--worker", name, "--count"], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    count = done.stdout.strip()
+    return count if done.returncode == 0 and count.isdecimal() else "unknown"
+
+
 def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
     logs = args.logs.resolve()
@@ -461,6 +475,8 @@ def collect(args: argparse.Namespace) -> int:
         briefs = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve() / ".briefs"
     bad = stale = 0
     problem = ""
+    notes_dir = os.environ.get("MFR_NOTES_DIR") or NOTES_DIR
+    advisor = "absent"
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
         waited = run([hc(), "wait", name, "--timeout", str(args.timeout), "--json"])
@@ -487,13 +503,15 @@ def collect(args: argparse.Namespace) -> int:
         except OSError:
             problem, decided = "is unreadable", "stale"
         stale += decided == "stale"
+        notes = open_notes(name)
+        advisor = "present" if notes != "unknown" else advisor
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
               f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')} "
-              f"decisions={decided}")
+              f"notes={notes} notes_file={notes_dir}/{name}.md decisions={decided}")
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
               file=sys.stderr)
-    print(f"workers={len(work)} failures={bad} stale-decisions={stale}")
+    print(f"workers={len(work)} failures={bad} stale-decisions={stale} advisor={advisor}")
     return 1 if bad or (stale and args.strict_decisions) else 0
 
 
