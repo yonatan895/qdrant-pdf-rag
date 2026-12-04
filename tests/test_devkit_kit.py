@@ -2555,6 +2555,69 @@ def test_a_second_start_with_the_same_name_leaves_the_first_workers_brief_alone(
     assert ok.returncode == 0, ok.stdout + ok.stderr
 
 
+# git as start runs it, holding each start at the resolution of its base, after its "already started" check,
+# until six starts are there (at most 10 s): every start has passed that check before any writes.
+SAME_NAME_BARRIER = """#!/bin/sh
+case "$*" in *"^{{commit}}"*)
+  : > "{ready}/$PPID"
+  n=0
+  while [ ! -e "{go}" ] && [ "$(ls "{ready}" | wc -l)" -lt 6 ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
+  : > "{go}";;
+esac
+exec {git} "$@"
+"""
+
+
+def test_starts_of_one_name_at_once_start_it_once_and_the_others_touch_nothing(workers_repo):
+    ctx = workers_repo
+    tmp = ctx["tmp"]
+    ready, go, shim = tmp / "ready", tmp / "go", tmp / "barrier"
+    ready.mkdir()
+    shim.mkdir()
+    (shim / "git").write_text(SAME_NAME_BARRIER.format(ready=ready, go=go, git=shutil.which("git")))
+    (shim / "git").chmod(0o755)
+    env = {**ctx["env"], "PATH": f"{shim}:{ctx['env']['PATH']}"}
+    procs = []
+    try:
+        for k in range(6):
+            tasks = tmp / f"tasks-{k}.txt"
+            tasks.write_text(f"same\tvariant {k}\n")
+            with (tmp / f"start-{k}.err").open("w") as err:
+                procs.append(subprocess.Popen(
+                    [sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"), "start",
+                     "--repo", str(ctx["repo"]), "--tasks", str(tasks)],
+                    env=env, cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err))
+        codes = [proc.wait(timeout=60) for proc in procs]
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    assert len(list(ready.iterdir())) == 6  # every start passed its check before any went on
+    refusal = "mfr-agent-workers: worker w-same was already started here; use another --prefix or id\n"
+    assert sorted(codes) == [0] + [2] * 5, codes
+    winner = codes.index(0)
+    assert [(tmp / f"start-{k}.err").read_text() for k, code in enumerate(codes) if code] == [refusal] * 5
+    # The one started worker keeps everything its start wrote: the losers removed nothing of it.
+    briefs = tmp / "agent-worktrees/.briefs"
+    assert sorted(p.name for p in briefs.iterdir() if p.name != "queue") == ["w-same.json", "w-same.md",
+                                                                             "w-same.meta.json"]
+    assert (briefs / "w-same.md").read_text() == f"TASK BRIEF\n\nvariant {winner}\n"
+    assert json.loads((briefs / "w-same.json").read_text())["instructions"] == [str(briefs / "w-same.md")]
+    base = _git(ctx["repo"], "rev-parse", "HEAD").strip()
+    assert json.loads((briefs / "w-same.meta.json").read_text())["base"] == base
+    assert (tmp / "agent-worktrees/w-same").is_dir()
+    assert _git(ctx["repo"], "rev-parse", "--verify", "agents/w-same").strip() == base
+    assert len([line for line in ctx["log"].read_text().splitlines() if line.startswith("run ")]) == 1
+    # The next ordinary starts: the name stays refused, and another name starts.
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(tmp / "tasks-0.txt"))
+    assert (again.returncode, again.stderr) == (2, refusal)
+    ctx["tasks"].write_text("other\tAnother\n")
+    other = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert other.returncode == 0, other.stdout + other.stderr
+    assert (tmp / "agent-worktrees/w-other").is_dir()
+
+
 def test_a_failed_warm_up_starts_no_worker(workers_repo):
     ctx = workers_repo
     ctx["env"]["WARM_RC"] = "1"
@@ -3972,6 +4035,38 @@ def test_prune_clears_what_a_killed_start_left_and_the_name_starts_again(pruning
     again = _workers(ctx, *start)
     assert again.returncode == 0, again.stdout + again.stderr
     assert (ctx["worktrees"] / "w-ghost").is_dir()
+
+
+# The script as _workers runs it, SIGKILLed as it begins to write the file named KILL_AT.
+KILLED_AT_WRITE = (
+    "import os, pathlib, signal\n"
+    "_write = pathlib.Path.write_text\n"
+    "def _write_or_die(self, *args, **kwargs):\n"
+    "    if self.name == os.environ['KILL_AT']:\n"
+    "        os.kill(os.getpid(), signal.SIGKILL)\n"
+    "    return _write(self, *args, **kwargs)\n"
+    "pathlib.Path.write_text = _write_or_die\n") + DISK_HARNESS
+
+
+@pytest.mark.parametrize("step", ["w-ghost.md", "w-ghost.json"])
+def test_a_start_killed_while_it_writes_a_brief_leaves_a_name_the_next_prune_frees(pruning, step):
+    ctx = pruning
+    ctx["tasks"].write_text("ghost\tGhost\n")
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    killed = subprocess.run([sys.executable, "-c", KILLED_AT_WRITE, str(REPO / "images/devkit/bin/mfr-agent-workers"),
+                             *start], env={**ctx["env"], "KILL_AT": step}, cwd=ctx["tmp"], capture_output=True,
+                            stdin=subprocess.DEVNULL, check=False)
+    assert killed.returncode == -signal.SIGKILL
+    assert not (ctx["worktrees"] / "w-ghost").exists()
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not [line for line in done.stdout.splitlines() if line.startswith("worker=w-ghost ")
+                and not line.startswith("worker=w-ghost pruned=yes proof=no-worktree ")]
+    assert not list(ctx["briefs"].glob("w-ghost.*"))
+    again = _workers(ctx, *start)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["worktrees"] / "w-ghost").is_dir()
+    assert (ctx["briefs"] / "w-ghost.md").read_text().endswith("TASK BRIEF\n\nGhost\n")
 
 
 def test_compact_shrinks_the_database_only_when_asked(pruning):
