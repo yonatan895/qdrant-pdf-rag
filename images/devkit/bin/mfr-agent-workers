@@ -935,6 +935,30 @@ def link_task_runner(worktree: Path, runner: Path | None) -> bool:
     return True
 
 
+def gitlab_allows(repo: Path, name: str, base: str) -> bool:
+    """Whether a worker of this name from base could push: GitLab holds no agents/<name> at commits base
+    lacks. Judged from the tracking ref; when that ref says no, GitLab is asked again (the ref of a branch
+    GitLab deleted after a merge or a closed draft stays behind): a fresh fetch moves the ref, and a fetch
+    GitLab refuses while it answers for main means the branch is gone, so the ref goes."""
+    tracking = f"refs/remotes/origin/agents/{name}"
+
+    def holds_more() -> str | None:
+        sha = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", tracking)
+        if sha is None or run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, base]).returncode == 0:
+            return None
+        return sha
+
+    if holds_more() is None:
+        return True
+    gitlab = GitLab()
+    if isinstance(gitlab.call(repo, "fetch", "--ref", f"agents/{name}"), dict):
+        return holds_more() is None
+    stale = holds_more()
+    if stale is None or not isinstance(gitlab.call(repo, "fetch", "--ref", "main"), dict):
+        return False
+    return run(["git", "-C", str(repo), "update-ref", "-d", tracking, stale]).returncode == 0
+
+
 def start(args: argparse.Namespace) -> int:
     if workers_socket() is not None:
         return forward_start(args)
@@ -965,9 +989,7 @@ def start(args: argparse.Namespace) -> int:
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
         # A pruned name whose branch GitLab still holds: the broker pushes fast-forward only, so a new
         # worker of that name could never push unless its base already holds that branch.
-        remote = run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/agents/{name}"])
-        if remote.returncode == 0 and run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
-                                           remote.stdout.strip(), args.base]).returncode != 0:
+        if not gitlab_allows(repo, name, args.base):
             raise Refused(f"agents/{name} on GitLab holds commits --base lacks, so worker {name} could never "
                           "push; use another --prefix or id")
     exclude_scratch(repo)

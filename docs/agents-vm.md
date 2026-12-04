@@ -833,7 +833,11 @@ decides each worker that has a meta record from evidence only:
   except while GitLab still holds `agents/<name>` at commits the new `--base` lacks: the
   broker pushes fast-forward only, so `start` refuses that name (`agents/<name> on GitLab
   holds commits --base lacks, so worker <name> could never push; use another --prefix or
-  id`), judged from `refs/remotes/origin/agents/<name>` as the last `mfr-gitlab` fetch left it.
+  id`), judged from `refs/remotes/origin/agents/<name>`. When that ref holds commits `--base`
+  lacks, `start` asks GitLab again (`mfr-gitlab fetch --ref agents/<name>`): a fresh answer
+  moves the ref, and a refused fetch while `fetch --ref main` answers means GitLab deleted the
+  branch (after a merge or a closed draft), so the stale ref goes and the name starts. While
+  GitLab cannot be asked the refusal stands. Each such fetch is one of the broker's reads.
 - **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
   tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
   `commits.bundle` (the branch from its base, or the whole branch when the meta record names no

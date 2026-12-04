@@ -3857,7 +3857,6 @@ def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning
     assert not (ctx["briefs"] / f"{name}.meta.json").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="start judges a pruned name by a tracking ref nothing clears")
 def test_a_pruned_name_starts_again_once_gitlab_no_longer_holds_its_branch(pruning):
     ctx = pruning
     repo, bare = ctx["repo"], ctx["bare"]
