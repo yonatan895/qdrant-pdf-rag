@@ -4253,8 +4253,8 @@ def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_co
     ctx = start_host
     assert vm.main(["start", "--site-env", str(ctx["site"])]) == 0
     runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run -d")]
-    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-advisor",
-                                                                        "mfr-agents", "mfr-controller"]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == [
+        "mfr-gitlab-broker", "mfr-advisor-llm", "mfr-advisor", "mfr-agents", "mfr-controller"]
     ctx["log"].unlink()
     # One negative control answers: the fence is not in force for this uid (not
     # installed, removed, or another user), so no container starts.
@@ -4643,13 +4643,13 @@ def test_the_no_userns_profile_comes_from_the_vms_own_default_and_an_etc_overrid
 
 
 def test_every_container_start_runs_carries_the_no_userns_profile(start_host):
-    """The two image probes and the four containers: none can create a user namespace
+    """The three image probes and the five containers: none can create a user namespace
     (agents_vm_controller_contracts.py proves it under rootless Podman)."""
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     side = vm.load_site(start_host["site"]).side
     no_userns = f"--security-opt=seccomp={side / 'seccomp-no-userns.json'}"
     runs = [line.split() for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
-    assert len(runs) == 6 and all(no_userns in run for run in runs)
+    assert len(runs) == 8 and all(no_userns in run for run in runs)
     assert json.loads((side / "seccomp-no-userns.json").read_text())["syscalls"][2:] == GATED
     site = vm.load_site(start_host["site"])
     for argv in (vm.run_args(site), vm.controller_args(site), vm.broker_args(site), vm.advisor_args(site, []),
@@ -4767,10 +4767,11 @@ def test_start_runs_the_broker_first_and_the_worker_container_without_the_token(
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     lines = start_host["log"].read_text().splitlines()
     probe = [line for line in lines if line.startswith("podman run --rm")]
-    assert len(probe) == 2 and all("--network=none" in p for p in probe)
+    assert len(probe) == 3 and all("--network=none" in p for p in probe)
     assert "command -v mfr-gitlab-broker" in probe[0] and "command -v mfr-advisor" in probe[1]
+    assert "command -v mfr-advisor-llm" in probe[2]
     runs = [line for line in lines if line.startswith("podman run -d")]
-    broker, _advisor, agents, controller = runs
+    broker, _relay, _advisor, agents, controller = runs
     assert "--secret=mfr-gitlab-credentials" in broker and "mfr-gitlab" not in agents.replace("--name mfr-agents", "")
     assert "GIT_CONFIG" not in agents and "credential" not in agents
     # The controller holds no GitLab token either; it reaches the broker through the socket.
@@ -4784,7 +4785,8 @@ def test_start_without_the_gitlab_secret_runs_the_agents_alone_and_says_so(start
     monkeypatch.setenv("FAKE_NO_GITLAB_SECRET", "1")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
-    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor", "mfr-agents", "mfr-controller"]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor-llm", "mfr-advisor", "mfr-agents",
+                                                                        "mfr-controller"]
     assert not [line for line in runs if "mfr-gitlab-credentials" in line]
     assert capsys.readouterr().err == (
         "agents-vm: the Podman secret mfr-gitlab-credentials does not exist: the GitLab broker does not start "
@@ -4878,10 +4880,10 @@ def test_start_mounts_a_readable_gitlab_ca_into_the_broker(start_host, tmp_path)
     ca.write_text("pem\n")
     start_host["site"].write_text(start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
-    broker, advisor, agents, controller = [line for line in start_host["log"].read_text().splitlines()
-                                           if line.startswith("podman run -d")]
+    broker, relay, advisor, agents, controller = [line for line in start_host["log"].read_text().splitlines()
+                                                  if line.startswith("podman run -d")]
     assert f"--volume={ca}:/etc/mfr-broker/gitlab-ca.pem:ro,z" in broker
-    assert "gitlab-ca" not in agents and "gitlab-ca" not in advisor and "gitlab-ca" not in controller
+    assert not [line for line in (relay, advisor, agents, controller) if "gitlab-ca" in line]
 
 
 @pytest.mark.parametrize("requested, expected", [
@@ -6130,7 +6132,9 @@ def test_without_a_running_relay_the_model_stage_writes_nothing_and_holds_up_not
     assert done.returncode == 0 and time.monotonic() - began < 30
     assert [n["check"] for n in world.notes_list()] == ["C8"]
     assert list((spool / "req").iterdir()) == []
-    assert json.loads((world.state / "state.json").read_text())["model_failures"] == 1
+    # As after a failed connection: no call counted, the review stays queued behind a backoff.
+    state = json.loads((world.state / "state.json").read_text())
+    assert state["model_calls"] == [] and "w-1" in state["model_due"] and state["counts"]["throttled"] == 1
 
 
 def _relay_cfg(tmp_path, url, **extra):
@@ -6829,7 +6833,11 @@ def test_the_model_relay_alone_holds_the_key_and_mounts_only_the_spool(tmp_path)
                                                                    "mfr-advisor"]
     unkeyed = vm.side_containers(site, False, relay_secret=False)
     assert [name for name, _ in unkeyed] == ["mfr-advisor"] and "--env=MFR_ADVISOR_MODEL=off" in unkeyed[0][1]
-    assert [name for name, _ in vm.side_containers(vm.load_site(_site(tmp_path)), False)] == ["mfr-advisor"]
+    # The model stage is on by default; off, the advisor runs alone.
+    assert [name for name, _ in vm.side_containers(vm.load_site(_site(tmp_path)), False)] == ["mfr-advisor-llm",
+                                                                                             "mfr-advisor"]
+    off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="off"))
+    assert [name for name, _ in vm.side_containers(off, False)] == ["mfr-advisor"]
 
 
 def test_start_with_the_model_stage_runs_the_relay_before_the_advisor_or_says_the_stage_is_unconfigured(

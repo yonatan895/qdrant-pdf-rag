@@ -796,7 +796,7 @@ spec = importlib.util.spec_from_loader("adv", loader)
 adv = importlib.util.module_from_spec(spec)
 loader.exec_module(adv)
 cfg = adv.Config()
-out["answer"] = adv.call_model(cfg, "parser-roundtrip")
+out["answer"] = adv.call_model(cfg, "system", "parser-roundtrip")
 print(json.dumps(out))
 """
 
@@ -887,7 +887,7 @@ def test_the_advisor_parser_has_no_network_or_key_and_only_the_relay_reaches_the
         assert result["gateway"] == "refused" and result["other"] == "refused", result
         assert result["secrets"] == [] and result["key_in_env"] is False, result
         assert result["interfaces"] == ["lo"], result
-        assert result["answer"] == {"notes": []}, result
+        assert result["answer"] == ["ok", {"notes": []}], result
         hits = _stub_hits(gateway)
         assert len(hits) == 1 and hits[0]["path"] == "/v1/chat/completions"
         assert hits[0]["auth"] == f"Bearer {key_value}"
