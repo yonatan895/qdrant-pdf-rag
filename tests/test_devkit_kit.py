@@ -2880,12 +2880,16 @@ def test_collect_lists_workers_whose_branches_change_the_same_file(workers_repo,
                 "workers=3 failures=0 stale-decisions=0 advisor=absent"]
     here = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
                     "--repo", str(ctx["repo"]))
-    assert here.stdout.splitlines()[-3:] == expected, here.stdout + here.stderr
+
+    def listed(out):  # the disk report (its own test) sits between the overlaps and the summary
+        return [line for line in out.splitlines() if not line.startswith(("disk", "hint:"))]
+
+    assert listed(here.stdout)[-3:] == expected, here.stdout + here.stderr
     # From the controller: through the review clone, never git in the workers' repository.
     ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
     controller = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
                           "--repo", str(ctx["repo"]))
-    assert controller.stdout.splitlines()[-3:] == expected, controller.stdout + controller.stderr
+    assert listed(controller.stdout)[-3:] == expected, controller.stdout + controller.stderr
     clone = ctx["tmp"] / "home/review/repo"
     assert "refs/remotes/worker/agents/w-a" in _git(clone, "for-each-ref", "--format=%(refname)")
     # A worker whose base is not recorded is left out of the comparison, and the count says so.
@@ -2894,7 +2898,7 @@ def test_collect_lists_workers_whose_branches_change_the_same_file(workers_repo,
     ctx["env"].pop("MFR_WORKERS_HC_SOCKET")
     partial = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
                        "--worktrees", str(ctx["tmp"] / "agent-worktrees"))
-    assert partial.stdout.splitlines()[-2] == "overlaps=0 compared=2", partial.stdout + partial.stderr
+    assert listed(partial.stdout)[-2] == "overlaps=0 compared=2", partial.stdout + partial.stderr
     # Without --repo or --worktrees nothing is listed, and the summary stays last.
     bare = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"))
     assert not [line for line in bare.stdout.splitlines() if line.startswith("overlap")]
@@ -3269,19 +3273,19 @@ def test_collect_reports_the_worktrees_disk_use_and_hints_at_prune_past_its_soft
     collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"), "--repo", str(ctx["repo"]))
     ctx["env"]["TEST_DISK_GIB"] = "300,400"
     lines = _workers(ctx, *collect).stdout.splitlines()
-    # The worker lines and the summary are as before; the disk line comes between them.
-    assert lines[2:] == ["disk_free_gib=300.0 disk_used_pct=25 worktrees=2 worktrees_gib=0.0",
+    # The worker lines, the overlaps and the summary are as before; the disk line comes before the summary.
+    assert lines[2:] == ["overlaps=0 compared=2", "disk_free_gib=300.0 disk_used_pct=25 worktrees=2 worktrees_gib=0.0",
                          "workers=2 failures=1 stale-decisions=0 advisor=absent"]
     hint = ("hint: under 20% free or over 50 worktrees; mfr-agent-workers prune removes finished workers whose "
             "work GitLab holds")
     ctx["env"]["TEST_DISK_GIB"] = "79,400"  # under 20% free
-    assert _workers(ctx, *collect).stdout.splitlines()[2:4] == [
+    assert _workers(ctx, *collect).stdout.splitlines()[3:5] == [
         "disk_free_gib=79.0 disk_used_pct=80 worktrees=2 worktrees_gib=0.0", hint]
     del ctx["env"]["TEST_DISK_GIB"]
     for n in range(49):  # 51 worktrees in all: past the soft limit of 50
         (ctx["tmp"] / "agent-worktrees" / f"w-extra-{n}").mkdir()
     lines = _workers(ctx, *collect).stdout.splitlines()
-    assert lines[2:] == ["disk_free_gib=1000.0 disk_used_pct=50 worktrees=51 worktrees_gib=0.0", hint,
+    assert lines[2:] == ["overlaps=0 compared=2", "disk_free_gib=1000.0 disk_used_pct=50 worktrees=51 worktrees_gib=0.0", hint,
                          "workers=2 failures=1 stale-decisions=0 advisor=absent"]
 
 
