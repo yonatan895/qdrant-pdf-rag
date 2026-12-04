@@ -24,6 +24,15 @@
       }
     }
   },
+  "policies": [
+    {"action": "plugin.use", "resource": "*", "effect": "deny"},
+    {"action": "plugin.use", "resource": "/etc/opencode/plugins/*", "effect": "allow"},
+    {"action": "plugin.use", "resource": "*..*", "effect": "deny"},
+    {"action": "mcp.use", "resource": "*", "effect": "deny"},
+    {"action": "tool.use", "resource": "edit:*.opencode/*", "effect": "deny"},
+    {"action": "tool.use", "resource": "edit:*opencode.json", "effect": "deny"},
+    {"action": "tool.use", "resource": "edit:*opencode.jsonc", "effect": "deny"}
+  ],
   "permission": {
     "edit": "allow",
     "webfetch": "deny",

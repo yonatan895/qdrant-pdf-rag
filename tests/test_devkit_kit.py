@@ -1278,6 +1278,43 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert not re.search(r"sk-[A-Za-z0-9]|Bearer|https?://(?!opencode)", raw)
 
 
+def test_managed_policies_load_only_kit_plugins_and_no_mcp_server():
+    """Setting 6. The last matching statement wins and managed statements outrank every other
+    config, so order is the contract; opencode_policy_contracts.py executes it on the pinned binary."""
+    policies = json.loads((AGENTS / "opencode.json").read_text())["policies"]
+    assert policies == [
+        {"action": "plugin.use", "resource": "*", "effect": "deny"},
+        {"action": "plugin.use", "resource": "/etc/opencode/plugins/*", "effect": "allow"},
+        # The policy matches the raw target, so a path that leaves the kit directory is denied after the allow.
+        {"action": "plugin.use", "resource": "*..*", "effect": "deny"},
+        {"action": "mcp.use", "resource": "*", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:*.opencode/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:*opencode.json", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:*opencode.jsonc", "effect": "deny"},
+    ]
+    # No other plugin or MCP allow can creep in, and tool.use only ever denies.
+    assert [p["resource"] for p in policies if p["effect"] == "allow"] == ["/etc/opencode/plugins/*"]
+    assert {p["effect"] for p in policies if p["action"] == "tool.use"} == {"deny"}
+
+
+def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
+    """COPY --chmod=0644 also made /etc/opencode 0644, so the runtime uid could not read the managed
+    config and OpenCode ran without it; devkit_image_contracts.py checks the built image."""
+    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    final = recipe.rsplit("\nFROM ", 1)[1]
+    line = ("RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins "
+            "&& chown 0:0 /etc/opencode/plugins")
+    assert line in final
+    # After the managed config's COPY, as root, before the runtime user; nothing later changes /etc/opencode.
+    before, after = final.split(line, 1)
+    assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in before
+    assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root"
+    assert "USER 1001" in after
+    # Later lines may only add kit plugins, as files of mode 0644; nothing changes the modes or the config.
+    later = [ln for ln in after.splitlines() if "/etc/opencode" in ln]
+    assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
+
+
 def _run_wrapper(tmp_path, *args, **env):
     fake = tmp_path / "opencode"
     fake.write_text('#!/bin/sh\nprintf "%s\\n" "fetch=$OPENCODE_DISABLE_MODELS_FETCH" "$@"\n')
@@ -1908,6 +1945,48 @@ def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_co
                           "connected")
     assert "127.0.0" not in err
     assert not ctx["log"].exists()  # not even an image inspect
+
+
+def test_start_quiets_hc_in_the_containers_home(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    config = start_host["site"].parent / "work/home/.config/herdr-core/config.toml"
+    assert config.read_text() == "notes = false\n"
+
+
+def test_quiet_hc_keeps_other_settings_replaces_top_level_notes_and_is_idempotent(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('wait_timeout = 120\nnotes = true\n  notes=true\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n')
+    vm.quiet_hc(tmp_path)
+    want = 'notes = false\nwait_timeout = 120\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n'
+    assert config.read_text() == want
+    inode = config.stat().st_ino
+    vm.quiet_hc(tmp_path)
+    assert config.read_text() == want and config.stat().st_ino == inode  # no rewrite when already quiet
+    assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+def test_quiet_hc_never_writes_through_a_link_the_container_planted(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("host file\n")
+    # A link at the file itself is replaced, never followed.
+    config_dir = tmp_path / "work/home/.config/herdr-core"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").symlink_to(outside / "keep.txt")
+    vm.quiet_hc(tmp_path / "work")
+    assert (outside / "keep.txt").read_text() == "host file\n"
+    assert not (config_dir / "config.toml").is_symlink()
+    assert (config_dir / "config.toml").read_text() == "notes = false\n"
+    # A link anywhere on the directory path is refused with a fixed message, and nothing is written there.
+    for linked in ("home", "home/.config", "home/.config/herdr-core"):
+        work = tmp_path / f"w-{linked.count('/')}"
+        (work / linked).parent.mkdir(parents=True, exist_ok=True)
+        (work / linked).symlink_to(outside, target_is_directory=True)
+        with pytest.raises(vm.Refused, match=r"^the hc config path under MFR_VM_WORK/home is not a plain directory; "
+                                             r"remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+            vm.quiet_hc(work)
+        assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
 
 
 def test_start_refuses_another_user_before_any_probe(start_host, capsys, tmp_path):

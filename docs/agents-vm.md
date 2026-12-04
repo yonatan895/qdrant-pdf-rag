@@ -9,7 +9,10 @@ run** on the VM. The trials ran on the connected host in Docker and in rootless 
 exercised there. The nftables layer, `install-fence`, the host-side proof and `start`'s
 fence check run against real nftables in a rootless user+net namespace with
 `tests/agents_vm_netns_contracts.py` (not a unit test, since CI runners have no
-such namespaces, so run it after a fence change; a skip is not a pass). The systemd
+such namespaces, so run it after a fence change; a skip is not a pass). The managed
+policies run on the pinned OpenCode binary with `tests/opencode_policy_contracts.py`
+(host-run the same way: a user+net namespace and bwrap, a stub model, egress sinks;
+`tests/helpers_opencode_sandbox.py` is the reusable sandbox). The systemd
 layer needs real privilege and was not run.
 Source of authority: this file and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
 Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier),
@@ -23,7 +26,8 @@ Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier
 | herdr-core 0.1.15 | `/usr/local/bin/herdr-core` and the link `hc` (the remote-machine probe looks for `herdr-core`) | `images/devkit/agents/herdr-core-pin.txt`: archive, binary, LICENSE and THIRD-PARTY-NOTICES digests |
 | OpenCode 2.2.5 | `/usr/local/bin/opencode` | `images/devkit/agents/opencode-pin.txt`: archive and binary digests; the licence is the v2.2.5 tag's `LICENSE` (the archive has none), kept as `opencode-LICENSE` |
 | Licence texts | `/usr/share/licenses/herdr-core/` and `/usr/share/licenses/opencode/` | the kit records `kit-tool:herdr-core` and `kit-tool:opencode` ([licensing](licensing.md#dev-kit)) |
-| Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence | `images/devkit/agents/opencode.json` |
+| Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
+| Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place plugins load from (setting 6) | `images/Containerfile.devkit` |
 | Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test` | `images/devkit/bin/` |
 
 Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
@@ -35,8 +39,8 @@ the gap. A version change is a dedicated pin-bump PR that changes the kit key.
 <a id="required-settings"></a>
 ## Required settings
 
-The trial verdict accepted OpenCode v2.2.5 with five settings. Each one has a single
-owner:
+The trial verdict accepted OpenCode v2.2.5 with five settings; the plugin lockdown added
+a sixth. Each one has a single owner:
 
 | # | Setting | Why | Enforced by |
 |---|---|---|---|
@@ -45,6 +49,7 @@ owner:
 | 3 | provider `timeout`, `headerTimeout`, `chunkTimeout` of 30 s | a silently dropped LiteLLM path hung over 300 s without them; with them a run exits after about attempts × 30 s | the managed config |
 | 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config: unlisted commands `ask` (a headless `opencode run` rejects them and the model continues), a short allow list for git reads and commits, reads and the test and lint tools, and a deny list (push, remote and config changes, curl, wget, ssh, scp, oc, kubectl, helm, podman, docker, skopeo, pip) after it; `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions` |
 | 5 | the container runs with `--init` | under a `sleep` PID 1 the exited service became a zombie (Podman: 3 orphans gave 3 zombies without it, 0 with it) | `agents_vm.py start` and the proof's container probe |
+| 6 | managed `policies`: `plugin.use` deny `*`, allow `/etc/opencode/plugins/*`, deny `*..*`; `mcp.use` deny `*`; `tool.use` deny `edit:*.opencode/*`, `edit:*opencode.json`, `edit:*opencode.jsonc` | a plugin runs any code outside the shell policy (a denied `curl` reached the network) and can turn `ask` into `allow`; a worker's write tool created `.opencode/plugins/x.js`, which loaded on the next run; a project config could load its own plugin or MCP server, or deny the kit's plugin | the managed config, in this order (the last matching statement wins; managed statements outrank every other config). The policy matches the raw plugin path, so `/etc/opencode/plugins/../..` matched the allow until the `*..*` deny followed it. Proven on the pinned binary by `tests/opencode_policy_contracts.py`, each with a control arm: plugins from the project's `.opencode/plugins/` and `opencode.json`, the user config under `HOME` and the brief config do not load, a project deny-all does not unload a kit plugin, no project or brief MCP server starts, and the write, edit and patch tools are refused on those paths. `/etc/opencode` must stay searchable: with it at mode 0644 (what `COPY --chmod=0644` made of it) OpenCode silently ran on its default provider, tried `opencode.ai` and loaded project plugins |
 
 One more, from the Podman trial: **a serial warm-up turn before parallel workers on a
 fresh HOME.** Concurrent cold starts race to create OpenCode's `opencode.db` schema
@@ -72,10 +77,9 @@ sends prompts of up to about 18,000 tokens, so 12,000 still fits the context.
 Probed on v2.2.5 in a container, not on the VM: with the managed file in place, a config
 named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded as well
 (the worker repeated a phrase found only in its instructions file, and the tools set to
-false were gone). Not verified on v2.2.5 and left to the site run: that
-`/etc/opencode/opencode.json` outranks a project `opencode.json` (OpenCode's
-documentation says so); permission keys that a project config adds next to the managed
-ones. On the VM, check the delivery once: start one worker whose brief asks it to repeat
+false were gone). Managed `policies` outrank a project's (setting 6, executed). Not
+verified on v2.2.5 and left to the site run: permission keys that a project config adds
+next to the managed ones. On the VM, check the delivery once: start one worker whose brief asks it to repeat
 a phrase. The egress fence, not the
 permission policy, is the network control.
 
@@ -222,7 +226,11 @@ namespace cannot map the kit's OpenShift-style uid; this maps `agents` onto it, 
 files are the container user's without `:U`), `--cap-drop=all`, `no-new-privileges`,
 `MFR_VM_WORK` mounted at `/work` with the SELinux label `MFR_VM_VOLUME_LABEL` (`Z` by
 default, `z` when shared, `none` without SELinux), `HOME=/work/home` (short, so the hc socket path stays under its 107-byte
-limit), the LiteLLM URL and model from the site env file, and the secrets.
+limit), the LiteLLM URL and model from the site env file, and the secrets. Before the
+container starts it writes `notes = false` at the top of hc's
+`MFR_VM_WORK/home/.config/herdr-core/config.toml` (keeping any other setting), so hc
+never types into an agent's terminal on its own; it refuses when a directory on that
+path is a symbolic link and replaces, never follows, a link at the file.
 
 **Resources.** For one controller and three workers the trial measured about 4
 OpenCode instances at 210 to 360 MiB each and a 6 MB hc core, with up to 1.5 CPU per
@@ -348,3 +356,18 @@ pin until then.
 - An interactive `hc attach` from a host TTY was not run in the trial.
 - The OpenCode binary bundles JavaScript dependencies whose notices it does not list
   ([licensing](licensing.md#dev-kit)).
+- Kits built before setting 6 have `/etc/opencode` at mode 0644: their workers run
+  without the managed config. `tests/devkit_image_contracts.py` fails on such a kit.
+- Setting 6's edit denies are defence in depth: `mfr-test` runs any code the worker
+  writes, and the shell can write those paths too. The plugin and MCP policies are the
+  control. Code mode's `execute` goes through the same edit permission (read in the
+  v2.2.5 source, not run). Whatever an allowed kit plugin does is not restricted.
+- A project config's `formatter` command runs after each write (executed on the pin);
+  no policy action covers it. It is the same class as `mfr-test`: the container, the
+  fence and the absence of credentials are the boundary.
+- hc reads `notes = false` from that file (a malformed file there is refused, so it is
+  parsed), but its effect, no note typed into a parent agent, was not observed. The file
+  is under `/work`, so a worker can change it; `start` rewrites it each time.
+- The policy proofs ran in bwrap, not rootless Podman, with the managed directory owned
+  by the caller's uid; the root-owned directory and the runtime uid's reads are checked
+  on the image by `tests/devkit_image_contracts.py`.
