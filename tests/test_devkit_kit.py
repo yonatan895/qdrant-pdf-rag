@@ -2580,8 +2580,8 @@ def test_a_failed_start_leaves_nothing_that_refuses_the_same_start_again(workers
     start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     ctx["env"]["WARM_RC"] = "1"
     warm = _workers(ctx, *start)
-    assert (warm.returncode, warm.stderr) == (2, "mfr-agent-workers: the warm-up turn failed (rc 1); no worker was "
-                                                 "started\n")
+    assert (warm.returncode, warm.stderr) == (
+        2, "mfr-agent-workers: the warm-up turn failed (rc 1); no worker was started\n")
     assert sorted(p.name for p in briefs.iterdir() if p.name.startswith("w-")) == []
     del ctx["env"]["WARM_RC"]
     retried = _workers(ctx, *start)
