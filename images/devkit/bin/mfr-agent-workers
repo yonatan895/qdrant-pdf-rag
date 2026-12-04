@@ -3,6 +3,7 @@
 
     mfr-agent-workers start   --repo DIR --tasks FILE [--base REF] [--prefix NAME] [--worktrees DIR]
     mfr-agent-workers collect --tasks FILE [--prefix NAME] [--timeout SECONDS] [--logs DIR]
+                              [--repo DIR | --worktrees DIR] [--strict-decisions]
 
 The tasks file holds one worker per line, `<id><TAB><task>`; `#` lines and blank lines
 are skipped. An id is 1 to 32 of [a-z0-9-], starting with a letter or digit. A task
@@ -29,16 +30,28 @@ step (#1196). hc does not pass the caller's environment on, hence `env`. The man
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
 container; docs/agents-vm.md#required-settings).
 
+Standing decisions (docs/agents-vm.md#standing-decisions): MFR_DECISIONS_FILE names the
+maintainer's file, mounted read-only. start hashes its bytes, prints
+`standing-decisions=sha256:<hex> decisions=<n>` (or `standing-decisions=absent` with no
+file), reports malformed lines by number and ignores them, refuses an unreadable file or
+one over the limits, puts `STANDING DECISIONS sha256:<hex>` at the top of each brief and
+writes <briefs>/<name>.meta.json ({decisions_sha256, decisions_bytes, started, base}).
+
 mfr-opencode adds --standalone and the offline settings (docs/agents-vm.md). collect
 runs `hc wait --json` for each worker, saves `hc read` to <logs>/<name>.log and prints
-one line per worker. It exits 0 only when every worker ended by exiting 0. The
-workers keep running if this process, its terminal or the viewer goes away; collect
-again from any shell. Messages are fixed text plus ids and exit codes.
+one line per worker, ending in `decisions=current|stale|absent`: the hash in the worker's
+meta file against the file now (found through the same --repo and --worktrees as start;
+a missing or malformed meta file is stale while a decisions file exists). It exits 0
+only when every worker ended by exiting 0, and with --strict-decisions only when none is
+stale either. The workers keep running if this process, its terminal or the viewer
+goes away; collect again from any shell. Messages are fixed text plus ids and exit codes.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
+import hashlib
 import json
 import os
 import re
@@ -53,10 +66,22 @@ START = ("Carry out the task in your instructions under the heading TASK BRIEF. 
          "If you lose track, re-read that block and continue. Start now.")
 # Tools a worker turn never needs; each one costs prompt tokens on every step (#1196).
 WORKER_TOOLS_OFF = ("execute", "question", "subagent", "task")
+# The standing-decisions file contract (docs/agents-vm.md#standing-decisions).
+DECISIONS_MAX_BYTES = 8192
+DECISIONS_MAX = 40
+DECISION = re.compile(r"- (\d{4}-\d{2}-\d{2}) +(\S.*)")
+CHECK = re.compile(r"  check: added=(.+)")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1 or SHA-256 object names
 
 
 class Refused(Exception):
     pass
+
+
+class Replaced(Exception):
+    """The decisions file seen here has no name on the host any more: it was saved by rename,
+    and a single-file bind mount keeps the old inode."""
 
 
 def tasks(path: Path, *, briefs: bool = True) -> list[tuple[str, str]]:
@@ -106,6 +131,116 @@ def state_db() -> Path:
     return Path(data) / "opencode" / (configured or "opencode.db")
 
 
+def decisions_bytes() -> bytes | None:
+    """The standing-decisions file named by MFR_DECISIONS_FILE, or None when there is none.
+    Raises Replaced for a file with no links left, OSError for any other read failure."""
+    configured = os.environ.get("MFR_DECISIONS_FILE", "")
+    if not configured:
+        return None
+    try:
+        with open(configured, "rb") as handle:
+            if os.fstat(handle.fileno()).st_nlink == 0:
+                raise Replaced
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def parse_decisions(data: bytes) -> tuple[list[dict], list[tuple[int, str]]]:
+    """The decisions in the file, oldest first, and the (line, reason) of each ignored line.
+
+    A decision is `- YYYY-MM-DD <text>`; lines indented by two spaces continue it, and one
+    `  check: added=<regex> [paths=<glob>]` line among them is its mechanical hint. Blank
+    lines and `#` lines are free text. Raises UnicodeDecodeError for bytes that are not UTF-8."""
+    decisions: list[dict] = []
+    ignored: list[tuple[int, str]] = []
+    current: dict | None = None
+    for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            current = None
+            continue
+        bullet = DECISION.fullmatch(line)
+        if bullet:
+            try:
+                datetime.date.fromisoformat(bullet.group(1))
+            except ValueError:
+                bullet = None
+        if bullet:
+            current = {"line": number, "date": bullet.group(1), "text": bullet.group(2), "added": None,
+                       "paths": None}
+            decisions.append(current)
+            continue
+        check = CHECK.fullmatch(line)
+        if not check and line.startswith("  ") and line.lstrip().startswith("check:"):
+            ignored.append((number, "a check line that is not 'check: added=<regex> [paths=<glob>]'"))
+            continue
+        if check:
+            added, _, paths = check.group(1).rpartition(" paths=")
+            if not added or not paths or " " in paths:
+                added, paths = check.group(1), ""
+            if current is None:
+                ignored.append((number, "a check line with no decision above it"))
+            elif current["added"] is not None:
+                ignored.append((number, "a second check line for one decision"))
+            else:
+                try:
+                    re.compile(added)
+                except re.error:
+                    ignored.append((number, "a check regex that does not compile"))
+                    continue
+                current["added"], current["paths"] = added, paths or None
+            continue
+        if line.startswith("  ") and current is not None:
+            current["text"] += " " + line.strip()
+            continue
+        ignored.append((number, "not a decision bullet '- YYYY-MM-DD <text>' or a line under one"))
+        current = None
+    return decisions, ignored
+
+
+def standing_decisions() -> bytes | None:
+    """start's reading of the file: refuses what a worker could not be held to, reports the rest."""
+    try:
+        data = decisions_bytes()
+        if data is None:
+            print("standing-decisions=absent")
+            return None
+        decisions, ignored = parse_decisions(data)
+    except Replaced:
+        raise Refused("the standing-decisions file was replaced on the host after the container started; "
+                      "restart the container; no worker was started") from None
+    except (OSError, UnicodeDecodeError):
+        raise Refused("the standing-decisions file is unreadable or not UTF-8 text; no worker was started") from None
+    if len(data) > DECISIONS_MAX_BYTES:
+        raise Refused(f"the standing-decisions file is over {DECISIONS_MAX_BYTES} bytes; no worker was started")
+    if len(decisions) > DECISIONS_MAX:
+        raise Refused(f"the standing-decisions file holds more than {DECISIONS_MAX} decisions; "
+                      "no worker was started")
+    for number, reason in ignored:
+        print(f"standing-decisions: line {number} ignored: {reason}")
+    print(f"standing-decisions=sha256:{hashlib.sha256(data).hexdigest()} decisions={len(decisions)}")
+    return data
+
+
+def decisions_state(meta_path: Path | None, now: str | None) -> str:
+    """current, stale or absent for one worker. `now` is the file's hash now (None: no file).
+    The meta file is written in a worker-writable tree, so only a well-formed record whose
+    hash equals the file's counts as current; anything else is stale while a file exists."""
+    started: object = "unknown"
+    if meta_path is not None:
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            meta = None
+        if isinstance(meta, dict):
+            value = meta.get("decisions_sha256", "unknown")
+            if value is None or (isinstance(value, str) and SHA256.fullmatch(value)):
+                started = value
+    if now is None:
+        return "absent" if started in (None, "unknown") else "stale"
+    return "current" if started == now else "stale"
+
+
 def warm_up(cwd: Path) -> None:
     if state_db().exists():
         print("warm-up=skipped state-db=present")
@@ -120,17 +255,21 @@ def warm_up(cwd: Path) -> None:
     print("warm-up=done")
 
 
-def write_brief(briefs: Path, name: str, task: str) -> Path:
-    """The brief and the per-worker config that loads it as instructions; returns the config."""
+def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
+    """The brief, the per-worker config that loads it as instructions and the meta record of
+    what the worker started under; returns the config."""
     brief = briefs / f"{name}.md"
     config = briefs / f"{name}.json"
+    record = briefs / f"{name}.meta.json"
+    head = f"STANDING DECISIONS sha256:{meta['decisions_sha256']}\n\n" if meta["decisions_sha256"] else ""
     try:
-        brief.write_text("TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
+        brief.write_text(head + "TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
         config.write_text(json.dumps({"instructions": [str(brief)],
                                       "tools": dict.fromkeys(WORKER_TOOLS_OFF, False)}) + "\n", encoding="utf-8")
+        record.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     except OSError:
         # Leave no half-written brief behind: it would read as "already started" next time.
-        for leftover in (brief, config):
+        for leftover in (brief, config, record):
             with contextlib.suppress(OSError):
                 leftover.unlink()
         raise Refused("a worker brief could not be written; no worker was started") from None
@@ -155,9 +294,19 @@ def start(args: argparse.Namespace) -> int:
     # brief again would change the instructions of a worker that may still be running.
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
-        if (worktrees / name).exists() or (briefs / f"{name}.md").exists():
+        if any(path.exists() for path in (worktrees / name, briefs / f"{name}.md", briefs / f"{name}.meta.json")):
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
-    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task) for ident, task in work}
+    data = standing_decisions()
+    # The commit the workers branch from, recorded as a hash (the worktrees still take --base
+    # itself, so a remote-tracking base keeps its upstream); an unresolvable --base still fails
+    # per worker at the worktree step, as before.
+    resolved = run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}"])
+    base = resolved.stdout.strip() if resolved.returncode == 0 and COMMIT.fullmatch(resolved.stdout.strip()) else None
+    meta = {"decisions_sha256": hashlib.sha256(data).hexdigest() if data is not None else None,
+            "decisions_bytes": len(data) if data is not None else None,
+            "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "base": base}
+    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
     warm_up(repo)
     failed = 0
     for ident, _ in work:
@@ -181,7 +330,11 @@ def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
     logs = args.logs.resolve()
     logs.mkdir(parents=True, exist_ok=True)
-    bad = 0
+    briefs = None
+    if args.worktrees or args.repo:
+        briefs = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve() / ".briefs"
+    bad = stale = 0
+    problem = ""
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
         waited = run([hc(), "wait", name, "--timeout", str(args.timeout), "--json"])
@@ -195,10 +348,24 @@ def collect(args: argparse.Namespace) -> int:
         (logs / f"{name}.log").write_text(read.stdout, encoding="utf-8")
         ok = state.get("ended") is True and state.get("reason") == "exit" and state.get("exit_code") == 0
         bad += not ok
+        # Read after the wait, which can last an hour: the file may have changed meanwhile.
+        try:
+            data = decisions_bytes()
+            decided = decisions_state(briefs / f"{name}.meta.json" if briefs else None,
+                                      hashlib.sha256(data).hexdigest() if data is not None else None)
+        except Replaced:
+            problem, decided = "was replaced on the host after the container started; restart the container", "stale"
+        except OSError:
+            problem, decided = "is unreadable", "stale"
+        stale += decided == "stale"
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
-              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'} log={logs / (name + '.log')}")
-    print(f"workers={len(work)} failures={bad}")
-    return 1 if bad else 0
+              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'} log={logs / (name + '.log')} "
+              f"decisions={decided}")
+    if problem:
+        print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
+              file=sys.stderr)
+    print(f"workers={len(work)} failures={bad} stale-decisions={stale}")
+    return 1 if bad or (stale and args.strict_decisions) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -215,6 +382,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--prefix", default="w")
     c.add_argument("--timeout", type=int, default=3600)
     c.add_argument("--logs", type=Path, default=Path("agent-logs"))
+    c.add_argument("--repo", type=Path)  # as given to start; --worktrees wins, as there
+    c.add_argument("--worktrees", type=Path)
+    c.add_argument("--strict-decisions", action="store_true")
     args = parser.parse_args(argv)
     try:
         return start(args) if args.command == "start" else collect(args)
