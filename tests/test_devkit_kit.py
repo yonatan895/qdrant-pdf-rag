@@ -43,7 +43,7 @@ from tests.helpers_airgap import (
     symlink_tools,
 )
 from tests.helpers_image_inventory import tar_bytes
-from tests.helpers_opencode_shell_table import GIT_DENIED, RULE, decide
+from tests.helpers_opencode_shell_table import CONTROLLER_TABLE, GIT_DENIED, RULE, decide
 from tests.helpers_opencode_shell_table import TABLE as SHELL_TABLE
 from tests.helpers_posix_shells import posix_shells
 from tests.helpers_task_artifact import task_archive, task_members
@@ -1451,6 +1451,89 @@ def test_no_shell_allow_has_a_star_before_a_later_word():
                 if action == "allow" and "*" in rule[:-1]] == [], tool
 
 
+def _agent_permission(name: str) -> dict:
+    return json.loads((AGENTS / "opencode.json").read_text())["agent"][name]["permission"]
+
+
+def test_the_build_agent_restates_the_whole_profile():
+    """Agent rules follow the global ones and a project or HOME config's agent.build block merges into them,
+    so the managed config pins the agent workers run (mfr-opencode run --agent build) to the same profile."""
+    config = json.loads((AGENTS / "opencode.json").read_text())
+    assert config["agent"]["build"] == {"permission": config["permission"]}
+    assert "default_agent" not in config
+
+
+def test_the_controller_profile_gives_every_row_its_tabled_decision():
+    """The controller agent's map decides alone: it starts with "*" and follows the global rules."""
+    permission = _agent_permission("controller")
+    assert permission["bash"] == permission["shell"]
+    assert next(iter(permission["shell"].items())) == ("*", "ask")
+    wrong = {command: (expected, decide(permission["shell"], command))
+             for command, expected in CONTROLLER_TABLE if decide(permission["shell"], command) != expected}
+    assert wrong == {}
+    # Every worker deny is restated after the controller's allows.
+    workers = json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"]
+    rules = list(permission["shell"].items())
+    denies = [rule for rule, action in workers.items() if action == "deny"]
+    assert all((rule, "deny") in rules for rule in denies)
+    actions = [action for _, action in rules[1:]]
+    assert "allow" not in actions[actions.index("deny"):] and len({rule for rule, _ in rules}) == len(rules)
+    assert [rule for rule, action in rules if action == "allow" and "*" in rule[:-1]] == []
+    assert permission["external_directory"] == {"*": "ask", "/work": "allow", "/work/*": "allow"}
+    assert permission["task"] == "deny"
+
+
+def test_the_controller_tui_selects_the_controller_agent_and_workers_cannot():
+    assert json.loads((AGENTS / "controller-opencode.json").read_text()) == {"default_agent": "controller"}
+    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    assert ("COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
+            in recipe)
+    assert json.loads((AGENTS / "opencode.json").read_text())["agent"]["controller"]["mode"] == "primary"
+
+
+def test_the_controller_tui_needs_its_profile_file(tmp_path):
+    controller = tmp_path / "controller"
+    controller.mkdir()
+    controller.chmod(0o555)
+    if os.access(controller, os.W_OK):
+        pytest.skip("running as root: a directory this user cannot write cannot be made")
+    wrapper = tmp_path / "mfr-opencode"
+    wrapper.write_text((REPO / "images/devkit/bin/mfr-opencode").read_text()
+                       .replace("CONTROLLER=/etc/opencode/controller\n", f"CONTROLLER={controller}\n"))
+    done = subprocess.run(["sh", str(wrapper), "--prompt", "go"], capture_output=True, text=True, check=False,
+                          env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == (f"mfr-opencode: {controller}/opencode.json is missing; it selects the controller's "
+                           "permission profile (docs/agents-vm.md#controller-profile)\n")
+
+
+@pytest.mark.parametrize("args", [("log", "--output=/tmp/x"), ("diff", "--ext-diff"), ("show", "--textconv"),
+                                  ("diff", "--no-index", "/etc/passwd", "/dev/null"), ("log", "--show-signature"),
+                                  ("diff", "-O/tmp/order"), ("log", "--output", "/tmp/x")])
+def test_the_git_read_refuses_options_that_write_or_run(tmp_path, args, capsys):
+    workers = _load_workers()
+    code = workers.main(["git", "--repo", str(tmp_path / "repo"), "--into", str(tmp_path / "into"), *args])
+    assert code != 0 and not (tmp_path / "into").exists()
+    assert "git takes log, show or diff and no option that writes a file or runs a program" in capsys.readouterr().err
+
+
+def test_the_git_read_runs_in_the_review_clone(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "a.txt").write_text("one\n")
+    subprocess.run([*git, "add", "a.txt"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "first"], check=True)
+    workers = _load_workers()
+    into = tmp_path / "into"
+    assert workers.main(["git", "--repo", str(repo), "--into", str(into), "log", "--format=%s", "worker/main"]) == 0
+    assert capsys.readouterr().out == ""  # git wrote to the inherited stdout, not through the capture
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "git", "--repo",
+                           str(repo), "--into", str(into), "show", "--format=%s", "--stat", "worker/main"],
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0 and done.stdout.startswith("first\n") and "a.txt" in done.stdout, done
+
+
 def test_external_directories_ask_except_the_notes_mount():
     permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
     assert permission["external_directory"] == {
@@ -1499,14 +1582,15 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in before
     assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root"
     assert "USER 1001" in after
-    # Later lines may only add kit plugins, the controller's AGENTS.md and the managed instructions, as
-    # files of mode 0644; nothing changes the modes or the config.
+    # Later lines may only add kit plugins, the controller's AGENTS.md and opencode.json, and the managed
+    # instructions, as files of mode 0644; nothing changes the modes or the config.
     later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
     notes = "COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
+    profile = "COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
     guidance = [f"COPY --chmod=0644 images/devkit/agents/instructions/{name} /etc/opencode/instructions/{name}"
                 for name in ("search.md", "habits.md")]
-    assert later[-3:] == [notes, *guidance]
-    later = later[:-3]
+    assert later[-4:] == [notes, profile, *guidance]
+    later = later[:-4]
     assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
     # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
     # --chmod would make /etc/opencode/plugins unsearchable).
@@ -1529,7 +1613,7 @@ def test_wrapper_runs_every_worker_standalone_with_the_catalogue_fetch_off(tmp_p
     # Setting 2 (--standalone) and setting 1 (the env switch), even against the caller's env.
     done = _run_wrapper(tmp_path, "run", "Write RESULT.txt", OPENCODE_DISABLE_MODELS_FETCH="0")
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "Write RESULT.txt"]
+    assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "Write RESULT.txt"]
 
 
 TUI_ONLY = ("mfr-opencode: the controller TUI takes only --continue, --session and --prompt; it starts in "
@@ -1564,6 +1648,7 @@ def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_calle
         path.chmod(0o755)
     controller = tmp_path / "controller"
     controller.mkdir()
+    (controller / "opencode.json").write_text('{"default_agent": "controller"}\n')
     controller.chmod(0o555)  # not writable by this user: the stand-in for the root-owned directory
     if os.access(controller, os.W_OK):
         pytest.skip("running as root: a directory this user cannot write cannot be made")
@@ -1600,14 +1685,15 @@ def test_the_controller_tui_needs_its_root_owned_directory(tmp_path):
 def test_only_run_honours_mfr_opencode_bin(tmp_path):
     # Workers run the binary MFR_OPENCODE_BIN names (the sandbox proofs need it); the TUI, --version and
     # --help run the kit's.
-    assert _run_wrapper(tmp_path, "run", "x").stdout.splitlines() == ["fetch=1", "run", "--standalone", "x"]
+    assert _run_wrapper(tmp_path, "run", "x").stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "x"]
     for args in (("--version",), ("-h",)):
         done = _run_wrapper(tmp_path, *args)
         assert "fetch=1" not in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
-                                  ("serve",), ("service", "start"), ("upgrade",)])
+                                  ("serve",), ("service", "start"), ("upgrade",), ("run", "--agent", "controller", "x"),
+                                  ("run", "--mfr-worker", "w-1", "--agent=controller", "x")])
 def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args):
     done = _run_wrapper(tmp_path, *args)
     assert done.returncode == 2 and done.stdout == ""
@@ -1616,11 +1702,11 @@ def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args)
 
 @pytest.mark.parametrize(("args", "env"), [
     (("run", "--mfr-config", "/b/w-one.json", "--mfr-worker", "w-one", "Start now"),
-     ["config=/b/w-one.json", "worker=w-one", "run", "--standalone", "Start now"]),
-    (("run", "--mfr-worker", "w-one", "Start now"), ["config=", "worker=w-one", "run", "--standalone", "Start now"]),
+     ["config=/b/w-one.json", "worker=w-one", "run", "--standalone", "--agent", "build", "Start now"]),
+    (("run", "--mfr-worker", "w-one", "Start now"), ["config=", "worker=w-one", "run", "--standalone", "--agent", "build", "Start now"]),
     # A path with spaces and a task with a tab arrive exactly as given.
     (("run", "--mfr-config", "/b r/w one.json", "--mfr-worker", "w-one", "a  b\tc"),
-     ["config=/b r/w one.json", "worker=w-one", "run", "--standalone", "a  b\tc"]),
+     ["config=/b r/w one.json", "worker=w-one", "run", "--standalone", "--agent", "build", "a  b\tc"]),
 ])
 def test_wrapper_exports_the_worker_config_and_name_it_takes_as_flags(tmp_path, args, env):
     # hc run passes no environment, so the launch line carries both as flags of the wrapper itself.
@@ -1657,7 +1743,7 @@ PAYLOADS = json.loads((FIXTURES / "follower-payloads.json").read_text())
 DECISIONS_HEAD = "STANDING DECISIONS sha256:{} (newest last; a decision newer than your brief wins over it)\n"
 
 
-@pytest.fixture(params=["node", "opencode"])
+@pytest.fixture(params=["node", pytest.param("opencode", marks=pytest.mark.integration)])
 def js_runtime(request) -> tuple[list[str], dict[str, str]]:
     """node, or the OpenCode binary's own runtime (BUN_BE_BUN=1), which is what loads the plugin."""
     if request.param == "node":
@@ -2111,6 +2197,116 @@ def test_mfr_test_refuses_a_limit_flag_outside_the_same_range(tmp_path, flag):
     done = _run_mfr_test(tmp_path, f": > {ran}\n", *flag, MFR_TEST_LIMIT_S="600")
     assert done.returncode == 2 and not ran.exists()
     assert done.stderr == "mfr-test: --limit must be a whole number of seconds from 1 to 3600\n"
+
+
+FAILING_RUN = 'printf "F..s\\n1 failed, 2 passed, 1 skipped in 0.04s\\n"; exit 1\n'
+
+
+def _mfr_test_in_shell(tmp_path, wrapper, body=FAILING_RUN, **env):
+    """mfr-test run by a shell line, as a worker's shell tool runs it; MFR_TEST_CMD stands for the name."""
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\n" + body)
+    fake.chmod(0o755)
+    full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_WORKER": "w-1",
+            "MFR_TEST_RUNS_DIR": str(tmp_path / "runs"),
+            "MFR_TEST_CMD": f"{sys.executable} {REPO / 'images/devkit/bin/mfr-test'}", **env}
+    return subprocess.run(["sh", "-c", wrapper], capture_output=True, text=True, env=full, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _runs(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@pytest.mark.parametrize("wrapper", ['$MFR_TEST_CMD tests/test_x.py -k "a b"; echo "EXIT=$?"',
+                                     '$MFR_TEST_CMD tests/test_x.py -k "a b" | tail -n 5'])
+def test_mfr_test_records_the_exit_a_shell_wrapper_masks(tmp_path, wrapper):
+    before = int(time.time() * 1000)
+    done = _mfr_test_in_shell(tmp_path, wrapper)
+    after = int(time.time() * 1000)
+    assert done.returncode == 0 and done.stderr == ""  # what the ledger's shell record sees
+    assert done.stdout.startswith("F..s\n1 failed, 2 passed, 1 skipped in 0.04s\n")  # output passes through
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert {k: run[k] for k in ("v", "w", "k", "exit", "failed", "errors", "passed", "skipped", "argv")} == {
+        "v": 1, "w": "w-1", "k": "run", "exit": 1, "failed": 1, "errors": 0, "passed": 2, "skipped": 1,
+        "argv": ["tests/test_x.py", "-k", "a b"]}
+    assert before <= run["t"] and run["t"] + run["ms"] <= after
+    assert "cut" not in run
+
+
+def test_mfr_test_counts_come_from_the_last_summary_line_and_are_null_without_one(tmp_path):
+    colored = ('printf "x\\n\\033[31m= 2 failed, 3 passed, 1 error, 4 deselected in 61.20s (0:01:01) =\\033[0m\\n"; '
+               'exit 1\n')
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", colored)
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", "echo collecting; exit 4\n")
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", "echo; echo 'no tests ran in 0.01s'; exit 5\n")
+    runs = _runs(tmp_path / "runs/w-1.jsonl")
+    assert [(r["exit"], r["failed"], r["errors"], r["passed"], r["skipped"]) for r in runs] == [
+        (1, 2, 1, 3, 0), (4, None, None, None, None), (5, 0, 0, 0, 0)]
+
+
+def test_mfr_test_records_a_time_limit_stop_as_124(tmp_path):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD tests/test_hang.py", "sleep 300\n", MFR_TEST_LIMIT_S="1")
+    assert done.returncode == 124 and done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert (run["exit"], run["failed"]) == (124, None) and run["ms"] >= 1000
+
+
+@pytest.mark.parametrize("env", [{"MFR_WORKER": ""}, {"MFR_WORKER": "../w"}, {"MFR_WORKER": "W-1"}])
+def test_mfr_test_records_nothing_without_a_worker_name(tmp_path, env):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD", **env)
+    assert done.returncode == 1 and done.stderr == ""
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_record_that_cannot_be_written_never_changes_the_run(tmp_path):
+    (tmp_path / "runs").write_text("a file where the directory should be")
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x")
+    assert (done.returncode, done.stderr) == (1, "")
+    (tmp_path / "runs").unlink()
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "elsewhere.jsonl").write_text("")
+    (tmp_path / "runs/w-1.jsonl").symlink_to(tmp_path / "elsewhere.jsonl")  # never followed
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x")
+    assert (done.returncode, done.stderr) == (1, "") and (tmp_path / "elsewhere.jsonl").read_text() == ""
+
+
+def test_mfr_test_records_are_one_line_each_and_stop_at_the_size_cap(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD " + " ".join(["y" * 600] * 20))
+    [run] = _runs(runs / "w-1.jsonl")
+    assert done.returncode == 1 and run["cut"] is True and len(json.dumps(run)) < 4096
+    assert all(a == "y" * 512 for a in run["argv"])
+    # A long run that would pass 1 MiB writes the cap line; a short one that would still fit writes nothing.
+    (runs / "w-1.jsonl").write_text("x" * ((1 << 20) - 3000) + "\n")
+    assert _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD " + " ".join(["y" * 500] * 7)).returncode == 1
+    for _ in range(3):
+        assert _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x").returncode == 1
+    tail = (runs / "w-1.jsonl").read_text().splitlines()[1:]
+    assert [json.loads(line)["k"] for line in tail] == ["cap"]
+
+
+def test_mfr_test_counts_a_real_pytest_run(tmp_path):
+    (tmp_path / "test_mixed.py").write_text(
+        "import pytest\n\n\n@pytest.fixture\ndef broken():\n    raise RuntimeError('setup')\n\n\n"
+        "def test_pass():\n    pass\n\n\ndef test_fail():\n    assert False\n\n\n"
+        "def test_skip():\n    pytest.skip('no')\n\n\ndef test_error(broken):\n    pass\n")
+    env = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": sys.executable, "MFR_WORKER": "w-1",
+           "MFR_TEST_RUNS_DIR": str(tmp_path / "runs")}
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "-p", "no:cacheprovider",
+                           str(tmp_path / "test_mixed.py")], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL, timeout=120)
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert done.returncode == 1 and run["exit"] == 1, done.stdout
+    assert (run["passed"], run["failed"], run["errors"], run["skipped"]) == (1, 1, 1, 1)
+
+
+def test_a_summary_line_with_an_overlong_number_changes_neither_the_run_nor_its_exit(tmp_path):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD", f'echo "{"9" * 5000} failed in 0.01s"; exit 3\n')
+    assert (done.returncode, done.stderr) == (3, "")
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert (run["exit"], run["failed"]) == (3, None)
 
 
 @pytest.fixture
@@ -4132,6 +4328,83 @@ def test_a_killed_or_timed_out_test_run_is_inconclusive_for_the_verify_gap(world
         assert c3[0]["valid"] == [{"type": "cmd", "n": conclusive, "exit": 1}]
 
 
+def _masked_run(world, body=FAILING_RUN, wrapper='$MFR_TEST_CMD tests/test_a.py; echo "EXIT=$?"'):
+    """A worker's masked test call: the real mfr-test writes its run record, the ledger gets the shell's
+    exit (0) with the call's end time and duration, as the follower writes them."""
+    cmd = 'mfr-test tests/test_a.py; echo "EXIT=$?"'
+    world.record("tool", phase="before", tool="shell", cmd=cmd)
+    start = int(time.time() * 1000)
+    done = _mfr_test_in_shell(world.tmp, wrapper, body, MFR_TEST_RUNS_DIR=str(world.work / ".mfr/tests"))
+    end = int(time.time() * 1000)
+    assert done.returncode == 0
+    return world.record("tool", phase="after", tool="shell", status="completed", cmd=cmd, exit=0, t=end,
+                        ms=end - start)
+
+
+def test_the_verify_gap_reads_the_exit_mfr_test_recorded_when_a_wrapper_masks_it(world):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    line = _masked_run(world)
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
+    assert c3[0]["valid"] == [{"type": "run", "n": 1, "exit": 1}, {"type": "cmd", "n": line, "exit": 0}]
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    [note] = [n for n in world.notes_list() if n["check"] == "C3"]
+    assert "- `mfr-test tests/test_a.py` -> exit 1: 1 failed, 0 errors, 2 passed, 1 skipped (test run 1)" in note["text"]
+    assert f"-> exit 0 (ledger {line})" in note["text"]
+
+
+@pytest.mark.parametrize("change, fires", [
+    ("none", True),
+    ("absent", False),           # an older worker image: the shell's exit, as before
+    ("outside", False),          # a run outside the call's time is not this call's
+    ("passed", False),           # the recorded exit wins over a failing shell exit too
+    ("other-worker", False),
+])
+def test_the_verify_gap_takes_a_run_record_only_when_it_is_this_calls(world, change, fires):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    body = 'echo "3 passed in 0.01s"; exit 0\n' if change == "passed" else FAILING_RUN
+    line = _masked_run(world, body)
+    runs = world.work / ".mfr/tests/w-1.jsonl"
+    rec = json.loads(runs.read_text())
+    if change == "absent":
+        runs.unlink()
+    elif change == "outside":
+        runs.write_text(json.dumps({**rec, "t": rec["t"] - 60_000}) + "\n")
+    elif change == "other-worker":
+        runs.write_text(json.dumps({**rec, "w": "w-2"}) + "\n")
+    elif change == "passed":  # the shell reported a failure the run did not have
+        lines = world.ledger.read_text().splitlines()
+        lines[line - 1] = json.dumps({**json.loads(lines[line - 1]), "exit": 1})
+        world.ledger.write_text("\n".join(lines) + "\n")
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert bool(c3) is fires, c3
+
+
+def test_a_forged_run_item_is_dropped(world):
+    _masked_run(world)
+    cfg = adv.Config(world.env())
+    repo, _ = adv.open_repo(cfg, _scanned(cfg))
+    lines = adv.ledger_lines(cfg, "w-1")
+    good = {"type": "run", "n": 1, "exit": 1}
+    assert adv.valid_items(cfg, "w-1", repo, "C3", [good], lines) == [good]
+    for forged in ({"type": "run", "n": 1, "exit": 0}, {"type": "run", "n": 2, "exit": 1},
+                   {"type": "run", "n": 0, "exit": 1}, {"type": "run", "n": True, "exit": 1},
+                   {"type": "run", "n": 1, "exit": "1"}):
+        assert adv.valid_items(cfg, "w-1", repo, "C3", [forged], lines) == [], forged
+    assert adv.valid_items(cfg, "w-2", repo, "C3", [good], lines) == []
+
+
+def _scanned(cfg):
+    advisor = adv.Advisor(cfg)
+    advisor.scan()
+    return advisor.ledgers["w-1"]
+
+
 def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_hour(world):
     world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
     world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")
@@ -4606,6 +4879,33 @@ def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(wo
     present = _workers(ctx, *collect).stdout.splitlines()
     assert f" notes=1 notes_file={notes}/w-one.md decisions=absent" in present[0]
     assert present[-1] == "workers=1 failures=0 stale-decisions=0 advisor=present"
+
+
+def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tWrite RESULT.txt\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    runs = ctx["tmp"] / "runs"
+    ctx["env"].update(MFR_TEST_RUNS_DIR=str(runs))
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    absent = _workers(ctx, *collect)
+    assert ".log tests=unknown last_test_exit=unknown last_test_counts=unknown notes=" in absent.stdout
+    shell = ctx["tmp"] / "shell"
+    shell.mkdir()
+    for body, wrapper in (('echo "3 passed in 0.01s"\n', "$MFR_TEST_CMD"),
+                          (FAILING_RUN, '$MFR_TEST_CMD tests/test_x.py | tail -n 1')):
+        assert _mfr_test_in_shell(shell, wrapper, body, MFR_WORKER="w-one", MFR_TEST_RUNS_DIR=str(runs)).returncode == 0
+    with (runs / "w-one.jsonl").open("a") as stream:  # another worker's line and a torn one are not counted
+        stream.write(json.dumps({"v": 1, "k": "run", "w": "w-two", "exit": 0}) + "\nnot json\n")
+    present = _workers(ctx, *collect)
+    line = present.stdout.splitlines()[0]
+    assert " ok=yes log=" in line
+    assert ".log tests=2 last_test_exit=1 last_test_counts=failed:1,errors:0,passed:2,skipped:1 notes=" in line
+    assert line.endswith(" decisions=absent")
+    assert present.returncode == 0 and present.stdout.splitlines()[-1] == absent.stdout.splitlines()[-1]
+    (runs / "w-one.jsonl").rename(runs / "real.jsonl")
+    (runs / "w-one.jsonl").symlink_to(runs / "real.jsonl")  # never followed
+    assert " tests=unknown last_test_exit=unknown " in _workers(ctx, *collect).stdout
 
 
 def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():

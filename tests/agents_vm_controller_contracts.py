@@ -180,6 +180,17 @@ cat a.txt
 ls /tmp | grep '^mk-' || true
 """
 
+# The controller profile's git read: every verb against the hostile repository, and a refused option.
+GIT_WRAPPER = r"""set -u
+for cmd in "log -p worker/agents/w-hostile" "show --stat worker/agents/w-hostile" \
+           "diff worker/main worker/agents/w-hostile" "show worker/agents/w-hostile:a.txt"; do
+    mfr-agent-workers git --repo /work/hostile --into "$HOME/review/hostile-git" $cmd >/dev/null 2>&1; echo "rc=$?"
+done
+mfr-agent-workers git --repo /work/hostile --into "$HOME/review/hostile-git" diff --ext-diff >/dev/null 2>&1
+echo "refused=$?"
+ls /tmp | grep '^mk-' || true
+"""
+
 
 def _run(*argv: str, check: bool = True, timeout: int = 180, stdin: str | None = None
          ) -> subprocess.CompletedProcess[str]:
@@ -552,6 +563,9 @@ def test_git_never_runs_a_worker_repositorys_configuration_in_the_controller(pai
     review = pair.sh(pair.controller, GIT_REVIEW).stdout.splitlines()
     assert "two" in review and review[-1] != "" and not [line for line in review if line.startswith("mk-")], review
     assert any(line.startswith("review=/home/ctl/review/hostile refs=2") for line in review)
+    assert _markers(pair, pair.controller) == []
+    wrapped = pair.sh(pair.controller, GIT_WRAPPER).stdout.splitlines()
+    assert wrapped == ["rc=0"] * 4 + ["refused=2"], wrapped
     assert _markers(pair, pair.controller) == []
     # Control arm: with git's ownership check bypassed, the repository's own configuration runs as the
     # controller.

@@ -37,6 +37,7 @@ KIT_CONFIG = REPO / "images/devkit/agents/opencode.json"
 KIT_BIN = REPO / "images/devkit/bin"
 KIT_PLUGINS = REPO / "images/devkit/agents/plugins"
 KIT_INSTRUCTIONS = REPO / "images/devkit/agents/instructions"
+KIT_CONTROLLER_CONFIG = REPO / "images/devkit/agents/controller-opencode.json"  # the image's controller/opencode.json
 PROBE_PLUGIN = TESTS / "fixtures/opencode/probe-plugin.js"
 STUB_PORT = 4010
 WORKER = 'mfr-opencode run "Start now"'
@@ -149,6 +150,7 @@ class Sandbox:
         if self.kit_plugins:
             for plugin in sorted(KIT_PLUGINS.glob("*.js")):
                 shutil.copyfile(plugin, self.root / "etc-opencode/plugins" / plugin.name)
+        shutil.copyfile(KIT_CONTROLLER_CONFIG, self.root / "etc-opencode/controller/opencode.json")
         for text in sorted(KIT_INSTRUCTIONS.glob("*.md")):
             shutil.copyfile(text, self.root / "etc-opencode/instructions" / text.name)
         (self.root / "secret").write_text("sandbox-not-a-key\n", encoding="utf-8")
