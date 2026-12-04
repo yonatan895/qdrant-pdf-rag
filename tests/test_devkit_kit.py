@@ -4947,7 +4947,7 @@ def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(work
     ctx["env"].update(MFR_TEST_RUNS_DIR=str(runs))
     collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     absent = _workers(ctx, *collect)
-    assert ".log tests=unknown last_test_exit=unknown last_test_counts=unknown notes=" in absent.stdout
+    assert ".log tests=unknown last_test_exit=unknown last_test_counts=unknown retries=unknown notes=" in absent.stdout
     shell = ctx["tmp"] / "shell"
     shell.mkdir()
     for body, wrapper in (('echo "3 passed in 0.01s"\n', "$MFR_TEST_CMD"),
@@ -4958,7 +4958,7 @@ def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(work
     present = _workers(ctx, *collect)
     line = present.stdout.splitlines()[0]
     assert " ok=yes log=" in line
-    assert ".log tests=2 last_test_exit=1 last_test_counts=failed:1,errors:0,passed:2,skipped:1 notes=" in line
+    assert ".log tests=2 last_test_exit=1 last_test_counts=failed:1,errors:0,passed:2,skipped:1 retries=unknown notes=" in line
     assert line.endswith(" decisions=absent")
     assert present.returncode == 0 and present.stdout.splitlines()[-1] == absent.stdout.splitlines()[-1]
     (runs / "w-one.jsonl").rename(runs / "real.jsonl")
