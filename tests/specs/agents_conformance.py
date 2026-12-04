@@ -116,7 +116,11 @@ class Conformance:
             return
         self._match(actor, what, CRASH)
 
-    def environment(self, what: str) -> None:
+    def environment(self, what: str, during: str | None = None) -> None:
+        """An environment move; `during`: the actor whose run it interrupts, whose silent
+        steps so far (reads, rechecks) come first."""
+        if during is not None:
+            self.candidates = self._silent(during)
         self._match("E", what, ENV)
 
     def end(self, actor: str) -> None:
