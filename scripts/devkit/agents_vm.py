@@ -61,6 +61,11 @@ OPTIONAL_SECRETS = ("mfr-gitlab-credentials",)  # git-credential-store line for 
 DEFAULT_DECISIONS = "/etc/mfr-agents/standing-decisions.md"
 MOUNT_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,255}")
 
+# herdr-core's settings under the container's HOME (MFR_VM_WORK/home): notes = false, so hc never
+# types into an agent's terminal on its own (no notes to parent agents, no <hc> tags).
+HC_CONFIG = (".config", "herdr-core", "config.toml")
+HC_NOTES = re.compile(r"\s*notes\s*=")
+
 
 class Refused(Exception):
     """A fixed, operator-facing refusal."""
@@ -616,6 +621,49 @@ def fence_leaks(site: Site) -> list[str]:
     return [label for label in blocked_labels if results.get(label, "connected") == "connected"]
 
 
+def quiet_hc(work: Path) -> None:
+    """Make `notes = false` hc's only top-level notes setting under work/home; keep every other line.
+
+    Idempotent. The directories under MFR_VM_WORK are writable from the container, so this walks them
+    by directory descriptor with O_NOFOLLOW: it runs on the host as the agents user and never writes
+    where a symbolic link points; a link at the file itself is replaced, not followed."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fds = [os.open(work, os.O_RDONLY | os.O_DIRECTORY)]
+    try:
+        for name in ("home", *HC_CONFIG[:-1]):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, dir_fd=fds[-1])
+            try:
+                fds.append(os.open(name, flags, dir_fd=fds[-1]))
+            except OSError as error:
+                raise Refused("the hc config path under MFR_VM_WORK/home is not a plain directory; remove "
+                              "it (docs/agents-vm.md#run-the-agents-as-agents)") from error
+        here, name = fds[-1], HC_CONFIG[-1]
+        try:
+            current = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=here)
+        except OSError:
+            old = None  # absent, or a link: replaced below
+        else:
+            with os.fdopen(current, encoding="utf-8") as stream:
+                old = stream.read()
+        lines = old.splitlines() if old else []
+        first_table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
+        kept = [line for i, line in enumerate(lines) if i >= first_table or not HC_NOTES.match(line)]
+        text = "\n".join(["notes = false", *kept]) + "\n"
+        if old == text:
+            return
+        staged = name + ".mfr-new"
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged, dir_fd=here)
+        out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=here)
+        with os.fdopen(out, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(staged, name, src_dir_fd=here, dst_dir_fd=here)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def start(site: Site) -> int:
     preflight(site)
     require_agents_user(site, "start")
@@ -650,7 +698,8 @@ def start(site: Site) -> int:
         if podman("secret", "exists", name).returncode == 0:
             argv += [f"--secret={name}", "--env=GIT_CONFIG_COUNT=1", "--env=GIT_CONFIG_KEY_0=credential.helper",
                      f"--env=GIT_CONFIG_VALUE_0=store --file=/run/secrets/{name}"]
-    (site.work / "home").mkdir(parents=True, exist_ok=True)
+    site.work.mkdir(parents=True, exist_ok=True)
+    quiet_hc(site.work)
     done = subprocess.run([*argv, site.image, "sleep", "infinity"], stdin=subprocess.DEVNULL, check=False)
     return done.returncode
 
