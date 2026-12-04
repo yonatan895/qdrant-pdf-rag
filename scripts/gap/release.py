@@ -667,7 +667,7 @@ def _ledger_line_refusal(lineno: int, line: bytes, headed: bool) -> str | None:
     if line.startswith(b"- path: ") and not headed:
         return f"gap/patches.md line {lineno} lists a path before the first ledger heading"
     if line.strip() and not line.startswith(b"- path: "):
-        return f'gap/patches.md line {lineno} is not a ledger heading "## GL#NNN <full commit sha>"'
+        return f'gap/patches.md line {lineno} is neither a ledger heading, a "- path:" line nor blank'
     return None
 
 

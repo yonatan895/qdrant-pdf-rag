@@ -1681,4 +1681,4 @@ def test_ledger_proof_refuses_a_bare_line_before_it_decodes_text(tmp_path: Path)
     with pytest.raises(release.ReleaseStop) as refused:
         release.verify_ledger_proof(repo, base, target)
     assert str(refused.value) == (
-        'STOP: gap/patches.md line 4 is not a ledger heading "## GL#NNN <full commit sha>"')
+        'STOP: gap/patches.md line 4 is neither a ledger heading, a "- path:" line nor blank')

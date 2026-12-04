@@ -972,6 +972,7 @@ def test_a_detached_head_on_a_referenced_commit_proceeds(tmp_path, keys):
 # the reason both readers give.
 NOT_A_HEADING = 'gap/patches.md line {line} is not a ledger heading "## GL#NNN <full commit sha>"'
 PATH_FIRST = "gap/patches.md line {line} lists a path before the first ledger heading"
+BARE = 'gap/patches.md line {line} is neither a ledger heading, a "- path:" line nor blank'
 NEAR_MISS = {
     "no-space": (4, "##GL#41 {sha}", NOT_A_HEADING),
     "leading-space": (4, " ## GL#41 {sha}", NOT_A_HEADING),
@@ -989,9 +990,9 @@ NEAR_MISS = {
     "single-hash-under-set-aside": (6, "# GL#42 {sha}", NOT_A_HEADING),
     "path-before-first-heading": (3, "- path: README.md", PATH_FIRST),
     # A bare line is neither a heading, the title, a path nor blank.
-    "bare-text-before-first-heading": (4, "GL#41 {sha}", NOT_A_HEADING),
-    "bare-text-under-reapplied": (8, "Notes: not a heading", NOT_A_HEADING),
-    "bare-text-under-set-aside": (6, "GL#42 {sha}", NOT_A_HEADING),
+    "bare-text-before-first-heading": (4, "GL#41 {sha}", BARE),
+    "bare-text-under-reapplied": (8, "Notes: not a heading", BARE),
+    "bare-text-under-set-aside": (6, "GL#42 {sha}", BARE),
 }
 
 

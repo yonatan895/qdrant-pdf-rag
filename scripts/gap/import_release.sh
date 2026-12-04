@@ -311,10 +311,11 @@ main() {
             }
             /^- path: / { if (!headed) { print NR, "path"; exit } next }
             /^[[:space:]]*$/ { next }
-            { print NR, "heading"; exit }' "$WORK/patches.before")
+            { print NR, "bare"; exit }' "$WORK/patches.before")
         case "$bad" in
             "") ;;
             *path) stop "$LEDGER line ${bad% *} lists a path before the first ledger heading; fix the ledger on main through an MR, then rerun" ;;
+            *bare) stop "$LEDGER line ${bad% *} is neither a ledger heading, a \"- path:\" line nor blank; fix the ledger on main through an MR, then rerun" ;;
             *) stop "$LEDGER line ${bad% *} is not a ledger heading \"## GL#NNN <full commit sha>\"; fix the ledger on main through an MR, then rerun" ;;
         esac
         awk '/^## / { print $2, $3 }' "$WORK/patches.before" > "$WORK/all.txt"

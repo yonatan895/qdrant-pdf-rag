@@ -157,9 +157,11 @@ def _ledgers(line: str, sha: str, other: str) -> list[tuple[bytes, int]]:
 def _step_3(form: str, lineno: int) -> str | None:
     """What the model's step 3 refuses for the form at that line (the line
     and the rule), or None: EXACT is a heading, and a blank or path line is
-    not a heading candidate."""
-    if form in (NEAR, HIDDEN, TEXT):
+    not a heading candidate. TEXT is a bare line, with its own refusal."""
+    if form in (NEAR, HIDDEN):
         return f"{lineno} heading"
+    if form == TEXT:
+        return f"{lineno} bare"
     return None
 
 
@@ -225,6 +227,8 @@ def test_ledger_heading_forms_match_the_gap_release_proof(tmp_path: Path) -> Non
             expected = (None if form == EXACT
                         else "upstream-owned content differs" if refused is None
                         else f"line {refused.split()[0]} is not a ledger heading" if refused.endswith("heading")
+                        else f'line {refused.split()[0]} is neither a ledger heading, a "- path:" line nor blank'
+                        if refused.endswith("bare")
                         else f"line {refused.split()[0]} lists a path before the first ledger heading")
             try:
                 release.verify_ledger_proof(repo, base, target)

@@ -446,8 +446,10 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         refused = {form for form, flag in ((NEAR, "lax_ledger_heading"), (HIDDEN, "single_hash_heading_unchecked"),
                                            (TEXT, "bare_line_unchecked"))
                    if flag not in cfg.broken}
-        if any(e.form in refused for e in m.ledger):
-            yield stop("a ledger line is not a ledger heading")
+        first = next((e for e in m.ledger if e.form in refused), None)
+        if first is not None:
+            yield stop("a ledger line is neither a heading, a path line nor blank" if first.form == TEXT
+                       else "a ledger line is not a ledger heading")
             return
         if sections(m.ledger)[0]:  # every entry carries a path line
             yield stop("a ledger path line before the first heading")
