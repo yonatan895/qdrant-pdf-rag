@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from scripts import devkit_key
 from scripts import license_inventory as li
 from scripts.devkit import agents_vm as vm
 
@@ -1362,6 +1363,10 @@ def test_the_image_recipe_installs_the_agent_tools_through_the_verifier():
     assert "COPY --from=agent-tools /out/bin/ /usr/local/bin/" in recipe
     assert "COPY --from=agent-tools /out/licenses/ /usr/share/licenses/" in recipe
     assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in recipe
+    # That COPY also creates /etc/opencode as 0644, which the runtime uid cannot search, so OpenCode
+    # would silently run without the managed config; the next line restores the directory mode first.
+    after_config = recipe.split("/etc/opencode/opencode.json\n", 1)[1]
+    assert re.match(r"(?:#[^\n]*\n)*RUN chmod 0755 /etc/opencode(?:\n| && )", after_config)
     # Setting 1 holds for any invocation in the image, not only through the wrapper.
     assert "OPENCODE_DISABLE_MODELS_FETCH=1" in re.search(r"(?m)^ENV OPENCODE_.*$", recipe)[0]
     # uv never fetches a Python in the image (the host-run search contract proves the control).
@@ -3321,8 +3326,9 @@ def test_each_kit_command_provider_is_installed_by_the_image_recipe():
         elif kind == "kit-bin":
             ok = (REPO / "images/devkit/bin" / name).is_file()
         elif kind == "app-root":
-            ok = re.search(r"^FROM registry\.access\.redhat\.com/ubi9/python-314-minimal@sha256:[0-9a-f]{64}",
-                           recipe, re.MULTILINE) is not None
+            # The recipe's base, followed through the pinned RPM image when it starts FROM it.
+            ok = re.fullmatch(r"registry\.access\.redhat\.com/ubi9/python-314-minimal@sha256:[0-9a-f]{64}",
+                              devkit_key.kit_base(REPO)) is not None
         else:
             ok = False
         if not ok:

@@ -3,9 +3,11 @@
 # (.github/workflows/devkit.yml); the air gap verifies and copies it, never builds it.
 #
 # Contents, each verified against its pin during the build:
-#   - the pinned UBI Python 3.14 (GIL) base, the same digest as the app images;
-#   - the exact RPM set in images/devkit-packages.txt (skopeo, git-core, openssl, tar,
-#     gzip and their dependencies), from the UBI repositories only;
+#   - the pinned RPM image from images/devkit-rpms-pin.txt (images/Containerfile.devkit-rpms,
+#     published by .github/workflows/devkit-rpm-image.yml): the pinned UBI Python 3.14
+#     (GIL) base, the same digest as the app images, plus the exact RPM set in
+#     images/devkit-packages.txt (skopeo, git-core, openssl, tar, gzip, diffutils and
+#     their dependencies) from the UBI repositories; this recipe fetches no RPM itself;
 #   - the hash-locked dev wheels (requirements.dev.lock.txt) installed into the base
 #     environment, with the two lock files at /opt/devkit/locks/. The wheels themselves
 #     are bind-mounted for the install only, so the image holds no wheelhouse (D-7);
@@ -35,27 +37,13 @@
 #
 # Runs under OpenShift restricted-v2 as an arbitrary UID in group 0: HOME and /work
 # are group-writable (g=u); the installed environment is not.
-FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11 AS rpms
-
+FROM ghcr.io/yonatan895/qdrant-pdf-rag-devkit-rpms@sha256:d9edd173c7b7dc7ca6d94d8b2a9506ec2cc855c14d4ccaf85f1cc8a3ea7422f7 AS rpms
 USER root
-COPY images/devkit-packages.txt /opt/devkit/devkit-packages.txt
-# Install exactly the listed NEVRAs. Fail when the added set differs from the list (a
-# dependency drifted) or when any base RPM was upgraded or removed.
-RUN set -eu; \
-    q='%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n'; \
-    rpm -qa --qf "$q" | LC_ALL=C sort > /tmp/rpm-base; \
-    grep -v -e '^#' -e '^$' /opt/devkit/devkit-packages.txt > /tmp/rpm-want; \
-    LC_ALL=C sort -c -u /tmp/rpm-want; \
-    microdnf --disablerepo='*' --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms \
-        install -y --nodocs --setopt=install_weak_deps=0 $(cat /tmp/rpm-want); \
-    microdnf clean all; \
-    rpm -qa --qf "$q" | LC_ALL=C sort > /tmp/rpm-now; \
-    if [ -n "$(LC_ALL=C comm -23 /tmp/rpm-base /tmp/rpm-now)" ]; then \
-        echo 'devkit: a base RPM was upgraded or removed; see images/devkit-packages.txt' >&2; exit 1; fi; \
-    if [ "$(LC_ALL=C comm -13 /tmp/rpm-base /tmp/rpm-now)" != "$(cat /tmp/rpm-want)" ]; then \
-        echo 'devkit: the resolved RPM set differs from images/devkit-packages.txt; re-resolve it in a pin PR' >&2; \
-        LC_ALL=C comm -13 /tmp/rpm-base /tmp/rpm-now | LC_ALL=C comm -3 /tmp/rpm-want - >&2; exit 1; fi; \
-    rm -f /tmp/rpm-base /tmp/rpm-want /tmp/rpm-now
+# The RPM image (images/devkit-rpms-pin.txt) holds the pinned UBI base plus the exact RPM
+# set, frozen when it was published. Refuse it offline unless its package list is this
+# repository's images/devkit-packages.txt, so a kit never ships RPMs its key inputs do not name.
+RUN --mount=type=bind,source=images/devkit-packages.txt,target=/opt/devkit-build/devkit-packages.txt \
+    cmp /opt/devkit-build/devkit-packages.txt /opt/devkit/devkit-packages.txt
 
 # Verify each tool archive and binary against its pin, then stage it in /out.
 FROM rpms AS tools
