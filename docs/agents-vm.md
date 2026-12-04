@@ -682,8 +682,10 @@ decides each worker that has a meta record from evidence only:
 - **Kept** (one line `worker=<name> pruned=no reason=<reason>`): `running` (a live hc
   terminal of that name, or any process whose working directory is in the tree; when hc
   cannot list its terminals nothing is removed), `age-unknown`, `younger-than-<n>d`,
-  `open-advisor-notes`, `advisor-notes-unknown` (`mfr-notes` cannot count them because the
-  advisor is off or down: unknown is not none), `not-on-its-branch` (HEAD is not the symbolic ref
+  `open-advisor-notes` (the controller's acknowledgements are not mounted in `mfr-agents`, so
+  an acknowledged note still counts there), `advisor-notes-unknown` (`mfr-notes` cannot count them because the
+  advisor is off or down: unknown is not none; with `MFR_VM_ADVISOR=off` prune keeps every
+  worker unless a person forces it), `not-on-its-branch` (HEAD is not the symbolic ref
   `agents/<name>`), `uncommitted-changes` (modified or untracked files) and
   `not-on-gitlab`.
 - **On GitLab** is proven by `mfr-gitlab` reads, never assumed: a fresh `fetch --ref
