@@ -348,7 +348,9 @@ class ZoweMCP(Protocol):
     """Read-only live z/OS state over MCP (ADR-0003); sync, so callers use asyncio.to_thread.
     Tool results are untrusted; the call site screens them."""
 
-    def call_tool(self, name: str, arguments: dict[str, str]) -> dict: ...
+    def call_tool(
+        self, name: str, arguments: dict[str, str], timeout_s: float | None = None
+    ) -> dict: ...
 
     def close(self) -> None: ...
 

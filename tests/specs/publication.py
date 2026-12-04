@@ -21,7 +21,8 @@ Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
 Operator `D` (`ingest.generations` CLI):
   dispose       `disposal.dispose_data`: `require_bound_inventory`, `_publish_lock`, S0
                 (`read_registry`, `assess`, `keep_guard`, `E_RETIRING_PENDING`, resume gate),
-                S1..S5 `step_tombstone` (serving-alias re-read, then the write)..`step_retired`,
+                S1..S5 `step_tombstone` (serving-alias re-read, then the write; two steps under
+                `s1_window`)..`step_retired`,
                 `_record_retired_once`;
                 `delete_safe` before each delete; `--recovery-ref` always required
   already retired  the `STATE_RETIRED` branch of `dispose_data`
@@ -125,6 +126,7 @@ class Config:
     control_snapshots: bool = False
     data_snapshots: bool = False  # operator data snapshots (trace conformance)
     hand_alias_moves: bool = False
+    s1_window: bool = False  # S1's alias re-read and its write as two steps (not compare-and-swap)
     crashes: bool = True
     keep: int = 1
     broken: frozenset[str] = frozenset()
@@ -364,12 +366,18 @@ def _run(cfg: Config, s: State, d: int) -> Iterator[Step[State]]:
 
     unsafe = Step(f"D: refuse before {o.pc} (delete_safe); unlock", end(s))
     if o.pc == "S1":
-        # One step: the serving-alias re-read and the write (the gap is not compare-and-swap).
+        # One step: the serving-alias re-read and the write (the gap is not compare-and-swap),
+        # unless `s1_window` splits them so a hand move can fall between.
         if b.tomb is None and s.serving in (None, t) and "tombstone_skips_serving_recheck" not in cfg.broken:
             yield Step(f"D: S1 serving alias names {t} or nothing: refuse, no tombstone; unlock", end(s))
+        elif b.tomb is None and cfg.s1_window:
+            yield Step(f"D: S1 serving alias re-read: {t} does not serve", go(s, "S1w"))
         else:
             state = s if b.tomb is not None else _build(s, t, tomb=RETIRING, ref=o.ref)
             yield Step(f"D: S1 tombstone retiring stored in control of {t}", go(state, "S2"))
+    elif o.pc == "S1w":
+        yield Step(f"D: S1 tombstone retiring stored in control of {t}",
+                   go(_build(s, t, tomb=RETIRING, ref=o.ref), "S2"))
     elif o.pc == "S2":
         if not _delete_safe(s, t, d):
             yield unsafe
@@ -609,6 +617,16 @@ CONFIGS = {
                               skip=frozenset({"ServingIsSealedPublished", "ServingNotTombstoned", *_RECOVERY}),
                               witnesses=("serving-moved-onto-planned", "serving-moved-onto-retiring",
                                          "serving-moved-after-alias-delete", "build-retired")),
+    # S1's re-read and write as two calls: a hand move between them still tombstones the
+    # serving build (docs/ingest.md gives the recovery); S2 then refuses.
+    "s1-window": Config("s1-window", retained=2, max_builds=3, dispose=True, hand_alias_moves=True,
+                        s1_window=True,
+                        skip=frozenset({"ServingIsSealedPublished", "ServingNotTombstoned", *_RECOVERY}),
+                        expected=(("ServingNeverWritten", (
+                            "documented window: a hand move of the serving alias onto the target between "
+                            "S1's alias re-read and its write stores the retiring tombstone on the serving "
+                            "build")),),
+                        witnesses=("serving-moved-onto-planned", "build-retired")),
 }
 
 

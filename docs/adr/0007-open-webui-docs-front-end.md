@@ -9,8 +9,8 @@
   amended for the docs Pipe's answer-depth entries (maintainer
   decision 2026-11-16). Amended for pasted images in temporary chats
   (maintainer decisions 2026-11-17: V1, V2, V3, E1, S2, S4).
-  [ADR-0013](0013-research-mode.md) (proposed, not in effect) would add one
-  docs Pipe entry that is not an answer depth (V2).
+  Amended by [ADR-0013](0013-research-mode.md) D5 (maintainer decisions
+  2026-11-20) for one docs Pipe entry that is not an answer depth (V2).
   Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
   2026-12-03, enables nothing): the framework reading below, one more docs
   Pipe entry (V2), and the audit tag's use for each tool of its stage (V2,
@@ -94,7 +94,15 @@ Pipe is provisioned and the admin role is limited to the team.
   off, and the Pipelines server is not deployed. The only models are the docs
   Pipe's entries: one Function, whose answer-depth entries Open WebUI lists as
   models `mainframe_rag_docs.<depth>`, each answering only through the agent
-  (maintainer decision 2026-11-16). Its Functions are repository files installed by the deploy step, with
+  (maintainer decision 2026-11-16).
+  *(Amended by [ADR-0013](0013-research-mode.md) D5.)* One more entry that is not
+  an answer depth, `mainframe_rag_docs.research`, is listed only while research
+  mode is on. One chart value, default off, sets both the agent's switch and the
+  Pipe's environment switch. The entry answers at the standard depth and sends the
+  agent's per-request research field; the agent, not the Pipe, plans and runs the
+  bounded follow-up searches and reports only their count. Off, the entry is not
+  listed and every request is unchanged. A stored chat that names the entry after
+  the switch goes off falls back to the default entry (ADR-0013 point 13). Its Functions are repository files installed by the deploy step, with
   their hash checked against the repository. Community Functions and
   frontmatter pip installs are refused. Task features (titles, tags,
   follow-ups, autocomplete, query generation) are off. The Pipe also answers
