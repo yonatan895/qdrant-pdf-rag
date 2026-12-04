@@ -3781,7 +3781,6 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
 
 
-@pytest.mark.xfail(strict=True, reason="a dry run marks a stopped removal it would keep as abandoned")
 def test_a_dry_run_leaves_a_stopped_removal_as_it_was(pruning):
     ctx = pruning
     ctx["env"]["OC_FAIL"] = "1"

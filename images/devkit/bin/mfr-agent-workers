@@ -1388,6 +1388,7 @@ class Pruner:
         self.archive_root = state_dir() / "archive"
         self.days = prune_days(args.older_than)
         self.forced = set(args.force or ())
+        self.dry_run = bool(args.dry_run)
         self.now = datetime.datetime.now(datetime.UTC)
         self.gitlab = GitLab()
         self.live: set[str] = set()
@@ -1427,8 +1428,9 @@ class Pruner:
         record.update(worktree=str(tree), branch=branch)
 
         def drop(reason: str) -> Verdict:
-            record["state"] = f"abandoned-{reason}"
-            write_record(archive, record)
+            if not self.dry_run:  # a dry run reports the verdict and leaves the record for the real one
+                record["state"] = f"abandoned-{reason}"
+                write_record(archive, record)
             return Verdict(name, keep=reason)
 
         if tree.is_dir():
