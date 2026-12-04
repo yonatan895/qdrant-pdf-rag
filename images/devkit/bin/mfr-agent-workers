@@ -536,6 +536,13 @@ def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
     return config
 
 
+def drop_brief(briefs: Path, name: str) -> None:
+    """The brief, config and meta record write_brief wrote for a worker that never started."""
+    for path in (briefs / f"{name}.md", briefs / f"{name}.json", briefs / f"{name}.meta.json"):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
 def time_limit(flag: str | None) -> int:
     """--time-limit, else MFR_AGENT_TIME_LIMIT_S, else the default; whole seconds 1 to 86400."""
     raw = flag if flag is not None else os.environ.get(TIME_LIMIT_ENV) or str(DEFAULT_TIME_LIMIT_S)
@@ -974,8 +981,18 @@ def start(args: argparse.Namespace) -> int:
             "decisions_bytes": len(data) if data is not None else None,
             "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base": base}
-    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
-    warm_up(repo)
+    written: list[str] = []
+    try:
+        configs = {}
+        for ident, task in work:
+            configs[ident] = write_brief(briefs, f"{args.prefix}-{ident}", task, meta)
+            written.append(f"{args.prefix}-{ident}")
+        warm_up(repo)
+    except BaseException:
+        # No worker was started: the briefs go too, so the same start can run again.
+        for name in written:
+            drop_brief(briefs, name)
+        raise
     # Every worker gets its hc terminal now; its supervisor waits in the start queue
     # (docs/agents-vm.md#paced-starts). hc run passes no environment, so the queue's settings
     # travel as flags.
@@ -989,10 +1006,19 @@ def start(args: argparse.Namespace) -> int:
     for number, (ident, _) in enumerate(work):
         name = f"{args.prefix}-{ident}"
         path = worktrees / name
+        branch = f"refs/heads/agents/{name}"
+        before = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", branch)
         done = run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", f"agents/{name}", str(path), args.base])
         if done.returncode != 0:
             print(f"worker={name} start=failed step=worktree rc={done.returncode}")
             failed += 1
+            if not path.exists() and not path.is_symlink():
+                # Nothing of this worker exists: its briefs go, and the branch git made for it before the
+                # step failed (at the base, so it holds nothing), so the same start can run again.
+                made = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", branch)
+                if before is None and made is not None and made == base:
+                    run(["git", "-C", str(repo), "update-ref", "-d", branch, made])
+                drop_brief(briefs, name)
             continue
         if (path / TASK_PIN).is_file():
             pinned += 1
@@ -1402,7 +1428,7 @@ class Pruner:
             if proof == "forced":
                 if not self.holds_commits(archive, record):
                     return drop("archive-incomplete")
-            elif proof == "base":
+            elif proof in ("base", "no-worktree"):
                 if head != meta.get("base"):
                     return drop("not-on-gitlab")
             elif self.gitlab.holds(self.repo, branch, head) is None:
@@ -1413,13 +1439,21 @@ class Pruner:
         """The verdict of a fresh prune, from evidence only."""
         if started is None:
             return Verdict(name, keep="age-unknown")
+        branch = f"agents/{name}"
+        if not tree.exists() and not tree.is_symlink():
+            # A start stopped between its briefs and this worktree (killed, or an older start's failed
+            # step). Under prune's lock no start is in that window, and nothing of the worker exists
+            # beyond a branch still at its base.
+            tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+            if tip is None or tip == meta.get("base"):
+                return Verdict(name, proof="no-worktree", head=tip, record=self.record(name, tip, "no-worktree",
+                                                                                      meta, started))
         if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
             return Verdict(name, keep=f"younger-than-{self.days}d")
         # Unknown is not none: with the advisor off or down nothing proves the worker has no open notes.
         notes = open_notes(name)
         if notes != "0" and name not in self.forced:
             return Verdict(name, keep="advisor-notes-unknown" if notes == "unknown" else "open-advisor-notes")
-        branch = f"agents/{name}"
         if not tree.is_dir() or git_out("-C", str(tree), "symbolic-ref", "-q", "HEAD") != f"refs/heads/{branch}":
             return Verdict(name, keep="not-on-its-branch")
         head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
@@ -1436,10 +1470,12 @@ class Pruner:
             proof = "base" if head == meta.get("base") else self.gitlab.holds(tree, branch, head)
             if proof is None:
                 return Verdict(name, keep="not-on-gitlab")
-        return Verdict(name, proof=proof, head=head, record={
-            "name": name, "branch": branch, "head": head, "base": meta.get("base"), "proof": proof,
-            "state": "removing", "started": started.strftime(STAMP), "worktree": str(tree),
-            "pruned": self.now.strftime(STAMP)})
+        return Verdict(name, proof=proof, head=head, record=self.record(name, head, proof, meta, started))
+
+    def record(self, name: str, head: str | None, proof: str, meta: dict, started: datetime.datetime) -> dict:
+        return {"name": name, "branch": f"agents/{name}", "head": head, "base": meta.get("base"), "proof": proof,
+                "state": "removing", "started": started.strftime(STAMP), "worktree": str(self.worktrees / name),
+                "pruned": self.now.strftime(STAMP)}
 
     def begin(self, verdict: Verdict) -> None:
         """The archive with its record (state "removing"), built aside and renamed into place; for a forced

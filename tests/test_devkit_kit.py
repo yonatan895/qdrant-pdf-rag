@@ -2574,7 +2574,6 @@ exec "$REAL_GIT" "$@"
 """
 
 
-@pytest.mark.xfail(strict=True, reason="a failed start leaves its briefs and branch, so the same start is refused")
 def test_a_failed_start_leaves_nothing_that_refuses_the_same_start_again(workers_repo):
     ctx = workers_repo
     briefs = ctx["tmp"] / "agent-worktrees/.briefs"
@@ -3889,7 +3888,6 @@ def test_start_and_prune_never_run_beside_each_other(pruning):
         assert not (ctx["worktrees"] / "w-later").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="prune keeps the briefs a killed start left, so the name never starts again")
 def test_prune_clears_what_a_killed_start_left_and_the_name_starts_again(pruning):
     ctx = pruning
     fake = ctx["tmp"] / "mfr-opencode"

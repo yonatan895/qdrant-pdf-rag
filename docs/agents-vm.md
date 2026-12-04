@@ -131,7 +131,7 @@ warm-up and 0 of 18 with one, under both runtimes. Re-measured on v2.4.4 in the 
 10 of 32 cold-start workers failed (`Standalone server exited before reporting
 readiness`, `already exists` in the log), 0 of 32 after a warm-up.
 `mfr-agent-workers start` runs one `mfr-opencode run` warm-up whenever the state
-database does not exist yet, and starts no worker if it fails.
+database does not exist yet, and starts no worker if it fails (the briefs it wrote go too).
 
 Since v2.2.6 `opencode run` waits, with no time limit, for the background jobs its
 prompt started, and since v2.3.1 a shell command that outlives its timeout (default
@@ -802,7 +802,10 @@ decides each worker that has a meta record from evidence only:
   agents/<name>` answers the worktree's HEAD sha (`proof=branch`), or, when it does not (a
   merged branch GitLab deleted answers GL011), a row of one `mr-list --state all` (the 100
   newest merge requests) for that branch has that sha (`proof=merge-request`). A clean worker
-  whose HEAD is still its base needs no proof (`proof=base`). A branch that cannot be proven
+  whose HEAD is still its base needs no proof (`proof=base`). A name with a meta record but no
+  worktree, and no branch or one still at its base, is what a killed start left: nothing of a
+  worker exists, and under the exclusive lock no start is between its briefs and its
+  worktrees, so it goes at any age (`proof=no-worktree`). A branch that cannot be proven
   is kept; a person can `--force` it. Each `fetch` is one of the broker's 300 reads an hour.
 - **Removal**, in order: an archive `/work/.mfr/archive/<name>-<started>/` with its record
   `prune.json` (`state: removing`, the proof, HEAD and base) is built aside and renamed into
@@ -888,7 +891,11 @@ long before the model's limit, so a brief sent as the first message is gone a fe
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
 begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta
 record, before it writes anything, so a repeated id never changes the brief of a worker
-that is running. It also refuses a batch in which two briefs are the same bytes (the same
+that is running. A start that fails before a worker's worktree exists (a failed warm-up, a
+failed worktree step) removes that worker's brief, config and meta record, and the branch git
+made for it at the base, so the same start runs again once the cause is gone; a start killed
+in that window leaves them, and the next `prune` clears the name ([retention and
+disk](#retention-and-disk)). It also refuses a batch in which two briefs are the same bytes (the same
 task twice runs on two branches and makes two drafts that conflict), unless
 `--allow-duplicate` is given. With a [standing-decisions file](#standing-decisions), the brief begins
 with `STANDING DECISIONS sha256:<64 hex>`, and `.briefs/<name>.meta.json` records
