@@ -3781,6 +3781,22 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
 
 
+@pytest.mark.xfail(strict=True, reason="a dry run marks a stopped removal it would keep as abandoned")
+def test_a_dry_run_leaves_a_stopped_removal_as_it_was(pruning):
+    ctx = pruning
+    ctx["env"]["OC_FAIL"] = "1"
+    assert _prune(ctx).returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    archive = _archive(ctx, "w-done")
+    (ctx["worktrees"] / "w-done" / "new.txt").write_text("new\n")
+    dry = _prune(ctx, "--dry-run")
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in dry.stdout.splitlines()
+    assert json.loads((archive / "prune.json").read_text())["state"] == "removing"
+    # The real run decides as the dry run said, and marks it.
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in _prune(ctx).stdout.splitlines()
+    assert json.loads((archive / "prune.json").read_text())["state"] == "abandoned-uncommitted-changes"
+
+
 def test_a_removal_record_touches_only_its_own_names_tree_and_branch(pruning):
     ctx = pruning
     tree = ctx["worktrees"] / "w-ahead"
