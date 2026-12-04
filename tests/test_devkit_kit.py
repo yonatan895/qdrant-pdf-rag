@@ -3417,7 +3417,8 @@ def test_a_site_gitlab_ca_is_mounted_read_only_in_the_broker_container_only(tmp_
     assert not [a for a in plain if "gitlab-ca" in a or "CA_FILE" in a]
 
 
-@pytest.mark.parametrize("value", ["gitlab-ca.pem", "/home/agents/work/ca.pem", "/home/agents/work"])
+@pytest.mark.parametrize("value", ["gitlab-ca.pem", "/home/agents/work/ca.pem", "/home/agents/work",
+                                   "//home/agents/work/ca.pem"])
 def test_site_refuses_a_gitlab_ca_path_that_is_relative_or_under_work(tmp_path, capsys, value):
     assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, MFR_VM_GITLAB_CA_FILE=value)), "--uid",
                     "1500", "--out", str(tmp_path / "out")]) == 2
@@ -3426,7 +3427,8 @@ def test_site_refuses_a_gitlab_ca_path_that_is_relative_or_under_work(tmp_path, 
 
 
 @pytest.mark.parametrize("value", ["/home/agents/side/run/ca.pem", "/home/agents/side/broker/ca.pem",
-                                   "/home/agents/side", "/home/agents/side/run/../run/ca.pem"])
+                                   "/home/agents/side", "/home/agents/side/run/../run/ca.pem",
+                                   "//home/agents/side/run/ca.pem"])
 def test_site_refuses_a_gitlab_ca_path_under_the_side_directory(tmp_path, capsys, value):
     """MFR_VM_SIDE/run is mounted in mfr-agents, so worker code could swap the broker's CA there."""
     assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, MFR_VM_GITLAB_CA_FILE=value)), "--uid",

@@ -1267,8 +1267,17 @@ class Broker:
 
 def quick_action(value: object) -> bool:
     """GitLab runs a description line that starts with / (after leading whitespace) as a quick
-    action, as the bot user: /approve, /merge, /target_branch and the rest."""
-    return isinstance(value, str) and any(line.lstrip().startswith("/") for line in value.splitlines())
+    action, as the bot user: /approve, /merge, /target_branch and the rest.
+
+    GitLab turns each two-character sequence \\n in a push-option description into a newline,
+    with no escape for the backslash; \\r is treated the same way here. The lines are checked
+    after that conversion, applied to every such sequence: in a\\\\n/merge the second backslash
+    and the n become a newline, so /merge starts a line and is refused. Where GitLab's handling
+    is uncertain, the conversion here makes more lines, never fewer."""
+    if not isinstance(value, str):
+        return False
+    text = value.replace("\\n", "\n").replace("\\r", "\r")
+    return any(line.lstrip().startswith("/") for line in text.splitlines())
 
 
 def text_ok(value: object, limit: int) -> bool:
