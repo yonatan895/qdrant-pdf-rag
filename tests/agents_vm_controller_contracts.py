@@ -731,13 +731,14 @@ def test_no_container_can_create_a_user_namespace_and_the_worker_path_still_runs
         assert done.stdout.strip() == str(REFUSED), (container, done.stdout, done.stderr[-2000:])
     advisor = vm.advisor_args(pair.site, [])
     assert advisor[-3:] == [pair.site.image, vm.ADVISOR, "watch"]
-    (pair.site.side / "advisor/home").mkdir(parents=True, exist_ok=True)
+    # start creates both before any container; the model stage, on by default, mounts the relay's spool.
+    for directory in (pair.site.side / "advisor/home", pair.site.side / "advisor-llm"):
+        directory.mkdir(parents=True, exist_ok=True)
     kept = [a for a in advisor[5:-3] if not a.startswith(("--secret=", "--network=", "--restart="))]
     done = _podman("run", "--rm", "--network=none", *kept, image, *probe)
     assert done.stdout.strip() == str(REFUSED), ("advisor", done.stdout, done.stderr[-2000:])
     relay = vm.relay_args(pair.site)
     assert relay[-2:] == [pair.site.image, vm.ADVISOR_LLM]
-    (pair.site.side / "advisor-llm").mkdir(parents=True, exist_ok=True)
     kept = [a for a in relay[5:-2] if not a.startswith(("--secret=", "--network=", "--restart="))]
     done = _podman("run", "--rm", "--network=none", *kept, image, *probe)
     assert done.stdout.strip() == str(REFUSED), ("relay", done.stdout, done.stderr[-2000:])
