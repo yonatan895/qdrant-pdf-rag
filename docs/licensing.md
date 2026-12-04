@@ -33,7 +33,7 @@ file (obligations, options).
 
 `licenses/inventory.json` holds one record per locked runtime wheel (66) and per
 non-Python component (21, including the three non-distributed boundaries above),
-plus one `reference-docs` record per upstream doc set (38; [below](#reference-docs)).
+plus one `reference-docs` record per upstream doc set (37; [below](#reference-docs)).
 
 - **Python wheels** are derived offline from the exact locked wheel bytes (66,
   METADATA `License-Expression`, `License` field or classifier, plus license-file
@@ -151,7 +151,7 @@ changed tag drops that RPM's decision fields. A new restricted record is seeded
 ## Reference docs
 
 The bundle member `reference-docs.tar.gz` ([deploy](deploy.md#reference-docs))
-carries 38 upstream doc sets pinned in `scripts/airgap/reference-docs.json`. Each set
+carries 37 upstream doc sets pinned in `scripts/airgap/reference-docs.json`. Each set
 has one component record, kind `reference-docs`, id `docs:<set>`, bound by
 `bind.reference_docs` to the manifest row's `url`, archive `sha256` and
 `license_files`, with `license_spdx` equal to the row's `license`. `check` fails when
@@ -159,7 +159,7 @@ a manifest row has no record, a record names a set the manifest lacks, or the
 archive, licence files or licence differ; the records are in the scope digest, so a
 re-pin voids the release approval. Every record is `approved` under the owner's
 blanket licence approval of the reference doc sets, which names the Open WebUI licence, the AGPL-3.0 PyMuPDF and OpenObserve docs and
-the CC-BY-4.0 attribution for opentelemetry.io and Kubernetes. Classes: 31
+the CC-BY-4.0 attribution for opentelemetry.io and Kubernetes. Classes: 30
 permissive, 3 `unknown` (the CC-BY-4.0 sets: Kubernetes, opentelemetry.io and Helm;
 the checker does not class CC-BY), 2 network-copyleft (PyMuPDF, OpenObserve), 1
 weak-copyleft (Hypothesis, MPL-2.0), 1 proprietary (`LicenseRef-Open-WebUI-License`).
