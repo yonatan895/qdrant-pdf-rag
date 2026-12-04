@@ -119,6 +119,22 @@ def test_a_worker_run_writes_start_tool_step_and_end_to_its_ledger(binary, tmp_p
         assert absent not in raw, absent
 
 
+def test_a_rate_limited_request_counts_in_its_step_and_in_the_end_records_total(binary, tmp_path):
+    # The stub answers the second primary request 429 once; OpenCode retries it and the run goes on.
+    sb, _ = _worker(binary, tmp_path)
+    mode = json.loads(sb.host("/work/stub-mode.json").read_text(encoding="utf-8"))
+    sb.write_json("/work/stub-mode.json", {**mode, "status_once": {"1": 429}})
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    assert [r["status"] for r in result.stub if r.get("kind") == "stub-status"] == [429]
+    assert sum(r.get("kind") == "primary" and r["ntool"] == 1 for r in result.stub) == 2  # served on the retry
+    ledger = _ledger(sb)
+    assert [r["retry"] for r in ledger if r["k"] == "step"] == [0, 1, 0]
+    end = ledger[-1]
+    assert (end["k"], end["outcome"], end["retry"], end["retry_total"]) == ("end", "succeeded", 0, 1)
+    assert ledger[0]["plugin"] == "3"
+
+
 def test_the_decisions_reach_every_request_and_an_in_place_edit_reaches_the_next(binary, tmp_path):
     # The stub rewrites the host file in place while it serves request 1; request 2 carries the new text.
     sb, _ = _worker(binary, tmp_path, on_primary={1: {"content": SECOND}})

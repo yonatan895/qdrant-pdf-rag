@@ -1840,7 +1840,7 @@ def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_pay
     strip = [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "ms")} for r in records]
     assert strip[0] == {"k": "start", "cwd": str(repo), "branch": "agents/w-one", "head": head,
                         "brief_sha256": _sha((follower["briefs"] / "w-one.md").read_bytes()),
-                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "2"}
+                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "3"}
     tool = lambda phase, call, name, **f: {"k": "tool", "phase": phase, "call": call, "tool": name, **f}
     done = {"status": "completed"}
     assert strip[1:] == [
@@ -1861,7 +1861,7 @@ def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_pay
         tool("after", "call_8", "shell", status="error", cmd="curl http://x", exit=None, out_bytes=None),
         {"k": "step", "tokens_in": 100, "tokens_out": 10, "retry": 0},
         {"k": "end", "outcome": "succeeded", "head": head, "commits_ahead": None, "dirty_files": None, "retry": 0,
-         "refusals": 0},
+         "retry_total": 0, "refusals": 0},
     ]
     assert all(isinstance(r["ms"], int) for r in records if r.get("phase") == "after")
 
@@ -2129,13 +2129,24 @@ def test_without_a_valid_worker_name_the_ledger_is_named_after_the_process(follo
 
 def test_failed_interrupted_and_unreported_runs_end_failed_with_their_retries(follower):
     _, records, _ = follower["run"]([_event("started"), _event("retry"), _event("retry"), _event("failed")])
-    assert [(r["k"], r.get("outcome"), r.get("retry")) for r in records] == [
-        ("start", None, None), ("end", "failed", 2)]
+    assert [(r["k"], r.get("outcome"), r.get("retry"), r.get("retry_total")) for r in records] == [
+        ("start", None, None, None), ("end", "failed", 2, 2)]
     _, records, _ = follower["run"]([_event("started"), _event("interrupted")])
     assert records[-1]["outcome"] == "failed"
     # Killed before any terminal event: cleanup still writes the end.
     _, records, _ = follower["run"]([_event("started"), _tool("before", 0)])
     assert records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
+
+
+def test_the_end_record_counts_every_retry_of_its_execution_while_each_step_counts_its_own(follower):
+    """A step's retry is the provider retries before that step, and resets; the end's retry_total is every
+    retry the execution met, and a new execution of the session starts it again at 0."""
+    first = [_event("started"), _event("retry"), _event("retry"), _event("step"), _event("retry"), _event("step"),
+             _event("retry"), _event("succeeded")]
+    second = [_event("started"), _event("retry"), _event("succeeded")]
+    _, records, _ = follower["run"]([*first, *second])
+    assert [(r["k"], r.get("retry"), r.get("retry_total")) for r in records] == [
+        ("start", None, None), ("step", 2, None), ("step", 1, None), ("end", 1, 4), ("end", 1, 1)]
 
 
 def _run_mfr_test(tmp_path, body, *args, **env):
@@ -2743,6 +2754,29 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[4] == "workers=4 failures=3 stale-decisions=0 advisor=absent"
 
 
+def test_collect_reports_each_workers_provider_retries_from_its_ledgers_end_record(workers_repo):
+    """retries=<n> is the end record's retry_total; the ledger is the worker's own file, so a link, a FIFO,
+    an end without the field (a follower before version 3) or another worker's end give unknown."""
+    ctx = workers_repo
+    ledgers = ctx["tmp"] / "ledgers"
+    ledgers.mkdir()
+    ctx["env"]["MFR_WORKERS_LEDGER_DIR"] = str(ledgers)
+    end = lambda w, **f: json.dumps({"v": 1, "w": w, "s": "s", "k": "end", "outcome": "succeeded", **f}) + "\n"
+    step = json.dumps({"v": 1, "w": "w-one", "k": "step", "retry": 2}) + "\n"
+    (ledgers / "w-one.jsonl").write_text(end("w-one", retry=0, retry_total=9) + step * 2000
+                                         + end("w-one", retry=0, retry_total=3) + '{"k": "end", "w": "w-o')
+    (ledgers / "w-old.jsonl").write_text(end("w-old", retry=0))
+    (ledgers / "w-other.jsonl").write_text(end("w-one", retry=0, retry_total=5))
+    (ledgers / "w-link.jsonl").symlink_to(ledgers / "w-one.jsonl")
+    os.mkfifo(ledgers / "w-fifo.jsonl")
+    ctx["tasks"].write_text("".join(f"{i}\tx\n" for i in ("one", "old", "other", "link", "fifo", "none")))
+    assert (ledgers / "w-one.jsonl").stat().st_size > 64 * 1024  # only the tail is read
+    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    lines = done.stdout.splitlines()
+    assert [line.split(" retries=", 1)[1].split()[0] for line in lines[:6]] == ["3"] + ["unknown"] * 5
+    assert lines[0].endswith(" decisions=absent")  # the line still ends in decisions=
+    assert lines[6].startswith("workers=6 failures=")
+
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
 
 # Documentation-only addresses (RFC 5737): never a site's.
@@ -3088,8 +3122,8 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
         litellm.close()
 
 
-def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch):
-    site = vm.load_site(_site(tmp_path))
+def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch, seccomp_default):
+    site = vm.load_site(_site(tmp_path, MFR_VM_SIDE=str(tmp_path / "side")))
     monkeypatch.setattr(vm, "require_agents_user", lambda *_: "agents")
     monkeypatch.setattr(vm, "preflight", lambda *_a, **_k: None)
     seen = []
@@ -3100,6 +3134,8 @@ def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch):
     assert "--user=1000770000:0" in container and "--user=2000:2000" not in container
     assert {"--user=2000:2000", "--group-add=0", "--userns=keep-id:uid=1000770000,gid=0"} <= set(controller)
     assert controller[-1] == container[-1]  # the same container-side probe spec
+    no_userns = f"--security-opt=seccomp={site.side / vm.SECCOMP_FILE}"
+    assert no_userns in container and no_userns in controller and (site.side / vm.SECCOMP_FILE).is_file()
     seen.clear()
     vm.proof(site, False, "controller")
     assert len(seen) == 1 and "--user=2000:2000" in seen[0]
@@ -3133,8 +3169,26 @@ def test_container_proof_checks_its_own_loopback_which_opencode_workers_need(tmp
     assert vm.verdict(results, allowed, blocked, fence_off=True)[0].startswith("container:loopback must connect")
 
 
+# A default profile in the shape Podman's containers-common ships: the three gated calls in one allow
+# rule with others, one in an old single-name rule, and an unrelated rule of its own.
+SECCOMP_DEFAULT = {"defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 38,
+                   "syscalls": [{"names": ["read", "clone", "clone3", "unshare", "setns"], "action": "SCMP_ACT_ALLOW"},
+                                {"name": "unshare", "action": "SCMP_ACT_ALLOW"},
+                                {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+                                 "excludes": {"caps": ["CAP_SYS_ADMIN"]}}]}
+
+
 @pytest.fixture
-def start_host(tmp_path, monkeypatch):
+def seccomp_default(tmp_path, monkeypatch):
+    root = tmp_path / "seccomp-root"
+    (root / "usr/share/containers").mkdir(parents=True)
+    (root / "usr/share/containers/seccomp.json").write_text(json.dumps(SECCOMP_DEFAULT))
+    monkeypatch.setattr(vm, "SECCOMP_ROOT", root)
+    return root
+
+
+@pytest.fixture
+def start_host(tmp_path, monkeypatch, seccomp_default):
     """`start` as the agents user against a fake podman; preflight's host checks pass."""
     log = tmp_path / "podman.log"
     fake = tmp_path / "bin/podman"
@@ -3458,6 +3512,76 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     for bad in ("0", "86401", "1h"):
         with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
             vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
+
+
+NEWUSER = 0x10000000
+GATED = [
+    {"names": ["unshare"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+    {"names": ["unshare"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}]},
+    {"names": ["clone"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}],
+     "excludes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}],
+     "excludes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 1, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}],
+     "includes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 1, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}],
+     "includes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38},
+]
+
+
+def test_the_no_userns_profile_gates_clone_and_unshare_and_keeps_the_rest_of_the_default():
+    """clone and unshare stay allowed without CLONE_NEWUSER and answer EPERM with it; clone3, whose flags
+    seccomp cannot read, answers ENOSYS so libc falls back to clone. The default's other rules are kept."""
+    profile = vm.no_userns_profile(SECCOMP_DEFAULT)
+    assert {k: v for k, v in profile.items() if k != "syscalls"} == {"defaultAction": "SCMP_ACT_ERRNO",
+                                                                     "defaultErrnoRet": 38}
+    assert profile["syscalls"] == [
+        {"names": ["read", "setns"], "action": "SCMP_ACT_ALLOW"},
+        {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1, "excludes": {"caps": ["CAP_SYS_ADMIN"]}},
+        *GATED]
+    assert SECCOMP_DEFAULT["syscalls"][0]["names"] == ["read", "clone", "clone3", "unshare", "setns"]  # not mutated
+    for bad in ([], {"syscalls": {}}, {"syscalls": [1]}, {"syscalls": [{"names": "clone"}]}):
+        with pytest.raises(vm.Refused, match="^Podman's default seccomp profile is not a profile"):
+            vm.no_userns_profile(bad)
+
+
+def test_the_no_userns_profile_comes_from_the_vms_own_default_and_an_etc_override_wins(tmp_path, seccomp_default):
+    site = vm.load_site(_site(tmp_path, MFR_VM_SIDE=str(tmp_path / "side")))
+    path = vm.write_seccomp(site)
+    assert path == site.side / "seccomp-no-userns.json" and path.stat().st_mode & 0o777 == 0o644
+    assert json.loads(path.read_text())["syscalls"][2:] == GATED
+    override = {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"names": ["write", "clone"], "action": "SCMP_ACT_ALLOW"}]}
+    (seccomp_default / "etc/containers").mkdir(parents=True)
+    (seccomp_default / "etc/containers/seccomp.json").write_text(json.dumps(override))
+    assert json.loads(vm.write_seccomp(site).read_text())["syscalls"] == [
+        {"names": ["write"], "action": "SCMP_ACT_ALLOW"}, *GATED]
+    assert sorted(p.name for p in site.side.iterdir()) == ["seccomp-no-userns.json"]
+    (seccomp_default / "etc/containers/seccomp.json").write_text("{not json")
+    with pytest.raises(vm.Refused, match="^Podman's default seccomp profile is not a profile"):
+        vm.write_seccomp(site)
+    with pytest.raises(vm.Refused, match=r"^no default seccomp profile \(/usr/share/containers/seccomp.json\)"):
+        vm.write_seccomp(site, root=tmp_path / "empty")
+
+
+def test_every_container_start_runs_carries_the_no_userns_profile(start_host):
+    """The two image probes and the four containers: none can create a user namespace
+    (agents_vm_controller_contracts.py proves it under rootless Podman)."""
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    side = vm.load_site(start_host["site"]).side
+    no_userns = f"--security-opt=seccomp={side / 'seccomp-no-userns.json'}"
+    runs = [line.split() for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
+    assert len(runs) == 6 and all(no_userns in run for run in runs)
+    assert json.loads((side / "seccomp-no-userns.json").read_text())["syscalls"][2:] == GATED
+    site = vm.load_site(start_host["site"])
+    for argv in (vm.run_args(site), vm.controller_args(site), vm.broker_args(site), vm.advisor_args(site, [])):
+        assert no_userns in argv and "--cap-drop=all" in argv
 
 
 def test_start_refuses_a_dangling_link_at_the_work_home_before_any_container(start_host, capsys, tmp_path):
@@ -4223,7 +4347,7 @@ def test_the_advisor_reads_the_refusal_records_the_follower_writes_from_a_record
     two directory refusals, a policy refusal, an unavailable tool) become exactly one done-despite note."""
     _, records, _ = follower["run"]([_context(), *REFUSAL_STEPS])
     start = next(r for r in records if r["k"] == "start")
-    assert start["plugin"] == "2"
+    assert start["plugin"] == "3"
     world.ledger.write_text("")
     world.n = 0
     for r in records:

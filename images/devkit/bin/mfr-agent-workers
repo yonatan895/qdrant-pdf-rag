@@ -74,7 +74,9 @@ off or down, which the summary reports as `advisor=absent`; docs/agents-vm.md#ad
 and its last test run as mfr-test recorded it, `tests=<runs> last_test_exit=<code>
 last_test_counts=failed:<n>,errors:<n>,passed:<n>,skipped:<n>` (`unknown` when the worker left no run
 records, as before its first run or from an older kit image; `none` counts without a summary line;
-docs/agents-vm.md#test-runs).
+docs/agents-vm.md#test-runs),
+and `retries=<n>` before the notes: the provider retries (a rate limit, say) its run met, the end record's
+retry_total in its ledger under /work/.mfr/ledger (`unknown` without one; docs/agents-vm.md#follower-plugin).
 It exits 0 only when every worker ended by exiting 0,
 and with --strict-decisions only when none is stale either. The workers keep running if
 this process, its terminal or the viewer goes away; collect again from any shell.
@@ -146,6 +148,10 @@ TIME_LIMIT_LINE = "mfr-agent-workers: worker stopped at its time limit of {limit
 NOTES_DIR = "/work/.mfr/notes"  # the advisor's notes, mounted read-only (docs/agents-vm.md#advisor)
 TEST_RUNS_DIR = "/work/.mfr/tests"  # mfr-test's run records (docs/agents-vm.md#test-runs)
 TEST_RUNS_MAX = 1 << 20  # mfr-test stops its records there
+# The workers' follower ledgers (docs/agents-vm.md#follower-plugin): /work is read-only in the controller,
+# whose own MFR_LEDGER_DIR is elsewhere. collect reads each one's tail for the end record's retry_total.
+WORKERS_LEDGER_DIR = "/work/.mfr/ledger"
+LEDGER_TAIL = 64 * 1024
 
 
 class Refused(Exception):
@@ -544,6 +550,36 @@ def start(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def retries(name: str) -> str:
+    """The provider retries the worker's run met: retry_total of the last end record in its ledger, or
+    "unknown" (no ledger, no end yet, a follower before version 3, anything odd). The worker writes its
+    ledger, so it is data: never a link, a regular file only, only its last LEDGER_TAIL bytes."""
+    path = Path(os.environ.get("MFR_WORKERS_LEDGER_DIR") or WORKERS_LEDGER_DIR) / f"{name}.jsonl"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return "unknown"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "unknown"
+        offset = max(0, info.st_size - LEDGER_TAIL)
+        lines = os.pread(fd, LEDGER_TAIL, offset).split(b"\n")
+    except OSError:
+        return "unknown"
+    finally:
+        os.close(fd)
+    for raw in reversed(lines[1:] if offset else lines):  # a tail's first line may be cut
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("k") == "end" and record.get("w") == name:
+            total = record.get("retry_total")
+            return str(total) if type(total) is int and 0 <= total <= 1_000_000 else "unknown"
+    return "unknown"
+
+
 def open_notes(name: str) -> str:
     """The worker's open advisor notes as mfr-notes counts them, or "unknown" (advisor off or down)."""
     try:
@@ -629,7 +665,7 @@ def collect(args: argparse.Namespace) -> int:
         advisor = "present" if notes != "unknown" else advisor
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
               f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')} "
-              f"{last_test(name)} "
+              f"{last_test(name)} retries={retries(name)} "
               f"notes={notes} notes_file={notes_dir}/{name}.md decisions={decided}")
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",

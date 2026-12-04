@@ -5,6 +5,8 @@ request is one JSON line in LOG. MODE is re-read per request:
 {"script": [step, ...], "final": "DONE", "oob_sleep": 0,
  "on_primary": {"<n>": {"path": p, "content": c, "replace": false, "sleep": 0}}}; on_primary writes p in
 place before answering primary request n, or with "replace" writes a new file and renames it over p.
+"status_once": {"<n>": 429} answers the first primary request at step n with that status (a rate limit,
+retry-after 1 s) and serves the ones after it.
 A step is {"tool": name, "args": {...}} or {"text": "..."}; primary step n is the number of role=tool
 messages so far. A request without tools is auxiliary (a title); one carrying OOB-PROBE-MARKER and no
 tools is an out-of-band plugin call.
@@ -19,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT, LOG, MODE = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 lock = threading.Lock()
 seq = [0]
+failed: set[str] = set()  # steps whose status_once answer was sent
 
 
 def log(rec):
@@ -88,6 +91,21 @@ class Handler(BaseHTTPRequestHandler):
         elif kind == "aux":
             step = {"text": "Probe session"}
         else:
+            status = (m.get("status_once") or {}).get(str(ntool))
+            with lock:
+                first = status is not None and str(ntool) not in failed
+                failed.add(str(ntool))
+            if first:
+                log({"id": rid, "kind": "stub-status", "status": status})
+                body = json.dumps({"error": {"message": "Rate limit exceeded", "type": "rate_limit_error",
+                                             "code": "rate_limit_exceeded"}}).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("retry-after", "1")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return None
             act = (m.get("on_primary") or {}).get(str(ntool))
             if act:
                 target = act["path"] + ".new" if act.get("replace") else act["path"]
