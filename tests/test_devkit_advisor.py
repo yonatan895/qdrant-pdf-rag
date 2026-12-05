@@ -1886,6 +1886,7 @@ def test_c3_recognises_actual_test_runner_commands(world, cmd):
     'python3 -c "print(\'pytest\')"',
     "cat /usr/local/bin/mfr-test",
     "sh scripts/tools/run-task.sh --list",
+    "sh scripts/tools/run-task.sh qa:unit --summary",
     "sh -c 'echo mfr-test'",
 ])
 def test_c3_ignores_test_runner_names_inside_arguments_or_help(world, cmd):
@@ -2124,10 +2125,13 @@ def test_a_tracker_citation_added_to_an_artifact_meets_the_citation_decision_wit
     world.decisions.write_text("- 2026-12-03 Code, tests and docs never cite issue or PR numbers.\n")
     _reseed(world, {"src/a.py": f"def f():\n    return 1  # see {CITE}\n",
                     "docs/records/2026-12-01-run.md": "base\n"})
-    world.edit("src/a.py", f"def f():\n    return 2\n\n\ndef g():\n    return 1  # see {CITE}\n")  # moved only
+    world.edit("src/a.py", f"def f():\n    return 2\n\n\ndef g():\n    if True:\n        return 1  # see {CITE}\n")  # moved
     world.edit("tests/test_a.py", f"def test_one():\n    assert True  # fixes {CITE}\n"
                                   'COLOUR = "#123456"\nAPI = "repos/o/r/issues/12"\n')
     world.edit("docs/records/2026-12-01-run.md", f"base\nfound in {CITE}\n")  # dated records keep theirs
+    world.edit("tests/fixtures/case.txt", f"{CITE}\n")                            # excluded, as in the hygiene rule
+    world.edit("images/devkit/notes.txt", f"{CITE}\n")                           # outside its scope
+    world.edit("docs/run.md", "Verifier PR 12: title\n")                         # a workflow display title
     world.commit()
     head = _git(world.wt, "rev-parse", "HEAD")
     [c1] = _family_c1(world)
@@ -2141,6 +2145,7 @@ def test_an_edit_to_a_retired_surface_meets_the_console_and_colab_decisions(worl
     world.started_under_current_decisions()
     world.edit("src/mainframe_rag/webui/routes.py", "X = 1\n")
     world.edit("tests/test_console_flow.py", "Y = 1\n")
+    world.edit("src/mainframe_rag/console/routes.py", "V = 1\n")
     world.edit("scripts/colab_session.py", "Z = 1\n")
     world.edit("docs/colab-history.md", "retired\n")   # describing the retirement is not work on it
     world.edit("src/mainframe_rag/api.py", "W = 1\n")
@@ -2148,7 +2153,8 @@ def test_an_edit_to_a_retired_surface_meets_the_console_and_colab_decisions(worl
     head = _git(world.wt, "rev-parse", "HEAD")
     found = {c["evidence"][0]["path"]: c["decision_date"] for c in _family_c1(world)}
     paths = sorted(i["path"] for c in _family_c1(world) for i in c["valid"])
-    assert paths == ["scripts/colab_session.py", "src/mainframe_rag/webui/routes.py", "tests/test_console_flow.py"]
+    assert paths == ["scripts/colab_session.py", "src/mainframe_rag/console/routes.py",
+                     "src/mainframe_rag/webui/routes.py", "tests/test_console_flow.py"]
     assert set(found.values()) == {"2026-12-03"}
     assert all(i["sha"] == head and i["line"] == 1 for c in _family_c1(world) for i in c["valid"])
 

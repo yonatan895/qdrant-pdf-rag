@@ -160,10 +160,14 @@ CITATION = re.compile(r"(?<![&{\w])#\d{3,5}(?!\w)|(?<=\w)#\d{3,5}(?!\w)|\b(?:iss
 NOT_CITATION = (re.compile(r"refs/pull/\d+/merge"),
                 re.compile(r"\bprojects/(?:\d+|[\w.-]+(?:%2F[\w.-]+)+)/issues/\d+"),
                 re.compile(r"\brepos/[\w.-]+/[\w.-]+/issues/\d+"),
+                re.compile(r"\b(?:Verifier|Catalogue anchors) PR \d+:"),
                 re.compile(r"--[\w-]+:\s*#[0-9A-Fa-f]{3,8}\b"),
                 re.compile(r"#\d+-[a-z][\w-]*"))
-CITATION_EXEMPT = re.compile(r"^docs/records/")  # dated records keep the references they were written with
-CONSOLE_PATH = re.compile(r"(?:^|/)webui/|(?:^|/)[^/]*console[^/]*$")
+# Its scope, and the files it leaves out (dated records, release notes, fixtures, JSON, vendored assets).
+CITATION_SCOPE = ("src/", "scripts/", "tests/", "charts/", "docs/", "AGENTS.md", "airgap.env.example")
+CITATION_EXCLUDED = ("docs/records/*", "docs/release-notes.md", "tests/fixtures/*", "*.json",
+                     "src/mainframe_rag/webui/static/vendor/*")
+CONSOLE_PATH = re.compile(r"(?:^|/)webui/|(?:^|/)[^/]*console[^/]*(?:/|$)")
 COLAB_PATH = re.compile(r"colab", re.IGNORECASE)
 MESSAGE_CALL = re.compile(r"\b(?:HTTPException|JSONResponse)\s*\(|\braise\s+[\w.]+\s*\("
                           r"|\b(?:logger|logging|log|LOG|LOGGER)\.(?:debug|info|warning|warn|error|exception|critical)\s*\(")
@@ -939,14 +943,14 @@ def family_hits(repo: Repo, diff: dict, text: str) -> list[dict]:
     removed: dict[str, dict[int, str]] = diff["removed"]
     if FAMILY_CITATIONS.search(text):
         for path in sorted(added):
-            if CITATION_EXEMPT.search(path):
+            if not path.startswith(CITATION_SCOPE) or any(fnmatch.fnmatchcase(path, g) for g in CITATION_EXCLUDED):
                 continue
-            before = set(removed.get(path, {}).values())
+            before = {line.strip() for line in removed.get(path, {}).values()}
             for n, line in sorted(added[path].items()):
                 spans = [m.span() for m in CITATION.finditer(line[:4096])]
                 allowed = [m.span() for pattern in NOT_CITATION for m in pattern.finditer(line[:4096])]
                 real = [s for s in spans if not any(a[0] <= s[0] and s[1] <= a[1] for a in allowed)]
-                if real and line not in before:
+                if real and line.strip() not in before:
                     hits.append(file_item(path, n, repo.head))
     surfaces = ([CONSOLE_PATH] if FAMILY_CONSOLE.search(text) else []) + (
         [COLAB_PATH] if FAMILY_COLAB.search(text) else [])
@@ -1013,8 +1017,8 @@ def _runs_tests(words: list[str], depth: int = 0) -> bool:
         if words[1].startswith("-"):
             return False
         words, name = words[1:], posixpath.basename(words[1])
-    if name == TASK_RUNNER:
-        return len(words) > 1 and not words[1].startswith("-")
+    if name == TASK_RUNNER:  # discovery (--list, <task> --summary, --json) runs nothing
+        return len(words) > 1 and not words[1].startswith("-") and not {"--summary", "--list", "--json"} & set(words)
     return False
 
 
@@ -1377,7 +1381,7 @@ def frame_item(item: object) -> str | None:
         return f"{path}:{line}@{sha[:7]}"
     # n is the ledger record's own counter (from 0; the follower restarts it with each process) or, for a
     # test run or a record without one, the 1-based line; line, when present, is the 1-based file line.
-    n = frame_int(item.get("n"))
+    n = frame_int(item.get("n"), 0 if "line" in item else 1)
     if n is None or ("line" in item and frame_int(item.get("line"), 1) is None):
         return None
     code = item.get("exit")
