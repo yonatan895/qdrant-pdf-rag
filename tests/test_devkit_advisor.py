@@ -2140,6 +2140,31 @@ def test_a_refusal_given_only_in_the_output_reaches_the_advisor_as_refused_not_f
     assert [n for n in world.notes_list() if n["check"] == "C4"] == []
 
 
+def test_an_ended_worker_is_checked_once_its_terminal_has_finished(world):
+    """The follower's end record lands before supervise, still running in the worker's terminal, can append a
+    refused outcome: while that terminal is live an ended ledger waits, so no false-done note is read from a
+    succeeded record that a refusal is about to follow. Once it finishes, the check runs."""
+    state = world.tmp / "terminal-state"
+    fake = world.tmp / "fake-hc"
+    fake.write_text("#!/bin/sh\n"
+                    'case "$1" in\n'
+                    f'  ls) printf \'{{"terminals":[{{"address":"t3","name":"w-1","state":"%s","labels":{{"herdr.tab":"w-1"}}}}]}}\\n\' "$(cat {str(state)!r})";;\n'
+                    "  label|send) echo '{}';;\n"
+                    "esac\n")
+    fake.chmod(0o755)
+    world.shell("git log --oneline")  # C4's evidence: the worker's last command
+    world.record("end", outcome="succeeded")  # nothing committed: C4 once checked
+    advisor = adv.Advisor(adv.Config(world.env(MFR_HC_BIN=str(fake))))
+
+    def tick(terminal: str) -> list[str]:
+        state.write_text(terminal)
+        _with_core_socket(world, lambda: advisor.tick(time.time()))
+        return [n["check"] for n in world.notes_list()]
+
+    assert tick("live") == []
+    assert tick("finished") == ["C4"]
+
+
 # --- built-in C1 detectors for standing-decision families -------------------------------------
 
 CITE = "#" + "1234"  # built here so this file holds no citation itself

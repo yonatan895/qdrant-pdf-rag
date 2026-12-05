@@ -19,7 +19,8 @@ changes nothing in `/work` and never talks to a worker.
   standing-decisions file read-only. No GitLab secret, no LiteLLM key and no network, ever
   (`--network=none`): it parses files worker code wrote. The model stage's calls go through
   the model relay `mfr-advisor-llm` (below). It ticks every 10 s
-  and checks a worker on its `end` record, every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
+  and checks a worker on its `end` record (once its hc terminal is no longer live: `supervise` may
+  still append a `refused` outcome after the follower's `succeeded`), every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
   records exist, and for every running worker when the decisions file's hash changes.
   `mfr-advisor once [--worker <name>]` checks now and prints
   `worker=<name> notes=<n> dropped_no_evidence=<n> suppressed=<n>` per worker. Passes take turns: a

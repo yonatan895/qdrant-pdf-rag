@@ -1829,6 +1829,10 @@ class Advisor:
         decisions = read_decisions(self.cfg)
         for worker, ledger in sorted(self.ledgers.items()):
             if self.due(ledger, decisions[0], now):
+                if ledger.end() is not None and self.hc_state(worker) == "live":
+                    # Its supervisor still runs and may yet append the outcome the checks read (a brief
+                    # refusal follows the follower's succeeded record): checked once the terminal finishes.
+                    continue
                 self.check(worker, decisions, now)
             elif ledger.end() is None and now - ledger.checked_at >= self.cfg.interval:
                 hc_state = self.hc_state(worker)
