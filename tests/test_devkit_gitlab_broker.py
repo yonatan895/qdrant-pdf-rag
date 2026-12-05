@@ -220,9 +220,11 @@ def _restart(state):
 
 
 def _client(state, *args, cwd=None):
+    # mfr-notes is pinned to a missing binary unless a test names one: in a kit container the caller's
+    # environment and PATH reach a live advisor, and its count would replace "unknown".
     done = subprocess.run([sys.executable, "-I", str(CLIENT), *args], cwd=cwd or state.get("work"),
                           env={**os.environ, **GIT_ENV, "MFR_GL_SOCKET": str(state["short"] / "gitlab.sock"),
-                               **state.get("client_env", {})},
+                               "MFR_NOTES_BIN": str(state["tmp"] / "no-mfr-notes"), **state.get("client_env", {})},
                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=120)
     state["responses"].append(done.stdout + done.stderr)
     return done
@@ -695,6 +697,27 @@ def test_mr_draft_refuses_a_description_that_the_notes_suffix_takes_past_500_cha
         2, "mfr-gitlab: GL005 refused: the title or description is empty, too long or has control characters\n")
     assert _remote_sha(env, "agents/t1") is None
     done = _client(env, "mr-draft", "--title", "T")
+    assert done.returncode == 0, done.stderr
+    assert "merge_request.description=Open advisor notes: unknown" in env["options"].read_text().splitlines()
+
+
+def test_mr_draft_tests_are_hermetic_when_caller_env_has_a_live_advisor(env, monkeypatch):
+    """Running inside a kit container with a live advisor must not leak Open advisor notes: 0 into tests:
+    neither the caller's MFR_NOTES_* variables nor an mfr-notes on PATH reach the client."""
+    live_notes = env["tmp"] / "live-advisor-notes"
+    live_notes.mkdir()
+    (live_notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}) + "\n")
+    (live_notes / "notes.jsonl").write_text("")
+    on_path = env["tmp"] / "kit-bin"
+    on_path.mkdir()
+    (on_path / "mfr-notes").write_text("#!/bin/sh\necho 0\n")
+    (on_path / "mfr-notes").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{on_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("MFR_NOTES_BIN", str(CLIENT.parent / "mfr-notes"))
+    monkeypatch.setenv("MFR_NOTES_DIR", str(live_notes))
+    monkeypatch.setenv("MFR_NOTES_ACKS", str(env["tmp"] / "live-acks.jsonl"))
+    _commit(env)
+    done = _client(env, "mr-draft", "--title", "Hermetic check")
     assert done.returncode == 0, done.stderr
     assert "merge_request.description=Open advisor notes: unknown" in env["options"].read_text().splitlines()
 
