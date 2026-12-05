@@ -1,5 +1,6 @@
 """The signed dev kit (ADR-0009 §8): pack.sh, install.sh, link-tools.sh, and kit image layout."""
 
+import ast
 import hashlib
 import io
 import json
@@ -510,8 +511,8 @@ def test_kit_carries_the_agents_vm_scripts_runbook_and_windows_herdr_files_exact
         shutil.copyfile(kit / "agents-vm" / name, target)
     assert (kit / "agents-vm-windows.md").read_bytes() == (tree / "docs/runbooks/agents-vm-windows.md").read_bytes()
     # The import closure: the runbook's install of the kit's copy runs with nothing from the
-    # repository beside it.
-    runs = subprocess.run([sys.executable, "-I", str(installed / "agents_vm.py"), "--help"],
+    # repository beside it, and (-S) without the test environment's installed packages.
+    runs = subprocess.run([sys.executable, "-I", "-S", str(installed / "agents_vm.py"), "--help"],
                           cwd=ctx["tmp"], capture_output=True, text=True, check=False)
     assert runs.returncode == 0, runs.stderr
     for pin, _, _, directory, _ in HERDR_WINDOWS:
@@ -530,6 +531,27 @@ def test_kit_carries_the_agents_vm_scripts_runbook_and_windows_herdr_files_exact
     for tool in ("herdr-core-windows", "herdr-app-windows"):
         licence = HERDR_LICENSE.decode().replace("\r\n", "\n").rstrip()
         assert f"### kit-tool:{tool}: {tool}/LICENSE (kit member)\n{licence}" in notices
+
+
+def test_kit_agents_vm_scripts_import_only_the_standard_library_and_their_own_package():
+    """The VM admin runs the kit's agents VM scripts as root with the VM's own python3 (3.9 or
+    newer, nothing installed). Every import, at any depth (including inside a function, which
+    --help never reaches), names the standard library or the package itself, and the files
+    parse as Python 3.9."""
+    found = []
+    for source in AGENTS_VM_SOURCES:
+        if not source.endswith(".py"):
+            continue
+        tree = ast.parse((REPO / source).read_text(), filename=source, feature_version=(3, 9))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found += [(source, alias.name.split(".")[0]) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                found.append((source, (node.module or "").split(".")[0]))
+    assert found, "no imports parsed"
+    outside = [(source, name) for source, name in found
+               if name not in sys.stdlib_module_names and name != "_agents_vm"]
+    assert outside == []
 
 
 def test_kit_notices_name_every_kit_component_and_carry_the_pinned_oras_licence(packed):
