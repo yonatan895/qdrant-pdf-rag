@@ -159,15 +159,16 @@ sudo python3 scripts/devkit/agents_vm.py install-fence
 
 ```sh
 python3 scripts/devkit/agents_vm.py proof --output /path/to/private/proof-fenced.json
-podman stop mfr-agents                                                  # if it runs
+podman stop -i mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents mfr-controller  # if they run
 sudo python3 scripts/devkit/agents_vm.py install-fence --remove        # admin
 python3 scripts/devkit/agents_vm.py proof --fence-off --output /path/to/private/proof-open.json
 sudo python3 scripts/devkit/agents_vm.py install-fence                 # admin, at once
-podman rm -f mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents && python3 scripts/devkit/agents_vm.py start  # if they ran
+podman rm -f mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents mfr-controller && python3 scripts/devkit/agents_vm.py start  # if they ran
 ```
 
 Each run probes from the host shell and from inside a kit container (`podman run
---init --pull=never`), with the same probe code. Fenced, it passes only when GitLab,
+--init --pull=never`), once as the workers' user and once as the controller's, with the
+same probe code. Fenced, it passes only when GitLab,
 LiteLLM and DNS answer and every negative control (production Qdrant, the agent, the
 OpenShift API, the internet, a service on the VM's loopback and one on its own address)
 fails. Inside the container the loopback control targets `host.containers.internal`,
@@ -306,7 +307,8 @@ pin until then.
   person can switch agents in the TUI. `sed -n` scripts can still write or run (`w`, `e`),
   as in the workers' profile.
 
-- The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
+- The site run: load, fence, both proofs, start, a worker round, and the Windows viewer
+  (procedure: [runbook](../runbooks/agents-vm-windows.md)).
 - The connect keys over ssh ran once on the connected host only: a Windows core 0.1.22 and
   Windows OpenSSH to a user-mode sshd in WSL, one throwaway container, the workers' key. Not
   run: herdr-app's own window driving the rows, the controller's key, the VM's sshd and fence,
