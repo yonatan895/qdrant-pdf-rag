@@ -6130,7 +6130,7 @@ def test_the_review_input_orders_tests_and_src_first_and_shows_removed_lines_fil
     assert world.once(**env).returncode == 0
     [request] = _ModelStub.requests
     data = _request_data(request)
-    size = len(json.dumps({"v": 1, "messages": request["body"]["messages"]}, ensure_ascii=False).encode())
+    size = len(json.dumps({"v": 1, "messages": request["body"]["messages"]}))
     assert size <= adv.MODEL_INPUT_MAX
     hunks = data[data.index("Hunks of base..head:"):data.index("Current text of the changed files")]
     files = data[data.index("Current text of the changed files"):data.index("Paragraphs of the repository's docs")]
@@ -6156,6 +6156,30 @@ def test_the_review_input_orders_tests_and_src_first_and_shows_removed_lines_fil
     assert (beat["reviews"], beat["reviews_partial"]) == (1, 1)
     assert [line for line in world.notes_cli("list").stdout.splitlines() if line.startswith("review=")] == [
         f"review=partly-reviewed worker=w-1 head={head[:7]}"]
+
+
+def test_a_hostile_ledger_command_or_a_quoted_path_neither_stops_the_advisor_nor_hides_a_change(world, relay):
+    """A command with a lone surrogate (valid JSON, not encodable) is sent as "?", and the mechanical notes
+    still leave; a changed file git cannot show as hunks (here a path it quotes) is marked cut and still
+    reviewed, never taken as an empty change."""
+    world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
+    world.started_under_current_decisions()
+    world.edit('src/a"b.py', "x = console_route()\n")
+    world.shell("echo \ud800", 0)
+    world.shell("mfr-test", 0)
+    head = world.commit()
+    world.shell("git push origin HEAD", None, "error")
+    world.record("end", outcome="succeeded")
+    _ModelStub.answers = [_answer()]
+    done = world.once(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(relay), MFR_LLM_MODEL="m")
+    assert done.returncode == 0, done.stderr
+    assert {"C5", "C8"} <= {n["check"] for n in world.notes_list()}  # the mechanical notes still leave
+    [request] = _ModelStub.requests
+    data = _request_data(request)
+    assert "\techo ?" in data and "\ud800" not in data
+    assert '[cut] src/a"b.py: its hunks are not shown' in data
+    review = json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]
+    assert (review["review"], review["head"]) == ("partly-reviewed", head)
 
 
 def test_the_review_input_keeps_each_part_to_its_cap_and_marks_every_cut(world):

@@ -85,7 +85,7 @@ MODEL_CALLS_PER_HOUR = 30
 # The model stage's input, about 64k tokens a review (docs/agents-vm.md#advisor). Each part has its own cap,
 # counted in the bytes the request file carries; what a cap leaves out is marked [cut] where it was left out,
 # and the review of that head is recorded as partly reviewed.
-MODEL_INPUT_MAX = 240 << 10       # the whole request: system text, decisions and data
+MODEL_INPUT_MAX = 208 << 10       # the whole request: system text, decisions and data (about 3.4 bytes a token)
 MODEL_BRIEF_MAX = 16 << 10        # the worker's brief
 MODEL_HUNKS_MAX = 64 << 10        # removed and added lines as numbered unified hunks, every file
 MODEL_FILE_HUNKS_MAX = 16 << 10   # the hunks of one file, so one large file cannot hide the others
@@ -323,7 +323,11 @@ def read_decisions(cfg: Config) -> tuple[str | None, bytes | None, list[dict]]:
 
 
 def _str(value: object, limit: int) -> str | None:
-    return value if isinstance(value, str) and len(value) <= limit else None
+    """A string field within limit; a lone surrogate (valid JSON, never encodable) becomes "?", so no
+    worker-written field can stop a check, a hash or a request that encodes it."""
+    if not isinstance(value, str) or len(value) > limit:
+        return None
+    return value.encode("utf-8", "replace").decode("utf-8")
 
 
 def _int(value: object) -> int | None:
@@ -1711,8 +1715,8 @@ def review_findings(answer: object, unhinted: set[str]) -> list[dict] | None:
 
 
 def request_size(text: str) -> int:
-    """The bytes text takes in the request file (JSON-escaped UTF-8)."""
-    return len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - 2
+    """The bytes text takes in the request file (JSON-escaped, non-ASCII as \\u escapes)."""
+    return len(json.dumps(text)) - 2
 
 
 def review_order(path: str) -> tuple[int, str]:
@@ -1805,13 +1809,13 @@ def review_input(repo: Repo, brief: str | None, ledger: Ledger, fixed: int) -> t
     whole request stays within MODEL_INPUT_MAX. (text, change_cut, context_cut): change_cut when part of
     the brief or of the change itself is not shown (the review is then partly reviewed), context_cut when
     part of the files' text, the docs or the commands is not; ("", False, False) when no line was added
-    (nothing C1 could cite); None when the diff cannot be read."""
+    and every changed file's hunks can be shown (nothing C1 could cite); None when the diff cannot be read."""
     diff, hunks = repo.diff(), repo.hunks()
     if not diff.get("ok") or hunks is None:
         return None
-    if not any(diff["added"].values()):
-        return "", False, False
     names = diff["names"]
+    if not any(diff["added"].values()) and set(names) <= set(hunks):
+        return "", False, False
     order = sorted(set(names) | set(hunks), key=review_order)
     brief_part = Part(MODEL_BRIEF_MAX)
     lines = (brief or "").splitlines()
@@ -1826,7 +1830,10 @@ def review_input(repo: Repo, brief: str | None, ledger: Ledger, fixed: int) -> t
             hunk_part.mark(f"[cut] the hunks of {len(order) - n} more files are not shown: {_listed(order[n:])}")
             break
         own = Part(room)
-        lines = hunks.get(path) or [f"@@ {path} (no text lines: a binary file or a mode change)"]
+        lines = hunks.get(path) or []
+        if not lines:
+            # Changed, yet no hunk could be shown (a binary file, a mode change, or a path git quotes).
+            own.mark(f"[cut] {path}: its hunks are not shown")
         for i, line in enumerate(lines):
             if not own.add(line):
                 own.mark(f"[cut] {path}: hunk lines {i + 1} to {len(lines)} are not shown")
@@ -1996,7 +2003,7 @@ def relay_post(cfg: Config, messages: list[dict]) -> dict:
     ident = uuid.uuid4().hex
     request, response = spool / "req" / f"{ident}.json", spool / "resp" / f"{ident}.json"
     try:
-        write_atomic(request, json.dumps({"v": 1, "messages": messages}, ensure_ascii=False))
+        write_atomic(request, json.dumps({"v": 1, "messages": messages}))
     except OSError:
         return {"status": 0, "error": "spool"}
     deadline = time.monotonic() + RELAY_WAIT_S

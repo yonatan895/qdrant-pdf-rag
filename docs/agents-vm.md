@@ -1230,9 +1230,8 @@ changes nothing in `/work` and never talks to a worker.
   "mfr-advisor"`, temperature 0, `reasoning_effort: "low"`, at most 4,096 output tokens
   (`REVIEW_MAX_TOKENS`, sized so the answer finishes after the model's reasoning; the site sets the
   final value with the site model), 10 s to connect, 60 s in all; at most 30 calls an hour and one per
-  worker per interval. On the dev gateway's DeepSeek model one call with a 45k-token review finished in
-  6 s with 549 reasoning tokens (as shipped before, 800 tokens cut 10 of 12 reviews).
-  **Input**, about 64k tokens at most (`MODEL_INPUT_MAX`, 240 KiB of request), every part inside a
+  worker per interval.
+  **Input**, about 64k tokens at most (`MODEL_INPUT_MAX`, 208 KiB of request), every part inside a
   data block whose delimiter is 128 random bits for that call except the decisions file: the worker's
   brief (16 KiB); `base..head` as unified hunks with removed and added lines and 3 unchanged lines
   around them, each line numbered (`+path:N:` new line, `-path:N:` old line; 16 KiB a file, 64 KiB in
@@ -1241,7 +1240,7 @@ changes nothing in `/work` and never talks to a worker.
   paragraphs of at most 8 files under `docs/` at the head that name a changed path (`git grep` in the
   commit, 16 KiB); and the last 60 commands (8 KiB). Files go test paths first, then `src/`, then the
   rest. What a cap leaves out is marked by a `[cut]` line where it was left out; a cut in the brief or
-  the hunks makes that head `partly-reviewed`, a cut in the files' text, docs or commands is recorded
+  the hunks (also a changed file none of whose hunks can be shown) makes that head `partly-reviewed`, a cut in the files' text, docs or commands is recorded
   as `context_cut` in `reviews.json`. File text and docs are read from the commit through the
   advisor's shim, never from the worktree.
   The answer is types and references only (prompt version `c1-3`):

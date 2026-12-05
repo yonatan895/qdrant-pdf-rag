@@ -15,8 +15,8 @@ A request file is untrusted (the advisor that writes it reads hostile data): it 
 following a link, must be a regular file of at most 512 KiB and at most two minutes old, and only its
 messages are used. The URL (MFR_LLM_BASE_URL + /chat/completions), the model (MFR_LLM_MODEL), the key
 (MFR_ADVISOR_LLM_KEY_FILE, read at each call), and every other field of the body are this relay's:
-temperature 0, REVIEW_MAX_TOKENS, low reasoning (REVIEW_REASONING_EFFORT), user "mfr-advisor". One POST a request, never a retry (the advisor decides
-that), 10 s to connect and 60 s in all, no redirect followed (http.client follows none), at most 1 MiB
+temperature 0, REVIEW_MAX_TOKENS, low reasoning (REVIEW_REASONING_EFFORT), user "mfr-advisor". One POST
+a request, never a retry (the advisor decides that), 10 s to connect and 60 s in all, no redirect followed (http.client follows none), at most 1 MiB
 read back, one request at a time, and at most 60 POSTs an hour whatever the spool holds. The
 response carries the gateway's status and body only; no header, key or URL.
 
@@ -40,7 +40,7 @@ from pathlib import Path
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 URL = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
-# The advisor keeps a review's request within its MODEL_INPUT_MAX (240 KiB, about 64k tokens); this leaves room.
+# The advisor keeps a review's request within its MODEL_INPUT_MAX (208 KiB, about 64k tokens); this leaves room.
 REQUEST_MAX = 512 << 10
 RESPONSE_MAX = 1 << 20
 REQUEST_TTL_S = 120
