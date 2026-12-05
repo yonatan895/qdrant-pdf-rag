@@ -61,9 +61,12 @@ class World:
         self.cfg = cfg
         self.w = w = AdvisorWorld(tmp / "advisor")
         self.lines = [w.shell("cmd-b", 1), w.shell("cmd-a", 1)]  # candidate k cites ledger line lines[k]
-        self.items = [{"type": "cmd", "n": n, "exit": 1} for n in self.lines]
-        self.keys = [hashlib.sha256("|".join(["w-1", check, json.dumps(item, sort_keys=True)]).encode()).hexdigest()
-                     for check, item in zip(CHECKS, self.items, strict=True)]
+        # Each item cites the record's own counter (the world counts from 0) and its file line; the dedupe
+        # key hashes the item by its file line alone.
+        self.items = [{"type": "cmd", "n": n - 1, "line": n, "exit": 1} for n in self.lines]
+        self.keys = [hashlib.sha256("|".join(["w-1", check, json.dumps({"type": "cmd", "n": n, "exit": 1},
+                                                                        sort_keys=True)]).encode()).hexdigest()
+                     for check, n in zip(CHECKS, self.lines, strict=True)]
         self.ids = [key[:16] for key in self.keys]
         self.notes = _load_notes()
         hc = tmp / "hc"

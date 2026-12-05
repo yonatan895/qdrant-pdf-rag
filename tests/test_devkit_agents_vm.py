@@ -1423,9 +1423,10 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
             "--env=MFR_ADVISOR_LLM_SPOOL=/srv/mfr-advisor-llm"} <= set(on)
     assert _flag_values(on, "--volume=")[-1] == "/home/agents/side/advisor-llm:/srv/mfr-advisor-llm:z"
     assert not [a for a in on if "GATE" in a]  # no gate record on this host: none is mounted
-    # The line about a new note is the controller's own: its keeper relays into its terminal.
-    assert default.advisor_send == "controller"
-    relay_site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_CONTROLLER="w-ctl"))
+    # By default no line about a new note is typed: the controller reads the digest each collect prints.
+    assert default.advisor_send == "off" and "--env=MFR_ADVISOR_SEND=off" in vm.controller_args(default)
+    # With controller, the line is the controller's own: its keeper relays into its terminal.
+    relay_site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_SEND="controller", MFR_VM_ADVISOR_CONTROLLER="w-ctl"))
     ctl = vm.controller_args(relay_site)
     assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in ctl
     assert {"--env=MFR_ADVISOR_SEND=controller", "--env=MFR_ADVISOR_CONTROLLER=w-ctl"} <= set(ctl)
@@ -1563,6 +1564,7 @@ def test_start_runs_the_controller_last_with_its_keeper_and_a_private_hc_directo
     assert "--name mfr-controller " in controller and "--name mfr-agents " in agents
     assert agents.split(site.image, 1)[1].startswith(" sh -c umask 002;")
     assert controller.split(site.image, 1)[1].startswith(" sh -c umask 022;")
+    assert "mfr-notes relay" not in controller  # the per-note line is off by default: the digest replaces it
     assert (site.side / "hc").stat().st_mode & 0o777 == 0o770 and (site.side / "controller").is_dir()
 
 

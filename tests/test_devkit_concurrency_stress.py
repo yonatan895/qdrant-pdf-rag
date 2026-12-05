@@ -548,7 +548,8 @@ def test_prunes_at_once_never_remove_a_tree_a_worker_runs_in(pruning, swarm):
 
 def test_notes_emitted_relayed_acked_and_listed_at_once_are_each_typed_once(tmp_path, swarm):
     """Two emit loops (the real Advisor.emit), a relay loop against a controller busy one time in three, an
-    ack loop and two list loops: no reader sees a half line, and every note is typed exactly once."""
+    ack loop and two list loops: no reader sees a half line, no note is typed twice, and every note is typed once
+    unless the controller acknowledged it before the relay reached it (typing it then would waste a turn)."""
     env = _relay_world(tmp_path)
     (tmp_path / "work").mkdir()
     assert subprocess.run([sys.executable, str(NOTES_BIN), "relay"], env=env, check=False).returncode == 0
@@ -571,7 +572,9 @@ def test_notes_emitted_relayed_acked_and_listed_at_once_are_each_typed_once(tmp_
     (tmp_path / "idle").touch()
     assert subprocess.run([sys.executable, str(NOTES_BIN), "relay"], env=env, check=False).returncode == 0
     typed = (tmp_path / "typed.log").read_text().splitlines()
-    assert sorted(typed) == sorted(f"[mfr-advisor] note {i} for w-1: run mfr-notes show {i}" for i in ids)
+    line = "[mfr-advisor] note {0} for w-1: run mfr-notes show {0}".format
+    assert len(typed) == len(set(typed))
+    assert {line(i) for i in ids if i not in ids[::4]} <= set(typed) <= {line(i) for i in ids}
     shown = re.compile(r"[0-9a-f]{16} w-1 C3 (open|acked) validated No test ran although files under src/ or tests/ changed\.")
     for k in range(2):
         rows = (tmp_path / f"list-{k}.out").read_text().splitlines()

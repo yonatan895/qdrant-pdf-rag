@@ -220,11 +220,12 @@ class Site:
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
         self.volume_suffix = VOLUME_LABELS[label]
-        # The advisor and the controller's line about a new note are on by default; the model stage is off by
-        # default until the site's calibration gate record exists (docs/agents-vm.md#advisor).
+        # The advisor is on by default; the controller's line about each new note is off by default (the
+        # controller reads open notes in the one mfr-notes digest each collect prints); the model stage is off
+        # by default until the site's calibration gate record exists (docs/agents-vm.md#advisor).
         self.advisor = on_off(values, "MFR_VM_ADVISOR", "on")
         self.advisor_model = on_off(values, "MFR_VM_ADVISOR_MODEL", "off")
-        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "controller"
+        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "off"
         if self.advisor_send not in ("off", "controller"):
             raise Refused("MFR_VM_ADVISOR_SEND is off or controller")
         self.advisor_controller = values.get("MFR_VM_ADVISOR_CONTROLLER") or "ctl"

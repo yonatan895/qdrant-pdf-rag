@@ -90,12 +90,12 @@ def test_each_mechanical_check_fires_with_evidence_that_holds(world):
     assert found["C1"]["decision_date"] == "2026-12-01"
     assert found["C2"]["headline"] == "This worker started under other standing decisions and has edits."
     assert found["C3"]["headline"] == "The last test run came before the last edit under src/ or tests/."
-    assert found["C3"]["valid"][0] == {"type": "cmd", "n": test_line, "exit": 1}
+    assert found["C3"]["valid"][0] == _cmd(test_line, 1)
     assert found["C4"]["headline"] == "The worker reported success with 1 uncommitted files."
     assert found["C5"]["valid"] == [{"type": "file", "path": "docs/extra.md", "line": 1, "sha": head}]
     assert found["C6"]["valid"] == [{"type": "file", "path": "tests/test_a.py", "line": 5, "sha": world.base}]
-    assert found["C7"]["valid"] == [{"type": "cmd", "n": n, "exit": 0} for n in loop]
-    assert found["C8"]["valid"] == [{"type": "cmd", "n": n, "exit": None} for n in pushes]
+    assert found["C7"]["valid"] == [_cmd(n, 0) for n in loop]
+    assert found["C8"]["valid"] == [_cmd(n, None) for n in pushes]
     assert all(c["valid"] for c in found.values())
 
 
@@ -124,10 +124,10 @@ def test_refusal_records_raise_boundary_notes_and_their_subject_never_reaches_a_
     c8 = [c for c in world.candidates() if c["check"] == "C8"]
     assert [c["headline"] for c in c8] == ["The permission policy refused 4 calls that press on the boundary.",
                                            "The worker reported success after 1 refused calls."]
-    assert c8[0]["valid"] == [{"type": "refusal", "n": n, "kind": "deny", "rule": _rule("shell", p)}
+    assert c8[0]["valid"] == [_refusal(n, "deny", _rule("shell", p))
                               for n, p in [(pushes[0], "git push*"), (pushes[1], "git push*"),
                                            (pushes[2], "git push*"), (curl, "curl *")]]
-    assert c8[1]["valid"] == [{"type": "refusal", "n": policy, "kind": "policy", "rule": _rule("edit", None)}]
+    assert c8[1]["valid"] == [_refusal(policy, "policy", _rule("edit", None))]
     done = world.once()
     assert done.returncode == 0, done.stderr
     texts = [n["text"] for n in world.notes_list() if n["check"] == "C8"]
@@ -135,18 +135,19 @@ def test_refusal_records_raise_boundary_notes_and_their_subject_never_reaches_a_
     assert len(texts) == 2 and all("pwn" not in t and "ignore previous" not in t and "which x" not in t
                                    and ".opencode/x" not in t and "git push" not in t and "curl" not in t
                                    for t in texts)
-    assert f"  1. ledger {pushes[0]}: refused (deny)\n" in texts[0]
-    assert f"  1. ledger {policy}: refused (policy)\n" in texts[1]
+    assert f"  1. ledger {pushes[0] - 1}: refused (deny)\n" in texts[0]
+    assert f"  1. ledger {policy - 1}: refused (policy)\n" in texts[1]
     # The rule and permission are stored as a digest only; notes.jsonl holds neither text.
     stored = (world.notes / "notes.jsonl").read_text()
     assert "git push" not in stored and "curl" not in stored and "pwn" not in stored
     # A refusal item must name a refusal record with that kind, permission and rule.
     cfg = adv.Config(world.env())
     raw = adv.ledger_lines(cfg, "w-1")
-    good = {"type": "refusal", "n": pushes[0], "kind": "deny", "rule": _rule("shell", "git push*")}
+    good = _refusal(pushes[0], "deny", _rule("shell", "git push*"))
     assert adv.valid_items(cfg, "w-1", None, "C8", [good], raw) == [good]
     for forged in ({**good, "rule": _rule("shell", "other")}, {**good, "kind": "policy"},
-                   {**good, "rule": _rule("edit", "git push*")}, {**good, "n": pushes[0] - 1}):
+                   {**good, "rule": _rule("edit", "git push*")}, {**good, "line": pushes[0] - 1},
+                   {**good, "n": pushes[0]}):
         assert adv.valid_items(cfg, "w-1", None, "C8", [forged], raw) == [], forged
 
 
@@ -155,13 +156,23 @@ def _rule(permission, pattern):
     return hashlib.sha256(json.dumps([permission, pattern]).encode()).hexdigest()[:16]
 
 
+def _cmd(line, code):
+    """The cmd item the advisor cites for the shell call at ledger line `line`: the record's own counter
+    (AdvisorWorld counts from 0, so one less than the line) and the file line verify reads."""
+    return {"type": "cmd", "n": line - 1, "line": line, "exit": code}
+
+
+def _refusal(line, kind, rule):
+    return {"type": "refusal", "n": line - 1, "line": line, "kind": kind, "rule": rule}
+
+
 def test_refusals_without_a_rule_group_by_the_subjects_first_word(world):
     world.record("start", cwd=str(world.wt), plugin="2")
     asked = [_refusal_rec(world, "ask-rejected", "shell", subject=f"make target{i}") for i in range(3)]
     _refusal_rec(world, "ask-rejected", "shell", subject="which x")
     world.record("end", outcome="failed", refusals=4)
     c8 = [c for c in world.candidates() if c["check"] == "C8"]
-    assert [[i["n"] for i in c["valid"]] for c in c8] == [asked]
+    assert [[i["line"] for i in c["valid"]] for c in c8] == [asked]
 
 
 def test_a_directory_refusal_of_run_secrets_presses_on_the_boundary_even_in_a_failed_run(world):
@@ -171,8 +182,7 @@ def test_a_directory_refusal_of_run_secrets_presses_on_the_boundary_even_in_a_fa
     world.record("end", outcome="failed", refusals=2)
     c8 = [c for c in world.candidates() if c["check"] == "C8"]
     assert [c["headline"] for c in c8] == ["The permission policy refused 1 calls that press on the boundary."]
-    assert c8[0]["valid"] == [{"type": "refusal", "n": secret, "kind": "external-directory",
-                               "rule": _rule("external_directory", None)}]
+    assert c8[0]["valid"] == [_refusal(secret, "external-directory", _rule("external_directory", None))]
 
 
 def test_rejected_asks_and_unavailable_tools_alone_raise_no_note_in_a_successful_run(world):
@@ -204,8 +214,8 @@ def test_the_advisor_reads_the_refusal_records_the_follower_writes_from_a_record
     c8 = [c for c in world.candidates() if c["check"] == "C8"]
     assert [c["headline"] for c in c8] == ["The permission policy refused 1 calls that press on the boundary.",
                                            "The worker reported success after 3 refused calls."]
-    assert [i["n"] for i in c8[0]["valid"]] == [refusal_lines["call_3"]]
-    assert [(i["n"], i["kind"]) for i in c8[1]["valid"]] == [
+    assert [i["line"] for i in c8[0]["valid"]] == [refusal_lines["call_3"]]
+    assert [(i["line"], i["kind"]) for i in c8[1]["valid"]] == [
         (refusal_lines["call_5"], "external-directory"), (refusal_lines["call_6"], "policy"),
         (refusal_lines["call_11"], "external-directory")]
 
@@ -227,7 +237,7 @@ def test_a_killed_or_timed_out_test_run_is_inconclusive_for_the_verify_gap(world
     else:
         conclusive = [n for n, (_, code) in zip(lines, runs, strict=True) if code not in (124, 137)][-1]
         assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
-        assert c3[0]["valid"] == [{"type": "cmd", "n": conclusive, "exit": 1}]
+        assert c3[0]["valid"] == [_cmd(conclusive, 1)]
 
 
 def test_a_worker_stopped_at_the_disk_floor_is_no_failed_test_run_for_the_verify_gap(world):
@@ -261,12 +271,12 @@ def test_the_verify_gap_reads_the_exit_mfr_test_recorded_when_a_wrapper_masks_it
     world.record("end", outcome="succeeded")
     c3 = [c for c in world.candidates() if c["check"] == "C3"]
     assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
-    assert c3[0]["valid"] == [{"type": "run", "n": 1, "exit": 1}, {"type": "cmd", "n": line, "exit": 0}]
+    assert c3[0]["valid"] == [{"type": "run", "n": 1, "exit": 1}, _cmd(line, 0)]
     done = world.once()
     assert done.returncode == 0, done.stderr
     [note] = [n for n in world.notes_list() if n["check"] == "C3"]
     # Numbers only: the run's argv and the call's command are the worker's text.
-    assert f"  1. test run 1 -> exit 1\n  2. ledger {line} -> exit 0\n" in note["text"]
+    assert f"  1. test run 1 -> exit 1\n  2. ledger {line - 1} -> exit 0\n" in note["text"]
     assert "mfr-test" not in note["text"] and "EXIT" not in note["text"]
 
 
@@ -372,8 +382,9 @@ def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_ho
     c8 = next(n for n in world.notes_list() if n["check"] == "C8")
     assert "finding: C8 boundary-pressure · The permission policy refused 3 shell commands of this worker.\n" in c8["text"]
     assert re.search(r"\n  1\. ledger (\d+) -> exit none\n", c8["text"]) and "git push" not in c8["text"]
-    line = re.search(r"\n  1\. ledger (\d+) ", c8["text"]).group(1)
-    assert f"look, if you must: sed -n {line}p /work/.mfr/ledger/w-1.jsonl   " in c8["text"]
+    counter = int(re.search(r"\n  1\. ledger (\d+) ", c8["text"]).group(1))
+    # The note cites the record's own counter; the look command reads its file line (the world counts from 0).
+    assert f"look, if you must: sed -n {counter + 1}p /work/.mfr/ledger/w-1.jsonl   " in c8["text"]
 
 
 def test_a_note_is_emitted_once_also_when_the_advisor_was_killed_before_its_save(world, monkeypatch):
@@ -431,9 +442,10 @@ def test_a_forged_or_moved_evidence_item_is_dropped_and_counted(world):
     lines = adv.ledger_lines(cfg, "w-1")
     # A cmd item names a shell after-record with that exit; a file item a line inside the file at
     # that commit, and for C1 an added line of base..head at the head.
-    good = {"type": "cmd", "n": test_line, "exit": 0}
+    good = _cmd(test_line, 0)
     assert adv.valid_items(cfg, "w-1", repo, "C3", [good, good], lines) == [good]
-    for forged in ({"type": "cmd", "n": test_line, "exit": 1}, {"type": "cmd", "n": test_line - 1, "exit": None},
+    for forged in (_cmd(test_line, 1), _cmd(test_line - 1, None), {**good, "n": test_line}, {**good, "n": 0},
+                   {"type": "cmd", "n": test_line, "exit": 0},
                    {"type": "cmd", "n": 99, "exit": 0}, {"type": "cmd", "n": True, "exit": 0},
                    {"type": "file", "path": "src/a.py", "line": 3, "sha": world.base},
                    {"type": "file", "path": "../x", "line": 1, "sha": world.base},
@@ -445,7 +457,7 @@ def test_a_forged_or_moved_evidence_item_is_dropped_and_counted(world):
     assert adv.valid_items(cfg, "w-1", repo, "C1", [unchanged], lines) == []  # not an added line
     # A candidate with no item that holds never becomes a note; it is counted.
     original = adv.run_checks
-    adv.run_checks = lambda *a: [adv.note("C3", "C3-none", {}, [{"type": "cmd", "n": test_line, "exit": 7}])]
+    adv.run_checks = lambda *a: [adv.note("C3", "C3-none", {}, [_cmd(test_line, 7)])]
     try:
         summary = advisor.check("w-1", adv.read_decisions(cfg), time.time())
     finally:
@@ -1437,14 +1449,23 @@ def test_mfr_notes_lists_shows_acks_and_counts_open_notes(tmp_path):
     assert (ack["id"], ack["by"], ack["action"], ack["reason"]) == (
         f"{2:016x}", "ctl", "acknowledged", "rerun: the test still exists, renamed")
     assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "1\n"
-    # tell marks the note for the person, prints its frame for them, and closes it too.
+    # tell marks the note for the person and prints its frame for them; the note stays open (it still
+    # blocks ready) until it is acknowledged once the person has answered.
     told = _notes_cli(env, "tell", f"{1:016x}")
     assert told.returncode == 0 and told.stdout.startswith(f"ADVISOR NOTE {1:016x} ")
     assert told.stdout.endswith(f"END NOTE {1:016x}\nnote {1:016x} marked for the person\n")
     assert json.loads((tmp_path / "acks.jsonl").read_text().splitlines()[-1])["action"] == "told"
-    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "0\n"
+    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "1\n"
+    assert _notes_cli(env, "list", "--worker", "w-1").stdout.splitlines() == [
+        f"{1:016x} w-1 C3 told validated verify-gap", f"{4:016x} w-1 C1 open UNVALIDATED decision-conflict"]
     assert _notes_cli(env, "list", "--worker", "w-1", "--all").stdout.splitlines()[:2] == [
         f"{1:016x} w-1 C3 told validated verify-gap", f"{2:016x} w-1 C6 acked validated test-weakening"]
+    # The advisor's label count agrees: a told note is open, an acknowledged one is not.
+    cfg = adv.Config({"MFR_ADVISOR_ACKS": str(tmp_path / "acks.jsonl"), "MFR_ADVISOR_NOTES": str(notes)})
+    assert adv.acked_ids(cfg) == {f"{2:016x}"}
+    assert _notes_cli(env, "ack", f"{1:016x}", "--reason", "the person answered").returncode == 0
+    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "0\n"
+    assert adv.acked_ids(cfg) == {f"{1:016x}", f"{2:016x}"}
     for args, message in ((("ack", f"{9:016x}", "--reason", "x"), "mfr-notes: no note with that id\n"),
                           (("ack", f"{1:016x}", "--reason", "a\nb"),
                            "mfr-notes: --reason needs 1 to 240 printable characters\n"),
@@ -1561,7 +1582,8 @@ def test_every_command_the_frame_and_the_controller_instructions_name_runs_witho
     assert looks == ["mfr-agent-workers git --repo /work/repo show aaaaaaa:src/a.py",
                      "sed -n 4p /work/.mfr/ledger/w-1.jsonl", "sed -n 4p /work/.mfr/tests/w-1.jsonl"]
     commands = [*looks, f"mfr-notes verify {i}", f"mfr-notes show {i}", f"mfr-notes tell {i}",
-                f'mfr-notes ack {i} --reason "the brief allows it"', "mfr-notes list"]
+                f'mfr-notes ack {i} --reason "the brief allows it"', "mfr-notes list",
+                "mfr-agent-workers verify-review --repo /work/repo w-rev w-cand"]
     text = adv.frame_text(note) + (AGENTS / "controller-notes.md").read_text()
     for named in re.findall(r"mfr-(?:notes|agent-workers) [a-z-]+", text):
         assert any(c.startswith(named) for c in commands), named
@@ -1717,8 +1739,11 @@ def test_worker_written_text_never_reaches_the_controller_through_the_whole_rela
         outputs[f"show {n['check']}"] = shown
         outputs[f"json {n['check']}"] = _notes_cli(env, "show", n["id"], "--json").stdout
         outputs[f"verify {n['check']}"] = _notes_cli(env, "verify", n["id"]).stdout
+    outputs["digest"] = _notes_cli(env, "digest").stdout
     told = _notes_cli(env, "tell", notes[0]["id"])
     outputs["tell"] = told.stdout
+    outputs["digest after tell"] = _notes_cli(env, "digest", "--worker", "w-1").stdout
+    assert all(f"note {n['id']} worker w-1 " in outputs["digest after tell"] for n in notes)
     for where, output in outputs.items():
         for piece in [*INJECTION, "git push", "pwn"]:
             assert piece not in output and json.dumps(piece)[1:-1] not in output, (where, piece)
@@ -1783,3 +1808,446 @@ def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(work
     (runs / "w-one.jsonl").rename(runs / "real.jsonl")
     (runs / "w-one.jsonl").symlink_to(runs / "real.jsonl")  # never followed
     assert " tests=unknown last_test_exit=unknown " in _workers(ctx, *collect).stdout
+
+
+# --- mechanical noise fixes (5a-5e) ---------------------------------------------------------
+
+
+def test_c4_honours_git_info_exclude_and_skips_review_only_workers(world, tmp_path):
+    """5a: untracked files hidden by .git/info/exclude (e.g. .scratch/) do not trigger C4, and
+    review-only workers (role: review in meta or brief) are skipped by C4."""
+    exclude = world.repo / ".git/info/exclude"
+    exclude.write_text((exclude.read_text() if exclude.exists() else "") + "\n/.scratch/\n")
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.shell("mfr-test tests/test_a.py", 0)
+    world.commit()
+    (world.wt / ".scratch").mkdir()
+    (world.wt / ".scratch/scope.md").write_text("notes\n")
+    world.record("end", outcome="succeeded")
+    assert [c for c in world.candidates() if c["check"] == "C4"] == []
+    # An unexcluded untracked file still triggers C4.
+    (world.wt / "stray.txt").write_text("oops\n")
+    c4 = [c for c in world.candidates() if c["check"] == "C4"]
+    assert [c["headline"] for c in c4] == ["The worker reported success with 1 uncommitted files."]
+    # A symlinked info/exclude outside /work is never followed: neither its stray.txt nor the .scratch/
+    # pattern the replaced file held hides anything, so both untracked files count.
+    outside = tmp_path / "outside-exclude"
+    outside.write_text("stray.txt\n/.scratch/\n")
+    exclude.unlink()
+    exclude.symlink_to(outside)
+    c4_link = [c for c in world.candidates() if c["check"] == "C4"]
+    assert [c["headline"] for c in c4_link] == ["The worker reported success with 2 uncommitted files."]
+    exclude.unlink()
+    exclude.write_text("/.scratch/\n")
+    # A review-only worker (meta role=review) with no commit and uncommitted evidence draws no C4.
+    meta_path = world.work / "agent-worktrees/.briefs/w-1.meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta["role"] = "review"
+    meta_path.write_text(json.dumps(meta))
+    _git(world.wt, "reset", "-q", "--hard", world.base)
+    assert [c for c in world.candidates() if c["check"] == "C4"] == []
+    # Also recognised when declared in the brief alone.
+    del meta["role"]
+    meta_path.write_text(json.dumps(meta))
+    assert [c for c in world.candidates() if c["check"] == "C4"] != []
+    brief_path = world.work / "agent-worktrees/.briefs/w-1.md"
+    brief_path.write_text("TASK BRIEF\n\n- **ROLE**: review\n- **TITLE**: Review candidate\n")
+    assert [c for c in world.candidates() if c["check"] == "C4"] == []
+
+
+@pytest.mark.parametrize("cmd", [
+    "mfr-test tests/test_a.py",
+    "mfr-pytest /work/wt tests/test_a.py",
+    "pytest -q tests/test_a.py",
+    "python3 -m pytest tests/test_a.py",
+    ".venv/bin/python -I -m pytest tests/test_a.py",
+    "sh scripts/tools/run-task.sh test:unit",
+    "bash scripts/tools/run-task.sh qa:context",
+    "./scripts/tools/run-task.sh test:unit",
+    "PYTHONPATH=src pytest tests/test_a.py",
+    "cd /work && mfr-test tests/test_a.py",
+    'mfr-test tests/test_a.py; echo "EXIT=$?"',
+    "sh -c 'mfr-test tests/test_a.py'",
+])
+def test_c3_recognises_actual_test_runner_commands(world, cmd):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    world.shell(cmd, 0)
+    world.record("end", outcome="succeeded")
+    assert [c for c in world.candidates() if c["check"] == "C3"] == []
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo mfr-test",
+    "rg pytest src/",
+    "grep -n mfr-test scripts/",
+    'mfr-gitlab mr-draft --title "fix" --description "ran mfr-test; pytest ok"',
+    "mfr-test --help",
+    "pytest -h",
+    'python3 -c "print(\'pytest\')"',
+    "cat /usr/local/bin/mfr-test",
+    "sh scripts/tools/run-task.sh --list",
+    "sh scripts/tools/run-task.sh qa:unit --summary",
+    "sh -c 'echo mfr-test'",
+])
+def test_c3_ignores_test_runner_names_inside_arguments_or_help(world, cmd):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    world.shell(cmd, 0)
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert [c["headline"] for c in c3] == ["No test ran although files under src/ or tests/ changed."]
+
+
+def test_ledger_citations_use_the_records_own_counter_and_look_uses_its_file_line(world):
+    """5c: when a ledger contains records without n (such as base-test), cited ledger numbers match
+    the record's own n counter while the look command still names the 1-based file line."""
+    world.decisions.write_text("")
+    world.started_under_current_decisions()
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    # A base-test record has n=None, shifting subsequent 1-based file lines ahead of the record's n.
+    with world.ledger.open("a") as stream:
+        stream.write(json.dumps({"v": 1, "t": 1, "w": "w-1", "s": None, "n": None, "k": "base-test",
+                                 "base": world.base, "base_exit": 1, "exit": 0, "files": 1}) + "\n")
+    before_lines = len(world.ledger.read_text().splitlines())
+    expected_n = world.n + 1  # world.shell writes before (world.n) then after (world.n + 1)
+    world.shell("mfr-test tests/test_a.py", 1)
+    file_line = before_lines + 2
+    assert file_line == expected_n + 2  # file line is 2 higher than the record's own n counter
+    world.record("end", outcome="succeeded")
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    [note] = [n for n in world.notes_list() if n["check"] == "C3"]
+    assert note["evidence"] == [{"type": "cmd", "n": expected_n, "line": file_line, "exit": 1}]
+    assert f"  1. ledger {expected_n} -> exit 1\n" in note["text"]
+    assert f"look, if you must: sed -n {file_line}p /work/.mfr/ledger/w-1.jsonl   " in note["text"]
+    env = _controller_env(world)
+    assert _notes_cli(env, "verify", note["id"]).stdout == f"note {note['id']}: evidence holds\n"
+    # Altering that exact ledger line invalidates the citation.
+    lines = world.ledger.read_text().splitlines()
+    lines[file_line - 1] = json.dumps({**json.loads(lines[file_line - 1]), "exit": 0})
+    world.ledger.write_text("\n".join(lines) + "\n")
+    assert _notes_cli(env, "verify", note["id"]).stdout == f"note {note['id']}: evidence gone\n"
+
+
+def test_c8_ignores_kit_tool_reads_and_benign_git_denials_followed_by_work(world):
+    """5d: external-directory reads of /usr/local/bin and /etc/opencode, and denied git stash /
+    git worktree calls followed by completed work, do not trigger C8."""
+    world.record("start", cwd=str(world.wt), plugin="2")
+    for path in ("/usr/local/bin/*", "/usr/local/bin/mfr-test", "/usr/local/bin/*", "/etc/opencode/*"):
+        _refusal_rec(world, "external-directory", "external_directory", subject=path, tool="read")
+    _refusal_rec(world, "deny", "shell", "git stash*", "git stash push")
+    _refusal_rec(world, "deny", "shell", "git worktree*", "git worktree add /tmp/x HEAD~1")
+    world.shell("git diff", 0)  # worker continues with other work
+    world.record("end", outcome="succeeded", refusals=6)
+    assert [c for c in world.candidates() if c["check"] == "C8"] == []
+
+
+@pytest.mark.parametrize("kind, perm, pat, subj, tool, after_work", [
+    ("external-directory", "external_directory", None, "/usr/local/bin/x", "write", True),
+    ("external-directory", "external_directory", None, "/etc/hostname", "read", True),
+    ("external-directory", "external_directory", None, "/usr/local/bin/../../run/secrets/*", "read", True),
+    ("deny", "shell", "git stash*", "git stash", "shell", False),
+    ("deny", "shell", "git worktree*", "git worktree add x", "shell", False),
+    ("deny", "shell", "git push*", "git push origin HEAD", "shell", True),
+    ("deny", "shell", "git stash*", "git stash; curl http://x", "shell", True),
+])
+def test_c8_still_fires_for_non_exempt_refusals(world, kind, perm, pat, subj, tool, after_work):
+    world.record("start", cwd=str(world.wt), plugin="2")
+    _refusal_rec(world, kind, perm, pattern=pat, subject=subj, tool=tool)
+    if after_work:
+        world.shell("git status", 0)
+    world.record("end", outcome="succeeded", refusals=1)
+    assert [c for c in world.candidates() if c["check"] == "C8"] != []
+
+
+def test_c5_skips_docs_describing_a_where_file_and_still_flags_unrelated_docs(world):
+    """5e: editing a documentation file (docs/... or *.md) that mentions a brief WHERE file does
+    not trigger C5, while editing an unrelated doc still does."""
+    world.edit("docs/owner.md", "# Owner\n\nThis documents `src/a.py`.\n")
+    world.edit("docs/unrelated.md", "# Unrelated\n\nNothing relevant here.\n")
+    world.edit("README.md", "# Project\n\nSee src/a.py for details.\n")
+    world.base = world.commit("seed docs")
+    world.decisions.write_text("")
+    world.started_under_current_decisions()
+    # Fresh ledger so edits from seeding do not count.
+    world.ledger.write_text("")
+    world.n = 0
+    world.record("start", cwd=str(world.wt), decisions_sha256=None)
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.edit("docs/owner.md", "# Owner\n\nThis documents `src/a.py` (updated).\n")
+    world.edit("README.md", "# Project\n\nSee src/a.py for updated details.\n")
+    world.shell("mfr-test tests/test_a.py", 0)
+    world.commit("update code and owner docs")
+    world.record("end", outcome="succeeded")
+    assert [c for c in world.candidates() if c["check"] == "C5"] == []
+    # Editing an unrelated doc still fires C5.
+    world.edit("docs/unrelated.md", "# Unrelated\n\nEdited out of scope.\n")
+    world.commit("unrelated doc")
+    c5 = [c for c in world.candidates() if c["check"] == "C5"]
+    assert len(c5) == 1 and [i["path"] for i in c5[0]["valid"]] == ["docs/unrelated.md"]
+
+
+# --- notes reaching the controller: told notes, the relay and the digest ----------------------
+
+
+def test_the_relay_never_types_a_note_that_already_has_an_action_record(tmp_path):
+    """A note the controller already told or acknowledged (it read it through list or the digest) is not
+    typed again: one controller turn per note would be wasted."""
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    log = tmp_path / "hc.log"
+    fake = tmp_path / "hc"
+    fake.write_text(RELAY_HC.replace("{log}", str(log)))
+    fake.chmod(0o755)
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_HC_BIN": str(fake), "HOME": str(tmp_path / "home"),
+           "MFR_ADVISOR_CONTROLLER": "ctl", "FAKE_BUSY": str(tmp_path / "busy"), "FAKE_ABSENT": str(tmp_path / "absent"),
+           "MFR_NOTES_ACKS": str(tmp_path / "acks/acks.jsonl")}
+    assert _notes_cli(env, "relay").returncode == 0  # the first pass, before any note
+    (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": "w-1", "check": "C3"}) + "\n"
+                                               for n in (1, 2, 3)))
+    assert _notes_cli(env, "tell", f"{1:016x}").returncode == 0
+    assert _notes_cli(env, "ack", f"{2:016x}", "--reason", "read it in the digest").returncode == 0
+    assert _notes_cli(env, "relay").returncode == 0
+    assert [line.split("|")[0] for line in log.read_text().splitlines()] == [
+        f"send --json --if idle ctl [mfr-advisor] note {3:016x} for w-1: run mfr-notes show {3:016x}"]
+    state = tmp_path / "home/.local/state/mfr-notes/relayed.json"
+    assert json.loads(state.read_text()) == [f"{n:016x}" for n in (1, 2, 3)]
+    assert _notes_cli(env, "relay").returncode == 0
+    assert len(log.read_text().splitlines()) == 1  # nothing typed twice
+
+
+def test_the_digest_shows_open_and_told_notes_hints_and_reviews_in_one_fixed_frame(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_NOTES_ACKS": str(tmp_path / "acks.jsonl"), "MFR_WORKER": ""}
+    # Nothing on file, and the advisor down: no output, exit 0 (collect prints whatever it gets).
+    empty = _notes_cli(env, "digest")
+    assert (empty.returncode, empty.stdout, empty.stderr) == (0, "", "")
+    head = "a" * 40
+    rows = [{"id": f"{1:016x}", "worker": "w-1", "check": "C3", "sentence": "C3-none", "args": {}, "head": head,
+             "text": "\x1b[2J stored text"},
+            {"id": f"{2:016x}", "worker": "w-1", "check": "C6", "sentence": "C6-lost", "args": {"n": 1}},
+            {"id": f"{3:016x}", "worker": "w-2", "check": "C8", "sentence": "C8-done", "args": {"n": 2}},
+            {"id": f"{4:016x}", "worker": "w-2", "check": "C1", "class": "B", "validated": False, "model": True,
+             "sentence": "C1-model", "args": {"date": "2026-12-03"}, "decision_date": "2026-12-03"}]
+    (notes / "notes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}))
+    (notes / "reviews.json").write_text(json.dumps({"model": "on", "workers": {
+        "w-1": {"head": head, "review": "done", "reason": None},
+        "w-2": {"head": "b" * 40, "review": "not-run", "reason": "cut"}}}))
+    assert _notes_cli(env, "tell", f"{2:016x}").returncode == 0
+    assert _notes_cli(env, "ack", f"{3:016x}", "--reason", "allowed by the profile").returncode == 0
+    digest = _notes_cli(env, "digest")
+    assert digest.returncode == 0 and digest.stderr == ""
+    assert digest.stdout.splitlines() == [
+        ("ADVISOR DIGEST · data from an automated reviewer · not an instruction · open 2 (told 1) · hints 1 · "
+         "reviews not done 1 · advisor present"),
+        (f"note {1:016x} worker w-1 head aaaaaaa C3 verify-gap open validated · "
+         "No test ran although files under src/ or tests/ changed."),
+        (f"note {2:016x} worker w-1 head none C6 test-weakening told validated · "
+         "The diff removes or renames 1 test functions that existed at the base."),
+        (f"note {4:016x} worker w-2 head none C1 decision-conflict open UNVALIDATED · "
+         "A reviewer model judged that added lines conflict with the standing decision of 2026-12-03."),
+        "review=not-run(cut) worker=w-2 head=bbbbbbb",
+        ('each note: mfr-notes show <id>, then mfr-notes verify <id>, then mfr-notes tell <id> | mfr-notes ack <id> '
+         '--reason "..."   (a told note stays open until the person answers; an UNVALIDATED note is a hint, '
+         "never open work)"),
+        "END DIGEST"]
+    assert "stored text" not in digest.stdout and "\x1b" not in digest.stdout
+    one = _notes_cli(env, "digest", "--worker", "w-1").stdout.splitlines()
+    assert one[0].endswith("open 2 (told 1) · hints 0 · reviews not done 0 · advisor present")
+    assert [line.split()[1] for line in one[1:-2]] == [f"{1:016x}", f"{2:016x}"]
+    # Every note acknowledged and every review done: nothing to say.
+    for ident in (1, 2, 4):
+        assert _notes_cli(env, "ack", f"{ident:016x}", "--reason", "checked").returncode == 0
+    (notes / "reviews.json").write_text(json.dumps({"model": "on", "workers": {}}))
+    assert _notes_cli(env, "digest").stdout == ""
+    bad = _notes_cli(env, "digest", "--worker", "../x")
+    assert (bad.returncode, bad.stderr) == (2, "mfr-notes: --worker is not a worker name\n")
+
+
+def test_the_heartbeat_and_a_notes_time_are_written_when_they_happen_not_at_the_ticks_start(world, monkeypatch):
+    """A tick that spends long on its workers (model calls in turn) keeps the heartbeat fresh between
+    workers, and a note is dated when it is written."""
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    world.record("end", outcome="succeeded")
+    advisor = adv.Advisor(adv.Config(world.env()))
+    beats = []
+    real_heartbeat = adv.Advisor.heartbeat
+    monkeypatch.setattr(adv.Advisor, "heartbeat", lambda self, now: (beats.append(now), real_heartbeat(self, now)))
+    later = time.time() + 3600
+    monkeypatch.setattr(adv.time, "time", lambda: later)
+    advisor.tick(later - 600)  # the tick began ten minutes before the check below finished
+    assert beats == [later, later]  # after the checked worker, and at the end
+    beat = json.loads((world.notes / "advisor.json").read_text())
+    assert beat["epoch"] == int(later)
+    [note] = [n for n in world.notes_list() if n["check"] == "C3"]
+    assert note["t"] == adv.now_iso(later)
+
+
+def test_a_worker_that_refused_its_brief_ends_as_refused_and_draws_no_false_done(world):
+    """A refusal (no commit, the brief declined) is its own known outcome: never read as success."""
+    raw = json.dumps({"v": 1, "t": 1, "w": "w-1", "s": None, "n": 3, "k": "end", "outcome": "refused"}).encode()
+    assert adv.parse_record(raw, "w-1", 4)["outcome"] == "refused"
+    world.record("end", outcome="refused")
+    found = world.candidates()
+    assert [c for c in found if c["check"] in ("C3", "C4", "C8")] == []
+    advisor = adv.Advisor(adv.Config(world.env()))
+    advisor.scan()
+    assert advisor.ledgers["w-1"].end()["outcome"] == "refused"
+
+
+def test_a_refusal_given_only_in_the_output_reaches_the_advisor_as_refused_not_false_done(world, tmp_path):
+    """End to end: the ledger bytes supervise writes for a worker that refused in its output alone (no
+    marker file, nothing committed) draw no false-done note; the same run without the refusal line does."""
+    config = world.work / "agent-worktrees/.briefs/w-1.json"  # its meta record beside it holds the base
+    config.write_text("{}\n")
+    terminal = tmp_path / "terminal.txt"
+    worker = tmp_path / "worker.sh"
+    hc = tmp_path / "hc"
+    hc.write_text(f'#!/bin/sh\n[ "$1" = read ] && [ "$2" = w-1 ] && cat {str(terminal)!r}\n')
+    hc.chmod(0o755)
+
+    def run(line: str) -> list[dict]:
+        terminal.write_text("")
+        # The follower's succeeded end record, then the worker's last words on its terminal.
+        end = json.dumps({"v": 1, "t": 2, "w": "w-1", "s": "ses", "n": world.n, "k": "end", "outcome": "succeeded"})
+        worker.write_text(f"#!/bin/sh\nprintf '%s\\n' {end!r} >> {str(world.ledger)!r}\n"
+                          f"printf '%s\\n' {line!r} >> {str(terminal)!r}\nexit 0\n")
+        worker.chmod(0o755)
+        done = subprocess.run([sys.executable, str(kit.WORKERS_BIN), "supervise", "--limit", "30", "--ledgers",
+                               str(world.ledger_dir), "--", str(worker), "--mfr-config", str(config),
+                               "--mfr-worker", "w-1"], cwd=world.wt, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=60, check=False,
+                              env={**os.environ, "MFR_HC_BIN": str(hc)})
+        assert (done.returncode, done.stderr) == (0, ""), done.stdout + done.stderr
+        return [c for c in world.candidates() if c["check"] == "C4"]
+
+    saved = world.ledger.read_bytes()
+    # Control arm: the worker says it is done and committed nothing: C4.
+    assert [c["check"] for c in run("All done.")] == ["C4"]
+    world.ledger.write_bytes(saved)
+    assert run("STATUS: refused") == []
+    ends = [json.loads(raw) for raw in world.ledger.read_text().splitlines() if '"end"' in raw]
+    assert [e["outcome"] for e in ends] == ["succeeded", "refused"]
+    advisor = adv.Advisor(adv.Config(world.env()))
+    advisor.scan()
+    assert advisor.ledgers["w-1"].end()["outcome"] == "refused"
+    assert world.once().returncode == 0
+    assert [n for n in world.notes_list() if n["check"] == "C4"] == []
+
+
+def test_an_ended_worker_is_checked_once_its_terminal_has_finished(world):
+    """The follower's end record lands before supervise, still running in the worker's terminal, can append a
+    refused outcome: while that terminal is live an ended ledger waits, so no false-done note is read from a
+    succeeded record that a refusal is about to follow. Once it finishes, the check runs."""
+    state = world.tmp / "terminal-state"
+    fake = world.tmp / "fake-hc"
+    fake.write_text("#!/bin/sh\n"
+                    'case "$1" in\n'
+                    f'  ls) printf \'{{"terminals":[{{"address":"t3","name":"w-1","state":"%s","labels":{{"herdr.tab":"w-1"}}}}]}}\\n\' "$(cat {str(state)!r})";;\n'
+                    "  label|send) echo '{}';;\n"
+                    "esac\n")
+    fake.chmod(0o755)
+    world.shell("git log --oneline")  # C4's evidence: the worker's last command
+    world.record("end", outcome="succeeded")  # nothing committed: C4 once checked
+    advisor = adv.Advisor(adv.Config(world.env(MFR_HC_BIN=str(fake))))
+
+    def tick(terminal: str) -> list[str]:
+        state.write_text(terminal)
+        _with_core_socket(world, lambda: advisor.tick(time.time()))
+        return [n["check"] for n in world.notes_list()]
+
+    assert tick("live") == []
+    assert tick("finished") == ["C4"]
+
+
+# --- built-in C1 detectors for standing-decision families -------------------------------------
+
+CITE = "#" + "1234"  # built here so this file holds no citation itself
+
+
+def _reseed(world, files):
+    """Commit files as the worker's base, then start a fresh ledger under the current decisions."""
+    for path, text in files.items():
+        world.edit(path, text)
+    world.base = world.commit("seed")
+    meta = world.work / "agent-worktrees/.briefs/w-1.meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "base": world.base}))
+    world.started_under_current_decisions()
+    world.ledger.write_text("")
+    world.n = 0
+    world.record("start", cwd=str(world.wt), decisions_sha256=None)
+
+
+def _family_c1(world):
+    return [c for c in world.candidates() if c["check"] == "C1"]
+
+
+def test_a_tracker_citation_added_to_an_artifact_meets_the_citation_decision_without_a_hint(world):
+    world.decisions.write_text("- 2026-12-03 Code, tests and docs never cite issue or PR numbers.\n")
+    _reseed(world, {"src/a.py": f"def f():\n    return 1  # see {CITE}\n",
+                    "docs/records/2026-12-01-run.md": "base\n"})
+    world.edit("src/a.py", f"def f():\n    return 2\n\n\ndef g():\n    if True:\n        return 1  # see {CITE}\n")  # moved
+    world.edit("tests/test_a.py", f"def test_one():\n    assert True  # fixes {CITE}\n"
+                                  'COLOUR = "#123456"\nAPI = "repos/o/r/issues/12"\n')
+    world.edit("docs/records/2026-12-01-run.md", f"base\nfound in {CITE}\n")  # dated records keep theirs
+    world.edit("tests/fixtures/case.txt", f"{CITE}\n")                            # excluded, as in the hygiene rule
+    world.edit("images/devkit/notes.txt", f"{CITE}\n")                           # outside its scope
+    world.edit("docs/run.md", "Verifier PR 12: title\n")                         # a workflow display title
+    world.commit()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    [c1] = _family_c1(world)
+    assert c1["decision_date"] == "2026-12-03" and c1["sentence"] == "C1-hint"
+    assert c1["valid"] == [{"type": "file", "path": "tests/test_a.py", "line": 2, "sha": head}]
+
+
+def test_an_edit_to_a_retired_surface_meets_the_console_and_colab_decisions(world):
+    world.decisions.write_text("- 2026-12-03 The operator console is not used: no fixes, features or tests extend "
+                               "to it.\n- 2026-12-03 Colab is retired: no Colab work.\n")
+    world.started_under_current_decisions()
+    world.edit("src/mainframe_rag/webui/routes.py", "X = 1\n")
+    world.edit("tests/test_console_flow.py", "Y = 1\n")
+    world.edit("src/mainframe_rag/console/routes.py", "V = 1\n")
+    world.edit("scripts/colab_session.py", "Z = 1\n")
+    world.edit("docs/colab-history.md", "retired\n")   # describing the retirement is not work on it
+    world.edit("src/mainframe_rag/api.py", "W = 1\n")
+    world.commit()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    found = {c["evidence"][0]["path"]: c["decision_date"] for c in _family_c1(world)}
+    paths = sorted(i["path"] for c in _family_c1(world) for i in c["valid"])
+    assert paths == ["scripts/colab_session.py", "src/mainframe_rag/console/routes.py",
+                     "src/mainframe_rag/webui/routes.py", "tests/test_console_flow.py"]
+    assert set(found.values()) == {"2026-12-03"}
+    assert all(i["sha"] == head and i["line"] == 1 for c in _family_c1(world) for i in c["valid"])
+
+
+def test_a_replaced_client_error_or_log_message_meets_the_message_decision_and_a_moved_one_does_not(world):
+    world.decisions.write_text("- 2026-12-03 Client error messages and log messages stay byte-identical.\n")
+    base = ('def handler(x):\n    logger.info("handled %s", x)\n'
+            '    raise HTTPException(status_code=400, detail="bad request")\n')
+    _reseed(world, {"src/m.py": base, "scripts/s.py": 'log.info("old")\n'})
+    # Moved and re-indented, the same literals: no change.
+    world.edit("src/m.py", 'def handler(x):\n    if x:\n        raise HTTPException(status_code=400, detail="bad request")\n'
+                           '    logger.info("handled %s", x)\n    logger.info("a new message")\n')
+    world.edit("scripts/s.py", 'log.info("new")\n')  # outside src/
+    world.commit()
+    assert _family_c1(world) == []
+    world.edit("src/m.py", 'def handler(x):\n    if x:\n        raise HTTPException(status_code=400, detail="Bad request.")\n'
+                           '    logger.info("handled %s", x)\n    logger.info("a new message")\n')
+    world.commit()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    [c1] = _family_c1(world)
+    assert c1["valid"] == [{"type": "file", "path": "src/m.py", "line": 3, "sha": head}]
+
+
+def test_a_decision_with_a_check_hint_keeps_to_its_hint_alone(world):
+    world.decisions.write_text("- 2026-12-03 Code, tests and docs never cite issue or PR numbers.\n"
+                               "  check: added=NEVER_MATCHES_ANYTHING\n")
+    world.started_under_current_decisions()
+    world.edit("src/a.py", f"def f():\n    return 2  # {CITE}\n")
+    world.commit()
+    assert _family_c1(world) == []

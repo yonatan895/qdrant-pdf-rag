@@ -74,6 +74,53 @@ repository, so `collect --repo` first fetches their branches into the review clo
 (`~/review/<repo>`), as `review` does; in `mfr-agents` it reads the repository itself.
 Overlap is not a failure: it marks two drafts that will conflict, so a person closes one early.
 
+<a id="collect-facts-and-review"></a>
+**Collect facts, advisor digest, reviewer workers, and fix rounds.** With `--repo` or
+`--worktrees`, each worker's `collect` line reports four mechanical facts between `retries=` and
+`notes=`:
+
+- `draft=yes|no|unknown` (`n/a` for review workers): whether an open MR for the worker's branch
+  exists in the broker (`mfr-gitlab mr-list --state all`), else a completed `mfr-gitlab mr-draft`
+  in its ledger; `unknown` when neither can be read;
+- `pushed=yes|behind|none|unknown` (`n/a` for review workers): whether the pushed commit equals local
+  `HEAD` (`yes`), lags local `HEAD` (`behind`, catching stranded amends), or has not been pushed
+  (`none`); `unknown` when the broker cannot be read and no tracking ref exists;
+- `red_before=yes|no`: whether a `base-test` record with `base_exit` in `{1, 2}` and `exit=0`
+  exists in the worker's ledger;
+- `dirty=clean|<count>|unknown`: uncommitted files outside `.scratch/` (`unknown` in the controller,
+  where git refuses the workers' repositories).
+
+At the end of `collect` (before the summary line), `mfr-agent-workers` invokes `mfr-notes digest`
+once (via `MFR_NOTES_BIN`, failing gracefully if `mfr-notes` lacks `digest` or the notes directory
+is absent) so open advisor notes reach the controller as one digest per `collect`.
+
+A reviewer worker runs with `mfr-agent-workers start --role review` (default `build`), which
+records `"role": "review"` in `.briefs/<name>.meta.json` so C4 skips review-only workers and
+`collect` marks them `role=review draft=n/a pushed=n/a`. The reviewer writes
+`.scratch/verdict.json` (`verdict`, `finding`, `evidence_test` under `tests/review_evidence/`)
+and its evidence test without committing. Two helper commands close the loop mechanically:
+
+```sh
+mfr-agent-workers verify-review --repo /work/<repo> <reviewer> <candidate>
+mfr-agent-workers fix-brief --repo /work/<repo> [--out FILE] <candidate> <reviewer>
+```
+
+`verify-review` reads the verdict as data (a regular file reached through no link, bounded) and
+re-runs the blocking `evidence_test` (a `.py` file strictly under `tests/review_evidence/`) via
+`mfr-test` in a temporary directory holding the committed tree of `agents/<candidate>` (git
+archive; uncommitted changes in the candidate's worktree do not count), recorded as no worker's run.
+A `block` verdict counts as blocking (exit 1, `blocking=yes`) only if the test actually fails
+there (exit 1 or 2); otherwise it is non-blocking (exit 0, `blocking=no reason=evidence-passed|
+evidence-inconclusive|missing-evidence-test`). The line names the head it tested. In the controller
+the evidence test is worker-written code, so `verify-review` runs in the workers' container as a
+foreground hc terminal, as `prune` does, never under the controller's uid. `fix-brief` generates a
+follow-up fix brief: `FIX ROUND: <n>` first, the original rule `TITLE`, the reviewer's finding
+collapsed to one capped line, the candidate's `INTERFACE`, `WHERE`, `MUST NOT CHANGE` and
+`SCOPE CHECK`, and the evidence test's content (it is uncommitted in the reviewer's worktree, and the
+fix worker starts from `--base agents/<candidate>`). It allows at most **1 fix round**: a candidate
+that already is round 1 is refused with an escalate-to-the-maintainer error, and `start` refuses a
+brief whose `FIX ROUND` is above 1. The limit counts the chain of fix briefs only.
+
 
 <a id="retention-and-disk"></a>
 ### Retention and disk
@@ -149,7 +196,7 @@ decides each worker that has a meta record from evidence only:
   worktree, and no branch or one still at its base, is what a killed start left: nothing of a
   worker exists, and under the exclusive lock no start is between its briefs and its
   worktrees, so it goes at any age (`proof=no-worktree`). A branch that cannot be proven
-  is kept; a person can `--force` it. Each `fetch` is one of the broker's 300 reads an hour.
+  is kept; a person can `--force` it, also when its worktree is gone. Each `fetch` is one of the broker's 300 reads an hour.
 - **Removal**, in order: an archive `/work/.mfr/archive/<name>-<started>/` with its record
   `prune.json` (`state: removing`, the proof, HEAD and base) is built aside and renamed into
   place; HEAD is checked again; the OpenCode sessions both the ledger (`s`) and the database
@@ -164,12 +211,15 @@ decides each worker that has a meta record from evidence only:
   go, HEAD and a clean tree are checked again; a worker that moved or changed is kept
   (`reason=head-moved` or `uncommitted-changes`, as is `git-refused` at the last gate) and
   its record marked `abandoned-<reason>`, so the next run decides afresh. A run stopped
-  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and,
-  unless the name was started again since, proves the worker again before it continues from the
-  step it reached. The record is evidence, not authority: only its own name's worktree and branch
+  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and
+  proves the worker again before it continues from the step it reached; a record of an earlier
+  start of a name started again since is marked `abandoned-superseded`. The record is evidence, not authority: only its own name's worktree and branch
   are touched. With the tree still there the fresh verdict is repeated at the recorded HEAD (a
-  forced removal needs `--force` again and gets a new archive); with only the branch left, its
-  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`. A worker
+  forced removal needs `--force` again and gets a new archive; the earlier archive stays, its record
+  marked `abandoned-superseded`); with only the branch left, its
+  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`; a branch
+  GitLab no longer answers (deleted after the proof, or the broker cannot be asked) is first
+  bundled into the archive, checked the same way, and then removed. A worker
   that fails is kept and the record marked `abandoned-<reason>`. One worker's
   failure (`reason=failed`, its fixed message on stderr) never stops the others.
 - **Starting the name again.** A pruned name can start again, on a fresh branch and ledger,
@@ -182,12 +232,15 @@ decides each worker that has a meta record from evidence only:
   branch (after a merge or a closed draft), so the stale ref goes and the name starts. While
   GitLab cannot be asked the refusal stands. Each such fetch is one of the broker's reads.
 - **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
-  tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
-  `commits.bundle` (the branch from its base, or the whole branch when the meta record names no
-  base the repository has). It never skips the running check or the archive: nothing goes unless
+  tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` (nested git
+  repositories with all their files) and `commits.bundle` (the branch from its base, or the whole
+  branch when the meta record names no base the repository has); a name whose worktree is gone
+  gets the bundle alone. It never skips the running check or the archive: nothing goes unless
   `git diff`, `ls-files` and `git bundle create` exit 0 and the bundle is a non-empty file that `git
-  bundle verify` accepts and whose one ref is the branch at HEAD (a HEAD at or under its base
-  needs none). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
+  bundle verify` accepts, whose one ref is the branch at HEAD, and whose pack unpacks in a scratch
+  repository and holds that commit (a HEAD at or under its base needs none); a resumed removal
+  trusts a bundle only after the same check, so a bundle cut short or damaged keeps the branch
+  (`reason=archive-incomplete`). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
   hold what only its tree holds; nothing of it was removed` on stderr, exit 1) and no archive
   is left, so the next prune decides afresh. It is meant for a person in a shell: the
   controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
@@ -220,14 +273,27 @@ the GitLab proof and the advisor's side are unit-tested only).
 
 A worker starts with its task text and the repository, nothing else, so the brief
 carries everything it is not expected to find out by reading. Write the brief before
-starting the worker, in five parts:
+starting the worker, in five parts (plus `SCOPE CHECK` for every defect-fix brief):
 
-- **TITLE**: one line naming the change.
-- **PROBLEM**: what is wrong today and the required behaviour, concretely.
+- **TITLE**: one line stating the **rule in behaviour terms**, never the change or the place.
+  - Good: `A failed environment preparation leaves no venv directory behind.`
+  - Bad: `Fix the staging cleanup in prepare_python so that it also removes the empty venv directory.`
+- **PROBLEM**: what is wrong today (the observed case) and the required behaviour, concretely,
+  ending with `the rule applies wherever ...`.
 - **INTERFACE**: the exact names, signatures, messages, codes and values that callers
   or tests depend on, or `no interface change`.
-- **WHERE**: the file paths to change.
+- **WHERE**: the file paths to change. At `start`, `mfr-agent-workers` scans `docs/` for
+  markdown files mentioning any `WHERE` path (bounded, no index) and appends unlisted docs
+  under `WHERE` with `update the one that describes the behaviour you change` (skipped for
+  `--role review`).
 - **MUST NOT CHANGE**: what stays as it is.
+- **SCOPE CHECK** (required in every defect-fix brief; omit in test-only or documentation briefs):
+  list every function or mode of the `WHERE` files where the rule could apply in
+  `.scratch/scope.md`, mark each `yes` or `no` with a reason, and fix and test each `yes`.
+
+Keep the controller's brief directory clean: leave **one canonical example** brief in it and
+archive old briefs after their batch ends; verify any baseline fact directly before writing it
+into a new brief instead of copying it from an older brief.
 
 The tasks file holds one task per line, `<id><TAB><task>`. A brief of several lines goes
 in its own file, named in the tasks file as `<id><TAB>@<file>` (relative to the tasks
@@ -251,7 +317,8 @@ task twice runs on two branches and makes two drafts that conflict), unless
 `--allow-duplicate` is given. With a [standing-decisions file](#standing-decisions), the brief begins
 with `STANDING DECISIONS sha256:<64 hex>`, and `.briefs/<name>.meta.json` records
 `{"decisions_sha256", "decisions_bytes", "started", "base"}` (`base` is the resolved
-commit; the two decision fields are `null` with no file).
+commit; the two decision fields are `null` with no file; `--role review` also records
+`"role": "review"`, and a fix-round brief records `"fix_round": 1`).
 
 Rules from running a hosted flash-class model, not the site model, on real fixes in this
 repository:
@@ -265,9 +332,26 @@ repository:
   answered another task, and one report of passing tests on a commit that fails. The
   recheck is the `wip` pipeline at the branch's head sha, not the worker's report
   ([who marks a draft ready](gitlab-broker.md#gitlab-broker)).
-- **Tests run through `mfr-test`**, which is `python3 -m pytest` under a time limit
-  (`mfr-test --limit <s>`, else `MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit), and records each run's exit
-  and counts where a shell wrapper cannot mask them ([test runs](#test-runs)). The hardened config allows
+- **Refusing a brief.** A worker that refuses its brief (writes a `REFUSED:` / `STATUS: refused`
+  line or `.scratch/refused` with a known zero commits ahead of base) has its end outcome recorded as
+  `refused` rather than `succeeded`. `supervise`, in the workers' container where the ledger is
+  writable, is the one writer: when the worker exits 0 it checks the marker files and its own
+  terminal's output (`hc read`) and appends a `refused` end record, so `collect` marks it
+  `ok=no outcome=refused` and the advisor never classifies an honest brief refusal as false-done.
+  `collect` only reads the ledger (read-only in the controller): a refusal it sees that the ledger
+  does not hold shows `outcome=refused recorded=no`, and supervise prints a line when its append fails.
+- **Tests run through `mfr-test`** (one-screen rules):
+
+  ```text
+  mfr-test [pytest arguments]                  # python3 -m pytest under 600 s limit (exit 124 on timeout)
+  mfr-test --limit <s> [pytest arguments]      # custom limit 1..3600 s (or MFR_TEST_LIMIT_S)
+  mfr-test --base [pytest arguments]           # run on recorded base then worktree; logs base-test in ledger
+  mfr-test --base-ref <rev> [pytest arguments] # reviewers: same as --base against <rev> (an ancestor of HEAD)
+  # Never pipe mfr-test; run bare mfr-test so exit code and counts are recorded cleanly.
+  ```
+
+  `mfr-test` records each run's exit and counts where a shell wrapper cannot mask them
+  ([test runs](#test-runs)). The hardened config allows
   it, denies bare `pytest`, and of the task runner allows a worker only `--list` and the
   context, lint and typecheck tasks, which steers the model onto the limit (it is not a boundary:
   `python3` can still start pytest without it). A worker cannot tell that a test never returns: one that
@@ -286,7 +370,8 @@ repository:
   base <12 hex> exit <n>; worktree exit <n>; test files copied <n>`, appends one `base-test`
   record to the worker's [ledger](#follower-plugin) and exits with the worker tree's code, as a
   plain run would, so the advisor's checks read it as a test run on the head. Without a
-  recorded base it exits 2 before any test runs. A red-before is `base_exit` 1 (or 2, a new
+  recorded base it exits 2 before any test runs. A reviewer, whose own brief records no base of the
+  candidate's, passes `--base-ref <rev>` instead; `<rev>` must be an ancestor of `HEAD`, or it exits 2. A red-before is `base_exit` 1 (or 2, a new
   test that cannot import what the fix adds) with `exit` 0. Like every ledger record it is
   written by the worker's uid: a claim the `wip` pipeline rechecks.
 - **The task runner works in every worktree.** `start` gives each worktree whose base holds

@@ -153,9 +153,12 @@ class Case:
         """An evidence item checked here, independently of the advisor."""
         lines = self.ledger.read_text().splitlines()
         if item["type"] in ("cmd", "refusal"):
-            if not 1 <= item["n"] <= len(lines):
+            line = item.get("line", item["n"])  # the file line; n is the record's own counter
+            if not 1 <= line <= len(lines):
                 return False
-            rec = json.loads(lines[item["n"] - 1])
+            rec = json.loads(lines[line - 1])
+            if "line" in item and rec.get("n", line) != item["n"]:
+                return False
             if item["type"] == "refusal":  # the rule is stored as the digest of the ledger's permission and rule
                 rule = hashlib.sha256(json.dumps([rec.get("permission"), rec.get("pattern")]).encode()).hexdigest()
                 return rec["k"] == "refusal" and rule[:16] == item["rule"]
