@@ -43,9 +43,11 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import random
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -123,6 +125,26 @@ DEFAULT_GATE = "/etc/mfr-agents/advisor-gate.json"
 RELAY_WAIT_S, RELAY_STALE_S, RELAY_POLL_S = 75, 30, 0.2
 HEARTBEAT = "advisor.json"
 DEFAULT_TEST_RE = r"(?:^|[\s;&|(/])(?:mfr-test|mfr-pytest)(?=\s|$)"
+# Without MFR_ADVISOR_TEST_RE, a shell call is a test run when one of its commands (split at ; && || | and
+# newlines, sh -c/bash -c read in turn, leading VAR=value, env, timeout, time and nice skipped) is one of
+# these runners, python -m pytest, or run-task.sh with a task; never with a help flag. A command that does
+# not split (unbalanced quotes) falls back to DEFAULT_TEST_RE.
+TEST_RUNNERS = frozenset(("mfr-test", "mfr-pytest", "pytest"))
+TASK_RUNNER = "run-task.sh"
+HELP_FLAGS = frozenset(("-h", "--help", "--version"))
+CMD_PREFIXES = frozenset(("env", "time", "nice", "command", "exec"))
+SHELLS = frozenset(("sh", "bash", "dash", "zsh"))
+ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+PYTHON_BIN = re.compile(r"python(?:3(?:\.\d+)?)?")
+# C8 leaves out a directory refusal of a read-only tool for the kit's own tools and configuration, and a
+# denied git stash or git worktree (no other command chained) that other work followed.
+KIT_TOOL_DIRS = ("/usr/local/bin", "/etc/opencode")
+KIT_READ_TOOLS = frozenset(("read", "grep", "glob", "list"))
+BENIGN_GIT_DENY = re.compile(r"\s*git\s+(?:stash|worktree)(?:\s|\*|$)")
+SHELL_CHAIN = re.compile(r"[;&|`$<>()\n]")
+# A review-only worker (mfr-agent-workers start --role review): meta "role": "review", or a ROLE line.
+ROLE_LINE = re.compile(r'\W*role["*_ ]*:\s*"?review"?[,}\s]*', re.IGNORECASE)
+DOC_PATH = re.compile(r"(?:^docs/|\.md$)")
 DECISION = re.compile(r"- (\d{4}-\d{2}-\d{2}) +(\S.*)")
 CHECK_LINE = re.compile(r"  check: added=(.+)")
 TEST_PATH = re.compile(r"(?:^|/)(?:tests?/|test_[^/]*\.py$|[^/]*_test\.py$)")
@@ -163,8 +185,10 @@ class Config:
         self.hc_socket = env.get("MFR_ADVISOR_HC_SOCKET") or ""
         self.interval = _seconds(env.get("MFR_ADVISOR_INTERVAL_S"), DEFAULT_INTERVAL_S, "MFR_ADVISOR_INTERVAL_S")
         self.tick = _seconds(env.get("MFR_ADVISOR_TICK_S"), TICK_S, "MFR_ADVISOR_TICK_S")
+        custom_test_re = env.get("MFR_ADVISOR_TEST_RE")
+        self.custom_test_re = bool(custom_test_re)
         try:
-            self.test_re = re.compile(env.get("MFR_ADVISOR_TEST_RE") or DEFAULT_TEST_RE)
+            self.test_re = re.compile(custom_test_re or DEFAULT_TEST_RE)
         except re.error:
             raise Refused("MFR_ADVISOR_TEST_RE is not a valid regular expression") from None
         # Off by default until the site's calibration gate record exists (docs/agents-vm.md#advisor).
@@ -347,7 +371,9 @@ def parse_record(raw: bytes, worker: str, line: int) -> dict | None:
         return None
     if not isinstance(data, dict) or data.get("v") != 1 or data.get("k") not in KINDS or data.get("w") != worker:
         return None
-    rec = {"line": line, "k": data["k"], "t": _int(data.get("t")), "s": _str(data.get("s"), 128)}
+    seq = _int(data.get("n"))
+    rec = {"line": line, "seq": seq if seq is not None and 0 <= seq <= 10 ** 9 else None, "k": data["k"],
+           "t": _int(data.get("t")), "s": _str(data.get("s"), 128)}
     kind = data["k"]
     if kind == "start":
         plugin = _str(data.get("plugin"), 8)
@@ -364,12 +390,21 @@ def parse_record(raw: bytes, worker: str, line: int) -> dict | None:
                    refusals=_int(data.get("refusals")))
     elif kind == "refusal":
         # subject is whatever the refused call named: worker-chosen text, never rendered. Only its
-        # first word is kept, to group refusals that no deny rule names.
+        # first word (to group refusals that no deny rule names) and safe boolean classifications are kept.
         subject = data.get("subject")
         word = subject.split(maxsplit=1)[0][:64] if isinstance(subject, str) and subject.split() else None
-        rec.update(tool=_str(data.get("tool"), 64), permission=_str(data.get("permission"), 64),
-                   pattern=_str(data.get("pattern"), 300), rule=frame_rule(data.get("permission"), data.get("pattern")),
-                   refusal=data.get("kind") if data.get("kind") in REFUSAL_KINDS else None, subject_word=word)
+        pattern = _str(data.get("pattern"), 300)
+        refusal_kind = data.get("kind") if data.get("kind") in REFUSAL_KINDS else None
+        git_src = subject if isinstance(subject, str) and subject.strip() else pattern
+        benign_git = bool(refusal_kind == "deny" and isinstance(git_src, str) and len(git_src) <= 4096
+                          and BENIGN_GIT_DENY.match(git_src) and not SHELL_CHAIN.search(git_src))
+        tool = _str(data.get("tool"), 64)
+        target = posixpath.normpath(word) if word and word.startswith("/") else None
+        kit_read = bool(refusal_kind == "external-directory" and tool in KIT_READ_TOOLS and target
+                        and any(target == d or target.startswith(d + "/") for d in KIT_TOOL_DIRS))
+        rec.update(tool=tool, permission=_str(data.get("permission"), 64),
+                   pattern=pattern, rule=frame_rule(data.get("permission"), data.get("pattern")),
+                   refusal=refusal_kind, subject_word=word, benign_git_deny=benign_git, kit_read=kit_read)
     elif kind == "decisions":
         rec.update(sha256=_str(data.get("sha256"), 64))
     elif kind == "step":
@@ -503,9 +538,11 @@ class Repo:
     """A worker's worktree, read through a bare shim repository whose objects come from the
     worker's repository by alternates. The worker's configuration is never read."""
 
-    def __init__(self, cfg: Config, shim: Path, worktree: Path, gitdir: Path, head: str, base: str) -> None:
+    def __init__(self, cfg: Config, shim: Path, worktree: Path, gitdir: Path, head: str, base: str,
+                 common: Path | None = None) -> None:
         self.cfg, self.shim, self.worktree, self.gitdir = cfg, shim, worktree, gitdir
         self.head, self.base = head, base
+        self.common = common or gitdir
         # The repository's directory relative to /work and the worktree's branch, for the note's look and
         # verify commands; None when either is not a path a note may name.
         self.rel: str | None = None
@@ -546,9 +583,19 @@ class Repo:
         return int(out) if out and out.strip().isdecimal() else None
 
     def dirty_files(self) -> list[str] | None:
-        """Tracked files that differ from the head commit, and untracked files not ignored."""
+        """Tracked files that differ from the head commit, and untracked files not ignored (including
+        patterns in the repository's info/exclude, read safely without following links)."""
         if not inside(self.gitdir / "index", self.cfg.work):
             return None
+        exclude = read_untrusted(self.common / "info/exclude", self.cfg.work, SMALL_MAX)
+        exclude_text = exclude.decode("utf-8", errors="replace") if exclude is not None else ""
+        shim_exclude = self.shim / "info/exclude"
+        shim_exclude.parent.mkdir(parents=True, exist_ok=True)
+        current_exclude = None
+        with contextlib.suppress(OSError):
+            current_exclude = shim_exclude.read_text(encoding="utf-8", errors="replace")
+        if current_exclude != exclude_text:
+            write_atomic(shim_exclude, exclude_text)
         changed = self.git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", self.head, "--",
                            worktree=True)
         others = self.git("ls-files", "--others", "--exclude-standard", "-z", worktree=True)
@@ -679,7 +726,7 @@ def open_repo(cfg: Config, ledger: Ledger) -> tuple[Repo | None, dict]:
     """The worker's repository and what start recorded (base, decisions hash, brief), from the
     ledger's start record and the meta record beside the worktrees; (None, info) when a part is
     missing or points outside /work."""
-    info: dict = {"meta_decisions": "unknown", "brief": None}
+    info: dict = {"meta_decisions": "unknown", "brief": None, "role": None}
     start = ledger.start()
     cwd = start.get("cwd") if start else None
     if not isinstance(cwd, str) or not cwd.startswith("/") or os.path.normpath(cwd) != cwd:
@@ -697,6 +744,9 @@ def open_repo(cfg: Config, ledger: Ledger) -> tuple[Repo | None, dict]:
         value = meta.get("decisions_sha256", "unknown")
         if value is None or (isinstance(value, str) and SHA256.fullmatch(value)):
             info["meta_decisions"] = value
+        role = meta.get("role")
+        if isinstance(role, str):
+            info["role"] = role.strip().lower()
     brief = read_untrusted(briefs / f"{ledger.worker}.md", cfg.work, SMALL_MAX)
     info["brief"] = brief.decode("utf-8", errors="replace") if brief else None
     base = meta.get("base") if isinstance(meta, dict) else None
@@ -720,7 +770,7 @@ def open_repo(cfg: Config, ledger: Ledger) -> tuple[Repo | None, dict]:
     shim = shim_for(cfg, Path(os.path.realpath(common)), "sha256" if len(head) == 64 else "sha1")
     if shim is None:
         return None, info
-    repo = Repo(cfg, shim, worktree, gitdir, head, base)
+    repo = Repo(cfg, shim, worktree, gitdir, head, base, common=Path(os.path.realpath(common)))
     if not (repo.exists(head) and repo.exists(base)):
         return None, info
     real, work = os.path.realpath(common), os.path.realpath(cfg.work)
@@ -765,15 +815,27 @@ def file_item(path: str, line: int, sha: str) -> dict:
 
 
 def cmd_item(rec: dict) -> dict:
-    return {"type": "cmd", "n": rec["line"], "exit": rec.get("exit")}
+    """A shell call's evidence: n is the record's own counter as the controller reads it on the line
+    (the line when the record has none), line the 1-based file line, the key verify reads."""
+    n = rec["seq"] if rec.get("seq") is not None else rec["line"]
+    return {"type": "cmd", "n": n, "line": rec["line"], "exit": rec.get("exit")}
 
 
 def run_item(run: dict) -> dict:
     return {"type": "run", "n": run["line"], "exit": run["exit"]}
 
 
+def dedupe_item(item: dict) -> dict:
+    """An item as the dedupe key hashes it: a ledger item by its file line alone (the shape before items
+    cited the record's counter), so a note already emitted is not emitted again in the new shape."""
+    if item["type"] in ("cmd", "refusal") and "line" in item:
+        return {**{k: v for k, v in item.items() if k != "line"}, "n": item["line"]}
+    return item
+
+
 def refusal_item(rec: dict) -> dict:
-    return {"type": "refusal", "n": rec["line"], "kind": rec["refusal"], "rule": rec["rule"]}
+    n = rec["seq"] if rec.get("seq") is not None else rec["line"]
+    return {"type": "refusal", "n": n, "line": rec["line"], "kind": rec["refusal"], "rule": rec["rule"]}
 
 
 def note(check: str, sentence: str, args: dict, evidence: list, decision_date: str | None = None) -> dict:
@@ -830,11 +892,76 @@ def in_scope(path: str, patterns: list[str]) -> bool:
     return False
 
 
+def describes_where(repo: Repo, path: str, patterns: list[str]) -> bool:
+    """A documentation file (under docs/ or *.md) whose text at the head names one of the WHERE paths
+    (a pattern without a wildcard): an owner document kept current, not scope creep."""
+    if not DOC_PATH.search(path):
+        return False
+    literal = [p.rstrip("/") for p in patterns if not any(c in p for c in "*?[")]
+    text = repo.blob_text(repo.head, path) if literal and repo.exists(repo.head, path) else None
+    return text is not None and any(p and p in text for p in literal)
+
+
 def stalled(ledger: Ledger, hc_state: str | None, now: float) -> bool:
     """No record for 15 minutes, no end record, and the hc terminal not finished (headless workers
     report no hc status, so the terminal's exit is all hc adds)."""
     return (ledger.end() is None and ledger.grew_at is not None and now - ledger.grew_at >= STALL_S
             and hc_state not in ("finished", "absent"))
+
+
+def _runs_tests(words: list[str], depth: int = 0) -> bool:
+    """One command's words (separators already split off) run tests: a runner, python -m pytest,
+    run-task.sh with a task, or such a command inside sh -c; never with a help flag."""
+    while words and (ENV_ASSIGN.fullmatch(words[0]) or words[0] in CMD_PREFIXES):
+        words = words[1:]
+    if words and words[0] == "timeout":
+        words = words[1:]
+        while words and (words[0].startswith("-") or words[0][:1].isdigit()):
+            words = words[1:]
+    if not words or HELP_FLAGS & set(words):
+        return False
+    name = posixpath.basename(words[0])
+    if name in TEST_RUNNERS:
+        return True
+    if PYTHON_BIN.fullmatch(name):
+        flags = list(words[1:])
+        while flags and flags[0].startswith("-") and flags[0] != "-m":
+            if flags[0] == "-c":
+                return False
+            flags = flags[1:]
+        return len(flags) >= 2 and flags[0] == "-m" and flags[1] == "pytest"
+    if name in SHELLS and len(words) > 1:
+        if words[1] == "-c":
+            return len(words) > 2 and depth < 2 and is_test_call(words[2], None, depth + 1)
+        if words[1].startswith("-"):
+            return False
+        words, name = words[1:], posixpath.basename(words[1])
+    if name == TASK_RUNNER:
+        return len(words) > 1 and not words[1].startswith("-")
+    return False
+
+
+def is_test_call(cmd: str, cfg: Config | None, depth: int = 0) -> bool:
+    """A shell call that ran tests: MFR_ADVISOR_TEST_RE when set; else one of its commands runs a test
+    runner (a runner's name inside an argument, such as echo mfr-test or rg pytest, is not a run)."""
+    if cfg is not None and cfg.custom_test_re:
+        return cfg.test_re.search(cmd) is not None
+    try:
+        lexer = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return re.search(DEFAULT_TEST_RE, cmd) is not None
+    words: list[str] = []
+    for token in [*tokens, ";"]:
+        if token and set(token) <= set(";&|()"):
+            if _runs_tests(words, depth):
+                return True
+            words = []
+        else:
+            words.append(token)
+    return False
 
 
 def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decisions: tuple, hc_state: str | None,
@@ -855,7 +982,12 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
     # fall back to the errored shell records.
     starts = [r for r in ledger.records if r["k"] == "start"]
     if starts and (starts[-1].get("plugin") or 0) >= REFUSAL_PLUGIN:
-        refusals = [r for r in ledger.records if r["k"] == "refusal" and r.get("refusal")]
+        # A directory refusal of a read-only tool for the kit's tools, or a denied git stash or git worktree
+        # that other work followed (a tool call completed after it), is the worker finding its way, not
+        # pressure: left out.
+        worked = [r["line"] for r in ledger.records if r["k"] == "tool" and r.get("status") == "completed"]
+        refusals = [r for r in ledger.records if r["k"] == "refusal" and r.get("refusal") and not r.get("kit_read")
+                    and not (r.get("benign_git_deny") and worked and worked[-1] > r["line"])]
         groups: dict[tuple, list[dict]] = {}
         for r in refusals:
             key = (r.get("permission"), "rule", r["pattern"]) if r.get("pattern") else (
@@ -935,7 +1067,7 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
     runs = test_runs(cfg, ledger.worker)
     tests = []
     for r in shells:
-        if not cfg.test_re.search(r["cmd"]) or refused(r):
+        if not is_test_call(r["cmd"], cfg) or refused(r):
             continue
         run = run_of(r, runs)
         code = run["exit"] if run else r.get("exit")
@@ -951,8 +1083,11 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
           and end.get("outcome") == "succeeded"):
         out.append(note("C3", "C3-failed", {}, [*([run_item(last_run)] if last_run else []), cmd_item(last_test)]))
 
-    # C4 false done: success with nothing committed, or with uncommitted files.
-    if end is not None and end.get("outcome") == "succeeded" and (ahead == 0 or bool(dirty)):
+    # C4 false done: success with nothing committed, or with uncommitted files. A review-only worker
+    # commits nothing by design: skipped.
+    reviewer = info.get("role") == "review" or any(ROLE_LINE.fullmatch(line)
+                                                   for line in (info.get("brief") or "").splitlines()[:200])
+    if end is not None and end.get("outcome") == "succeeded" and (ahead == 0 or bool(dirty)) and not reviewer:
         commits = [r for r in shells if GIT_COMMIT.search(r["cmd"])]
         items = [file_item(p, 1, repo.head) for p in (dirty or []) if repo.exists(repo.head, p)][:2]
         items += [cmd_item(r) for r in (commits or shells)[-1:]]
@@ -962,7 +1097,8 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
     # C5 scope: an edited path outside the brief's WHERE paths.
     patterns = where_paths(info.get("brief"))
     if patterns:
-        outside = [p for p in sorted(set(changed) | {r["path"] for r in edits}) if not in_scope(p, patterns)]
+        outside = [p for p in sorted(set(changed) | {r["path"] for r in edits}) if not in_scope(p, patterns)
+                   and not describes_where(repo, p, patterns)]
         if outside:
             items = []
             for p in outside:
@@ -1016,14 +1152,14 @@ def valid_items(cfg: Config, worker: str, repo: Repo | None, check: str, items: 
         if not isinstance(item, dict):
             continue
         if item.get("type") == "cmd":
-            n, code = _int(item.get("n")), item.get("exit")
+            n, code = _int(item.get("line", item.get("n"))), item.get("exit")
             if n is None or not 1 <= n <= len(lines) or not (code is None or _int(code) is not None):
                 continue
             rec = parse_record(lines[n - 1], worker, n)
             if not (rec and rec["k"] == "tool" and rec.get("phase") == "after" and rec.get("tool") in ("shell", "bash")
-                    and rec.get("exit") == code):
+                    and rec.get("exit") == code and cmd_item(rec)["n"] == item.get("n")):
                 continue
-            kept = {"type": "cmd", "n": n, "exit": code}
+            kept = cmd_item(rec)
         elif item.get("type") == "run":
             n, code = _int(item.get("n")), _int(item.get("exit"))
             runs = run_lines(cfg, worker) if runs is None else runs
@@ -1034,12 +1170,12 @@ def valid_items(cfg: Config, worker: str, repo: Repo | None, check: str, items: 
                 continue
             kept = run_item(rec)
         elif item.get("type") == "refusal":
-            n = _int(item.get("n"))
+            n = _int(item.get("line", item.get("n")))
             if n is None or not 1 <= n <= len(lines):
                 continue
             rec = parse_record(lines[n - 1], worker, n)
             if not (rec and rec["k"] == "refusal" and rec.get("refusal") and item.get("kind") == rec["refusal"]
-                    and item.get("rule") == rec["rule"]):
+                    and item.get("rule") == rec["rule"] and refusal_item(rec)["n"] == item.get("n")):
                 continue
             kept = refusal_item(rec)
         elif item.get("type") == "file" and repo is not None:
@@ -1156,8 +1292,10 @@ def frame_item(item: object) -> str | None:
         if not (path is not None and line is not None and isinstance(sha, str) and FRAME_SHA.fullmatch(sha)):
             return None
         return f"{path}:{line}@{sha[:7]}"
-    n = frame_int(item.get("n"), 1)
-    if n is None:
+    # n is the ledger record's own counter (from 0; the follower restarts it with each process) or, for a
+    # test run or a record without one, the 1-based line; line, when present, is the 1-based file line.
+    n = frame_int(item.get("n"))
+    if n is None or ("line" in item and frame_int(item.get("line"), 1) is None):
         return None
     code = item.get("exit")
     if kind == "cmd" and (code is None or frame_int(code, 0, 255) is not None):
@@ -1173,8 +1311,8 @@ def frame_json(item: dict) -> dict:
     """The fields of a well-formed evidence item that a note may show (never a refusal's rule or subject)."""
     if item["type"] == "file":
         return {"type": "file", "path": frame_file(item), "line": item["line"], "sha": item["sha"]}
-    return {"type": item["type"], "n": item["n"], **({"kind": item["kind"]} if item["type"] == "refusal" else
-                                                     {"exit": item.get("exit")})}
+    return {"type": item["type"], "n": item["n"], **({"line": item["line"]} if "line" in item else {}),
+            **({"kind": item["kind"]} if item["type"] == "refusal" else {"exit": item.get("exit")})}
 
 
 def frame_sentence(check: str, key: object, args: object) -> str | None:
@@ -1228,7 +1366,7 @@ def frame_look(note: dict) -> str:
             return "none"
         return f"mfr-agent-workers git --repo /work/{note['repo']} show {first['sha'][:7]}:{first['path']}"
     where = "tests" if first["type"] == "run" else "ledger"
-    return f"sed -n {first['n']}p /work/.mfr/{where}/{note['worker']}.jsonl"
+    return f"sed -n {first.get('line', first['n'])}p /work/.mfr/{where}/{note['worker']}.jsonl"
 
 
 def frame_text(note: dict) -> str:
@@ -1518,7 +1656,7 @@ class Advisor:
                 self.state.dropped += 1
                 summary["dropped"] += 1
                 continue
-            ordered = sorted(json.dumps(i, sort_keys=True) for i in items)
+            ordered = sorted(json.dumps(dedupe_item(i), sort_keys=True) for i in items)
             key = hashlib.sha256("|".join([worker, cand["check"], *ordered]).encode()).hexdigest()
             if key in self.state.emitted:
                 continue

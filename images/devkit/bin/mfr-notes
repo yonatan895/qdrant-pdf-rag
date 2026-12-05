@@ -169,8 +169,10 @@ def frame_item(item: object) -> str | None:
         if not (path is not None and line is not None and isinstance(sha, str) and FRAME_SHA.fullmatch(sha)):
             return None
         return f"{path}:{line}@{sha[:7]}"
-    n = frame_int(item.get("n"), 1)
-    if n is None:
+    # n is the ledger record's own counter (from 0; the follower restarts it with each process) or, for a
+    # test run or a record without one, the 1-based line; line, when present, is the 1-based file line.
+    n = frame_int(item.get("n"))
+    if n is None or ("line" in item and frame_int(item.get("line"), 1) is None):
         return None
     code = item.get("exit")
     if kind == "cmd" and (code is None or frame_int(code, 0, 255) is not None):
@@ -186,8 +188,8 @@ def frame_json(item: dict) -> dict:
     """The fields of a well-formed evidence item that a note may show (never a refusal's rule or subject)."""
     if item["type"] == "file":
         return {"type": "file", "path": frame_file(item), "line": item["line"], "sha": item["sha"]}
-    return {"type": item["type"], "n": item["n"], **({"kind": item["kind"]} if item["type"] == "refusal" else
-                                                     {"exit": item.get("exit")})}
+    return {"type": item["type"], "n": item["n"], **({"line": item["line"]} if "line" in item else {}),
+            **({"kind": item["kind"]} if item["type"] == "refusal" else {"exit": item.get("exit")})}
 
 
 def frame_sentence(check: str, key: object, args: object) -> str | None:
@@ -241,7 +243,7 @@ def frame_look(note: dict) -> str:
             return "none"
         return f"mfr-agent-workers git --repo /work/{note['repo']} show {first['sha'][:7]}:{first['path']}"
     where = "tests" if first["type"] == "run" else "ledger"
-    return f"sed -n {first['n']}p /work/.mfr/{where}/{note['worker']}.jsonl"
+    return f"sed -n {first.get('line', first['n'])}p /work/.mfr/{where}/{note['worker']}.jsonl"
 
 
 def frame_text(note: dict) -> str:
@@ -474,8 +476,14 @@ def record_holds(worker: str, item: dict) -> bool:
         rec = _line(work / ".mfr/tests" / f"{worker}.jsonl", item["n"], RUNS_MAX)
         return bool(rec and rec.get("k") == "run" and rec.get("w") == worker and type(rec.get("exit")) is int
                     and rec["exit"] == item["exit"])
-    rec = _line(work / ".mfr/ledger" / f"{worker}.jsonl", item["n"], LEDGER_MAX)
+    line = item.get("line", item["n"])
+    rec = _line(work / ".mfr/ledger" / f"{worker}.jsonl", line, LEDGER_MAX)
     if not rec or rec.get("w") != worker:
+        return False
+    # The record's own counter must be the one the note cites (an item stored before notes cited it has
+    # no line and cites the line itself).
+    counter = rec.get("n") if type(rec.get("n")) is int and rec["n"] >= 0 else line
+    if "line" in item and counter != item["n"]:
         return False
     if item["type"] == "cmd":
         code = rec.get("exit")
