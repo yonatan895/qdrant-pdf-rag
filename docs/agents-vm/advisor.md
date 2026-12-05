@@ -103,8 +103,8 @@ changes nothing in `/work` and never talks to a worker.
   advisor runs hc with that `HC_SOCKET` and the read-only `/work/home`, and checks for the socket first,
   so it can never start a core of its own), each worker's terminal carries the labels `mfr.notes`
   (open count), `mfr.note` (last check), `mfr.state` (`working`, `stalled`, `ended`) and `mfr.last`
-  (UTC time of the last ledger record). With `MFR_VM_ADVISOR_SEND=off` (the default) the controller sees open notes only in the one
-  `mfr-notes digest` each `collect` prints ([workers](workers.md)). With `MFR_VM_ADVISOR_SEND=controller` a new
+  (UTC time of the last ledger record). With `MFR_VM_ADVISOR_SEND=off` (the default) no line is typed: the controller reads open notes in the one
+  `mfr-notes digest` each `collect` prints ([workers](workers.md)) or with `mfr-notes list`. With `MFR_VM_ADVISOR_SEND=controller` a new
   validated note types `[mfr-advisor] note <id> for <worker>: run mfr-notes show <id>` (an id and a
   worker name, nothing else) into the controller terminal (`MFR_VM_ADVISOR_CONTROLLER`) with `hc send --if
   idle`, which types nothing unless that terminal reports idle; workers are never sent

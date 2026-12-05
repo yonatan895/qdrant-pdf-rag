@@ -1564,6 +1564,7 @@ def test_start_runs_the_controller_last_with_its_keeper_and_a_private_hc_directo
     assert "--name mfr-controller " in controller and "--name mfr-agents " in agents
     assert agents.split(site.image, 1)[1].startswith(" sh -c umask 002;")
     assert controller.split(site.image, 1)[1].startswith(" sh -c umask 022;")
+    assert "mfr-notes relay" not in controller  # the per-note line is off by default: the digest replaces it
     assert (site.side / "hc").stat().st_mode & 0o777 == 0o770 and (site.side / "controller").is_dir()
 
 
