@@ -1,0 +1,15 @@
+{
+  "gateway": "gitlab",
+  "auth": {
+    "allowed_groups": [
+      "gitlab-users"
+    ]
+  },
+  "backend": {
+    "base_url": "https://gitlab.example.invalid",
+    "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt",
+    "allowed_groups": [
+      "team"
+    ]
+  }
+}
