@@ -9,6 +9,10 @@ tests/devkit_gitlab_broker_contracts.py runs the same pair across two containers
 """
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import datetime
+import email.utils
 import hashlib
 import http.server
 import importlib.machinery
@@ -69,6 +73,21 @@ def _load():
 gb = _load()
 
 
+def _load_client():
+    loader = importlib.machinery.SourceFileLoader("mfr_gitlab_client", str(CLIENT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode, old = True, sys.dont_write_bytecode
+    try:
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = old
+    return module
+
+
+gl = _load_client()
+
+
 def git(*args, cwd=None, check=True):
     done = subprocess.run(["git", *args], cwd=cwd, env={**os.environ, **GIT_ENV}, capture_output=True, text=True,
                           check=False, stdin=subprocess.DEVNULL)
@@ -81,16 +100,32 @@ class Stub(http.server.ThreadingHTTPServer):
     """GitLab API stand-in: routes {path with query: (status, body bytes)}; records every request."""
 
     def __init__(self):
-        self.routes: dict[str, tuple[int, bytes]] = {}
+        self.routes: dict[str, tuple[int, bytes, dict[str, str]]] = {}
         self.seen: list[tuple[str, str | None]] = []
+        # path: (seconds between bytes, body), sent one byte at a time until done or released
+        self.drips: dict[str, tuple[float, bytes]] = {}
+        self.released = threading.Event()
         stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 stub.seen.append((self.path, self.headers.get("PRIVATE-TOKEN")))
                 path = self.path.split("/api/v4", 1)[-1]
-                status, body = stub.routes.get(path, stub.routes.get(path.split("?", 1)[0], (404, b"{}")))
+                if path.split("?", 1)[0] in stub.drips:
+                    interval, body = stub.drips[path.split("?", 1)[0]]
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    for byte in body:
+                        if stub.released.wait(interval):
+                            return
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                    return
+                status, body, headers = stub.routes.get(path, stub.routes.get(path.split("?", 1)[0], (404, b"{}", {})))
                 self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -100,8 +135,8 @@ class Stub(http.server.ThreadingHTTPServer):
 
         super().__init__(("127.0.0.1", 0), Handler)
 
-    def route(self, path, body, status=200):
-        self.routes[path] = (status, body if isinstance(body, bytes) else json.dumps(body).encode())
+    def route(self, path, body, status=200, headers=None):
+        self.routes[path] = (status, body if isinstance(body, bytes) else json.dumps(body).encode(), headers or {})
 
 
 @pytest.fixture
@@ -140,9 +175,34 @@ def env(tmp_path):
     yield state
     state["server"].shutdown()
     state["server"].server_close()
+    stub.released.set()
     stub.shutdown()
     stub.server_close()
     shutil.rmtree(short, ignore_errors=True)
+
+
+def test_closing_the_server_stops_its_audit_flusher(env):
+    """The flusher thread ends with its server, so a test session never accumulates them."""
+    def flushers():
+        return [t for t in threading.enumerate() if t.name.endswith("(flush_audit)")]
+
+    assert flushers()
+    env["server"].shutdown()
+    env["server"].server_close()
+    for thread in flushers():
+        thread.join(timeout=5)
+    assert not flushers()
+    env["server"] = _NoServer()
+
+
+class _NoServer:
+    """Stands in for a server this test already closed, so the fixture's teardown is a no-op."""
+
+    def shutdown(self) -> None:
+        pass
+
+    def server_close(self) -> None:
+        pass
 
 
 def _serve(state, config):
@@ -173,7 +233,8 @@ def _raw(state, request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(60)
         conn.connect(str(state["short"] / "gitlab.sock"))
-        conn.sendall(data)
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # a busy refusal comes before the read
+            conn.sendall(data)
         raw = b""
         while not raw.endswith(b"\n"):
             chunk = conn.recv(65536)
@@ -915,6 +976,388 @@ def test_no_response_audit_line_or_spool_file_holds_the_token(env):
                                "code", "http_status", "ms", "reads", "pushed"}
 
 
+# --- concurrency -----------------------------------------------------------------------------
+
+
+def _threads(count, target):
+    """Run target(index) in count threads released together; return their results in order."""
+    barrier = threading.Barrier(count)
+    results = [None] * count
+
+    def body(index):
+        barrier.wait()
+        try:
+            results[index] = target(index)
+        except gl.Failed as failure:
+            results[index] = (failure.code, failure.message)
+
+    threads = [threading.Thread(target=body, args=(i,)) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    return results
+
+
+def test_the_client_waits_for_room_in_a_full_listen_queue_instead_of_answering_gl020(monkeypatch):
+    # A burst of workers connects faster than the broker accepts. A Unix socket's full listen
+    # queue refuses a non-blocking connect at once; the client must wait within its connect window.
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    path = short / "gitlab.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(path))
+        listener.listen(1)
+        monkeypatch.setenv("MFR_GL_SOCKET", str(path))
+        monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+        results = []
+        clients = [threading.Thread(target=lambda: results.append(_call_code("mr-list"))) for _ in range(8)]
+        for thread in clients:
+            thread.start()
+        time.sleep(0.5)  # every client has tried to connect; at most two fit the queue
+        listener.settimeout(5)
+        for _ in range(8):
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                break
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b'{"ok": true, "data": "answered"}\n')
+        for thread in clients:
+            thread.join(30)
+        assert results == ["answered"] * 8
+    finally:
+        listener.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_full_listen_queue_that_never_drains_answers_gl020_after_the_connect_window(monkeypatch):
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    path = short / "gitlab.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    queued = []
+    try:
+        listener.bind(str(path))
+        listener.listen(0)
+        for _ in range(2):  # fill the queue; nothing is ever accepted
+            queued.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            queued[-1].setblocking(False)
+            with contextlib.suppress(BlockingIOError):
+                queued[-1].connect(str(path))
+        monkeypatch.setenv("MFR_GL_SOCKET", str(path))
+        monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+        monkeypatch.setattr(gl, "CONNECT_TIMEOUT_S", 1)
+        started = time.monotonic()
+        assert _call_code("mr-list") == "GL020"
+        assert 0.8 < time.monotonic() - started < 5
+    finally:
+        for connection in queued:
+            connection.close()
+        listener.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_refusal_sent_before_the_client_writes_its_request_is_still_read(monkeypatch):
+    # A busy broker answers GL023 on accept and closes without reading the request. A client
+    # that writes after that close gets EPIPE, but the answer is waiting in its socket.
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    path = short / "gitlab.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    closed = threading.Event()
+    plain = socket.socket
+
+    class LateWriter(plain):
+        def __init__(self, *args, fileno=None, **kwargs):
+            super().__init__(*args, fileno=fileno, **kwargs)
+            self.late = fileno is None  # the client's own socket, not one accept() made
+
+        def sendall(self, data, *args):
+            if self.late:
+                assert closed.wait(10)  # the client writes only after the broker has answered and closed
+            return super().sendall(data, *args)
+
+    def busy():
+        connection, _ = listener.accept()
+        connection.sendall(b'{"ok": false, "code": "GL023", "message": "the broker is busy: retry in a few seconds"}\n')
+        connection.close()
+        closed.set()
+
+    try:
+        listener.bind(str(path))
+        listener.listen(1)
+        server = threading.Thread(target=busy)
+        server.start()
+        monkeypatch.setenv("MFR_GL_SOCKET", str(path))
+        monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+        monkeypatch.setattr(gl.socket, "socket", LateWriter)
+        answer = _call_code("mr-list")
+        monkeypatch.setattr(gl.socket, "socket", plain)
+        server.join(10)
+        assert answer == "GL023"
+    finally:
+        listener.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_burst_of_clients_gets_one_answer_each_and_none_reads_the_broker_as_unreachable(env, monkeypatch):
+    monkeypatch.setenv("MFR_GL_SOCKET", str(env["short"] / "gitlab.sock"))
+    monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+    env["stub"].route("/projects/group%2Fproject/merge_requests", [])
+    answers = _threads(32, lambda i: _call_code("mr-list"))
+    # A busy broker refuses at once with the fixed GL023 (all connection slots in use); it never
+    # looks unreachable while it runs.
+    assert set(map(str, answers)) <= {"{'merge_requests': []}", "GL023"}, answers
+    assert answers.count("GL023") < 32
+
+
+def _call_code(op, **args):
+    try:
+        return gl.call(op, args)
+    except gl.Failed as failure:
+        return failure.code
+
+
+def test_the_same_draft_merge_request_sent_twice_at_once_pushes_and_opens_it_once(env):
+    sha = _commit(env)
+    names = [_bundle(env, "agents/t1"), _bundle(env, "agents/t1")]
+    answers = _threads(2, lambda i: _raw(env, _req("mr-draft", branch="agents/t1", bundle=names[i], title="t")))
+    assert [a["ok"] for a in answers] == [True, True]
+    assert {(a["data"]["old"], a["data"]["new"]) for a in answers} == {(None, sha), (sha, sha)}
+    # The remote's hook ran once: one push carried the options; the other updated nothing.
+    blocks = env["options"].read_text().split("--\n")[:-1]
+    assert len(blocks) == 1 and "merge_request.create" in blocks[0]
+    assert _remote_sha(env, "agents/t1") == sha
+
+
+def test_a_429_is_answered_once_with_the_fixed_failure_and_never_retried(env):
+    env["stub"].route("/projects/group%2Fproject/issues/1", b'{"message": "slow down LEAK"}', status=429)
+    before = len(env["stub"].seen)
+    answers = _threads(4, lambda i: _raw(env, _req("issue-show", iid=1)))
+    assert answers == [{"ok": False, "code": "GL011", "message": gb.MESSAGES["GL011"]}] * 4
+    assert len(env["stub"].seen) - before == 4
+    time.sleep(0.2)
+    assert len(env["stub"].seen) - before == 4
+
+
+def _answer(code):
+    return {"ok": False, "code": code, "message": gb.MESSAGES[code]}
+
+
+def _until(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_while_a_push_hangs_on_the_mirror_reads_are_answered_and_extra_mirror_work_is_refused_at_once(env, monkeypatch):
+    broker = env["broker"]
+    gate, entered = threading.Event(), threading.Event()
+    refresh = broker.git.refresh
+
+    def hung():
+        entered.set()
+        gate.wait(30)
+        refresh()
+
+    monkeypatch.setattr(broker.git, "refresh", hung)
+    env["stub"].route("/projects/group%2Fproject/merge_requests", [])
+    _commit(env)
+    first = _bundle(env, "agents/t1")
+    waiting = [threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=first)))]
+    try:
+        waiting[0].start()
+        assert entered.wait(10)
+        for index in range(gb.LOCK_WAITERS_MAX - 1):  # these wait for the mirror
+            name = f"{index:032x}"
+            waiting.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=name))))
+            waiting[-1].start()
+        _until(lambda: broker.mirror_waiters._value == 0)
+        started = time.monotonic()
+        refused = [_raw(env, _req("push", branch="agents/t1", bundle="f" * 32)), _raw(env, _req("fetch")),
+                   _raw(env, _req("clone")), _raw(env, _req("mr-draft", branch="agents/t1", bundle="e" * 32, title="t"))]
+        refused_in = time.monotonic() - started
+        read = _raw(env, _req("mr-list"))
+    finally:
+        gate.set()
+        for thread in waiting:
+            thread.join(30)
+    assert refused == [_answer("GL023")] * 4 and refused_in < 2
+    assert read == {"ok": True, "data": {"merge_requests": []}}
+    # The mirror works again once the hung call returns.
+    _commit(env, name="later")
+    assert _client(env, "push").returncode == 0
+
+
+def test_busy_fetch_and_clone_refusals_spend_no_read_budget_and_coalesce_audit(env, monkeypatch):
+    broker = env["broker"]
+    gate, entered = threading.Event(), threading.Event()
+    refresh = broker.git.refresh
+
+    def hung():
+        entered.set()
+        gate.wait(30)
+        refresh()
+
+    monkeypatch.setattr(broker.git, "refresh", hung)
+    _commit(env)
+    first = _bundle(env, "agents/t1")
+    waiting = [threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=first)))]
+    try:
+        waiting[0].start()
+        assert entered.wait(10)
+        for index in range(gb.LOCK_WAITERS_MAX - 1):
+            waiting.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=f"{index:032x}"))))
+            waiting[-1].start()
+        _until(lambda: broker.mirror_waiters._value == 0)
+        reads_before = len(broker.budget.reads)
+        audit_path = broker.config.state / "audit.jsonl"
+        audit_before = len(audit_path.read_text().splitlines()) if audit_path.exists() else 0
+        refused = [_raw(env, _req("fetch")), _raw(env, _req("clone")), _raw(env, _req("fetch"))]
+        reads_after = len(broker.budget.reads)
+        audit_after = len(audit_path.read_text().splitlines()) if audit_path.exists() else 0
+    finally:
+        gate.set()
+        for thread in waiting:
+            thread.join(30)
+    assert refused == [_answer("GL023")] * 3
+    assert reads_after == reads_before
+    # Busy refusals coalesce instead of writing one audit line per refused request.
+    assert audit_after - audit_before <= 1
+
+
+def test_failures_requests_beyond_the_waiters_of_the_heavy_lock_are_refused_at_once(env, monkeypatch):
+    broker = env["broker"]
+    gate = threading.Event()
+
+    def slow(api, pipeline):
+        gate.wait(30)
+        return {"pipeline": pipeline, "untrusted": True, "jobs": [], "more_jobs": 0}
+
+    monkeypatch.setattr(broker, "failures", slow)
+    env["stub"].route("/projects/group%2Fproject/merge_requests", [])
+    waiting = [threading.Thread(target=_raw, args=(env, _req("failures", pipeline=5)))
+               for _ in range(gb.LOCK_WAITERS_MAX)]
+    try:
+        for thread in waiting:
+            thread.start()
+        _until(lambda: broker.heavy_waiters._value == 0)
+        refused = _raw(env, _req("failures", pipeline=5))
+        read = _raw(env, _req("mr-list"))
+    finally:
+        gate.set()
+        for thread in waiting:
+            thread.join(30)
+    assert refused == _answer("GL023")
+    assert read["ok"] is True
+
+
+def test_a_request_refused_for_want_of_a_slot_gets_gl023_and_one_coalesced_audit_line(env):
+    broker = env["broker"]
+    for _ in range(gb.MAX_CONNECTIONS):
+        broker.slots.acquire()
+    try:
+        answers = [_raw(env, _req("mr-list")), _raw(env, b"garbage\n")]
+    finally:
+        for _ in range(gb.MAX_CONNECTIONS):
+            broker.slots.release()
+    assert answers == [_answer("GL023")] * 2
+    busy = [e for e in _audit(env) if e.get("code") == "GL023"]
+    assert len(busy) == 1 and busy[0]["count"] == 2 and busy[0]["coalesced"] is True
+    assert busy[0]["claimed_worker"] is None and busy[0]["result"] == "refused"
+
+
+def test_the_socket_queues_a_burst_of_connections_before_the_broker_accepts_them(env, tmp_path):
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    config = dataclasses.replace(env["config"], socket_path=short / "gitlab.sock", state=tmp_path / "second")
+    server = gb.Broker(config).server()  # listening, not yet accepting
+    connections = []
+    try:
+        for _ in range(gb.LISTEN_BACKLOG):
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connections.append(connection)
+            connection.setblocking(False)
+            connection.connect(str(config.socket_path))  # BlockingIOError once the queue is full
+    finally:
+        for connection in connections:
+            connection.close()
+        server.server_close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_an_api_response_that_drips_is_cut_at_the_request_deadline(env, monkeypatch):
+    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.5)
+    # Each byte comes well within HTTP_TIMEOUT_S; the whole body would take 2.7 s.
+    env["stub"].drips["/projects/group%2Fproject/issues/1"] = (0.1, b'{"iid": 1, "title": "slow"}')
+    started = time.monotonic()
+    answer = _raw(env, _req("issue-show", iid=1))
+    held = time.monotonic() - started
+    assert answer == _answer("GL011")
+    assert 0.4 < held < 1.5, held
+
+
+def test_a_job_log_gets_the_longer_deadline_of_traces(env, monkeypatch):
+    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.2)
+    monkeypatch.setattr(gb, "HTTP_LONG_DEADLINE_S", 10)
+    env["stub"].drips["/projects/group%2Fproject/jobs/7/trace"] = (0.05, b"one\ntwo\n")
+    answer = _raw(env, _req("job-log", job=7, tail=5))
+    assert answer == {"ok": True, "data": {"job": 7, "untrusted": True, "lines": ["one", "two"]}}
+
+
+def test_after_a_429_api_reads_are_refused_here_until_retry_after_without_spending_budget(env):
+    issue = "/projects/group%2Fproject/issues/1"
+    env["stub"].route(issue, b'{"message": "slow down"}', status=429, headers={"Retry-After": "1"})
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL011")
+    env["stub"].route(issue, {"iid": 1, "title": "t"})
+    seen, reads = len(env["stub"].seen), len(env["broker"].budget.reads)
+    held = _threads(4, lambda i: _raw(env, _req("issue-show", iid=1)))
+    assert held == [_answer("GL021")] * 4
+    assert (len(env["stub"].seen), len(env["broker"].budget.reads)) == (seen, reads)
+    time.sleep(1.1)
+    assert _raw(env, _req("issue-show", iid=1))["ok"] is True
+
+
+def test_a_long_retry_after_is_capped(env, monkeypatch):
+    monkeypatch.setattr(gb, "RETRY_AFTER_MAX_S", 0.3)
+    issue = "/projects/group%2Fproject/issues/1"
+    env["stub"].route(issue, b"{}", status=429, headers={"Retry-After": "86400"})
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL011")
+    env["stub"].route(issue, {"iid": 1, "title": "t"})
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL021")
+    time.sleep(0.4)
+    assert _raw(env, _req("issue-show", iid=1))["ok"] is True
+
+
+def test_retry_after_reads_seconds_or_an_http_date_and_ignores_the_rest():
+    future = email.utils.format_datetime(datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90),
+                                         usegmt=True)
+    assert gb.retry_after("120") == 120 and gb.retry_after(" 5 ") == 5
+    assert 80 < gb.retry_after(future) <= 90
+    assert gb.retry_after("999999") == gb.RETRY_AFTER_MAX_S
+    for value in (None, "", "0", "-3", "soon", "1.5", "Wed, 21 Oct 2015 07:28:00 GMT", "Wed, 21 Oct 2015 07:28:00"):
+        assert gb.retry_after(value) is None, value
+
+
+def test_git_gives_up_a_stalled_transfer_by_its_low_speed_limit(env):
+    git_env = env["broker"].git.env
+    settings = {git_env[f"GIT_CONFIG_KEY_{i}"]: git_env[f"GIT_CONFIG_VALUE_{i}"]
+                for i in range(int(git_env["GIT_CONFIG_COUNT"]))}
+    assert (settings["http.lowSpeedLimit"], settings["http.lowSpeedTime"]) == ("1000", "60")
+
+
+def test_the_spool_sweep_removes_incoming_bundles_a_dead_client_left(env):
+    spool = env["short"] / "spool"
+    hour_ago = time.time() - 3700
+    old, fresh, other = spool / f"{'a' * 32}.bundle", spool / f"{'b' * 32}.bundle", spool / "notes"
+    for path in (old, fresh, other):
+        path.write_bytes(b"x")
+    os.utime(old, (hour_ago, hour_ago))
+    os.utime(other, (hour_ago, hour_ago))
+    _commit(env)
+    assert _client(env, "push").returncode == 0
+    assert (old.exists(), fresh.exists(), other.exists()) == (False, True, True)
+
 # --- configuration of the daemon ------------------------------------------------------------
 
 
@@ -959,11 +1402,11 @@ def test_a_site_ca_file_serves_git_and_the_api_client_and_its_absence_the_system
     config = _from_env(tmp_path, MFR_GL_CA_FILE=str(pem), MFR_GL_STATE=str(tmp_path / "state"))
     assert config.ca_file == str(pem)
     assert gb.Git(config).env["GIT_SSL_CAINFO"] == str(pem)
-    api = gb.Api(config, gb.Budget(tmp_path / "budget.json"), [0])
+    api = gb.Api(config, gb.Budget(tmp_path / "budget.json"), [0], gb.Hold())
     assert api.context is not None and api.context.get_ca_certs()[0]["subject"] == ((("commonName", "t"),),)
     plain = _from_env(tmp_path)
     assert plain.ca_file is None and "GIT_SSL_CAINFO" not in gb.Git(plain).env
-    assert gb.Api(plain, gb.Budget(tmp_path / "budget2.json"), [0]).context is None
+    assert gb.Api(plain, gb.Budget(tmp_path / "budget2.json"), [0], gb.Hold()).context is None
 
 
 @pytest.mark.parametrize("make", ["missing", "directory", "not-pem"])

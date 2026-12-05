@@ -324,7 +324,9 @@ def test_resuming_instead_of_resetting_breaks_the_order(monkeypatch: pytest.Monk
 
 def test_the_specs_stay_fast() -> None:
     reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
-    assert sum(r.seconds for r in reports) < 2, [r.summary() for r in reports]
+    # The budget is the search's size, not its time: a state-space blow-up fails it on any machine,
+    # and a slow CI runner does not (about twice today's transitions).
+    assert sum(r.transitions for r in reports) < 200_000, [r.summary() for r in reports]
 
 
 def test_a_wide_patch_converges_with_every_other_fate():

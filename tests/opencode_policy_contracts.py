@@ -140,6 +140,7 @@ def test_a_project_deny_all_does_not_unload_the_kit_plugin(binary, tmp_path):
 
 # The managed config's instructions: the kit's search guidance (docs/agents-vm.md#search-tools).
 GUIDANCE = (oc.KIT_INSTRUCTIONS / "search.md").read_text(encoding="utf-8").strip()
+HABITS = (oc.KIT_INSTRUCTIONS / "habits.md").read_text(encoding="utf-8").strip()
 TWO_STEPS = [{"tool": "write", "args": {"path": "src/a.txt", "content": "a"}},
              {"tool": "write", "args": {"path": "src/b.txt", "content": "b"}}]
 
@@ -173,16 +174,19 @@ def _guidance_run(binary: Path, root: Path, config: dict) -> list[str]:
     return prompts
 
 
-def test_the_managed_search_guidance_reaches_every_request_beside_the_brief(binary, tmp_path):
-    assert oc.kit_config()["instructions"] == ["/etc/opencode/instructions/search.md"]
+def test_the_managed_search_and_habits_guidance_reaches_every_request_beside_the_brief(binary, tmp_path):
+    assert oc.kit_config()["instructions"] == ["/etc/opencode/instructions/search.md",
+                                               "/etc/opencode/instructions/habits.md"]
     prompts = _guidance_run(binary, tmp_path / "kit", oc.kit_config())
     for system in prompts:
-        assert GUIDANCE in system and "TASK BRIEF_ZQ" in system and "PROJECT_AGENTS_ZQ" in system, system[-3000:]
+        assert GUIDANCE in system and HABITS in system, system[-3000:]
+        assert "TASK BRIEF_ZQ" in system and "PROJECT_AGENTS_ZQ" in system, system[-3000:]
     # Control: without the managed instructions key the same run carries no guidance, so the file is what
     # delivers it (no other path names it).
     control = _guidance_run(binary, tmp_path / "control",
                             {k: v for k, v in oc.kit_config().items() if k != "instructions"})
-    assert all(GUIDANCE.splitlines()[0] not in system and "TASK BRIEF_ZQ" in system for system in control)
+    assert all(GUIDANCE.splitlines()[0] not in system and HABITS.splitlines()[0] not in system
+               and "TASK BRIEF_ZQ" in system for system in control)
 
 
 DENIED_EDITS = {".opencode/plugins/w.js": None, "opencode.json": "{}", "sub/opencode.jsonc": None,

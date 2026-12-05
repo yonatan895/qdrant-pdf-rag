@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import email.utils
 import errno
 import io
 import json
@@ -84,10 +85,12 @@ MESSAGES = {
     "GL020": "the broker is not reachable",
     "GL021": "the rate limit is reached",
     "GL022": "the rate-limit state is unreadable: an operator must repair it",
+    "GL023": "the broker is busy: retry in a few seconds",
 }
 BRANCH = re.compile(r"agents/[a-z0-9][a-z0-9-]{0,64}")
 SPOOL_NAME = re.compile(r"[0-9a-f]{32}")
 OUT_NAME = re.compile(r"out-[0-9a-f]{32}\.bundle")
+IN_NAME = re.compile(r"[0-9a-f]{32}\.bundle")
 SHA = re.compile(r"[0-9a-f]{40}")
 WORKER = re.compile(r"[A-Za-z0-9._-]{1,64}")
 TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -99,9 +102,24 @@ RESPONSE_MAX = 256 << 10
 TITLE_MAX, DESCRIPTION_MAX = 120, 500
 PUSHES_PER_BRANCH, PUSHES_TOTAL, READS_TOTAL, WINDOW_S = 6, 30, 300, 3600
 CONNECTION_TIMEOUT_S = 30
+# An API request: HTTP_TIMEOUT_S for each socket operation, and a total deadline across the
+# whole response, HTTP_DEADLINE_S for JSON and HTTP_LONG_DEADLINE_S for job traces and artifacts.
 HTTP_TIMEOUT_S = 30
+HTTP_DEADLINE_S, HTTP_LONG_DEADLINE_S = 30, 120
+# After GitLab answers 429 with Retry-After, API reads are refused here (GL021, no budget spent)
+# until then, for at most RETRY_AFTER_MAX_S.
+RETRY_AFTER_MAX_S = 300
 GIT_TIMEOUT_S = 900
-MAX_CONNECTIONS = 8
+# git gives up a transfer slower than GIT_LOW_SPEED_LIMIT bytes/s for GIT_LOW_SPEED_TIME_S, so a
+# stalled GitLab frees the mirror long before GIT_TIMEOUT_S.
+GIT_LOW_SPEED_LIMIT, GIT_LOW_SPEED_TIME_S = 1000, 60
+# Connection slots; with none free a request is refused at once (GL023). Requests waiting for the
+# mirror (push, mr-draft, fetch, clone) or for the heavy lock (failures) are admitted at most
+# LOCK_WAITERS_MAX at a time each, the rest refused at once (GL023), so a hung GitLab call never
+# takes every slot from the reads.
+MAX_CONNECTIONS = 16
+LOCK_WAITERS_MAX = 4
+LISTEN_BACKLOG = 64
 JSON_LIMIT = 4 << 20
 TRACE_LIMIT, TRACE_KEEP = 64 << 20, 256 << 10
 # failures reads one archive at a time (Broker.heavy): sized for the container's 512 MiB.
@@ -384,53 +402,121 @@ class Audit:
 # --- GitLab API ---------------------------------------------------------------------
 
 
+class Hold:
+    """How long GitLab asked, with 429 and Retry-After, not to be called: shared by every request.
+    While it lasts an API read is refused here (GL021) before it spends budget."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.until = 0.0
+
+    def active(self) -> bool:
+        return time.monotonic() < self.until
+
+    def set(self, header: str | None) -> None:
+        seconds = retry_after(header)
+        if seconds:
+            with self.lock:
+                self.until = max(self.until, time.monotonic() + seconds)
+
+
+def retry_after(value: str | None) -> float | None:
+    """Seconds from a Retry-After value (delay seconds or an HTTP date), at most RETRY_AFTER_MAX_S;
+    None when absent, unreadable or not in the future."""
+    if not value:
+        return None
+    value = value.strip()
+    if re.fullmatch(r"[0-9]{1,10}", value):
+        seconds = float(value)
+    else:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when.tzinfo is None:
+            return None
+        seconds = (when - datetime.datetime.now(datetime.UTC)).total_seconds()
+    return min(seconds, RETRY_AFTER_MAX_S) if seconds > 0 else None
+
+
+def response_socket(response: object) -> socket.socket | None:
+    """The socket under a standard-library HTTP response, so each read can be bounded by the
+    request's deadline; None for any other layout (each read is then bounded by HTTP_TIMEOUT_S)."""
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    return sock if isinstance(sock, socket.socket) else None
+
+
 class Api:
     """GET requests from a fixed table, under the one configured project."""
 
-    def __init__(self, config: Config, budget: Budget, counter: list[int]) -> None:
+    def __init__(self, config: Config, budget: Budget, counter: list[int], hold: Hold) -> None:
         self.base = config.api + "/projects/" + urllib.parse.quote(config.project, safe="")
         self.token = config.token
         self.budget = budget
         self.counter = counter
+        self.hold = hold
         self.context = ssl.create_default_context(cafile=config.ca_file) if config.ca_file else None
 
-    def _open(self, path: str, params: dict[str, str] | None):
+    def _open(self, path: str, params: dict[str, str] | None, deadline_s: float):
+        if self.hold.active():
+            raise Refusal("GL021")
         self.budget.take_read()
         self.counter[0] += 1
         url = self.base + path + ("?" + urllib.parse.urlencode(params) if params else "")
         request = urllib.request.Request(url, method="GET")
         # Unredirected: a redirect (artifacts to object storage) never carries the token.
         request.add_unredirected_header("PRIVATE-TOKEN", self.token)
+        deadline = time.monotonic() + deadline_s
         try:
-            return urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S, context=self.context)
+            response = urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_S, deadline_s), context=self.context)
         except urllib.error.HTTPError as error:
+            if error.code == 429:
+                self.hold.set(error.headers.get("Retry-After") if error.headers else None)
             error.close()
             raise Refusal("GL012" if error.code in (401, 403) else "GL011", error.code) from None
         except (OSError, ValueError):
             raise Refusal("GL011") from None
+        return response, deadline
 
-    def read(self, path: str, params: dict[str, str] | None = None, limit: int = JSON_LIMIT) -> bytes:
-        response = self._open(path, params)
+    @staticmethod
+    def _chunks(response, deadline: float):
+        """The body in pieces as they arrive; GL011 once the request's deadline has passed, however
+        slowly the bytes come."""
+        sock = response_socket(response)
+        with response:
+            while not response.isclosed():  # closed by http.client once the whole body is read
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Refusal("GL011")
+                if sock is not None:
+                    sock.settimeout(min(HTTP_TIMEOUT_S, left))
+                chunk = response.read1(1 << 16)
+                if not chunk:
+                    return
+                yield chunk
+
+    def read(self, path: str, params: dict[str, str] | None = None, limit: int = JSON_LIMIT,
+             deadline_s: float | None = None) -> bytes:
+        response, deadline = self._open(path, params, HTTP_DEADLINE_S if deadline_s is None else deadline_s)
+        data = bytearray()
         try:
-            with response:
-                data = response.read(limit + 1)
+            with contextlib.closing(self._chunks(response, deadline)) as chunks:
+                for chunk in chunks:
+                    data += chunk
+                    if len(data) > limit:
+                        raise Refusal("GL011")
         except (OSError, ValueError):
             raise Refusal("GL011") from None
-        if len(data) > limit:
-            raise Refusal("GL011")
-        return data
+        return bytes(data)
 
     def tail(self, path: str) -> bytes:
         """The last TRACE_KEEP bytes of a body of at most TRACE_LIMIT bytes."""
-        response = self._open(path, None)
+        response, deadline = self._open(path, None, HTTP_LONG_DEADLINE_S)
         kept = b""
         total = 0
         try:
-            with response:
-                while True:
-                    chunk = response.read(1 << 16)
-                    if not chunk:
-                        break
+            with contextlib.closing(self._chunks(response, deadline)) as chunks:
+                for chunk in chunks:
                     total += len(chunk)
                     if total > TRACE_LIMIT:
                         break
@@ -536,6 +622,8 @@ class Git:
                     # No automatic gc or maintenance inside a request (Broker.maintain runs gc), and
                     # bounded memory for indexing, packing and gc: one thread, blobs over 16 MiB
                     # streamed, never deltified.
+                    ("http.lowSpeedLimit", str(GIT_LOW_SPEED_LIMIT)),
+                    ("http.lowSpeedTime", str(GIT_LOW_SPEED_TIME_S)),
                     ("gc.auto", "0"), ("maintenance.auto", "false"), ("pack.threads", "1"),
                     ("pack.windowMemory", "64m"), ("pack.deltaCacheSize", "16m"),
                     ("core.bigFileThreshold", "16m"), ("core.deltaBaseCacheLimit", "32m")]
@@ -789,6 +877,9 @@ class Broker:
         self.gc_after = 0.0
         self.mirror_lock = threading.Lock()
         self.heavy = threading.Lock()
+        self.mirror_waiters = threading.BoundedSemaphore(LOCK_WAITERS_MAX)
+        self.heavy_waiters = threading.BoundedSemaphore(LOCK_WAITERS_MAX)
+        self.hold = Hold()
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.spool_path = config.socket_path.parent / "spool"
 
@@ -853,6 +944,7 @@ class Broker:
                 os.close(fd)
             with contextlib.suppress(OSError):
                 os.unlink(name + ".bundle", dir_fd=directory)
+            self.sweep(directory)
             return private
         finally:
             os.close(directory)
@@ -883,10 +975,11 @@ class Broker:
             os.close(directory)
 
     def sweep(self, directory: int) -> None:
-        """Remove this broker's own outgoing bundles that nobody collected within an hour."""
+        """Remove spool bundles older than an hour: outgoing ones nobody collected, and incoming
+        ones a client left when it died before the broker took them."""
         horizon = time.time() - OUT_BUNDLE_AGE_S
         for name in os.listdir(directory):
-            if not OUT_NAME.fullmatch(name):
+            if not (OUT_NAME.fullmatch(name) or IN_NAME.fullmatch(name)):
                 continue
             try:
                 info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -914,7 +1007,7 @@ class Broker:
             worker = request.get("worker")
             audit["claimed_worker"] = worker if isinstance(worker, str) and WORKER.fullmatch(worker) else "invalid"
             args = request.get("args") or {}
-            api = Api(self.config, self.budget, counter)
+            api = Api(self.config, self.budget, counter, self.hold)
             data = getattr(self, "op_" + op.replace("-", "_"))(args, audit, api, request_id)
             audit["result"] = "ok"
             response = {"ok": True, "data": data}
@@ -931,6 +1024,18 @@ class Broker:
         audit["ms"] = int((time.monotonic() - started) * 1000)
         audit["reads"] = counter[0]
         return response, audit
+
+    @contextlib.contextmanager
+    def locked(self, lock: threading.Lock, waiters: threading.BoundedSemaphore):
+        """lock, held or waited for by at most LOCK_WAITERS_MAX requests: the next is refused at
+        once (GL023) instead of holding a connection slot while a slow GitLab call keeps the lock."""
+        if not waiters.acquire(blocking=False):
+            raise Refusal("GL023")
+        try:
+            with lock:
+                yield
+        finally:
+            waiters.release()
 
     def op_push(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
         return self.push(args, audit, api, request_id, draft=False)
@@ -964,7 +1069,7 @@ class Broker:
         bundle_name = args.get("bundle")
         if not isinstance(bundle_name, str) or not SPOOL_NAME.fullmatch(bundle_name):
             raise Refusal("GL003")
-        with self.mirror_lock:
+        with self.locked(self.mirror_lock, self.mirror_waiters):
             private = self.take_bundle(bundle_name, request_id)
             objects = self.config.state / "quarantine" / request_id
             try:
@@ -1077,9 +1182,9 @@ class Broker:
 
     def bundle_out(self, ref: str, have: str | None, audit: dict, api: Api) -> dict:
         audit["ref"] = ref
-        self.budget.take_read()
-        api.counter[0] += 1
-        with self.mirror_lock:
+        with self.locked(self.mirror_lock, self.mirror_waiters):
+            self.budget.take_read()
+            api.counter[0] += 1
             self.git.refresh()
             tracking = f"refs/remotes/origin/{ref}"
             sha = self.git.sha(tracking)
@@ -1132,7 +1237,7 @@ class Broker:
 
     def op_failures(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
         pipeline = as_id(args.get("pipeline"))
-        with self.heavy:
+        with self.locked(self.heavy, self.heavy_waiters):
             return self.failures(api, pipeline)
 
     def failures(self, api: Api, pipeline: int) -> dict:
@@ -1141,7 +1246,7 @@ class Broker:
         jobs = []
         for job in failed[:FAILED_JOBS_MAX]:
             try:
-                archive = api.read(f"/jobs/{job['id']}/artifacts", limit=ARCHIVE_LIMIT)
+                archive = api.read(f"/jobs/{job['id']}/artifacts", limit=ARCHIVE_LIMIT, deadline_s=HTTP_LONG_DEADLINE_S)
                 tests, report = junit_failures(archive)
             except Refusal as refusal:
                 if refusal.code == "GL012" or refusal.code == "GL021":
@@ -1207,7 +1312,12 @@ class Broker:
 
     def serve_connection(self, connection: socket.socket) -> None:
         if not self.slots.acquire(blocking=False):
-            send(connection, {"ok": False, "code": "GL021", "message": MESSAGES["GL021"]})
+            try:  # unread, so no claimed worker: coalesced under null with the code
+                self.audit.record({"t": now_iso(), "op": None, "claimed_worker": None, "code": "GL023",
+                                   "result": "refused"})
+            except OSError:
+                print("mfr-gitlab-broker: the audit log cannot be written", file=sys.stderr, flush=True)
+            send(connection, {"ok": False, "code": "GL023", "message": MESSAGES["GL023"]})
             return
         try:
             connection.settimeout(CONNECTION_TIMEOUT_S)
@@ -1255,18 +1365,27 @@ class Broker:
                 broker.serve_connection(self.request)
                 broker.maintain()
 
+        stop = threading.Event()
+
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
+            request_queue_size = LISTEN_BACKLOG
+
+            def server_close(self) -> None:
+                stop.set()  # the audit flusher lives exactly as long as the server
+                super().server_close()
 
         server = Server(str(path), Handler)
         os.chmod(path, 0o660)  # the kit uid and group 0, the controller's (docs/agents-vm.md#controller-isolation)
-        threading.Thread(target=self.flush_audit, daemon=True).start()
+        threading.Thread(target=self.flush_audit, args=(stop,), daemon=True).start()
         return server
 
-    def flush_audit(self) -> None:
-        """Write each minute's coalesced audit lines once the minute is over."""
-        while True:
-            time.sleep(10)
+    def flush_audit(self, stop: threading.Event) -> None:
+        """Write each minute's coalesced audit lines once the minute is over, until the server closes.
+
+        Waiting on the event, not time.sleep, also keeps the loop's cadence when a test replaces
+        time.sleep."""
+        while not stop.wait(10):
             try:
                 self.audit.flush()
             except OSError:

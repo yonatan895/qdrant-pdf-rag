@@ -75,8 +75,8 @@ def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_cl
     assert connected(b["other"]) == everything, b["other"]
     assert connected(b["root"]) == everything, b["root"]
     assert (b["proof"], b["proof_fence_off"]) == (0, 1)
-    # Fenced, start runs four long-lived containers: the GitLab broker, the advisor, mfr-agents, then the
-    # controller.
+    # Fenced, start runs four long-lived containers: the GitLab broker, the advisor (its model stage off by
+    # default, so no relay), mfr-agents, then the controller.
     assert b["start"]["rc"] == 0 and b["start"]["podman_run"] == 4
     # The old `meta skuid != uid accept` rule must fail here, so the pass above is not vacuous.
     for who in ("other", "root"):

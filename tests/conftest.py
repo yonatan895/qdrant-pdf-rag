@@ -35,6 +35,16 @@ class _HermeticAsyncQdrant:
 
 
 @pytest.fixture(autouse=True)
+def _restored_logging():
+    """An agent lifespan reconfigures process-wide logging onto a capture stream that
+    closes with the test; see tests/helpers_logging.py."""
+    from tests.helpers_logging import restored_logging
+
+    with restored_logging():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_qdrant_client(monkeypatch, request):
     if request.node.get_closest_marker("integration"):
         return

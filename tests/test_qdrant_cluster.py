@@ -6,6 +6,8 @@ against an unpinned image, a partial membership, or replicas present but not ACT
 from __future__ import annotations
 
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -69,6 +71,21 @@ def test_require_docker_returns_immutable_id_after_digest_attestation(monkeypatc
         returncode=0,
         stdout=json.dumps([{"Id": image_id, "RepoDigests": [reference.removeprefix("docker.io/")]}])))
     assert cluster.require_docker(reference) == image_id
+
+
+def _sleep_in_another_thread() -> None:
+    """Another live thread sleeps through the time module while the code under test runs, as a
+    background thread left by an earlier test does; a test's recorded clock must not see it."""
+    other = threading.Thread(target=lambda: time.sleep(0.001))
+    other.start()
+    other.join(5)
+    assert not other.is_alive()
+
+
+def _on_this_thread(fake, real):
+    """`fake` for calls from the thread that installs it, `real` for every other thread."""
+    owner = threading.current_thread()
+    return lambda *args: fake(*args) if threading.current_thread() is owner else real(*args)
 
 
 def _virtual_clock(monkeypatch):
@@ -180,6 +197,8 @@ def rejoining_pair(monkeypatch):
     def docker(cmd, **kwargs):
         assert cmd[:2] in (["docker", "stop"], ["docker", "start"])
         assert cmd[2] == "ha-unit-2"
+        if cmd[1] == "stop":
+            _sleep_in_another_thread()
         if cmd[1] == "start":
             state.rejoined = True
         return SimpleNamespace(returncode=0)
@@ -193,8 +212,11 @@ def rejoining_pair(monkeypatch):
     monkeypatch.setattr(ha.subprocess, "run", docker)
     monkeypatch.setattr(ha, "wait_cluster_ready", lambda urls: None)
     monkeypatch.setattr(ha, "wait_collection_placement", placement)
-    monkeypatch.setattr(ha.time, "monotonic", lambda: state.now)
-    monkeypatch.setattr(ha.time, "sleep", lambda seconds: setattr(state, "now", state.now + seconds))
+    # The HA helpers import time inside their bodies, so the shared module is patched; only this
+    # thread sees the fake clock, and other live threads keep the real one.
+    monkeypatch.setattr(ha.time, "monotonic", _on_this_thread(lambda: state.now, time.monotonic))
+    monkeypatch.setattr(ha.time, "sleep", _on_this_thread(
+        lambda seconds: setattr(state, "now", state.now + seconds), time.sleep))
     return ha, fixture, pair, state
 
 
@@ -229,13 +251,15 @@ def test_prepare_retries_failed_pulls_and_never_retries_an_identity_mismatch(
 
     def docker(cmd, **kwargs):
         calls.append(cmd[:2])
+        if calls == [["docker", "pull"]]:
+            _sleep_in_another_thread()
         if cmd[:2] == ["docker", "pull"]:
             failed = sum(1 for call in calls if call == ["docker", "pull"]) <= pull_failures
             return SimpleNamespace(returncode=1 if failed else 0, stdout="")
         return SimpleNamespace(returncode=0, stdout=json.dumps([{"Id": "sha256:" + "b" * 64, "RepoDigests": digests}]))
 
     monkeypatch.setattr(qdrant_pin.subprocess, "run", docker)
-    monkeypatch.setattr(qdrant_pin.time, "sleep", sleeps.append)
+    monkeypatch.setattr(qdrant_pin, "time", SimpleNamespace(sleep=sleeps.append))  # this module's sleeps only
     monkeypatch.setattr(qdrant_pin.sys, "argv", ["qdrant_pin.py", "--prepare"])
     assert qdrant_pin.main() == expected_rc
     assert calls.count(["docker", "pull"]) == expected_pulls

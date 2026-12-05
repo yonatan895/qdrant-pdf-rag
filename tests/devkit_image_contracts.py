@@ -1,7 +1,7 @@
 """Dev kit image contracts: every command the gap scripts call and every agent tool is in the built
 image, and the runtime uid cannot change OpenCode's managed config or its kit plugin directory.
 
-Checks KIT_COMMANDS and AGENT_COMMANDS against the image (test_devkit_kit.py checks the recipe). Needs Docker and
+Checks KIT_COMMANDS and AGENT_COMMANDS against the image (test_devkit_pack_install.py checks the recipe). Needs Docker and
 MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skips (not a pass).
 Run after changing the kit's RPMs, tools, base or /etc/opencode, or when a gap script calls a new
 command. The plugin-directory check fails on a kit pinned before that directory existed, and the
@@ -138,6 +138,7 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
         overlay = ["--volume", f"{REPO / 'images/devkit/bin/mfr-agent-workers'}:/usr/local/bin/mfr-agent-workers:ro"]
     _docker("run", "-d", "--rm", "--name", name, "--network", "none", "--user", SMOKE_USER, "--memory", "256m",
             "--tmpfs", "/work:rw,exec,mode=1777", "--env", "HOME=/work/home", "--env", f"MFR_DECISIONS_FILE={target}",
+            "--env", "MFR_AGENT_MIN_FREE_GIB=2",  # the site's lowest floor: the host's free disk is not the subject
             "--volume", f"{decisions}:{target}:ro", *overlay, image, "sleep", "600")
     try:
         _docker("exec", name, "sh", "-c", WORKERS_SETUP)
@@ -174,7 +175,7 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
 MANAGED_WRITES = r"""
 for d in /etc/opencode /etc/opencode/plugins /etc/opencode/plugins/mfr-follower.js /etc/opencode/controller \
     /etc/opencode/controller/AGENTS.md /etc/opencode/controller/opencode.json /etc/opencode/instructions \
-    /etc/opencode/instructions/search.md; do
+    /etc/opencode/instructions/search.md /etc/opencode/instructions/habits.md; do
   stat -c "%n %u:%g %a" "$d"
 done
 ls -A /etc/opencode/controller
@@ -189,6 +190,7 @@ try controller-file 'mkdir -p /etc/opencode/controller/plugins'
 try controller-rename 'mv /etc/opencode/controller /etc/opencode/c2'
 try controller-notes 'echo x > /etc/opencode/controller/AGENTS.md'
 try search-guidance 'echo x > /etc/opencode/instructions/search.md'
+try habits-guidance 'echo x > /etc/opencode/instructions/habits.md'
 try controller-profile 'echo {} > /etc/opencode/controller/opencode.json'
 """
 
@@ -204,10 +206,11 @@ def test_the_runtime_uid_cannot_write_the_managed_config_or_the_kit_plugin_direc
         "/etc/opencode 0:0 755", "/etc/opencode/plugins 0:0 755", "/etc/opencode/plugins/mfr-follower.js 0:0 644",
         "/etc/opencode/controller 0:0 755", "/etc/opencode/controller/AGENTS.md 0:0 644",
         "/etc/opencode/controller/opencode.json 0:0 644", "/etc/opencode/instructions 0:0 755",
-        "/etc/opencode/instructions/search.md 0:0 644", "AGENTS.md", "opencode.json",
+        "/etc/opencode/instructions/search.md 0:0 644", "/etc/opencode/instructions/habits.md 0:0 644",
+        "AGENTS.md", "opencode.json",
         "plugin-file refused", "kit-plugin-overwrite refused", "plugin-dir-rename refused", "plugin-dir-chmod refused",
         "config-overwrite refused", "config-rename refused", "controller-file refused", "controller-rename refused",
-        "controller-notes refused", "search-guidance refused", "controller-profile refused"]
+        "controller-notes refused", "search-guidance refused", "habits-guidance refused", "controller-profile refused"]
 
 
 PATH_WRITES = r"""
