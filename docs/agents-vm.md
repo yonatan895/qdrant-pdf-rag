@@ -1135,7 +1135,10 @@ changes nothing in `/work` and never talks to a worker.
   and checks a worker on its `end` record, every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
   records exist, and for every running worker when the decisions file's hash changes.
   `mfr-advisor once [--worker <name>]` checks now and prints
-  `worker=<name> notes=<n> dropped_no_evidence=<n> suppressed=<n>` per worker.
+  `worker=<name> notes=<n> dropped_no_evidence=<n> suppressed=<n>` per worker. Passes take turns: a
+  `watch` tick or a `once` holds `pass.lock` in the state directory and reads the dedupe state under it,
+  so a `once` beside `watch` waits for the pass in progress, a model review's relay wait (up to 75 s)
+  included.
 - **What it trusts.** Nothing under `/work`: ledger lines, [test runs](#test-runs), briefs, meta records and git files
   are written by worker code. Files are opened without following links (a link, a FIFO or a
   file outside `/work` is skipped), size-capped and parsed as data; a ledger is read by byte
