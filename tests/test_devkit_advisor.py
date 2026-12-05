@@ -1567,9 +1567,11 @@ def test_the_note_frame_is_byte_identical_in_the_advisor_and_mfr_notes():
     assert block(ADVISOR_BIN) == block(NOTES_BIN)
 
 
-def test_every_command_the_frame_and_the_controller_instructions_name_runs_without_asking():
-    """The controller may run what a note tells it to check with: verify, show, tell, ack and the look
-    commands; neither the frame nor the instructions name a command this kit does not ship."""
+def test_the_frame_and_instruction_commands_run_without_asking_and_a_sed_look_asks():
+    """The controller may run what a note tells it to check with: verify, show, tell, ack and the git look
+    command; a ledger or test-run look (sed) asks, because any sed script may run a command or write a file,
+    and the read tool, head and tail read those lines without asking. Neither the frame nor the instructions
+    name a command this kit does not ship."""
     permission = _agent_permission("controller")["shell"]
     i = "0123456789abcdef"
     note = adv.frame_note({"id": i, "worker": "w-1", "check": "C1", "model": False, "repo": "repo", "head": "a" * 40,
@@ -1588,7 +1590,8 @@ def test_every_command_the_frame_and_the_controller_instructions_name_runs_witho
     for named in re.findall(r"mfr-(?:notes|agent-workers) [a-z-]+", text):
         assert any(c.startswith(named) for c in commands), named
     assert "fix" not in re.findall(r"mfr-agent-workers ([a-z-]+)", text) and "--wait-review" not in text
-    assert {c: decide(permission, c) for c in commands} == {c: "allow" for c in commands}
+    sed_looks = {"sed -n 4p /work/.mfr/ledger/w-1.jsonl": "ask", "sed -n 4p /work/.mfr/tests/w-1.jsonl": "ask"}
+    assert {c: decide(permission, c) for c in commands} == {**{c: "allow" for c in commands}, **sed_looks}
 
 
 RELAY_HC = """#!/bin/sh

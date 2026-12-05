@@ -440,7 +440,7 @@ def test_the_controller_profile_gives_every_row_its_tabled_decision():
     assert [rule for rule, action in rules if action == "allow"] == [
         "mfr-agent-workers *", "mfr-notes *", "mfr-gitlab mr-draft *", "mfr-gitlab pipeline *",
         "mfr-gitlab job-log *", "mfr-gitlab failures *", "mfr-gitlab mr-list *", "mfr-gitlab mr-show *",
-        "mfr-gitlab mr-notes *", "mfr-gitlab issue-show *", "cat *", "head *", "tail *", "sed -n *", "wc *", "ls",
+        "mfr-gitlab mr-notes *", "mfr-gitlab issue-show *", "cat *", "head *", "tail *", "wc *", "ls",
         "ls *", "find *", "rg *", "grep *", "fd *", "pwd", "cd *", "echo *", "ruff *", "command -v *"]
 
 

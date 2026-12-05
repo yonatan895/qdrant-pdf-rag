@@ -235,7 +235,7 @@ follow the global ones and its shell map starts with `*`, so it decides alone:
 - **Allowed:** `mfr-agent-workers` (start, collect, review, git, observe, hc, prune without
   `--force`), `mfr-notes`,
   the `mfr-gitlab` reads and `mr-draft` (`push`, `fetch` and `clone` ask); `cat`, `head`,
-  `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `fd`, `pwd`, `cd`, `echo`, `ruff` and
+  `tail`, `wc`, `ls`, `find`, `rg`, `grep`, `fd`, `pwd`, `cd`, `echo`, `ruff` and
   `command -v` (neither runs worker code); the read tools and `cd`/`workdir` under `/work` (`external_directory`; `/work` is read-only there).
 - **Git reads:** `mfr-agent-workers git --repo /work/<repo> {log,show,diff} [args]` fetches
   as `review` does and runs the read in the review clone with `--no-ext-diff` and
@@ -244,13 +244,19 @@ follow the global ones and its shell map starts with `*`, so it decides alone:
   would need the worker repository's own configuration, whose filters it runs.
 - **Denied:** `mfr-agent-workers prune --force` (a person's call: it skips the proof that
   GitLab holds the work; [retention and disk](workers.md#retention-and-disk)), every line that names `safe.directory` (the demo's `git config --global --add
-  safe.directory '*'` among them), `find -fprint`/`-fls`, the `task` tool (a subagent would
+  safe.directory '*'` among them), `find`'s `-fprint`, `-fprintf` and `-fls` (like the workers'
+  `find` denies, with or without a path before them), the `task` tool (a subagent would
   run under the global rules), and every deny of the workers' profile.
-- **Everything else asks**, `python3`, `mfr-test`, `date` and raw `git` included. A test run imports
+- **Everything else asks**, `python3`, `mfr-test`, `date`, `sed` and raw `git` included. A `sed`
+  script, inline or from a file a worker wrote, can run a command (`e`, `s///e`) or write a file
+  (`w`, `W`, `-i`), and no rule on a command's text tells a reading script from those. A test run imports
   worker-written code (a `conftest.py`, say), so it never runs under the controller's uid: a
   reviewer's blocking evidence test reruns through `mfr-agent-workers verify-review`, in the
   workers' container ([collect facts and review](workers.md#collect-facts-and-review)), and
   `mfr-agent-workers supervise` (the program hc runs for a worker) refuses to run here.
+- **Known gap:** a rule matches a command's raw text, so an option the shell rebuilds from quoted
+  pieces (`find /work -ex''ec`, `rg --p''re`, `fd -''x`) matches no deny, and these allowed read tools
+  can still run a program under the controller's uid; `CONTROLLER_TABLE` pins them as allowed.
 
 `mfr-opencode run` passes `--agent build` and refuses `--agent`, so a worker never runs this
 profile. Proven on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with

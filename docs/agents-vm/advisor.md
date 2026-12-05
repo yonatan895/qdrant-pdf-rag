@@ -87,7 +87,9 @@ changes nothing in `/work` and never talks to a worker.
 
   Every byte is template text, an id, a worker name, a commit prefix, a number, a closed word, a
   decision date or a path matching `[A-Za-z0-9._/-]{1,200}` (no leading `-`, no `..`; any other path
-  shows as `path-sha256-<16 hex>` and the look line then names none). Never shown: command text, a test
+  shows as `path-sha256-<16 hex>` and the look line then names none). A `sed -n` look asks in the
+  controller ([controller profile](controller.md#controller-profile)); its read tool, `head` and `tail`
+  read the same line without asking. Never shown: command text, a test
   run's argv, a refusal's rule or subject, file contents, the brief, a model sentence. Nor are they
   stored: `notes.jsonl` (read-only in the controller) keeps a refusal's permission and rule as a
   16-hex digest and a path the pattern refuses as its sha256 (`path_sha256`), which `verify` finds

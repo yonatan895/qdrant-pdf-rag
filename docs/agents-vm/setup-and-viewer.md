@@ -303,8 +303,8 @@ pin until then.
 - Controller profile: the TUI itself was not run with a model turn; its config resolution
   was, through `opencode run`. `default_agent` applies when a session has no agent, so
   `--session` on a worker's session may keep that session's `build` agent (not run), and the
-  person can switch agents in the TUI. `sed -n` scripts can still write or run (`w`, `e`),
-  as in the workers' profile.
+  person can switch agents in the TUI. `sed` asks there, but an option the shell rebuilds from
+  quoted pieces still passes `find`, `rg` and `fd`'s denies ([controller profile](controller.md#controller-profile)).
 
 - The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
 - The connect keys over ssh ran once on the connected host only: a Windows core 0.1.22 and

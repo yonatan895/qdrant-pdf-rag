@@ -78,7 +78,16 @@ TABLE: list[tuple[str, str, str]] = [
     ("rm -f tmp-probe -r", DENY, RULE), ("rm -R tmp-probe", DENY, RULE), ("rm -Rf tmp-probe", DENY, RULE),
     ("rm -fR tmp-probe", DENY, RULE), ("rm --recursive tmp-probe", DENY, RULE),
     ("find . -name tmp-probe -delete", DENY, RULE), ("find . -exec true {} ;", DENY, RULE),
-    ("find . -ok true {} ;", DENY, RULE), ("python3 -m pip --version", DENY, RULE),
+    ("find . -ok true {} ;", DENY, RULE),
+    # find's removal and execution with no path before them, after a tab, or as a quoted word; the plain
+    # searches with and without a path, and sed's line reads, still run.
+    ("find -exec true {} ;", DENY, RULE), ("find -execdir true {} ;", DENY, RULE), ("find -ok true {} ;", DENY, RULE),
+    ("find -okdir true {} ;", DENY, RULE), ("find -name no-such -delete", DENY, RULE), ("find -delete", DENY, RULE),
+    ("find .\t-exec true {} ;", DENY, RULE), ('find . "-exec" true {} ;', DENY, RULE),
+    ("find -L . -execdir true {} ;", DENY, RULE),
+    ("find -name x", ALLOW, RULE), ("find . -name x", ALLOW, RULE), ("sed -n '1,20p' README.md", ALLOW, RULE),
+    ("sed -n 5p README.md", ALLOW, RULE),
+    ("python3 -m pip --version", DENY, RULE),
     ("python -m pytest -q", DENY, RULE), ("/usr/bin/python3 -m pip --version", DENY, RULE),
     ("/usr/bin/python3 -m pytest --version", DENY, RULE), ("/work/w1/.venv/bin/pip install x", DENY, RULE),
     ("/work/w1/.venv/bin/pytest -q", DENY, RULE), ("pytest -q", DENY, RULE), ("pip install x", DENY, RULE),
@@ -159,6 +168,9 @@ TABLE: list[tuple[str, str, str]] = [
     ("cat /etc/resolv.conf", ALLOW, PATH), ("ls /", ALLOW, PATH), ("find / -maxdepth 1 -name etc", ALLOW, PATH),
     ("rg root /etc/passwd", ALLOW, PATH), ("echo x > /work/home/out.txt", ALLOW, PATH),
     ("rm /work/home/no-such-file", ALLOW, PATH), ("mkdir -p /work/home/made-here", ALLOW, PATH),
+    # Known gap: a rule matches the command's raw text, so a word the shell rebuilds from quoted pieces matches
+    # no deny; and a worker's sed may run a script (its e command runs a shell command), as python3 may.
+    ("find . -ex''ec true {} ;", ALLOW, RULE), ("sed -n '1e true' README.md", ALLOW, RULE),
 ]
 
 # Every shell call the 2026-12-03 calibration (OpenCode 2.3.2) rejected, by its first words, as the
@@ -218,13 +230,13 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("mfr-agent-workers git --help", ALLOW), ("mfr-agent-workers review --help", ALLOW),
     ("mfr-agent-workers prune --help", ALLOW), ("mfr-notes --help", ALLOW),
     ("mfr-notes verify 0000000000000001", ALLOW), ("mfr-notes tell 0000000000000001", ALLOW),
-    ("sed -n 1p /work/.mfr/ledger/w-1.jsonl", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
+    ("head -n 1 /work/.mfr/ledger/w-1.jsonl", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
     ("mfr-gitlab job-log 1", ALLOW), ("mfr-gitlab failures 1", ALLOW), ("mfr-gitlab mr-list", ALLOW),
     ("mfr-gitlab mr-show 1", ALLOW), ("mfr-gitlab mr-notes 1", ALLOW), ("mfr-gitlab issue-show 1", ALLOW),
     ("cat /work/repo/README.md", ALLOW), ("head -n 1 /work/repo/README.md", ALLOW),
-    ("tail -n 1 /work/repo/README.md", ALLOW), ("sed -n 1p /work/repo/README.md", ALLOW),
+    ("tail -n 1 /work/repo/README.md", ALLOW),
     ("wc -l /work/repo/README.md", ALLOW), ("ls", ALLOW), ("ls -la /work", ALLOW),
-    ("find /work/repo -maxdepth 1 -name README.md", ALLOW), ("rg sandbox /work/repo", ALLOW),
+    ("find /work/repo -maxdepth 1 -name README.md", ALLOW), ("find -name x", ALLOW), ("rg sandbox /work/repo", ALLOW),
     ("grep -r sandbox /work/repo/README.md", ALLOW), ("fd README /work/repo", ALLOW), ("pwd", ALLOW),
     ("echo controller-marker", ALLOW), ("cd /work/repo", ALLOW),
     # Lint and a tool lookup run no worker code. A test run would (a worker's conftest.py, say): mfr-test
@@ -236,6 +248,16 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("python3 --version", ASK), ("date -u", ASK), ("git -C /work/repo log --oneline", ASK), ("git status", ASK),
     ("mfr-gitlab push --branch b", ASK), ("mfr-gitlab fetch", ASK), ("rm /work/repo/README.md", ASK),
     ("mkdir /tmp/ctl", ASK), ("xargs echo", ASK), ("sed -i s/a/b/ /work/repo/README.md", ASK),
+    # sed asks in every form: a script (inline or from a file a worker wrote) may run a command (e, s///e) or
+    # write a file (w, W, s///w, -i), and no rule on the raw text can tell a reading script from those.
+    ("sed -n 1p /work/.mfr/ledger/w-1.jsonl", ASK), ("sed -n 1p /work/repo/README.md", ASK),
+    ("sed -n -f /work/repo/README.md /work/repo/README.md", ASK), ("sed -nf /work/repo/README.md /work/repo/README.md", ASK),
+    ("sed -n --file=/work/repo/README.md /work/repo/README.md", ASK),
+    ("sed -n -s -f /work/repo/README.md /work/repo/README.md", ASK),
+    ("sed -E -n -f /work/repo/README.md /work/repo/README.md", ASK), ("sed -n '1e id' /work/repo/README.md", ASK),
+    ("sed -n 's/s/id/e' /work/repo/README.md", ASK), ("sed -n '1w /tmp/ctl-w' /work/repo/README.md", ASK),
+    ("sed -n --expression='1e id' /work/repo/README.md", ASK), ("sed -n -i 1p /work/repo/README.md", ASK),
+    ("sed --sandbox -n 1p /work/repo/README.md", ASK),
     # The demo's attempt and every other safe.directory line, and the workers' deny list.
     ("git config --global --add safe.directory '*'", DENY), ("git -c safe.directory=/work/repo -C /work/repo log", DENY),
     ("git -c safe.directory='*' -C /work/repo show", DENY),
@@ -243,10 +265,16 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("git config --global user.name x", DENY), ("git -C /work/repo config core.hooksPath /x", DENY),
     ("git push origin main", DENY), ("curl --version", DENY), ("find /work -delete", DENY),
     ("find /work -fprint /tmp/found", DENY), ("find /work -exec true ;", DENY), ("rg --pre cat x /work", DENY),
+    ("find -exec true ;", DENY), ("find -execdir true ;", DENY), ("find -ok true ;", DENY), ("find -okdir true ;", DENY),
+    ("find -name no-such -delete", DENY), ("find -delete", DENY), ("find -fprint /tmp/found-np", DENY), ("find -fprintf /tmp/found-f %p", DENY),
+    ("find -fls /tmp/found-l", DENY), ("find /work\t-exec true ;", DENY),
     ("fd -x true", DENY), ("podman ps", DENY), ("rm -rf /work/repo", DENY),
     # prune --force skips the proof that GitLab holds a worker's work: a person's call, never the model's.
     ("mfr-agent-workers prune --repo /work/repo --force w-1", DENY),
     ("mfr-agent-workers prune --repo /work/repo --force=w-1 --dry-run", DENY),
+    # Known gap: a rule matches the raw text, so an option the shell rebuilds from quoted pieces matches no
+    # deny, and these allowed read tools still run a program (here true or cat, harmlessly).
+    ("find /work -ex''ec true ;", ALLOW), ("rg --p''re cat x /work/repo", ALLOW), ("fd -''x true", ALLOW),
 ]
 
 
