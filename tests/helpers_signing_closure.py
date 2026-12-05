@@ -57,6 +57,14 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
     ('charts/mainframe-rag/files/openwebui/rating_action.py', 'import pydantic'):
         (None, 'a chart file provision_pipe.py reads by name; it runs inside the Open WebUI image, not here'),
 }
+# Tracked Python files an entry point copies byte-for-byte into the signed dev kit and never runs:
+# protected as kit content, not followed as code. They run on the agents VM, from the verified kit.
+COPIED: Mapping[str, str] = {
+    path: 'scripts/devkit/pack.sh copies it into the kit (agents-vm/); it runs on the agents VM, never in the pack'
+    for path in ('scripts/devkit/agents_vm.py', 'scripts/devkit/_agents_vm/__init__.py',
+                 'scripts/devkit/_agents_vm/config.py', 'scripts/devkit/_agents_vm/containers.py',
+                 'scripts/devkit/_agents_vm/fence.py')
+}
 # Shell functions that run their arguments as a command: `run cmd args` is scanned as `cmd args`.
 WRAPPERS = frozenset({'run'})
 
@@ -400,7 +408,7 @@ class _Derivation:
         self.add(path)
         if path.endswith('.sh') and path not in self.stack:
             self.run_shell(path, posixpath.dirname(path))
-        elif path.endswith('.py'):
+        elif path.endswith('.py') and path not in COPIED:
             self.python_file(path)
 
     def execution(self, word: str, ctx: _Context, kind: str) -> str | None:
@@ -650,7 +658,8 @@ class _Derivation:
 
     def python_roots(self, here: str) -> list[str]:
         """sys.path entries a reached program can have: the root and every reached script's directory."""
-        return sorted({'', here, *(posixpath.dirname(p) for p in self.closure if p.endswith('.py'))})
+        return sorted({'', here, *(posixpath.dirname(p) for p in self.closure
+                                   if p.endswith('.py') and p not in COPIED)})
 
     def module(self, name: str, names: Iterable[str], label: str, here: str) -> None:
         found = False
@@ -735,13 +744,15 @@ def _run(root: Path, entry_points: Iterable[str], reviewed: Mapping[tuple[str, s
     while True:
         before = len(run.closure)
         for path in sorted(run.closure):
-            if path.endswith('.py'):
+            if path.endswith('.py') and path not in COPIED:
                 run.python_done.discard(path)
                 run.python_file(path)
         if len(run.closure) == before:
             break
     stale = [f'reviewed reference {key} is no longer used' for key in reviewed if key not in run.used]
     stale += [f'root variable {key} is no longer used' for key in root_variables if key not in run.used]
+    stale += [f'copied file {path} is no longer reached' for path in COPIED
+              if path in run.tracked and path not in run.closure]
     if run.problems or stale:
         raise Unresolved([*run.problems, *stale])
     return run

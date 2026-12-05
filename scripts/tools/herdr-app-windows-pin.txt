@@ -1,0 +1,47 @@
+# herdr-app, herdr's desktop viewer, for the Windows operator machine (ADR-0009 §8 "The
+# kit"): the dev kit ships it extracted as herdr-app-windows/; it shows the agents VM's
+# terminals through the machine rows of docs/runbooks/agents-vm-windows.md. Windows x86_64
+# only.
+#
+# Trust: checksum-only (HTTPS plus the digests below; herdr publishes no signature or
+# provenance).
+#
+# Verification performed 2026-12-05 on the connected host:
+#   curl -fsSL -O https://releases.herdr.dev/app/0.1.20/manifest.json
+#   curl -fsSL -O https://releases.herdr.dev/app/0.1.20/herdr-app-windows-x86_64.tar.gz
+#   sha256sum herdr-app-windows-x86_64.tar.gz   # equals the manifest's windows-x86_64 entry
+#   tar -tvzf herdr-app-windows-x86_64.tar.gz   # herdr-app/ holding exactly the four files below
+#   tar -xzf herdr-app-windows-x86_64.tar.gz && sha256sum herdr-app/<each member>
+#   LICENSE is byte-identical to the Windows core's (Apache-2.0). THIRD-PARTY-NOTICES carries
+#   the licence texts of what the binary bundles (Rust crates, fonts under SIL OFL 1.1, icons,
+#   and a CC-BY-SA-3.0 input among others): license: names herdr's own licence only, and the
+#   kit's licence record sends the bundled set to the owner's kit review.
+#   Not run here (no Windows host): starting herdr-app.exe.
+#
+# Why 0.1.20: the newest app release (releases.herdr.dev/app/latest.json names 0.1.20;
+# no 0.1.21 manifest exists), and its manifest's core_min (0.1.11, recorded below as
+# core-min) is at most the kit's Windows core (scripts/tools/herdr-core-windows-pin.txt):
+# scripts/devkit/pack.sh refuses a kit whose core is older than core-min.
+# herdr's installer (install.ps1) is not used: it downloads at run time.
+# Do not click "Update" on an agents VM machine row: with hc 0.1.22 it fails at its first
+# step (docs/agents-vm/setup-and-viewer.md, Windows viewer); and the gap has no release
+# server, so the app cannot update itself or its core there.
+# scripts/devkit/pack.sh re-verifies the archive, extracts exactly the member files below
+# from archive-prefix (never the tar.gz), refuses any other file and checks each digest.
+version: 0.1.20
+core-min: 0.1.11
+asset: herdr-app-windows-x86_64.tar.gz
+sha256: f6c44134449aba6faa3c50e06abd109535eaf62af48bc5b9e96565a88aa93327
+binary: herdr-app.exe
+binary-sha256: 433baf098fb2e7298e2ce6cdb6b2de8c60cbad7ba6b39d472016dfaa45e432d4
+origin: https://releases.herdr.dev/app/0.1.20/herdr-app-windows-x86_64.tar.gz
+checksum-manifest: https://releases.herdr.dev/app/0.1.20/manifest.json
+archive-prefix: herdr-app/
+license: Apache-2.0
+license-member: LICENSE
+license-sha256: 1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6
+platforms: windows-amd64 only
+member: 433baf098fb2e7298e2ce6cdb6b2de8c60cbad7ba6b39d472016dfaa45e432d4 herdr-app.exe
+member: 72720fd821456ab7a5927c30b12cd11ca1bffc8d58365279fa78617928e36012 herdr-app.svg
+member: 1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6 LICENSE
+member: 1d625a44825ac3dcb15973f197b31e184db408c5b525b5ec02c8e9d362badce1 THIRD-PARTY-NOTICES

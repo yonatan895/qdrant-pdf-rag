@@ -1860,6 +1860,54 @@
       {
         "approval_ref": null,
         "bind": {
+          "license": "Apache-2.0 AND MIT",
+          "license-sha256": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
+          "notice_member": "herdr-core-windows/LICENSE",
+          "pin": "scripts/tools/herdr-core-windows-pin.txt",
+          "sha256": "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9",
+          "version": "0.1.22"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:herdr-core-windows",
+        "kind": "tool",
+        "license_declared": "Apache-2.0 AND MIT (license: line of scripts/tools/herdr-core-windows-pin.txt; herdr-core's LICENSE, and Microsoft's ConPTY licence under THIRD-PARTY-NOTICES/ in the release archive)",
+        "license_spdx": "Apache-2.0 AND MIT",
+        "name": "herdr-core 0.1.22 for Windows (windows-amd64, kit member herdr-core-windows/: herdr-core.exe with Microsoft's ConPTY)",
+        "obligation": "Apache-2.0 section 4 and the MIT notice: the kit carries the archive's LICENSE (digest pinned in herdr-core-windows-pin.txt) and THIRD-PARTY-NOTICES/ (herdr-core's crate notices, ConPTY's MIT licence and NOTICE) beside the binaries, and the kit notices carry the LICENSE text. The binary bundles Rust crates whose notices herdr-core.txt lists.",
+        "ships_in": [
+          "herdr-core-windows/"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "license": "Apache-2.0",
+          "license-sha256": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6",
+          "notice_member": "herdr-app-windows/LICENSE",
+          "pin": "scripts/tools/herdr-app-windows-pin.txt",
+          "sha256": "f6c44134449aba6faa3c50e06abd109535eaf62af48bc5b9e96565a88aa93327",
+          "version": "0.1.20"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:herdr-app-windows",
+        "kind": "tool",
+        "license_declared": "Apache-2.0 (license: line of scripts/tools/herdr-app-windows-pin.txt; LICENSE in the release archive)",
+        "license_spdx": "Apache-2.0",
+        "name": "herdr-app 0.1.20 for Windows (windows-amd64, kit member herdr-app-windows/)",
+        "obligation": "Apache-2.0 section 4: the kit carries the archive's LICENSE (digest pinned in herdr-app-windows-pin.txt) and THIRD-PARTY-NOTICES beside herdr-app.exe, and the kit notices carry the LICENSE text. The binary bundles Rust crates, fonts (SIL OFL 1.1), icons and other inputs (among them CC-BY-SA-3.0 material) whose licence texts its THIRD-PARTY-NOTICES carries; the declared licence is herdr's own.",
+        "ships_in": [
+          "herdr-app-windows/"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
           "files": [
             {
               "name": "LICENSE",
