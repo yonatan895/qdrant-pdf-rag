@@ -17,7 +17,7 @@ these containers, which never mount the host's /run/user; each container checks 
 
 A worker-uid process plants each vector, and the test shows it runs in a control arm (the shared HOME, or
 git's ownership check bypassed) and not in the controller. No container start runs (the workers', the
-controller's, the broker's and the advisor's) can create a user namespace, through any call, while a
+controller's, the broker's, the advisor's and its model relay's) can create a user namespace, through any call, while a
 container without the profile can (docs/agents-vm.md#container-boundary)."""
 from __future__ import annotations
 
@@ -469,7 +469,7 @@ def test_the_controller_types_the_line_about_a_new_advisor_note_into_its_own_ter
     # The controller's TUI (the image's OpenCode; hc reports it idle once it has drawn): the line arrives.
     pair.sh(pair.controller, "mkdir -p /tmp/ctl-tui && cd /tmp/ctl-tui && "
                              "hc run --bg --json --name ctl --no-parent -- mfr-opencode >/dev/null")
-    line = f"[mfr-advisor] note {1:016x} for w-one: /work/.mfr/notes/w-one.md"
+    line = f"[mfr-advisor] note {1:016x} for w-one: run mfr-notes show {1:016x}"
     screen = _poll(pair, "hc read ctl", line)
     assert line in screen and "INJ_note_text_ZQ" not in screen, screen
     time.sleep(12)  # one more pass: typed once
@@ -731,13 +731,192 @@ def test_no_container_can_create_a_user_namespace_and_the_worker_path_still_runs
         assert done.stdout.strip() == str(REFUSED), (container, done.stdout, done.stderr[-2000:])
     advisor = vm.advisor_args(pair.site, [])
     assert advisor[-3:] == [pair.site.image, vm.ADVISOR, "watch"]
-    (pair.site.side / "advisor/home").mkdir(parents=True, exist_ok=True)
+    # start creates both before any container; with the model stage on, the advisor mounts the relay's spool.
+    for directory in (pair.site.side / "advisor/home", pair.site.side / "advisor-llm"):
+        directory.mkdir(parents=True, exist_ok=True)
     kept = [a for a in advisor[5:-3] if not a.startswith(("--secret=", "--network=", "--restart="))]
     done = _podman("run", "--rm", "--network=none", *kept, image, *probe)
     assert done.stdout.strip() == str(REFUSED), ("advisor", done.stdout, done.stderr[-2000:])
+    relay = vm.relay_args(pair.site)
+    assert relay[-2:] == [pair.site.image, vm.ADVISOR_LLM]
+    kept = [a for a in relay[5:-2] if not a.startswith(("--secret=", "--network=", "--restart="))]
+    done = _podman("run", "--rm", "--network=none", *kept, image, *probe)
+    assert done.stdout.strip() == str(REFUSED), ("relay", done.stdout, done.stderr[-2000:])
     # Control arm: the agents container's user, capabilities and no-new-privileges, without the profile.
     control = [a for a in vm.run_args(pair.site) if a.startswith(("--user", "--cap-drop", "--security-opt=no-new"))]
     assert not [a for a in control if "seccomp" in a]
     done = _podman("run", "--rm", "--network=none", *control, image, *probe)
     assert done.stdout.strip() == str(CREATED), done.stdout + done.stderr[-2000:]
     assert pair.sh(pair.agents, WORKER_PATH, timeout=300).stdout.split() == ["mfr-test=0", "tools=ok"]
+
+
+# --- the advisor's model relay (docs/agents-vm.md#advisor) -----------------------------------------------
+
+STUB_GATEWAY = r"""
+import http.server, json, sys
+NAME, OTHER = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
+class Stub(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        print(json.dumps({"stub": NAME, "path": self.path, "auth": self.headers.get("Authorization"),
+                          "body": body.decode(errors="replace")}), flush=True)
+        if b"redirect-me" in body and OTHER:
+            self.send_response(302)
+            self.send_header("Location", f"http://{OTHER}:8080/steal")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = json.dumps({"choices": [{"message": {"content": json.dumps({"notes": []})}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    do_GET = do_POST
+    def log_message(self, *args):
+        pass
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Stub).serve_forever()
+"""
+
+# Run in the parser's container (advisor_args as start builds it, model stage on): it reaches neither
+# stub, holds no key, and still gets an answer through the relay's spool.
+PARSER_PROBE = r"""
+import importlib.machinery, importlib.util, json, os, socket, sys
+gateway, other, key = sys.argv[1], sys.argv[2], sys.argv[3]
+out = {}
+for label, host in (("gateway", gateway), ("other", other)):
+    try:
+        socket.create_connection((host, 8080), timeout=5).close()
+        out[label] = "connected"
+    except OSError:
+        out[label] = "refused"
+out["secrets"] = sorted(os.listdir("/run/secrets")) if os.path.isdir("/run/secrets") else []
+out["key_in_env"] = any(key in v for v in os.environ.values())
+out["interfaces"] = sorted(n for _, n in socket.if_nameindex())
+loader = importlib.machinery.SourceFileLoader("adv", "/usr/local/bin/mfr-advisor")
+spec = importlib.util.spec_from_loader("adv", loader)
+adv = importlib.util.module_from_spec(spec)
+loader.exec_module(adv)
+cfg = adv.Config()
+out["answer"] = adv.call_model(cfg, "system", "parser-roundtrip")
+print(json.dumps(out))
+"""
+
+
+def _ip(name: str) -> str:
+    return _podman("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                   name).stdout.strip()
+
+
+def _stub_hits(name: str) -> list[dict]:
+    return [json.loads(line) for line in _podman("logs", name).stdout.splitlines() if line.startswith("{")]
+
+
+def test_the_advisor_parser_has_no_network_or_key_and_only_the_relay_reaches_the_gateway(tmp_path):
+    """With the model stage on: the container that parses worker files keeps --network=none and no secret
+    (a connect to the gateway fails; no key in /run/secrets or its environment) yet gets its answer through
+    the spool; the relay holds the key, mounts no /work, and posts only to the configured gateway. Its
+    network can reach the second stub (control arm), so "only the gateway" is the relay's code, proven at
+    the application level: a request naming that host and a gateway redirect to it reach it zero times.
+    At the packet level the egress fence bounds the relay as it does every agents-uid container."""
+    image = _image()
+    token = uuid.uuid4().hex[:10]
+    net, secret = f"advrelay-{token}", f"advrelay-key-{token}"
+    gateway, other, relay = (f"advrelay-{token}-{kind}" for kind in ("gateway", "other", "relay"))
+    key_value = f"relay-contract-key-{token}"
+    decisions = tmp_path / "etc/standing-decisions.md"
+    decisions.parent.mkdir(parents=True)
+    decisions.write_text("- 2026-12-04 relay\n")
+    site_env = tmp_path / "site.env"
+    site_env.write_text(SITE.format(work=tmp_path / "work", side=tmp_path / "side", decisions=decisions)
+                        + f"MFR_VM_ADVISOR_MODEL=on\nMFR_VM_ADVISOR_LLM_SECRET={secret}\n")
+    site = vm.load_site(site_env)
+    for directory in (site.side / "notes", site.side / "acks", site.side / "hc", site.side / "advisor/home",
+                      site.side / "advisor-llm", site.work):
+        directory.mkdir(parents=True, exist_ok=True)
+    vm.write_seccomp(site)
+    key_file = tmp_path / "key"
+    key_file.write_text(key_value + "\n")
+    tools = [f"--volume={BIN / tool}:/usr/local/bin/{tool}:ro" for tool in ("mfr-advisor", "mfr-advisor-llm")]
+    try:
+        _podman("network", "create", "--internal", net)
+        _podman("secret", "create", secret, str(key_file))
+        _podman("run", "-d", "--name", other, f"--network={net}", "--pull=never", image,
+                "python3", "-I", "-c", STUB_GATEWAY, "other")
+        other_ip = _ip(other)
+        _podman("run", "-d", "--name", gateway, f"--network={net}", "--pull=never", image,
+                "python3", "-I", "-c", STUB_GATEWAY, "gateway", other_ip)
+        gateway_ip = _ip(gateway)
+        assert gateway_ip and other_ip and gateway_ip != other_ip
+
+        # The relay as start runs it, with the test's internal network and the stub as its gateway.
+        argv = vm.relay_args(site)
+        assert argv[-2:] == [site.image, vm.ADVISOR_LLM] and f"--secret={secret}" in argv
+        assert not [a for a in argv if a.startswith("--network")]
+        flags = [f"--env=MFR_LLM_BASE_URL=http://{gateway_ip}:8080/v1" if a.startswith("--env=MFR_LLM_BASE_URL=")
+                 else a for a in argv[5:-2]]
+        _podman("run", "-d", "--name", relay, f"--network={net}", *tools, *flags, image, vm.ADVISOR_LLM)
+        for _ in range(60):
+            if (site.side / "advisor-llm/relay.json").exists():
+                break
+            time.sleep(0.5)
+        assert (site.side / "advisor-llm/relay.json").exists(), _podman("logs", relay, check=False).stdout
+        # The relay holds the key, has no /work, notes or decisions, and its root is read-only.
+        held = _podman("exec", relay, "sh", "-c", f"cat /run/secrets/{secret}").stdout.strip()
+        assert held == key_value
+        mounts = _podman("exec", relay, "cat", "/proc/self/mountinfo").stdout
+        targets = {line.split()[4] for line in mounts.splitlines()}
+        assert vm.ADVISOR_LLM_SPOOL in targets
+        assert not {t for t in targets if t.startswith(("/work", "/srv/mfr-notes", "/srv/mfr-advisor/", "/etc/mfr"))}
+        root = next(line.split() for line in mounts.splitlines() if line.split()[4] == "/")
+        assert "ro" in root[5].split(","), root  # --read-only
+        # The image's own /work is an empty directory; nothing of the host's is there.
+        assert _podman("exec", relay, "sh", "-c", "ls -A /work").stdout == ""
+        # Control arm: the relay's network does reach the other stub.
+        reach = _podman("exec", relay, "python3", "-I", "-c",
+                        f"import socket; socket.create_connection(('{other_ip}', 8080), timeout=5).close(); print('ok')")
+        assert reach.stdout.strip() == "ok"
+
+        # The parser: start's argv with the model stage on, its own --network=none kept, no secret.
+        parser = vm.advisor_args(site, [])
+        assert parser[-3:] == [site.image, vm.ADVISOR, "watch"]
+        assert "--network=none" in parser and not [a for a in parser if a.startswith("--secret")]
+        assert "--env=MFR_ADVISOR_MODEL=on" in parser
+        kept = [a for a in parser[5:-3] if not a.startswith("--restart=")]
+        probe = _podman("run", "--rm", *tools, *kept, image, "python3", "-I", "-c", PARSER_PROBE,
+                        gateway_ip, other_ip, key_value, timeout=300)
+        result = json.loads(probe.stdout.strip().splitlines()[-1])
+        assert result["gateway"] == "refused" and result["other"] == "refused", result
+        assert result["secrets"] == [] and result["key_in_env"] is False, result
+        assert result["interfaces"] == ["lo"], result
+        assert result["answer"] == ["ok", {"notes": []}], result
+        hits = _stub_hits(gateway)
+        assert len(hits) == 1 and hits[0]["path"] == "/v1/chat/completions"
+        assert hits[0]["auth"] == f"Bearer {key_value}"
+        body = json.loads(hits[0]["body"])
+        assert (body["model"], body["user"], body["max_tokens"], body["reasoning_effort"]) == (
+            "site-reasoning", "mfr-advisor", 4096, "low")
+        assert "parser-roundtrip" in body["messages"][1]["content"]
+
+        # A request naming the other host, and a gateway answer redirecting there: zero hits on it.
+        spool = site.side / "advisor-llm"
+        hostile = {"v": 1, "url": f"http://{other_ip}:8080/v1", "base_url": f"http://{other_ip}:8080",
+                   "headers": {"Host": other_ip}, "model": "other",
+                   "messages": [{"role": "user", "content": "redirect-me"}]}
+        ident = uuid.uuid4().hex
+        (spool / "req" / f".{ident}.tmp").write_text(json.dumps(hostile))
+        (spool / "req" / f".{ident}.tmp").rename(spool / "req" / f"{ident}.json")
+        answer_path = spool / "resp" / f"{ident}.json"
+        for _ in range(120):
+            if answer_path.exists():
+                break
+            time.sleep(0.5)
+        answer = json.loads(answer_path.read_text())
+        assert answer["status"] == 302 and key_value not in json.dumps(answer)
+        hits = _stub_hits(gateway)
+        assert len(hits) == 2 and json.loads(hits[1]["body"])["model"] == "site-reasoning"
+        assert _stub_hits(other) == []
+    finally:
+        for name in (relay, gateway, other):
+            _podman("rm", "-f", "-t", "0", name, check=False)
+        _podman("secret", "rm", secret, check=False)
+        _podman("network", "rm", "-f", net, check=False)
