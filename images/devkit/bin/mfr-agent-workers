@@ -1516,7 +1516,8 @@ def collect_mr_rows(cwd: Path | None) -> list[dict] | None:
 
 def collect_draft_pushed(name: str, repo: Path | None, tree: Path | None, local_head: str | None,
                          meta: dict, mr_rows: list[dict] | None) -> tuple[str, str]:
-    """(draft, pushed) for one build worker: draft is yes|no; pushed is yes|behind|none."""
+    """(draft, pushed) for one build worker: draft is yes|no|unknown; pushed is yes|behind|none|unknown (unknown:
+    neither the broker nor a recorded fact could be read, so "no" or "none" would state what was never read)."""
     branch = f"agents/{name}"
     matching = [r for r in (mr_rows or ()) if r.get("branch") == branch]
     opened = [r for r in matching if r.get("state") in (None, "opened")]
@@ -1530,7 +1531,7 @@ def collect_draft_pushed(name: str, repo: Path | None, tree: Path | None, local_
     elif ledger_has_mr_draft(name):
         draft = "yes"
     else:
-        draft = "no"
+        draft = "unknown"
 
     pushed_sha: str | None = None
     if row is not None and isinstance(row.get("sha"), str) and COMMIT.fullmatch(row["sha"]):
@@ -1542,7 +1543,9 @@ def collect_draft_pushed(name: str, repo: Path | None, tree: Path | None, local_
                                f"refs/remotes/origin/{branch}^{{commit}}")
             if tracking and COMMIT.fullmatch(tracking):
                 pushed_sha = tracking
-    if local_head is None or pushed_sha is None:
+    if local_head is None or (pushed_sha is None and mr_rows is None):
+        pushed = "unknown"
+    elif pushed_sha is None:
         pushed = "none"
     elif pushed_sha == local_head:
         pushed = "yes"
@@ -1791,6 +1794,9 @@ def forward_verify_review(args: argparse.Namespace) -> int:
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=hc_env(), check=False)
     sys.stdout.write(done.stdout)
     sys.stderr.write(done.stderr)
+    # 0 and 1 are verdicts only with the verdict line: hc's own failure must not read as a confirmed block.
+    if done.returncode in (0, 1) and not re.search(r"^reviewer=\S+ .* blocking=(?:yes|no)\b", done.stdout, re.MULTILINE):
+        raise Refused("verify-review gave no verdict line in the workers' container")
     return done.returncode
 
 

@@ -79,14 +79,16 @@ Overlap is not a failure: it marks two drafts that will conflict, so a person cl
 `--worktrees`, each worker's `collect` line reports four mechanical facts between `retries=` and
 `notes=`:
 
-- `draft=yes|no` (`n/a` for review workers): whether an open draft MR exists in the broker (or
-  recorded in meta/ledger when offline);
-- `pushed=yes|behind|none` (`n/a` for review workers): whether the pushed commit equals local
+- `draft=yes|no|unknown` (`n/a` for review workers): whether an open MR for the worker's branch
+  exists in the broker (`mfr-gitlab mr-list --state all`), else a completed `mfr-gitlab mr-draft`
+  in its ledger; `unknown` when neither can be read;
+- `pushed=yes|behind|none|unknown` (`n/a` for review workers): whether the pushed commit equals local
   `HEAD` (`yes`), lags local `HEAD` (`behind`, catching stranded amends), or has not been pushed
-  (`none`);
+  (`none`); `unknown` when the broker cannot be read and no tracking ref exists;
 - `red_before=yes|no`: whether a `base-test` record with `base_exit` in `{1, 2}` and `exit=0`
   exists in the worker's ledger;
-- `dirty=clean|<count>|unknown`: uncommitted files outside `.scratch/`.
+- `dirty=clean|<count>|unknown`: uncommitted files outside `.scratch/` (`unknown` in the controller,
+  where git refuses the workers' repositories).
 
 At the end of `collect` (before the summary line), `mfr-agent-workers` invokes `mfr-notes digest`
 once (via `MFR_NOTES_BIN`, failing gracefully if `mfr-notes` lacks `digest` or the notes directory

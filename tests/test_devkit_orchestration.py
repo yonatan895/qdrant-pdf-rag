@@ -542,7 +542,7 @@ def test_verify_review_from_the_controller_runs_in_the_workers_container(workers
     ctx = workers_repo
     ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
     hc = ctx["tmp"] / "hc-fwd"
-    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\necho "reviewer=w-rev candidate=w-cand"\nexit 1\n')
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\necho "reviewer=w-rev candidate=w-cand head={"a" * 40} verdict=block blocking=yes"\nexit 1\n')
     hc.chmod(0o755)
     ctx["env"]["MFR_HC_BIN"] = str(hc)
     # A test that ran here would need mfr-test: none is given, so only the forward can answer.
@@ -648,3 +648,64 @@ def test_supervise_without_a_recorded_base_records_no_refusal(tmp_path):
         cwd=repo, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     assert not (ledgers / "w-x.jsonl").exists()
+
+
+def test_verify_review_with_the_real_mfr_test_blocks_only_on_a_failing_evidence_test(workers_repo):
+    ctx = workers_repo
+    repo = ctx["repo"]
+    (repo / "src").mkdir()
+    (repo / "src/app.py").write_text("def kit_clean():\n    return False\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    (ctx["tmp"] / "cand.md").write_text("TITLE: Rule\n\nWHERE:\n- src/app.py\n")
+    ctx["tasks"].write_text("cand\t@cand.md\nrev\tReview w-cand\n")
+    assert _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"])).returncode == 0
+    # The reviewer's role comes from its meta record; this one is started as a reviewer.
+    rev_tasks = ctx["tmp"] / "rev.txt"
+    rev_tasks.write_text("rv\tReview w-cand\n")
+    assert _workers(ctx, "start", "--repo", str(repo), "--tasks", str(rev_tasks), "--role", "review").returncode == 0
+    rev_tree = ctx["tmp"] / "agent-worktrees/w-rv"
+    (rev_tree / "tests/review_evidence").mkdir(parents=True)
+    ev_path = "tests/review_evidence/test_clean.py"
+    (rev_tree / ev_path).write_text("from src.app import kit_clean\n\n\ndef test_clean():\n    assert kit_clean()\n")
+    (rev_tree / ".scratch").mkdir(exist_ok=True)
+    (rev_tree / ".scratch/verdict.json").write_text(json.dumps({
+        "verdict": "block", "finding": "kit_clean leaves the directory", "evidence_test": ev_path}))
+    ctx["env"]["MFR_TEST_BIN"] = str(REPO / "images/devkit/bin/mfr-test")
+    ctx["env"]["MFR_TEST_PYTHON"] = sys.executable
+
+    blocked = _workers(ctx, "verify-review", "--repo", str(repo), "w-rv", "w-cand")
+    assert blocked.returncode == 1, blocked.stdout + blocked.stderr
+    assert "verdict=block blocking=yes" in blocked.stdout and " test_exit=1" in blocked.stdout
+
+    cand_tree = ctx["tmp"] / "agent-worktrees/w-cand"
+    (cand_tree / "src/app.py").write_text("def kit_clean():\n    return True\n")
+    _git(cand_tree, "add", "src/app.py")
+    _git(cand_tree, "-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "fix")
+    cleared = _workers(ctx, "verify-review", "--repo", str(repo), "w-rv", "w-cand")
+    assert cleared.returncode == 0, cleared.stdout + cleared.stderr
+    assert "blocking=no reason=evidence-passed" in cleared.stdout and " test_exit=0" in cleared.stdout
+
+
+def test_verify_review_forward_without_a_verdict_line_is_no_block(workers_repo):
+    ctx = workers_repo
+    ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
+    hc = ctx["tmp"] / "hc-down"
+    hc.write_text("#!/bin/sh\necho 'hc: no such core' >&2\nexit 1\n")
+    hc.chmod(0o755)
+    ctx["env"]["MFR_HC_BIN"] = str(hc)
+    done = _workers(ctx, "verify-review", "--repo", "/work/repo", "w-rev", "w-cand")
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "gave no verdict line" in done.stderr
+
+
+def test_collect_facts_read_unknown_when_neither_broker_nor_record_answers(workers_repo):
+    ctx = workers_repo
+    ctx["env"]["MFR_WORKERS_LEDGER_DIR"] = str(ctx["tmp"] / "no-ledgers")
+    ctx["env"]["MFR_GITLAB_BIN"] = str(ctx["tmp"] / "no-such-mfr-gitlab")
+    ctx["tasks"].write_text("one\tWrite A\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                    "--repo", str(ctx["repo"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert " draft=unknown pushed=unknown red_before=no dirty=clean " in done.stdout.splitlines()[0], done.stdout
