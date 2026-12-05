@@ -1,7 +1,7 @@
 """The agent tools' defects the robustness inventory reproduced, each pinned as the property the docs
 promise, xfail(strict=True) with the defect in words (docs/agents-vm.md: paced starts, worker time limit,
 retention and disk, advisor, test runs). Host-run: the unit lane refuses any xfail, so the pins wait here,
-beside the stress rows in tests/test_devkit_kit.py whose helpers they share; a fix moves its row into that
+beside the stress rows in tests/test_devkit_concurrency_stress.py whose helpers they share; a fix moves its row into that
 suite without the marker.
 
     mfr-pytest <worktree> tests/agents_robustness_pins_contracts.py
@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from tests import test_devkit_kit as kit
-from tests.test_devkit_kit import (
+from tests import helpers_devkit_kit as kit
+from tests.helpers_devkit_kit import (
     ADVISOR_BIN,
     EMIT_LOOP,
     NOTES_BIN,
@@ -33,7 +33,7 @@ from tests.test_devkit_kit import (
     _wait_for,
 )
 
-# The fixtures the pinned rows share with tests/test_devkit_kit.py.
+# The fixtures the pinned rows share with tests/helpers_devkit_kit.py.
 pruning, swarm = kit.pruning, kit.swarm
 
 

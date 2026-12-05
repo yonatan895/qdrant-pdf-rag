@@ -1,6 +1,6 @@
 """The kit's shell permission profile as a table: command, expected decision, and what decides it.
 
-One source for two proofs. test_devkit_kit.py evaluates every row decided by a single rule (`RULE`)
+One source for two proofs. test_devkit_agent_tools.py evaluates every row decided by a single rule (`RULE`)
 against images/devkit/agents/opencode.json with a port of OpenCode's matcher (`decide`), in CI.
 opencode_shell_permission_contracts.py (host-run) issues every row, of every kind, as a shell tool call
 of the pinned binary and reads the decision back, which also proves the port.
@@ -11,7 +11,7 @@ text (an env prefix or an absolute path is part of it); a pattern's `*` matches 
 and slashes, and a trailing " *" is optional; the last matching rule wins; any denied part denies the
 call, and any unanswered ask rejects it in a headless run. Only the `cd` family's operands (and the
 tool's `workdir`) are resolved and checked under `external_directory`. Because a `*` spans words, no
-allow has a `*` before a later word (test_devkit_kit.py checks it): `git -C * log*` would match a line
+allow has a `*` before a later word (test_devkit_agent_tools.py checks it): `git -C * log*` would match a line
 that runs any git subcommand and ends in log. Owner doc:
 docs/agents-vm.md#required-settings (setting 4).
 """

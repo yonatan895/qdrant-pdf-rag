@@ -1,7 +1,7 @@
 """Trace conformance of the real advisor, relay and acknowledgement against the notes
 model (tests/specs/agent_notes.py; recorder: tests/specs/agents_conformance.py).
 
-The real `Advisor.check` runs on the advisor world of tests/test_devkit_kit.py with its
+The real `Advisor.check` runs on the advisor world of tests/helpers_devkit_kit.py with its
 candidates fixed (two notes, each citing one shell call of the ledger; the checks
 that produce candidates are not the subject); `mfr-notes relay` and `ack` run
 in-process against a fake hc whose controller terminal the test makes busy or
@@ -28,9 +28,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers_devkit_kit import NOTES_BIN, AdvisorWorld, adv
 from tests.specs import agent_notes as model
 from tests.specs.agents_conformance import Conformance, Disagreement
-from tests.test_devkit_kit import NOTES_BIN, AdvisorWorld, adv
 
 # The checked configuration with room for the scenarios' environment moves.
 CONFIG = replace(model.CONFIGS["core"], name="conformance", env_budget=4, witnesses=())

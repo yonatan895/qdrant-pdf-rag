@@ -11,10 +11,11 @@ whole, and the pruned w-idle starts again.
 
 import json
 import os
+import shutil
 
 import pytest
 
-from tests import test_devkit_kit as kit
+from tests import helpers_devkit_kit as kit
 
 pruning, workers_repo = kit.pruning, kit.workers_repo  # fixtures
 
@@ -36,7 +37,7 @@ def _arm(ctx, k: int) -> None:
     shims.mkdir()
     count = tmp / "calls"
     env = ctx["env"]
-    real = {"git": kit.shutil.which("git"), "mfr-opencode": str(tmp / "mfr-opencode"), "mfr-notes": str(tmp / "mfr-notes")}
+    real = {"git": shutil.which("git"), "mfr-opencode": str(tmp / "mfr-opencode"), "mfr-notes": str(tmp / "mfr-notes")}
     for name, path in real.items():
         (shims / name).write_text(CRASH_AT.format(count=count, k=k, real=path))
         (shims / name).chmod(0o755)

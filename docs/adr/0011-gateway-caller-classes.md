@@ -40,7 +40,7 @@
   - Site topology, as the maintainer states it (2026-11-13): one product
     namespace; a separate CI namespace that holds the GitLab runners and a
     dev pod (ADR-0009 §2); and the agents VM, a Linux VM outside OpenShift
-    ([agents-vm](../agents-vm.md#accounts)).
+    ([agents-vm](../agents-vm/setup-and-viewer.md#accounts)).
   - The maintainer accepted ADR-0009 on 2026-11-13 (its status change is
     pending merge). Its follow-up F6 (gap release build and signing) is not started
     and is now raised in priority.
@@ -145,10 +145,10 @@ Developer role), held on the agents VM by its GitLab broker container.
 | z/OS | Existing: ADR-0003. Off and unwired. **This ADR:** its shared credential does not qualify; see "Shared credentials" | **This ADR:** none |
 | Splunk | Existing: ADR-0010 TD5 and TD7, named exception E1 | **This ADR:** none for production indexes. A scoped view of the product's own logs: **open (b)** |
 | Trace and metrics backend | Existing: none for users. Operators reach the console by port-forward with cluster RBAC (ADR-0006) | **This ADR:** read-only, through the telemetry gateway (D3), after its record and the ADR-0006 amendment. Their own dev stack's backend: direct |
-| GitLab | Existing: ADR-0010 TD4, the user's own `read_api` token | Existing: the project's own repository with a Developer-role project token, held only by the VM's GitLab broker container: `agents/*` branches fast-forward only, draft merge requests, and a fixed table of read-only API calls ([agents-vm](../agents-vm.md#gitlab-broker)). **This ADR:** no other project |
+| GitLab | Existing: ADR-0010 TD4, the user's own `read_api` token | Existing: the project's own repository with a Developer-role project token, held only by the VM's GitLab broker container: `agents/*` branches fast-forward only, draft merge requests, and a fixed table of read-only API calls ([agents-vm](../agents-vm/gitlab-broker.md#gitlab-broker)). **This ADR:** no other project |
 | Mail | Existing: ADR-0010 TD1, a separate Team model; not approved, needs its own decision | **This ADR:** none |
 | Feedback store | Existing: ADR-0005, the agent's answer-record and rating writes; no read path for users | **This ADR:** rated-case export files only, no live query: the single exception of D1. Needs the improvement loop's ADR-0005 amendment first |
-| Model gateway | Existing: per-leg keys, the agent's (AGENTS.md) and Open WebUI's own (ADR-0010 TD3). Not a data source | Existing: their own dev key ([agents-vm](../agents-vm.md#required-settings)). It carries replayed case text (D1), and, when the advisor's model stage is on, the workers' changed hunks, briefs, command table and the standing decisions, the same class of content. The advisor's model relay (`mfr-advisor-llm`) sends them: it alone holds the key and a network, mounts no worker files, and posts only to the configured gateway; the advisor that parses worker files has neither key nor network. Its key is the Podman secret `MFR_VM_ADVISOR_LLM_SECRET` names: today the same dev key (no second key is issued); a per-leg key for review traffic is that one site line ([advisor](../agents-vm.md#advisor)) |
+| Model gateway | Existing: per-leg keys, the agent's (AGENTS.md) and Open WebUI's own (ADR-0010 TD3). Not a data source | Existing: their own dev key ([agents-vm](../agents-vm/kit-and-settings.md#required-settings)). It carries replayed case text (D1), and, when the advisor's model stage is on, the workers' changed hunks, briefs, command table and the standing decisions, the same class of content. The advisor's model relay (`mfr-advisor-llm`) sends them: it alone holds the key and a network, mounts no worker files, and posts only to the configured gateway; the advisor that parses worker files has neither key nor network. Its key is the Podman secret `MFR_VM_ADVISOR_LLM_SECRET` names: today the same dev key (no second key is issued); a per-leg key for review traffic is that one site line ([advisor](../agents-vm/advisor.md#advisor)) |
 
 How the agent class's identity is issued is **open (a)**.
 

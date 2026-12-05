@@ -267,7 +267,7 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
     after about 90 days and is rotated.
   - `mfr-dev-litellm`, the coding agents' own LiteLLM key (below).
 
-  **Agents VM (amended 2026-12-04).** The [agents VM](../agents-vm.md#gitlab-broker)
+  **Agents VM (amended 2026-12-04).** The [agents VM](../agents-vm/gitlab-broker.md#gitlab-broker)
   holds a project access token of the same kind: bot user, Developer role, scopes
   `read_repository`, `write_repository` and `read_api`, never `api`. It is held by
   the broker container `mfr-gitlab-broker` alone, never by the container where agent
@@ -752,7 +752,7 @@ refreshed with each kit (Q9).
     config whose managed policies let OpenCode's server load plugins only from the
     root-owned `/etc/opencode/plugins/` and start no MCP server; the controller TUI,
     whose own plugin loader has no policy, starts in a root-owned empty directory
-    ([agents VM](../agents-vm.md#controller-plugins)).
+    ([agents VM](../agents-vm/controller.md#controller-plugins)).
 
   It runs under `restricted-v2` with an arbitrary non-root UID. The
   checkout's own source is used in place, so development installs no
@@ -902,7 +902,7 @@ record publishes both. The operator types `$Kit` (the kit directory) and
 `$Anchor` (the 16 hex carried separately), then pastes these three lines into
 Windows PowerShell 5.1 and continues only on the `PASS:` line. This copy is
 authoritative; the copy in `docs/runbooks/devkit-windows.md` must be
-byte-identical (`tests/test_devkit_kit.py`).
+byte-identical (`tests/test_devkit_pack_install.py`).
 
 <!-- devkit-anchor-bootstrap -->
 ```powershell

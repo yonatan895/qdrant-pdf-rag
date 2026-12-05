@@ -2,7 +2,7 @@
 recorder: tests/specs/agents_conformance.py).
 
 The real `mfr-agent-workers` runs as a child process on a world built like the pruning fixture of
-tests/test_devkit_kit.py: a repository with worker worktrees, a bare repository standing in for GitLab
+tests/helpers_devkit_kit.py: a repository with worker worktrees, a bare repository standing in for GitLab
 behind a fake `mfr-gitlab`, a stateful fake hc (terminals live, ended or removed), a fake
 `mfr-opencode` deleting sessions from a real SQLite database, a fake `mfr-notes`, and `os.statvfs`
 answering what the test set. The child's prelude reads the script's source (optionally with one
@@ -39,9 +39,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers_devkit_kit import FAKE_GITLAB, REPO
 from tests.specs import agent_prune as model
 from tests.specs.agents_conformance import Conformance, Disagreement
-from tests.test_devkit_kit import FAKE_GITLAB, REPO
 
 SCRIPT = REPO / "images/devkit/bin/mfr-agent-workers"
 OLD = "2026-11-24T00:00:00Z"  # the started stamp of every built worker (older than the age)
