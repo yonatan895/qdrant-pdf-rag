@@ -12,7 +12,10 @@ on:
       - scripts/airgap/image_manifest.py
       - scripts/tools/oras-pin.txt
       - scripts/tools/oras-windows-pin.txt
+      - scripts/tools/herdr-core-windows-pin.txt
+      - scripts/tools/herdr-app-windows-pin.txt
       - docs/runbooks/devkit-windows.md
+      - docs/runbooks/agents-vm-windows.md
       - docs/adr/0009-gap-fork.md
       - deploy/workspace/bastion.template.yaml
       - images/devkit/bin/**

@@ -1737,8 +1737,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "maintainer decision 2026-12-04, working session: \"I approve the digest\" (kit digest 13f1b4c3: ripgrep, fd, ast-grep and uv added, jq dropped)",
-      "approved_digest": "13f1b4c3da13f74f0d53b70befdd5c78d68d46525059486e074a150f24b6ceca"
+      "approval_ref": "maintainer decision 2026-12-05, working session: \"Approve all four\" (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and herdr-app 0.1.20 for Windows added)",
+      "approved_digest": "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
     },
     "components": [
       {

@@ -601,11 +601,12 @@ AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libd
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force: the maintainer's decision of 2026-12-04 after the herdr-core
-# 0.1.22 and OpenCode 2.4.4 pins; earlier kit approvals are superseded.
-KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-04, working session: \"I approve the digest\""
-                          " (kit digest 13f1b4c3: ripgrep, fd, ast-grep and uv added, jq dropped)")
-APPROVED_KIT_DIGEST = "13f1b4c3da13f74f0d53b70befdd5c78d68d46525059486e074a150f24b6ceca"
+# The kit scope approval in force: the maintainer's decision of 2026-12-05 after the agents-VM
+# scripts and the Windows herdr-core/herdr-app pins joined the kit; earlier kit approvals are superseded.
+KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-05, working session: \"Approve all four\""
+                          " (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and"
+                          " herdr-app 0.1.20 for Windows added)")
+APPROVED_KIT_DIGEST = "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
 
 
 def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest():
