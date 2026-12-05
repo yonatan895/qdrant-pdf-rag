@@ -1398,8 +1398,9 @@ def test_the_worker_habits_name_only_forms_the_shell_profile_allows():
         assert decide(shell, command) == "allow", command
     assert decide(shell, "MFR_TEST_LIMIT_S=900 mfr-test tests/test_x.py") == "ask"
     for command in ("git stash push -- src/x.py", "git commit --amend --no-edit", "git commit -a --amend",
-                    "git reset --soft HEAD~1", "git rebase -i HEAD~2", "sleep 600"):
-        assert decide(shell, command) in ("deny", "ask"), command
+                    "git reset --soft HEAD~1", "git rebase -i HEAD~2"):
+        assert decide(shell, command) == "deny", command
+    assert decide(shell, "sleep 600") == "ask"
 
 
 def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_directory():
