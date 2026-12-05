@@ -145,6 +145,29 @@ SHELL_CHAIN = re.compile(r"[;&|`$<>()\n]")
 # A review-only worker (mfr-agent-workers start --role review): meta "role": "review", or a ROLE line.
 ROLE_LINE = re.compile(r'\W*role["*_ ]*:\s*"?review"?[,}\s]*', re.IGNORECASE)
 DOC_PATH = re.compile(r"(?:^docs/|\.md$)")
+# Built-in C1 detectors for standing decisions of three families, used when the decision has no check:
+# hint. A decision belongs to a family by its words; each detector reads added lines of base..head only.
+FAMILY_CITATIONS = re.compile(r"\b(?:issue|PR)s?\b.{0,80}\bcit(?:e|es|ing|ations?)\b|\bcit(?:e|es|ing|ations?)\b"
+                              r".{0,80}\b(?:issue|PR)s?\b", re.IGNORECASE | re.DOTALL)
+FAMILY_CONSOLE = re.compile(r"\bconsole\b.{0,120}\b(?:not used|retire\w*)|\bretire\w*.{0,120}\bconsole\b",
+                            re.IGNORECASE | re.DOTALL)
+FAMILY_COLAB = re.compile(r"\bcolab\b.{0,120}\bretire\w*|\bretire\w*.{0,120}\bcolab\b", re.IGNORECASE | re.DOTALL)
+FAMILY_MESSAGES = re.compile(r"\b(?:error|log) messages?\b.{0,160}\b(?:byte-identical|unchanged|stay)",
+                             re.IGNORECASE | re.DOTALL)
+# The citation rule of tests/test_hygiene.py, and the spans it does not count.
+CITATION = re.compile(r"(?<![&{\w])#\d{3,5}(?!\w)|(?<=\w)#\d{3,5}(?!\w)|\b(?:issues|pull)/\d+"
+                      r"|\b[Ii]ssues? \d+|\bPRs? \d+")
+NOT_CITATION = (re.compile(r"refs/pull/\d+/merge"),
+                re.compile(r"\bprojects/(?:\d+|[\w.-]+(?:%2F[\w.-]+)+)/issues/\d+"),
+                re.compile(r"\brepos/[\w.-]+/[\w.-]+/issues/\d+"),
+                re.compile(r"--[\w-]+:\s*#[0-9A-Fa-f]{3,8}\b"),
+                re.compile(r"#\d+-[a-z][\w-]*"))
+CITATION_EXEMPT = re.compile(r"^docs/records/")  # dated records keep the references they were written with
+CONSOLE_PATH = re.compile(r"(?:^|/)webui/|(?:^|/)[^/]*console[^/]*$")
+COLAB_PATH = re.compile(r"colab", re.IGNORECASE)
+MESSAGE_CALL = re.compile(r"\b(?:HTTPException|JSONResponse)\s*\(|\braise\s+[\w.]+\s*\("
+                          r"|\b(?:logger|logging|log|LOG|LOGGER)\.(?:debug|info|warning|warn|error|exception|critical)\s*\(")
+STRING_LITERAL = re.compile(r"""[rRbBfFuU]{0,2}("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
 DECISION = re.compile(r"- (\d{4}-\d{2}-\d{2}) +(\S.*)")
 CHECK_LINE = re.compile(r"  check: added=(.+)")
 TEST_PATH = re.compile(r"(?:^|/)(?:tests?/|test_[^/]*\.py$|[^/]*_test\.py$)")
@@ -893,6 +916,59 @@ def in_scope(path: str, patterns: list[str]) -> bool:
     return False
 
 
+def _message_literals(lines: dict[int, str]) -> dict[int, tuple[str, set[str]]]:
+    """(the call, its string literals) of each line that calls a client-error or log-message constructor."""
+    out = {}
+    for n, text in lines.items():
+        call = MESSAGE_CALL.search(text[:4096])
+        if call:
+            found = {m.group(1)[1:-1] for m in STRING_LITERAL.finditer(text[:4096]) if len(m.group(1)) > 2}
+            if found:
+                out[n] = (re.sub(r"\s+", "", call.group(0)), found)
+    return out
+
+
+def family_hits(repo: Repo, diff: dict, text: str) -> list[dict]:
+    """The added lines at head that a decision of a built-in family forbids: a tracker citation in an
+    artifact (the line not merely moved), an edit to a retired surface (the console's webui/ routes or
+    console files; Colab paths), or a replaced client-error or log message literal in a modified src/
+    Python file (a literal that only moved is no change). Documentation (docs/, *.md) never counts as
+    a retired-surface touch."""
+    hits: list[dict] = []
+    added: dict[str, dict[int, str]] = diff["added"]
+    removed: dict[str, dict[int, str]] = diff["removed"]
+    if FAMILY_CITATIONS.search(text):
+        for path in sorted(added):
+            if CITATION_EXEMPT.search(path):
+                continue
+            before = set(removed.get(path, {}).values())
+            for n, line in sorted(added[path].items()):
+                spans = [m.span() for m in CITATION.finditer(line[:4096])]
+                allowed = [m.span() for pattern in NOT_CITATION for m in pattern.finditer(line[:4096])]
+                real = [s for s in spans if not any(a[0] <= s[0] and s[1] <= a[1] for a in allowed)]
+                if real and line not in before:
+                    hits.append(file_item(path, n, repo.head))
+    surfaces = ([CONSOLE_PATH] if FAMILY_CONSOLE.search(text) else []) + (
+        [COLAB_PATH] if FAMILY_COLAB.search(text) else [])
+    for path in sorted(added):
+        if surfaces and not DOC_PATH.search(path) and any(p.search(path) for p in surfaces) and added[path]:
+            hits.append(file_item(path, min(added[path]), repo.head))
+    if FAMILY_MESSAGES.search(text):
+        for path in sorted(added):
+            if not (path.startswith("src/") and path.endswith(".py") and diff["names"].get(path) == "M"):
+                continue
+            old = _message_literals(removed.get(path, {}))
+            new = _message_literals(added[path])
+            old_all = set().union(*(found for _, found in old.values()))
+            new_all = set().union(*(found for _, found in new.values()))
+            # A call whose literal is gone (not merely moved) was replaced by an added call of its kind
+            # with a literal the base lacks; a new message of another kind is not a change.
+            replaced = {call for call, found in old.values() if found - new_all}
+            hits += [file_item(path, n, repo.head) for n, (call, found) in sorted(new.items())
+                     if call in replaced and found - old_all]
+    return hits
+
+
 def describes_where(repo: Repo, path: str, patterns: list[str]) -> bool:
     """A documentation file (under docs/ or *.md) whose text at the head names one of the WHERE paths
     (a pattern without a wildcard): an owner document kept current, not scope creep."""
@@ -1048,6 +1124,12 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
                     hits.append(file_item(path, line, repo.head))
         if hits:
             out.append(note("C1", "C1-hint", {"date": decision["date"]}, hits[:4], decision_date=decision["date"]))
+    for decision in parsed:
+        if decision["added"] is None:
+            hits = family_hits(repo, diff, decision["text"])
+            if hits:
+                out.append(note("C1", "C1-hint", {"date": decision["date"]}, hits[:4],
+                                decision_date=decision["date"]))
 
     # C2 stale decisions: started under another file, and has edits.
     started = info.get("meta_decisions")

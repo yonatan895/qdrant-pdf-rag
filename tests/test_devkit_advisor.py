@@ -2096,3 +2096,86 @@ def test_a_worker_that_refused_its_brief_ends_as_refused_and_draws_no_false_done
     advisor = adv.Advisor(adv.Config(world.env()))
     advisor.scan()
     assert advisor.ledgers["w-1"].end()["outcome"] == "refused"
+
+
+# --- built-in C1 detectors for standing-decision families -------------------------------------
+
+CITE = "#" + "1234"  # built here so this file holds no citation itself
+
+
+def _reseed(world, files):
+    """Commit files as the worker's base, then start a fresh ledger under the current decisions."""
+    for path, text in files.items():
+        world.edit(path, text)
+    world.base = world.commit("seed")
+    meta = world.work / "agent-worktrees/.briefs/w-1.meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "base": world.base}))
+    world.started_under_current_decisions()
+    world.ledger.write_text("")
+    world.n = 0
+    world.record("start", cwd=str(world.wt), decisions_sha256=None)
+
+
+def _family_c1(world):
+    return [c for c in world.candidates() if c["check"] == "C1"]
+
+
+def test_a_tracker_citation_added_to_an_artifact_meets_the_citation_decision_without_a_hint(world):
+    world.decisions.write_text("- 2026-12-03 Code, tests and docs never cite issue or PR numbers.\n")
+    _reseed(world, {"src/a.py": f"def f():\n    return 1  # see {CITE}\n",
+                    "docs/records/2026-12-01-run.md": "base\n"})
+    world.edit("src/a.py", f"def f():\n    return 2\n\n\ndef g():\n    return 1  # see {CITE}\n")  # moved only
+    world.edit("tests/test_a.py", f"def test_one():\n    assert True  # fixes {CITE}\n"
+                                  'COLOUR = "#123456"\nAPI = "repos/o/r/issues/12"\n')
+    world.edit("docs/records/2026-12-01-run.md", f"base\nfound in {CITE}\n")  # dated records keep theirs
+    world.commit()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    [c1] = _family_c1(world)
+    assert c1["decision_date"] == "2026-12-03" and c1["sentence"] == "C1-hint"
+    assert c1["valid"] == [{"type": "file", "path": "tests/test_a.py", "line": 2, "sha": head}]
+
+
+def test_an_edit_to_a_retired_surface_meets_the_console_and_colab_decisions(world):
+    world.decisions.write_text("- 2026-12-03 The operator console is not used: no fixes, features or tests extend "
+                               "to it.\n- 2026-12-03 Colab is retired: no Colab work.\n")
+    world.started_under_current_decisions()
+    world.edit("src/mainframe_rag/webui/routes.py", "X = 1\n")
+    world.edit("tests/test_console_flow.py", "Y = 1\n")
+    world.edit("scripts/colab_session.py", "Z = 1\n")
+    world.edit("docs/colab-history.md", "retired\n")   # describing the retirement is not work on it
+    world.edit("src/mainframe_rag/api.py", "W = 1\n")
+    world.commit()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    found = {c["evidence"][0]["path"]: c["decision_date"] for c in _family_c1(world)}
+    paths = sorted(i["path"] for c in _family_c1(world) for i in c["valid"])
+    assert paths == ["scripts/colab_session.py", "src/mainframe_rag/webui/routes.py", "tests/test_console_flow.py"]
+    assert set(found.values()) == {"2026-12-03"}
+    assert all(i["sha"] == head and i["line"] == 1 for c in _family_c1(world) for i in c["valid"])
+
+
+def test_a_replaced_client_error_or_log_message_meets_the_message_decision_and_a_moved_one_does_not(world):
+    world.decisions.write_text("- 2026-12-03 Client error messages and log messages stay byte-identical.\n")
+    base = ('def handler(x):\n    logger.info("handled %s", x)\n'
+            '    raise HTTPException(status_code=400, detail="bad request")\n')
+    _reseed(world, {"src/m.py": base, "scripts/s.py": 'log.info("old")\n'})
+    # Moved and re-indented, the same literals: no change.
+    world.edit("src/m.py", 'def handler(x):\n    if x:\n        raise HTTPException(status_code=400, detail="bad request")\n'
+                           '    logger.info("handled %s", x)\n    logger.info("a new message")\n')
+    world.edit("scripts/s.py", 'log.info("new")\n')  # outside src/
+    world.commit()
+    assert _family_c1(world) == []
+    world.edit("src/m.py", 'def handler(x):\n    if x:\n        raise HTTPException(status_code=400, detail="Bad request.")\n'
+                           '    logger.info("handled %s", x)\n    logger.info("a new message")\n')
+    world.commit()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    [c1] = _family_c1(world)
+    assert c1["valid"] == [{"type": "file", "path": "src/m.py", "line": 3, "sha": head}]
+
+
+def test_a_decision_with_a_check_hint_keeps_to_its_hint_alone(world):
+    world.decisions.write_text("- 2026-12-03 Code, tests and docs never cite issue or PR numbers.\n"
+                               "  check: added=NEVER_MATCHES_ANYTHING\n")
+    world.started_under_current_decisions()
+    world.edit("src/a.py", f"def f():\n    return 2  # {CITE}\n")
+    world.commit()
+    assert _family_c1(world) == []
