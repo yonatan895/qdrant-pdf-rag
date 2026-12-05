@@ -215,7 +215,8 @@ decides each worker that has a meta record from evidence only:
   proves the worker again before it continues from the step it reached; a record of an earlier
   start of a name started again since is marked `abandoned-superseded`. The record is evidence, not authority: only its own name's worktree and branch
   are touched. With the tree still there the fresh verdict is repeated at the recorded HEAD (a
-  forced removal needs `--force` again and gets a new archive); with only the branch left, its
+  forced removal needs `--force` again and gets a new archive; the earlier archive stays, its record
+  marked `abandoned-superseded`); with only the branch left, its
   HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`; a branch
   GitLab no longer answers (deleted after the proof, or the broker cannot be asked) is first
   bundled into the archive, checked the same way, and then removed. A worker

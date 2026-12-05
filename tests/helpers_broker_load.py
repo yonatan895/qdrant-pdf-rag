@@ -458,6 +458,8 @@ class Answer:
 
 
 ANSWER = re.compile(r"mfr-gitlab: (GL0[0-9]{2}) (.*)\n")
+# The one approved addition to a fixed message: a push-budget refusal may name when the next push is free.
+NEXT_PUSH = re.compile(r"; next push slot in [0-9]+ s")
 
 
 def check_answer(answer: Answer, messages: dict[str, str]) -> Answer:
@@ -481,7 +483,10 @@ def check_answer(answer: Answer, messages: dict[str, str]) -> Answer:
         return answer
     answer.code = found.group(1)
     expected_rc = {"GL00": 2, "GL01": 3, "GL02": 4}[answer.code[:4]]
-    if found.group(2) != messages.get(answer.code) or answer.rc != expected_rc or answer.stdout:
+    text, fixed = found.group(2), messages.get(answer.code)
+    if answer.code == "GL021" and fixed is not None and text.startswith(fixed) and NEXT_PUSH.fullmatch(text[len(fixed):]):
+        text = fixed
+    if text != fixed or answer.rc != expected_rc or answer.stdout:
         answer.problems.append(f"not the fixed answer of {answer.code}: rc={answer.rc} {answer.stderr[:200]!r}")
     return answer
 
