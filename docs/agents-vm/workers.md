@@ -342,6 +342,7 @@ repository:
   mfr-test [pytest arguments]                  # python3 -m pytest under 600 s limit (exit 124 on timeout)
   mfr-test --limit <s> [pytest arguments]      # custom limit 1..3600 s (or MFR_TEST_LIMIT_S)
   mfr-test --base [pytest arguments]           # run on recorded base then worktree; logs base-test in ledger
+  mfr-test --base-ref <rev> [pytest arguments] # reviewers: same as --base against <rev> (an ancestor of HEAD)
   # Never pipe mfr-test; run bare mfr-test so exit code and counts are recorded cleanly.
   ```
 
@@ -365,7 +366,8 @@ repository:
   base <12 hex> exit <n>; worktree exit <n>; test files copied <n>`, appends one `base-test`
   record to the worker's [ledger](#follower-plugin) and exits with the worker tree's code, as a
   plain run would, so the advisor's checks read it as a test run on the head. Without a
-  recorded base it exits 2 before any test runs. A red-before is `base_exit` 1 (or 2, a new
+  recorded base it exits 2 before any test runs. A reviewer, whose own brief records no base of the
+  candidate's, passes `--base-ref <rev>` instead; `<rev>` must be an ancestor of `HEAD`, or it exits 2. A red-before is `base_exit` 1 (or 2, a new
   test that cannot import what the fix adds) with `exit` 0. Like every ledger record it is
   written by the worker's uid: a claim the `wip` pipeline rechecks.
 - **The task runner works in every worktree.** `start` gives each worktree whose base holds
