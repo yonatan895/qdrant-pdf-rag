@@ -8141,7 +8141,8 @@ def test_many_acks_and_readers_of_the_notes_keep_the_acks_whole(tmp_path, swarm)
     assert {f"read by {i}" for i in done} <= set(reasons) <= {f"read by {i}" for i in ackers}
     for record in records:
         i = int(record["reason"][8:])
-        assert record == {"id": ids[i % 20], "t": record["t"], "by": "ctl", "reason": f"read by {i}"}
+        assert record == {"id": ids[i % 20], "t": record["t"], "by": "ctl", "action": "acknowledged",
+                          "reason": f"read by {i}"}
         assert (out / f"ack-{i}").read_text() in ("", f"note {ids[i % 20]} acked\n")
     for i in done:
         assert (out / f"ack-{i}").read_text() == f"note {ids[i % 20]} acked\n"
@@ -8408,7 +8409,12 @@ def test_advisor_passes_read_whole_records_while_followers_runs_and_readers_work
     notes = _whole_jsonl(world.notes / "notes.jsonl")
     ids = [n["id"] for n in notes]
     assert len(ids) == len(set(ids)) and [n["check"] for n in notes][:3] == ["C1", "C6", "C3"]
-    assert all(set(n) == {"id", "t", "worker", "check", "decisions_sha256", "text", "evidence", "model"} for n in notes)
+    expected_keys = {
+        "id", "t", "worker", "check", "type", "class", "validated", "prompt", "review", "sentence", "args",
+        "decision_date", "decisions_sha256", "evidence", "model", "head", "repo", "branch", "worker_state",
+        "trigger", "text",
+    }
+    assert all(set(n) == expected_keys for n in notes)
     assert isinstance(json.loads((world.state / "state.json").read_text())["emitted"], dict)
     seen = [line for k in range(4) for line in Path(f"{counts}-{k}").read_text().splitlines()]
     assert seen and all(line.isdecimal() for line in seen), seen
@@ -8480,9 +8486,11 @@ EMIT_LOOP = (
     "adv = importlib.util.module_from_spec(importlib.util.spec_from_loader('mfr_advisor', loader))\n"
     "loader.exec_module(adv)\n"
     "advisor = adv.Advisor(adv.Config())\n"
+    "context = {'head': None, 'repo': None, 'branch': None, 'worker_state': 'running', 'trigger': 'periodic'}\n"
     "for n in range(int(sys.argv[3])):\n"
     "    key = '%016x' % (int(sys.argv[2]) + n) + '0' * 48\n"
-    "    advisor.emit('w-1', key, adv.note('C3', f'note {n}', 'title', 'action', []), [], {}, None, time.time())\n"
+    "    cand = {**adv.note('C3', 'C3-none', {}, []), 'validated': True}\n"
+    "    advisor.emit('w-1', key, cand, [], None, time.time(), context)\n"
     "    time.sleep(0.005)\n")
 # hc as the relay runs it: busy one time in three until the idle file exists, else the line is typed and logged.
 RANDOM_BUSY_HC = """#!/usr/bin/env python3
@@ -8535,8 +8543,8 @@ def test_notes_emitted_relayed_acked_and_listed_at_once_are_each_typed_once(tmp_
     (tmp_path / "idle").touch()
     assert subprocess.run([sys.executable, str(NOTES_BIN), "relay"], env=env, check=False).returncode == 0
     typed = (tmp_path / "typed.log").read_text().splitlines()
-    assert sorted(typed) == sorted(f"[mfr-advisor] note {i} for w-1: /work/.mfr/notes/w-1.md" for i in ids)
-    shown = re.compile(r"[0-9a-f]{16} w-1 C3 (open|acked) Heads up · note \d+")
+    assert sorted(typed) == sorted(f"[mfr-advisor] note {i} for w-1: run mfr-notes show {i}" for i in ids)
+    shown = re.compile(r"[0-9a-f]{16} w-1 C3 (open|acked) validated No test ran although files under src/ or tests/ changed\.")
     for k in range(2):
         rows = (tmp_path / f"list-{k}.out").read_text().splitlines()
         assert rows and all(shown.fullmatch(row) for row in rows), [r for r in rows if not shown.fullmatch(r)][:3]

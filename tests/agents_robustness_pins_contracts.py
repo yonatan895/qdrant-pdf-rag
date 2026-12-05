@@ -161,7 +161,7 @@ def test_relay_types_a_new_note_after_its_state_file_is_torn(tmp_path):
     state.write_text(state.read_text()[:5])  # torn: a full disk, a crash of the writer
     assert subprocess.run([sys.executable, str(NOTES_BIN), "relay"], env=env, check=False).returncode == 0
     typed = (tmp_path / "typed.log").read_text().splitlines() if (tmp_path / "typed.log").exists() else []
-    assert typed == [f"[mfr-advisor] note {'2' * 16} for w-1: /work/.mfr/notes/w-1.md"]
+    assert typed == [f"[mfr-advisor] note {'2' * 16} for w-1: run mfr-notes show {'2' * 16}"]
 
 
 @pytest.mark.xfail(strict=True, reason="a note appended after a torn line (a short write) is glued to it, and both "

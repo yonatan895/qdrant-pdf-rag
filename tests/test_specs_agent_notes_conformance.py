@@ -82,8 +82,9 @@ class World:
         self.env = w.env(MFR_ADVISOR_ACKS=str(self.acks))
         self.kill_at: tuple[str, int] | None = None
         self.calls = {"A": 0, "R": 0}
-        candidates = [adv.note(check, f"headline {check}", "Title", "Act", [item])
-                      for check, item in zip(CHECKS, self.items, strict=True)]
+        sentences = (("C3-stale", {}), ("C7-loop", {"n": 5, "m": 30}))
+        candidates = [adv.note(check, sentence, args, [item])
+                      for check, (sentence, args), item in zip(CHECKS, sentences, self.items, strict=True)]
         monkeypatch.setattr(adv, "run_checks", lambda *args: [dict(c) for c in candidates])
         for name in ("append_line", "write_atomic"):  # the real functions, not an earlier world's wrappers
             monkeypatch.setattr(adv, name, self._after("A", getattr(getattr(adv, name), "__wrapped__", getattr(adv, name))))
