@@ -287,6 +287,78 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "mainframe-rag.gitlabGatewayConfigPath" -}}/etc/mainframe-rag/gitlab-gateway{{- end -}}
+
+{{- define "mainframe-rag.gitlabGatewayEnabled" -}}
+{{- $t := .Values.teamTools | default dict -}}
+{{- $s := $t.gitlab | default dict -}}
+{{- if $s.enabled -}}
+{{- if not .Values.openwebui.enabled -}}
+{{- fail "teamTools.gitlab.enabled=true requires openwebui.enabled=true: the gateway is offered only through an Open WebUI Team model (ADR-0010 TD1)" -}}
+{{- end -}}
+{{- $mode := $s.authMode | default "" -}}
+{{- if not (has $mode (list "oidc" "bearer")) -}}
+{{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
+{{- end -}}
+{{- $model := $t.model | default dict -}}
+{{- $missing := list -}}
+{{- if not $s.secretName }}{{ $missing = append $missing "teamTools.gitlab.secretName" }}{{ end -}}
+{{- if not ($s.config | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.config" }}{{ end -}}
+{{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.caBundle" }}{{ end -}}
+{{- if not ($s.gitlabEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.gitlab.gitlabEgress.cidrs" }}{{ end -}}
+{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.gitlab.idpEgress.cidrs" }}{{ end -}}
+{{- if not ($model.egress | default dict).cidrs }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
+{{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
+{{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
+{{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
+{{- if $missing -}}
+{{- fail (printf "teamTools.gitlab.enabled=true but required inputs are missing: %s. Set them, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)." (join ", " $missing)) -}}
+{{- end -}}
+{{- $shape := list -}}
+{{- if not ($s.gitlabEgress | default dict).port }}{{ $shape = append $shape "teamTools.gitlab.gitlabEgress.port" }}{{ end -}}
+{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).port) }}{{ $shape = append $shape "teamTools.gitlab.idpEgress.port" }}{{ end -}}
+{{- if not ($model.egress | default dict).port }}{{ $shape = append $shape "teamTools.model.egress.port" }}{{ end -}}
+{{- if not ($model.apiKeySecretKey | default "") }}{{ $shape = append $shape "teamTools.model.apiKeySecretKey" }}{{ end -}}
+{{- if $shape -}}
+{{- fail (printf "Team-tool settings must not be empty or null: %s (a null port would open the egress rule to every TCP port)." (join ", " $shape)) -}}
+{{- end -}}
+{{- /* ADR-0010 TD3: the Team model reads Open WebUI's own per-leg key, never the
+shared key or another leg's. */ -}}
+{{- if has ($model.apiKeySecretKey | default "") (compact (list .Values.gateway.apiKeySecretKey "llm-api-key" "embed-api-key" "rerank-api-key" "context-llm-api-key")) -}}
+{{- fail "teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared gateway.apiKeySecretKey or another model leg's key" -}}
+{{- end -}}
+{{- if and .Values.gateway.caConfigMapName (.Values.openwebui.oidc | default dict).caBundle -}}
+{{- fail "teamTools.gitlab.enabled=true with gateway.caConfigMapName: Open WebUI then trusts that complete bundle to reach LiteLLM, so put the IdP CA into it and leave openwebui.oidc.caBundle unset (OPENWEBUI_IDP_CA_FILE)" -}}
+{{- end -}}
+{{- if not (regexMatch "^\\s*(-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\s*)+$" (toString $s.caBundle)) -}}
+{{- fail "teamTools.gitlab.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" -}}
+{{- end -}}
+{{- /* The configuration is the site's file; the chart checks only what ties it
+to this render. The gateway checks the rest at start (exit 2 names the key). */ -}}
+{{- $cfg := fromJson (toString $s.config) -}}
+{{- if or (not (kindIs "map" $cfg)) (hasKey $cfg "Error") -}}
+{{- fail "teamTools.gitlab.config must be one JSON object (the gateway configuration file); the value is not shown" -}}
+{{- end -}}
+{{- if ne (toString $cfg.gateway) "gitlab" -}}
+{{- fail "teamTools.gitlab.config: key gateway must be \"gitlab\"" -}}
+{{- end -}}
+{{- $backend := $cfg.backend | default dict -}}
+{{- if not (kindIs "map" $backend) }}{{ $backend = dict }}{{ end -}}
+{{- if ne (toString $backend.ca_file) (printf "%s/ca-bundle.crt" (include "mainframe-rag.gitlabGatewayConfigPath" .)) -}}
+{{- fail (printf "teamTools.gitlab.config: backend.ca_file must be %s/ca-bundle.crt, where the chart mounts teamTools.gitlab.caBundle" (include "mainframe-rag.gitlabGatewayConfigPath" .)) -}}
+{{- end -}}
+{{- if and (eq $mode "oidc") (not $cfg.auth) -}}
+{{- fail "teamTools.gitlab.config: key auth is required in oidc mode" -}}
+{{- end -}}
+{{- with $cfg.token_exchange -}}
+{{- if ne (toString (. | default dict).client_secret_env) "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" -}}
+{{- fail "teamTools.gitlab.config: token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET (the chart feeds it from the Secret's token-exchange-client-secret)" -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "mainframe-rag.teamGateways" -}}
 {{- $out := list -}}
 {{- if include "mainframe-rag.splunkGatewayEnabled" . -}}
@@ -307,6 +379,27 @@ true
   "config" $s.config
   "caBundle" $s.caBundle
   "backendEgress" $s.splunkEgress
+  "idpEgress" $s.idpEgress
+  "resources" $s.resources) -}}
+{{- end -}}
+{{- if include "mainframe-rag.gitlabGatewayEnabled" . -}}
+{{- $s := .Values.teamTools.gitlab -}}
+{{- $out = append $out (dict
+  "name" "gitlab"
+  "title" "GitLab"
+  "description" "Read-only GitLab projects, merge requests, issues and pipelines (team gateway)"
+  "module" "mainframe_rag.gateways.gitlab"
+  "configPath" (include "mainframe-rag.gitlabGatewayConfigPath" .)
+  "authMode" $s.authMode
+  "authModeEnv" "GITLAB_AUTH_MODE"
+  "tokenEnv" "GITLAB_TOKEN"
+  "tokenKey" "gitlab-token"
+  "bearerEnv" "GITLAB_GATEWAY_BEARER_SECRET"
+  "exchangeEnv" "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
+  "secretName" $s.secretName
+  "config" $s.config
+  "caBundle" $s.caBundle
+  "backendEgress" $s.gitlabEgress
   "idpEgress" $s.idpEgress
   "resources" $s.resources) -}}
 {{- end -}}

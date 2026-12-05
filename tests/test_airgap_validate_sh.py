@@ -2328,6 +2328,96 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
 
 
 
+# ------------------------------------------- GitLab gateway (ADR-0014)
+
+GITLAB_KUBECTL = SPLUNK_KUBECTL.replace("splunk-gw", "gitlab-gw").replace("SG_SECRET", "GG_SECRET")
+
+
+def _gitlab_validate(tree, **env):
+    import base64
+    import json
+
+    _openwebui_tree(tree)
+    config = tree / "site-gitlab-gateway.json"
+    config.write_text(json.dumps({"gateway": "gitlab", "backend": {
+        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
+        "allowed_groups": ["team-example"]}}))
+    ca = tree / "site-gitlab-ca.pem"
+    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
+    write_stub(tree / "bin" / "kubectl", GITLAB_KUBECTL)
+    selected = {
+        **OWUI_OPERATOR_ENV, "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+        "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config),
+        "GITLAB_GATEWAY_CA_FILE": str(ca), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
+    }
+    return _run(tree, selected)
+
+
+def test_validate_reports_the_gitlab_gateway_selection(tree):
+    off = _run(tree, {})
+    assert off.returncode == 0, off.stderr
+    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in off.stdout
+    on = _gitlab_validate(tree)
+    assert on.returncode == 0, on.stderr
+    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
+            "Secret gitlab-gw; reached only from Open WebUI") in on.stdout
+    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in on.stdout
+    assert "IDP_EGRESS" not in on.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET."),
+    ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS."),
+    ({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable"),
+])
+def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
+    r = _gitlab_validate(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    for value in env.values():
+        if value not in ("", "oidc", "false"):
+            assert value not in r.stderr
+
+
+def test_validate_live_verifies_the_gitlab_gateway_secret(tree):
+    r = _gitlab_validate(tree, AIRGAP_DRYRUN="0")
+    assert r.returncode == 0, r.stderr
+    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in r.stdout
+    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"GG_SECRET": "notfound"}, "Secret 'gitlab-gw' not found in namespace"),
+    ({"GG_SECRET": "forbidden"}, "may not read Secret 'gitlab-gw'"),
+    ({"MISSING_KEY": "gitlab-token"}, "required Secret key is missing or empty: gitlab-token"),
+    ({"MISSING_KEY": "bearer-secret"}, "required Secret key is missing or empty: bearer-secret"),
+    ({"MISSING_KEY": "openwebui-llm-api-key"}, "E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs"),
+    ({"BEARER_B64": _b64(b"short-secret-7731")}, "E_GITLAB_GATEWAY_BEARER_SECRET"),
+    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b"\n")}, "E_GITLAB_GATEWAY_BEARER_SECRET"),
+])
+def test_validate_live_gitlab_gateway_secret_problems_fail(tree, env, message):
+    r = _gitlab_validate(tree, AIRGAP_DRYRUN="0", **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    out = r.stdout + r.stderr
+    assert SPLUNK_GOOD_BEARER not in out and "short-secret-7731" not in out
+
+
+def test_validate_live_gitlab_gateway_off_reads_no_gateway_secret(tree):
+    write_stub(tree / "bin" / "kubectl", _kubectl_stub("gitlab-gw", NOT_FOUND))
+    r = _live(tree, GITLAB_GATEWAY_SECRET="gitlab-gw")
+    assert r.returncode == 0, r.stderr
+    assert "GitLab gateway Secret" not in r.stdout
+
+
+
 # ------------------------------------------- read-only z/OS bridge (ADR-0012)
 
 ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set

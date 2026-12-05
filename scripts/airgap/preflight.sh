@@ -57,6 +57,7 @@ preflight_cluster_inputs() {
     check_gateway_ca
     # Before the render: a missing key would otherwise fail later as CreateContainerConfigError.
     require_splunk_gateway_secrets
+    require_gitlab_gateway_secrets
     require_zos_read_secrets
     mkdir -p "$1"
     if [ "$AGENT_ROUTE" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then

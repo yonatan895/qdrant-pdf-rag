@@ -136,7 +136,7 @@ claims other than `sub`, headers and request content are never logged.
 
 ```text
 Contract / scope: what every team-tool gateway process does around its tools
-Status: implemented with evidence (runtime; gateways below; chart and Open WebUI registration for the Splunk gateway only: deploy.md#splunk-gateway-deploy, default off)
+Status: implemented with evidence (runtime; gateways below; chart and Open WebUI registration per gateway, each default off: deploy.md#splunk-gateway-deploy, deploy.md#gitlab-gateway-deploy)
 Source of authority: ADR-0010
 Decision owner: src/mainframe_rag/gateways/common.py (create_gateway_app, render_untrusted, UserLimiter, UpstreamClient, load_config)
 Inputs and identities: the verified Principal (caller verification above); GATEWAY_CONFIG_FILE; Secret-fed env vars
@@ -321,7 +321,7 @@ always mounted.
 
 ```text
 Contract / scope: the read-only GitLab gateway process
-Status: implemented with evidence (process and tools; no chart, NetworkPolicy or Open WebUI registration yet)
+Status: implemented with evidence (process, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#gitlab-gateway-deploy, default off; site checks pending
 Source of authority: ADR-0010 (TD2, TD3, TD6), ADR-0014 (E4, B1; proposed, approved in session 2026-11-21)
 Decision owner: src/mainframe_rag/gateways/gitlab.py (build_gateway, check_token_scopes, GitLabTools, GitLabBackend)
 Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); GITLAB_TOKEN; GITLAB_AUTH_MODE; GITLAB_GATEWAY_BEARER_SECRET (bearer mode)

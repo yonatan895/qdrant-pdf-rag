@@ -2274,6 +2274,242 @@ def test_team_tools_timeout_defaults_are_the_gateways_own():
     assert splunk.LIMIT_DEFAULTS["tool_timeout_s"] == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
 
 
+# --------------------------------------- Team tools: GitLab gateway (ADR-0014)
+
+GITLAB_CA_MOUNT = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
+
+
+def _gitlab_doc(**top) -> dict:
+    doc = {"gateway": "gitlab",
+           "backend": {"base_url": "https://gitlab.example.test", "ca_file": GITLAB_CA_MOUNT,
+                       "allowed_groups": ["team-" + PRIVATE_MARKER]}}
+    doc.update(top)
+    return doc
+
+
+def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca: str | bytes | None = None,
+                splunk: bool = False, **env) -> tuple[Path, Path]:
+    """Open WebUI on plus an enabled bearer-mode GitLab gateway (and the Splunk one when
+    `splunk`); env overrides (None unsets)."""
+    if splunk:
+        _splunk_env(monkeypatch, tmp_path)
+    else:
+        _owui_env(monkeypatch, tmp_path)
+    config_file, ca_file = tmp_path / "gitlab-gateway.json", tmp_path / "gitlab-ca.pem"
+    raw = config if isinstance(config, bytes) else json.dumps(_gitlab_doc() if config is None else config).encode()
+    config_file.write_bytes(raw)
+    if ca is None:
+        ca = _real_ca(tmp_path, "gitlab-ca")[0]
+    ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
+    selected = {
+        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+        "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config_file),
+        "GITLAB_GATEWAY_CA_FILE": str(ca_file), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys", **env,
+    }
+    for key, value in selected.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    return config_file, ca_file
+
+
+_GITLAB_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
+
+
+def test_gitlab_gateway_off_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
+    """An explicit false with every other GitLab key set (missing files included) writes the same
+    bytes as unset, with the Splunk gateway off and with it on."""
+    gitlab_keys = {
+        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+        "GITLAB_GATEWAY_CONFIG_FILE": str(tmp_path / "absent.json"), "GITLAB_GATEWAY_CA_FILE": str(tmp_path / "absent.pem"),
+        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "GITLAB_GATEWAY_EGRESS_PORT": "443",
+        "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28", "GITLAB_GATEWAY_CPU_REQUEST": "100m",
+        "GITLAB_GATEWAY_MEMORY_LIMIT": "1Gi",
+    }
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    unset = out.read_bytes()
+    for key, value in gitlab_keys.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert out.read_bytes() == unset
+    for key in gitlab_keys:
+        monkeypatch.delenv(key)
+    _splunk_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    splunk_only = out.read_bytes()
+    for key, value in gitlab_keys.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert out.read_bytes() == splunk_only
+
+
+def test_gitlab_gateway_alone_emits_the_exact_block(monkeypatch, mapper_env, tmp_path):
+    config_file, ca_file = _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    values = mapped(mapper_env)
+    assert values["teamTools"] == {
+        "groupId": TEAM_GROUP,
+        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}},
+        "gitlab": {
+            "enabled": True, "authMode": "bearer", "secretName": "gitlab-gw",
+            "config": config_file.read_text(), "caBundle": ca_file.read_text(),
+            "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
+            "idpEgress": {"cidrs": [], "port": 443},
+            "resources": _GITLAB_RESOURCES,
+        },
+    }
+    assert values["models"]["reasoning"]["model"] == "reasoner"
+    assert values["gateway"]["apiKeySecretName"] == "gw-keys"
+
+
+def test_both_gateways_emit_both_blocks_on_one_team_model(monkeypatch, mapper_env, tmp_path):
+    _gitlab_env(monkeypatch, tmp_path, splunk=True, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    team = mapped(mapper_env)["teamTools"]
+    assert list(team) == ["groupId", "model", "splunk", "gitlab"]
+    assert team["splunk"]["secretName"] == "splunk-gw" and team["gitlab"]["secretName"] == "gitlab-gw"
+    assert team["model"] == {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}}
+
+
+def test_gitlab_gateway_oidc_selection_carries_the_idp_egress_ports_and_sizing(monkeypatch, mapper_env, tmp_path):
+    doc = _gitlab_doc(auth={"allowed_groups": ["gitlab-users"]},
+                      token_exchange={"client_secret_env": "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"},
+                      limits={"tool_timeout_s": 45},
+                      backend={**_gitlab_doc()["backend"], "max_job_log_read_s": 40})
+    _gitlab_env(monkeypatch, tmp_path, config=doc, GITLAB_GATEWAY_AUTH_MODE="oidc",
+                GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", GITLAB_GATEWAY_IDP_EGRESS_PORT="8443",
+                GITLAB_GATEWAY_EGRESS_PORT="8443", GITLAB_GATEWAY_CPU_LIMIT="1", GITLAB_GATEWAY_MEMORY_REQUEST="256Mi")
+    gitlab = mapped(mapper_env)["teamTools"]["gitlab"]
+    assert gitlab["authMode"] == "oidc"
+    assert gitlab["idpEgress"] == {"cidrs": ["203.0.113.0/28"], "port": 8443}
+    assert gitlab["gitlabEgress"] == {"cidrs": ["192.0.2.30/32"], "port": 8443}
+    assert gitlab["resources"] == {"requests": {"cpu": "50m", "memory": "256Mi"},
+                                   "limits": {"cpu": "1", "memory": "512Mi"}}
+    monkeypatch.setenv("GITLAB_GATEWAY_AUTH_MODE", "")
+    assert mapped(mapper_env)["teamTools"]["gitlab"]["authMode"] == "oidc"
+
+
+_GL_BACKEND = _gitlab_doc()["backend"]
+_GL_MISSING = "GITLAB_GATEWAY_ENABLED=true (bearer mode) but required inputs are missing: {}. " \
+              "Set them, or keep GITLAB_GATEWAY_ENABLED=false"
+_GL_READ = ("GITLAB_GATEWAY_CONFIG_FILE backend.max_job_log_read_s must be above 0, at most 120 and below "
+            "limits.tool_timeout_s (defaults 20 and 30)")
+
+
+@pytest.mark.parametrize(("env", "config", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, None,
+     "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are reached only through Open WebUI"),
+    ({"GITLAB_GATEWAY_SECRET": None}, None, _GL_MISSING.format("GITLAB_GATEWAY_SECRET")),
+    ({"GITLAB_GATEWAY_CONFIG_FILE": None, "GITLAB_GATEWAY_CA_FILE": None}, None,
+     _GL_MISSING.format("GITLAB_GATEWAY_CONFIG_FILE, GITLAB_GATEWAY_CA_FILE")),
+    ({"GITLAB_GATEWAY_EGRESS_CIDRS": None, "TEAM_MODEL_EGRESS_CIDRS": None}, None,
+     _GL_MISSING.format("GITLAB_GATEWAY_EGRESS_CIDRS, TEAM_MODEL_EGRESS_CIDRS")),
+    ({"LLM_MODEL_REASONING": None, "LLM_BASE_URL": None, "GATEWAY_API_KEY_SECRET": None}, None,
+     _GL_MISSING.format("LLM_MODEL_REASONING, LLM_BASE_URL (or GATEWAY_BASE_URL), GATEWAY_API_KEY_SECRET")),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, _gitlab_doc(auth={"allowed_groups": ["g"]}),
+     ("GITLAB_GATEWAY_ENABLED=true (oidc mode) but required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS. "
+      "Set them, or keep GITLAB_GATEWAY_ENABLED=false")),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, None, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"GITLAB_GATEWAY_SECRET": "GitLab_GW"}, None, "GITLAB_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
+    ({"GITLAB_GATEWAY_EGRESS_CIDRS": "gitlab.example.test"}, None,
+     "GITLAB_GATEWAY_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/33"}, None,
+     "GITLAB_GATEWAY_IDP_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"GITLAB_GATEWAY_EGRESS_PORT": "0"}, None, "GITLAB_GATEWAY_EGRESS_PORT must be a TCP port from 1 to 65535"),
+    ({"GITLAB_GATEWAY_CPU_REQUEST": "600m"}, None,
+     "GITLAB_GATEWAY_CPU_LIMIT must not be below GITLAB_GATEWAY_CPU_REQUEST"),
+    # Shapes are checked while the gateway is off too.
+    ({"GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_EGRESS_PORT": "https"}, None,
+     "GITLAB_GATEWAY_EGRESS_PORT must be a TCP port from 1 to 65535"),
+    ({"GITLAB_GATEWAY_ENABLED": "maybe"}, None, "GITLAB_GATEWAY_ENABLED must be true/false"),
+    ({}, PRIVATE_MARKER.encode(), "GITLAB_GATEWAY_CONFIG_FILE must hold one JSON object with unique, nonempty keys"),
+    ({}, _gitlab_doc(gateway="splunk"), 'GITLAB_GATEWAY_CONFIG_FILE must set "gateway" to "gitlab"'),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "ca_file": "/etc/" + PRIVATE_MARKER}),
+     ("GITLAB_GATEWAY_CONFIG_FILE backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt "
+      "(where the chart mounts GITLAB_GATEWAY_CA_FILE)")),
+    # The gateway itself trusts the system store without ca_file; the chart's mount is the site CA.
+    ({}, _gitlab_doc(backend={k: v for k, v in _GL_BACKEND.items() if k != "ca_file"}),
+     "GITLAB_GATEWAY_CONFIG_FILE backend.ca_file must be"),
+    # The gateway's own start-up rule: reading stops before the call is cancelled.
+    ({}, _gitlab_doc(limits={"tool_timeout_s": 20}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": 30}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": 0}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": 121}, limits={"tool_timeout_s": 200}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": True}), _GL_READ),
+    ({}, _gitlab_doc(limits={"tool_timeout_s": "60"}),
+     "GITLAB_GATEWAY_CONFIG_FILE limits.tool_timeout_s must be a positive number"),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"}, None,
+     'GITLAB_GATEWAY_CONFIG_FILE must have an "auth" object in oidc mode (GITLAB_GATEWAY_AUTH_MODE)'),
+    ({}, _gitlab_doc(token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"}),
+     "GITLAB_GATEWAY_CONFIG_FILE token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"),
+])
+def test_gitlab_gateway_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, config, message):
+    config_file, ca_file = _gitlab_env(monkeypatch, tmp_path, config=config, **env)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert message in r.stderr
+    assert PRIVATE_MARKER not in r.stderr
+    assert str(config_file) not in r.stderr and str(ca_file) not in r.stderr
+    for value in env.values():
+        if value and value not in ("oidc", "false", "true"):
+            assert value not in r.stderr, value
+
+
+def test_gitlab_gateway_private_key_as_ca_is_refused_without_echo(monkeypatch, mapper_env, tmp_path):
+    good, key = _real_ca(tmp_path, "gitlab-ca")
+    _gitlab_env(monkeypatch, tmp_path, ca=good + key)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert ("GITLAB_GATEWAY_CA_FILE must hold only PEM certificates that load "
+            "(-----BEGIN CERTIFICATE----- blocks, no key or other text)") in r.stderr
+    assert "PRIVATE" not in r.stderr and key.splitlines()[1] not in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
+    """Both gateways from airgap.env: each site file reaches its own ConfigMap byte-exact, each
+    Deployment references its own Secret, and Open WebUI lists both tool servers."""
+    ca_text = _real_ca(tmp_path, "gitlab-root")[0]
+    config_file, _ = _gitlab_env(monkeypatch, tmp_path, ca=ca_text, splunk=True, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    data = docs["ConfigMap", "rag-gitlab-gateway"]["data"]
+    assert data["config.json"] == config_file.read_text() and data["ca-bundle.crt"] == ca_text
+    pod = docs["Deployment", "rag-gitlab-gateway"]["spec"]["template"]["spec"]
+    env = {e["name"]: e for e in pod["containers"][0]["env"]}
+    assert env["GITLAB_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "gitlab-gw", "key": "gitlab-token"}
+    assert env["GITLAB_GATEWAY_BEARER_SECRET"]["valueFrom"]["secretKeyRef"] == {
+        "name": "gitlab-gw", "key": "bearer-secret"}
+    assert ("Deployment", "rag-splunk-gateway") in docs
+    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
+    conns = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert [c["info"]["id"] for c in conns] == ["splunk", "gitlab"]
+
+
+def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
+    from scripts.airgap import model_config
+    from scripts.airgap.model_config import SIZING_DEFAULTS
+
+    from mainframe_rag.gateways import common, gitlab
+
+    assert SIZING_DEFAULTS["GITLAB_GATEWAY"] == CHART_VALUES["teamTools"]["gitlab"]["resources"]
+    fields = gitlab.GitLabBackend.__dataclass_fields__
+    assert fields["max_job_log_read_s"].default == model_config.GITLAB_JOB_LOG_READ_DEFAULT
+    assert common.Limits.__dataclass_fields__["tool_timeout_s"].default == model_config.GITLAB_TOOL_TIMEOUT_DEFAULT
+    assert "tool_timeout_s" not in gitlab.LONG_TEXT_LIMIT_DEFAULTS
+    assert "tool_timeout_s" not in gitlab.BEARER_LIMIT_DEFAULTS
+
+
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
 
 ZOS_TRICKY_ALLOWLIST = "SYS1.PARMLIB(IEASYS00), team.a$b.jcl(#run@1),TEAM.NOTES,X.$(MCP)"

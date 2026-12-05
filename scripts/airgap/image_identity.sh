@@ -115,7 +115,7 @@ verify_running_images() {
     for _vp_role in "$@"; do
         # These workloads run the agent image, bound to their own workload.
         _vp_src=$_vp_role
-        case "$_vp_role" in feedback|splunk_gateway|zos_bridge) _vp_src=agent ;; esac
+        case "$_vp_role" in feedback|splunk_gateway|gitlab_gateway|zos_bridge) _vp_src=agent ;; esac
         _vp_upper=$(printf '%s' "$_vp_src" | tr 'a-z' 'A-Z')
         eval "_vp_digest=\${IMAGE_DIGEST_${_vp_upper}:-}"
         [ -n "$_vp_digest" ] || die "internal: no verified digest for $_vp_role"

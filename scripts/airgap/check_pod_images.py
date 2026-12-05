@@ -20,10 +20,11 @@ ROLE_TARGETS = {
     "openwebui": ("Deployment", "rag-openwebui", "openwebui"),
     # Its allow-list proxy sidecar (ADR-0007 E1): same Deployment, own container.
     "openwebui_proxy": ("Deployment", "rag-openwebui", "proxy"),
-    # The feedback service, Splunk gateway and z/OS FTP bridge run the agent
-    # image: same repository and digest as the "agent" role, own workloads.
+    # The feedback service, Splunk and GitLab gateways and z/OS FTP bridge run the
+    # agent image: same repository and digest as the "agent" role, own workloads.
     "feedback": ("StatefulSet", "rag-feedback", "feedback"),
     "splunk_gateway": ("Deployment", "rag-splunk-gateway", "gateway"),
+    "gitlab_gateway": ("Deployment", "rag-gitlab-gateway", "gateway"),
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
 }
 REVISION = "deployment.kubernetes.io/revision"
