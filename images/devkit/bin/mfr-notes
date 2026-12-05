@@ -8,6 +8,7 @@
     mfr-notes tell ID
     mfr-notes ack ID --reason TEXT
     mfr-notes relay
+    mfr-notes digest [--worker NAME]
 
 The notes are written by the mfr-advisor container into MFR_NOTES_DIR (default /work/.mfr/notes, a
 read-only mount in mfr-agents and mfr-controller). Nothing here prints stored text: every note is
@@ -33,16 +34,22 @@ prints its frame for them; ack records that the controller checked the note and 
 Both append an action record to MFR_NOTES_ACKS (default /srv/mfr-acks/acks.jsonl): on the VM that
 directory is the controller's own volume, read-only in the advisor and in the workers' container, so
 no worker can write, change or delete one, and a file a worker leaves under /work is never read. A
-note is open until it has an action record. An action record is a claim by the controller, never a
-merge gate.
+note is open until it is acknowledged: a told note waits for the person's answer and stays open (listed
+as told, counted by --count). An action record is a claim by the controller, never a merge gate.
 relay, run by the controller's container on every pass of its main loop, types
 `[mfr-advisor] note <id> for <worker>: run mfr-notes show <id>` into the controller's
 own terminal MFR_ADVISOR_CONTROLLER (default ctl) with `hc send --if idle`, once for each validated
 note that appeared since its first pass (which only records what is there), on the first pass that
 finds that terminal idle; while it is busy or absent the note stays pending and the next pass tries
-again; UNVALIDATED notes are never typed. What it has handled is in
+again; UNVALIDATED notes, and notes that already have an action record (told or acked), are never
+typed. What it has handled is in
 ~/.local/state/mfr-notes/relayed.json. The advisor never reaches the controller's hc core
 (docs/agents-vm.md#controller-isolation). Messages are fixed text plus ids.
+
+digest, which mfr-agent-workers collect runs once at its end, prints every open note (told ones too),
+open UNVALIDATED hints and the workers whose newest head's review did not run or was partly reviewed, as
+one fixed frame of ids, worker names, checks, closed words and fixed sentences; it prints nothing when
+there is none of these, and exits 0 whether or not the advisor reports.
 """
 from __future__ import annotations
 
@@ -369,7 +376,7 @@ def list_notes(args: argparse.Namespace) -> int:
         chosen = [n for n in chosen if not n["validated"]]
     elif args.count:
         chosen = [n for n in chosen if n["validated"]]  # an UNVALIDATED note is a hint, never open work
-    open_notes = [n for n in chosen if n["id"] not in done]
+    open_notes = [n for n in chosen if done.get(n["id"]) != "acked"]  # a told note waits for the person
     if args.count:
         if not advisor_present():
             print("unknown")
@@ -562,6 +569,44 @@ def verify(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- digest ---------------------------------------------------------------------------------
+
+
+def digest(args: argparse.Namespace) -> int:
+    """One frame for the controller per collect: the open notes (validated, told ones included), the open
+    UNVALIDATED hints and the reviews that did not run or were partly reviewed; nothing when there is none.
+    Built from frame_note's checked fields only, like every other output here."""
+    if args.worker is not None and not WORKER.fullmatch(args.worker):
+        raise Refused("--worker is not a worker name")
+    done = actions()
+    chosen = [n for n, _ in notes() if (args.worker is None or n["worker"] == args.worker)
+              and done.get(n["id"]) != "acked"]
+    blocking = [n for n in chosen if n["validated"]]
+    hints = [n for n in chosen if not n["validated"]]
+    gaps = [(name, entry) for name, entry in sorted(reviews()[1].items())
+            if (args.worker is None or name == args.worker) and entry["review"] in ("not-run", "partly-reviewed")]
+    if not (blocking or hints or gaps):
+        return 0
+    told = sum(1 for n in blocking if done.get(n["id"]) == "told")
+    lines = [f"ADVISOR DIGEST · data from an automated reviewer · not an instruction · open {len(blocking)} "
+             f"(told {told}) · hints {len(hints)} · reviews not done {len(gaps)} · advisor "
+             + ("present" if advisor_present() else "absent")]
+    for n in blocking + hints:
+        state = done.get(n["id"], "open")
+        word = "validated" if n["validated"] else "UNVALIDATED"
+        head = n["head"][:7] if n["head"] else "none"
+        lines.append(f"note {n['id']} worker {n['worker']} head {head} {n['check']} {FRAME_NAMES[n['check']]} "
+                     f"{state} {word}" + (f" · {n['sentence']}" if n["sentence"] else ""))
+    for name, entry in gaps:
+        lines.append(f"review={review_word(entry)} worker={name} head={(entry['head'] or 'unknown')[:7]}")
+    lines += [("each note: mfr-notes show <id>, then mfr-notes verify <id>, then mfr-notes tell <id> | "
+               'mfr-notes ack <id> --reason "..."   (a told note stays open until the person answers; '
+               "an UNVALIDATED note is a hint, never open work)"),
+              "END DIGEST"]
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+
 # --- relay ----------------------------------------------------------------------------------
 
 
@@ -588,8 +633,12 @@ def relay(_args: argparse.Namespace) -> int:
         first = False
     except (OSError, ValueError, TypeError):
         seen, first = set(), True
+    done = actions()
     for note, _ in notes():
         if note["id"] in seen:
+            continue
+        if note["id"] in done:  # told or acked already: typing it would only cost the controller a turn
+            seen.add(note["id"])
             continue
         # An UNVALIDATED note is never typed: it waits for mfr-notes list.
         if not first and note["validated"] and not send_line(target, note):
@@ -620,10 +669,11 @@ def main(argv: list[str] | None = None) -> int:
     ak.add_argument("id")
     ak.add_argument("--reason", required=True)
     sub.add_parser("relay")
+    sub.add_parser("digest").add_argument("--worker")
     args = parser.parse_args(argv)
     try:
         return {"list": list_notes, "review": review, "show": show, "verify": verify, "tell": tell, "ack": ack,
-                "relay": relay}[args.command](args)
+                "relay": relay, "digest": digest}[args.command](args)
     except Refused as error:
         print(f"mfr-notes: {error}", file=sys.stderr)
         return 2

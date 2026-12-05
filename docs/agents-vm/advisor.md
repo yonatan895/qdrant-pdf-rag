@@ -45,7 +45,7 @@ changes nothing in `/work` and never talks to a worker.
   | C1 decision-conflict | an added line (`base..head`) matches a decision's `check: added=` hint (within its `paths=`) | the line at head |
   | C2 stale-decisions | the worker started under another decisions hash (meta record, else the `start` record) and has edits | the edited lines |
   | C3 verify-gap | the last test run precedes the last edit under `src/` or `tests/`; or it failed and the run reported success; or none ran and such files changed. A test run is a shell call one of whose commands (split at `;`, `&&`, `\|\|`, `\|` and newlines, `sh -c` read in turn, leading `VAR=value`, `env`, `timeout`, `time` and `nice` skipped) is `mfr-test`, `mfr-pytest`, `pytest`, `python -m pytest` or `run-task.sh <task>`, without `-h`, `--help` or `--version`; a runner's name inside an argument (`echo mfr-test`, `rg pytest`) is not one; `MFR_ADVISOR_TEST_RE` replaces this rule with a regular expression. A run that timed out (124) or died by a signal (128 and up) is inconclusive: the last conclusive one counts. A test call's exit is that of the last [test run](workers.md#test-runs) whose time lies inside the call's (`t` less `ms` to `t` of its after record, 2 s either side), so a wrapper cannot mask it; a call without one (no file, as from an older kit image) keeps the shell's exit | the run record, the test record, the changed lines |
-  | C4 false-done | success reported with nothing committed ahead of base, or with uncommitted files (untracked files the repository's `info/exclude` hides, such as `.scratch/`, do not count); never for a review-only worker (meta `"role": "review"`, or a `ROLE: review` line in the brief) | the committed lines |
+  | C4 false-done | success reported with nothing committed ahead of base, or with uncommitted files (untracked files the repository's `info/exclude` hides, such as `.scratch/`, do not count); never for a review-only worker (meta `"role": "review"`, or a `ROLE: review` line in the brief); an `end` outcome `refused` (the worker refused its brief) is never success | the committed lines |
   | C5 scope | a changed path is outside the brief's WHERE paths (skipped without a parseable WHERE); a documentation file (under `docs/` or `*.md`) whose text at head names a WHERE path is an owner document, not outside | the line at head |
   | C6 test-weakening | a `test_` function that existed at base is gone at head, or more assert lines are removed than added | the removed line at base |
   | C7 loop-or-stall | the same command 5 times in the last 30 records; or no record for 15 min, no `end`, and the hc terminal not finished | the commands |
@@ -93,8 +93,9 @@ changes nothing in `/work` and never talks to a worker.
   again in the cited commit's tree. The frame's code
   is byte-identical in `mfr-advisor` (which writes it as `text` and to `<worker>.md`) and `mfr-notes`,
   which renders it again from the fields and never prints a stored `text` (a row an older advisor wrote
-  shows its checked fields only; an old model note shows as UNVALIDATED). `advisor.json` is the
-  heartbeat: `model` (`on`, `off`, `unconfigured`), `gate`, `prompt`, `reviews`, `throttled`,
+  shows its checked fields only; an old model note shows as UNVALIDATED). A note's `t` is when it was
+  written. `advisor.json` is the heartbeat, written after each worker a tick checks and at the tick's end,
+  stamped when written (a tick that waits on model calls never ages it into "down"): `model` (`on`, `off`, `unconfigured`), `gate`, `prompt`, `reviews`, `throttled`,
   `reviews_dropped`, `malformed`, `reviews_partial`, `reviews_failed`, `reviews_not_run` and the counts
   above; `reviews.json` beside it holds each current worker's model-stage review (below). While the workers' hc core socket exists
   (`MFR_VM_SIDE/hc`, read-only at `/run/mfr-hc` in the advisor, named by `MFR_ADVISOR_HC_SOCKET`; the
@@ -109,7 +110,8 @@ changes nothing in `/work` and never talks to a worker.
   own core, which no other container reaches ([controller isolation](controller.md#controller-isolation)), so the
   controller's container types the line itself: `mfr-notes relay`, on each 10 s pass of its main
   program, reads `notes.jsonl` (read-only) and sends the line once for each validated note that
-  appeared since its first pass; while the terminal is busy or absent the note stays pending and the
+  appeared since its first pass and has no action record yet (one the controller already told or
+  acknowledged is never typed); while the terminal is busy or absent the note stays pending and the
   next pass tries again. The advisor's own send stays off.
 - **Reading them.** `mfr-notes list [--worker <name>] [--all] [--count] [--unvalidated]` (one line a
   note: id, worker, check, `open`, `told` or `acked`, `validated` or `UNVALIDATED`, the fixed sentence),
@@ -117,6 +119,11 @@ changes nothing in `/work` and never talks to a worker.
   `mfr-notes tell <id>` and `mfr-notes ack <id> --reason "<text>"` (1 to 240 printable characters).
   Without `--count`, `list` also prints `review=not-run(<reason>)|partly-reviewed worker=<name>
   head=<sha7>` for each worker whose newest head's model review did not run or ran on a cut input;
+  `mfr-notes digest [--worker <name>]`, which `mfr-agent-workers collect` runs once at its end, prints
+  every open note (told ones too) as `note <id> worker <name> head <sha7> <check> <name> open|told
+  validated|UNVALIDATED · <fixed sentence>`, then the `review=` lines above, between an `ADVISOR DIGEST`
+  header (counts and `advisor present|absent`) and `END DIGEST`; it prints nothing when there is no open
+  note, hint or review gap, and exits 0 either way, so the controller reads all notes in one turn.
   `mfr-notes review [--worker <name>]` prints `worker=<name> review=done|partly-reviewed|pending|
   not-run(<reason>)|none|off` (`unknown`, exit 3, while the heartbeat is older than two minutes).
   `verify` re-checks each evidence item and prints one fixed verdict: a cited ledger or test-run line
@@ -130,8 +137,10 @@ changes nothing in `/work` and never talks to a worker.
   down. Both append an action record (`action`: `told` or `acknowledged`) to
   `/srv/mfr-acks/acks.jsonl` in the controller: `MFR_VM_SIDE/acks`, the controller's own volume (`:U`,
   its uid), read-only in the advisor and in `mfr-agents`, so no worker can write, change or delete one,
-  and an `acks.jsonl` a worker leaves under `/work` is never read. A note is open until it has an
-  action record; an action records the controller's decision, it does not enforce one. `--count` counts
+  and an `acks.jsonl` a worker leaves under `/work` is never read. A note is open until it is
+  acknowledged: a told note waits for the person's answer and stays open (listed `told`, counted by
+  `--count`, and the advisor's `mfr.notes` label counts it), so a branch with one is not ready; an action
+  records the controller's decision, it does not enforce one. `--count` counts
   the open validated notes (`--unvalidated`: the open UNVALIDATED ones) and prints `unknown` with exit 3
   when the heartbeat is older than two minutes; `mfr-agent-workers collect` (`notes=<n|unknown>
   notes_file=<path> review=<as mfr-notes review>` per worker, `advisor=present|absent`), `prune` and `mfr-gitlab mr-draft`

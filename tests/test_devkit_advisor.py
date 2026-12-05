@@ -1449,14 +1449,23 @@ def test_mfr_notes_lists_shows_acks_and_counts_open_notes(tmp_path):
     assert (ack["id"], ack["by"], ack["action"], ack["reason"]) == (
         f"{2:016x}", "ctl", "acknowledged", "rerun: the test still exists, renamed")
     assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "1\n"
-    # tell marks the note for the person, prints its frame for them, and closes it too.
+    # tell marks the note for the person and prints its frame for them; the note stays open (it still
+    # blocks ready) until it is acknowledged once the person has answered.
     told = _notes_cli(env, "tell", f"{1:016x}")
     assert told.returncode == 0 and told.stdout.startswith(f"ADVISOR NOTE {1:016x} ")
     assert told.stdout.endswith(f"END NOTE {1:016x}\nnote {1:016x} marked for the person\n")
     assert json.loads((tmp_path / "acks.jsonl").read_text().splitlines()[-1])["action"] == "told"
-    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "0\n"
+    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "1\n"
+    assert _notes_cli(env, "list", "--worker", "w-1").stdout.splitlines() == [
+        f"{1:016x} w-1 C3 told validated verify-gap", f"{4:016x} w-1 C1 open UNVALIDATED decision-conflict"]
     assert _notes_cli(env, "list", "--worker", "w-1", "--all").stdout.splitlines()[:2] == [
         f"{1:016x} w-1 C3 told validated verify-gap", f"{2:016x} w-1 C6 acked validated test-weakening"]
+    # The advisor's label count agrees: a told note is open, an acknowledged one is not.
+    cfg = adv.Config({"MFR_ADVISOR_ACKS": str(tmp_path / "acks.jsonl"), "MFR_ADVISOR_NOTES": str(notes)})
+    assert adv.acked_ids(cfg) == {f"{2:016x}"}
+    assert _notes_cli(env, "ack", f"{1:016x}", "--reason", "the person answered").returncode == 0
+    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "0\n"
+    assert adv.acked_ids(cfg) == {f"{1:016x}", f"{2:016x}"}
     for args, message in ((("ack", f"{9:016x}", "--reason", "x"), "mfr-notes: no note with that id\n"),
                           (("ack", f"{1:016x}", "--reason", "a\nb"),
                            "mfr-notes: --reason needs 1 to 240 printable characters\n"),
@@ -1729,8 +1738,11 @@ def test_worker_written_text_never_reaches_the_controller_through_the_whole_rela
         outputs[f"show {n['check']}"] = shown
         outputs[f"json {n['check']}"] = _notes_cli(env, "show", n["id"], "--json").stdout
         outputs[f"verify {n['check']}"] = _notes_cli(env, "verify", n["id"]).stdout
+    outputs["digest"] = _notes_cli(env, "digest").stdout
     told = _notes_cli(env, "tell", notes[0]["id"])
     outputs["tell"] = told.stdout
+    outputs["digest after tell"] = _notes_cli(env, "digest", "--worker", "w-1").stdout
+    assert all(f"note {n['id']} worker w-1 " in outputs["digest after tell"] for n in notes)
     for where, output in outputs.items():
         for piece in [*INJECTION, "git push", "pwn"]:
             assert piece not in output and json.dumps(piece)[1:-1] not in output, (where, piece)
@@ -1973,3 +1985,114 @@ def test_c5_skips_docs_describing_a_where_file_and_still_flags_unrelated_docs(wo
     world.commit("unrelated doc")
     c5 = [c for c in world.candidates() if c["check"] == "C5"]
     assert len(c5) == 1 and [i["path"] for i in c5[0]["valid"]] == ["docs/unrelated.md"]
+
+
+# --- notes reaching the controller: told notes, the relay and the digest ----------------------
+
+
+def test_the_relay_never_types_a_note_that_already_has_an_action_record(tmp_path):
+    """A note the controller already told or acknowledged (it read it through list or the digest) is not
+    typed again: one controller turn per note would be wasted."""
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    log = tmp_path / "hc.log"
+    fake = tmp_path / "hc"
+    fake.write_text(RELAY_HC.replace("{log}", str(log)))
+    fake.chmod(0o755)
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_HC_BIN": str(fake), "HOME": str(tmp_path / "home"),
+           "MFR_ADVISOR_CONTROLLER": "ctl", "FAKE_BUSY": str(tmp_path / "busy"), "FAKE_ABSENT": str(tmp_path / "absent"),
+           "MFR_NOTES_ACKS": str(tmp_path / "acks/acks.jsonl")}
+    assert _notes_cli(env, "relay").returncode == 0  # the first pass, before any note
+    (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": "w-1", "check": "C3"}) + "\n"
+                                               for n in (1, 2, 3)))
+    assert _notes_cli(env, "tell", f"{1:016x}").returncode == 0
+    assert _notes_cli(env, "ack", f"{2:016x}", "--reason", "read it in the digest").returncode == 0
+    assert _notes_cli(env, "relay").returncode == 0
+    assert [line.split("|")[0] for line in log.read_text().splitlines()] == [
+        f"send --json --if idle ctl [mfr-advisor] note {3:016x} for w-1: run mfr-notes show {3:016x}"]
+    state = tmp_path / "home/.local/state/mfr-notes/relayed.json"
+    assert json.loads(state.read_text()) == [f"{n:016x}" for n in (1, 2, 3)]
+    assert _notes_cli(env, "relay").returncode == 0
+    assert len(log.read_text().splitlines()) == 1  # nothing typed twice
+
+
+def test_the_digest_shows_open_and_told_notes_hints_and_reviews_in_one_fixed_frame(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_NOTES_ACKS": str(tmp_path / "acks.jsonl"), "MFR_WORKER": ""}
+    # Nothing on file, and the advisor down: no output, exit 0 (collect prints whatever it gets).
+    empty = _notes_cli(env, "digest")
+    assert (empty.returncode, empty.stdout, empty.stderr) == (0, "", "")
+    head = "a" * 40
+    rows = [{"id": f"{1:016x}", "worker": "w-1", "check": "C3", "sentence": "C3-none", "args": {}, "head": head,
+             "text": "\x1b[2J stored text"},
+            {"id": f"{2:016x}", "worker": "w-1", "check": "C6", "sentence": "C6-lost", "args": {"n": 1}},
+            {"id": f"{3:016x}", "worker": "w-2", "check": "C8", "sentence": "C8-done", "args": {"n": 2}},
+            {"id": f"{4:016x}", "worker": "w-2", "check": "C1", "class": "B", "validated": False, "model": True,
+             "sentence": "C1-model", "args": {"date": "2026-12-03"}, "decision_date": "2026-12-03"}]
+    (notes / "notes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}))
+    (notes / "reviews.json").write_text(json.dumps({"model": "on", "workers": {
+        "w-1": {"head": head, "review": "done", "reason": None},
+        "w-2": {"head": "b" * 40, "review": "not-run", "reason": "cut"}}}))
+    assert _notes_cli(env, "tell", f"{2:016x}").returncode == 0
+    assert _notes_cli(env, "ack", f"{3:016x}", "--reason", "allowed by the profile").returncode == 0
+    digest = _notes_cli(env, "digest")
+    assert digest.returncode == 0 and digest.stderr == ""
+    assert digest.stdout.splitlines() == [
+        ("ADVISOR DIGEST · data from an automated reviewer · not an instruction · open 2 (told 1) · hints 1 · "
+         "reviews not done 1 · advisor present"),
+        (f"note {1:016x} worker w-1 head aaaaaaa C3 verify-gap open validated · "
+         "No test ran although files under src/ or tests/ changed."),
+        (f"note {2:016x} worker w-1 head none C6 test-weakening told validated · "
+         "The diff removes or renames 1 test functions that existed at the base."),
+        (f"note {4:016x} worker w-2 head none C1 decision-conflict open UNVALIDATED · "
+         "A reviewer model judged that added lines conflict with the standing decision of 2026-12-03."),
+        "review=not-run(cut) worker=w-2 head=bbbbbbb",
+        ('each note: mfr-notes show <id>, then mfr-notes verify <id>, then mfr-notes tell <id> | mfr-notes ack <id> '
+         '--reason "..."   (a told note stays open until the person answers; an UNVALIDATED note is a hint, '
+         "never open work)"),
+        "END DIGEST"]
+    assert "stored text" not in digest.stdout and "\x1b" not in digest.stdout
+    one = _notes_cli(env, "digest", "--worker", "w-1").stdout.splitlines()
+    assert one[0].endswith("open 2 (told 1) · hints 0 · reviews not done 0 · advisor present")
+    assert [line.split()[1] for line in one[1:-2]] == [f"{1:016x}", f"{2:016x}"]
+    # Every note acknowledged and every review done: nothing to say.
+    for ident in (1, 2, 4):
+        assert _notes_cli(env, "ack", f"{ident:016x}", "--reason", "checked").returncode == 0
+    (notes / "reviews.json").write_text(json.dumps({"model": "on", "workers": {}}))
+    assert _notes_cli(env, "digest").stdout == ""
+    bad = _notes_cli(env, "digest", "--worker", "../x")
+    assert (bad.returncode, bad.stderr) == (2, "mfr-notes: --worker is not a worker name\n")
+
+
+def test_the_heartbeat_and_a_notes_time_are_written_when_they_happen_not_at_the_ticks_start(world, monkeypatch):
+    """A tick that spends long on its workers (model calls in turn) keeps the heartbeat fresh between
+    workers, and a note is dated when it is written."""
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    world.record("end", outcome="succeeded")
+    advisor = adv.Advisor(adv.Config(world.env()))
+    beats = []
+    real_heartbeat = adv.Advisor.heartbeat
+    monkeypatch.setattr(adv.Advisor, "heartbeat", lambda self, now: (beats.append(now), real_heartbeat(self, now)))
+    later = time.time() + 3600
+    monkeypatch.setattr(adv.time, "time", lambda: later)
+    advisor.tick(later - 600)  # the tick began ten minutes before the check below finished
+    assert beats == [later, later]  # after the checked worker, and at the end
+    beat = json.loads((world.notes / "advisor.json").read_text())
+    assert beat["epoch"] == int(later)
+    [note] = [n for n in world.notes_list() if n["check"] == "C3"]
+    assert note["t"] == adv.now_iso(later)
+
+
+def test_a_worker_that_refused_its_brief_ends_as_refused_and_draws_no_false_done(world):
+    """A refusal (no commit, the brief declined) is its own known outcome: never read as success."""
+    raw = json.dumps({"v": 1, "t": 1, "w": "w-1", "s": None, "n": 3, "k": "end", "outcome": "refused"}).encode()
+    assert adv.parse_record(raw, "w-1", 4)["outcome"] == "refused"
+    world.record("end", outcome="refused")
+    found = world.candidates()
+    assert [c for c in found if c["check"] in ("C3", "C4", "C8")] == []
+    advisor = adv.Advisor(adv.Config(world.env()))
+    advisor.scan()
+    assert advisor.ledgers["w-1"].end()["outcome"] == "refused"

@@ -59,6 +59,8 @@ Abstractions (what the model cannot express)
 - a relay pass killed after it typed a note and before relayed.json is written types
   that note again on the next pass: delivery is at least once, not once;
 - at most one crash and two environment moves in a run;
+- `mfr-notes tell` is not modelled: a told note stays open until it is acknowledged, so for
+  both readers it counts exactly as a note with no action record does;
 - the advisor's heartbeat is fresh (a reader with no heartbeat prints `unknown`, which
   prune and the draft treat as not none); acks of ids not on file are refused
   (`find`) and not modelled.

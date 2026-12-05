@@ -386,7 +386,8 @@ def parse_record(raw: bytes, worker: str, line: int) -> dict | None:
                    exit=_int(data.get("exit")), path=_str(data.get("path"), 4096), op=_str(data.get("op"), 16),
                    ms=_int(data.get("ms")))
     elif kind == "end":
-        rec.update(outcome=data.get("outcome") if data.get("outcome") in ("succeeded", "failed") else None,
+        # refused: the worker refused its brief (mfr-agent-workers); never success, never unknown.
+        rec.update(outcome=data.get("outcome") if data.get("outcome") in ("succeeded", "failed", "refused") else None,
                    refusals=_int(data.get("refusals")))
     elif kind == "refusal":
         # subject is whatever the refused call named: worker-chosen text, never rendered. Only its
@@ -1442,13 +1443,13 @@ def acked_ids(cfg: Config) -> set[str]:
     """Ids acknowledged with mfr-notes ack. On the VM the file is in the controller's volume, read-only
     here and in the workers' container (docs/agents-vm.md#advisor); an ack only clears a label
     count, it is never evidence."""
-    out = set()
+    last: dict[str, bool] = {}
     for raw in (read_untrusted(cfg.acks, cfg.acks.parent, 4 << 20) or b"").split(b"\n"):
         with contextlib.suppress(ValueError):
             rec = json.loads(raw)
             if isinstance(rec, dict) and isinstance(rec.get("id"), str) and NOTE_ID.fullmatch(rec["id"]):
-                out.add(rec["id"])
-    return out
+                last[rec["id"]] = rec.get("action") != "told"  # a told note waits for the person: still open
+    return {ident for ident, closed in last.items() if closed}
 
 
 @contextlib.contextmanager
@@ -1683,7 +1684,8 @@ class Advisor:
              context: dict) -> None:
         ident = key[:16]
         model = bool(cand.get("model"))
-        record = {"id": ident, "t": now_iso(now), "worker": worker, "check": cand["check"],
+        # t is when the note is written, never the tick's start: a note is never dated before its own evidence.
+        record = {"id": ident, "t": now_iso(time.time()), "worker": worker, "check": cand["check"],
                   "type": cand["check"], "class": "B" if model else "mechanical",
                   "validated": cand["validated"], "prompt": PROMPT_VERSION if model else None,
                   "review": cand.get("review"), "sentence": cand["sentence"], "args": cand["args"],
@@ -1751,7 +1753,12 @@ class Advisor:
             elif worker in self.state.model_due and model_ready(self, ledger, now):
                 # A review the yield rules or a backoff held: run it alone once they allow.
                 self.check(worker, decisions, now, mechanical=False)
-        self.heartbeat(now)
+            else:
+                continue
+            # Between workers, at the time it is written: a tick that waits on model calls for several
+            # workers must not age the heartbeat into "advisor down" (mfr-notes treats 120 s as down).
+            self.heartbeat(time.time())
+        self.heartbeat(time.time())
 
 
 # --- model stage ----------------------------------------------------------------------------
@@ -2295,7 +2302,8 @@ def main(argv: list[str] | None = None) -> int:
                     got = adv.check(worker, decisions, now, trigger="once")
                     print(f"worker={worker} notes={got['emitted']} dropped_no_evidence={got['dropped']} "
                           f"suppressed={got['suppressed']}")
-                adv.heartbeat(now)
+                    adv.heartbeat(time.time())
+                adv.heartbeat(time.time())
             return 0
         adv = Advisor(cfg)
         while True:
