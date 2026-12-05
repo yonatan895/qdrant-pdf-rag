@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -784,21 +785,72 @@ def test_force_and_delete_do_not_exist(env):
 
 
 def test_push_rate_limits_hold_across_a_broker_restart(env, monkeypatch):
+    assert gb.PUSHES_TOTAL == 30
     monkeypatch.setattr(gb, "PUSHES_PER_BRANCH", 2)
     for index in range(2):
         _commit(env, name=f"c{index}")
         assert _client(env, "push").returncode == 0
     _commit(env, name="c2")
-    assert _client(env, "push").stderr == "mfr-gitlab: GL021 the rate limit is reached\n"
+    assert re.fullmatch(r"mfr-gitlab: GL021 the rate limit is reached; next push slot in [1-9]\d* s\n",
+                        _client(env, "push").stderr)
     _restart(env)
     done = _client(env, "push")
-    assert (done.returncode, done.stderr) == (4, "mfr-gitlab: GL021 the rate limit is reached\n")
+    assert done.returncode == 4
+    assert re.fullmatch(r"mfr-gitlab: GL021 the rate limit is reached; next push slot in [1-9]\d* s\n", done.stderr)
     # Another branch still has room, until the total limit.
     monkeypatch.setattr(gb, "PUSHES_TOTAL", 3)
     _commit(env, branch="agents/t2", name="d0")
     assert _client(env, "push").returncode == 0
     _commit(env, branch="agents/t3", name="e0")
     assert _client(env, "push").returncode == 4
+
+
+def test_push_budget_refusal_reports_seconds_until_next_push_slot(env, monkeypatch):
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(gb.time, "time", lambda: now[0])
+    monkeypatch.setattr(gb, "PUSHES_PER_BRANCH", 2)
+    monkeypatch.setattr(gb, "PUSHES_TOTAL", 3)
+
+    _commit(env, branch="agents/t1", name="a0")
+    assert _client(env, "push").returncode == 0
+    now[0] += 100
+    _commit(env, branch="agents/t1", name="a1")
+    assert _client(env, "push").returncode == 0
+
+    # Per-branch push limit hit at t=250: oldest push on agents/t1 was at t=0 -> 3350 s left.
+    now[0] += 150
+    _commit(env, branch="agents/t1", name="a2")
+    done = _client(env, "push")
+    assert (done.returncode, done.stderr) == (
+        4, "mfr-gitlab: GL021 the rate limit is reached; next push slot in 3350 s\n")
+    raw = _raw(env, _req("push", branch="agents/t1", bundle=_bundle(env, "refs/heads/agents/t1")))
+    assert raw == {"ok": False, "code": "GL021",
+                   "message": "the rate limit is reached; next push slot in 3350 s", "retry_after_s": 3350}
+
+    # Third push on another branch fills the total push budget (t=300).
+    now[0] += 50
+    _commit(env, branch="agents/t2", name="b0")
+    assert _client(env, "push").returncode == 0
+
+    # Total push limit hit on a fresh branch at t=500: oldest total push at t=0 -> 3100 s left.
+    now[0] += 200
+    _commit(env, branch="agents/t3", name="c0")
+    done = _client(env, "push")
+    assert (done.returncode, done.stderr) == (
+        4, "mfr-gitlab: GL021 the rate limit is reached; next push slot in 3100 s\n")
+
+    # At t=3600 the t=0 push expires; agents/t2 takes the freed slot -> pushes at (100, t1), (300, t2), (3600, t2).
+    now[0] = 1_700_000_000.0 + 3600
+    _commit(env, branch="agents/t2", name="b1")
+    assert _client(env, "push").returncode == 0
+
+    # At t=3650 agents/t2 hits both total (oldest t=100 -> 50 s) and per-branch (oldest t=300 -> 250 s):
+    # next slot for agents/t2 needs both limits open, so wait is max(50, 250) = 250 s.
+    now[0] += 50
+    _commit(env, branch="agents/t2", name="b2")
+    done = _client(env, "push")
+    assert (done.returncode, done.stderr) == (
+        4, "mfr-gitlab: GL021 the rate limit is reached; next push slot in 250 s\n")
 
 
 def test_refused_pushes_do_not_spend_the_push_budget(env, monkeypatch):
@@ -829,7 +881,8 @@ def test_push_budget_survives_a_flood_of_refused_requests_and_a_restart(env, mon
         assert _raw(env, {"v": 1, "op": "merge", "worker": f"w-{index}"})["code"] == "GL004"
     _restart(env)
     done = _client(env, "push")
-    assert (done.returncode, done.stderr) == (4, "mfr-gitlab: GL021 the rate limit is reached\n")
+    assert done.returncode == 4
+    assert re.fullmatch(r"mfr-gitlab: GL021 the rate limit is reached; next push slot in [1-9]\d* s\n", done.stderr)
     assert _remote_sha(env, "agents/t1") != git("rev-parse", "HEAD", cwd=env["work"])
     state = json.loads((env["config"].state / "budget.json").read_text())
     assert [branch for _, branch in state["pushes"]] == ["agents/t1", "agents/t1"]

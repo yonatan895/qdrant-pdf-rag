@@ -140,10 +140,13 @@ WRITES = ("push", "mr-draft")
 class Refusal(Exception):
     """A fixed client answer: code plus the message from MESSAGES."""
 
-    def __init__(self, code: str, http_status: int | None = None) -> None:
+    def __init__(self, code: str, http_status: int | None = None, retry_after_s: int | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.http_status = http_status
+        # A spent push budget only: whole seconds until the next push may pass, computed here from the
+        # budget's own stamps (never upstream text); the answer appends it after the fixed message.
+        self.retry_after_s = retry_after_s
 
 
 class ConfigError(Exception):
@@ -313,9 +316,9 @@ class Budget:
                     raise Refusal("GL021")
                 self.reads.append(now)
             else:
-                if (len(self.pushes) >= PUSHES_TOTAL
-                        or sum(1 for _, b in self.pushes if b == push) >= PUSHES_PER_BRANCH):
-                    raise Refusal("GL021")
+                wait = self._push_wait(now, push)
+                if wait:
+                    raise Refusal("GL021", retry_after_s=wait)
                 self.pushes.append((now, push))
             try:
                 self._save()
@@ -327,6 +330,18 @@ class Budget:
                     self.pushes.pop()
                 print("mfr-gitlab-broker: the rate-limit state cannot be written", file=sys.stderr, flush=True)
                 raise Refusal("GL022") from None
+
+    def _push_wait(self, now: int, branch: str) -> int:
+        """Seconds until a push to branch fits both limits (0: it fits now). A stamp leaves the window
+        WINDOW_S seconds after it was spent; with a limit at n, the stamps beyond the newest n - 1 must
+        leave first, so the wait is set by the newest of those."""
+        wait = 0
+        for stamps, most in ((sorted(p[0] for p in self.pushes), PUSHES_TOTAL),
+                             (sorted(p[0] for p in self.pushes if p[1] == branch), PUSHES_PER_BRANCH)):
+            if len(stamps) >= most:
+                leaving = stamps[len(stamps) - most] if most > 0 else now
+                wait = max(wait, leaving + WINDOW_S - now, 1)
+        return wait
 
     def take_push(self, branch: str) -> None:
         self._charge(branch)
@@ -1017,6 +1032,9 @@ class Broker:
             if refusal.code in ("GL010", "GL011", "GL012"):
                 audit["result"] = "failed"
             response = {"ok": False, "code": refusal.code, "message": MESSAGES[refusal.code]}
+            if refusal.retry_after_s is not None:
+                response["message"] += f"; next push slot in {refusal.retry_after_s} s"
+                response["retry_after_s"] = refusal.retry_after_s
         except Exception:  # noqa: BLE001 - a fixed answer, never a traceback to the client
             audit["code"] = "GL011"
             audit["result"] = "failed"
