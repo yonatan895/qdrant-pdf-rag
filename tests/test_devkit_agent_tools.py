@@ -435,14 +435,13 @@ def test_the_controller_profile_gives_every_row_its_tabled_decision():
     assert [rule for rule, action in rules if action == "allow" and "*" in rule[:-1]] == []
     assert permission["external_directory"] == {"*": "ask", "/work": "allow", "/work/*": "allow"}
     assert permission["task"] == "deny"
-    # The controller's allows are exactly its own commands, the reads, and the checks it reruns itself
-    # (mfr-test, ruff, command -v); nothing wider.
+    # The controller's allows are exactly its own commands, the reads, lint and a tool lookup (ruff, command
+    # -v); nothing wider. No test runner: a test imports worker-written code (a conftest.py) under its uid.
     assert [rule for rule, action in rules if action == "allow"] == [
         "mfr-agent-workers *", "mfr-notes *", "mfr-gitlab mr-draft *", "mfr-gitlab pipeline *",
         "mfr-gitlab job-log *", "mfr-gitlab failures *", "mfr-gitlab mr-list *", "mfr-gitlab mr-show *",
         "mfr-gitlab mr-notes *", "mfr-gitlab issue-show *", "cat *", "head *", "tail *", "sed -n *", "wc *", "ls",
-        "ls *", "find *", "rg *", "grep *", "fd *", "pwd", "cd *", "echo *", "mfr-test", "mfr-test *", "ruff *",
-        "command -v *"]
+        "ls *", "find *", "rg *", "grep *", "fd *", "pwd", "cd *", "echo *", "ruff *", "command -v *"]
 
 
 def test_the_controller_tui_selects_the_controller_agent_and_workers_cannot():

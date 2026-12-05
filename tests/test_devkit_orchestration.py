@@ -4,9 +4,12 @@ verify-review executable test gate, max-1 fix-brief round, and refused brief out
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from tests import helpers_devkit_kit as kit
 from tests.helpers_airgap import REPO
@@ -439,14 +442,21 @@ def test_fix_brief_generates_round_1_and_refuses_round_2_with_escalation(workers
 # --- 4. Refused brief ends other than succeeded (Decision G) -------------------------------------
 
 
-def test_collect_records_refused_outcome_when_worker_refuses_brief_with_zero_commits(workers_repo):
+def _end_line(worker: str, outcome: str) -> str:
+    return json.dumps({"v": 1, "t": 1000, "w": worker, "s": "ses_1", "n": 1, "k": "end", "outcome": outcome,
+                       "retry_total": 2, "refusals": 0}) + "\n"
+
+
+def test_collect_reads_a_refusal_from_the_ledger_and_never_claims_a_write_it_cannot_make(workers_repo):
+    """supervise is the one writer of a refused end record; collect, which in the controller sees the ledger
+    read-only, only reads it, and shows recorded=no for a refusal the ledger does not hold."""
     ctx = workers_repo
     repo = ctx["repo"]
     ledgers = ctx["tmp"] / "ledgers"
     ledgers.mkdir()
     ctx["env"]["MFR_WORKERS_LEDGER_DIR"] = str(ledgers)
 
-    ctx["tasks"].write_text("refused\tImpossible brief\ncommitted\tNormal brief\n")
+    ctx["tasks"].write_text("refused\tImpossible brief\nunrecorded\tAnother impossible brief\ncommitted\tNormal brief\n")
     assert _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"])).returncode == 0
 
     # w-committed makes a commit even though its output mentions REFUSED:.
@@ -455,12 +465,22 @@ def test_collect_records_refused_outcome_when_worker_refuses_brief_with_zero_com
     _git(c_tree, "add", "done.txt")
     _git(c_tree, "-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "done")
 
-    # Seed follower ledgers as if OpenCode exited 0 and wrote outcome=succeeded.
-    for w in ("w-refused", "w-committed"):
-        (ledgers / f"{w}.jsonl").write_text(
-            json.dumps({"v": 1, "t": 1000, "w": w, "s": "ses_1", "n": 1, "k": "end",
-                        "outcome": "succeeded", "retry_total": 2, "refusals": 0}) + "\n"
-        )
+    # w-refused: supervise already appended its refused record. The others end as the follower left them.
+    (ledgers / "w-refused.jsonl").write_text(_end_line("w-refused", "succeeded") + _end_line("w-refused", "refused"))
+    for w in ("w-unrecorded", "w-committed"):
+        (ledgers / f"{w}.jsonl").write_text(_end_line(w, "succeeded"))
+    # The controller's view: the ledger directory and its files are read-only.
+    for path in ledgers.iterdir():
+        path.chmod(0o444)
+    ledgers.chmod(0o555)
+    try:
+        os.close(os.open(ledgers / "w-unrecorded.jsonl", os.O_WRONLY | os.O_APPEND))
+    except PermissionError:
+        pass
+    else:
+        ledgers.chmod(0o755)
+        pytest.skip("running as root: a ledger this user cannot write cannot be made")
+    before = {path.name: path.read_bytes() for path in ledgers.iterdir()}
 
     hc = Path(ctx["env"]["MFR_HC_BIN"])
     hc.write_text(
@@ -468,33 +488,34 @@ def test_collect_records_refused_outcome_when_worker_refuses_brief_with_zero_com
         'case "$1" in\n'
         '  wait) printf \'{"ended":true,"reason":"exit","exit_code":0}\\n\';;\n'
         '  read)\n'
-        '    if [ "$2" = w-refused ]; then\n'
-        '      echo "STATUS: refused"\n'
-        '      echo "REFUSED: brief contradicts standing decision"\n'
-        '    else\n'
+        '    if [ "$2" = w-committed ]; then\n'
         '      echo "REFUSED: harmless mention in log"\n'
         '      echo "DONE $2"\n'
+        '    else\n'
+        '      echo "STATUS: refused"\n'
+        '      echo "REFUSED: brief contradicts standing decision"\n'
         '    fi;;\n'
         "esac\n"
     )
     hc.chmod(0o755)
 
-    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
-                    "--repo", str(repo))
+    try:
+        done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                        "--repo", str(repo))
+        after = {path.name: path.read_bytes() for path in ledgers.iterdir()}
+    finally:
+        ledgers.chmod(0o755)
     assert done.returncode == 1, done.stdout + done.stderr
     lines = {line.split()[0].split("=", 1)[1]: line for line in done.stdout.splitlines() if line.startswith("worker=")}
 
-    # Refused worker with 0 commits: ok=no, outcome=refused, and ledger end record updated to refused.
+    # The ledger holds the refusal: ok=no outcome=refused, nothing more to say.
     assert " ok=no outcome=refused " in lines["w-refused"], lines["w-refused"]
-    assert " retries=2 " in lines["w-refused"], lines["w-refused"]
-    records = [json.loads(line) for line in (ledgers / "w-refused.jsonl").read_text().splitlines()]
-    assert records[-1]["k"] == "end" and records[-1]["outcome"] == "refused"
-    assert records[-1]["retry_total"] == 2
-
+    assert "recorded=" not in lines["w-refused"] and " retries=2 " in lines["w-refused"], lines["w-refused"]
+    # A refusal only collect sees: shown, and said to be unrecorded; the ledger is left as it was.
+    assert " ok=no outcome=refused recorded=no " in lines["w-unrecorded"], lines["w-unrecorded"]
+    assert after == before
     # Committed worker is NOT treated as refused.
     assert " ok=yes " in lines["w-committed"] and "outcome=refused" not in lines["w-committed"]
-    c_records = [json.loads(line) for line in (ledgers / "w-committed.jsonl").read_text().splitlines()]
-    assert c_records[-1]["outcome"] == "succeeded"
 
 
 def test_supervise_records_refused_outcome_in_ledger_on_refusal_marker_file(tmp_path):
@@ -536,6 +557,102 @@ def test_supervise_records_refused_outcome_in_ledger_on_refusal_marker_file(tmp_
     assert records[-1]["k"] == "end"
     assert records[-1]["outcome"] == "refused"
     assert records[-1]["retry_total"] == 1
+
+
+def _refusing_worker(tmp_path, ledger: Path, name: str) -> tuple[Path, Path]:
+    """A worker that refuses in its output only (no marker file), after the follower's succeeded end record;
+    and an hc whose read returns that worker's terminal, as the workers' core holds it."""
+    terminal = tmp_path / "terminal.txt"
+    worker = tmp_path / "worker.sh"
+    worker.write_text(
+        "#!/bin/sh\n"
+        f'printf \'{{"v":1,"t":1000,"w":"{name}","s":"ses_x","n":1,"k":"end","outcome":"succeeded","retry_total":1,"refusals":0}}\\n\' >> {str(ledger)!r}\n'
+        f"echo 'STATUS: refused' >> {str(terminal)!r}\n"
+        "exit 0\n")
+    worker.chmod(0o755)
+    hc = tmp_path / "hc"
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {str(tmp_path / "hc.log")!r}\n'
+                  f'[ "$1" = read ] && [ "$2" = {name} ] && cat {str(terminal)!r}\n')
+    hc.chmod(0o755)
+    return worker, hc
+
+
+def _supervise(cwd: Path, ledgers: Path, worker: Path, config: Path, name: str, **env: str):
+    return subprocess.run(
+        [sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise", "--limit", "30",
+         "--ledgers", str(ledgers), "--", str(worker), "--mfr-config", str(config), "--mfr-worker", name],
+        cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, check=False,
+        env={**os.environ, **env})
+
+
+def _honest_repo(tmp_path) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.com"),
+                 ("config", "user.name", "T"), ("commit", "-q", "--allow-empty", "-m", "seed")):
+        _git(repo, *args)
+    briefs = tmp_path / ".briefs"
+    briefs.mkdir()
+    config = briefs / "w-honest.json"
+    config.write_text("{}\n")
+    (briefs / "w-honest.meta.json").write_text(json.dumps({"base": _git(repo, "rev-parse", "HEAD")}) + "\n")
+    return repo, config
+
+
+def test_supervise_records_a_refusal_given_only_in_the_workers_output(tmp_path):
+    repo, config = _honest_repo(tmp_path)
+    ledgers = tmp_path / "ledgers"
+    ledgers.mkdir()
+    ledger = ledgers / "w-honest.jsonl"
+    worker, hc = _refusing_worker(tmp_path, ledger, "w-honest")
+    done = _supervise(repo, ledgers, worker, config, "w-honest", MFR_HC_BIN=str(hc))
+    assert (done.returncode, done.stderr) == (0, ""), done.stdout + done.stderr
+    assert "read w-honest" in (tmp_path / "hc.log").read_text().splitlines()
+    records = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert [r["outcome"] for r in records] == ["succeeded", "refused"]
+    assert records[-1]["retry_total"] == 1 and records[-1]["commits_ahead"] == 0
+
+    # A worker that committed is no refusal, whatever its output says.
+    ledger.unlink()
+    (tmp_path / "terminal.txt").unlink()
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "work")
+    assert _supervise(repo, ledgers, worker, config, "w-honest", MFR_HC_BIN=str(hc)).returncode == 0
+    assert [json.loads(line)["outcome"] for line in ledger.read_text().splitlines()] == ["succeeded"]
+
+
+def test_supervise_says_so_when_the_ledger_cannot_record_a_refusal(tmp_path):
+    repo, config = _honest_repo(tmp_path)
+    ledgers = tmp_path / "ledgers"
+    ledgers.mkdir()
+    ledger = ledgers / "w-honest.jsonl"
+    ledger.write_text("")
+    worker, hc = _refusing_worker(tmp_path, ledger, "w-honest")
+    # The follower's record goes in first; then the ledger turns read-only before supervise appends.
+    worker.write_text(worker.read_text().replace("exit 0\n", f"chmod 0444 {str(ledger)!r}\nexit 0\n"))
+    try:
+        done = _supervise(repo, ledgers, worker, config, "w-honest", MFR_HC_BIN=str(hc))
+        writable = os.access(ledger, os.W_OK)
+    finally:
+        ledger.chmod(0o644)
+    if writable:
+        pytest.skip("running as root: a ledger this user cannot write cannot be made")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stderr == ("mfr-agent-workers: the worker refused its brief, but its ledger could not record "
+                           "that; collect shows outcome=refused recorded=no\n")
+    assert [json.loads(line)["outcome"] for line in ledger.read_text().splitlines()] == ["succeeded"]
+
+
+def test_supervise_refuses_to_run_in_the_controllers_container(tmp_path):
+    """In the controller's container a command supervise ran would run under the controller's uid."""
+    ran = tmp_path / "ran"
+    done = subprocess.run(
+        [sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise", "--limit", "30", "--",
+         "sh", "-c", f"touch {str(ran)!r}"],
+        cwd=tmp_path, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=False,
+        env={**os.environ, "MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock"})
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "never in the controller's" in done.stderr
+    assert not ran.exists()
 
 
 def test_verify_review_from_the_controller_runs_in_the_workers_container(workers_repo):

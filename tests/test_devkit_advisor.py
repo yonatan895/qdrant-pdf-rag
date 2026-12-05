@@ -1582,7 +1582,8 @@ def test_every_command_the_frame_and_the_controller_instructions_name_runs_witho
     assert looks == ["mfr-agent-workers git --repo /work/repo show aaaaaaa:src/a.py",
                      "sed -n 4p /work/.mfr/ledger/w-1.jsonl", "sed -n 4p /work/.mfr/tests/w-1.jsonl"]
     commands = [*looks, f"mfr-notes verify {i}", f"mfr-notes show {i}", f"mfr-notes tell {i}",
-                f'mfr-notes ack {i} --reason "the brief allows it"', "mfr-notes list"]
+                f'mfr-notes ack {i} --reason "the brief allows it"', "mfr-notes list",
+                "mfr-agent-workers verify-review --repo /work/repo w-rev w-cand"]
     text = adv.frame_text(note) + (AGENTS / "controller-notes.md").read_text()
     for named in re.findall(r"mfr-(?:notes|agent-workers) [a-z-]+", text):
         assert any(c.startswith(named) for c in commands), named
@@ -2097,6 +2098,46 @@ def test_a_worker_that_refused_its_brief_ends_as_refused_and_draws_no_false_done
     advisor = adv.Advisor(adv.Config(world.env()))
     advisor.scan()
     assert advisor.ledgers["w-1"].end()["outcome"] == "refused"
+
+
+def test_a_refusal_given_only_in_the_output_reaches_the_advisor_as_refused_not_false_done(world, tmp_path):
+    """End to end: the ledger bytes supervise writes for a worker that refused in its output alone (no
+    marker file, nothing committed) draw no false-done note; the same run without the refusal line does."""
+    config = world.work / "agent-worktrees/.briefs/w-1.json"  # its meta record beside it holds the base
+    config.write_text("{}\n")
+    terminal = tmp_path / "terminal.txt"
+    worker = tmp_path / "worker.sh"
+    hc = tmp_path / "hc"
+    hc.write_text(f'#!/bin/sh\n[ "$1" = read ] && [ "$2" = w-1 ] && cat {str(terminal)!r}\n')
+    hc.chmod(0o755)
+
+    def run(line: str) -> list[dict]:
+        terminal.write_text("")
+        # The follower's succeeded end record, then the worker's last words on its terminal.
+        end = json.dumps({"v": 1, "t": 2, "w": "w-1", "s": "ses", "n": world.n, "k": "end", "outcome": "succeeded"})
+        worker.write_text(f"#!/bin/sh\nprintf '%s\\n' {end!r} >> {str(world.ledger)!r}\n"
+                          f"printf '%s\\n' {line!r} >> {str(terminal)!r}\nexit 0\n")
+        worker.chmod(0o755)
+        done = subprocess.run([sys.executable, str(kit.WORKERS_BIN), "supervise", "--limit", "30", "--ledgers",
+                               str(world.ledger_dir), "--", str(worker), "--mfr-config", str(config),
+                               "--mfr-worker", "w-1"], cwd=world.wt, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=60, check=False,
+                              env={**os.environ, "MFR_HC_BIN": str(hc)})
+        assert (done.returncode, done.stderr) == (0, ""), done.stdout + done.stderr
+        return [c for c in world.candidates() if c["check"] == "C4"]
+
+    saved = world.ledger.read_bytes()
+    # Control arm: the worker says it is done and committed nothing: C4.
+    assert [c["check"] for c in run("All done.")] == ["C4"]
+    world.ledger.write_bytes(saved)
+    assert run("STATUS: refused") == []
+    ends = [json.loads(raw) for raw in world.ledger.read_text().splitlines() if '"end"' in raw]
+    assert [e["outcome"] for e in ends] == ["succeeded", "refused"]
+    advisor = adv.Advisor(adv.Config(world.env()))
+    advisor.scan()
+    assert advisor.ledgers["w-1"].end()["outcome"] == "refused"
+    assert world.once().returncode == 0
+    assert [n for n in world.notes_list() if n["check"] == "C4"] == []
 
 
 # --- built-in C1 detectors for standing-decision families -------------------------------------

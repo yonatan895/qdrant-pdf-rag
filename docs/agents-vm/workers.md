@@ -333,9 +333,12 @@ repository:
   ([who marks a draft ready](gitlab-broker.md#gitlab-broker)).
 - **Refusing a brief.** A worker that refuses its brief (writes a `REFUSED:` / `STATUS: refused`
   line or `.scratch/refused` with a known zero commits ahead of base) has its end outcome recorded as
-  `refused` rather than `succeeded` (by `supervise` on `.scratch/refused` and by `collect` on
-  refusal output with zero commits), so `collect` marks it `ok=no outcome=refused` and the
-  advisor never classifies an honest brief refusal as false-done.
+  `refused` rather than `succeeded`. `supervise`, in the workers' container where the ledger is
+  writable, is the one writer: when the worker exits 0 it checks the marker files and its own
+  terminal's output (`hc read`) and appends a `refused` end record, so `collect` marks it
+  `ok=no outcome=refused` and the advisor never classifies an honest brief refusal as false-done.
+  `collect` only reads the ledger (read-only in the controller): a refusal it sees that the ledger
+  does not hold shows `outcome=refused recorded=no`, and supervise prints a line when its append fails.
 - **Tests run through `mfr-test`** (one-screen rules):
 
   ```text

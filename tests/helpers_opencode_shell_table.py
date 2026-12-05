@@ -227,9 +227,11 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("find /work/repo -maxdepth 1 -name README.md", ALLOW), ("rg sandbox /work/repo", ALLOW),
     ("grep -r sandbox /work/repo/README.md", ALLOW), ("fd README /work/repo", ALLOW), ("pwd", ALLOW),
     ("echo controller-marker", ALLOW), ("cd /work/repo", ALLOW),
-    # The checks a controller reruns itself: a reviewer's evidence test, lint and a tool lookup.
-    ("mfr-test --version", ALLOW), ("mfr-test --base-ref HEAD --version", ALLOW), ("ruff --version", ALLOW),
-    ("command -v git", ALLOW),
+    # Lint and a tool lookup run no worker code. A test run would (a worker's conftest.py, say): mfr-test
+    # asks, and a reviewer's evidence test reruns in the workers' container through verify-review.
+    ("ruff --version", ALLOW), ("command -v git", ALLOW),
+    ("mfr-test --version", ASK), ("mfr-test --base-ref HEAD --version", ASK),
+    ("mfr-test tests/review_evidence/test_x.py", ASK),
     # Everything else asks.
     ("python3 --version", ASK), ("date -u", ASK), ("git -C /work/repo log --oneline", ASK), ("git status", ASK),
     ("mfr-gitlab push --branch b", ASK), ("mfr-gitlab fetch", ASK), ("rm /work/repo/README.md", ASK),

@@ -235,10 +235,8 @@ follow the global ones and its shell map starts with `*`, so it decides alone:
 - **Allowed:** `mfr-agent-workers` (start, collect, review, git, observe, hc, prune without
   `--force`), `mfr-notes`,
   the `mfr-gitlab` reads and `mr-draft` (`push`, `fetch` and `clone` ask); `cat`, `head`,
-  `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `fd`, `pwd`, `cd`, `echo`; the checks it
-  reruns itself, `mfr-test` (a reviewer's evidence test; `mfr-test --base-ref <rev>` runs it on
-  `<rev>`, an ancestor of HEAD, then at HEAD), `ruff` and `command -v`; the read
-  tools and `cd`/`workdir` under `/work` (`external_directory`; `/work` is read-only there).
+  `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `fd`, `pwd`, `cd`, `echo`, `ruff` and
+  `command -v` (neither runs worker code); the read tools and `cd`/`workdir` under `/work` (`external_directory`; `/work` is read-only there).
 - **Git reads:** `mfr-agent-workers git --repo /work/<repo> {log,show,diff} [args]` fetches
   as `review` does and runs the read in the review clone with `--no-ext-diff` and
   `--no-textconv`, refusing `--output`, `--ext-diff`, `--textconv`, `--no-index`,
@@ -248,7 +246,11 @@ follow the global ones and its shell map starts with `*`, so it decides alone:
   GitLab holds the work; [retention and disk](workers.md#retention-and-disk)), every line that names `safe.directory` (the demo's `git config --global --add
   safe.directory '*'` among them), `find -fprint`/`-fls`, the `task` tool (a subagent would
   run under the global rules), and every deny of the workers' profile.
-- **Everything else asks**, `python3`, `date` and raw `git` included.
+- **Everything else asks**, `python3`, `mfr-test`, `date` and raw `git` included. A test run imports
+  worker-written code (a `conftest.py`, say), so it never runs under the controller's uid: a
+  reviewer's blocking evidence test reruns through `mfr-agent-workers verify-review`, in the
+  workers' container ([collect facts and review](workers.md#collect-facts-and-review)), and
+  `mfr-agent-workers supervise` (the program hc runs for a worker) refuses to run here.
 
 `mfr-opencode run` passes `--agent build` and refuses `--agent`, so a worker never runs this
 profile. Proven on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with

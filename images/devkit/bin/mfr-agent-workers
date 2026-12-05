@@ -107,7 +107,8 @@ first fetches the branches into the review clone, as review does), then
 `overlaps=<n> compared=<workers whose branch and base could be read>`.
 With --repo or --worktrees each line also carries `draft= pushed= red_before= dirty=` (`role=review` and
 `n/a` for the first two on a review worker), and a worker that refused its brief with a known zero
-commits ahead of its base shows `ok=no outcome=refused` (its ledger gets a `refused` end record).
+commits ahead of its base shows `ok=no outcome=refused` (supervise appends a `refused` end record to its
+ledger when the worker exits; collect only reads it and adds `recorded=no` when the ledger holds none).
 Before the summary collect prints `mfr-notes digest` once (MFR_NOTES_BIN; a failure prints nothing).
 start --role review records `"role": "review"` in the meta file; a brief with `FIX ROUND: <n>` above 1
 is refused (docs/agents-vm/workers.md#collect-facts-and-review).
@@ -244,6 +245,9 @@ BRIEF_HEADING = re.compile(
 )
 FIX_ROUND_LINE = re.compile(r"^\W*FIX ROUND\s*:\s*(\d+)\b", re.IGNORECASE | re.MULTILINE)
 REFUSAL_MARKER = re.compile(r"^\s*(?:REFUSED:|BRIEF REFUSED:|STATUS:\s*refused\b)", re.IGNORECASE | re.MULTILINE)
+TERMINAL_READ_S = 30  # supervise's read of its own terminal for a refusal line
+REFUSAL_UNRECORDED_LINE = ("mfr-agent-workers: the worker refused its brief, but its ledger could not record "
+                           "that; collect shows outcome=refused recorded=no")
 COLLECT_GITLAB_TIMEOUT_S = 30
 VERIFY_TEST_TIMEOUT_S = 660  # above mfr-test's own 600 s default limit
 NOTES_DIGEST_TIMEOUT_S = 30
@@ -1078,26 +1082,44 @@ def commits_ahead_of_base(where: Path, base: str | None, head_ref: str = "HEAD",
     return int(text) if done.returncode == 0 and text.isdecimal() else None
 
 
+def terminal_output(name: str) -> str:
+    """The worker's terminal as hc holds it ("" when hc cannot read it). supervise is that terminal's
+    program, in the workers' container, so this is the output collect reads later."""
+    try:
+        done = subprocess.run([hc(), "read", name], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", env=hc_env(), timeout=TERMINAL_READ_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
 def _maybe_record_refusal_in_supervise(command: list[str], ledgers: Path | None) -> None:
-    """If the worker exited 0 after refusing its brief with 0 commits, mark its ledger outcome refused."""
+    """If the worker exited 0 after refusing its brief (a marker file, or a refusal line in its terminal's
+    output) with a known zero commits, append a refused end record to its ledger. This is the one writer
+    of that record: it runs in the workers' container, where the ledger is writable, before collect or
+    the advisor can read the worker as ended."""
     if ledgers is None:
         return
     name = _flag_value(command, "--mfr-worker")
     if not name or not WORKER_NAME.fullmatch(name):
         return
     tree = Path.cwd()
-    if not worktree_has_refusal_marker(tree):
-        return
     base = _base_from_config(_flag_value(command, "--mfr-config"))
     # Only a known zero: a worker whose commits cannot be counted is not taken as refused.
     if commits_ahead_of_base(tree, base) != 0:
         return
+    if not (worktree_has_refusal_marker(tree) or has_refusal_marker(terminal_output(name))):
+        return
     head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    record_refused_outcome(ledgers / f"{name}.jsonl", name, head=head)
+    if not record_refused_outcome(ledgers / f"{name}.jsonl", name, head=head):
+        print(REFUSAL_UNRECORDED_LINE, file=sys.stderr, flush=True)
 
 
 def supervise(args: argparse.Namespace) -> int:
     """Run the worker under its wall-clock limit and the disk floor; this is the program hc runs."""
+    if workers_socket() is not None:
+        # The command would run under the controller's uid: worker code (a test's conftest.py) never does.
+        raise Refused("supervise runs a worker in the workers' container, never in the controller's")
     command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
     if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0 or args.check_every <= 0:
         raise Refused("supervise needs a limit from 1 to 86400 s and a command after --")
@@ -1959,16 +1981,17 @@ def collect(args: argparse.Namespace) -> int:
                                                       f"refs/heads/agents/{name}", env=review_env())
         end_rec = _ledger_end_record(workers_ledgers / f"{name}.jsonl", name)
         end_outcome = end_rec.get("outcome") if isinstance(end_rec, dict) else None
+        # supervise, in the workers' container, is the one writer of a refused end record; collect only
+        # reads it (in the controller the ledger is read-only). A refusal seen here that the ledger does not
+        # hold shows recorded=no: the advisor reads the ledger's end record as it stands.
         refused = (end_outcome == "refused") or (
             commits_ahead == 0
             and (has_refusal_marker(read.stdout) or (tree is not None and worktree_has_refusal_marker(tree)))
         )
-        if refused and end_outcome != "refused":
-            record_refused_outcome(workers_ledgers / f"{name}.jsonl", name, head=local_head)
         outcome_flag = ""
         if refused:
             ok = False
-            outcome_flag = " outcome=refused"
+            outcome_flag = " outcome=refused" + ("" if end_outcome == "refused" else " recorded=no")
         bad += not ok
         # Read after the wait, which can last an hour: the file may have changed meanwhile.
         try:
