@@ -6,6 +6,11 @@
                               [--allow-duplicate]
     mfr-agent-workers collect --tasks FILE [--prefix NAME] [--timeout SECONDS] [--logs DIR]
                               [--repo DIR | --worktrees DIR] [--strict-decisions]
+    mfr-agent-workers verify-review --repo DIR [--worktrees DIR] REVIEWER CANDIDATE
+                                              re-run a review worker's blocking evidence test at the
+                                              candidate's head (docs/agents-vm/workers.md#collect-facts-and-review)
+    mfr-agent-workers fix-brief [--repo DIR | --worktrees DIR] [--out FILE] CANDIDATE REVIEWER
+                                              the one fix-round brief after a confirmed block
     mfr-agent-workers hc ARGS...              hc against the workers' core (read, send, kill, ls, attach)
     mfr-agent-workers review --repo DIR [--into DIR]
                                               fetch a worker repository's branches into a review clone
@@ -100,6 +105,12 @@ With --repo or --worktrees, collect then prints `overlap=<a>,<b> files=<n>` for 
 workers whose committed changes touch a common file (in the controller it
 first fetches the branches into the review clone, as review does), then
 `overlaps=<n> compared=<workers whose branch and base could be read>`.
+With --repo or --worktrees each line also carries `draft= pushed= red_before= dirty=` (`role=review` and
+`n/a` for the first two on a review worker), and a worker that refused its brief with a known zero
+commits ahead of its base shows `ok=no outcome=refused` (its ledger gets a `refused` end record).
+Before the summary collect prints `mfr-notes digest` once (MFR_NOTES_BIN; a failure prints nothing).
+start --role review records `"role": "review"` in the meta file; a brief with `FIX ROUND: <n>` above 1
+is refused (docs/agents-vm/workers.md#collect-facts-and-review).
 It exits 0 only when every worker ended by exiting 0,
 and with --strict-decisions only when none is stale either. The workers keep running if
 this process, its terminal or the viewer goes away; collect again from any shell.
@@ -124,6 +135,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -135,9 +147,10 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import FrameType
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -215,6 +228,30 @@ DISK_LINE = "mfr-agent-workers: worker stopped: under {floor} GiB free on its wo
 HINT_FREE_PCT = 20
 HINT_WORKTREES = 50
 GIB = 1 << 30
+
+# Orchestration loop defaults: owner-doc auto-listing, review verification, fix rounds, brief refusal.
+WORKER_ROLES = ("build", "review")
+OWNER_DOC_MAX_BYTES = 256 * 1024
+OWNER_DOC_MAX_FILES = 500
+OWNER_DOC_MAX_RESULTS = 20
+LEDGER_SCAN_MAX = 4 << 20
+VERDICT_MAX_BYTES = 64 * 1024
+MAX_FIX_ROUNDS = 1
+REVIEW_EVIDENCE_DIR = "tests/review_evidence"
+BRIEF_HEADING = re.compile(
+    r"^\W*(TITLE|PROBLEM|INTERFACE|WHERE|MUST NOT CHANGE|SCOPE CHECK|FIX ROUND|EVIDENCE TEST)\b[*_ ]*(?::|$)",
+    re.IGNORECASE,
+)
+FIX_ROUND_LINE = re.compile(r"^\W*FIX ROUND\s*:\s*(\d+)\b", re.IGNORECASE | re.MULTILINE)
+REFUSAL_MARKER = re.compile(r"^\s*(?:REFUSED:|BRIEF REFUSED:|STATUS:\s*refused\b)", re.IGNORECASE | re.MULTILINE)
+COLLECT_GITLAB_TIMEOUT_S = 30
+VERIFY_TEST_TIMEOUT_S = 660  # above mfr-test's own 600 s default limit
+NOTES_DIGEST_TIMEOUT_S = 30
+BRIEF_MAX_BYTES = 256 * 1024  # a stored brief fix-brief reads
+FINDING_MAX_CHARS = 500  # a reviewer's finding, collapsed to one line in a fix brief
+EVIDENCE_TEST = re.compile(r"tests/review_evidence/[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}\.py")
+SCOPE_CHECK_TEXT = ("list every function or mode of the WHERE files where the rule could apply in "
+                    ".scratch/scope.md, mark each yes or no with a reason, and fix and test each yes.")
 
 
 class Refused(Exception):
@@ -536,6 +573,111 @@ def claim(briefs: Path, name: str, meta: dict) -> None:
             staging.unlink()
 
 
+def parse_where_paths(brief: str) -> list[str]:
+    """Path tokens listed under the brief's WHERE section, in order."""
+    block: list[str] = []
+    collecting = False
+    for line in brief.splitlines():
+        found = BRIEF_HEADING.match(line)
+        if found:
+            collecting = found.group(1).upper() == "WHERE"
+            if collecting:
+                block.append(line[found.end():])
+            continue
+        if collecting:
+            block.append(line)
+    paths: list[str] = []
+    for token in re.findall(r"[A-Za-z0-9_.*/-]+", " ".join(block)):
+        token = token.strip(".,;:").removeprefix("./")
+        if not token or token.startswith(("/", "../")) or ".." in token.split("/"):
+            continue
+        if "/" in token or re.search(r"\.[A-Za-z0-9]{1,6}$", token):
+            paths.append(token)
+    return paths
+
+
+def find_owner_docs(repo: Path, where_paths: list[str]) -> list[str]:
+    """Bounded scan of docs/**/*.md for files mentioning any concrete WHERE path, excluding docs
+    already covered by WHERE. Never follows symlinks."""
+    docs_root = repo / "docs"
+    if not where_paths or not docs_root.is_dir() or docs_root.is_symlink():
+        return []
+    targets = [p for p in where_paths if not any(ch in p for ch in "*?[")]
+    if not targets:
+        return []
+    root_real = os.path.realpath(docs_root)
+    scanned = 0
+    matched: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(docs_root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+        for filename in sorted(filenames):
+            if not filename.endswith(".md"):
+                continue
+            full = Path(dirpath) / filename
+            if full.is_symlink():
+                continue
+            scanned += 1
+            if scanned > OWNER_DOC_MAX_FILES:
+                return sorted(matched)
+            rel = full.relative_to(repo).as_posix()
+            if any(rel == pat.rstrip("/") or fnmatch.fnmatchcase(rel, pat) for pat in where_paths):
+                continue
+            try:
+                if not os.path.realpath(full).startswith(root_real + os.sep):
+                    continue
+                fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            except OSError:
+                continue
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                text = os.read(fd, OWNER_DOC_MAX_BYTES).decode("utf-8", "replace")
+            except OSError:
+                continue
+            finally:
+                os.close(fd)
+            if any(target in text for target in targets):
+                matched.append(rel)
+                if len(matched) >= OWNER_DOC_MAX_RESULTS:
+                    return sorted(matched)
+    return sorted(matched)
+
+
+def augment_brief_with_owner_docs(task: str, repo: Path) -> str:
+    """Append unlisted docs mentioning WHERE paths inside the WHERE block."""
+    where = parse_where_paths(task)
+    docs = find_owner_docs(repo, where)
+    if not docs:
+        return task
+    lines = task.splitlines()
+    where_start: int | None = None
+    where_end = len(lines)
+    for idx, line in enumerate(lines):
+        found = BRIEF_HEADING.match(line)
+        if not found:
+            continue
+        if found.group(1).upper() == "WHERE":
+            where_start = idx
+        elif where_start is not None:
+            where_end = idx
+            break
+    if where_start is None:
+        return task
+    insert_at = where_end
+    while insert_at > where_start + 1 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    addition = ["Owner docs (update the one that describes the behaviour you change):",
+                *(f"- {doc}" for doc in docs)]
+    updated = lines[:insert_at] + addition + lines[insert_at:]
+    return "\n".join(updated)
+
+
+def brief_fix_round(task: str) -> int:
+    """Return the fix-round number declared in a brief (0 when none)."""
+    match = FIX_ROUND_LINE.search(task)
+    return int(match.group(1)) if match else 0
+
+
 def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
     """The brief and the per-worker config that loads it as instructions, for a name this start claimed;
     returns the config."""
@@ -815,6 +957,145 @@ def exit_code(returncode: int) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
+def has_refusal_marker(text: str) -> bool:
+    """Whether worker output or report carries a standard brief-refusal line."""
+    return bool(REFUSAL_MARKER.search(text))
+
+
+def worktree_has_refusal_marker(tree: Path) -> bool:
+    """Whether the worker's worktree carries a refusal marker file under .scratch/."""
+    if not tree.is_dir():
+        return False
+    refused_file = tree / ".scratch/refused"
+    with contextlib.suppress(OSError):
+        if refused_file.exists() and not refused_file.is_symlink() and refused_file.is_file():
+            return True
+    report_file = tree / ".scratch/report.md"
+    try:
+        fd = os.open(report_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        data = os.read(fd, VERDICT_MAX_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return has_refusal_marker(data)
+
+
+def _ledger_end_record(path: Path, name: str) -> dict | None:
+    """The last well-formed end record for name in path's tail, or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        offset = max(0, info.st_size - LEDGER_TAIL)
+        lines = os.pread(fd, LEDGER_TAIL, offset).split(b"\n")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    for raw in reversed(lines[1:] if offset else lines):  # a tail's first line may be cut
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("k") == "end" and record.get("w") == name:
+            return record
+    return None
+
+
+def record_refused_outcome(ledger_path: Path, name: str, head: str | None = None) -> bool:
+    """Append an end record with outcome='refused' so collect and the advisor never treat an honest
+    brief refusal as succeeded / false-done. Preserves session and retry/refusal counters."""
+    prev = _ledger_end_record(ledger_path, name) or {}
+    if prev.get("outcome") == "refused":
+        return True
+    record: dict[str, object] = {
+        "v": 1,
+        "t": int(time.time() * 1000),
+        "w": name,
+        "s": prev.get("s"),
+        "n": None,
+        "k": "end",
+        "outcome": "refused",
+        "head": head if isinstance(head, str) and COMMIT.fullmatch(head) else prev.get("head"),
+        "commits_ahead": 0,
+        "dirty_files": None,
+        "retry": prev.get("retry", 0) if type(prev.get("retry")) is int else 0,
+        "refusals": prev.get("refusals", 0) if type(prev.get("refusals")) is int else 0,
+    }
+    if type(prev.get("retry_total")) is int and 0 <= prev["retry_total"] <= 1_000_000:
+        record["retry_total"] = prev["retry_total"]
+    line = (json.dumps(record) + "\n").encode("utf-8")
+    try:
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(ledger_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        os.write(fd, line)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def _flag_value(argv: list[str], flag: str) -> str | None:
+    for idx, token in enumerate(argv):
+        if token == flag and idx + 1 < len(argv):
+            return argv[idx + 1]
+        if token.startswith(flag + "="):
+            return token.partition("=")[2]
+    return None
+
+
+def _base_from_config(config_arg: str | None) -> str | None:
+    if not config_arg or not config_arg.endswith(".json"):
+        return None
+    meta = read_meta(Path(config_arg[:-len(".json")] + ".meta.json"))
+    base = meta.get("base")
+    return base if isinstance(base, str) and COMMIT.fullmatch(base) else None
+
+
+def commits_ahead_of_base(where: Path, base: str | None, head_ref: str = "HEAD",
+                          *, env: dict[str, str] | None = None) -> int | None:
+    """Count commits reachable from head_ref not in base, or None when unreadable."""
+    if base is None or not COMMIT.fullmatch(base) or not where.is_dir():
+        return None
+    done = run(["git", *REVIEW_GIT, "-C", str(where), "rev-list", "--count", f"{base}..{head_ref}"], env=env)
+    text = done.stdout.strip()
+    return int(text) if done.returncode == 0 and text.isdecimal() else None
+
+
+def _maybe_record_refusal_in_supervise(command: list[str], ledgers: Path | None) -> None:
+    """If the worker exited 0 after refusing its brief with 0 commits, mark its ledger outcome refused."""
+    if ledgers is None:
+        return
+    name = _flag_value(command, "--mfr-worker")
+    if not name or not WORKER_NAME.fullmatch(name):
+        return
+    tree = Path.cwd()
+    if not worktree_has_refusal_marker(tree):
+        return
+    base = _base_from_config(_flag_value(command, "--mfr-config"))
+    # Only a known zero: a worker whose commits cannot be counted is not taken as refused.
+    if commits_ahead_of_base(tree, base) != 0:
+        return
+    head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    record_refused_outcome(ledgers / f"{name}.jsonl", name, head=head)
+
+
 def supervise(args: argparse.Namespace) -> int:
     """Run the worker under its wall-clock limit and the disk floor; this is the program hc runs."""
     command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
@@ -855,7 +1136,10 @@ def supervise(args: argparse.Namespace) -> int:
     stopped_rc, line = TIME_LIMIT_RC, TIME_LIMIT_LINE.format(limit=args.limit, rc="{rc}")
     while (left := deadline - time.monotonic()) > 0:
         try:
-            return exit_code(child.wait(timeout=min(left, args.check_every)))
+            rc = exit_code(child.wait(timeout=min(left, args.check_every)))
+            if rc == 0:
+                _maybe_record_refusal_in_supervise(command, args.ledgers)
+            return rc
         except subprocess.TimeoutExpired:
             pass
         with contextlib.suppress(OSError):
@@ -885,6 +1169,11 @@ def forward_start(args: argparse.Namespace) -> int:
     work = tasks(args.tasks)
     if not args.allow_duplicate:
         refuse_duplicates(work)
+    for ident, task in work:
+        rnd = brief_fix_round(task)
+        if rnd > MAX_FIX_ROUNDS:
+            raise Refused(f"worker {args.prefix}-{ident} requests fix round {rnd}, above max {MAX_FIX_ROUNDS}; "
+                          "escalate to the maintainer")
     if args.time_limit is not None:
         time_limit(args.time_limit)
     if args.max_parallel is not None:
@@ -924,6 +1213,8 @@ def forward_start(args: argparse.Namespace) -> int:
         argv += ["--stagger", args.stagger]
     if args.allow_duplicate:
         argv.append("--allow-duplicate")
+    if args.role != "build":
+        argv += ["--role", args.role]
     return subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, check=False).returncode
 
 
@@ -984,6 +1275,14 @@ def start(args: argparse.Namespace) -> int:
     work = tasks(args.tasks)
     if not args.allow_duplicate:
         refuse_duplicates(work)
+    fix_rounds: dict[str, int] = {}
+    for ident, task in work:
+        rnd = brief_fix_round(task)
+        if rnd > MAX_FIX_ROUNDS:
+            raise Refused(f"worker {args.prefix}-{ident} requests fix round {rnd}, above max {MAX_FIX_ROUNDS}; "
+                          "escalate to the maintainer")
+        if rnd >= 1:
+            fix_rounds[ident] = rnd
     limit = time_limit(args.time_limit)
     slots = max_parallel(args.max_parallel)
     pause = stagger(args.stagger)
@@ -1021,14 +1320,27 @@ def start(args: argparse.Namespace) -> int:
             "decisions_bytes": len(data) if data is not None else None,
             "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base": base}
+    if args.role == "review":
+        meta["role"] = "review"
     # The check above refuses early; the claim decides, so a start that loses it writes and removes nothing.
     claimed: list[str] = []
     try:
+        worker_metas: dict[str, dict] = {}
         for ident, _ in work:
-            claim(briefs, f"{args.prefix}-{ident}", meta)
+            wmeta = {**meta, "fix_round": fix_rounds[ident]} if ident in fix_rounds else dict(meta)
+            worker_metas[ident] = wmeta
+            claim(briefs, f"{args.prefix}-{ident}", wmeta)
             claimed.append(f"{args.prefix}-{ident}")
         exclude_scratch(repo)
-        configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
+        configs = {
+            ident: write_brief(
+                briefs,
+                f"{args.prefix}-{ident}",
+                task if args.role == "review" else augment_brief_with_owner_docs(task, repo),
+                worker_metas[ident],
+            )
+            for ident, task in work
+        }
         warm_up(repo)
     except BaseException:
         # No worker was started: what this start claimed goes, so the same start can run again.
@@ -1085,29 +1397,172 @@ def retries(name: str) -> str:
     "unknown" (no ledger, no end yet, a follower before version 3, anything odd). The worker writes its
     ledger, so it is data: never a link, a regular file only, only its last LEDGER_TAIL bytes."""
     path = Path(os.environ.get("MFR_WORKERS_LEDGER_DIR") or WORKERS_LEDGER_DIR) / f"{name}.jsonl"
+    record = _ledger_end_record(path, name)
+    if record is None:
+        return "unknown"
+    total = record.get("retry_total")
+    return str(total) if type(total) is int and 0 <= total <= 1_000_000 else "unknown"
+
+
+def ledger_has_red_before(name: str) -> bool:
+    """Whether the worker's ledger holds a base-test red-before record (base_exit in {1, 2}, exit 0)."""
+    path = Path(os.environ.get("MFR_WORKERS_LEDGER_DIR") or WORKERS_LEDGER_DIR) / f"{name}.jsonl"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
-        return "unknown"
+        return False
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            return "unknown"
-        offset = max(0, info.st_size - LEDGER_TAIL)
-        lines = os.pread(fd, LEDGER_TAIL, offset).split(b"\n")
+            return False
+        chunks: list[bytes] = []
+        left = LEDGER_SCAN_MAX
+        while left > 0:
+            chunk = os.read(fd, min(left, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        data = b"".join(chunks)
     except OSError:
-        return "unknown"
+        return False
     finally:
         os.close(fd)
-    for raw in reversed(lines[1:] if offset else lines):  # a tail's first line may be cut
+    for raw in data.splitlines():
+        if b'"base-test"' not in raw:
+            continue
         try:
-            record = json.loads(raw)
+            rec = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(record, dict) and record.get("k") == "end" and record.get("w") == name:
-            total = record.get("retry_total")
-            return str(total) if type(total) is int and 0 <= total <= 1_000_000 else "unknown"
-    return "unknown"
+        if (isinstance(rec, dict) and rec.get("k") == "base-test" and rec.get("w") == name
+                and type(rec.get("base_exit")) is int and rec["base_exit"] in (1, 2)
+                and type(rec.get("exit")) is int and rec["exit"] == 0):
+            return True
+    return False
+
+
+def ledger_has_mr_draft(name: str) -> bool:
+    """Fallback when the broker is unavailable: whether the ledger shows a completed mfr-gitlab mr-draft."""
+    path = Path(os.environ.get("MFR_WORKERS_LEDGER_DIR") or WORKERS_LEDGER_DIR) / f"{name}.jsonl"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        data = os.read(fd, LEDGER_SCAN_MAX)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    for raw in data.splitlines():
+        if b"mr-draft" not in raw:
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and rec.get("k") == "tool" and rec.get("w") == name
+                and rec.get("phase") == "after" and rec.get("exit") == 0
+                and isinstance(rec.get("cmd"), str) and "mr-draft" in rec["cmd"]):
+            return True
+    return False
+
+
+def worktree_dirty(tree: Path | None) -> str:
+    """Uncommitted files outside .scratch/: 'clean', a count, or 'unknown'."""
+    if tree is None or not tree.is_dir():
+        return "unknown"
+    done = subprocess.run(["git", *REVIEW_GIT, "-C", str(tree), "status", "--porcelain", "-z",
+                           "--untracked-files=all"], stdin=subprocess.DEVNULL, capture_output=True,
+                          env=review_env(), check=False)
+    if done.returncode != 0:
+        return "unknown"
+    tokens = done.stdout.split(b"\0")
+    count = 0
+    idx = 0
+    while idx < len(tokens):
+        entry = tokens[idx]
+        idx += 1
+        if len(entry) < 4:
+            continue
+        status = entry[:2]
+        path = entry[3:].decode("utf-8", "surrogateescape")
+        if b"R" in status or b"C" in status:
+            idx += 1  # porcelain -z appends the original path after rename/copy
+        if path == ".scratch" or path.startswith(".scratch/"):
+            continue
+        count += 1
+    return "clean" if count == 0 else str(count)
+
+
+def collect_mr_rows(cwd: Path | None) -> list[dict] | None:
+    """Query mfr-gitlab mr-list --state all once per collect, or None when broker is absent/unreachable."""
+    configured = os.environ.get("MFR_GITLAB_BIN")
+    binary = configured or shutil.which("mfr-gitlab")
+    if not binary or cwd is None or not cwd.is_dir():
+        return None
+    try:
+        done = run([binary, "mr-list", "--state", "all"], cwd=cwd, timeout=COLLECT_GITLAB_TIMEOUT_S)
+        data = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    rows = data.get("merge_requests") if isinstance(data, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def collect_draft_pushed(name: str, repo: Path | None, tree: Path | None, local_head: str | None,
+                         meta: dict, mr_rows: list[dict] | None) -> tuple[str, str]:
+    """(draft, pushed) for one build worker: draft is yes|no; pushed is yes|behind|none."""
+    branch = f"agents/{name}"
+    matching = [r for r in (mr_rows or ()) if r.get("branch") == branch]
+    opened = [r for r in matching if r.get("state") in (None, "opened")]
+    row = opened[0] if opened else (matching[0] if matching else None)
+    if opened:
+        draft = "yes"
+    elif mr_rows is not None:
+        draft = "no"
+    elif isinstance(meta.get("draft"), bool):
+        draft = "yes" if meta["draft"] else "no"
+    elif ledger_has_mr_draft(name):
+        draft = "yes"
+    else:
+        draft = "no"
+
+    pushed_sha: str | None = None
+    if row is not None and isinstance(row.get("sha"), str) and COMMIT.fullmatch(row["sha"]):
+        pushed_sha = row["sha"]
+    else:
+        where = repo if repo is not None and repo.is_dir() else tree
+        if where is not None and where.is_dir():
+            tracking = git_out("-C", str(where), "rev-parse", "--verify", "--quiet",
+                               f"refs/remotes/origin/{branch}^{{commit}}")
+            if tracking and COMMIT.fullmatch(tracking):
+                pushed_sha = tracking
+    if local_head is None or pushed_sha is None:
+        pushed = "none"
+    elif pushed_sha == local_head:
+        pushed = "yes"
+    else:
+        pushed = "behind"
+    return draft, pushed
+
+
+def notes_digest(notes_path: str) -> str | None:
+    """Invoke mfr-notes digest once per collect; returns digest text or None when unavailable/empty."""
+    if not Path(notes_path).is_dir():
+        return None
+    try:
+        done = run([os.environ.get("MFR_NOTES_BIN") or "mfr-notes", "digest"], timeout=NOTES_DIGEST_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    text = done.stdout.rstrip("\n")
+    return text if text.strip() else None
 
 
 def open_notes(name: str) -> str:
@@ -1220,6 +1675,224 @@ def overlaps(args: argparse.Namespace, names: list[str], briefs: Path | None) ->
     return len(changed), lines
 
 
+def brief_sections(task: str) -> dict[str, str]:
+    """The brief's headed sections (TITLE, PROBLEM, WHERE, ...), each the text after its heading up to the next
+    one; the first occurrence of a heading wins."""
+    sections: dict[str, str] = {}
+    current: str | None = None
+    body: list[str] = []
+    for line in [*task.splitlines(), "TITLE:"]:  # the sentinel closes the last section
+        found = BRIEF_HEADING.match(line)
+        if not found:
+            body.append(line)
+            continue
+        if current is not None:
+            sections.setdefault(current, "\n".join(body).strip())
+        current, body = found.group(1).upper(), [line[found.end():]]
+    return sections
+
+
+def read_worker_file(tree: Path, rel: str, limit: int) -> bytes | None:
+    """A file a worker wrote, read as data: a regular file under tree reached through no link, at most limit
+    bytes, else None."""
+    path = tree / rel
+    try:
+        if os.path.realpath(path) != os.path.join(os.path.realpath(tree), *PurePosixPath(rel).parts):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) <= limit else None
+
+
+def worker_names(*names: str) -> None:
+    if any(not WORKER_NAME.fullmatch(name) for name in names):
+        raise Refused("name two workers (for example w-rev w-1)")
+
+
+def review_verdict(worktrees: Path, reviewer: str) -> tuple[str, str, str | None]:
+    """A review worker's verdict, finding and evidence test path (None unless it is a .py file under
+    tests/review_evidence/), from the .scratch/verdict.json it wrote."""
+    if read_meta(worktrees / ".briefs" / f"{reviewer}.meta.json").get("role") != "review":
+        raise Refused(f"worker {reviewer} was not started with --role review")
+    data = read_worker_file(worktrees / reviewer, ".scratch/verdict.json", VERDICT_MAX_BYTES)
+    try:
+        verdict = json.loads(data) if data is not None else None
+    except ValueError:
+        verdict = None
+    if not isinstance(verdict, dict) or verdict.get("verdict") not in ("approve", "block"):
+        raise Refused(f"worker {reviewer} has no .scratch/verdict.json with verdict approve or block")
+    finding = verdict.get("finding")
+    evidence = verdict.get("evidence_test")
+    path = evidence if isinstance(evidence, str) and EVIDENCE_TEST.fullmatch(evidence) else None
+    if path is not None and ".." in PurePosixPath(path).parts:
+        path = None
+    return verdict["verdict"], finding if isinstance(finding, str) else "", path
+
+
+def evidence_exit(source: Path, head: str, evidence: str, data: bytes) -> int:
+    """mfr-test's exit for the evidence test at head: the commit's tree is written to a temporary directory
+    (git archive, no worktree registered), the reviewer's test file put in, and mfr-test run there, recording
+    as no worker."""
+    scratch = tempfile.mkdtemp(prefix="mfr-verify-review-")
+    try:
+        archive = subprocess.Popen(["git", *REVIEW_GIT, "-C", str(source), "archive", "--format=tar", head],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   env=review_env())
+        assert archive.stdout is not None
+        try:
+            with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+                tar.extractall(scratch, filter="data")
+        except (tarfile.TarError, OSError):
+            pass  # the archive's exit below decides
+        finally:
+            archive.stdout.close()
+            archived = archive.wait()
+        if archived != 0:
+            raise Refused(f"the candidate's head could not be written out (git exit {archived})")
+        target = Path(scratch, evidence)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        env = {key: value for key, value in os.environ.items() if key not in ("MFR_WORKER", "OPENCODE_CONFIG")}
+        try:
+            done = subprocess.run([os.environ.get("MFR_TEST_BIN") or "mfr-test", evidence], cwd=scratch,
+                                  stdin=subprocess.DEVNULL, capture_output=True, env=env,
+                                  timeout=VERIFY_TEST_TIMEOUT_S, check=False)
+        except subprocess.TimeoutExpired:
+            return TIME_LIMIT_RC
+        except OSError:
+            raise Refused("mfr-test could not be run") from None
+        return exit_code(done.returncode)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def forward_verify_review(args: argparse.Namespace) -> int:
+    """verify-review, from the controller: the evidence test is worker-written code, so it runs in the workers'
+    container, as a foreground hc terminal, never under the controller's uid."""
+    if not args.repo.is_absolute() or (args.worktrees is not None and not args.worktrees.is_absolute()):
+        raise Refused("in the controller --repo and --worktrees are absolute paths, as the workers' container "
+                      "sees them")
+    token = os.urandom(4).hex()
+    argv = [hc(), "run", "--name", f"mfr-verify-{token}", "--no-parent", "--cwd", str(HANDOFF.parent), "--timeout",
+            str(START_WAIT_S), "--", sys.executable, "-I", str(Path(__file__).resolve()), "verify-review",
+            "--repo", str(args.repo)]
+    if args.worktrees is not None:
+        argv += ["--worktrees", str(args.worktrees)]
+    argv += [args.reviewer, args.candidate]
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=hc_env(), check=False)
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    return done.returncode
+
+
+def verify_review(args: argparse.Namespace) -> int:
+    """Whether a review worker's block verdict holds: blocking (exit 1) only when its evidence test fails
+    (mfr-test exit 1 or 2) at the candidate branch's committed head; every other outcome is non-blocking
+    (exit 0) with its reason. Prints one line of ids, the head tested, the verdict and the test's exit."""
+    worker_names(args.reviewer, args.candidate)
+    if workers_socket() is not None:
+        return forward_verify_review(args)
+    repo = args.repo.resolve()
+    worktrees = (args.worktrees or repo.parent / "agent-worktrees").resolve()
+    verdict, _, evidence = review_verdict(worktrees, args.reviewer)
+    found = run(["git", *REVIEW_GIT, "-C", str(repo), "rev-parse", "--verify", "--quiet",
+                 f"refs/heads/agents/{args.candidate}^{{commit}}"], env=review_env())
+    head = found.stdout.strip()
+    if found.returncode != 0 or not COMMIT.fullmatch(head):
+        raise Refused(f"worker {args.candidate} has no branch agents/{args.candidate}")
+    line = f"reviewer={args.reviewer} candidate={args.candidate} head={head} verdict={verdict}"
+    if verdict == "approve":
+        print(f"{line} blocking=no")
+        return 0
+    data = read_worker_file(worktrees / args.reviewer, evidence, VERDICT_MAX_BYTES) if evidence else None
+    if evidence is None or data is None:
+        print(f"{line} blocking=no reason=missing-evidence-test")
+        return 0
+    rc = evidence_exit(repo, head, evidence, data)
+    if rc in (1, 2):
+        print(f"{line} blocking=yes evidence_test={evidence} test_exit={rc}")
+        return 1
+    reason = "evidence-passed" if rc == 0 else "evidence-inconclusive"
+    print(f"{line} blocking=no reason={reason} evidence_test={evidence} test_exit={rc}")
+    return 0
+
+
+def fix_brief(args: argparse.Namespace) -> int:
+    """The fix-round brief for a candidate a reviewer blocked: the candidate's rule TITLE, the reviewer's
+    finding and evidence test (its content embedded: it is uncommitted in the reviewer's worktree), and the
+    candidate's WHERE, INTERFACE, MUST NOT CHANGE and SCOPE CHECK. At most MAX_FIX_ROUNDS rounds: a candidate
+    that already is the last round is refused, to be escalated to the maintainer. Reads only data files."""
+    worker_names(args.candidate, args.reviewer)
+    if args.worktrees is None and args.repo is None:
+        raise Refused("fix-brief needs --repo or --worktrees, as given to start")
+    worktrees = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve()
+    briefs = worktrees / ".briefs"
+    data = read_worker_file(briefs, f"{args.candidate}.md", BRIEF_MAX_BYTES)
+    if data is None:
+        raise Refused(f"worker {args.candidate} has no readable brief")
+    task = data.decode("utf-8", "replace").partition("TASK BRIEF\n\n")
+    text = task[2] or task[0]
+    recorded = read_meta(briefs / f"{args.candidate}.meta.json").get("fix_round")
+    done = max(recorded if type(recorded) is int and recorded >= 0 else 0, brief_fix_round(text))
+    if done + 1 > MAX_FIX_ROUNDS:
+        raise Refused(f"worker {args.candidate} is fix round {done} of at most {MAX_FIX_ROUNDS}; "
+                      "escalate to the maintainer")
+    verdict, finding, evidence = review_verdict(worktrees, args.reviewer)
+    if verdict != "block":
+        raise Refused(f"worker {args.reviewer}'s verdict is not block; no fix round is needed")
+    if evidence is None:
+        raise Refused(f"worker {args.reviewer}'s verdict names no evidence test under {REVIEW_EVIDENCE_DIR}/")
+    # One capped line: a finding is the reviewer's text and must not start a heading of its own.
+    finding = " ".join(finding.split())[:FINDING_MAX_CHARS]
+    if not finding:
+        raise Refused(f"worker {args.reviewer}'s verdict names no finding")
+    sections = brief_sections(text)
+    title = (sections.get("TITLE") or "").partition("\n")[0].strip()
+    if not title:
+        raise Refused(f"worker {args.candidate}'s brief has no TITLE")
+    content = read_worker_file(worktrees / args.reviewer, evidence, VERDICT_MAX_BYTES)
+    out = [f"TITLE: {title}", "", f"FIX ROUND: {done + 1}", "",
+           (f"PROBLEM: A reviewer found that the change on agents/{args.candidate} does not yet hold the rule in "
+            f"the TITLE. Finding: {finding}"),
+           (f"The evidence test {evidence} fails at that branch's head; make it pass without weakening it. "
+            "The original problem, which sets where the rule applies:"),
+           sections.get("PROBLEM") or "(none given)", "",
+           f"INTERFACE: {sections.get('INTERFACE') or 'no interface change'}", "",
+           "WHERE:", sections.get("WHERE") or "(none given)", "",
+           "MUST NOT CHANGE:", sections.get("MUST NOT CHANGE") or "(none given)", "",
+           "SCOPE CHECK:", sections.get("SCOPE CHECK") or SCOPE_CHECK_TEXT, "",
+           (f"EVIDENCE TEST: {evidence}, written by review worker {args.reviewer}. Add it at that path unchanged "
+            "and show it red before with mfr-test --base.")]
+    if content is not None:
+        body = content.decode("utf-8", "replace")
+        fence = "\x60" * max(3, 1 + max((len(run_) for run_ in re.findall(r"\x60+", body)), default=0))
+        out += ["", f"{fence}python", body.rstrip("\n"), fence]
+    else:
+        out.append("Its file could not be read from the reviewer's worktree; ask the reviewer for it.")
+    brief = "\n".join(out) + "\n"
+    if args.out is None:
+        sys.stdout.write(brief)
+        return 0
+    try:
+        with open(args.out, "x", encoding="utf-8") as handle:
+            handle.write(brief)
+    except FileExistsError:
+        raise Refused("--out names a file that exists") from None
+    except OSError:
+        raise Refused("--out could not be written") from None
+    print(f"fix-brief={args.out} candidate={args.candidate} reviewer={args.reviewer} fix_round={done + 1}")
+    return 0
+
+
 def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
     env = hc_env()
@@ -1230,9 +1903,16 @@ def collect(args: argparse.Namespace) -> int:
     if args.worktrees or args.repo:
         worktrees = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve()
         briefs = worktrees / ".briefs"
+    mr_rows = collect_mr_rows(args.repo.resolve() if args.repo is not None else worktrees) if (
+        args.worktrees or args.repo) else None
+    review_clone: Path | None = None
+    if workers_socket() is not None and args.repo is not None:
+        with contextlib.suppress(Refused):
+            review_clone = fetch_review(args.repo, Path.home() / "review" / args.repo.name)
     bad = stale = 0
     problem = ""
     notes_dir = os.environ.get("MFR_NOTES_DIR") or NOTES_DIR
+    workers_ledgers = Path(os.environ.get("MFR_WORKERS_LEDGER_DIR") or WORKERS_LEDGER_DIR)
     advisor = "absent"
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
@@ -1251,6 +1931,38 @@ def collect(args: argparse.Namespace) -> int:
                    and TIME_LIMIT_LINE.split("{")[0] in read.stdout else
                    " stopped=disk" if state.get("exit_code") == DISK_RC
                    and DISK_LINE.split("{")[0] in read.stdout else "")
+        meta = read_meta(briefs / f"{name}.meta.json") if briefs else {}
+        role = meta.get("role") if meta.get("role") in WORKER_ROLES else "build"
+        tree = (worktrees / name) if worktrees is not None else None
+        local_head: str | None = None
+        commits_ahead: int | None = None
+        if args.worktrees or args.repo:
+            if review_clone is not None:
+                local_head = git_out(*REVIEW_GIT, "-C", str(review_clone), "rev-parse", "--verify", "--quiet",
+                                     f"refs/remotes/worker/agents/{name}^{{commit}}")
+                commits_ahead = commits_ahead_of_base(review_clone, worker_base(briefs, name),
+                                                      f"refs/remotes/worker/agents/{name}", env=review_env())
+            elif tree is not None and tree.is_dir():
+                local_head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+                commits_ahead = commits_ahead_of_base(tree, worker_base(briefs, name), "HEAD", env=review_env())
+            elif args.repo is not None:
+                resolved_repo = args.repo.resolve()
+                local_head = git_out("-C", str(resolved_repo), "rev-parse", "--verify", "--quiet",
+                                     f"refs/heads/agents/{name}^{{commit}}")
+                commits_ahead = commits_ahead_of_base(resolved_repo, worker_base(briefs, name),
+                                                      f"refs/heads/agents/{name}", env=review_env())
+        end_rec = _ledger_end_record(workers_ledgers / f"{name}.jsonl", name)
+        end_outcome = end_rec.get("outcome") if isinstance(end_rec, dict) else None
+        refused = (end_outcome == "refused") or (
+            commits_ahead == 0
+            and (has_refusal_marker(read.stdout) or (tree is not None and worktree_has_refusal_marker(tree)))
+        )
+        if refused and end_outcome != "refused":
+            record_refused_outcome(workers_ledgers / f"{name}.jsonl", name, head=local_head)
+        outcome_flag = ""
+        if refused:
+            ok = False
+            outcome_flag = " outcome=refused"
         bad += not ok
         # Read after the wait, which can last an hour: the file may have changed meanwhile.
         try:
@@ -1261,12 +1973,22 @@ def collect(args: argparse.Namespace) -> int:
             problem, decided = "was replaced on the host after the container started; restart the container", "stale"
         except OSError:
             problem, decided = "is unreadable", "stale"
+        facts_suffix = ""
+        if args.worktrees or args.repo:
+            red_before = "yes" if ledger_has_red_before(name) else "no"
+            dirty = worktree_dirty(tree)
+            if role == "review":
+                facts_suffix = f" role=review draft=n/a pushed=n/a red_before={red_before} dirty={dirty}"
+            else:
+                draft, pushed = collect_draft_pushed(name, args.repo.resolve() if args.repo else None, tree,
+                                                     local_head, meta, mr_rows)
+                facts_suffix = f" draft={draft} pushed={pushed} red_before={red_before} dirty={dirty}"
         stale += decided == "stale"
         notes = open_notes(name)
         advisor = "present" if notes != "unknown" else advisor
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
-              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')} "
-              f"{last_test(name)} retries={retries(name)} "
+              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped}{outcome_flag} "
+              f"log={logs / (name + '.log')} {last_test(name)} retries={retries(name)}{facts_suffix} "
               f"notes={notes} notes_file={notes_dir}/{name}.md review={review_state(name)} decisions={decided}")
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
@@ -1282,6 +2004,9 @@ def collect(args: argparse.Namespace) -> int:
         print(f"overlaps={len(pairs)} compared={compared}")
     for line in disk_lines(worktrees):
         print(line)
+    digest = notes_digest(notes_dir)
+    if digest:
+        print(digest)
     print(f"workers={len(work)} failures={bad} stale-decisions={stale} advisor={advisor}")
     return 1 if bad or (stale and args.strict_decisions) else 0
 
@@ -2140,6 +2865,8 @@ def main(argv: list[str] | None = None) -> int:
                    f"{DEFAULT_MAX_PARALLEL})")
     s.add_argument("--stagger", help=f"seconds between two starts (default {DEFAULT_STAGGER_S})")
     s.add_argument("--allow-duplicate", action="store_true", help="start lines whose briefs are the same")
+    s.add_argument("--role", choices=WORKER_ROLES, default="build",
+                   help="worker role: build (default) or review (review-only, no commits or draft expected)")
     c = sub.add_parser("collect")
     c.add_argument("--tasks", type=Path, required=True)
     c.add_argument("--prefix", default="w")
@@ -2148,6 +2875,17 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--repo", type=Path)  # as given to start; --worktrees wins, as there
     c.add_argument("--worktrees", type=Path)
     c.add_argument("--strict-decisions", action="store_true")
+    vr = sub.add_parser("verify-review", help="re-run a reviewer's blocking evidence test at a candidate's head")
+    vr.add_argument("--repo", type=Path, required=True)
+    vr.add_argument("--worktrees", type=Path)
+    vr.add_argument("reviewer")
+    vr.add_argument("candidate")
+    fb = sub.add_parser("fix-brief", help="the one fix-round brief from a candidate's brief and a reviewer's verdict")
+    fb.add_argument("--repo", type=Path)
+    fb.add_argument("--worktrees", type=Path)
+    fb.add_argument("--out", type=Path)
+    fb.add_argument("candidate")
+    fb.add_argument("reviewer")
     h = sub.add_parser("hc", help="hc against the workers' core")
     h.add_argument("hc_argv", nargs=argparse.REMAINDER)
     o = sub.add_parser("observe", help="view one terminal, its control strings removed, or list both cores")
@@ -2195,6 +2933,10 @@ def main(argv: list[str] | None = None) -> int:
             return observe(args)
         if args.command == "prune":
             return prune(args)
+        if args.command == "verify-review":
+            return verify_review(args)
+        if args.command == "fix-brief":
+            return fix_brief(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)
