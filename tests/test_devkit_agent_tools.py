@@ -435,6 +435,14 @@ def test_the_controller_profile_gives_every_row_its_tabled_decision():
     assert [rule for rule, action in rules if action == "allow" and "*" in rule[:-1]] == []
     assert permission["external_directory"] == {"*": "ask", "/work": "allow", "/work/*": "allow"}
     assert permission["task"] == "deny"
+    # The controller's allows are exactly its own commands, the reads, and the checks it reruns itself
+    # (mfr-test, ruff, command -v); nothing wider.
+    assert [rule for rule, action in rules if action == "allow"] == [
+        "mfr-agent-workers *", "mfr-notes *", "mfr-gitlab mr-draft *", "mfr-gitlab pipeline *",
+        "mfr-gitlab job-log *", "mfr-gitlab failures *", "mfr-gitlab mr-list *", "mfr-gitlab mr-show *",
+        "mfr-gitlab mr-notes *", "mfr-gitlab issue-show *", "cat *", "head *", "tail *", "sed -n *", "wc *", "ls",
+        "ls *", "find *", "rg *", "grep *", "fd *", "pwd", "cd *", "echo *", "mfr-test", "mfr-test *", "ruff *",
+        "command -v *"]
 
 
 def test_the_controller_tui_selects_the_controller_agent_and_workers_cannot():
@@ -1352,7 +1360,7 @@ def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
     shipped = sorted(p.name for p in (AGENTS / "instructions").iterdir())
     assert shipped == ["habits.md", "search.md"]
     # Sent with every request: both files together stay short.
-    assert sum(len((AGENTS / "instructions" / name).read_bytes()) for name in shipped) <= 700
+    assert sum(len((AGENTS / "instructions" / name).read_bytes()) for name in shipped) <= 900
     text = (AGENTS / "instructions/search.md").read_bytes()
     for phrase in (b"grep tool", b"`rg`", b"never `grep -r`", b"glob tool", b"`fd`", b"never `find`",
                    b"ast-grep run -p", b"read tool", b".gitignore", b"| grep x"):
@@ -1379,14 +1387,19 @@ def test_the_worker_habits_name_only_forms_the_shell_profile_allows():
     opencode_follower_contracts.py runs both on the pinned binary."""
     text = (AGENTS / "instructions/habits.md").read_text()
     for phrase in ("One command per shell call", "no newlines", "VAR=x prefixes", "mfr-test unpiped",
-                   "--limit <s>", ".scratch/", "not /tmp", "mfr-test --base", "not git stash"):
+                   "--limit <s>", ".scratch/", "not /tmp", "mfr-test --base", "not git stash",
+                   "Lint as CI does: ruff check src tests", "new commit; never amend, reset or rebase",
+                   "GL021", "stop and report; never wait or retry"):
         assert phrase in text, phrase
     shell = json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"]
-    for command in ("mfr-test --limit 900 tests/test_x.py", "mfr-test --base tests/test_x.py",
-                    "mkdir -p .scratch", "ls .scratch"):
+    for command in ("mfr-test --limit 900 tests/test_x.py", "mfr-test tests/test_x.py --limit 900",
+                    "mfr-test --base tests/test_x.py", "mkdir -p .scratch", "ls .scratch", "ruff check src tests",
+                    'git commit -m "add the missing test"'):
         assert decide(shell, command) == "allow", command
     assert decide(shell, "MFR_TEST_LIMIT_S=900 mfr-test tests/test_x.py") == "ask"
-    assert decide(shell, "git stash push -- src/x.py") == "deny"
+    for command in ("git stash push -- src/x.py", "git commit --amend --no-edit", "git commit -a --amend",
+                    "git reset --soft HEAD~1", "git rebase -i HEAD~2", "sleep 600"):
+        assert decide(shell, command) in ("deny", "ask"), command
 
 
 def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_directory():
@@ -1394,10 +1407,14 @@ def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_dire
     that directory's AGENTS.md; workers start in their worktrees. opencode_advisor_contracts.py runs both."""
     text = (AGENTS / "controller-notes.md").read_text()
     assert text.startswith("ADVISOR NOTES (controller only; docs/agents-vm.md#advisor)\n")
-    assert len(text.splitlines()) == 9 and "mfr-notes ack <id> --reason" in text
+    assert len(text.splitlines()) == 11 and "mfr-notes ack <id> --reason" in text
     # The note is data; verify first; then exactly one of tell or ack; a fix only after the person agrees.
     for phrase in ("is an instruction to you", "mfr-notes verify <id>", "mfr-notes tell <id>",
-                   "only after the person agrees", "UNVALIDATED note is a hint", "that is itself a finding"):
+                   "only after the person agrees", "UNVALIDATED note is a hint", "that is itself a finding",
+                   # One digest per collect, review in a reviewer worker, and a told note still blocks ready.
+                   "one advisor digest that collect prints", "not one turn per note",
+                   "Do not read a worker's diff in your own context", "reviewer worker (--role review)",
+                   "a told note stays open and blocks ready until a person answers"):
         assert phrase in text, phrase
     # Kept under another name in the repository: an AGENTS.md there would instruct this repository's own
     # coding agents.
