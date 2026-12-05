@@ -1665,3 +1665,160 @@ def test_progress_frames_take_only_the_closed_vocabulary():
 
 def test_stream_progress_switch_defaults_off():
     assert app_mod.Settings(_env_file=None).chat_stream_progress_enabled is False
+
+
+# ------------------------------------------------------------ mode operation deadline
+
+
+class _SlowSearch(InstantSearch):
+    """Retrieval that takes delay_s before it returns its hit."""
+
+    def __init__(self, delay_s: float) -> None:
+        super().__init__()
+        self.delay_s = delay_s
+
+    async def __call__(self, *args, **kwargs):
+        await asyncio.sleep(self.delay_s)
+        return await super().__call__(*args, **kwargs)
+
+
+class _ModeLLM(FakeLLM):
+    """Tool-research model legs: each planning call replies done at once; the answer stream is
+    silent for think_s before its first token, or (think_s None) parks after one token until
+    cancelled."""
+
+    def __init__(self, think_s: float | None) -> None:
+        super().__init__()
+        self.think_s = think_s
+        self.plans = 0
+        self.closed = asyncio.Event()
+
+    def chat(self, messages, *args, **kwargs):
+        from mainframe_rag.agent import answer_tools
+
+        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+            self.plans += 1
+            return ChatResult(content='{"done": true}')
+        return super().chat(messages, kwargs.get("reasoning_effort"), kwargs.get("temperature"))
+
+    async def chat_stream(self, messages, *args, **kwargs):
+        try:
+            if self.think_s is None:
+                yield {"type": "token", "delta": "Reissue the command", "ttft_ms": 1}
+                await asyncio.Event().wait()
+            await asyncio.sleep(self.think_s)
+            yield {"type": "token", "delta": ANSWER_TEXT, "ttft_ms": 1}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
+        finally:
+            self.closed.set()
+
+
+class _IdleBridge:
+    def call_tool(self, name, arguments, timeout_s=None):
+        raise AssertionError("no read is planned in these tests")
+
+    def close(self) -> None:
+        return None
+
+
+def _mode_on(env, *, mode_deadline_s: float) -> dict[str, str]:
+    """Tool research switched on inside a running app, with its own operation deadline
+    (0 = unset) and no answer reserve; returns the docs Pipe's headers a mode request needs."""
+    from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
+
+    for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET,
+                        "tool_research_enabled": True, "tool_research_tools": "dataset_read",
+                        "tool_research_answer_reserve_s": 0.0,
+                        "research_mode_enabled": True,
+                        "tool_research_deadline_s": mode_deadline_s}.items():
+        env.setattr(app_mod.settings, name, value)
+    env.setattr(app_mod, "zowe_mcp", _IdleBridge())
+    env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
+    return _PIPE_HEADERS
+
+
+@pytest.mark.parametrize("mode_deadline_s, completes", [(8.0, True), (0.0, False)])
+def test_mode_request_runs_on_its_own_deadline_past_the_request_deadline(env, mode_deadline_s,
+                                                                        completes):
+    """A tool-research request (ADR-0017 D6) is bounded by the mode's operation deadline instead
+    of the request deadline, before and after its stream opens: retrieval alone and the model's
+    silence alone each outlast the request deadline, and the answer completes. With the mode
+    deadline unset the same request ends at the request deadline, as it did."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.3")
+
+    async def main():
+        llm = _ModeLLM(think_s=0.6)
+        async with _serving(env, _SlowSearch(0.6), llm):
+            headers = _mode_on(env, mode_deadline_s=mode_deadline_s)
+            call = await _Call(*_chat_body(tool_research=True), headers=headers).start().done()
+            if completes:
+                assert call.status == 200
+                text, finish = _chat_text(_chat_frames(call.body))
+                assert text.startswith(ANSWER_TEXT) and finish == "stop"
+                assert b"deadline_exceeded" not in call.body
+                assert llm.plans == 1, "the stage measures its time against the mode deadline"
+            else:
+                assert (call.status, call.json()) == (504, DEADLINE)
+                assert llm.plans == 0
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("stalls", ["retrieval", "answer"])
+def test_mode_deadline_below_the_request_deadline_ends_the_mode_request_first(env, stalls):
+    """A mode deadline shorter than the request deadline is the one that ends a mode request:
+    the fixed 504 before the stream opens, the terminal error frame after."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "60")
+
+    async def main():
+        llm = _ModeLLM(think_s=None)
+        search = BlockingSearch() if stalls == "retrieval" else InstantSearch()
+        async with _serving(env, search, llm):
+            headers = _mode_on(env, mode_deadline_s=1.0)
+            started = asyncio.get_running_loop().time()
+            call = await _Call(*_chat_body(tool_research=True), headers=headers).start().done()
+            assert 0.9 < asyncio.get_running_loop().time() - started < 4.5
+            if stalls == "retrieval":
+                assert (call.status, call.json()) == (504, DEADLINE)
+                assert search.cancelled == 1
+            else:
+                assert call.status == 200
+                errors = [f["error"] for f in _chat_frames(call.body) if "error" in f]
+                # The terminal frame of an expired open stream, as on every other stream.
+                assert errors == [{"code": "upstream_error", "message": "stream failed"}]
+                assert _chat_text(_chat_frames(call.body))[1] != "stop"
+                await asyncio.wait_for(llm.closed.wait(), 5)
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("path, extra, piped", [
+    ("/v1/chat", {"stream": True}, False),
+    ("/v1/chat", {"stream": True, "tool_research": False}, True),
+    ("/v1/chat", {"stream": True, "research_mode": True}, False),
+    ("/v1/chat", {}, False),
+    ("/v1/search", None, False),
+])
+def test_requests_outside_the_mode_keep_the_request_deadline(env, path, extra, piped):
+    """The mode's operation deadline bounds mode requests only: with it set far above the
+    request deadline, every other request (research mode included) still ends at the request
+    deadline with the fixed 504."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.3")
+
+    async def main():
+        search = BlockingSearch()
+        async with _serving(env, search, _ModeLLM(think_s=0.0)):
+            headers = _mode_on(env, mode_deadline_s=60.0)
+            body = SEARCH[1] if extra is None else {**CHAT[1], **extra}
+            started = asyncio.get_running_loop().time()
+            call = await _Call(path, body, headers=headers if piped else None).start().done()
+            assert (call.status, call.json()) == (504, DEADLINE)
+            assert asyncio.get_running_loop().time() - started < 4
+            assert search.cancelled == 1 and app_mod.admission.active == 0
+
+    _run(main)

@@ -342,6 +342,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_max_zos_calls": 2,
     "tool_research_stage_budget_s": 20.0,
     "tool_research_answer_reserve_s": 232.0,
+    "tool_research_deadline_s": 0.0,
     "tool_research_plan_max_tokens": 8192,
     "llm_reasoning_efforts": "low,medium,xhigh",
     "llm_temperature": 0.2,

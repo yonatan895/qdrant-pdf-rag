@@ -246,6 +246,7 @@ class _RequestSpan:
         # Admission slot and total deadline, set by _admit.
         self.ticket: AdmissionTicket | None = None
         self.deadline_s: float | None = None
+        self.deadline_scope: asyncio.Timeout | None = None
         self.deadline_terminal = False
         self.terminal_delivery_until: float | None = None
         # Keepalive window of an opted-in stream: it closes at the first answer token, the
@@ -259,6 +260,14 @@ class _RequestSpan:
         if self.deadline_s is None:
             return None
         return self.deadline_s - (time.monotonic() - self.started)
+
+    def rebound(self, deadline_s: float) -> None:
+        """Replace the total deadline with an operation's own, still counted from handler
+        entry: the handler's pending timeout moves with it, and every later wait reads it."""
+        self.deadline_s = deadline_s
+        if self.deadline_scope is not None:
+            left = deadline_s - (time.monotonic() - self.started)
+            self.deadline_scope.reschedule(asyncio.get_running_loop().time() + left)
 
     def deadline_failed(self):
         self.deadline_terminal = True
@@ -635,7 +644,11 @@ async def _within_deadline(owner: _RequestSpan, work: Awaitable):
         return await work
     try:
         async with asyncio.timeout(budget) as scope:
-            return await work
+            owner.deadline_scope = scope
+            try:
+                return await work
+            finally:
+                owner.deadline_scope = None
     except TimeoutError as exc:
         if scope.expired():
             raise _deadline_error(owner) from exc
@@ -2952,6 +2965,9 @@ async def _chat_response(req, response, owner):
     require_offered_effort(effort)
     require_research_mode(req.research_mode)
     tool_research = require_tool_research(owner.request, req)
+    if tool_research and settings.tool_research_deadline_s > 0:
+        # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
+        owner.rebound(settings.tool_research_deadline_s)
     core_input, deps, llm_model = await prepare_chat_core(
         owner,
         req.messages,
