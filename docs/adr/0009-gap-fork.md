@@ -868,6 +868,11 @@ refreshed with each kit (Q9).
   - a pinned `oras.exe` (`scripts/tools/oras-windows-pin.txt`, shipped as
     the extracted binary) and the static Linux `oras` for the fallback, the
     bastion template and the Windows runbook;
+  - for the agents VM: its scripts (`agents-vm/`: `agents_vm.py`, its
+    package, the site file template), its Windows runbook
+    (`agents-vm-windows.md`), and the pinned Windows herdr-core (at the
+    image's core version) and herdr-app, extracted
+    (`scripts/tools/herdr-core-windows-pin.txt`, `herdr-app-windows-pin.txt`);
   - `MANIFEST.txt`, recording the key, the image digest, the pin-file
     digests, the upstream commit it was built from and the snapshot time;
   - `sbom.json`, the third-party notices and the licence check;

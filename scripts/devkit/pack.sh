@@ -5,6 +5,8 @@
 #
 # Output: dist/mfr-devkit-<key>/, plain files only (the transfer rule forbids archives and links):
 # image/ (OCI layout, NTFS-safe names), oras.exe + oras-LICENSE, oras (Linux), task-LICENSE,
+# herdr-core-windows/ and herdr-app-windows/ (pinned Windows herdr files, extracted),
+# agents-vm/ (agents_vm.py, agents-vm.env.example, package/ = _agents_vm/), agents-vm-windows.md,
 # bastion.template.yaml, devkit-windows.md, install.sh, image_manifest.py, issues.json, MANIFEST.txt,
 # sbom.json, THIRD-PARTY-NOTICES.txt, sneakernet-signing.pub, SHA256SUMS(.sig) and SHA256SUMS.sha256
 # (its first 16 hex are the separately published trust anchor).
@@ -178,6 +180,88 @@ mkdir "$STAGE/task"
     die "$TASK_ASSET does not match scripts/tools/task-pin.txt: download it again from the pinned origin"
 cp "$STAGE/task/LICENSE" "$KIT/task-LICENSE"
 
+echo "==> Pinned herdr-core and herdr-app for Windows (the agents VM viewer)"
+# The kit ships each archive's pinned member files, extracted, under herdr-core-windows/ and
+# herdr-app-windows/ (never the archive); any other file in the archive refuses the pack.
+HERDR_CORE_PIN="$REPO_ROOT/scripts/tools/herdr-core-windows-pin.txt"
+HERDR_APP_PIN="$REPO_ROOT/scripts/tools/herdr-app-windows-pin.txt"
+HERDR_CORE_VERSION=$(sed -n 's/^version: *//p' "$HERDR_CORE_PIN")
+[ -n "$HERDR_CORE_VERSION" ] &&
+    [ "$HERDR_CORE_VERSION" = "$(sed -n 's/^version: *//p' "$REPO_ROOT/images/devkit/agents/herdr-core-pin.txt")" ] ||
+    die "scripts/tools/herdr-core-windows-pin.txt and images/devkit/agents/herdr-core-pin.txt name different versions: bump both in one pin PR"
+HERDR_APP_CORE_MIN=$(sed -n 's/^core-min: *//p' "$HERDR_APP_PIN")
+[ -n "$HERDR_APP_CORE_MIN" ] &&
+    [ "$(printf '%s\n%s\n' "$HERDR_APP_CORE_MIN" "$HERDR_CORE_VERSION" | sort -V | head -n 1)" = "$HERDR_APP_CORE_MIN" ] ||
+    die "scripts/tools/herdr-app-windows-pin.txt core-min is newer than the Windows herdr-core pin: pin an app the core supports"
+# herdr_windows PIN KIT_DIR OVERRIDE_VARIABLE OVERRIDE_VALUE
+herdr_windows() {
+    _pin=$1 _dir=$2 _var=$3 _source=$4
+    _name=scripts/tools/$(basename "$_pin")
+    _asset=$(sed -n 's/^asset: *//p' "$_pin")
+    _origin=$(sed -n 's/^origin: *//p' "$_pin")
+    case "$_origin" in https://*/"$_asset") ;; *) die "$_name origin does not name its asset" ;; esac
+    if [ -z "$_source" ]; then
+        _source=$REPO_ROOT/.tools/cache/$_asset
+        if [ ! -f "$_source" ]; then
+            command -v curl >/dev/null 2>&1 || die "curl or a provisioned $_var is required on the connected pack host"
+            _source=$STAGE/$_asset
+            curl -fsSL --retry 3 --retry-all-errors -o "$_source" "$_origin" || die "could not download $_asset"
+        fi
+    fi
+    [ -f "$_source" ] || die "$_var file not found: $_source"
+    [ "$(sha256sum "$_source" | awk '{print $1}')" = "$(sed -n 's/^sha256: *//p' "$_pin")" ] ||
+        die "$_asset does not match $_name: download it again from the pinned origin"
+    python3 -I - "$_source" "$_pin" "$KIT/$_dir" <<'PYEOF' || die "$_asset does not hold exactly the member files $_name lists, with their digests"
+import hashlib, re, sys, tarfile, zipfile
+from pathlib import Path
+source, pin, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+fields, members = {}, {}
+for line in pin.read_text(encoding="utf-8").splitlines():
+    key, sep, value = line.partition(":")
+    if not sep or line.startswith("#"):
+        continue
+    if key == "member":
+        digest, _, name = value.strip().partition(" ")
+        members[name] = digest
+    else:
+        fields.setdefault(key.strip(), value.strip())
+safe = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
+if not members or not all(safe.fullmatch(name) for name in members):
+    sys.exit("the pin lists no member files, or a member name that is not NTFS-safe")
+if members.get(fields.get("binary")) != fields.get("binary-sha256") or \
+        members.get(fields.get("license-member")) != fields.get("license-sha256"):
+    sys.exit("the pin's binary-sha256 or license-sha256 is not the digest of its member line")
+prefix = fields.get("archive-prefix", "")
+files = {}
+if fields.get("asset", "").endswith(".zip"):
+    with zipfile.ZipFile(source) as archive:
+        for info in archive.infolist():
+            if not info.is_dir():
+                files[info.filename] = archive.read(info)
+else:
+    if not fields.get("asset", "").endswith(".tar.gz"):
+        sys.exit("the pin's asset is neither a .zip nor a .tar.gz")
+    with tarfile.open(source, "r:gz") as archive:
+        for info in archive.getmembers():
+            if info.isdir():
+                continue
+            if not info.isfile():
+                sys.exit(f"the archive holds a link or special member: {info.name}")
+            files[info.name] = archive.extractfile(info).read()
+if set(files) != {prefix + name for name in members}:
+    sys.exit("the archive's files are not exactly the pinned member files")
+for name, digest in sorted(members.items()):
+    data = files[prefix + name]
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit(f"{name} differs from its pinned digest")
+    target = out / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+PYEOF
+}
+herdr_windows "$HERDR_CORE_PIN" herdr-core-windows DEVKIT_HERDR_CORE_WINDOWS_ARCHIVE "${DEVKIT_HERDR_CORE_WINDOWS_ARCHIVE:-}"
+herdr_windows "$HERDR_APP_PIN" herdr-app-windows DEVKIT_HERDR_APP_WINDOWS_ARCHIVE "${DEVKIT_HERDR_APP_WINDOWS_ARCHIVE:-}"
+
 echo "==> Anchor bootstrap (ADR-0009 §8 verbatim; the runbook's copy must be identical)"
 # The fenced block after a marker line, exactly.
 fenced_after() {
@@ -193,6 +277,24 @@ cmp -s "$STAGE/bootstrap.txt" "$STAGE/runbook-step1.txt" ||
 echo "==> Bastion template, Windows runbook, installer"
 cp "$REPO_ROOT/deploy/workspace/bastion.template.yaml" "$KIT/bastion.template.yaml"
 cp "$REPO_ROOT/docs/runbooks/devkit-windows.md" "$KIT/devkit-windows.md"
+cp "$REPO_ROOT/docs/runbooks/agents-vm-windows.md" "$KIT/agents-vm-windows.md"
+
+echo "==> Agents VM scripts (installed on the VM as /opt/mfr-agents/scripts/devkit)"
+# agents_vm.py, its site file template and its _agents_vm package, named one by one (no
+# bytecode or other stray file ships); a package module missing from this list refuses.
+# A member name cannot start with "_" (the rule below), so the package travels as
+# agents-vm/package/ with __init__.py as init.py; the runbook installs it as _agents_vm/
+# (init.py as __init__.py) beside agents_vm.py.
+[ "$(git -C "$REPO_ROOT" ls-files -- scripts/devkit/_agents_vm | LC_ALL=C sort | tr '\n' ' ')" = \
+    "scripts/devkit/_agents_vm/__init__.py scripts/devkit/_agents_vm/config.py scripts/devkit/_agents_vm/containers.py scripts/devkit/_agents_vm/fence.py " ] ||
+    die "scripts/devkit/_agents_vm holds other tracked files than the kit's agents-vm/ list in scripts/devkit/pack.sh: add them to that list"
+mkdir -p "$KIT/agents-vm/package"
+cp "$REPO_ROOT/scripts/devkit/agents_vm.py" "$KIT/agents-vm/agents_vm.py"
+cp "$REPO_ROOT/scripts/devkit/agents-vm.env.example" "$KIT/agents-vm/agents-vm.env.example"
+cp "$REPO_ROOT/scripts/devkit/_agents_vm/__init__.py" "$KIT/agents-vm/package/init.py"
+cp "$REPO_ROOT/scripts/devkit/_agents_vm/config.py" "$KIT/agents-vm/package/config.py"
+cp "$REPO_ROOT/scripts/devkit/_agents_vm/containers.py" "$KIT/agents-vm/package/containers.py"
+cp "$REPO_ROOT/scripts/devkit/_agents_vm/fence.py" "$KIT/agents-vm/package/fence.py"
 cp "$REPO_ROOT/scripts/devkit/install.sh" "$KIT/install.sh"
 cp "$REPO_ROOT/scripts/airgap/image_manifest.py" "$KIT/image_manifest.py"
 

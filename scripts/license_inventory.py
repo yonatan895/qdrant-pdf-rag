@@ -587,7 +587,9 @@ KIT_TOOL_PINS = (("go-task/task", "task-pin.txt"), ("helm", "helm-pin.txt"),
                  ("opencode", "images/devkit/agents/opencode-pin.txt"),
                  ("ripgrep (rg)", "images/devkit/agents/rg-pin.txt"), ("fd", "images/devkit/agents/fd-pin.txt"),
                  ("ast-grep", "images/devkit/agents/ast-grep-pin.txt"),
-                 ("uv (uv, uvx)", "images/devkit/agents/uv-pin.txt"))
+                 ("uv (uv, uvx)", "images/devkit/agents/uv-pin.txt"),
+                 ("herdr-core (Windows, kit member)", "herdr-core-windows-pin.txt"),
+                 ("herdr-app (Windows, kit member)", "herdr-app-windows-pin.txt"))
 # Pin fields a kit tool record binds: any change needs a license re-review. license-also lists a
 # tool's further licence texts as NAME=sha256 (a dual licence's other text).
 KIT_TOOL_FIELDS = ("version", "sha256", "license", "license-sha256", "license-also")
@@ -952,7 +954,9 @@ def render_kit_notices(root: Path, inventory: dict, kit_dir: Path) -> str:
         if entry["id"] in shared:
             lines += component_lines(entry)
     lines += ["", ("TOOLS (task, helm, oc, herdr-core/hc, opencode, rg, fd, ast-grep and uv/uvx in the image "
-                   "under /usr/local/bin, their licence texts under /usr/share/licenses; oras.exe and oras beside it)"),
+                   "under /usr/local/bin, their licence texts under /usr/share/licenses; oras.exe and oras beside it; "
+                   "the Windows herdr-core and herdr-app in herdr-core-windows/ and herdr-app-windows/, each with "
+                   "its LICENSE and THIRD-PARTY-NOTICES)"),
               "-" * 78]
     for entry in components:
         if entry.get("kind") == "tool" and entry["id"] not in shared:
