@@ -153,8 +153,8 @@ def test_a_real_workers_ledger_becomes_notes_from_a_read_only_view_of_work(binar
     assert {"type": "file", "path": "src/x.py", "line": 1, "sha": head} in next(
         n for n in notes if n["check"] == "C5")["evidence"]
     beat = json.loads((side / "notes/advisor.json").read_text(encoding="utf-8"))
-    # On by default, idle here: no URL, model or key in the advisor's sandbox.
-    assert (beat["workers"], beat["labels"], beat["model"], beat["gate"]) == (1, "unavailable", "unconfigured", "absent")
+    # Off by default until the site's gate record exists; the mechanical notes above run all the same.
+    assert (beat["workers"], beat["labels"], beat["model"], beat["gate"]) == (1, "unavailable", "off", "absent")
 
 
 # The controller's side, as its container runs it: the notes read-only where mfr-agents has them, its own
