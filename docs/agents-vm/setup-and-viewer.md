@@ -68,7 +68,8 @@ for review traffic, create that secret and set this one line (for example
 `MFR_VM_ADVISOR_LLM_SECRET=mfr-advisor-litellm`); nothing else changes. `start` refuses a name
 that is not a Podman secret name or that names the GitLab token, and without that secret it
 prints `start: advisor-model=unconfigured (...)` and runs the advisor with its model stage off.
-`MFR_VM_ADVISOR_SEND` (`controller` by default, or `off`) types a line about each new validated
+`MFR_VM_ADVISOR_SEND` (`off` by default: the controller sees open notes in the one digest each
+`collect` prints; or `controller`) with `controller` also types a line about each new validated
 note into the controller terminal named by
 `MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name in the controller's own core;
 the controller's container types it). `MFR_VM_ADVISOR_GATE` (default

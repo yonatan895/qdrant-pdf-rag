@@ -288,7 +288,7 @@ commands into the controller's TUI or shell. The controller therefore runs in it
 | `/work` | read-write | read-only |
 | hc core | its own, socket `/run/mfr-hc/hc.sock` (`MFR_VM_SIDE/hc`, `HC_SOCKET`) | its own, under `/home/ctl`; the workers' socket read-only, named by `MFR_WORKERS_HC_SOCKET` |
 | `/run/mfr` (broker) | read-write | read-write |
-| Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; `mfr-notes relay` types the line about a new note into its own terminal, retrying while the terminal is busy or absent |
+| Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; with `MFR_VM_ADVISOR_SEND=controller`, `mfr-notes relay` types the line about a new note into its own terminal, retrying while the terminal is busy or absent |
 | Acknowledgements (`MFR_VM_SIDE/acks`) | read-only at `/srv/mfr-acks` (`MFR_NOTES_ACKS`, for `mfr-gitlab mr-draft`'s count) | read-write at `/srv/mfr-acks` (read-only in the advisor) |
 | Secrets | dev LiteLLM key | dev LiteLLM key (no GitLab token) |
 
@@ -318,7 +318,7 @@ commands into the controller's TUI or shell. The controller therefore runs in it
   workers' core down, an hc client in the controller cannot start one in its place (the socket
   directory is read-only there) and fails. The workers have no route to the controller's core:
   its socket is under `/home/ctl`. Nor has the advisor, which reads worker-written data: the
-  line about a new note is typed by the controller's own `mfr-notes relay` ([advisor](advisor.md#advisor)).
+  line about a new note (`MFR_VM_ADVISOR_SEND=controller`) is typed by the controller's own `mfr-notes relay` ([advisor](advisor.md#advisor)).
   Never mount the controller's core socket into another container.
 - **What the controller still trusts from workers is data.** The workers' core, its socket
   directory, `/run/mfr`, the ledgers and the test runs are worker-writable: a worker can replace the core or the

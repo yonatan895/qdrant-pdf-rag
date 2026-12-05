@@ -36,7 +36,8 @@ directory is the controller's own volume, read-only in the advisor and in the wo
 no worker can write, change or delete one, and a file a worker leaves under /work is never read. A
 note is open until it is acknowledged: a told note waits for the person's answer and stays open (listed
 as told, counted by --count). An action record is a claim by the controller, never a merge gate.
-relay, run by the controller's container on every pass of its main loop, types
+relay, run by the controller's container on every pass of its main loop when
+MFR_VM_ADVISOR_SEND=controller (off by default: the controller reads the digest instead), types
 `[mfr-advisor] note <id> for <worker>: run mfr-notes show <id>` into the controller's
 own terminal MFR_ADVISOR_CONTROLLER (default ctl) with `hc send --if idle`, once for each validated
 note that appeared since its first pass (which only records what is there), on the first pass that
