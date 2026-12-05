@@ -149,7 +149,7 @@ decides each worker that has a meta record from evidence only:
   worktree, and no branch or one still at its base, is what a killed start left: nothing of a
   worker exists, and under the exclusive lock no start is between its briefs and its
   worktrees, so it goes at any age (`proof=no-worktree`). A branch that cannot be proven
-  is kept; a person can `--force` it. Each `fetch` is one of the broker's 300 reads an hour.
+  is kept; a person can `--force` it, also when its worktree is gone. Each `fetch` is one of the broker's 300 reads an hour.
 - **Removal**, in order: an archive `/work/.mfr/archive/<name>-<started>/` with its record
   `prune.json` (`state: removing`, the proof, HEAD and base) is built aside and renamed into
   place; HEAD is checked again; the OpenCode sessions both the ledger (`s`) and the database
@@ -164,12 +164,14 @@ decides each worker that has a meta record from evidence only:
   go, HEAD and a clean tree are checked again; a worker that moved or changed is kept
   (`reason=head-moved` or `uncommitted-changes`, as is `git-refused` at the last gate) and
   its record marked `abandoned-<reason>`, so the next run decides afresh. A run stopped
-  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and,
-  unless the name was started again since, proves the worker again before it continues from the
-  step it reached. The record is evidence, not authority: only its own name's worktree and branch
+  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and
+  proves the worker again before it continues from the step it reached; a record of an earlier
+  start of a name started again since is marked `abandoned-superseded`. The record is evidence, not authority: only its own name's worktree and branch
   are touched. With the tree still there the fresh verdict is repeated at the recorded HEAD (a
   forced removal needs `--force` again and gets a new archive); with only the branch left, its
-  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`. A worker
+  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`; a branch
+  GitLab no longer answers (deleted after the proof, or the broker cannot be asked) is first
+  bundled into the archive, checked the same way, and then removed. A worker
   that fails is kept and the record marked `abandoned-<reason>`. One worker's
   failure (`reason=failed`, its fixed message on stderr) never stops the others.
 - **Starting the name again.** A pruned name can start again, on a fresh branch and ledger,
@@ -182,12 +184,15 @@ decides each worker that has a meta record from evidence only:
   branch (after a merge or a closed draft), so the stale ref goes and the name starts. While
   GitLab cannot be asked the refusal stands. Each such fetch is one of the broker's reads.
 - **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
-  tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
-  `commits.bundle` (the branch from its base, or the whole branch when the meta record names no
-  base the repository has). It never skips the running check or the archive: nothing goes unless
+  tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` (nested git
+  repositories with all their files) and `commits.bundle` (the branch from its base, or the whole
+  branch when the meta record names no base the repository has); a name whose worktree is gone
+  gets the bundle alone. It never skips the running check or the archive: nothing goes unless
   `git diff`, `ls-files` and `git bundle create` exit 0 and the bundle is a non-empty file that `git
-  bundle verify` accepts and whose one ref is the branch at HEAD (a HEAD at or under its base
-  needs none). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
+  bundle verify` accepts, whose one ref is the branch at HEAD, and whose pack unpacks in a scratch
+  repository and holds that commit (a HEAD at or under its base needs none); a resumed removal
+  trusts a bundle only after the same check, so a bundle cut short or damaged keeps the branch
+  (`reason=archive-incomplete`). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
   hold what only its tree holds; nothing of it was removed` on stderr, exit 1) and no archive
   is left, so the next prune decides afresh. It is meant for a person in a shell: the
   controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
