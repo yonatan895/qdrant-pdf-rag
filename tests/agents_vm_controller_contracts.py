@@ -731,7 +731,7 @@ def test_no_container_can_create_a_user_namespace_and_the_worker_path_still_runs
         assert done.stdout.strip() == str(REFUSED), (container, done.stdout, done.stderr[-2000:])
     advisor = vm.advisor_args(pair.site, [])
     assert advisor[-3:] == [pair.site.image, vm.ADVISOR, "watch"]
-    # start creates both before any container; the model stage, on by default, mounts the relay's spool.
+    # start creates both before any container; with the model stage on, the advisor mounts the relay's spool.
     for directory in (pair.site.side / "advisor/home", pair.site.side / "advisor-llm"):
         directory.mkdir(parents=True, exist_ok=True)
     kept = [a for a in advisor[5:-3] if not a.startswith(("--secret=", "--network=", "--restart="))]
@@ -893,7 +893,8 @@ def test_the_advisor_parser_has_no_network_or_key_and_only_the_relay_reaches_the
         assert len(hits) == 1 and hits[0]["path"] == "/v1/chat/completions"
         assert hits[0]["auth"] == f"Bearer {key_value}"
         body = json.loads(hits[0]["body"])
-        assert (body["model"], body["user"], body["max_tokens"]) == ("site-reasoning", "mfr-advisor", 800)
+        assert (body["model"], body["user"], body["max_tokens"], body["reasoning_effort"]) == (
+            "site-reasoning", "mfr-advisor", 4096, "low")
         assert "parser-roundtrip" in body["messages"][1]["content"]
 
         # A request naming the other host, and a gateway answer redirecting there: zero hits on it.

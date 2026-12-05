@@ -12,10 +12,10 @@ one configured gateway and writes the answer back. It mounts no /work and reads 
     heartbeat <spool>/relay.json           {"epoch": <seconds>}, every pass
 
 A request file is untrusted (the advisor that writes it reads hostile data): it is opened without
-following a link, must be a regular file of at most 256 KiB and at most two minutes old, and only its
+following a link, must be a regular file of at most 512 KiB and at most two minutes old, and only its
 messages are used. The URL (MFR_LLM_BASE_URL + /chat/completions), the model (MFR_LLM_MODEL), the key
 (MFR_ADVISOR_LLM_KEY_FILE, read at each call), and every other field of the body are this relay's:
-temperature 0, 800 tokens, user "mfr-advisor". One POST a request, never a retry (the advisor decides
+temperature 0, REVIEW_MAX_TOKENS, low reasoning (REVIEW_REASONING_EFFORT), user "mfr-advisor". One POST a request, never a retry (the advisor decides
 that), 10 s to connect and 60 s in all, no redirect followed (http.client follows none), at most 1 MiB
 read back, one request at a time, and at most 60 POSTs an hour whatever the spool holds. The
 response carries the gateway's status and body only; no header, key or URL.
@@ -40,12 +40,19 @@ from pathlib import Path
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 URL = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
-REQUEST_MAX = 256 << 10
+# The advisor keeps a review's request within its MODEL_INPUT_MAX (240 KiB, about 64k tokens); this leaves room.
+REQUEST_MAX = 512 << 10
 RESPONSE_MAX = 1 << 20
 REQUEST_TTL_S = 120
 MESSAGES_MAX = 8
 ROLES = ("system", "user")
 CALLS_PER_HOUR = 60
+# The review's output budget, sized so that the answer (types and references, at most 8 findings) finishes
+# after the model's reasoning; the site sets the final value with the site model (docs/agents-vm.md#advisor).
+REVIEW_MAX_TOKENS = 4096
+# Ask the gateway for low reasoning: the OpenAI-compatible top-level field the site's LiteLLM passes to the
+# model (the product's chat requests send the same field; low is the lowest effort its gateway offers).
+REVIEW_REASONING_EFFORT = "low"
 CONNECT_S, TOTAL_S = 10, 60
 TICK_S = 0.25
 HEARTBEAT = "relay.json"
@@ -113,7 +120,8 @@ def post(cfg: Config, messages: list[dict]) -> dict:
         key = cfg.key_file.read_text(encoding="utf-8").strip()
     except OSError:
         return {"v": 1, "status": 0, "error": "key"}
-    body = json.dumps({"model": cfg.model, "temperature": 0, "max_tokens": 800, "user": "mfr-advisor",
+    body = json.dumps({"model": cfg.model, "temperature": 0, "max_tokens": REVIEW_MAX_TOKENS,
+                       "reasoning_effort": REVIEW_REASONING_EFFORT, "user": "mfr-advisor",
                        "messages": messages}).encode("utf-8")
     url = urllib.parse.urlsplit(cfg.base_url.rstrip("/") + "/chat/completions")
     deadline = time.monotonic() + TOTAL_S

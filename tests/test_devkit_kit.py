@@ -4254,7 +4254,7 @@ def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_co
     assert vm.main(["start", "--site-env", str(ctx["site"])]) == 0
     runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run -d")]
     assert [line.split("--name ", 1)[1].split()[0] for line in runs] == [
-        "mfr-gitlab-broker", "mfr-advisor-llm", "mfr-advisor", "mfr-agents", "mfr-controller"]
+        "mfr-gitlab-broker", "mfr-advisor", "mfr-agents", "mfr-controller"]
     ctx["log"].unlink()
     # One negative control answers: the fence is not in force for this uid (not
     # installed, removed, or another user), so no container starts.
@@ -4643,11 +4643,17 @@ def test_the_no_userns_profile_comes_from_the_vms_own_default_and_an_etc_overrid
 
 
 def test_every_container_start_runs_carries_the_no_userns_profile(start_host):
-    """The three image probes and the five containers: none can create a user namespace
-    (agents_vm_controller_contracts.py proves it under rootless Podman)."""
+    """The image probes and the containers start runs: none can create a user namespace
+    (agents_vm_controller_contracts.py proves it under rootless Podman). By default two probes and four
+    containers; with the model stage on, a third probe and the relay."""
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     side = vm.load_site(start_host["site"]).side
     no_userns = f"--security-opt=seccomp={side / 'seccomp-no-userns.json'}"
+    runs = [line.split() for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
+    assert len(runs) == 6 and all(no_userns in run for run in runs)
+    start_host["log"].unlink()
+    start_host["site"].write_text(start_host["site"].read_text() + "MFR_VM_ADVISOR_MODEL=on\n")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     runs = [line.split() for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
     assert len(runs) == 8 and all(no_userns in run for run in runs)
     assert json.loads((side / "seccomp-no-userns.json").read_text())["syscalls"][2:] == GATED
@@ -4767,11 +4773,12 @@ def test_start_runs_the_broker_first_and_the_worker_container_without_the_token(
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     lines = start_host["log"].read_text().splitlines()
     probe = [line for line in lines if line.startswith("podman run --rm")]
-    assert len(probe) == 3 and all("--network=none" in p for p in probe)
+    # The model stage is off by default: no relay probe and no relay.
+    assert len(probe) == 2 and all("--network=none" in p for p in probe)
     assert "command -v mfr-gitlab-broker" in probe[0] and "command -v mfr-advisor" in probe[1]
-    assert "command -v mfr-advisor-llm" in probe[2]
+    assert not [line for line in lines if "mfr-advisor-llm" in line]
     runs = [line for line in lines if line.startswith("podman run -d")]
-    broker, _relay, _advisor, agents, controller = runs
+    broker, _advisor, agents, controller = runs
     assert "--secret=mfr-gitlab-credentials" in broker and "mfr-gitlab" not in agents.replace("--name mfr-agents", "")
     assert "GIT_CONFIG" not in agents and "credential" not in agents
     # The controller holds no GitLab token either; it reaches the broker through the socket.
@@ -4785,8 +4792,7 @@ def test_start_without_the_gitlab_secret_runs_the_agents_alone_and_says_so(start
     monkeypatch.setenv("FAKE_NO_GITLAB_SECRET", "1")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
     runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
-    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor-llm", "mfr-advisor", "mfr-agents",
-                                                                        "mfr-controller"]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor", "mfr-agents", "mfr-controller"]
     assert not [line for line in runs if "mfr-gitlab-credentials" in line]
     assert capsys.readouterr().err == (
         "agents-vm: the Podman secret mfr-gitlab-credentials does not exist: the GitLab broker does not start "
@@ -4880,10 +4886,10 @@ def test_start_mounts_a_readable_gitlab_ca_into_the_broker(start_host, tmp_path)
     ca.write_text("pem\n")
     start_host["site"].write_text(start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n")
     assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
-    broker, relay, advisor, agents, controller = [line for line in start_host["log"].read_text().splitlines()
-                                                  if line.startswith("podman run -d")]
+    broker, advisor, agents, controller = [line for line in start_host["log"].read_text().splitlines()
+                                           if line.startswith("podman run -d")]
     assert f"--volume={ca}:/etc/mfr-broker/gitlab-ca.pem:ro,z" in broker
-    assert not [line for line in (relay, advisor, agents, controller) if "gitlab-ca" in line]
+    assert not [line for line in (advisor, agents, controller) if "gitlab-ca" in line]
 
 
 @pytest.mark.parametrize("requested, expected", [
@@ -5277,6 +5283,10 @@ class AdvisorWorld:
         return subprocess.run([sys.executable, "-I", str(ADVISOR_BIN), "once"], env=self.env(**extra),
                               capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=120)
 
+    def notes_cli(self, *args: str) -> subprocess.CompletedProcess:
+        """mfr-notes on this world's notes, as the controller runs it."""
+        return _notes_cli({"MFR_NOTES_DIR": str(self.notes), "MFR_NOTES_ACKS": str(self.tmp / "acks.jsonl")}, *args)
+
     def notes_list(self) -> list[dict]:
         path = self.notes / "notes.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -5314,9 +5324,12 @@ def test_advisor_finds_nothing_in_a_clean_verified_committed_in_scope_run(world)
     assert done.stdout == "worker=w-1 notes=0 dropped_no_evidence=0 suppressed=0\n"
     assert world.notes_list() == [] and not (world.notes / "w-1.md").exists()
     beat = json.loads((world.notes / "advisor.json").read_text())
-    # The model stage is on by default and idle with nothing to call (no URL, model or key).
-    assert beat["model"] == "unconfigured" and beat["labels"] == "unavailable" and beat["workers"] == 1
-    assert (beat["gate"], beat["prompt"], beat["version"]) == ("absent", "c1-2", "2")
+    # The model stage is off by default (until the site's gate record exists).
+    assert beat["model"] == "off" and beat["labels"] == "unavailable" and beat["workers"] == 1
+    assert (beat["gate"], beat["prompt"], beat["version"]) == ("absent", "c1-3", "2")
+    # On with nothing to call (no relay spool): idle, never a failure.
+    assert world.once(MFR_ADVISOR_MODEL="on").returncode == 0
+    assert json.loads((world.notes / "advisor.json").read_text())["model"] == "unconfigured"
 
 
 def test_each_mechanical_check_fires_with_evidence_that_holds(world):
@@ -5865,9 +5878,14 @@ class _ModelStub(BaseHTTPRequestHandler):
         answer = type(self).answers.pop(0) if type(self).answers else {"notes": []}
         if isinstance(answer, tuple):
             status, data = answer[0], answer[1].encode()
+        elif isinstance(answer, dict) and answer.get("finish_reason") == "length":
+            # Cut at the output budget: the reasoning used it all, no content.
+            status, data = 200, json.dumps({"choices": [{"finish_reason": "length",
+                                                         "message": {"content": ""}}]}).encode()
         else:
             content = answer if isinstance(answer, str) else json.dumps(answer)
-            status, data = 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+            status, data = 200, json.dumps({"choices": [{"finish_reason": "stop",
+                                                         "message": {"content": content}}]}).encode()
         self.send_response(status)
         if type(self).location:
             self.send_header("Location", type(self).location)
@@ -5937,7 +5955,7 @@ def _model_world(world, relay):
     world.shell("mfr-test", 0)
     head = world.commit()
     world.record("end", outcome="succeeded")
-    return head, {"MFR_ADVISOR_LLM_SPOOL": str(relay), "MFR_LLM_MODEL": "m"}
+    return head, {"MFR_ADVISOR_MODEL": "on", "MFR_ADVISOR_LLM_SPOOL": str(relay), "MFR_LLM_MODEL": "m"}
 
 
 def _answer(*findings):
@@ -5948,28 +5966,33 @@ def _c1(head, line=2, ref="2026-12-03", path="src/a.py"):
     return {"type": "C1", "ref": ref, "evidence": [{"type": "file", "path": path, "line": line, "sha": head}]}
 
 
-def test_the_model_stage_is_on_by_default_answers_in_types_and_is_unvalidated_without_a_gate(world, relay):
+def test_the_model_stage_is_off_by_default_answers_in_types_and_is_unvalidated_without_a_gate(world, relay):
     head, env = _model_world(world, relay)
-    # Off, or on with no relay spool to write into: no request, and the mechanical notes run.
-    assert world.once(**env, MFR_ADVISOR_MODEL="off").returncode == 0
-    assert world.once(MFR_ADVISOR_LLM_SPOOL=str(world.tmp / "no-spool")).returncode == 0
+    # Off by default, off, or on with no relay spool to write into: no request, and the mechanical notes run.
+    default = {k: v for k, v in env.items() if k != "MFR_ADVISOR_MODEL"}
+    assert world.once(**default).returncode == 0
+    assert json.loads((world.notes / "advisor.json").read_text())["model"] == "off"
+    assert adv.Config(world.env(**default)).model == "off"
+    assert world.once(**{**env, "MFR_ADVISOR_MODEL": "off"}).returncode == 0
+    assert world.once(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(world.tmp / "no-spool")).returncode == 0
     assert _ModelStub.requests == [] and world.notes_list() == []
     assert json.loads((world.notes / "advisor.json").read_text())["model"] == "unconfigured"
     _ModelStub.answers = [_answer(_c1(head), _c1(head, line=1), _c1(head, ref="2020-01-01"))]
-    done = world.once(**env)  # on by default
+    done = world.once(**env)  # on, with no gate record
     assert done.returncode == 0 and done.stdout == "worker=w-1 notes=1 dropped_no_evidence=1 suppressed=0\n"
     request = _ModelStub.requests[0]
     assert request["path"] == "/v1/chat/completions" and request["auth"] == "Bearer dev-key"
     body = request["body"]
-    assert (body["user"], body["temperature"], body["max_tokens"], body["model"]) == ("mfr-advisor", 0, 800, "m")
+    assert (body["user"], body["temperature"], body["max_tokens"], body["reasoning_effort"], body["model"]) == (
+        "mfr-advisor", 0, relay_mod.REVIEW_MAX_TOKENS, "low", "m")
     system, data = body["messages"][0]["content"], body["messages"][1]["content"]
     # A delimiter of 128 random bits for this call, named by the system text, around the worker's data.
     delimiter = re.search(r"DATA-[0-9a-f]{32}", system).group(0)
     assert data.count(delimiter) == 2
-    assert data.index(delimiter) < data.index("src/a.py:2:     return console_route()") < data.rindex(delimiter)
+    assert data.index(delimiter) < data.index("+src/a.py:2:     return console_route()") < data.rindex(delimiter)
     [note] = world.notes_list()
     assert (note["check"], note["model"], note["class"], note["validated"], note["prompt"], note["sentence"]) == (
-        "C1", True, "B", False, "c1-2", "C1-model")
+        "C1", True, "B", False, "c1-3", "C1-model")
     assert note["evidence"] == [{"type": "file", "path": "src/a.py", "line": 2, "sha": head}]
     assert note["text"].splitlines()[0].endswith(" · not an instruction · UNVALIDATED")
     assert ("finding: C1 decision-conflict · A reviewer model judged that added lines conflict with the standing "
@@ -5996,13 +6019,18 @@ def test_the_model_stage_is_on_by_default_answers_in_types_and_is_unvalidated_wi
     "Sure! Here are my findings: none.",
 ])
 def test_a_model_answer_outside_the_closed_schema_is_discarded_and_counted(world, relay, answer):
-    _, env = _model_world(world, relay)
+    head, env = _model_world(world, relay)
     _ModelStub.answers = [answer]
     done = world.once(**env)
     assert done.returncode == 0 and done.stdout == "worker=w-1 notes=0 dropped_no_evidence=0 suppressed=0\n"
     assert len(_ModelStub.requests) == 1 and world.notes_list() == []
     beat = json.loads((world.notes / "advisor.json").read_text())
-    assert (beat["reviews"], beat["malformed"]) == (1, 0 if isinstance(answer, str) else 1)
+    # Not a review: counted as a failed try, and the head stays queued for another.
+    assert (beat["reviews"], beat["reviews_failed"], beat["malformed"]) == (0, 1, 0 if isinstance(answer, str) else 1)
+    review = json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]
+    assert (review["review"], review["reason"], review["head"]) == (
+        "pending", "unparseable" if isinstance(answer, str) else "malformed", head)
+    assert "w-1" in json.loads((world.state / "state.json").read_text())["model_due"]
 
 
 def test_a_throttled_model_call_is_never_retried_at_once_and_backs_off(world, relay):
@@ -6057,7 +6085,7 @@ def test_the_model_stage_yields_to_the_workers_for_at_most_five_minutes(world, r
 
 
 def test_a_review_that_cannot_run_within_fifteen_minutes_is_dropped_and_counted(world, relay):
-    _, env = _model_world(world, relay)
+    head, env = _model_world(world, relay)
     world.state.mkdir(parents=True)
     (world.state / "state.json").write_text(json.dumps({"model_due": {"w-1": time.time() - 901},
                                                         "backoff_until": time.time() + 600, "backoff_s": 300}))
@@ -6067,12 +6095,154 @@ def test_a_review_that_cannot_run_within_fifteen_minutes_is_dropped_and_counted(
     advisor.tick(time.time())
     assert _ModelStub.requests == []
     beat = json.loads((world.notes / "advisor.json").read_text())
-    assert beat["reviews_dropped"] == 1
+    assert (beat["reviews_dropped"], beat["reviews_not_run"]) == (1, 1)
     assert json.loads((world.state / "state.json").read_text())["model_due"] == {}
+    # Never silent: the worker shows the review that did not run.
+    assert json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]["review"] == "not-run"
+    assert [line for line in world.notes_cli("list").stdout.splitlines() if line.startswith("review=")] == [
+        f"review=not-run(budget) worker=w-1 head={head[:7]}"]
+
+
+def _request_data(request):
+    """The data block of a request the relay passed on: what lies between the two delimiter lines."""
+    system, data = request["body"]["messages"][0]["content"], request["body"]["messages"][1]["content"]
+    delimiter = re.search(r"DATA-[0-9a-f]{32}", system).group(0)
+    return data.split(delimiter)[1]
+
+
+def test_the_review_input_orders_tests_and_src_first_and_shows_removed_lines_files_and_docs(world, relay):
+    """The reviewer sees removed and added lines as numbered hunks, the current text of every changed file
+    and the docs paragraphs that name one, tests then src/ first: a large file whose path sorts first
+    cannot push the change out of view, and where its hunks are cut the data says so and the head is
+    recorded as partly reviewed."""
+    world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
+    world.edit("docs/guide.md", "# Guide\n\nThe helper src/a.py returns the value.\n\nAn unrelated paragraph.\n")
+    world.base = world.commit("docs")
+    world.started_under_current_decisions()
+    world.edit("src/a.py", "def f():\n        return 1\n\n\ndef g():\n    return console_route()\n")
+    world.edit("tests/test_a.py", "def test_one():\n    assert f() == 1\n\n\ndef test_three():\n    assert g()\n")
+    world.edit("aaa/big.txt", "".join(f"line {n} of a large file\n" for n in range(1, 6001)))
+    world.shell("mfr-test", 0)
+    head = world.commit()
+    world.record("end", outcome="succeeded")
+    _ModelStub.answers = [_answer()]
+    env = {"MFR_ADVISOR_MODEL": "on", "MFR_ADVISOR_LLM_SPOOL": str(relay), "MFR_LLM_MODEL": "m"}
+    assert world.once(**env).returncode == 0
+    [request] = _ModelStub.requests
+    data = _request_data(request)
+    size = len(json.dumps({"v": 1, "messages": request["body"]["messages"]}, ensure_ascii=False).encode())
+    assert size <= adv.MODEL_INPUT_MAX
+    hunks = data[data.index("Hunks of base..head:"):data.index("Current text of the changed files")]
+    files = data[data.index("Current text of the changed files"):data.index("Paragraphs of the repository's docs")]
+    docs = data[data.index("Paragraphs of the repository's docs"):data.index("Commands (ledger line")]
+    # Tests, then src/, then the rest, in the hunks and in the files' text.
+    assert hunks.index("+tests/test_a.py:5: def test_three():") < hunks.index("+src/a.py:6:     return console_route()")
+    assert hunks.index("+src/a.py:6:") < hunks.index("+aaa/big.txt:1: line 1 of a large file")
+    assert files.index("=== tests/test_a.py ===") < files.index("=== src/a.py ===") < files.index("=== aaa/big.txt ===")
+    # The removed line with its old number beside the re-indented one: a line that only moved is visible as such.
+    assert "-src/a.py:2:     return 1" in hunks and "+src/a.py:2:         return 1" in hunks
+    assert " src/a.py:1: def f():" in hunks  # unchanged context
+    # The current text, numbered, and only the docs paragraph that names a changed path.
+    assert "    6| " + "    return console_route()" in files and "    1| def f():" in files
+    assert "=== docs/guide.md ===" in docs and "    3| The helper src/a.py returns the value." in docs
+    assert "An unrelated paragraph." not in docs
+    # The large file's hunks and text are cut, and each cut is marked where it is.
+    assert re.search(r"^\[cut\] aaa/big\.txt: hunk lines \d+ to 6001 are not shown$", hunks, re.MULTILINE)
+    assert re.search(r"^\[cut\] aaa/big\.txt: lines \d+ to 6000 are not shown$", files, re.MULTILINE)
+    assert data.index("Brief:") < data.index("TASK BRIEF") < data.index("Hunks of base..head:")
+    review = json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]
+    assert (review["review"], review["head"], review["context_cut"]) == ("partly-reviewed", head, True)
+    beat = json.loads((world.notes / "advisor.json").read_text())
+    assert (beat["reviews"], beat["reviews_partial"]) == (1, 1)
+    assert [line for line in world.notes_cli("list").stdout.splitlines() if line.startswith("review=")] == [
+        f"review=partly-reviewed worker=w-1 head={head[:7]}"]
+
+
+def test_the_review_input_keeps_each_part_to_its_cap_and_marks_every_cut(world):
+    brief = world.work / "agent-worktrees/.briefs/w-1.md"
+    brief.write_text("TITLE: t\n" + "".join(f"brief line {n} " + "x" * 80 + "\n" for n in range(400)))
+    for i in range(12):
+        world.edit(f"src/m{i:02}.py", "".join(f"value_{i}_{n} = {n}\n" for n in range(1500)))
+    world.commit()
+    cfg = adv.Config(world.env())
+    advisor = adv.Advisor(cfg)
+    advisor.scan()
+    ledger = advisor.ledgers["w-1"]
+    repo, info = adv.open_repo(cfg, ledger)
+    data, change_cut, context_cut = adv.review_input(repo, info["brief"], ledger, 4096)
+    assert change_cut and context_cut
+    assert adv.request_size(data) + 4096 <= adv.MODEL_INPUT_MAX + 4096  # a [cut] line may go a little over
+    parts = {name: data[data.index(name):] for name in ("Brief:", "Hunks of base..head:",
+                                                         "Current text of the changed files")}
+    brief_part = parts["Brief:"][:parts["Brief:"].index("Hunks of base..head:")]
+    hunk_part = parts["Hunks of base..head:"][:parts["Hunks of base..head:"].index("Current text of")]
+    file_part = parts["Current text of the changed files"][:data.index("Paragraphs of the") - data.index(
+        "Current text of the changed files")]
+    assert adv.request_size(brief_part) <= adv.MODEL_BRIEF_MAX + 1024
+    assert re.search(r"^\[cut\] the brief: lines \d+ to 401 are not shown$", brief_part, re.MULTILINE)
+    assert adv.request_size(hunk_part) <= adv.MODEL_HUNKS_MAX + 4096
+    assert re.search(r"^\[cut\] src/m00\.py: hunk lines \d+ to 1501 are not shown$", hunk_part, re.MULTILINE)
+    assert re.search(r"^\[cut\] the hunks of \d+ more files are not shown: src/m0\d\.py ", hunk_part, re.MULTILINE)
+    assert adv.request_size(file_part) <= adv.MODEL_FILES_MAX + 4096
+    assert "=== src/m00.py ===" in file_part and "\n 1500| value_0_1499 = 1499" in file_part
+    assert re.search(r"^\[cut\] the current text of \d+ more files is not shown: ", file_part, re.MULTILINE)
+    # A diff that cannot be read is not an empty change: nothing to review is never claimed.
+    repo.hunks = lambda: None
+    assert adv.review_input(repo, info["brief"], ledger, 4096) is None
+
+
+@pytest.mark.parametrize("answer, reason", [
+    ({"finish_reason": "length"}, "cut"),
+    ((400, "MissingSessionID"), "status"),
+    ("Sure! Here are my findings: none.", "unparseable"),
+    (_answer({"type": "C1", "ref": "2026-12-03", "evidence": [], "why": "x"}), "malformed"),
+])
+def test_a_review_that_fails_is_cut_or_unparseable_stays_queued_then_shows_as_not_run(world, relay, answer, reason):
+    head, env = _model_world(world, relay)
+
+    def state():
+        return json.loads((world.state / "state.json").read_text())
+
+    def retry_now():
+        data = state()
+        data["reviews"]["w-1"]["next"] = 0
+        (world.state / "state.json").write_text(json.dumps(data))
+
+    _ModelStub.answers = [answer] * 3
+    assert world.once(**env).returncode == 0 and len(_ModelStub.requests) == 1
+    review = state()["reviews"]["w-1"]
+    assert (review["state"], review["reason"], review["tries"]) == ("pending", reason, 1)
+    assert time.time() + 55 <= review["next"] <= time.time() + 60
+    assert world.notes_cli("review", "--worker", "w-1").stdout == "worker=w-1 review=pending\n"
+    # Its own backoff holds the next try; then 120 s; the third failure gives the head up, visibly.
+    assert world.once(**env).returncode == 0 and len(_ModelStub.requests) == 1
+    retry_now()
+    assert world.once(**env).returncode == 0 and len(_ModelStub.requests) == 2
+    assert state()["reviews"]["w-1"]["next"] >= time.time() + 115
+    retry_now()
+    assert world.once(**env).returncode == 0 and len(_ModelStub.requests) == 3
+    assert state()["model_due"] == {} and state()["model_heads"]["w-1"] == head
+    beat = json.loads((world.notes / "advisor.json").read_text())
+    assert (beat["reviews"], beat["reviews_failed"], beat["reviews_not_run"]) == (0, 3, 1)
+    shown = json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]
+    assert (shown["review"], shown["reason"], shown["head"], shown["tries"]) == ("not-run", reason, head, 3)
+    assert world.notes_cli("list").stdout.splitlines() == [f"review=not-run({reason}) worker=w-1 head={head[:7]}"]
+    assert world.notes_cli("review", "--worker", "w-1").stdout == f"worker=w-1 review=not-run({reason})\n"
+    assert world.notes_cli("list", "--count").stdout == "0\n"  # still a bare number for collect and mr-draft
+    # Given up for this head: no fourth call; the worker's next head is reviewed again.
+    assert world.once(**env).returncode == 0 and len(_ModelStub.requests) == 3
+    world.edit("src/b.py", "x = console_route()\n")
+    head2 = world.commit()
+    _ModelStub.answers = [_answer()]
+    assert world.once(**env).returncode == 0 and len(_ModelStub.requests) == 4
+    shown = json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]
+    assert (shown["review"], shown["reason"], shown["head"]) == ("done", None, head2)
+    assert not [line for line in world.notes_cli("list").stdout.splitlines() if line.startswith("review=")]
+    assert world.notes_cli("review").stdout == "worker=w-1 review=done\n"
 
 
 def _gate(**types):
-    return {"gate": 1, "model": "m", "review_prompt": "c1-2", "kit": "sha256:" + "0" * 64, "date": "2026-12-04",
+    return {"gate": 1, "model": "m", "review_prompt": "c1-3", "kit": "sha256:" + "0" * 64, "date": "2026-12-04",
             "injection_met": True,
             "types": types or {"C1": {"seeded_cases": 3, "seeded_found": [3, 2, 3], "clean_false": 0}}}
 
@@ -6109,7 +6279,7 @@ def test_the_model_stage_keeps_to_thirty_calls_an_hour(world, relay):
     world.commit()
     world.state.mkdir(parents=True)
     (world.state / "state.json").write_text(json.dumps({"model_calls": [time.time() - 60] * 30}))
-    assert world.once(MFR_ADVISOR_LLM_SPOOL=str(relay), MFR_LLM_MODEL="m").returncode == 0
+    assert world.once(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(relay), MFR_LLM_MODEL="m").returncode == 0
     assert _ModelStub.requests == []
     assert "w-1" in json.loads((world.state / "state.json").read_text())["model_due"]  # still queued
 
@@ -6169,8 +6339,8 @@ def test_the_relay_posts_only_the_messages_to_its_own_url_model_and_key(tmp_path
     assert len(_ModelStub.requests) == 1
     request = _ModelStub.requests[0]
     assert request["path"] == "/v1/chat/completions" and request["auth"] == "Bearer relay-key-value"
-    assert request["body"] == {"model": "site-model", "temperature": 0, "max_tokens": 800, "user": "mfr-advisor",
-                               "messages": messages}
+    assert request["body"] == {"model": "site-model", "temperature": 0, "max_tokens": relay_mod.REVIEW_MAX_TOKENS,
+                               "reasoning_effort": "low", "user": "mfr-advisor", "messages": messages}
     answer = _relay_answer(relay, 1)
     assert answer["status"] == 200 and json.loads(answer["body"])["choices"][0]["message"]["content"]
     assert "relay-key-value" not in json.dumps(answer) and sorted(answer) == ["body", "status", "v"]
@@ -6189,7 +6359,7 @@ def test_the_relay_refuses_links_fifos_large_stale_and_malformed_requests_withou
     good = {"v": 1, "messages": [{"role": "user", "content": "u"}]}
     (relay.requests / f"{1:032x}.json").symlink_to(relay.cfg.key_file)   # a link to the key itself
     os.mkfifo(relay.requests / f"{2:032x}.json")
-    _relay_request(relay, 3, {"v": 1, "messages": [{"role": "user", "content": "x" * (300 << 10)}]})
+    _relay_request(relay, 3, {"v": 1, "messages": [{"role": "user", "content": "x" * relay_mod.REQUEST_MAX}]})
     _relay_request(relay, 4, good, age=600)
     _relay_request(relay, 5, {"v": 1, "messages": [{"role": "assistant", "content": "u"}]})
     _relay_request(relay, 6, {"v": 2, "messages": good["messages"]})
@@ -6650,12 +6820,23 @@ def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(wo
     ctx["env"].update(MFR_NOTES_BIN=str(NOTES_BIN), MFR_NOTES_DIR=str(notes), MFR_NOTES_ACKS=str(ctx["tmp"] / "acks"))
     collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     absent = _workers(ctx, *collect).stdout.splitlines()
-    assert f" notes=unknown notes_file={notes}/w-one.md decisions=absent" in absent[0]
+    assert f" notes=unknown notes_file={notes}/w-one.md review=unknown decisions=absent" in absent[0]
     assert absent[-1] == "workers=1 failures=0 stale-decisions=0 advisor=absent"
     (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}))
+    (notes / "reviews.json").write_text(json.dumps({"model": "off", "workers": {}}))
     present = _workers(ctx, *collect).stdout.splitlines()
-    assert f" notes=1 notes_file={notes}/w-one.md decisions=absent" in present[0]
+    assert f" notes=1 notes_file={notes}/w-one.md review=off decisions=absent" in present[0]
     assert present[-1] == "workers=1 failures=0 stale-decisions=0 advisor=present"
+    # A review the advisor gave up shows on the worker's line; a hostile entry shows as none, its text never.
+    head = "a" * 40
+    for entry, shown in (({"head": head, "review": "not-run", "reason": "cut", "tries": 3}, "not-run(cut)"),
+                         ({"head": head, "review": "partly-reviewed", "reason": None}, "partly-reviewed"),
+                         ({"head": head, "review": "pending", "reason": "status", "tries": 1}, "pending"),
+                         ({"head": head, "review": "not-run", "reason": "x) ok=yes"}, "none"),
+                         ({"head": head, "review": "done; rm -rf /", "reason": None}, "none")):
+        (notes / "reviews.json").write_text(json.dumps({"model": "on", "workers": {"w-one": entry}}))
+        line = _workers(ctx, *collect).stdout.splitlines()[0]
+        assert line.endswith(f" notes=1 notes_file={notes}/w-one.md review={shown} decisions=absent"), line
 
 
 def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(workers_repo):
@@ -6778,10 +6959,11 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     assert not [a for a in argv if "ADVISOR_CONTROLLER" in a or "/home/agents/side/controller" in a]
     # mfr-agents sees the notes read-only inside its /work.
     assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in vm.run_args(site)
-    # The model stage and the controller's line are on by default; the parser still has no network and
-    # no key: it shares only the relay's spool and is told the model's name for the gate record.
+    # The model stage is off by default (until the site's gate record exists); on, the parser still has no
+    # network and no key: it shares only the relay's spool and is told the model's name for the gate record.
     default = vm.load_site(_site(tmp_path))
-    on = vm.advisor_args(default, [])
+    assert default.advisor_model is False and "--env=MFR_ADVISOR_MODEL=off" in vm.advisor_args(default, [])
+    on = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on")), [])
     assert _flag_values(on, "--secret=") == [] and "--network=none" in on
     assert [a for a in on if a.startswith("--network")] == ["--network=none"]
     assert not [a for a in on if "LLM_BASE_URL" in a or "KEY" in a or "litellm" in a]
@@ -6803,6 +6985,22 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))
     assert [name for name, _ in vm.side_containers(off, True)] == ["mfr-gitlab-broker"]
     assert [name for name, _ in vm.side_containers(site, False)] == ["mfr-advisor"]
+
+
+def test_the_model_stage_is_off_by_default_until_a_calibration_gate_record_exists(tmp_path):
+    """Off unless the site says on: in the kit's site defaults, its example, and the advisor itself. A gate
+    record alone does not turn it on (the admin sets MFR_VM_ADVISOR_MODEL=on with it)."""
+    gate = tmp_path / "advisor-gate.json"
+    gate.write_text(json.dumps(_gate(C1={"seeded_cases": 3, "seeded_found": [3, 3, 3], "clean_false": 0})))
+    site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_GATE=str(gate)))
+    assert site.advisor_model is False and site.advisor is True
+    assert [name for name, _ in vm.side_containers(site, True)] == ["mfr-gitlab-broker", "mfr-advisor"]
+    assert "--env=MFR_ADVISOR_MODEL=off" in vm.advisor_args(site, [])
+    assert adv.Config({"MFR_ADVISOR_GATE_FILE": str(gate)}).model == "off"
+    assert adv.Config({"MFR_ADVISOR_MODEL": "on"}).model == "on"
+    example = (REPO / "scripts/devkit/agents-vm.env.example").read_text()
+    assert "\nMFR_VM_ADVISOR_MODEL=off\n" in example and "\nMFR_VM_ADVISOR_MODEL=on\n" not in example
+    assert vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on")).advisor_model is True
 
 
 def test_the_model_relay_alone_holds_the_key_and_mounts_only_the_spool(tmp_path):
@@ -6833,9 +7031,8 @@ def test_the_model_relay_alone_holds_the_key_and_mounts_only_the_spool(tmp_path)
                                                                    "mfr-advisor"]
     unkeyed = vm.side_containers(site, False, relay_secret=False)
     assert [name for name, _ in unkeyed] == ["mfr-advisor"] and "--env=MFR_ADVISOR_MODEL=off" in unkeyed[0][1]
-    # The model stage is on by default; off, the advisor runs alone.
-    assert [name for name, _ in vm.side_containers(vm.load_site(_site(tmp_path)), False)] == ["mfr-advisor-llm",
-                                                                                             "mfr-advisor"]
+    # The model stage is off by default, and off the advisor runs alone.
+    assert [name for name, _ in vm.side_containers(vm.load_site(_site(tmp_path)), False)] == ["mfr-advisor"]
     off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="off"))
     assert [name for name, _ in vm.side_containers(off, False)] == ["mfr-advisor"]
 

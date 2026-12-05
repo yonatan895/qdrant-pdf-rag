@@ -87,6 +87,9 @@ stopped at its time limit (exit 124 and the supervisor's line in its log) gets
 `stopped=time-limit` on its line. Each line also names the worker's open advisor notes,
 `notes=<n>` and `notes_file=/work/.mfr/notes/<name>.md` (`notes=unknown` while the advisor is
 off or down, which the summary reports as `advisor=absent`; docs/agents-vm.md#advisor),
+then the advisor's model-stage review of its newest head, `review=done|partly-reviewed|pending|
+not-run(<reason>)|none|off|unknown` (mfr-notes review; a review that failed, was cut or could not run
+shows as not-run once the advisor gives it up),
 and its last test run as mfr-test recorded it, `tests=<runs> last_test_exit=<code>
 last_test_counts=failed:<n>,errors:<n>,passed:<n>,skipped:<n>` (`unknown` when the worker left no run
 records, as before its first run or from an older kit image; `none` counts without a summary line;
@@ -1052,6 +1055,21 @@ def open_notes(name: str) -> str:
     return count if done.returncode == 0 and count.isdecimal() else "unknown"
 
 
+REVIEW_WORD = re.compile(r"done|partly-reviewed|pending|none|off|unknown|not-run\([a-z]+\)")
+
+
+def review_state(name: str) -> str:
+    """The advisor's model-stage review of the worker's newest head as mfr-notes review prints it, or
+    "unknown" (advisor off or down)."""
+    try:
+        done = run([os.environ.get("MFR_NOTES_BIN") or "mfr-notes", "review", "--worker", name], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    line = done.stdout.strip()
+    word = line.removeprefix(f"worker={name} review=") if line.startswith(f"worker={name} review=") else ""
+    return word if REVIEW_WORD.fullmatch(word) else "unknown"
+
+
 def last_test(name: str) -> str:
     """The worker's test runs as mfr-test recorded them (the exit no shell wrapper masks), for its
     collect line. The file is worker-written: read without following a link, bounded, each line checked."""
@@ -1184,7 +1202,7 @@ def collect(args: argparse.Namespace) -> int:
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
               f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')} "
               f"{last_test(name)} retries={retries(name)} "
-              f"notes={notes} notes_file={notes_dir}/{name}.md decisions={decided}")
+              f"notes={notes} notes_file={notes_dir}/{name}.md review={review_state(name)} decisions={decided}")
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
               file=sys.stderr)
