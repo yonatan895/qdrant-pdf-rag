@@ -100,13 +100,16 @@ def _read_only_advisor(work: Path, side: Path) -> subprocess.CompletedProcess[st
 
 
 def _holds(work: Path, ledger: list[str], item: dict) -> bool:
-    """An evidence item checked independently of the advisor: the ledger line, or the line in the file at
-    that commit."""
+    """An evidence item checked independently of the advisor: the ledger line (its file line, carrying the
+    record's own counter n), or the line in the file at that commit."""
     if item["type"] == "cmd":
-        rec = json.loads(ledger[item["n"] - 1])
-        return rec["k"] == "tool" and rec["phase"] == "after" and rec["tool"] == "shell" and rec["exit"] == item["exit"]
+        rec = json.loads(ledger[item["line"] - 1])
+        return (rec["k"] == "tool" and rec["phase"] == "after" and rec["tool"] == "shell" and rec["exit"] == item["exit"]
+                and rec["n"] == item["n"])
     if item["type"] == "refusal":
-        rec = json.loads(ledger[item["n"] - 1])
+        rec = json.loads(ledger[item["line"] - 1])
+        if rec["n"] != item["n"]:
+            return False
         # The permission and rule are stored as a digest, never as the ledger's text.
         rule = hashlib.sha256(json.dumps([rec.get("permission"), rec.get("pattern")]).encode()).hexdigest()[:16]
         return rec["k"] == "refusal" and (rec["kind"], rule) == (item["kind"], item["rule"])
@@ -142,12 +145,14 @@ def test_a_real_workers_ledger_becomes_notes_from_a_read_only_view_of_work(binar
         assert note["evidence"] and all(_holds(sb.work, ledger, item) for item in note["evidence"]), note
     c8 = next(n for n in notes if n["check"] == "C8")
     refusals = [n for n, line in enumerate(ledger, 1) if json.loads(line)["k"] == "refusal"]
-    assert len(refusals) == 3 and [item["n"] for item in c8["evidence"]] == refusals
+    assert len(refusals) == 3 and [item["line"] for item in c8["evidence"]] == refusals
+    counters = [json.loads(ledger[n - 1])["n"] for n in refusals]
     rule = hashlib.sha256(json.dumps(["shell", "git push*"]).encode()).hexdigest()[:16]
     assert {(i["kind"], i["rule"]) for i in c8["evidence"]} == {("deny", rule)}
     assert "git push" not in (side / "notes/notes.jsonl").read_text(encoding="utf-8")
-    # Ledger numbers only: the rule and the subject the ledger names are worker-writable text.
-    assert [f"  {i}. ledger {n}: refused (deny)" in c8["text"] for i, n in enumerate(refusals, 1)] == [True] * 3
+    # Ledger numbers only (each record's own counter, as the controller reads it on that line): the rule and
+    # the subject the ledger names are worker-writable text.
+    assert [f"  {i}. ledger {n}: refused (deny)" in c8["text"] for i, n in enumerate(counters, 1)] == [True] * 3
     assert "git push" not in c8["text"]
     head = json.loads(ledger[-1])["head"]
     assert {"type": "file", "path": "src/x.py", "line": 1, "sha": head} in next(
