@@ -63,7 +63,8 @@ The contract's properties and the names that state them
   holds: `NoEditsLost`; and without --force a dirty tree is never removed:
   `NoDirtyRemovalWithoutForce`; the sessions go only from the recorded HEAD and a clean (forced:
   archived) tree: `SessionsGoWithTheirTree`;
-- unknown advisor notes are not none: `NotesKnownNone`;
+- unknown advisor notes are not none: `NotesKnownNone` (the no-worktree proof skips the notes: nothing of
+  a worker exists);
 - start and prune never run beside each other: `StartAndPruneExclusive`;
 - start's disk guard is fail-closed and writes nothing when it refuses: `StartGuardFailClosed`;
 - a prune stopped midway converges: `Converges` (recoverable), with its archive renamed into place:
@@ -698,7 +699,9 @@ def _sessions_with_tree(s: State, step: Step[State]) -> bool:
 
 
 def _notes_known(s: State, step: Step[State]) -> bool:
-    """A name whose start stopped before its worktree never ran a worker: nothing to note on it."""
+    """Not for the no-worktree proof: a name with a meta record and no worktree is what a stopped start
+    left, and nothing of a worker exists, so it goes at any age (docs/agents-vm.md#retention-and-disk):
+    there is no work an advisor note could be about."""
     pr, nxt = s.pr, step.target.pr
     if pr is None or pr.phase != "verdict" or nxt is None or nxt.phase != "staging" or nxt.proof == "no-worktree":
         return True

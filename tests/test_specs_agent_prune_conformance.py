@@ -818,6 +818,26 @@ def test_a_planted_record_touches_only_its_own_name(worlds):
     assert w.converged(), "\n".join(w.c.trace)
 
 
+def test_a_restart_after_gitlab_deleted_the_branch_leaves_the_old_removal_as_the_model_does(worlds):
+    """The model's pinned path (agent_prune.OLD_RECORD): a prune killed after it unlinked the meta record;
+    GitLab deletes the branch, so start removes the stale tracking ref and the name starts again; while
+    the new worker is kept, every prune skips the old record as another start's."""
+    w = worlds(CORE)
+    assert w.prune(kill_on=("unlink w-a.meta.json", 1)).returncode == -9
+    _git(w.root / "repo", "push", "-q", str(w.root / "gitlab.git"), "main")  # GitLab answers for main
+    shutil.rmtree(w.root / "gitlab.git/refs/heads/agents")
+    w._observe("E", "GitLab no longer answers")
+    assert w.raw()["workers"]["w-a"]["track"] is not None
+    assert w.start().returncode == 0
+    raw = w.raw()["workers"]["w-a"]
+    assert raw["track"] is None and raw["term"] == "live"
+    assert _reached(w, "S: GitLab no longer holds agents/w0: its stale tracking ref goes"), "\n".join(w.c.trace)
+    w.worker_ends()
+    w.edit()
+    assert "worker=w-a pruned=no reason=uncommitted-changes" in _lines(w.prune())
+    assert [a["record"]["state"] for a in w.archives()] == ["removing"]
+
+
 def test_a_prune_killed_between_the_tree_and_the_branch_leaves_a_name_as_the_model_does(worlds):
     """The model's pinned path (agent_prune.STUCK_BRANCH): a prune killed after git worktree remove, then
     GitLab deletes the branch; the resumed removal is abandoned and the name is kept for good."""
