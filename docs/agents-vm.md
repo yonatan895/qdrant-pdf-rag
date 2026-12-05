@@ -40,6 +40,7 @@ this file and `docs/agents-vm/`.
 | [Workers](agents-vm/workers.md) | Worker time limit, paced starts, overlaps, retention and disk, task briefs, red-before, standing decisions, follower plugin, test runs |
 | [Advisor](agents-vm/advisor.md) | Mechanical checks, model review stage and relay, `mfr-notes`, controller relay |
 | [GitLab broker](agents-vm/gitlab-broker.md) | Token-holding sidecar container, push/MR/API allow-list, concurrency |
+| [Site run from the Windows desktop](runbooks/agents-vm-windows.md) | The ordered first site run: transfer, account, fence, both proofs, start, a worker round, viewer |
 
 ## Section index
 
@@ -72,3 +73,4 @@ Existing client error messages and tool comments cite `docs/agents-vm.md#<anchor
 - <a id="gitlab-broker"></a>[GitLab broker](agents-vm/gitlab-broker.md#gitlab-broker)
 - <a id="windows-viewer"></a>[Windows viewer](agents-vm/setup-and-viewer.md#windows-viewer)
 - <a id="known-gaps"></a>[Known gaps](agents-vm/setup-and-viewer.md#known-gaps)
+- <a id="site-run-runbook"></a>[Site run from the Windows desktop (runbook)](runbooks/agents-vm-windows.md)

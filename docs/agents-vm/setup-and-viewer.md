@@ -109,8 +109,8 @@ podman image inspect --format '{{.Digest}}' localhost/qdrant-pdf-rag-devkit:<key
 ```
 
 The digest must equal `scripts/tools/devkit-pin.txt` at the release commit; put both
-in the site env file (`MFR_VM_KIT_IMAGE`, `MFR_VM_KIT_DIGEST`). `start` and `proof`
-check the digest again and never pull (`--pull=never`).
+in the site env file (`MFR_VM_KIT_IMAGE`, `MFR_VM_KIT_DIGEST`). `start` checks the digest
+again (`proof` records it in its JSON); neither pulls (`--pull=never`).
 
 <a id="egress-fence-as-the-admin"></a>
 ## Egress fence (as the admin)
@@ -147,27 +147,33 @@ sudo python3 scripts/devkit/agents_vm.py install-fence
   when nft refuses it or is missing. After loading it reads the live table back
   (`nft -j list table`) and refuses unless the output chain only jumps the agents uid
   into `agents_egress` and that chain ends in a drop. It writes
-  `/etc/nftables/mfr-agents.nft`; include that file from the distribution's nftables
-  service configuration so it survives a reboot (a site admin decision). Re-render
-  after any address change. Running it again converges on the same table and files.
+  `/etc/nftables/mfr-agents.nft`, a full table definition that replaces the table when
+  loaded again. The drop-in persists by itself; the table does not. Keep it across a
+  reboot with a oneshot unit that loads that file after firewalld
+  ([runbook](../runbooks/agents-vm-windows.md#8-install-the-fence-and-keep-it-across-reboots-root)),
+  not with `nftables.service`, which flushes the whole ruleset (firewalld's tables included)
+  when it stops or reloads; firewalld's own reload flushes only its own table
+  ([firewalld: nftables backend](https://firewalld.org/2018/07/nftables-backend)). Re-render after any address change. Running it again converges on the same table and files.
 - `install-fence --remove` deletes both layers: the proof's negative control only. It
   refuses while any Podman container of `agents` runs (a `conmon` of that uid), since
-  that container would run unfenced; stop `mfr-agents` first. Removing again
+  that container would run unfenced; stop every agents container first (`podman stop -i
+  mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents mfr-controller`). Removing again
   converges: no table and no files is the state it wants.
 
 ## Egress proof (as `agents`)
 
 ```sh
 python3 scripts/devkit/agents_vm.py proof --output /path/to/private/proof-fenced.json
-podman stop mfr-agents                                                  # if it runs
+podman stop -i mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents mfr-controller  # if they run
 sudo python3 scripts/devkit/agents_vm.py install-fence --remove        # admin
 python3 scripts/devkit/agents_vm.py proof --fence-off --output /path/to/private/proof-open.json
 sudo python3 scripts/devkit/agents_vm.py install-fence                 # admin, at once
-podman rm -f mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents && python3 scripts/devkit/agents_vm.py start  # if they ran
+podman rm -f -i mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents mfr-controller && python3 scripts/devkit/agents_vm.py start  # if they ran
 ```
 
 Each run probes from the host shell and from inside a kit container (`podman run
---init --pull=never`), with the same probe code. Fenced, it passes only when GitLab,
+--init --pull=never`), once as the workers' user and once as the controller's, with the
+same probe code. Fenced, it passes only when GitLab,
 LiteLLM and DNS answer and every negative control (production Qdrant, the agent, the
 OpenShift API, the internet, a service on the VM's loopback and one on its own address)
 fails. Inside the container the loopback control targets `host.containers.internal`,
@@ -249,11 +255,17 @@ other variable, so nothing the client sends can point podman elsewhere. It ignor
 `SSH_ORIGINAL_COMMAND` and any further argument (hc appends its own `sh -c '…connect'`
 line, or a `cmd /d /c` one). Any other role is refused with `connect: name workers or ctl`
 and exit 2 before podman runs; nothing is logged. The observe key above stays as it is. The
-Windows core needs `--via` (0.1.20 or later) and should equal the kit's pinned hc:
+Windows core needs `--via` (0.1.20 or later) and equals the image's core: the dev kit carries
+it and herdr-app, pinned and extracted (`herdr-core-windows/`, `herdr-app-windows/`;
+`scripts/tools/herdr-core-windows-pin.txt`, `scripts/tools/herdr-app-windows-pin.txt`).
+Each row reaches the VM through an SSH host alias (`HostName`, `User agents`, `IdentityFile`
+the row's key, `IdentitiesOnly yes`, `BatchMode yes` in the Windows `~/.ssh/config`), so the
+`--via` line holds no profile path that a space in the Windows user name would split
+([runbook](../runbooks/agents-vm-windows.md) block 20):
 
 ```powershell
-& $hc machine add --name agents-workers --via "C:\Windows\System32\OpenSSH\ssh.exe -T -o BatchMode=yes -i $env:USERPROFILE\.ssh\mfr_hc_workers agents@<vm>"
-& $hc machine add --name agents-ctl --via "C:\Windows\System32\OpenSSH\ssh.exe -T -o BatchMode=yes -i $env:USERPROFILE\.ssh\mfr_hc_ctl agents@<vm>"
+& $hc machine add --name agents-workers --via 'C:\Windows\System32\OpenSSH\ssh.exe -T mfr-agents-workers'
+& $hc machine add --name agents-ctl --via 'C:\Windows\System32\OpenSSH\ssh.exe -T mfr-agents-ctl'
 ```
 
 What a connect key gives, as run with herdr-core 0.1.22 through `connect` and real podman in
@@ -306,7 +318,15 @@ pin until then.
   person can switch agents in the TUI. `sed -n` scripts can still write or run (`w`, `e`),
   as in the workers' profile.
 
-- The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
+- The site run: load, fence, both proofs, start, a worker round, and the Windows viewer
+  (procedure: [runbook](../runbooks/agents-vm-windows.md)). Not run anywhere yet: the root
+  session's `su - agents` shell with the exported `XDG_RUNTIME_DIR` and user bus; the
+  fence's boot unit (`mfr-agents-fence.service`) and whether a `firewall-cmd --reload`
+  leaves `inet mfr_agents` in place (the runbook checks it at the site); the broker check
+  `mfr-gitlab mr-list` passing against a real broker and GitLab; and, on Windows, the
+  kit's `herdr-core.exe` (its `--version`, ConPTY) and `herdr-app.exe`, whether herdr-app
+  finds that core offline under `%LOCALAPPDATA%\Programs`, and whether endpoint policy
+  lets either run from the profile.
 - The connect keys over ssh ran once on the connected host only: a Windows core 0.1.22 and
   Windows OpenSSH to a user-mode sshd in WSL, one throwaway container, the workers' key. Not
   run: herdr-app's own window driving the rows, the controller's key, the VM's sshd and fence,

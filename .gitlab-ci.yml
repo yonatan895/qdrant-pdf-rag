@@ -65,7 +65,7 @@ stages: [hygiene, test]
 
 variables:
   # tests/test_ci_gitlab_parity.py keeps this digest equal to scripts/tools/devkit-pin.txt.
-  CI_PYTHON_IMAGE: "$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit@sha256:7d39036b444eb3ed2c17ce5217c7a1e5c032cd9fda850318a3f06d07ecd5788a"
+  CI_PYTHON_IMAGE: "$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit@sha256:d00ca8ef43d91f5c04503d088e790861762aed4ee6b26cb423c364003fe4e08d"
 
 default:
   image: $CI_PYTHON_IMAGE

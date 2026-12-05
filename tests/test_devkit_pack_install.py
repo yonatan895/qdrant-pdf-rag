@@ -1,5 +1,6 @@
 """The signed dev kit (ADR-0009 §8): pack.sh, install.sh, link-tools.sh, and kit image layout."""
 
+import ast
 import hashlib
 import io
 import json
@@ -40,6 +41,15 @@ TOOLS = ("sh", "dirname", "basename", "awk", "sed", "git", "tar", "gzip", "sha25
 ORAS_EXE = b"MZ fake oras.exe for the kit tests\n"
 ORAS_LINUX = b"\x7fELF fake linux oras for the kit tests\n"
 ORAS_LICENSE = b"Apache License 2.0 (test copy)\n"
+HERDR_LICENSE = b"Apache License 2.0 (herdr test copy)\r\n"
+# The Windows herdr pins: (pin, archive kind, archive prefix, kit directory, override variable).
+HERDR_WINDOWS = (("herdr-core-windows-pin.txt", "zip", "", "herdr-core-windows", "DEVKIT_HERDR_CORE_WINDOWS_ARCHIVE"),
+                 ("herdr-app-windows-pin.txt", "tar", "herdr-app/", "herdr-app-windows",
+                  "DEVKIT_HERDR_APP_WINDOWS_ARCHIVE"))
+# The agents VM scripts the kit carries (agents-vm/), as tracked in the repository.
+AGENTS_VM_SOURCES = ("scripts/devkit/agents_vm.py", "scripts/devkit/agents-vm.env.example",
+                     "scripts/devkit/_agents_vm/__init__.py", "scripts/devkit/_agents_vm/config.py",
+                     "scripts/devkit/_agents_vm/containers.py", "scripts/devkit/_agents_vm/fence.py")
 ISSUES = {
     1118: {"title": "Tracker", "body": "the plan", "comments": [f"decision {n}" for n in range(3)]},
     588: {"title": "Parking lot", "body": "findings", "comments": []},
@@ -197,6 +207,67 @@ def _write_oras_archives(tree: Path) -> dict[str, Path]:
     return {"DEVKIT_ORAS_ARCHIVE": win, "DEVKIT_ORAS_LINUX_ARCHIVE": linux}
 
 
+def installed_name(member: str) -> str:
+    """Where the runbook installs an agents-vm/ kit member, relative to scripts/devkit/ (a kit
+    member name cannot start with "_": the package travels as package/, __init__.py as init.py)."""
+    if member == "package/init.py":
+        return "_agents_vm/__init__.py"
+    return member.replace("package/", "_agents_vm/", 1)
+
+
+def pin_members(text: str) -> dict[str, str]:
+    """A Windows herdr pin's member lines, as {kit-relative name: sha256}."""
+    return {line.split()[2]: line.split()[1] for line in text.splitlines() if line.startswith("member: ")}
+
+
+def herdr_member_bytes(pin: str, name: str) -> bytes:
+    """The fixture's fake bytes for one pinned member (the licence is a real-looking text)."""
+    return HERDR_LICENSE if name == "LICENSE" else f"fake {pin} {name}\n".encode()
+
+
+def write_herdr_archive(path: Path, kind: str, prefix: str, files: dict[str, bytes]) -> None:
+    if kind == "zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(prefix + name, data)
+    else:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, data in files.items():
+                info = tarfile.TarInfo(prefix + name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+
+
+def _write_herdr_archives(tree: Path) -> dict[str, Path]:
+    """Fake Windows herdr archives holding the real pins' member names, and the pins rebound
+    to them (archive, binary, licence and every member digest)."""
+    def sha(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    env = {}
+    for pin, kind, prefix, _, variable in HERDR_WINDOWS:
+        text = (REPO / "scripts/tools" / pin).read_text()
+        files = {name: herdr_member_bytes(pin, name) for name in pin_members(text)}
+        archive = tree / f"{pin}.{'zip' if kind == 'zip' else 'tar.gz'}"
+        write_herdr_archive(archive, kind, prefix, files)
+        fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line and not line.startswith("#"))
+        lines = []
+        for line in text.splitlines():
+            if line.startswith("sha256:"):
+                line = f"sha256: {sha(archive.read_bytes())}"
+            elif line.startswith("binary-sha256:"):
+                line = f"binary-sha256: {sha(files[fields['binary']])}"
+            elif line.startswith("license-sha256:"):
+                line = f"license-sha256: {sha(HERDR_LICENSE)}"
+            elif line.startswith("member: "):
+                name = line.split()[2]
+                line = f"member: {sha(files[name])} {name}"
+            lines.append(line)
+        (tree / "scripts/tools" / pin).write_text("\n".join(lines) + "\n")
+        env[variable] = archive
+    return env
+
+
 def _inventory(tree: Path) -> dict:
     return json.loads((tree / "licenses/inventory.json").read_text())
 
@@ -255,14 +326,16 @@ def pack_tree(tmp_path, github):
                      "requirements.dev.lock.txt", "images.txt", "deploy/workspace/bastion.template.yaml",
                      "docs/runbooks/devkit-windows.md", "docs/adr/0009-gap-fork.md", "scripts/tools/task-pin.txt",
                      "scripts/tools/helm-pin.txt", "scripts/tools/oc-pin.txt", "scripts/tools/install-task.sh",
-                     "scripts/tools/task-artifact.sh", "scripts/tools/install-helm.sh"):
+                     "scripts/tools/task-artifact.sh", "scripts/tools/install-helm.sh",
+                     "docs/runbooks/agents-vm-windows.md", *(f"scripts/tools/{pin}" for pin, *_ in HERDR_WINDOWS),
+                     *AGENTS_VM_SOURCES):
         (tree / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tree / relative)
     shutil.copytree(REPO / "locks", tree / "locks")
     shutil.copytree(REPO / "images", tree / "images")
     copy_license_inputs(tree)
     copy_chart(tree)
-    archives = _write_oras_archives(tree)
+    archives = {**_write_oras_archives(tree), **_write_herdr_archives(tree)}
     _resolve_kit_inventory(tree)
     layout = tmp_path / "registry-layout"
     digest = oci_layout(layout, b"pinned")
@@ -416,6 +489,69 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
     # Enforced by default, even with an ephemeral key.
     assert fields["license_gate"] == "enforced" and fields["signed"] == "ephemeral"
     assert (kit / "task-LICENSE").read_bytes() == task_members()["task-LICENSE"]
+
+
+def test_kit_carries_the_agents_vm_scripts_runbook_and_windows_herdr_files_exactly(packed):
+    """agents-vm/ holds the tracked agents VM files and nothing else (no bytecode), runs from
+    the kit alone, and the Windows herdr directories hold exactly the pinned member files."""
+    ctx, kit, _ = packed
+    tree = ctx["tree"]
+    shipped = {p.relative_to(kit / "agents-vm").as_posix() for p in (kit / "agents-vm").rglob("*") if p.is_file()}
+    # The package travels as package/ (a member name cannot start with "_"); the runbook
+    # installs it as _agents_vm/.
+    assert {installed_name(name) for name in shipped} == {
+        source.removeprefix("scripts/devkit/") for source in AGENTS_VM_SOURCES}
+    assert {"agents_vm.py", "agents-vm.env.example", "package/init.py"} <= shipped
+    installed = ctx["tmp"] / "opt/mfr-agents/scripts/devkit"
+    for name in shipped:
+        source = tree / "scripts/devkit" / installed_name(name)
+        assert (kit / "agents-vm" / name).read_bytes() == source.read_bytes()
+        target = installed / installed_name(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(kit / "agents-vm" / name, target)
+    assert (kit / "agents-vm-windows.md").read_bytes() == (tree / "docs/runbooks/agents-vm-windows.md").read_bytes()
+    # The import closure: the runbook's install of the kit's copy runs with nothing from the
+    # repository beside it, and (-S) without the test environment's installed packages.
+    runs = subprocess.run([sys.executable, "-I", "-S", str(installed / "agents_vm.py"), "--help"],
+                          cwd=ctx["tmp"], capture_output=True, text=True, check=False)
+    assert runs.returncode == 0, runs.stderr
+    for pin, _, _, directory, _ in HERDR_WINDOWS:
+        members = pin_members((tree / "scripts/tools" / pin).read_text())
+        files = {p.relative_to(kit / directory).as_posix(): p for p in (kit / directory).rglob("*") if p.is_file()}
+        assert set(files) == set(members)
+        for name, path in files.items():
+            assert path.read_bytes() == herdr_member_bytes(pin, name)
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == members[name]
+    assert not [p for p in kit.rglob("*") if p.suffix in (".zip", ".gz")]
+    # The runbook's Windows block reads the core's pinned version from sbom.json.
+    tools = json.loads((kit / "sbom.json").read_text())["tools"]
+    core = li.read_pin(tree, "herdr-core-windows-pin.txt")
+    assert [t["version"] for t in tools if t["pin"] == "scripts/tools/herdr-core-windows-pin.txt"] == [core["version"]]
+    notices = (kit / "THIRD-PARTY-NOTICES.txt").read_text()
+    for tool in ("herdr-core-windows", "herdr-app-windows"):
+        licence = HERDR_LICENSE.decode().replace("\r\n", "\n").rstrip()
+        assert f"### kit-tool:{tool}: {tool}/LICENSE (kit member)\n{licence}" in notices
+
+
+def test_kit_agents_vm_scripts_import_only_the_standard_library_and_their_own_package():
+    """The VM admin runs the kit's agents VM scripts as root with the VM's own python3 (3.9 or
+    newer, nothing installed). Every import, at any depth (including inside a function, which
+    --help never reaches), names the standard library or the package itself, and the files
+    parse as Python 3.9."""
+    found = []
+    for source in AGENTS_VM_SOURCES:
+        if not source.endswith(".py"):
+            continue
+        tree = ast.parse((REPO / source).read_text(), filename=source, feature_version=(3, 9))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found += [(source, alias.name.split(".")[0]) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                found.append((source, (node.module or "").split(".")[0]))
+    assert found, "no imports parsed"
+    outside = [(source, name) for source, name in found
+               if name not in sys.stdlib_module_names and name != "_agents_vm"]
+    assert outside == []
 
 
 def test_kit_notices_name_every_kit_component_and_carry_the_pinned_oras_licence(packed):
@@ -593,6 +729,83 @@ def test_pack_refuses_an_oras_archive_off_its_pin(pack_tree):
     done = run_pack(pack_tree, DEVKIT_ORAS_ARCHIVE=str(bad))
     assert done.returncode != 0
     assert "does not match scripts/tools/oras-windows-pin.txt" in done.stderr
+
+
+@pytest.mark.parametrize("pin, kind, prefix, directory, variable", HERDR_WINDOWS)
+def test_pack_refuses_a_windows_herdr_archive_off_its_pin(pack_tree, pin, kind, prefix, directory, variable):
+    files = {name: herdr_member_bytes(pin, name)
+             for name in pin_members((pack_tree["tree"] / "scripts/tools" / pin).read_text())}
+    files[next(iter(files))] = b"tampered"
+    bad = pack_tree["tmp"] / f"bad-{pin}"
+    write_herdr_archive(bad, kind, prefix, files)
+    done = run_pack(pack_tree, **{variable: str(bad)})
+    assert done.returncode != 0
+    assert f"does not match scripts/tools/{pin}: download it again from the pinned origin" in done.stderr
+    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
+
+
+@pytest.mark.parametrize("pin, kind, prefix, directory, variable", HERDR_WINDOWS)
+def test_pack_refuses_a_windows_herdr_archive_with_a_file_its_pin_does_not_list(
+        pack_tree, pin, kind, prefix, directory, variable):
+    """The archive digest is re-pinned (a pin edited without its member lines): the extra file
+    still refuses, so the kit never ships an unlisted file."""
+    tree = pack_tree["tree"]
+    text = (tree / "scripts/tools" / pin).read_text()
+    files = {name: herdr_member_bytes(pin, name) for name in pin_members(text)}
+    files["extra.dll"] = b"not pinned"
+    extra = pack_tree["tmp"] / f"extra-{pin}"
+    write_herdr_archive(extra, kind, prefix, files)
+    digest = hashlib.sha256(extra.read_bytes()).hexdigest()
+    (tree / "scripts/tools" / pin).write_text(re.sub(r"(?m)^sha256: .*$", f"sha256: {digest}", text))
+    _resolve_kit_inventory(tree)
+    _git(tree, "commit", "-q", "-am", "repin")
+    done = run_pack(pack_tree, **{variable: str(extra)})
+    assert done.returncode != 0
+    assert f"does not hold exactly the member files scripts/tools/{pin} lists, with their digests" in done.stderr
+    assert "the archive's files are not exactly the pinned member files" in done.stderr
+
+
+@pytest.mark.parametrize("pin, field, value, message", [
+    ("herdr-core-windows-pin.txt", "version", "0.1.23",
+     "scripts/tools/herdr-core-windows-pin.txt and images/devkit/agents/herdr-core-pin.txt name different versions"),
+    ("herdr-app-windows-pin.txt", "core-min", "0.1.30",
+     "scripts/tools/herdr-app-windows-pin.txt core-min is newer than the Windows herdr-core pin"),
+])
+def test_pack_refuses_windows_herdr_versions_the_image_core_does_not_match(pack_tree, pin, field, value, message):
+    tree = pack_tree["tree"]
+    path = tree / "scripts/tools" / pin
+    path.write_text(re.sub(rf"(?m)^{field}: .*$", f"{field}: {value}", path.read_text()))
+    _resolve_kit_inventory(tree)
+    _git(tree, "commit", "-q", "-am", "repin")
+    done = run_pack(pack_tree)
+    assert done.returncode != 0
+    assert message in done.stderr
+
+
+def test_repository_windows_herdr_pins_are_consistent_with_their_origin_and_the_image_core():
+    """The real pins: the Windows core is the image's core version, each origin and checksum
+    manifest is the release server's path for that version, the binary and licence digests
+    are their member lines, every member name is NTFS-safe, and the app's core-min admits
+    the core."""
+    image_core = li.read_pin(REPO, "images/devkit/agents/herdr-core-pin.txt")
+    core = li.read_pin(REPO, "herdr-core-windows-pin.txt")
+    app = li.read_pin(REPO, "herdr-app-windows-pin.txt")
+    assert core["version"] == image_core["version"]
+    for kind, fields, pin in (("core", core, "herdr-core-windows-pin.txt"), ("app", app, "herdr-app-windows-pin.txt")):
+        base = f"https://releases.herdr.dev/{kind}/{fields['version']}/"
+        assert fields["origin"] == base + fields["asset"]
+        assert fields["checksum-manifest"] == base + "manifest.json"
+        assert re.fullmatch(r"[0-9a-f]{64}", fields["sha256"])
+        members = pin_members((REPO / "scripts/tools" / pin).read_text())
+        assert members[fields["binary"]] == fields["binary-sha256"]
+        assert members[fields["license-member"]] == fields["license-sha256"]
+        assert all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*", n) for n in members)
+        assert fields["platforms"] == "windows-amd64 only"
+    assert "conpty/conpty.dll" in pin_members((REPO / "scripts/tools/herdr-core-windows-pin.txt").read_text())
+
+    def version(text: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in text.split("."))
+    assert version(app["core-min"]) <= version(core["version"])
 
 
 def test_snapshot_only_resign_keeps_the_image_and_records_the_new_snapshot(packed):

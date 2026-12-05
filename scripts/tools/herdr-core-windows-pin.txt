@@ -1,0 +1,43 @@
+# herdr-core (hc) for the Windows operator machine (ADR-0009 §8 "The kit"): the dev kit
+# ships it extracted as herdr-core-windows/, the core herdr-app runs beside it and the hc
+# that adds the agents VM's machine rows (docs/runbooks/agents-vm-windows.md). Windows
+# x86_64 only. The version must equal images/devkit/agents/herdr-core-pin.txt (the core in
+# the dev workspace image): scripts/devkit/pack.sh refuses a kit where they differ, so both
+# move in one pin PR.
+#
+# Trust, as for the image's core: checksum-only (HTTPS plus the digests below; herdr
+# publishes no signature or provenance).
+#
+# Verification performed 2026-12-05 on the connected host:
+#   curl -fsSL -O https://releases.herdr.dev/core/0.1.22/manifest.json
+#   curl -fsSL -O https://releases.herdr.dev/core/0.1.22/herdr-core-windows-x86_64.zip
+#   sha256sum herdr-core-windows-x86_64.zip   # equals the manifest's windows-x86_64 entry
+#   unzip -l herdr-core-windows-x86_64.zip     # exactly the seven member files below
+#   unzip herdr-core-windows-x86_64.zip && sha256sum <each member>
+#   LICENSE is the Linux archive's Apache-2.0 LICENSE with CRLF line ends.
+#   Not run here (no Windows host): herdr-core.exe --version.
+#
+# conpty/ is Microsoft's ConPTY (conpty.dll, OpenConsole.exe; MIT, its licence and notice
+# under THIRD-PARTY-NOTICES/): herdr's own Windows installer refuses a core without
+# conpty/conpty.dll, so the kit ships the archive's whole file set. herdr's installer
+# (install.ps1) is not used: it downloads at run time.
+# scripts/devkit/pack.sh re-verifies the archive, extracts exactly the member files below
+# (never the zip), refuses any other file and checks each digest.
+version: 0.1.22
+asset: herdr-core-windows-x86_64.zip
+sha256: 37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9
+binary: herdr-core.exe
+binary-sha256: 9ad0b288251befa6ec6000fbc27e46073af5f9f19717be3bf762e9b876070f7b
+origin: https://releases.herdr.dev/core/0.1.22/herdr-core-windows-x86_64.zip
+checksum-manifest: https://releases.herdr.dev/core/0.1.22/manifest.json
+license: Apache-2.0 AND MIT
+license-member: LICENSE
+license-sha256: 1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6
+platforms: windows-amd64 only
+member: 9ad0b288251befa6ec6000fbc27e46073af5f9f19717be3bf762e9b876070f7b herdr-core.exe
+member: 39fba2713e2495117b1591ae8c32a3b904bea7aa66069cf7815e2844c76d75d8 conpty/conpty.dll
+member: b7fd936c2668b87b9ecf7b3366dc6568afc1c6f981874cba3e955a1c35cf8160 conpty/x64/OpenConsole.exe
+member: 1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6 LICENSE
+member: 0574542ad0acc8de676ec9b50083b2a527634314172f541e9454bf4b1157163b THIRD-PARTY-NOTICES/herdr-core.txt
+member: 5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b THIRD-PARTY-NOTICES/Microsoft.Windows.Console.ConPTY-LICENSE.txt
+member: e7fbaadee6ab20c28b87730a510ee5f5815d8fb4bd88d1d54d282dc2a74c0726 THIRD-PARTY-NOTICES/Microsoft.Windows.Console.ConPTY-NOTICE.md

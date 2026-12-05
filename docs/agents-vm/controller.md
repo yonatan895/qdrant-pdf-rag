@@ -267,6 +267,20 @@ follower ledger is `MFR_LEDGER_DIR` (`/home/ctl/ledger/ctl-<pid>.jsonl` in its c
 written in the same proof. Like the workers' profile it is a guardrail, not the boundary:
 the controller's container, uid and read-only `/work` are.
 
+**What the guardrail does not stop.** OpenCode matches a command's text as written, so the rules
+steer the model and cannot stop a command built to pass them. Run on the pinned binary under this
+profile: output redirection (`>`) after almost any allowed command, `fd` with a bundled `-x`,
+`rg` with `--pre` after a tab, an option written in quoted pieces (`--for''ce`), a program named
+in the review clone's git configuration once a redirection has written it, and `ruff` creating
+its cache where a worker's `pyproject.toml` points. So a controller misled by worker-written text
+can write any file its uid can write, acknowledgements included, and run a program. What bounds
+that is not the rules: workers cannot reach the controller's container, uid or core
+([controller isolation](#controller-isolation)); an acknowledgement is a claim, never a merge
+gate; only a person marks a draft ready or merges; and `prune` keeps a verified archive of what it
+removes ([retention and disk](workers.md#retention-and-disk)). Maintainer decision 2026-12-05:
+keep the rules as a steer rather than make the controller ask on every shell search, lint run or
+redirection.
+
 <a id="controller-isolation"></a>
 ### Controller isolation
 
