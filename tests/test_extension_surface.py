@@ -348,14 +348,21 @@ def test_a_shell_comment_is_not_a_refusal(tree, evidence):
 
 # An accepted ADR may retire an item with no successor (ADR-0009 §9). A retired task fails
 # when invoked; a retired input keeps an executable fixed refusal that a test names.
+def _retiring_adr(root: Path, names: str) -> None:
+    (root / surface.ADR_DIR / "9001-fixture-retirement.md").write_text(
+        f"# ADR-9001: Fixture retirement\n\n- **Status:** accepted\n- **Decision:** retire {names}.\n",
+        encoding="utf-8")
+
+
 def _write_test_naming(root: Path, name: str) -> None:
     (root / "tests").mkdir(exist_ok=True)
     (root / "tests" / "test_retired_fixture.py").write_text(f'RETIRED = "{name}"\n', encoding="utf-8")
 
 
 def test_a_task_retired_by_an_accepted_adr_passes_with_no_refusal(tree):
+    _retiring_adr(tree, "`airgap:pipeline`")
     _rename_pipeline_task(tree)
-    note(tree, "- removed `task_names:airgap:pipeline`; retired by ADR-0019")
+    note(tree, "- removed `task_names:airgap:pipeline`; retired by ADR-9001")
 
     assert surface.UNREFRESHED.format(category="task_names", item="airgap:pipeline") in surface.compare(tree)
     assert_refreshes(tree, "task_names", "airgap:pipeline")
@@ -364,9 +371,11 @@ def test_a_task_retired_by_an_accepted_adr_passes_with_no_refusal(tree):
 @pytest.mark.parametrize("line", [
     "- removed `task_names:airgap:pipeline`; retired by ADR-9999",
     "- removed `task_names:airgap:pipeline`; retired by ADR-0016",
-    "- removed `task_names:airgap:pipeline`; retired by ADR-0019; replaced by `airgap:run`",
-], ids=["no such ADR", "ADR not accepted", "malformed note"])
-def test_a_retirement_without_an_accepted_adr_fails(tree, line):
+    "- removed `task_names:airgap:pipeline`; retired by ADR-0001",
+    "- removed `task_names:airgap:pipeline`; retired by ADR-9001; replaced by `airgap:run`",
+], ids=["no such ADR", "ADR not accepted", "accepted ADR that does not name the item", "malformed note"])
+def test_a_retirement_without_an_accepted_adr_naming_the_item_fails(tree, line):
+    _retiring_adr(tree, "`airgap:pipeline`")
     _rename_pipeline_task(tree)
     note(tree, line)
 
@@ -398,8 +407,9 @@ def _refuse_example_key(root: Path) -> None:
     (_retire_example_key, _refuse_example_key, "airgap_env_keys", EXAMPLE_KEY),
 ], ids=["chart value", "airgap.env key"])
 def test_a_retired_input_needs_its_refusal_and_a_test(tree, mutate, refuse, category, item):
+    _retiring_adr(tree, f"`{item}`")
     old = mutate(tree)
-    note(tree, f"- removed `{category}:{item}`; retired by ADR-0019")
+    note(tree, f"- removed `{category}:{item}`; retired by ADR-9001")
     assert_refused(tree, category, item)  # no refusal
 
     refuse(tree)
@@ -407,3 +417,37 @@ def test_a_retired_input_needs_its_refusal_and_a_test(tree, mutate, refuse, cate
 
     _write_test_naming(tree, old)
     assert_refreshes(tree, category, item)
+
+
+@pytest.mark.parametrize(("names", "passes"), [
+    ("`imagePullSecrets[0]` in the Qdrant values", True),
+    ("`imagePullSecrets[0].ref` only", False),
+], ids=["dotted parent covers its leaf", "a sibling leaf is not a parent"])
+def test_a_chart_value_is_named_by_its_dotted_parent(tree, names, passes):
+    _retiring_adr(tree, names)
+    _retire_pull_secret_value(tree)
+    _refuse_pull_secret_value(tree)
+    _write_test_naming(tree, "imagePullSecrets[0].name")
+    note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; retired by ADR-9001")
+
+    if passes:
+        assert_refreshes(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
+    else:
+        assert_refused(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
+
+
+def test_a_scoped_item_is_named_by_its_bare_name(tree):
+    _retiring_adr(tree, "`sbom.json`")
+    _drop_sbom(tree)
+    _write_test_naming(tree, "sbom.json")
+    note(tree, "- removed `bundle_layout:member sbom.json`; retired by ADR-9001")
+
+    assert_refreshes(tree, "bundle_layout", "member sbom.json")
+
+
+@pytest.mark.parametrize(("text", "names"), [
+    ("the `route` block", False),
+    ("`route.enabled`", True),
+], ids=["one-segment parent", "two-segment leaf"])
+def test_a_chart_path_names_a_value_only_with_two_segments(text, names):
+    assert surface._names(text, "chart_values", "mainframe-rag:route.enabled") is names

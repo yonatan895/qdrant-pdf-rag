@@ -387,9 +387,36 @@ def _owners(category: str, item: str) -> tuple[str, ...]:
     return ()
 
 
-def _accepted_adr(root: Path, number: str) -> bool:
+def _names(text: str, category: str, item: str) -> bool:
+    """`text` names the item, as `item`, `category:item` or its bare name without the scope
+    (`sbom.json` for `member sbom.json`), or names a dotted parent of a chart value
+    (`images.oauthProxy` covers `images.oauthProxy.tag`), each as a whole token. A chart path
+    counts only with at least two segments: a bare `route` names nothing."""
+    if token(item, text) or token(f"{category}:{item}", text):
+        return True
+    scope, name = _split(category, item)
+    if category in ("bundle_layout", "script_flags"):
+        return token(name, text)
+    if category != "chart_values":
+        return False
+    parts = name.split(".")
+    for parent in (".".join(parts[:n]) for n in range(1, len(parts) + 1)):
+        if not re.search(r"[.\[]", parent):  # One segment: a plain word, not a path.
+            continue
+        for form in (parent, scope + parent, f"{category}:{scope}{parent}"):
+            # A parent is a whole path: `images.oauthProxy.digest` does not name `images.oauthProxy`.
+            if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(form) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])", text):
+                return True
+    return False
+
+
+def _retiring_adr(root: Path, number: str, category: str, item: str) -> bool:
+    """ADR-`number` is accepted and names the item (`_names`)."""
     found = sorted((root / ADR_DIR).glob(f"{number}-*.md"))
-    return len(found) == 1 and bool(_ACCEPTED.search(found[0].read_text(encoding="utf-8")))
+    if len(found) != 1:
+        return False
+    text = found[0].read_text(encoding="utf-8")
+    return bool(_ACCEPTED.search(text)) and _names(text, category, item)
 
 
 def _tested(root: Path, name: str) -> bool:
@@ -400,8 +427,8 @@ def _tested(root: Path, name: str) -> bool:
 def retirement_problem(root: Path, note: re.Match[str], current: Surface) -> str | None:
     """Why a `retired by ADR-NNNN` note is not a valid retirement, or None."""
     category, item = note["category"], note["item"]
-    if not _accepted_adr(root, note["adr"]):
-        return f"ADR-{note['adr']} is not an accepted record in `{ADR_DIR}`"
+    if not _retiring_adr(root, note["adr"], category, item):
+        return f"ADR-{note['adr']} is not an accepted record in `{ADR_DIR}` that names `{item}`"
     if category in RETIRED_NEEDS_NO_REFUSAL:
         return None
     scope, old = _split(category, item)
