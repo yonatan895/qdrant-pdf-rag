@@ -20,14 +20,16 @@ supervisor's write (a read before the clock moved, acted on after it).
 
 start: the real start runs in-process (its git, hc and mfr-opencode are the fake
 binaries of tests/test_devkit_kit.py's workers_repo; git is the real one) with
-write_brief, warm_up and run wrapped;
-a kill is an exception right after a wrapped call (start has no cleanup a kill would
-skip). Its refusals also run through the real script as tests/test_devkit_kit.py runs
-it. Projection: per name, the brief text its brief and meta record hold, its worktree,
-and whether hc was asked to run its terminal; and two facts the test owns, for the same
-reason as the reads above: which start processes exist (with their prefix and lines: an
-operator's rerun or an environment's start), and the fault it arranged for the next
-warm-up (WARM_RC) or worktree step (a base that does not exist, for that one call).
+claim, write_brief, drop_brief, warm_up and run wrapped; a kill is an exception right
+after a wrapped call, after which drop_brief does nothing (the failed start's cleanup is
+an exception handler, which a SIGKILL skips). Its refusals and the operator's prune run
+through the real script as tests/test_devkit_kit.py runs it. Projection: per name, its
+meta record, the brief text its brief holds, its worktree, and whether hc was asked to
+run its terminal; and two facts the test owns, for the same reason as the reads above:
+which start processes exist (with their prefix and lines: an operator's rerun or an
+environment's start), and the fault it arranged for the next warm-up (WARM_RC) or
+worktree step (a base that does not exist, for that one call), dropped (and recorded)
+when that step failed.
 """
 
 from __future__ import annotations
@@ -455,20 +457,33 @@ class StartWorld:
         self.actor = "S0"
         self.active: list[tuple | None] = [("w", model.LINES), None]  # the start processes, by argument
         self.faults: set[str] = set()  # a fault the test arranged for the next warm-up or worktree step
+        self.dying = False  # killed: the failed start's cleanup does not run
         self.monkeypatch = monkeypatch
-        write_brief, run, warm_up = self.module.write_brief, self.module.run, self.module.warm_up
+        claim, write_brief, drop_brief = self.module.claim, self.module.write_brief, self.module.drop_brief
+        run, warm_up = self.module.run, self.module.warm_up
+
+        def wrapped_claim(briefs, name, meta):
+            claim(briefs, name, meta)
+            self._after(f"claim {name}")
 
         def wrapped_brief(briefs, name, task, meta):
             result = write_brief(briefs, name, task, meta)
             self._after(f"brief {name}")
             return result
 
+        def wrapped_drop(briefs, name):
+            if not self.dying:
+                drop_brief(briefs, name)
+                self._after(f"drop {name}")
+
         def wrapped_run(argv, **kwargs):
             add = argv[:1] == ["git"] and argv[3:5] == ["worktree", "add"]
-            if add and "wt" in self.faults:
+            faulty = add and "wt" in self.faults
+            if faulty:
                 argv = [*argv[:-1], "refs/heads/no-such-base"]  # the arranged fault: this add fails
-                self.faults.discard("wt")
             done = run(argv, **kwargs)
+            if faulty:
+                self.faults.discard("wt")
             if add or argv[1:3] == ["run", "--bg"]:
                 self._after(" ".join(argv[1:5]))
             return done
@@ -480,8 +495,11 @@ class StartWorld:
                 if "warm" in self.faults:
                     self.faults.discard("warm")
                     monkeypatch.delenv("WARM_RC")
+                    self._after("warm-up failed")
 
+        monkeypatch.setattr(self.module, "claim", wrapped_claim)
         monkeypatch.setattr(self.module, "write_brief", wrapped_brief)
+        monkeypatch.setattr(self.module, "drop_brief", wrapped_drop)
         monkeypatch.setattr(self.module, "run", wrapped_run)
         monkeypatch.setattr(self.module, "warm_up", wrapped_warm_up)
         invariants, transitions, _ = model.make_properties(cfg)
@@ -499,25 +517,25 @@ class StartWorld:
         self.events += 1
         self.c.event(self.actor, what)
         if self.kill_after == self.events:
+            self.dying = True
             raise Killed
 
     @staticmethod
     def project(s: model.State) -> tuple:
-        return (tuple((n.rec, n.wt, n.term) for n in s.names),
+        return (tuple(tuple(n) for n in s.names),
                 tuple(None if r is None else (r.prefix, r.lines) for r in s.runs), s.faults)
 
     def read(self) -> tuple:
         log = self.ctx["log"].read_text().splitlines() if self.ctx["log"].exists() else []
         out = []
         for name in model.NAMES:
-            brief, meta = self.briefs / f"{name}.md", self.briefs / f"{name}.meta.json"
-            if brief.exists() and meta.exists():
+            brief = self.briefs / f"{name}.md"
+            rec: int | str | None = None
+            if brief.exists():
                 text = brief.read_text().removeprefix("TASK BRIEF\n\n").rstrip("\n")
-                rec: int | str | None = next((k for k, v in TEXTS.items() if v == text), text)
-            else:
-                rec = None if not (brief.exists() or meta.exists()) else "partial"
+                rec = next((k for k, v in TEXTS.items() if v == text), text)
             term = any(line.startswith(f"run --bg --name {name} ") for line in log)
-            out.append((rec, (self.worktrees / name).is_dir(), term))
+            out.append(((self.briefs / f"{name}.meta.json").exists(), rec, (self.worktrees / name).is_dir(), term))
         return tuple(out), tuple(self.active), frozenset(self.faults)
 
     def tasks(self, lines: tuple[tuple[str, int], ...]) -> Path:
@@ -545,7 +563,7 @@ class StartWorld:
               kill_after: int | None = None) -> int | None:
         """One real start in-process; None when it was killed."""
         tasks = self._begin(prefix, lines, by)
-        self.events, self.kill_after = 0, kill_after
+        self.events, self.kill_after, self.dying = 0, kill_after, False
         try:
             rc = self.module.main(["start", "--repo", str(self.repo), "--tasks", str(tasks), "--prefix", prefix])
         except Killed:
@@ -560,6 +578,19 @@ class StartWorld:
         tasks = self._begin(prefix, lines, by)
         done = kit._workers(self.ctx, "start", "--repo", str(self.repo), "--tasks", str(tasks), "--prefix", prefix)
         self._returned()
+        return done
+
+    def prune(self, *forced: str) -> subprocess.CompletedProcess:
+        """The operator's ordinary prune (its default age keeps every worktree a start just made), with
+        --force for names whose worktree exists and whose worker never ran."""
+        assert all(run is None for run in self.active)
+        hc = Path(self.ctx["env"]["MFR_HC_BIN"])
+        if "  ls)" not in hc.read_text():  # no terminal is live
+            hc.write_text(hc.read_text().replace('case "$1" in\n', 'case "$1" in\n  ls) echo "[]";;\n', 1))
+        self.ctx["env"]["MFR_STATE_DIR"] = str(self.ctx["tmp"] / "state")
+        done = kit._workers(self.ctx, "prune", "--repo", str(self.repo), *(f"--force={name}" for name in forced))
+        assert done.returncode == 0, done.stdout + done.stderr
+        self.c.event("O", "prune" + "".join(f" --force {name}" for name in forced))
         return done
 
     def fail_next_worktree(self) -> None:
@@ -581,7 +612,7 @@ A_B = model.LINES
 def test_start_and_its_refusals_conform(workers_repo, monkeypatch):
     r = StartWorld(workers_repo, monkeypatch, replace(model.CONFIGS["batches"], env_budget=2))
     assert r.start("w", A_B, by=None) == 0
-    assert r.c.last[0] == ((0, True, True), (1, True, True)) + ((None, False, False),) * 4
+    assert r.c.last[0] == ((True, 0, True, True), (True, 1, True, True)) + (tuple(model.UNUSED),) * 4
     assert r.converged("EveryLineStartsWithoutANewPrefix")
     # The same names again, a's brief edited: refused before anything is written.
     refused = r.script("w", model.EDITED)
@@ -590,36 +621,50 @@ def test_start_and_its_refusals_conform(workers_repo, monkeypatch):
     # One brief on both lines: refused, nothing written.
     refused = r.script("x", model.SAME_TWICE)
     assert refused.returncode == 2 and "have the same brief" in refused.stderr
-    assert r.c.last[0][2:] == ((None, False, False),) * 4, "\n".join(r.c.trace)
+    assert r.c.last[0][2:] == (tuple(model.UNUSED),) * 4, "\n".join(r.c.trace)
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 6, 7])
-def test_a_start_killed_after_every_write_is_redone_under_another_prefix(workers_repo, monkeypatch, n):
-    """start killed right after its n-th write (two briefs, then per line a worktree and an hc
-    run); the operator reruns the lines that never started, under the same prefix (refused:
-    the names are burned) and then under prefix x. n = 7 is never reached."""
-    r = StartWorld(workers_repo, monkeypatch, model.CONFIGS["start"])
+@pytest.mark.parametrize("n", range(1, 10))
+def test_a_start_killed_after_every_write_starts_again_after_a_prune(workers_repo, monkeypatch, n):
+    """start killed right after its n-th write (two claims, two briefs, then per line a worktree
+    and an hc run); the same start of the lines that never started is refused, and runs once the
+    operator's prune cleared what the kill left (with --force for a worktree whose worker never
+    ran). n = 9 is never reached."""
+    r = StartWorld(workers_repo, monkeypatch, model.CONFIGS["restart"])
     rc = r.start("w", A_B, by=None, kill_after=n)
-    assert (rc is None) == (n <= 6)
-    left = tuple(line for line in A_B if not r.c.last[0][model.NAMES.index(f"w-{line[0]}")][2])
+    assert (rc is None) == (n <= 8)
+    names = r.c.last[0]
+    left = tuple(line for line in A_B if not names[model.NAMES.index(f"w-{line[0]}")][3])
+    claimed = [f"w-{ident}" for ident, _ in left if names[model.NAMES.index(f"w-{ident}")][0]]
+    if claimed:
+        assert r.start("w", left) == 2  # a claimed name is refused until prune clears it
+        r.prune(*(name for name in claimed if names[model.NAMES.index(name)][2]))
     if left:
-        assert r.start("w", left) == 2  # every unstarted name already has a brief
-        assert r.start("x", left) == 0
+        assert r.start("w", left) == 0
+    assert r.converged("EveryLineStartsWithoutANewPrefix"), "\n".join(r.c.trace)
+    assert all(t for *_, t in r.c.last[0][:2])
+
+
+def test_a_killed_start_is_redone_under_another_prefix(workers_repo, monkeypatch):
+    r = StartWorld(workers_repo, monkeypatch, model.CONFIGS["start"])
+    assert r.start("w", A_B, by=None, kill_after=3) is None  # after w-a's brief
+    assert r.c.last[0][:2] == ((True, 0, False, False), (True, None, False, False))
+    assert r.start("w", A_B) == 2
+    assert r.start("x", A_B) == 0
     assert r.converged("EveryLineStartsUnderSomePrefix"), "\n".join(r.c.trace)
-    assert r.converged("EveryLineStartsWithoutANewPrefix") == (n >= 6)  # after the last hc run, nothing is lost
 
 
 def test_failed_warm_up_and_worktree_steps_conform(workers_repo, monkeypatch):
-    r = StartWorld(workers_repo, monkeypatch, replace(model.CONFIGS["start"], env_budget=2))
+    r = StartWorld(workers_repo, monkeypatch, replace(model.CONFIGS["restart"], env_budget=2))
     r.fail_next_warm_up()
     assert r.start("w", A_B, by=None) == 2
-    assert r.c.last[0][:2] == ((0, False, False), (1, False, False))  # the briefs stay
+    assert r.c.last[0][:2] == (tuple(model.UNUSED),) * 2  # what the start claimed went
     r.fail_next_worktree()
-    assert r.start("x", A_B) == 1  # x-a fails, x-b starts
-    assert r.c.last[0][2:4] == ((0, False, False), (1, True, True))
-    assert not r.converged("EveryLineStartsUnderSomePrefix")
-    assert r.start("y", (A_B[0],)) == 0
-    assert r.converged("EveryLineStartsUnderSomePrefix"), "\n".join(r.c.trace)
+    assert r.start("w", A_B) == 1  # w-a fails and its claim goes, w-b starts
+    assert r.c.last[0][:2] == (tuple(model.UNUSED), (True, 1, True, True))
+    assert not r.converged("EveryLineStartsWithoutANewPrefix")
+    assert r.start("w", (A_B[0],)) == 0  # the same line, the same prefix
+    assert r.converged("EveryLineStartsWithoutANewPrefix"), "\n".join(r.c.trace)
 
 
 # --- teeth: the real code with one step changed must fail on a named event -----------
@@ -671,7 +716,7 @@ def test_a_start_without_the_duplicate_check_does_not_conform(workers_repo, monk
     r = StartWorld(workers_repo, monkeypatch, model.CONFIGS["batches"])
     assert r.start("w", A_B, by=None) == 0
     monkeypatch.setattr(r.module, "refuse_duplicates", lambda work: None)
-    with pytest.raises(Disagreement, match="^brief x-a: "):
+    with pytest.raises(Disagreement, match="^claim x-a: "):
         r.start("x", model.SAME_TWICE, by="E")
 
 

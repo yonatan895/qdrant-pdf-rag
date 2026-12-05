@@ -33,19 +33,19 @@ from tests.specs.checker import CRASH, Report, check
 EXPECTED = {
     "queue": (11313, 31),
     "late-entry": (178, 15),
-    "start": (578, 23),
-    "batches": (23, 19),
-    "interleaved": (180, 16),
-    "pruned": (12, 11),
+    "start": (1288, 32),
+    "restart": (254, 21),
+    "batches": (27, 23),
+    "interleaved": (76, 13),
+    "pruned": (40, 14),
+    "pruned-deleted": (13, 12),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
     ("queue", "AtMostMaxParallelRun"): (18, "Q2: starts its worker"),
     ("late-entry", "OldestLiveTicketStartsFirst"): (5, "Q1: writes last-start"),
     ("late-entry", "StartsAreStaggered"): (8, "Q1: writes last-start"),
-    ("start", "EveryLineStartsWithoutANewPrefix"): (1, "E: the next warm-up will fail"),
-    ("batches", "NoTaskRunsTwice"): (16, "S0: hc run --bg x-a"),
-    ("interleaved", "ABriefNeverChanges"): (5, "S1: writes the brief and meta of w-a"),
+    ("batches", "NoTaskRunsTwice"): (20, "S0: hc run --bg x-a"),
 }
 
 
@@ -150,4 +150,6 @@ def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) 
 
 def test_the_specs_stay_fast() -> None:
     reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
-    assert sum(r.seconds for r in reports) < 2, [r.summary() for r in reports]
+    # The budget is the search's size, not its time: a state-space blow-up fails it on any machine,
+    # and a slow CI runner does not (about twice today's transitions).
+    assert sum(r.transitions for r in reports) < 80_000, [r.summary() for r in reports]

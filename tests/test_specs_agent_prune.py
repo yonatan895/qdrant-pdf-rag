@@ -30,28 +30,22 @@ from tests.specs.checker import CRASH, Report, check
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (10187, 33),
-    "intruder": (202, 23),
-    "forced": (1885, 37),
-    "start": (6489, 63),
-    "two": (455, 36),
-    "planted": (413, 36),
+    "core": (17382, 60),
+    "intruder": (231, 24),
+    "forced": (2197, 36),
+    "start": (7268, 63),
+    "two": (480, 38),
+    "planted": (436, 37),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
-    ("core", "ArchivesPlaced"): (5, "P: killed"),
-    ("intruder", "LiveWorkerKept"): (9, "P: delete the sessions of w0"),
-    ("intruder", "SessionsGoWithTheirTree"): (10, "P: delete the sessions of w0"),
-    ("forced", "NoCommitsLost"): (14, "P: delete agents/w0 at the recorded head"),
-    ("forced", "NoEditsLost"): (16, "P: git worktree remove w0's tree"),
-    ("forced", "SessionsGoWithTheirTree"): (14, "P: delete the sessions of w0"),
+    ("core", "ArchivesPlaced"): (6, "P: killed"),
+    ("core", "NameReusable"): (13, "E: GitLab no longer answers agents/w0"),
+    ("core", "Converges"): (26, "E: a file is written in w0's tree"),
+    ("intruder", "LiveWorkerKept"): (10, "P: delete the sessions of w0"),
+    ("intruder", "SessionsGoWithTheirTree"): (11, "P: delete the sessions of w0"),
     ("forced", "ArchivesPlaced"): (5, "P: killed"),
-    ("start", "NameReusable"): (4, "E: fault: worktree"),
-    ("start", "Converges"): (28, "E: fault: worktree"),
     ("start", "ArchivesPlaced"): (13, "P: killed"),
-    ("planted", "LiveWorkerKept"): (9, "P: git worktree remove w0's tree"),
-    ("planted", "GatesCheckedForTheRemovedTree"): (9, "P: git worktree remove w0's tree"),
-    ("planted", "NameReusable"): (4, "P: hc ls"),
 }
 
 
@@ -134,10 +128,11 @@ PROBES: dict[str, tuple[str, str, Callable[..., Any], str]] = {
                               "LiveWorkerKept"),
     # remove() rechecks the clean tree but not HEAD.
     "no-head-recheck": ("core", "_recheck_keeps",
-                        lambda cfg, s, r: "uncommitted-changes" if s.ws[r.tree_of].tree and r.proof != "forced"
-                        and s.ws[r.tree_of].edits else None, "SessionsGoWithTheirTree"),
+                        lambda cfg, s, k, r, proof: "uncommitted-changes" if s.ws[k].tree and proof != "forced"
+                        and s.ws[k].edits else None, "SessionsGoWithTheirTree"),
     # git worktree remove with --force for every worker.
-    "git-removes-a-dirty-tree": ("intruder", "_git_removes", lambda cfg, s, r: True, "NoDirtyRemovalWithoutForce"),
+    "git-removes-a-dirty-tree": ("intruder", "_git_removes", lambda cfg, s, k, proof: True,
+                                 "NoDirtyRemovalWithoutForce"),
     # start reads an unreadable filesystem as enough free space.
     "fail-open-disk-guard": ("start", "_guard_passes", lambda cfg, read: read != "low", "StartGuardFailClosed"),
     # start takes no lock.
@@ -156,4 +151,6 @@ def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) 
 
 def test_the_specs_stay_fast() -> None:
     reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
-    assert sum(r.seconds for r in reports) < 2, [r.summary() for r in reports]
+    # The budget is the search's size, not its time: a state-space blow-up fails it on any machine,
+    # and a slow CI runner does not (about twice today's transitions).
+    assert sum(r.transitions for r in reports) < 460_000, [r.summary() for r in reports]

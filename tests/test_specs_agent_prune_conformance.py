@@ -7,7 +7,7 @@ behind a fake `mfr-gitlab`, a stateful fake hc (terminals live, ended or removed
 `mfr-opencode` deleting sessions from a real SQLite database, a fake `mfr-notes`, and `os.statvfs`
 answering what the test set. The child's prelude reads the script's source (optionally with one
 mutant, an exact text replacement), wraps every call that can write (`subprocess.run`, `os.rename`,
-`os.replace`, `shutil.rmtree`, `shutil.copyfile`, `Path.mkdir`, `unlink`, `write_text`,
+`os.replace`, `os.link`, `shutil.rmtree`, `shutil.copyfile`, `Path.mkdir`, `unlink`, `write_text`,
 `write_bytes`, `TarFile.close`), and after each one snapshots the stored state; each changed snapshot
 is logged and, at the n-th, the child SIGKILLs itself: a real kill, so `begin`'s cleanup never runs.
 The test replays the log through the recorder (projection: the meta and brief, the tree and its
@@ -171,6 +171,14 @@ def inject(what):
                                          stderr=subprocess.DEVNULL)
                     open(os.path.join(root, "procs", name), "w").write(str(p.pid))
                     record("E", "a process starts in the tree of " + name)
+                elif action == "commit":
+                    open(os.path.join(tree, "c-late.txt"), "w").write("late\n")
+                    for argv in (["add", "c-late.txt"], ["commit", "-q", "-m", "late"]):
+                        subprocess.run(["git", "-C", tree, *argv], check=True, capture_output=True)
+                    sha = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                         text=True).stdout.strip()
+                    open(os.path.join(root, "injected-commits"), "a").write(sha + "\n")
+                    record("E", "a commit in the tree of " + name)
                 else:
                     open(os.path.join(tree, "edit-late.txt"), "w").write("late\n")
                     record("E", "a file is written in the tree of " + name)
@@ -217,7 +225,7 @@ def statvfs(path):
     return os.statvfs_result((4096, 4096, (2000 << 30) // 4096, free // 4096, free // 4096, 0, 0, 0, 0, 255))
 os.statvfs = statvfs
 
-for owner, attr in ((subprocess, "run"), (os, "rename"), (os, "replace"), (shutil, "rmtree"), (shutil, "copyfile"),
+for owner, attr in ((subprocess, "run"), (os, "rename"), (os, "replace"), (os, "link"), (shutil, "rmtree"), (shutil, "copyfile"),
                     (pathlib.Path, "mkdir"), (pathlib.Path, "unlink"), (pathlib.Path, "write_text"),
                     (pathlib.Path, "write_bytes"), (tarfile.TarFile, "close")):
     wrap(owner, attr)
@@ -399,7 +407,7 @@ class World:
         entry, rec = a["entry"], a["record"]
         hidden = entry.startswith(".")
         if rec is None:
-            found = re.fullmatch(r"\.(.+)-(\d{8})T(\d{6})Z\.[0-9a-f]{8}", entry)
+            found = re.fullmatch(r"\.(.+)-(\d{8})T(\d{6})Z(?:-\d+)?\.[0-9a-f]{8}", entry)
             name, d, t = found.groups()
             stamp = f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}Z"
             return (self.names.index(name), self._gen(stamp), hidden, "staging", None, None, None, a["edits"],
@@ -454,6 +462,10 @@ class World:
                                json.dumps(cfg), *argv], capture_output=True, text=True, env=self.env(),
                               cwd=self.root, timeout=120, check=False, stdin=subprocess.DEVNULL)
         last = None
+        injected = self.root / "injected-commits"
+        if injected.exists():  # a commit the child made in a tree (inject "commit"): the second commit
+            for sha in injected.read_text().split():
+                self.commits.setdefault(sha, 2)
         try:
             for line in log.read_text().splitlines() if log.exists() else ():
                 entry = json.loads(line)
@@ -621,35 +633,51 @@ def test_start_refuses_without_writing_then_a_pruned_name_starts_again(worlds):
     w.worker_ends()
     pruned = w.prune()
     assert any(line.startswith("worker=w-a pruned=yes proof=base ") for line in _lines(pruned)), pruned.stdout
-    # A started stamp has whole seconds: the next start is in a later one, as every real restart is.
-    first = w.archives()[0]["record"]["started"]
-    while datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ") == first:
-        time.sleep(0.05)
+    _next_second(w.archives()[0]["record"]["started"])
     assert w.start().returncode == 0  # the name starts again: no remote branch blocks it
     assert w.raw()["workers"]["w-a"]["term"] == "live"
     print("\n".join(w.c.trace))
 
 
-@pytest.mark.parametrize("kill_on", ["write_text w-a.md", "write_text w-a.json", "write_text w-a.meta.json",
-                                     "git worktree add"])
-def test_a_killed_start_conforms_and_an_ordinary_prune_follows(worlds, kill_on):
-    w = worlds(START, tag=kill_on.split()[-1])
+@pytest.mark.parametrize("kill_on", ["link .w-a.", "write_text w-a.md", "write_text w-a.json", "git worktree add"])
+def test_a_killed_start_conforms_and_an_ordinary_prune_clears_its_name(worlds, kill_on):
+    """start killed right after its claim (the meta record linked into place), its brief, its config or its
+    worktree; the next ordinary prune clears what it left (no worktree: at any age; a worktree at the base:
+    proof base) and the same start runs again."""
+    w = worlds(START, tag=kill_on.split()[-1].strip("."))
     assert w.start(kill_on=(kill_on, 1)).returncode == -9
-    w.prune()
-    print("\n".join(w.c.trace))
+    pruned = w.prune()
+    proof = "base" if kill_on == "git worktree add" else "no-worktree"
+    assert any(line.startswith(f"worker=w-a pruned=yes proof={proof} ") for line in _lines(pruned)), pruned.stdout
+    assert w.converged(), "\n".join(w.c.trace)
+    _next_second(w.archives()[-1]["record"]["started"])
+    assert w.start().returncode == 0
+    assert w.raw()["workers"]["w-a"]["term"] == "live"
+
+
+def _next_second(stamp: str) -> None:
+    """A started stamp has whole seconds: the next start is in a later one, as every real restart is."""
+    while datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ") == stamp:
+        time.sleep(0.05)
 
 
 def test_a_forced_prune_killed_after_every_write_of_begin_conforms(worlds):
     """prune --force killed after each write of begin() (the staging directory, forced.diff,
     untracked.tar.gz, commits.bundle, prune.json staged and replaced, the rename), then an ordinary
-    prune; remove()'s kill points are the ordinary prune's, above."""
+    prune, which keeps the dirty worker (a stopped forced removal is proven again, and without --force
+    an edited tree stays), then prune --force again, which archives and removes it; remove()'s kill
+    points are the ordinary prune's, above."""
     w = worlds(FORCED)
     for n in range(1, 8):
         w.reset()
         assert w.prune("--force", "w-a", kill_at=n).returncode == -9
-        w.prune()
+        kept = w.prune()
+        assert "worker=w-a pruned=no reason=uncommitted-changes" in _lines(kept), kept.stdout
+        assert w.raw()["workers"]["w-a"]["tree"]
+        assert w.prune("--force", "w-a").returncode == 0
         assert w.converged(), "\n".join(w.c.trace)
-    assert any(s.arch[-1].state == "done" and not s.arch[-1].hidden for s in w.c.candidates), "\n".join(w.c.trace)
+        done = [a for a in w.archives() if a["record"] and a["record"]["state"] == "done"]
+        assert len(done) == 1 and done[0]["edits"] == 1 and done[0]["bundle"], w.archives()
 
 
 def test_one_workers_failure_stops_no_other(worlds):
@@ -669,20 +697,28 @@ NOTES_GATE = 'if notes != "0" and name not in self.forced:'
 LIVE_GATE = 'if name in self.live or (tree.is_dir() and processes_in(tree)):'
 
 
+def test_a_change_after_the_verdict_is_caught_by_removes_recheck(worlds):
+    """An edit or a commit in the tree after the verdict, before remove() (injected right after begin's
+    staging directory): remove's recheck keeps the worker and marks its record abandoned."""
+    w = worlds(CORE)
+    for action, reason in (("write", "uncommitted-changes"), ("commit", "head-moved")):
+        w.reset()
+        done = w.prune(inject=(("mkdir .w-a-", 1, action, "w-a"),))
+        assert f"worker=w-a pruned=no reason={reason}" in _lines(done), done.stdout
+        assert [a["record"]["state"] for a in w.archives()] == [f"abandoned-{reason}"]
+        assert w.raw()["workers"]["w-a"]["sessions"] and w.raw()["workers"]["w-a"]["tree"]
+
+
 def test_a_remove_without_its_head_recheck_does_not_conform(worlds):
     w = worlds(CORE)
-    assert w.prune(kill_on=("rename .w-a-", 1)).returncode == -9
-    w.person_commits()
     with pytest.raises(Disagreement, match="^mfr-opencode session delete ses_wa: "):
-        w.prune(mutants=((HEAD_RECHECK, "if False:"),))
+        w.prune(inject=(("mkdir .w-a-", 1, "commit", "w-a"),), mutants=((HEAD_RECHECK, "if False:"),))
 
 
 def test_a_remove_without_its_clean_tree_recheck_does_not_conform(worlds):
     w = worlds(CORE)
-    assert w.prune(kill_on=("rename .w-a-", 1)).returncode == -9
-    w.edit()
     with pytest.raises(Disagreement, match="^mfr-opencode session delete ses_wa: "):
-        w.prune(mutants=((CLEAN_RECHECK, "if False:"),))
+        w.prune(inject=(("mkdir .w-a-", 1, "write", "w-a"),), mutants=((CLEAN_RECHECK, "if False:"),))
 
 
 def test_a_prune_reading_unknown_notes_as_none_does_not_conform(worlds):
@@ -718,33 +754,48 @@ def test_a_prune_killed_in_begin_resumes_into_its_staging_directory_as_the_model
     assert any(s.arch and s.arch[0].hidden and s.arch[0].state == "done" for s in w.c.candidates)
 
 
-def test_a_resumed_forced_prune_after_a_late_edit_conforms(worlds):
+def test_a_resumed_forced_prune_keeps_or_archives_a_late_edit(worlds):
+    """A forced removal killed once its archive is in place, then an edit in the tree: an ordinary prune
+    proves the worker again and keeps it; a forced one supersedes the stopped removal and archives both
+    edits before it removes the tree."""
     w = worlds(FORCED)
     assert w.prune("--force", "w-a", kill_on=("rename .w-a-", 1)).returncode == -9  # the archive is in place
     w.edit()
-    w.prune()
-    assert _reached(w, "P: git worktree remove w0's tree"), "\n".join(w.c.trace)
+    assert "worker=w-a pruned=no reason=uncommitted-changes" in _lines(w.prune())
+    assert w.raw()["workers"]["w-a"]["edits"] == 2 and w.raw()["workers"]["w-a"]["sessions"]
+    assert [a["record"]["state"] for a in w.archives()] == ["abandoned-uncommitted-changes"]
+    w.reset()
+    assert w.prune("--force", "w-a", kill_on=("rename .w-a-", 1)).returncode == -9
+    w.edit()
+    assert w.prune("--force", "w-a").returncode == 0
+    states = sorted((a["record"]["state"], a["edits"]) for a in w.archives())
+    assert states == [("abandoned-superseded", 1), ("done", 2)], w.archives()
+    assert _reached(w, "P: w0's stopped removal superseded; remove w0 (proof forced)"), "\n".join(w.c.trace)
 
 
-def test_a_forced_prune_with_a_failing_bundle_conforms(worlds):
+def test_a_forced_prune_with_a_failing_bundle_removes_nothing(worlds):
     w = worlds(FORCED)
     w.flag("bundle", what="git bundle fails")
-    w.prune("--force", "w-a")
-    assert _reached(w, "P: git bundle of w0 fails; its exit code is not read")
-    assert _reached(w, "P: delete agents/w0 at the recorded head"), "\n".join(w.c.trace)
+    failed = w.prune("--force", "w-a")
+    assert failed.returncode == 1 and "worker=w-a pruned=no reason=failed" in _lines(failed)
+    assert _reached(w, "P: git bundle of w0 fails; the staging directory goes; failed"), "\n".join(w.c.trace)
+    raw = w.raw()
+    assert raw["archive"] == [] and raw["workers"]["w-a"]["tree"] and raw["workers"]["w-a"]["branch"]
+    assert w.converged()
 
 
-def test_a_failing_or_killed_start_conforms(worlds):
+def test_a_failing_or_killed_start_leaves_a_name_that_starts_again(worlds):
     w = worlds(START)
     w.flag("worktree", what="the worktree step fails")
     assert w.start().returncode == 1
-    kept = w.prune("--force", "w-a")  # changes nothing: the recorder sees no step (the model's keep is silent)
-    assert "worker=w-a pruned=no reason=not-on-its-branch" in _lines(kept)
-    assert w.start().returncode == 2
+    assert w.raw()["workers"]["w-a"]["started"] is None and not w.raw()["workers"]["w-a"]["brief"]
+    _next_second(datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert w.start().returncode == 1  # not refused as already started: the same step fails again
     w.reset()
-    assert w.start(kill_on=("write_text w-a.md", 1)).returncode == -9  # after the brief, before the meta record
+    assert w.start(kill_on=("write_text w-a.md", 1)).returncode == -9  # after the claim and the brief
     w.prune()
-    assert w.start().returncode == 2
+    _next_second(w.archives()[-1]["record"]["started"])
+    assert w.start().returncode == 0
 
 
 @pytest.mark.parametrize("late", ["process", "process and file"])
@@ -757,8 +808,24 @@ def test_a_process_entering_the_tree_after_the_recheck_conforms(worlds, late):
                     else "P: git worktree remove w0's tree"), "\n".join(w.c.trace)
 
 
-def test_a_planted_record_conforms(worlds):
+def test_a_planted_record_touches_only_its_own_name(worlds):
     w = worlds(PLANTED, names=("w-a", "w-b"))
     w.plant("w-b", "w-a")
     w.prune()
-    assert _reached(w, "P: keep w0 (running)") and _reached(w, "P: git worktree remove w0's tree")
+    assert _reached(w, "P: keep w0 (running)") and _reached(w, "P: resume the removal of w1 (proof branch)")
+    raw = w.raw()
+    assert raw["workers"]["w-a"]["tree"] and raw["workers"]["w-a"]["branch"] and raw["workers"]["w-a"]["sessions"]
+    assert w.converged(), "\n".join(w.c.trace)
+
+
+def test_a_prune_killed_between_the_tree_and_the_branch_leaves_a_name_as_the_model_does(worlds):
+    """The model's pinned path (agent_prune.STUCK_BRANCH): a prune killed after git worktree remove, then
+    GitLab deletes the branch; the resumed removal is abandoned and the name is kept for good."""
+    w = worlds(CORE)
+    assert w.prune(kill_on=("git worktree remove", 1)).returncode == -9
+    shutil.rmtree(w.root / "gitlab.git/refs/heads/agents")
+    w._observe("E", "GitLab no longer answers")
+    assert "worker=w-a pruned=no reason=not-on-gitlab" in _lines(w.prune())
+    assert "worker=w-a pruned=no reason=not-on-its-branch" in _lines(w.prune("--force", "w-a"))
+    assert w.start().returncode == 2
+    assert w.raw()["workers"]["w-a"]["branch"] and not w.raw()["workers"]["w-a"]["tree"]
