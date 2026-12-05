@@ -1085,14 +1085,43 @@ def test_mfr_test_limit_flag_sets_the_limit_ahead_of_the_environment(tmp_path, f
     assert done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
 
 
-def test_mfr_test_reads_limit_only_as_its_first_argument(tmp_path):
-    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\n', "-q", "--limit", "5")
+def test_mfr_test_accepts_limit_in_any_position_before_double_dash_separator(tmp_path):
+    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\n', "tests/test_x.py", "-q", "--limit", "5")
     assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout.splitlines() == ["-m", "pytest", "-q", "--limit", "5"]
+    assert done.stdout.splitlines() == ["-m", "pytest", "tests/test_x.py", "-q"]
+    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\nsleep 300\n', "-q", "tests/test_x.py", "--limit=1",
+                         MFR_TEST_LIMIT_S="3600")
+    assert done.returncode == 124
+    assert done.stdout.splitlines() == ["-m", "pytest", "-q", "tests/test_x.py"]
+    assert done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
+    # Everything from `--` onward is passed through to pytest unchanged.
+    passthru = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\n', "-q", "--limit", "5", "--", "tests/test_x.py",
+                             "--limit", "9", "--base", "--base-ref", "HEAD", "-h")
+    assert (passthru.returncode, passthru.stderr) == (0, "")
+    assert passthru.stdout.splitlines() == [
+        "-m", "pytest", "-q", "--", "tests/test_x.py", "--limit", "9", "--base", "--base-ref", "HEAD", "-h"]
+
+
+@pytest.mark.parametrize("args", [["--help"], ["-h"], ["tests/test_x.py", "--help"]])
+def test_mfr_test_help_prints_concise_one_screen_usage_and_exits_zero(tmp_path, args):
+    ran = tmp_path / "ran"
+    done = _run_mfr_test(tmp_path, f": > {ran}\n", *args, MFR_WORKER="w-1",
+                         MFR_TEST_RUNS_DIR=str(tmp_path / "runs"))
+    assert (done.returncode, done.stderr) == (0, "")
+    assert not ran.exists() and not (tmp_path / "runs").exists()
+    lines = done.stdout.splitlines()
+    assert 5 <= len(lines) <= 24, lines
+    for phrase in ("--limit", "--base", "--base-ref", "124", "130"):
+        assert phrase in done.stdout, phrase
+    # After `--`, --help goes to pytest instead of mfr-test.
+    passthru = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\n', "--", "--help")
+    assert (passthru.returncode, passthru.stderr) == (0, "")
+    assert passthru.stdout.splitlines() == ["-m", "pytest", "--", "--help"]
 
 
 @pytest.mark.parametrize("flag", [["--limit", "0"], ["--limit", "3601"], ["--limit=ten"], ["--limit", "-5"],
-                                  ["--limit="], ["--limit"]])
+                                  ["--limit="], ["--limit"], ["tests/test_x.py", "--limit"],
+                                  ["tests/test_x.py", "--limit", "0"], ["--limit", "--", "tests/test_x.py"]])
 def test_mfr_test_refuses_a_limit_flag_outside_the_same_range(tmp_path, flag):
     ran = tmp_path / "ran"
     done = _run_mfr_test(tmp_path, f": > {ran}\n", *flag, MFR_TEST_LIMIT_S="600")
@@ -1241,6 +1270,78 @@ def test_mfr_test_base_cleans_up_after_a_base_run_that_never_returns(tmp_path):
                                         f"mfr-test: base {base[:12]} exit 124; worktree exit 0; test files copied 1"]
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def _reviewer_repo(tmp_path):
+    """A candidate commit on top of an ancestor base, plus a separate non-ancestor branch."""
+    repo, base, briefs = _base_repo(tmp_path)
+    _git(repo, "add", "src/m.py", "tests/test_new.py")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "candidate")
+    candidate = _git(repo, "rev-parse", "HEAD").strip()
+    # A sibling commit on another branch that is not an ancestor of HEAD.
+    _git(repo, "checkout", "-q", "-b", "sibling", base)
+    (repo / "src/m.py").write_text("SIBLING\n")
+    _git(repo, "add", "src/m.py")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "sibling")
+    sibling = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "main")
+    (repo / "tests/review_evidence").mkdir(parents=True)
+    (repo / "tests/review_evidence/test_gap.py").write_text("evidence\n")
+    return repo, base, candidate, sibling, briefs
+
+
+def _run_mfr_test_in(tmp_path, repo, *args, **env):
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\n" + kit.BASE_BODY)
+    fake.chmod(0o755)
+    (tmp_path / "ledger").mkdir(exist_ok=True)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "RUNS": str(tmp_path / "runs"),
+            "MFR_WORKER": "w-rev", "MFR_LEDGER_DIR": str(tmp_path / "ledger"),
+            "TMPDIR": str(tmp_path / "tmp"), **env}
+    return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), *args],
+                          capture_output=True, text=True, env=full, cwd=repo, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+@pytest.mark.parametrize("style", ["separate", "equals-after-path"])
+def test_mfr_test_base_ref_runs_tests_against_an_ancestor_revision_in_isolated_worktree(tmp_path, style):
+    repo, base, _, _, _ = _reviewer_repo(tmp_path)
+    args = (["--base-ref", "HEAD~1", "tests/test_new.py"] if style == "separate"
+            else ["tests/test_new.py", f"--base-ref={base}", "--limit", "30"])
+    done = _run_mfr_test_in(tmp_path, repo, *args)
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == f"mfr-test: base {base[:12]} exit 1; worktree exit 0; test files copied 2\n"
+    base_run, here_run = (tmp_path / "runs").read_text().splitlines()
+    where, test, readme = base_run.split("|")
+    assert Path(where).resolve().is_relative_to((tmp_path / "tmp").resolve()) and (test, readme) == ("new", "")
+    assert here_run.split("|", 1) == [str(repo.resolve()), "new|readme"]
+    record = json.loads((tmp_path / "ledger/w-rev.jsonl").read_text())
+    assert {k: record[k] for k in ("k", "w", "base", "base_exit", "exit", "files")} == {
+        "k": "base-test", "w": "w-rev", "base": base, "base_exit": 1, "exit": 0, "files": 2}
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("bad_args", [
+    ["--base-ref", "sibling"],
+    ["--base-ref", "nonexistent-ref"],
+    ["--base-ref", "-q"],
+    ["--base-ref=--upload-pack=evil"],
+    ["--base-ref"],
+    ["--base-ref="],
+    ["--base-ref", "--", "tests/test_new.py"],
+    ["--base", "--base-ref", "HEAD~1"],
+])
+def test_mfr_test_base_ref_refuses_non_ancestors_invalid_refs_and_conflicts(tmp_path, bad_args):
+    repo, _, _, sibling, briefs = _reviewer_repo(tmp_path)
+    done = _run_mfr_test_in(tmp_path, repo, *bad_args, OPENCODE_CONFIG=str(briefs / "w-one.json"))
+    assert done.returncode == 2 and done.stderr.startswith("mfr-test: ")
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "ledger/w-rev.jsonl").exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    # Also refuse the non-ancestor sibling commit by full SHA.
+    by_sha = _run_mfr_test_in(tmp_path, repo, "--base-ref", sibling)
+    assert by_sha.returncode == 2 and not (tmp_path / "runs").exists()
 
 
 def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
