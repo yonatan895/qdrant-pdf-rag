@@ -3,8 +3,8 @@
 Not collected by default: needs rootless Podman with a subuid range, a local image with sh, bash, git and
 python3 named by MFR_PODMAN_IMAGE (never pulled; the dev kit image), and MFR_HC_BIN naming the herdr-core
 binary pinned in images/devkit/agents/herdr-core-pin.txt. Otherwise it skips, and a skip is not a pass.
-Run it after changing the controller or worker containers in agents_vm.py, mfr-agent-workers, or the
-broker's socket modes, with mfr-pytest under the heavy lock:
+Run it after changing the controller or worker containers in agents_vm.py, its connect command,
+mfr-agent-workers, or the broker's socket modes, with mfr-pytest under the heavy lock:
 
     MFR_PODMAN_IMAGE=<kit image> MFR_HC_BIN=/path/to/herdr-core \
         flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest <worktree> tests/agents_vm_controller_contracts.py
@@ -21,11 +21,15 @@ controller's, the broker's, the advisor's and its model relay's) can create a us
 container without the profile can (docs/agents-vm.md#container-boundary)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
+import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -562,6 +566,200 @@ def test_observe_through_the_wrapper_shows_worker_text_and_colour_but_no_control
                                                     "env HC_SOCKET=/run/mfr-hc/hc.sock hc attach --observe w-osc-raw"))
     assert "'52'" in raw.stdout and "True True True True" in raw.stdout, raw.stdout
     pair.sh(pair.agents, "hc kill w-osc >/dev/null 2>&1; hc kill w-osc-raw >/dev/null 2>&1; true")
+
+
+# herdr-app's machine rows (docs/agents-vm.md#windows-viewer). On the VM, sshd runs a connect key's forced
+# command with the login's environment, puts what the client asked for in SSH_ORIGINAL_COMMAND and passes
+# stdin and stdout through. RelaySshd stands in for it, one unix socket per key, and adds variables a client
+# could try to send; RELAY_CLIENT is the --via command in a viewer container, whose own hc core plays the
+# Windows one. PODMAN_SHIM accepts only connect's exact argv and environment, then runs the real podman with
+# this test's container in place of mfr-agents or mfr-controller (the host's own may be running).
+AGENTS_VM = REPO / "scripts/devkit/agents_vm.py"
+CLIENT_ENV = {"CONTAINER_HOST": "unix:///nonexistent/podman.sock", "CONTAINERS_CONF": "/nonexistent/containers.conf",
+              "SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
+RELAY_CLIENT = """import json, os, socket, sys, threading
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(json.dumps(sys.argv[2:]).encode() + b"\\n")
+def up():
+    while data := os.read(0, 65536):
+        s.sendall(data)
+    s.shutdown(socket.SHUT_WR)
+threading.Thread(target=up, daemon=True).start()
+while data := s.recv(65536):
+    os.write(1, data)
+"""
+PODMAN_SHIM = """#!{python} -I
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+names = json.load(open(os.path.join(here, "names.json")))
+env = dict(item.split("=", 1) for item in open("/proc/self/environ", "rb").read().decode().split("\\0") if item)
+args = sys.argv[1:]
+ok = (len(args) == 5 and args[:2] == ["exec", "-i"] and args[2] in names["containers"]
+      and args[3:] == ["hc", "connect"] and sorted(env) == ["HOME", "PATH", "XDG_RUNTIME_DIR"])
+with open(os.path.join(here, "calls.jsonl"), "a") as log:
+    log.write(json.dumps({{"argv": args, "env": sorted(env), "ok": ok}}) + "\\n")
+if not ok:
+    sys.exit(97)
+os.execve(names["podman"], ["podman", "exec", "-i", names["containers"][args[2]], "hc", "connect"], env)
+"""
+
+
+class RelaySshd:
+    def __init__(self, root: Path, shim: Path) -> None:
+        self.shim = shim
+        self.asked: list[tuple[str, list[str]]] = []
+        self.children: list[subprocess.Popen[bytes]] = []
+        self.listeners: list[socket.socket] = []
+        for role in ("workers", "ctl"):
+            path = root / f"{role[0]}.sock"
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(path))
+            path.chmod(0o777)
+            listener.listen(8)
+            self.listeners.append(listener)
+            threading.Thread(target=self._accept, args=(listener, role), daemon=True).start()
+
+    def _accept(self, listener: socket.socket, role: str) -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn, role), daemon=True).start()
+
+    def _serve(self, conn: socket.socket, role: str) -> None:
+        header = b""
+        while not header.endswith(b"\n"):  # the client's one line: what it asked to run
+            byte = conn.recv(1)
+            if not byte:
+                return
+            header += byte
+        asked = json.loads(header)
+        self.asked.append((role, asked))
+        env = {"HOME": os.environ["HOME"], "PATH": str(self.shim),
+               "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
+               "SSH_ORIGINAL_COMMAND": " ".join(asked), **CLIENT_ENV}
+        child = subprocess.Popen([sys.executable, "-I", str(AGENTS_VM), "connect", role], env=env,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.children.append(child)
+        stdin, stdout = child.stdin, child.stdout
+        assert stdin is not None and stdout is not None
+
+        def up() -> None:
+            with contextlib.suppress(OSError):
+                while data := conn.recv(65536):
+                    stdin.write(data)
+                    stdin.flush()
+            with contextlib.suppress(OSError):
+                stdin.close()
+        threading.Thread(target=up, daemon=True).start()
+        with contextlib.suppress(OSError):
+            while data := os.read(stdout.fileno(), 65536):
+                conn.sendall(data)
+        with contextlib.suppress(OSError):
+            conn.shutdown(socket.SHUT_WR)
+        child.wait()
+        conn.close()
+
+    def close(self) -> None:
+        for listener in self.listeners:
+            with contextlib.suppress(OSError):
+                listener.shutdown(socket.SHUT_RDWR)
+            listener.close()
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+
+
+CORE_STATE = r"""pid=$(hc server status --json | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["pid"])')
+echo "pid=$pid"; sha256sum "/proc/$pid/exe" /usr/local/bin/herdr-core | cut -d' ' -f1
+find "$HOME" -xdev -name 'herdr-core*' -type f 2>/dev/null"""
+RAW_ATTACH = r"""script -qc "timeout 8 hc attach --observe workers/w-conn-osc" /tmp/attached >/dev/null 2>&1 </dev/null
+python3 -I -c 'raw = open("/tmp/attached", "rb").read(); print(b"\x1b]52;c;ZWNobyBQV05FRAo=" in raw, b"RED" in raw)'"""
+
+
+def test_connect_keys_give_herdr_app_each_core_over_hc_connect_and_never_run_what_the_client_asks(pair):
+    root = pair.root / "connect"
+    shim = root / "shim"
+    shim.mkdir(parents=True)
+    (shim / "podman").write_text(PODMAN_SHIM.format(python=sys.executable))
+    (shim / "podman").chmod(0o755)
+    real = shutil.which("podman")
+    assert real
+    (shim / "names.json").write_text(json.dumps({"podman": real, "containers": {
+        vm.CONTAINER: pair.agents, vm.CONTROLLER: pair.controller}}))
+    relay_dir = root / "relay"
+    relay_dir.mkdir()
+    relay_dir.chmod(0o777)
+    (relay_dir / "client.py").write_text(RELAY_CLIENT)
+    hc = os.environ["MFR_HC_BIN"]
+    viewer = f"mfr-ctl-contract-viewer-{pair.token}"
+    relay = RelaySshd(relay_dir, shim)
+    try:
+        _podman("run", "-d", "--name", viewer, "--network=none", "--pull=never",
+                f"--volume={hc}:/usr/local/bin/hc:ro", f"--volume={hc}:/usr/local/bin/herdr-core:ro",
+                f"--volume={relay_dir}:/relay{vm.shared_suffix(pair.site)}", pair.image, "sleep", "infinity")
+        _podman("exec", viewer, "sh", "-c", f"test ! -e /run/user && test ! -e /run/user/{os.getuid()}")
+        _podman("exec", "-d", viewer, "hc", "server", "start")
+        for container, name in ((pair.agents, "w-conn"), (pair.controller, "ctl")):
+            pair.sh(container, f"hc kill {name} >/dev/null 2>&1; hc run --bg --json --name {name} --no-parent "
+                               f"--label herdr.space=mfr --label herdr.tab={name} -- sh -c \"$PROG\" >/dev/null",
+                    env={"PROG": f"echo ready-{name}; exec cat"})
+        for _ in range(30):
+            if pair.sh(viewer, "hc server status --json", check=False).returncode == 0:
+                break
+            time.sleep(1)
+        for machine, sock in (("workers", "w"), ("ctl", "c")):
+            pair.sh(viewer, f'hc machine add --name {machine} --via "python3 -I /relay/client.py /relay/{sock}.sock"'
+                            " >/dev/null", timeout=120)
+        version = pair.sh(viewer, "hc --version").stdout.split()[-1]
+        rows: dict = {}
+        for _ in range(60):
+            rows = {m["name"]: m for m in json.loads(pair.sh(viewer, "hc machine ls --json").stdout)["machines"]}
+            if all(rows.get(m, {}).get("state") == "connected" for m in ("workers", "ctl")):
+                break
+            time.sleep(1)
+        assert {m: (rows[m]["state"], rows[m]["version"]) for m in ("workers", "ctl")} == \
+            {"workers": ("connected", version), "ctl": ("connected", version)}, rows
+        # Each row lists its own core's terminals; reading and typing go through.
+        listed = {t["address"].split("/")[0] + "/" + t["name"]
+                  for t in json.loads(pair.sh(viewer, "hc ls --json").stdout)["terminals"]}
+        assert {"workers/w-conn", "ctl/ctl"} <= listed and not {"workers/ctl", "ctl/w-conn"} & listed, listed
+        for container, machine, name in ((pair.agents, "workers", "w-conn"), (pair.controller, "ctl", "ctl")):
+            assert f"ready-{name}" in pair.sh(viewer, f"hc read {machine}/{name}").stdout
+            pair.sh(viewer, f"hc send {machine}/{name} typed-{name}")
+            for _ in range(20):
+                if f"typed-{name}" in pair.sh(container, f"hc read {name}").stdout:
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError(f"typing from the viewer did not reach {name}")
+        # Full control: hc's API runs programs too, as that container's user.
+        assert pair.sh(viewer, "hc exec --on workers id -u").stdout.strip() == str(vm.KIT_UID)
+        assert pair.sh(viewer, "hc exec --on ctl id -u").stdout.strip() == str(vm.CONTROLLER_UID)
+        # The stream is hc's own, unfiltered: a worker's OSC 52 reaches a raw attach through the key.
+        pair.sh(pair.agents, "hc run --bg --json --name w-conn-osc --no-parent -- sh -c \"$OSC\" >/dev/null",
+                env={"OSC": OSC_WORKER})
+        assert pair.sh(viewer, RAW_ATTACH).stdout.split() == ["True", "True"]
+        # Update: hc 0.1.22 asks the machine to run its own line first (uname -sm); the key runs hc connect
+        # instead, so the update stops there and the workers' core keeps running as it was.
+        before = pair.sh(pair.agents, CORE_STATE).stdout
+        update = pair.sh(viewer, "hc machine update workers", check=False, timeout=180)
+        assert update.returncode != 0 and '"install_failed"' in update.stdout + update.stderr, update.stdout
+        lines = {line for _, asked in relay.asked for line in asked}
+        assert "uname -sm" in lines and any(line.endswith("connect'") for line in lines), lines
+        # (Here hc is a read-only mount, so the binary could not change anyway; the process is the check.)
+        assert pair.sh(pair.agents, CORE_STATE).stdout == before
+        assert before.split()[1:] == [hashlib.sha256(Path(hc).read_bytes()).hexdigest()] * 2, before
+        calls = [json.loads(line) for line in (shim / "calls.jsonl").read_text().splitlines()]
+        assert calls and all(call["ok"] for call in calls), calls
+        assert {call["argv"][2] for call in calls} == {vm.CONTAINER, vm.CONTROLLER}
+    finally:
+        relay.close()
+        _podman("rm", "-f", "-t", "0", viewer, check=False)
+        pair.sh(pair.agents, "hc kill w-conn >/dev/null 2>&1; hc kill w-conn-osc >/dev/null 2>&1; true", check=False)
+        pair.sh(pair.controller, "hc kill ctl >/dev/null 2>&1; true", check=False)
 
 
 def test_git_never_runs_a_worker_repositorys_configuration_in_the_controller(pair):

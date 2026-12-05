@@ -3,7 +3,7 @@
 
 Standard library only, on the VM's python3 (3.9+). Values come from the private site env
 file (default /etc/mfr-agents/site.env: KEY=VALUE, never executed, refused inside a git tree).
-Subcommands render-fence, install-fence, proof, preflight, start and observe: see the owner doc.
+Subcommands render-fence, install-fence, proof, preflight, start, observe and connect: see the owner doc.
 Messages are fixed text plus labels; addresses appear only in the rendered files and --output.
 """
 from __future__ import annotations
@@ -1323,7 +1323,42 @@ def observe() -> int:
     return 127  # not reached
 
 
+CONNECT = {"workers": CONTAINER, "ctl": CONTROLLER}  # a connect key's role: the container whose core it reaches
+CONNECT_PATH = "/usr/local/bin:/usr/bin:/bin"  # only when the login gave no PATH
+
+
+def connect(role: str) -> int:
+    """Forced command of a full-control key (one herdr-app machine row per role): runs exactly
+    podman exec -i <container> hc connect, so hc's API flows over the SSH session's stdin and stdout. The
+    role comes from the key's own authorized_keys line; SSH_ORIGINAL_COMMAND and any further argument (hc
+    appends its own sh -c or cmd /d /c line) are ignored. Podman gets the login's HOME, XDG_RUNTIME_DIR and
+    PATH and nothing else, so no variable the client sends can point it at other containers or settings.
+    Nothing is printed on stdout (it is the protocol channel) and nothing is logged."""
+    container = CONNECT.get(role)
+    if container is None:
+        print("connect: name workers or ctl", file=sys.stderr)
+        return 2
+    env = {"PATH": os.environ.get("PATH") or CONNECT_PATH,
+           "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"}
+    home = os.environ.get("HOME")
+    if not home:
+        with contextlib.suppress(KeyError):
+            home = pwd.getpwuid(os.getuid()).pw_dir
+    if home:
+        env["HOME"] = home
+    argv = ["podman", "exec", "-i", container, "hc", "connect"]
+    try:
+        os.execvpe(argv[0], argv, env)
+    except OSError:
+        print("connect: podman could not be started", file=sys.stderr)
+    return 127
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["connect"]:
+        # Before argparse: hc's appended line (sh -c ..., --help) is never parsed, and a bad role is never echoed.
+        return connect(argv[1] if len(argv) > 1 else "")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("render-fence", "install-fence", "proof", "start", "preflight"):
@@ -1343,6 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--where", choices=("host", "container", "controller", "both"), default="both")
             p.add_argument("--output", type=Path)
     sub.add_parser("observe")
+    sub.add_parser("connect", help="workers or ctl: hc connect in that container (a full-control key's command)")
     args = parser.parse_args(argv)
     try:
         if args.command == "observe":
