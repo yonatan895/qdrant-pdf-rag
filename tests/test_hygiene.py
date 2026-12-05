@@ -202,7 +202,7 @@ CITATION_LINES = (
      "asserts the approval references the licence inventory records"),
     ("tests/test_review_tooling.py", r"'owner'\), '#\d+'\)",
      "a deferred finding's owner is an issue reference in the review tooling's schema"),
-    ("tests/test_devkit_kit.py", r"issue #\d+ comment \d+ matches a credential pattern",
+    ("tests/test_devkit_pack_install.py", r"issue #\d+ comment \d+ matches a credential pattern",
      "the issue snapshot tool names the issue it snapshots"),
 )
 

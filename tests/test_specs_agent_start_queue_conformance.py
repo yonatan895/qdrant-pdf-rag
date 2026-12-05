@@ -19,11 +19,11 @@ unchanged observation, so without it a read could not be ordered against another
 supervisor's write (a read before the clock moved, acted on after it).
 
 start: the real start runs in-process (its git, hc and mfr-opencode are the fake
-binaries of tests/test_devkit_kit.py's workers_repo; git is the real one) with
+binaries of tests/helpers_devkit_kit.py's workers_repo; git is the real one) with
 claim, write_brief, drop_brief, warm_up and run wrapped; a kill is an exception right
 after a wrapped call, after which drop_brief does nothing (the failed start's cleanup is
 an exception handler, which a SIGKILL skips). Its refusals and the operator's prune run
-through the real script as tests/test_devkit_kit.py runs it. Projection: per name, its
+through the real script as tests/test_devkit_workers_prune.py runs it. Projection: per name, its
 meta record, the brief text its brief holds, its worktree, and whether hc was asked to
 run its terminal; and two facts the test owns, for the same reason as the reads above:
 which start processes exist (with their prefix and lines: an operator's rerun or an
@@ -46,7 +46,7 @@ from pathlib import Path
 
 import pytest
 
-from tests import test_devkit_kit as kit
+from tests import helpers_devkit_kit as kit
 from tests.specs import agent_start_queue as model
 from tests.specs.agents_conformance import Conformance, Disagreement
 
@@ -574,7 +574,7 @@ class StartWorld:
         return rc
 
     def script(self, prefix: str, lines: tuple[tuple[str, int], ...], *, by: str = "E") -> subprocess.CompletedProcess:
-        """The real script, as tests/test_devkit_kit.py runs it (no fault arranged)."""
+        """The real script, as tests/test_devkit_workers_prune.py runs it (no fault arranged)."""
         tasks = self._begin(prefix, lines, by)
         done = kit._workers(self.ctx, "start", "--repo", str(self.repo), "--tasks", str(tasks), "--prefix", prefix)
         self._returned()

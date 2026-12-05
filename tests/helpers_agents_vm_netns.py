@@ -117,6 +117,7 @@ def main() -> int:
     os.chmod(work / "work", 0o777)
     os.chmod(work / "side", 0o777)
     shutil.copy(VM_SOURCE, work / "agents_vm.py")
+    shutil.copytree(VM_SOURCE.parent / "_agents_vm", work / "_agents_vm")
     hosts = work / "hosts"
     hosts.write_text("127.0.0.1 localhost\n192.0.2.10 gitlab.site.example\n")
     sh("mount", "--bind", str(hosts), "/etc/hosts")

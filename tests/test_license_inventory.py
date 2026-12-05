@@ -775,7 +775,7 @@ def test_agent_tool_records_bind_their_pins_and_licence_texts():
             (f"images/devkit/agents/{tool}-{name}",
              hashlib.sha256((REPO / f"images/devkit/agents/{tool}-{name}").read_bytes()).hexdigest(), True)
             for name in texts]
-    # The kit notices render these texts: tests/test_devkit_kit.py, on a packed kit.
+    # The kit notices render these texts: tests/test_devkit_pack_install.py, on a packed kit.
 
 
 def test_kit_generate_derives_rpm_records_from_header_tags_and_never_approves():

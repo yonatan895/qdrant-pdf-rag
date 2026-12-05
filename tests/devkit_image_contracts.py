@@ -1,7 +1,7 @@
 """Dev kit image contracts: every command the gap scripts call and every agent tool is in the built
 image, and the runtime uid cannot change OpenCode's managed config or its kit plugin directory.
 
-Checks KIT_COMMANDS and AGENT_COMMANDS against the image (test_devkit_kit.py checks the recipe). Needs Docker and
+Checks KIT_COMMANDS and AGENT_COMMANDS against the image (test_devkit_pack_install.py checks the recipe). Needs Docker and
 MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skips (not a pass).
 Run after changing the kit's RPMs, tools, base or /etc/opencode, or when a gap script calls a new
 command. The plugin-directory check fails on a kit pinned before that directory existed, and the
