@@ -11,25 +11,29 @@ Prune `P` (one run; the operator starts a run, with or without `--force` for one
   prune     `work_lock(shared=False)` taken (a start holding it shared: no run), then
             `live_terminals` (`hc ls`): failing, the whole run refuses and removes nothing.
   verdict   `Pruner.verdict`: the liveness check (`self.live`, `processes_in(worktrees/<name>)`); then
-            a `removing` record found by `Pruner.unfinished` (the last one in name order; it is
-            dropped when the name's meta record names another start) is proven again (`resume`): only
+            a `removing` record found by `Pruner.unfinished` (the last one in name order; when the
+            name's meta record names another start it is marked `abandoned-superseded`, a step of its
+            own, and the name is decided afresh) is proven again (`resume`): only
             the name's own tree and branch count, whatever the record names; with the tree there, a
             moved HEAD or any keep of a fresh verdict marks it `abandoned-<reason>`, and a forced
             record (or a fresh verdict that forces) is `abandoned-superseded` and a fresh archive is
             begun; with the tree gone and the branch there, the branch must be at the recorded HEAD
-            and held (a forced record: by its bundle; base: the base; branch: GitLab, asked again).
+            and held (a forced record: by its bundle; base: the base; branch: GitLab, asked again, and
+            when GitLab no longer answers it remove() first bundles the branch into the archive).
             Else `Pruner.decide`, the gates in order: meta record, no worktree with the branch at
             most at the base (proof no-worktree, at any age and without the notes gate: a start that
-            stopped before its worktree), advisor notes (`open_notes`: anything but "0" keeps),
+            stopped before its worktree; under `--force` a branch beyond the base with no worktree: proof
+            forced, an archive of the bundle alone), advisor notes (`open_notes`: anything but "0" keeps),
             worktree, `--force`, clean tree (`git status`), base, `GitLab.holds` (`mfr-gitlab
             fetch`, which also moves `refs/remotes/origin/agents/<name>`: a step of its own). The age
             gate is not modelled.
   begin     `Pruner.begin`: the hidden staging directory `.<name>-<started>.<hex>`; for `--force`
-            `forced.diff` and `untracked.tar.gz` (the uncommitted edits), then `git bundle` of the
+            `forced.diff` and `untracked.tar.gz` (the uncommitted edits, when the tree is there), then `git bundle` of the
             commits since the base: a failed step (`Refused`) removes the staging directory and
             removes nothing of the worker; `write_record` (state removing); `os.rename` into place.
   remove    `Pruner.remove`: recheck (HEAD at the record's, and, unless forced, a clean tree: else
-            the record is marked `abandoned-<reason>`); `delete_sessions`; the snapshot store;
+            the record is marked `abandoned-<reason>`); a resumed removal whose branch GitLab no
+            longer answers: `git bundle` into the archive (a failure: `reason=failed`); `delete_sessions`; the snapshot store;
             `git worktree remove` (without --force a dirty tree is refused: `abandoned-git-refused`);
             `update-ref -d` only at the recorded HEAD; `hc read` and `hc rm`; the evidence copied,
             then unlinked (the meta record last); the record `done`. remove() acts on the record's
@@ -73,6 +77,9 @@ The contract's properties and the names that state them
 - one worker's failure never stops the others: `OthersGoOn` (recoverable).
 
 Abstractions (what the model cannot express)
+- a damaged `commits.bundle` (cut short, corrupt, or another branch's pack: `holds_commits` unpacks
+  it in a scratch repository and requires the recorded HEAD) and nested git repositories in a forced
+  tree (archived with their files) are not modelled; the kit tests cover them;
 - the age gate (every worker is old enough), the merge-request proof (only the branch fetch), the
   dry run, --compact, the sweep and the controller's forwarded prune are not modelled; heads are
   base, one commit and a second one; only a name's first start commits; a failing `git diff` or
@@ -202,7 +209,8 @@ def _w(**kw) -> W:
 
 def initial(cfg: Config) -> State:
     """A worker started once and ended (pushed: one commit GitLab's branch holds; ahead-dirty: one
-    commit GitLab lacks and an untracked file); fresh: a name never started; live-base: a live worker
+    commit GitLab lacks and an untracked file; lone-branch: its worktree gone, its branch one commit
+    GitLab lacks); fresh: a name never started; live-base: a live worker
     at its base beside a name never started (the planted record's)."""
     pushed = _w(head=1, branch=1, gl=1)
     ws = {
@@ -212,6 +220,7 @@ def initial(cfg: Config) -> State:
         "live-base": (_w(term="live", snap=False), W(0, False, False, False, 0, 0, None, None, None, False, False,
                                                      "none", False, "0")),
         "two-pushed": (pushed, pushed),
+        "lone-branch": (_w(tree=False, head=0, branch=1),),
     }[cfg.initial]
     gens = max(w.gen for w in ws)
     return State(ws, (), None, None, "ok", False, frozenset(), gens, 0, 0)
@@ -292,6 +301,8 @@ def decide(cfg: Config, s: State, k: int) -> tuple[str, object]:
         return "keep", "age-unknown"
     if not w.tree and w.branch in (None, 0) and "burned_names" not in cfg.broken:
         return "remove", ("no-worktree", w.branch, None)  # a start stopped before its worktree
+    if not w.tree and pr.forced == k and w.branch is not None and "lone_branch_kept" not in cfg.broken:
+        return "remove", ("forced", w.branch, None)  # a bundle-only archive of the branch
     if _notes_keep(cfg, w.notes) and pr.forced != k:
         return "keep", "advisor-notes-unknown" if w.notes == "unknown" else "open-advisor-notes"
     if not w.tree:
@@ -348,7 +359,10 @@ def verdict(cfg: Config, s: State, k: int) -> tuple[str, object]:
             if w.gl is not None and w.track != w.gl:
                 return "fetch", _set(s, k, track=w.gl)
             if w.gl != r.head:
-                return "drop", "not-on-gitlab"
+                if "lone_branch_kept" in cfg.broken:
+                    return "drop", "not-on-gitlab"
+                if r.bundle != r.head:  # the archive's bundle does not hold it yet: bundled, then removed
+                    return "rebundle", (r.proof, r.head, r.held)
     return "resume", (r.proof, r.head, r.held)
 
 
@@ -400,8 +414,15 @@ def prune(cfg: Config, s: State) -> Iterator[Step[State]]:
         return
     k = pr.names[pr.i]
     if ph == "verdict":
-        kind, out = verdict(cfg, s, k)
         p = _pending_seen(cfg, s, k)
+        w = s.ws[k]
+        if p is not None and w.meta and s.arch[p].gen != w.gen and "old_record_kept" not in cfg.broken:
+            # The name was started again after that prune: the record is another start's, and its removal
+            # (past the meta record's unlink) is marked superseded before this start is decided.
+            yield Step(f"P: w{k}'s stopped removal of an earlier start abandoned (superseded)",
+                       _written(s, p, k, "abandoned-superseded"))
+            return
+        kind, out = verdict(cfg, s, k)
         if kind == "fetch":
             yield Step(f"P: mfr-gitlab fetch agents/w{k}", out)
         elif kind == "keep":
@@ -414,6 +435,10 @@ def prune(cfg: Config, s: State) -> Iterator[Step[State]]:
             yield Step(f"P: w{k}'s stopped removal superseded; remove w{k} (proof {proof})",
                        _pr(_written(s, p, k, "abandoned-superseded"), phase="staging", rec=None, proof=proof,
                            head=head, held=held))
+        elif kind == "rebundle":
+            proof, head, held = out
+            yield Step(f"P: resume the removal of w{k} (proof {proof}); its branch is bundled first",
+                       _pr(s, phase="rebundle", rec=p, proof=proof, head=head, held=held))
         elif kind == "resume":
             proof, head, held = out
             yield Step(f"P: resume the removal of w{k} (proof {proof})",
@@ -428,11 +453,20 @@ def prune(cfg: Config, s: State) -> Iterator[Step[State]]:
     if ph == "staging":
         w = s.ws[k]
         rec = Rec(k, w.gen, True, "staging", pr.proof, pr.head, k, None, None, False, pr.held, True)
+        phase = ("diff" if w.tree else "bundle") if pr.proof == "forced" else "record"  # no tree: the bundle only
         yield Step(f"P: staging directory for w{k}", _pr(s._replace(arch=(*s.arch, rec)), rec=len(s.arch),
-                                                         phase="diff" if pr.proof == "forced" else "record"))
+                                                         phase=phase))
         return
     r = s.arch[pr.rec]
     t = _tree(cfg, r, k)
+    if ph == "rebundle":
+        # remove()'s bundle of a resumed removal's branch, written aside, checked, then replaced into place.
+        if "bundle" in s.faults:
+            yield Step(f"P: git bundle of w{k} fails; failed", _next(s))
+        else:
+            yield Step(f"P: commits.bundle of w{k} into its archive", _pr(_rec(s, pr.rec, bundle=r.head),
+                                                                          phase="recheck"))
+        return
     if ph == "diff":
         yield Step(f"P: forced.diff and untracked.tar.gz of w{k}",
                    _pr(_rec(s, pr.rec, edits=s.ws[t].edits), phase="bundle"))
@@ -757,6 +791,8 @@ WITNESSES = {
     "done-in-hidden": lambda s: any(r.hidden and r.state == "done" for r in s.arch),
     "stopped-start-cleared": lambda s: any(r.proof == "no-worktree" and r.state == "done" for r in s.arch),
     "superseded": lambda s: any(r.state == "abandoned-superseded" for r in s.arch),
+    "bundled-on-resume": lambda s: any(r.proof == "branch" and r.bundle is not None and r.state == "done"
+                                       for r in s.arch),
 }
 
 HIDDEN = ("a prune killed inside begin() leaves its hidden staging directory: without a record it is never removed; "
@@ -767,22 +803,14 @@ LATE_PROCESS = ("remove() does not check liveness again: a process that starts i
 LATE_WRITE = ("the clean-tree recheck is not atomic with the deletion: a file written after it loses the sessions, "
               "and git then refuses to remove the tree")
 
-STUCK_BRANCH = ("a prune killed after git worktree remove and before the branch went resumes with the tree gone and "
-                "asks GitLab again; when GitLab no longer answers the recorded HEAD (a branch it deleted after a merge, "
-                "or lost) the removal is abandoned (not-on-gitlab), and from then on the name has a meta record, no "
-                "worktree and a branch beyond its base: prune keeps it as not-on-its-branch, even under --force, and "
-                "start refuses it, so neither ever clears it")
-OLD_RECORD = ("a prune killed after it unlinked the meta record leaves its record removing; once GitLab deleted the "
-              "branch the name may start again, and every later prune skips that record as another start's until "
-              "the new worker is pruned: a new worker kept for good (here a tree with uncommitted edits) keeps the "
-              "old removal unfinished for good")
 
 CONFIGS = {
     # One pushed worker: prune killed at any step, a person editing or committing between runs, GitLab,
     # the advisor and hc changing their answers, the name started again.
     "core": Config("core", env_budget=2, edits_between=True, edits_in_run=True, gitlab_moves=True, notes_moves=True, hc_moves=True,
-                   expected=(("ArchivesPlaced", HIDDEN), ("NameReusable", STUCK_BRANCH), ("Converges", OLD_RECORD)),
-                   witnesses=("pruned", "resumed-after-a-kill", "abandoned", "done-in-hidden")),
+                   expected=(("ArchivesPlaced", HIDDEN),),
+                   witnesses=("pruned", "resumed-after-a-kill", "abandoned", "done-in-hidden", "bundled-on-resume",
+                              "superseded")),
     # A process starts, and writes, in the tree after the verdict.
     "intruder": Config("intruder", crashes=False, env_budget=2, intruder=True, starts=1,
                        expected=(("LiveWorkerKept", LATE_PROCESS), ("SessionsGoWithTheirTree", LATE_WRITE)),
@@ -792,6 +820,10 @@ CONFIGS = {
     "forced": Config("forced", initial="ahead-dirty", env_budget=1, force=True, starts=1, edits_between=True,
                      bundle_fault=True, expected=(("ArchivesPlaced", HIDDEN),),
                      witnesses=("forced-done", "resumed-after-a-kill", "superseded")),
+    # A name whose worktree went and whose branch holds a commit GitLab lacks (a person removed the tree,
+    # or a resumed forced removal found its bundle damaged): prune --force archives the branch alone.
+    "lone": Config("lone", initial="lone-branch", env_budget=1, force=True, starts=2,
+                   expected=(("ArchivesPlaced", HIDDEN),), witnesses=("forced-done", "restarted")),
     # A name never started: start's disk guard and the lock beside prune, start killed or its worktree
     # step failing.
     "start": Config("start", initial="fresh", env_budget=1, disk_moves=True, start_fault=True, starts=2,
@@ -847,10 +879,7 @@ BROKEN = {
         "delete the branch, and the commits since the base were lost",
         "every step of a forced archive (the diff, the untracked files, the bundle, which git bundle verify and "
         "its one ref must then accept) refuses the worker when it fails; the staging directory goes and "
-        "nothing of the worker is removed",
-        # a removal killed after the tree went then stops at the resume's archive check (archive-incomplete):
-        # the branch stays and the name is left with neither tree nor a branch at its base
-        consequences=("NameReusable",)),
+        "nothing of the worker is removed"),
     "forced_resume_unchecked": Broken(
         "forced", "NoEditsLost",
         "a forced removal resumed after a kill skipped the clean-tree recheck and removed the tree with --force "
@@ -868,16 +897,29 @@ BROKEN = {
         "proven again as a fresh prune proves it",
         # the live worker's meta record is then left without its tree, a name neither start nor prune clears
         consequences=("GatesCheckedForTheRemovedTree", "NameReusable")),
+    "lone_branch_kept": Broken(
+        "core", "NameReusable",
+        "a prune killed after git worktree remove and before the branch went resumed with the tree gone and asked "
+        "GitLab again; when GitLab no longer answered the recorded HEAD (a branch it deleted after a merge, or "
+        "lost) the removal was abandoned (not-on-gitlab), and from then on the name had a meta record, no "
+        "worktree and a branch beyond its base: prune kept it as not-on-its-branch, even under --force, and start "
+        "refused it, so neither ever cleared it",
+        "the resumed removal bundles the branch into its archive (a bundle whose pack unpacks and holds the "
+        "recorded HEAD) before it deletes it, and --force archives a branch with no worktree as a bundle"),
+    "old_record_kept": Broken(
+        "core", "Converges",
+        "a prune killed after it unlinked the meta record left its record removing; once GitLab deleted the "
+        "branch the name could start again, and every later prune skipped that record as another start's until "
+        "the new worker was pruned: a new worker kept for good (a tree with uncommitted edits) kept the old "
+        "removal unfinished for good",
+        "a removing record of an earlier start of a name started again is marked abandoned-superseded"),
     "burned_names": Broken(
         "start", "NameReusable",
         "a start killed or failing after write_brief (the warm-up or the worktree step) left the brief and the "
         "meta record without a worktree: start refused the name for good, and prune kept such a name as "
         "not-on-its-branch, even under --force",
         "a failed start drops what it claimed, and prune removes a name with a meta record and no worktree (its "
-        "branch at most at the base) at any age: its no-worktree proof",
-        # a prune killed after it unlinked the meta record, then a start of the name that fails, left the old
-        # record removing for good (the new meta record named another start)
-        consequences=("Converges",)),
+        "branch at most at the base) at any age: its no-worktree proof"),
 }
 
 

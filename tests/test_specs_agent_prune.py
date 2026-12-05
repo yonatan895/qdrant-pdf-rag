@@ -30,21 +30,21 @@ from tests.specs.checker import CRASH, Report, check
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (17382, 60),
+    "core": (17734, 60),
     "intruder": (231, 24),
     "forced": (2197, 36),
-    "start": (7268, 63),
+    "lone": (1868, 57),
+    "start": (7253, 62),
     "two": (480, 38),
     "planted": (436, 37),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
     ("core", "ArchivesPlaced"): (6, "P: killed"),
-    ("core", "NameReusable"): (13, "E: GitLab no longer answers agents/w0"),
-    ("core", "Converges"): (26, "E: a file is written in w0's tree"),
     ("intruder", "LiveWorkerKept"): (10, "P: delete the sessions of w0"),
     ("intruder", "SessionsGoWithTheirTree"): (11, "P: delete the sessions of w0"),
     ("forced", "ArchivesPlaced"): (5, "P: killed"),
+    ("lone", "ArchivesPlaced"): (5, "P: killed"),
     ("start", "ArchivesPlaced"): (13, "P: killed"),
 }
 

@@ -1613,6 +1613,10 @@ class Pruner:
         if self.under_base(record):
             return
         bundle = dest / (f".commits.bundle.{os.urandom(4).hex()}" if atomic else "commits.bundle")
+        if atomic:  # what a removal killed between its bundle and the rename left
+            for stale in dest.glob(".commits.bundle.*"):
+                with contextlib.suppress(OSError):
+                    stale.unlink()
         try:
             # From the base when the repository has it, else the whole branch: either way the
             # bundle holds every commit the branch has beyond what stays.
