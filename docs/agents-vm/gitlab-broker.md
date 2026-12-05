@@ -83,7 +83,11 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   is kept in its own state file, `MFR_VM_SIDE/broker/budget.json` (replaced atomically
   and fsynced, charged before the request it pays for), so neither a restart nor any
   number of refused requests resets it. Only a push that reaches GitLab spends the push
-  budget; a refused request spends nothing. A state file that cannot be read or has the
+  budget; a refused request spends nothing. A push refused for a spent push budget
+  appends when the next push would pass both limits, `; next push slot in N s` after the
+  fixed GL021 text (N whole seconds, from the budget's own stamps; the answer also carries
+  `retry_after_s`). A worker stops there and reports; it does not wait and retry (the
+  controller opens the draft later). A state file that cannot be read or has the
   wrong shape refuses every budgeted request with GL022 until an operator repairs it or
   removes it (removing it resets the limits); a missing file is a fresh start.
 - **Concurrency:** 16 connection slots and a listen queue of 64. With every slot in use a
@@ -134,7 +138,7 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 | GL011 | the GitLab request failed (3) |
 | GL012 | GitLab denied access: the token lacks a scope or the role (3) |
 | GL020 | the broker is not reachable (4) |
-| GL021 | the rate limit is reached (4) |
+| GL021 | the rate limit is reached (4); a spent push budget appends `; next push slot in N s` |
 | GL022 | the rate-limit state is unreadable: an operator must repair it (4) |
 | GL023 | the broker is busy: retry in a few seconds (4) |
 

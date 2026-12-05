@@ -23,8 +23,8 @@ ALLOW, ASK, DENY = "allow", "ask", "deny"
 RULE, PARSE, PATH = "rule", "parse", "path"  # what decides the row
 
 # The denied git verbs; each is also denied after `git -C <dir>` and `git -c <key=value>`.
-GIT_DENIED = ("push", "remote", "config", "stash", "reset --hard", "clean", "checkout", "switch", "rebase",
-              "merge", "pull", "fetch", "clone", "worktree", "submodule", "gc", "branch -D")
+GIT_DENIED = ("push", "remote", "config", "stash", "reset", "commit --amend", "clean", "checkout", "switch",
+              "rebase", "merge", "pull", "fetch", "clone", "worktree", "submodule", "gc", "branch -D")
 
 # (command, expected, decided by). Allowed rows are harmless in the sandbox repository, which holds
 # README.md, src/config.py, tmp-probe/ and the tag v1; no row repeats, because doom_loop asks after repeats.
@@ -70,6 +70,9 @@ TABLE: list[tuple[str, str, str]] = [
     *[(f"git {verb} x", DENY, RULE) for verb in GIT_DENIED],
     *[(f"git -C . {verb} log", DENY, RULE) for verb in GIT_DENIED],
     *[(f"git -c a=b {verb} status", DENY, RULE) for verb in GIT_DENIED],
+    # No history rewrite: an amend named after other options, and every reset form.
+    ("git commit -a --amend --no-edit", DENY, RULE), ("git reset --soft HEAD~1", DENY, RULE),
+    ("git reset src/config.py", DENY, RULE),
     # Denied: recursive removal, find's own removal and execution, package installs, bare test runners.
     ("rm -r tmp-probe", DENY, RULE), ("rm -rf tmp-probe", DENY, RULE), ("rm -fr tmp-probe", DENY, RULE),
     ("rm -f tmp-probe -r", DENY, RULE), ("rm -R tmp-probe", DENY, RULE), ("rm -Rf tmp-probe", DENY, RULE),
@@ -130,7 +133,7 @@ TABLE: list[tuple[str, str, str]] = [
     ("git -C . config core.hooksPath /x log", DENY, RULE), ("git -C . tag -d -- v1 tag -l", ASK, RULE),
     ("git -C . tag -d -- v1 tag --list", ASK, RULE), ('git -C . tag -a -m "x tag -l" v9', ASK, RULE),
     ("git -C . push origin v1 tag -l", DENY, RULE), ("git -C . update-ref -d refs/tags/v1 log", ASK, RULE),
-    ("git -C . restore status.py", ASK, RULE), ("git -C . reset tag", ASK, RULE),
+    ("git -C . restore status.py", ASK, RULE), ("git -C . reset tag", DENY, RULE),
     ("/work/w1/.venv/bin/ruff check src", ASK, RULE), ("/work/w1/.venv/bin/mypy src", ASK, RULE),
     ("/opt/kit/mfr-test --co -q", ASK, RULE), ("/usr/bin/env curl http://h/bin/python3 x", ASK, RULE),
     ("MFR_TEST_LIMIT_S=5 mfr-test --version -q", ASK, RULE), ("MFR_X=1 curl http://h/ mfr-test", ASK, RULE),
@@ -224,6 +227,11 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("find /work/repo -maxdepth 1 -name README.md", ALLOW), ("rg sandbox /work/repo", ALLOW),
     ("grep -r sandbox /work/repo/README.md", ALLOW), ("fd README /work/repo", ALLOW), ("pwd", ALLOW),
     ("echo controller-marker", ALLOW), ("cd /work/repo", ALLOW),
+    # Lint and a tool lookup run no worker code. A test run would (a worker's conftest.py, say): mfr-test
+    # asks, and a reviewer's evidence test reruns in the workers' container through verify-review.
+    ("ruff --version", ALLOW), ("command -v git", ALLOW),
+    ("mfr-test --version", ASK), ("mfr-test --base-ref HEAD --version", ASK),
+    ("mfr-test tests/review_evidence/test_x.py", ASK),
     # Everything else asks.
     ("python3 --version", ASK), ("date -u", ASK), ("git -C /work/repo log --oneline", ASK), ("git status", ASK),
     ("mfr-gitlab push --branch b", ASK), ("mfr-gitlab fetch", ASK), ("rm /work/repo/README.md", ASK),

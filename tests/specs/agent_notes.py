@@ -24,7 +24,8 @@ Advisor `A` (one check of one worker; the hourly limit is not modelled):
   save    `State.save` at the end of the check: state.json holds the emitted keys.
 Relay `R` (`relay`, one pass on each 10 s pass of the controller's main program;
 its first pass, which only records what is there, ran before any note):
-  read    the pass reads `notes.jsonl` and relayed.json.
+  read    the pass reads `notes.jsonl`, relayed.json and the controller's acks; a note
+          acknowledged by then is marked handled without typing it.
   type k  `send_line`: `hc send --if idle` into the controller's terminal; typed adds
           the id to the pass's memory; a busy or absent terminal (or hc failing) ends
           the pass, and the rest wait for the next one.
@@ -45,7 +46,8 @@ The contract's properties and the names that state them
   `OnlyValidatedNotesLeave` (an append only while the evidence holds) and
   `OnlyNotesOnFileAreTyped`;
 - each note is emitted once (key: worker, check and evidence): `EachNoteEmittedOnce`;
-- every note reaches the controller once its terminal is idle again:
+- every note reaches the controller once its terminal is idle again, unless the controller
+  acknowledged it first (the relay types no note that has an action record):
   `EveryNoteReachesTheController` (recoverable).
 
 Abstractions (what the model cannot express)
@@ -59,6 +61,8 @@ Abstractions (what the model cannot express)
 - a relay pass killed after it typed a note and before relayed.json is written types
   that note again on the next pass: delivery is at least once, not once;
 - at most one crash and two environment moves in a run;
+- `mfr-notes tell` is not modelled: a told note stays open until it is acknowledged, so for
+  both readers it counts exactly as a note with no action record does;
 - the advisor's heartbeat is fresh (a reader with no heartbeat prints `unknown`, which
   prune and the draft treat as not none); acks of ids not on file are refused
   (`find`) and not modelled.
@@ -87,7 +91,8 @@ class State(NamedTuple):
     saved: frozenset[int]  # state.json's emitted keys
     adv: tuple[int, frozenset[int]] | None  # a check in progress: next candidate, in-memory emitted keys
     relayed: frozenset[int]  # relayed.json
-    rly: tuple[tuple[int, ...], frozenset[int]] | None  # a relay pass: ids left to look at, its memory
+    # a relay pass: ids left to look at, its memory, the controller's acks as the pass read them
+    rly: tuple[tuple[int, ...], frozenset[int], frozenset[int]] | None
     ctl: str  # the controller's terminal: idle | busy | absent
     typed: tuple[int, ...]  # times each note was typed into the controller (ghost, capped at 2)
     acks: frozenset[int]  # the controller's acks file
@@ -95,6 +100,7 @@ class State(NamedTuple):
     env: int  # environment moves used (budget)
     kills: int  # crashes used (budget)
     unreadable: bool = False  # relayed.json cannot be read (truncated, corrupted, removed)
+    skipped: frozenset[int] = frozenset()  # ghost: notes a relay pass left untyped because they were acknowledged
 
 
 @dataclass(frozen=True)
@@ -200,23 +206,28 @@ def relay(cfg: Config, s: State) -> Iterator[Step[State]]:
             yield Step("R: relayed.json unreadable; the pass records every note as handled",
                        s._replace(relayed=frozenset(s.lines), unreadable=False))
         elif any(k not in s.relayed for k in s.lines):
-            yield Step("R: pass reads notes.jsonl", s._replace(rly=(s.lines, s.relayed)))
+            yield Step("R: pass reads notes.jsonl and the acks",
+                       s._replace(rly=(s.lines, s.relayed, _view_acks(cfg, s, "controller"))))
         return
-    todo, seen = s.rly
+    todo, seen, acted = s.rly
     if not todo:
         yield Step("R: write relayed.json", s._replace(relayed=seen, rly=None))
     elif todo[0] in seen:
-        yield Step(f"R: note {todo[0]} already relayed", s._replace(rly=(todo[1:], seen)))
+        yield Step(f"R: note {todo[0]} already relayed", s._replace(rly=(todo[1:], seen, acted)))
+    elif todo[0] in acted:
+        # An acknowledged note is never typed: it would only cost the controller a turn.
+        yield Step(f"R: note {todo[0]} already acknowledged, not typed",
+                   s._replace(rly=(todo[1:], seen | {todo[0]}, acted), skipped=s.skipped | {todo[0]}))
     else:
         k = todo[0]
         outcome = _typed_or_settled(cfg, s)
         if outcome == "typed":
-            yield Step(f"R: type note {k} into the controller", s._replace(rly=(todo[1:], seen | {k}),
+            yield Step(f"R: type note {k} into the controller", s._replace(rly=(todo[1:], seen | {k}, acted),
                                                                            typed=_bump(s.typed, k)))
         elif outcome == "settled":
-            yield Step(f"R: note {k} settled without typing", s._replace(rly=(todo[1:], seen | {k})))
+            yield Step(f"R: note {k} settled without typing", s._replace(rly=(todo[1:], seen | {k}, acted)))
         else:
-            yield Step(f"R: controller {s.ctl}; note {k} and the rest wait", s._replace(rly=((), seen)))
+            yield Step(f"R: controller {s.ctl}; note {k} and the rest wait", s._replace(rly=((), seen, acted)))
     if cfg.crashes and s.kills < cfg.crash_budget:
         yield Step("R: killed", s._replace(rly=None, kills=s.kills + 1), CRASH)
 
@@ -278,7 +289,10 @@ def make_properties(cfg: Config):
         "OnlyValidatedNotesLeave": lambda s, step: (k := _appended(s, step)) is None or s.ev[k],
     }
     recoverable = {
-        "EveryNoteReachesTheController": lambda s: quiescent(s) and all(s.typed[k] for k in s.lines),
+        # A note the relay passed because the controller had acknowledged it counts as reached; an ack alone
+        # does not (a note the relay settled untyped, or lost, stays unreached whatever is acked later).
+        "EveryNoteReachesTheController": lambda s: quiescent(s) and all(s.typed[k] or k in s.skipped
+                                                                       for k in s.lines),
     }
     return invariants, transitions, recoverable
 
@@ -292,6 +306,7 @@ WITNESSES = {
     "killed-before-the-save": lambda s: s.adv is None and bool(set(s.lines) - s.saved),
     "typed-twice": lambda s: 2 in s.typed,
     "planted-ack": lambda s: bool(s.planted - s.acks),
+    "acked-before-typed": lambda s: bool(s.skipped),
 }
 
 STATE_LOST = ("a relay pass that cannot read relayed.json takes itself for the first pass and records every "
@@ -302,7 +317,7 @@ CONFIGS = {
     # Crashes of the advisor and of a relay pass, a busy or absent controller, a
     # worker rewriting the evidence a candidate cites.
     "core": Config("core", witnesses=("dropped-then-emitted", "typed-after-a-wait", "acked", "killed-before-the-save",
-                                      "typed-twice")),
+                                      "typed-twice", "acked-before-typed")),
     # The relay's state file becomes unreadable (a truncated write by another tool, a full
     # disk, a hand edit) while a note waits for a busy controller.
     "state-lost": Config("state-lost", crashes=False, evidence_moves=False, terminal_moves=True, state_loss=True,

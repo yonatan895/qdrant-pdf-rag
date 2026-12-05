@@ -3,13 +3,16 @@
 
     mfr-test [pytest arguments]          python3 -m pytest [pytest arguments]
     mfr-test --limit <s> [pytest arguments]
-                                         the same with a time limit of <s> seconds
+                                         the same with a time limit of <s> seconds (anywhere before --)
     mfr-test --base [pytest arguments]   the same tests on the worker's base, then here
+    mfr-test --base-ref <rev> [pytest arguments]
+                                         the same tests on <rev> (an ancestor of HEAD), then here
+    mfr-test --help                      concise usage and exit codes
 
 A worker has no way to notice that a test never returns: one that awaits forever (for
 example "red evidence" written against unfixed code) holds the worker, and the
 container's CPU and memory allowance, until a person looks. mfr-test stops the run
-after --limit seconds (read only as the first argument), else MFR_TEST_LIMIT_S seconds
+after --limit seconds (accepted anywhere before --), else MFR_TEST_LIMIT_S seconds
 (default 600; either 1 to 3600), ends the whole process group and exits 124. Otherwise it
 exits with pytest's own code. The hardened OpenCode config allows this wrapper and denies
 bare pytest, which steers a worker onto the limit. Messages are fixed text.
@@ -66,27 +69,91 @@ TAIL_MAX = 16 << 10  # output kept to find pytest's summary line
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 SUMMARY = re.compile(r"(?:no tests ran|\d{1,9} [a-z]+(?:, \d{1,9} [a-z]+)*) in \d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))?")
 COUNT = re.compile(r"(?<!\d)(\d{1,9}) (passed|failed|errors?|skipped)\b")
+USAGE = """usage: mfr-test [--limit <s>] [--base | --base-ref <rev>] [--] [pytest args...]
+
+Run python3 -m pytest under a time limit and record each run.
+
+options:
+  --limit <s>, --limit=<s>   stop after <s> seconds (1..3600; default 600 or
+                             MFR_TEST_LIMIT_S); accepted anywhere before --
+  --base                     run changed/added tests on the recorded worker
+                             base in an isolated worktree, then here
+  --base-ref <rev>           same as --base against <rev>, which must be an
+                             ancestor of HEAD (for reviewers)
+  -h, --help                 show this help and exit 0
+
+exit codes:
+  pytest's exit code         normal completion (or worktree exit for --base*)
+  2                          usage, limit, base or runner error
+  124                        time limit reached (process group stopped)
+  130                        interrupted
+"""
 
 
 class Stop(Exception):
     pass
 
 
-def limit(argv: list[str]) -> tuple[int, list[str]]:
-    """The limit and the pytest arguments: a leading --limit <s> or --limit=<s>, else the environment."""
-    flag = argv[0].partition("=")[2] if argv[:1] and argv[0].startswith("--limit=") else None
-    if argv[:1] == ["--limit"]:
-        flag = argv[1] if len(argv) > 1 else ""
-    if flag is not None:
-        if not flag.isdecimal() or not 1 <= int(flag) <= 3600:
-            print("mfr-test: --limit must be a whole number of seconds from 1 to 3600", file=sys.stderr)
+def parse_args(argv: list[str]) -> tuple[bool, int, bool, str | None, list[str]]:
+    """Extract mfr-test flags anywhere before `--` and return (help, limit_s, use_base, base_ref, pytest_argv)."""
+    seconds: int | None = None
+    use_base = False
+    base_ref: str | None = None
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            rest.extend(argv[i:])
+            break
+        if arg in ("-h", "--help"):
+            return True, DEFAULT_LIMIT_S, False, None, []
+        if arg == "--limit" or arg.startswith("--limit="):
+            if arg == "--limit":
+                if i + 1 >= len(argv) or argv[i + 1] == "--":
+                    flag = ""
+                    i += 1
+                else:
+                    flag = argv[i + 1]
+                    i += 2
+            else:
+                flag = arg.partition("=")[2]
+                i += 1
+            if not flag.isdecimal() or not 1 <= int(flag) <= 3600:
+                print("mfr-test: --limit must be a whole number of seconds from 1 to 3600", file=sys.stderr)
+                raise SystemExit(2)
+            seconds = int(flag)
+            continue
+        if arg == "--base":
+            use_base = True
+            i += 1
+            continue
+        if arg == "--base-ref" or arg.startswith("--base-ref="):
+            if arg == "--base-ref":
+                if i + 1 >= len(argv) or argv[i + 1] == "--":
+                    ref = ""
+                    i += 1
+                else:
+                    ref = argv[i + 1]
+                    i += 2
+            else:
+                ref = arg.partition("=")[2]
+                i += 1
+            if not ref or ref.startswith("-") or any(c.isspace() or not c.isprintable() for c in ref):
+                raise SystemExit(refuse("--base-ref needs a valid revision"))
+            base_ref = ref
+            continue
+        rest.append(arg)
+        i += 1
+    if use_base and base_ref is not None:
+        raise SystemExit(refuse("--base and --base-ref cannot be used together"))
+    if seconds is None:
+        raw = os.environ.get("MFR_TEST_LIMIT_S", str(DEFAULT_LIMIT_S))
+        if not raw.isdecimal() or not 1 <= int(raw) <= 3600:
+            print("mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600", file=sys.stderr)
             raise SystemExit(2)
-        return int(flag), argv[2:] if argv[0] == "--limit" else argv[1:]
-    raw = os.environ.get("MFR_TEST_LIMIT_S", str(DEFAULT_LIMIT_S))
-    if not raw.isdecimal() or not 1 <= int(raw) <= 3600:
-        print("mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600", file=sys.stderr)
-        raise SystemExit(2)
-    return int(raw), argv
+        seconds = int(raw)
+    return False, seconds, use_base, base_ref, rest
 
 
 def pump(source: int, tail: bytearray) -> None:
@@ -274,14 +341,36 @@ def refuse(message: str) -> int:
     return 2
 
 
-def with_base(argv: list[str], seconds: int) -> int:
-    base = recorded_base()
-    if base is None:
-        return refuse("--base needs the base mfr-agent-workers recorded for this worker; none was found")
-    found = git("rev-parse", "--show-toplevel")
-    if found.returncode != 0:
-        return refuse("--base runs inside a git worktree")
-    top = os.path.realpath(found.stdout.decode().strip())
+def resolve_base_ref(top: str, ref: str) -> str | None:
+    """Resolve <ref> to a commit SHA and verify it is an ancestor of HEAD."""
+    resolved = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=top)
+    if resolved.returncode != 0:
+        return None
+    sha = resolved.stdout.decode("utf-8", "replace").strip()
+    if not COMMIT.fullmatch(sha):
+        return None
+    if git("merge-base", "--is-ancestor", sha, "HEAD", cwd=top).returncode != 0:
+        return None
+    return sha
+
+
+def with_base(argv: list[str], seconds: int, base_ref: str | None = None) -> int:
+    if base_ref is None:
+        base = recorded_base()
+        if base is None:
+            return refuse("--base needs the base mfr-agent-workers recorded for this worker; none was found")
+        found = git("rev-parse", "--show-toplevel")
+        if found.returncode != 0:
+            return refuse("--base runs inside a git worktree")
+        top = os.path.realpath(found.stdout.decode().strip())
+    else:
+        found = git("rev-parse", "--show-toplevel")
+        if found.returncode != 0:
+            return refuse("--base-ref runs inside a git worktree")
+        top = os.path.realpath(found.stdout.decode().strip())
+        base = resolve_base_ref(top, base_ref)
+        if base is None:
+            return refuse("--base-ref must name a commit that is an ancestor of HEAD")
     here = os.path.relpath(os.path.realpath(os.getcwd()), top)
     files = test_files(top, base)
     if files is None:
@@ -327,10 +416,13 @@ def with_base(argv: list[str], seconds: int) -> int:
 
 
 def main(argv: list[str]) -> int:
-    seconds, argv = limit(argv)
-    if "--base" in argv:  # anywhere, so it never reaches pytest
-        return with_base([arg for arg in argv if arg != "--base"], seconds)
-    return run_limited(argv, seconds)
+    show_help, seconds, use_base, base_ref, pytest_argv = parse_args(argv)
+    if show_help:
+        sys.stdout.write(USAGE)
+        return 0
+    if use_base or base_ref is not None:
+        return with_base(pytest_argv, seconds, base_ref=base_ref)
+    return run_limited(pytest_argv, seconds)
 
 
 if __name__ == "__main__":
