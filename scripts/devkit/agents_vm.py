@@ -3,7 +3,7 @@
 
 Standard library only, on the VM's python3 (3.9+). Values come from the private site env
 file (default /etc/mfr-agents/site.env: KEY=VALUE, never executed, refused inside a git tree).
-Subcommands render-fence, install-fence, proof, preflight, start and observe: see the owner doc.
+Subcommands render-fence, install-fence, proof, preflight, start, observe and connect: see the owner doc.
 Messages are fixed text plus labels; addresses appear only in the rendered files and --output.
 """
 from __future__ import annotations
@@ -101,10 +101,18 @@ SIDE_TOOLS = ("mfr-gitlab-broker", "mfr-gitlab")
 BROKER_CPUS, BROKER_MIB, BROKER_PIDS = 1, 512, 256
 BROKER_CA = "/etc/mfr-broker/gitlab-ca.pem"
 # The advisor container (docs/agents-vm.md#advisor): /work read-only, the notes and its state
-# read-write, no GitLab secret, the dev LiteLLM key and a network only with the model stage on.
+# read-write, no GitLab secret, and always --network=none with no LiteLLM key: it parses worker-written
+# files. With the model stage on, its model relay (ADVISOR_LLM) alone holds the key and a network; it
+# mounts the spool both share and nothing else (no /work).
 ADVISOR = "mfr-advisor"
 ADVISOR_TOOLS = ("mfr-advisor", "mfr-notes")
 ADVISOR_CPUS, ADVISOR_MIB, ADVISOR_PIDS = 1, 1024, 256
+ADVISOR_LLM = "mfr-advisor-llm"
+ADVISOR_LLM_CPUS, ADVISOR_LLM_MIB, ADVISOR_LLM_PIDS = 1, 256, 64
+ADVISOR_LLM_SPOOL = "/srv/mfr-advisor-llm"
+# The relay's key: a Podman secret named by MFR_VM_ADVISOR_LLM_SECRET, by default the workers' dev key.
+# A key of its own later is that one site line plus the secret.
+SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # Where the notes appear in mfr-agents (read-only) and in the advisor (read-write).
 NOTES_MOUNT, ADVISOR_NOTES, ADVISOR_STATE = "/work/.mfr/notes", "/srv/mfr-notes", "/srv/mfr-advisor"
 # Acknowledgements of the advisor's notes: the controller's own volume (MFR_VM_SIDE/acks, chowned to its uid),
@@ -117,6 +125,9 @@ GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z
 # The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
 # mounted read-only at the same path. A path Podman's --volume syntax cannot misread.
 DEFAULT_DECISIONS = "/etc/mfr-agents/standing-decisions.md"
+# The site's gate record for the advisor's model stage (docs/agents-vm.md#advisor): the admin's file,
+# mounted read-only into the advisor at the same path; without it the stage's notes are UNVALIDATED.
+DEFAULT_GATE = "/etc/mfr-agents/advisor-gate.json"
 MOUNT_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,255}")
 
 # herdr-core's settings under the container's HOME (MFR_VM_WORK/home): notes = false, so hc never
@@ -181,6 +192,12 @@ class Site:
         if self.decisions == self.side or self.decisions.is_relative_to(self.side):
             raise Refused("MFR_VM_DECISIONS lies inside MFR_VM_SIDE, where the containers can write; keep it "
                           f"outside (for example {DEFAULT_DECISIONS})")
+        self.gate = Path(values.get("MFR_VM_ADVISOR_GATE") or DEFAULT_GATE)
+        if not MOUNT_PATH.fullmatch(str(self.gate)) or ".." in self.gate.parts:
+            raise Refused("MFR_VM_ADVISOR_GATE is not an absolute path of letters, digits and ._/- only")
+        if any(self.gate == d or self.gate.is_relative_to(d) for d in (self.work, self.side)):
+            raise Refused("MFR_VM_ADVISOR_GATE lies inside MFR_VM_WORK or MFR_VM_SIDE, where agents can write; keep "
+                          f"it outside (for example {DEFAULT_GATE})")
         self.gitlab_repo_url = gitlab_url(values["MFR_VM_GITLAB_REPO_URL"], self.gitlab_host,
                                           "MFR_VM_GITLAB_REPO_URL")
         self.gitlab_api = gitlab_url(values["MFR_VM_GITLAB_API"], self.gitlab_host, "MFR_VM_GITLAB_API")
@@ -224,15 +241,22 @@ class Site:
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
         self.volume_suffix = VOLUME_LABELS[label]
-        # The advisor (on by default) and its opt-in model stage and controller message.
+        # The advisor and the controller's line about a new note are on by default; the model stage is off by
+        # default until the site's calibration gate record exists (docs/agents-vm.md#advisor).
         self.advisor = on_off(values, "MFR_VM_ADVISOR", "on")
         self.advisor_model = on_off(values, "MFR_VM_ADVISOR_MODEL", "off")
-        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "off"
+        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "controller"
         if self.advisor_send not in ("off", "controller"):
             raise Refused("MFR_VM_ADVISOR_SEND is off or controller")
         self.advisor_controller = values.get("MFR_VM_ADVISOR_CONTROLLER") or "ctl"
         if not TERMINAL.fullmatch(self.advisor_controller) or "/" in self.advisor_controller:
             raise Refused("MFR_VM_ADVISOR_CONTROLLER is not an hc terminal name")
+        # The Podman secret the advisor's model relay mounts (docs/agents-vm.md#advisor).
+        self.advisor_llm_secret = values.get("MFR_VM_ADVISOR_LLM_SECRET") or SECRETS[0]
+        if not SECRET_NAME.fullmatch(self.advisor_llm_secret):
+            raise Refused("MFR_VM_ADVISOR_LLM_SECRET is not a Podman secret name")
+        if self.advisor_llm_secret == GITLAB_SECRET:
+            raise Refused("MFR_VM_ADVISOR_LLM_SECRET names the GitLab token; it names a LiteLLM key")
         loopback = self.blocked["host-loopback"][0]
         if not loopback.is_loopback:
             raise Refused("the host-loopback negative control must be a loopback address (127.0.0.1)")
@@ -811,6 +835,23 @@ def decisions_args(site: Site) -> list[str]:
     return [f"--volume={path}:{path}:ro", f"--env=MFR_DECISIONS_FILE={path}"]
 
 
+def gate_args(site: Site) -> list[str]:
+    """The read-only mount of the advisor's gate record and its path, or nothing when the file does not
+    exist (the model stage's notes are then UNVALIDATED). Like the decisions file, the admin's own."""
+    path = site.gate
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise Refused("the agents user cannot reach MFR_VM_ADVISOR_GATE; the admin keeps it in a directory "
+                      "agents can search") from None
+    if not stat.S_ISREG(mode) or not os.access(path, os.R_OK):
+        raise Refused("MFR_VM_ADVISOR_GATE is not a regular file the agents user can read; the admin gives it "
+                      "root:agents 0640")
+    return [f"--volume={path}:{path}:ro", f"--env=MFR_ADVISOR_GATE_FILE={path}"]
+
+
 def shared_suffix(site: Site) -> str:
     """A directory two containers mount needs the shared label: with :Z each container's
     private label would lock the other out."""
@@ -821,15 +862,20 @@ def read_only(suffix: str) -> str:
     return ":ro" + ("," + suffix[1:] if suffix else "")
 
 
-def advisor_args(site: Site, decisions: list[str]) -> list[str]:
-    """The advisor: /work read-only, the notes and its state read-write, the standing decisions
-    read-only, no GitLab secret. Without the model stage it has no network and no key; the workers'
-    hc core socket is a file (read-only here), so the labels need neither. It never reaches the
-    controller's core: with MFR_VM_ADVISOR_SEND=controller the controller types the line itself
+def advisor_args(site: Site, decisions: list[str], model: bool | None = None) -> list[str]:
+    """The advisor: /work read-only, the notes and its state read-write, the standing decisions and the
+    gate record read-only, no GitLab secret, and always no network and no key: it parses worker-written
+    files. With the model stage on (model, default site.advisor_model) it shares only the relay's spool
+    (relay_args), which posts its requests, and is told the model's name so the gate record can be
+    matched against it. The workers' hc core socket is a file (read-only here), so the labels need no
+    network. It never reaches the controller's core: with MFR_VM_ADVISOR_SEND=controller the controller
+    types the line itself
     (docs/agents-vm.md#controller-isolation)."""
-    model = ["--env=MFR_ADVISOR_MODEL=on", f"--env=MFR_LLM_BASE_URL={site.base_url}",
-             f"--env=MFR_LLM_MODEL={site.model}", *[f"--secret={name}" for name in SECRETS]] \
-        if site.advisor_model else ["--network=none", "--env=MFR_ADVISOR_MODEL=off"]
+    on = site.advisor_model if model is None else model
+    stage = ["--env=MFR_ADVISOR_MODEL=on",
+             f"--volume={site.side / 'advisor-llm'}:{ADVISOR_LLM_SPOOL}{shared_suffix(site)}",
+             f"--env=MFR_ADVISOR_LLM_SPOOL={ADVISOR_LLM_SPOOL}", f"--env=MFR_LLM_MODEL={site.model}"] \
+        if on else ["--env=MFR_ADVISOR_MODEL=off"]
     return ["podman", "run", "-d", "--name", ADVISOR, "--init", "--pull=never", "--restart=on-failure",
             f"--cpus={ADVISOR_CPUS}", f"--memory={ADVISOR_MIB}m", f"--memory-swap={ADVISOR_MIB}m",
             f"--pids-limit={ADVISOR_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
@@ -839,12 +885,30 @@ def advisor_args(site: Site, decisions: list[str]) -> list[str]:
             f"--volume={site.side / 'advisor'}:{ADVISOR_STATE}{site.volume_suffix}",
             f"--volume={site.side / 'hc'}:{HC_DIR}{read_only(shared_suffix(site))}",
             f"--volume={site.side / 'acks'}:{ACKS_MOUNT}{read_only(shared_suffix(site))}",
-            *decisions,
+            *decisions, *gate_args(site),
             f"--env=HOME={ADVISOR_STATE}/home", "--env=KUBECONFIG=/dev/null",
             f"--env=MFR_ADVISOR_NOTES={ADVISOR_NOTES}", f"--env=MFR_ADVISOR_STATE={ADVISOR_STATE}",
             f"--env=MFR_ADVISOR_HC_SOCKET={HC_SOCKET}", f"--env=MFR_ADVISOR_ACKS={ACKS_FILE}",
-            "--env=MFR_ADVISOR_SEND=off",
-            *model, site.image, ADVISOR, "watch"]
+            "--env=MFR_ADVISOR_SEND=off", "--network=none",
+            *stage, site.image, ADVISOR, "watch"]
+
+
+def relay_args(site: Site) -> list[str]:
+    """The advisor's model relay (mfr-advisor-llm): the one advisor container with a LiteLLM key and a
+    network. It mounts the spool it shares with the advisor and nothing else: no /work, no notes, no
+    decisions, no GitLab secret. The URL and model are the site's; the request files give only the
+    messages. It shares the agents uid, so the egress fence (GitLab, LiteLLM, DNS) bounds its network;
+    that it posts only to MFR_VM_LITELLM_BASE_URL is its own code's guarantee."""
+    return ["podman", "run", "-d", "--name", ADVISOR_LLM, "--init", "--pull=never", "--restart=on-failure",
+            f"--cpus={ADVISOR_LLM_CPUS}", f"--memory={ADVISOR_LLM_MIB}m", f"--memory-swap={ADVISOR_LLM_MIB}m",
+            f"--pids-limit={ADVISOR_LLM_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
+            seccomp_arg(site), USERNS, RUN_USER, "--read-only",
+            f"--volume={site.side / 'advisor-llm'}:{ADVISOR_LLM_SPOOL}{shared_suffix(site)}",
+            "--env=HOME=/tmp", "--env=KUBECONFIG=/dev/null",
+            f"--env=MFR_ADVISOR_LLM_SPOOL={ADVISOR_LLM_SPOOL}",
+            f"--env=MFR_LLM_BASE_URL={site.base_url}", f"--env=MFR_LLM_MODEL={site.model}",
+            f"--env=MFR_ADVISOR_LLM_KEY_FILE=/run/secrets/{site.advisor_llm_secret}",
+            f"--secret={site.advisor_llm_secret}", site.image, ADVISOR_LLM]
 
 
 def broker_args(site: Site) -> list[str]:
@@ -907,14 +971,19 @@ def readable_file(path: Path) -> bool:
     return True
 
 
-def side_containers(site: Site, gitlab_secret: bool, decisions: list[str] | None = None) -> list[tuple[str, list[str]]]:
+def side_containers(site: Site, gitlab_secret: bool, decisions: list[str] | None = None,
+                    relay_secret: bool = True) -> list[tuple[str, list[str]]]:
     """(name, full podman argv) of each side container, started before mfr-agents
-    (docs/agents-vm.md#side-containers)."""
+    (docs/agents-vm.md#side-containers). The model relay starts before the advisor, and only with the
+    model stage on and its secret present (relay_secret); without the secret the stage stays off."""
     containers = []
     if gitlab_secret:
         containers.append((BROKER, broker_args(site)))
     if site.advisor:
-        containers.append((ADVISOR, advisor_args(site, decisions or [])))
+        model = site.advisor_model and relay_secret
+        if model:
+            containers.append((ADVISOR_LLM, relay_args(site)))
+        containers.append((ADVISOR, advisor_args(site, decisions or [], model)))
     return containers
 
 
@@ -1195,19 +1264,30 @@ def start(site: Site) -> int:
                   site.image, "sh", "-c", probe).returncode != 0:
             raise Refused("the kit image lacks mfr-advisor or mfr-notes; load a kit built from this release, or "
                           "set MFR_VM_ADVISOR=off (docs/agents-vm.md#load-the-kit-image)")
+    relay_secret = True
+    if site.advisor and site.advisor_model:
+        if podman("run", "--rm", "--pull=never", "--network=none", seccomp_arg(site), USERNS, RUN_USER,
+                  site.image, "sh", "-c", f"command -v {ADVISOR_LLM} >/dev/null").returncode != 0:
+            raise Refused("the kit image lacks mfr-advisor-llm; load a kit built from this release, or set "
+                          "MFR_VM_ADVISOR_MODEL=off (docs/agents-vm.md#load-the-kit-image)")
+        relay_secret = podman("secret", "exists", site.advisor_llm_secret).returncode == 0
+        if not relay_secret:
+            print(f"start: advisor-model=unconfigured (no Podman secret {site.advisor_llm_secret}, "
+                  "MFR_VM_ADVISOR_LLM_SECRET); the advisor runs its mechanical checks only")
     gitlab_secret = podman("secret", "exists", GITLAB_SECRET).returncode == 0
     if not gitlab_secret:
         print(f"agents-vm: the Podman secret {GITLAB_SECRET} does not exist: the GitLab broker does not "
               "start and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)", file=sys.stderr)
     # quiet_hc creates work/home itself, by descriptor: a link the workers left there is refused, not followed.
     for directory in (site.side / "run", site.side / "broker" / "home", site.side / "hc", site.side / "controller",
-                      site.side / "notes", site.side / "acks", site.side / "advisor" / "home", site.work):
+                      site.side / "notes", site.side / "acks", site.side / "advisor" / "home",
+                      site.side / "advisor-llm", site.work):
         directory.mkdir(parents=True, exist_ok=True)
     (site.side / "hc").chmod(0o770)  # the kit uid and group 0 (the controller); no one else
     quiet_hc(site.work)
     if site.advisor:
         plain_dirs(site.work, (".mfr", "notes"))
-    for _, argv in side_containers(site, gitlab_secret, mount):
+    for _, argv in side_containers(site, gitlab_secret, mount, relay_secret):
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False)
         if done.returncode != 0:
             return done.returncode
@@ -1243,7 +1323,42 @@ def observe() -> int:
     return 127  # not reached
 
 
+CONNECT = {"workers": CONTAINER, "ctl": CONTROLLER}  # a connect key's role: the container whose core it reaches
+CONNECT_PATH = "/usr/local/bin:/usr/bin:/bin"  # only when the login gave no PATH
+
+
+def connect(role: str) -> int:
+    """Forced command of a full-control key (one herdr-app machine row per role): runs exactly
+    podman exec -i <container> hc connect, so hc's API flows over the SSH session's stdin and stdout. The
+    role comes from the key's own authorized_keys line; SSH_ORIGINAL_COMMAND and any further argument (hc
+    appends its own sh -c or cmd /d /c line) are ignored. Podman gets the login's HOME, XDG_RUNTIME_DIR and
+    PATH and nothing else, so no variable the client sends can point it at other containers or settings.
+    Nothing is printed on stdout (it is the protocol channel) and nothing is logged."""
+    container = CONNECT.get(role)
+    if container is None:
+        print("connect: name workers or ctl", file=sys.stderr)
+        return 2
+    env = {"PATH": os.environ.get("PATH") or CONNECT_PATH,
+           "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"}
+    home = os.environ.get("HOME")
+    if not home:
+        with contextlib.suppress(KeyError):
+            home = pwd.getpwuid(os.getuid()).pw_dir
+    if home:
+        env["HOME"] = home
+    argv = ["podman", "exec", "-i", container, "hc", "connect"]
+    try:
+        os.execvpe(argv[0], argv, env)
+    except OSError:
+        print("connect: podman could not be started", file=sys.stderr)
+    return 127
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["connect"]:
+        # Before argparse: hc's appended line (sh -c ..., --help) is never parsed, and a bad role is never echoed.
+        return connect(argv[1] if len(argv) > 1 else "")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("render-fence", "install-fence", "proof", "start", "preflight"):
@@ -1263,6 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--where", choices=("host", "container", "controller", "both"), default="both")
             p.add_argument("--output", type=Path)
     sub.add_parser("observe")
+    sub.add_parser("connect", help="workers or ctl: hc connect in that container (a full-control key's command)")
     args = parser.parse_args(argv)
     try:
         if args.command == "observe":

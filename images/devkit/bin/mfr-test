@@ -39,6 +39,7 @@ The run in the worker's tree is recorded as above; the run on the base is not.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -149,8 +150,12 @@ def write_record(worker: str, argv: list[str], started: float, code: int, tail: 
         fd = os.open(os.path.join(directory, worker + ".jsonl"),
                      os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return
+            fcntl.flock(fd, fcntl.LOCK_EX)
             size = os.fstat(fd).st_size
-            if not stat.S_ISREG(os.fstat(fd).st_mode) or size >= FILE_MAX:
+            if size >= FILE_MAX:
                 return
             # Within a line of the cap, a cap line already written ends the file.
             if size > FILE_MAX - LINE_MAX and b'"k": "cap"' in os.pread(fd, 128, size - 128).rstrip(b"\n").rsplit(
