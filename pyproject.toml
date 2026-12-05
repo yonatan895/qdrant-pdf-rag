@@ -80,6 +80,10 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 # extend-select (not select) keeps the default rule set; see #584.
 extend-select = ["B", "SIM", "RET"]
+# Scripts run as `python3 scripts/x.py`, so a shebang on a 0644 file is no defect.
+# EXE001 depends on the checkout's file modes (ruff skips it under WSL), so
+# without this a Linux container reports it where the developer host does not.
+ignore = ["EXE001"]
 
 [tool.ruff.lint.per-file-ignores]
 # Rule module: its bytes are the extraction rules version (see
