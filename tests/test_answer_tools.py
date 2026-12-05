@@ -735,3 +735,47 @@ def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline()
     assert bare.tool_research_tool_names() == () and bare.tool_research_tool_timeout_s() == 0.0
     assert _settings(tool_research_tools=" dataset_read , dataset_read ").tool_research_tool_names() == (
         "dataset_read",)
+
+
+def test_the_mode_deadline_is_off_by_default_and_takes_over_the_start_up_inequality():
+    """ADR-0017 D6: a mode request's own deadline. Unset (0) the start-up rule stays the request
+    deadline's; set, the stage, the slowest listed tool and the answer reserve must fit inside
+    it instead, and start-up is refused with a fixed message otherwise."""
+    assert Settings(_env_file=None).tool_research_deadline_s == 0.0
+    # 20 s stage + 15 s bridge timeout + 232 s reserve = 267 s: strictly below the mode deadline.
+    fixed = (
+        "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
+        "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below TOOL_RESEARCH_DEADLINE_S"
+    )
+    for refused in (267.0, 200.0, 0.1):
+        with pytest.raises(ValidationError) as failure:
+            _settings(tool_research_deadline_s=refused)
+        assert fixed in str(failure.value)
+    assert _settings(tool_research_deadline_s=267.1).tool_research_deadline_s == 267.1
+    # The mode deadline replaces the request deadline in the rule: a request deadline the sum
+    # does not fit under no longer refuses, and one it fits under no longer admits.
+    assert _settings(request_deadline_s=100.0, tool_research_deadline_s=267.1).tool_research_enabled
+    with pytest.raises(ValidationError, match="TOOL_RESEARCH_DEADLINE_S"):
+        _settings(request_deadline_s=270.0, tool_research_deadline_s=200.0)
+    # A request deadline is still required: it bounds a mode request until the mode is known.
+    with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0"):
+        _settings(request_deadline_s=0.0, tool_research_deadline_s=280.0)
+
+
+@pytest.mark.parametrize("value", [300.0, 300.1, 600.0, 3600.0, -1.0, float("inf"), float("nan")])
+def test_the_mode_deadline_never_reaches_the_route_timeout(value):
+    """The interim rule of ADR-0017 D6: no mode deadline of 300 s or more starts, whatever the
+    other bounds are; the largest accepted value is below it."""
+    with pytest.raises(ValidationError, match="tool_research_deadline_s"):
+        _settings(tool_research_deadline_s=value, tool_research_answer_reserve_s=0.0)
+    with pytest.raises(ValidationError, match="tool_research_deadline_s"):
+        Settings(_env_file=None, tool_research_deadline_s=value)
+    assert _settings(tool_research_deadline_s=299.9).tool_research_deadline_s == 299.9
+
+
+def test_the_mode_deadline_is_read_from_its_environment_key(monkeypatch):
+    monkeypatch.setenv("TOOL_RESEARCH_DEADLINE_S", "280")
+    assert Settings(_env_file=None).tool_research_deadline_s == 280.0
+    monkeypatch.setenv("TOOL_RESEARCH_DEADLINE_S", "300")
+    with pytest.raises(ValidationError, match="tool_research_deadline_s"):
+        Settings(_env_file=None)

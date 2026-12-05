@@ -2532,6 +2532,24 @@ def test_chart_request_deadline_stays_strictly_below_the_route_timeout():
     assert 0 < values["requestDeadlineSeconds"] < values["route"]["timeoutSeconds"]
 
 
+def test_mode_deadline_ceiling_stays_within_the_chart_route_timeout():
+    """The mode's operation deadline (ADR-0017 D6) has no chart value; its ceiling in code is
+    exclusive and may not pass the shipped route timeout, so every accepted value is strictly
+    below the route cut, like the request deadline above."""
+    from pydantic import ValidationError
+
+    from mainframe_rag.config import TOOL_RESEARCH_DEADLINE_CEILING_S, Settings
+
+    values = yaml.safe_load((CHART / "values.yaml").read_text())
+    route_timeout = values["route"]["timeoutSeconds"]
+    assert route_timeout >= TOOL_RESEARCH_DEADLINE_CEILING_S
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, tool_research_deadline_s=float(route_timeout))
+    assert Settings(_env_file=None, tool_research_deadline_s=route_timeout - 0.5)
+    pod = env_map(run_new_template({})["Deployment", "rag-agent"])
+    assert "TOOL_RESEARCH_DEADLINE_S" not in pod
+
+
 def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
     """The default render carries 4/4/30 into Settings; the library defaults stay 0 (off)."""
     from mainframe_rag.config import Settings

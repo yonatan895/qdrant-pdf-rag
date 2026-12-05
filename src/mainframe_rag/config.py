@@ -47,6 +47,9 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # Every tool the tool-research stage can offer (ADR-0017 D3); mirrors the stage's source
 # table (pinned by test). A new name is a new decision record.
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read",)
+# Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
+# strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
+TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
 CHAT_IMAGE_TYPES: tuple[str, ...] = ("png", "jpeg", "webp", "gif")
 # Symbolic depth resolved per deployment, so a client never hard-codes an effort.
 ReasoningDepth = Literal["quick", "standard", "thorough"]
@@ -272,6 +275,11 @@ class Settings(BaseSettings):
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
     tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
+    # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
+    # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
+    tool_research_deadline_s: float = Field(
+        default=0.0, ge=0.0, lt=TOOL_RESEARCH_DEADLINE_CEILING_S, allow_inf_nan=False
+    )
 
     # Effort per path, forwarded verbatim; the chart and air-gap mirror carry the same value
     # (test-pinned).
@@ -477,7 +485,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _tool_research_bounds(self) -> Settings:
         """ADR-0017 D2, D10: a tool needs the mode and its source; the stage, the slowest
-        listed tool and the answer reserve must fit inside the request deadline."""
+        listed tool and the answer reserve must fit inside the mode's operation deadline (D6),
+        which is the request deadline while TOOL_RESEARCH_DEADLINE_S is unset."""
         names = self.tool_research_tool_names()
         if any(name not in TOOL_RESEARCH_TOOL_NAMES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
@@ -489,12 +498,20 @@ class Settings(BaseSettings):
             raise ValueError("the dataset_read tool requires ZOWE_MCP_ENABLED")
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")
-        if (
+        needed = (
             self.tool_research_stage_budget_s
             + self.tool_research_tool_timeout_s()
             + self.tool_research_answer_reserve_s
-            >= self.request_deadline_s
-        ):
+        )
+        if self.tool_research_deadline_s > 0:
+            if needed >= self.tool_research_deadline_s:
+                raise ValueError(
+                    "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
+                    "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below "
+                    "TOOL_RESEARCH_DEADLINE_S"
+                )
+            return self
+        if needed >= self.request_deadline_s:
             raise ValueError(
                 "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
                 "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below REQUEST_DEADLINE_S"
