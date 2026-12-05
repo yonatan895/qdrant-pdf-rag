@@ -810,8 +810,8 @@ decides each worker that has a meta record from evidence only:
 - **Kept** (one line `worker=<name> pruned=no reason=<reason>`): `running` (a live hc
   terminal of that name, or any process whose working directory is in the tree; when hc
   cannot list its terminals nothing is removed), `age-unknown`, `younger-than-<n>d`,
-  `open-advisor-notes` (the controller's acknowledgements are not mounted in `mfr-agents`, so
-  an acknowledged note still counts there), `advisor-notes-unknown` (`mfr-notes` cannot count them because the
+  `open-advisor-notes` (counted against the controller's acknowledgements, which `mfr-agents`
+  mounts read-only, so an acknowledged note does not count), `advisor-notes-unknown` (`mfr-notes` cannot count them because the
   advisor is off or down: unknown is not none; with `MFR_VM_ADVISOR=off` prune keeps every
   worker unless a person forces it), `not-on-its-branch` (HEAD is not the symbolic ref
   `agents/<name>`), `uncommitted-changes` (modified or untracked files) and
@@ -1170,7 +1170,9 @@ changes nothing in `/work` and never talks to a worker.
   (`dropped_no_evidence`). A refusal's `subject` is worker-chosen text and never shown.
 - **Notes.** At most 3 per worker an hour, the most consequential first (C1, C6, C4, C3, C8,
   C2, C5, C7; validated notes before UNVALIDATED ones); the rest wait, counted as `suppressed`, and
-  leave when the hour frees. Each note is emitted once (key: worker, check and its evidence).
+  leave when the hour frees. Each note is emitted once (key: worker, check and its evidence),
+  also after the advisor was killed between its append and the save of its state: a key whose
+  note `notes.jsonl` already holds is recorded, not appended again.
   **No worker- or model-written text is shown.** A note is stored as fields (`notes.jsonl`: `id`,
   `t`, `worker`, `check`, `type`, `class` (`mechanical`, or `B` for the model's C1), `validated`, `prompt`,
   `review`, `sentence` and `args` (a fixed sentence and its numbers or date), `decision_date`,

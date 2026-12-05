@@ -6165,6 +6165,27 @@ def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_ho
     assert f"look, if you must: sed -n {line}p /work/.mfr/ledger/w-1.jsonl   " in c8["text"]
 
 
+def test_a_note_is_emitted_once_also_when_the_advisor_was_killed_before_its_save(world, monkeypatch):
+    world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
+    world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")
+    world.commit()
+    world.record("end", outcome="succeeded")
+    advisor = adv.Advisor(adv.Config(world.env()))
+    advisor.scan()
+
+    def killed(_self):
+        raise KeyboardInterrupt  # the process dies right before the save
+
+    with monkeypatch.context() as patched:
+        patched.setattr(adv.State, "save", killed)
+        with pytest.raises(KeyboardInterrupt):
+            advisor.check("w-1", adv.read_decisions(advisor.cfg), time.time())
+    first = [n["id"] for n in world.notes_list()]
+    assert first
+    assert world.once().returncode == 0  # the restarted advisor checks the ended worker again
+    assert [n["id"] for n in world.notes_list()] == first
+
+
 def test_the_advisor_forgets_a_pruned_ledger_and_reads_a_restarted_name_afresh(world):
     world.shell("mfr-test", 0)
     world.record("end", outcome="succeeded")
