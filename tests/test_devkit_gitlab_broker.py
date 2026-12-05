@@ -1190,6 +1190,43 @@ def test_while_a_push_hangs_on_the_mirror_reads_are_answered_and_extra_mirror_wo
     assert _client(env, "push").returncode == 0
 
 
+def test_busy_fetch_and_clone_refusals_spend_no_read_budget_and_coalesce_audit(env, monkeypatch):
+    broker = env["broker"]
+    gate, entered = threading.Event(), threading.Event()
+    refresh = broker.git.refresh
+
+    def hung():
+        entered.set()
+        gate.wait(30)
+        refresh()
+
+    monkeypatch.setattr(broker.git, "refresh", hung)
+    _commit(env)
+    first = _bundle(env, "agents/t1")
+    waiting = [threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=first)))]
+    try:
+        waiting[0].start()
+        assert entered.wait(10)
+        for index in range(gb.LOCK_WAITERS_MAX - 1):
+            waiting.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=f"{index:032x}"))))
+            waiting[-1].start()
+        _until(lambda: broker.mirror_waiters._value == 0)
+        reads_before = len(broker.budget.reads)
+        audit_path = broker.config.state / "audit.jsonl"
+        audit_before = len(audit_path.read_text().splitlines()) if audit_path.exists() else 0
+        refused = [_raw(env, _req("fetch")), _raw(env, _req("clone")), _raw(env, _req("fetch"))]
+        reads_after = len(broker.budget.reads)
+        audit_after = len(audit_path.read_text().splitlines()) if audit_path.exists() else 0
+    finally:
+        gate.set()
+        for thread in waiting:
+            thread.join(30)
+    assert refused == [_answer("GL023")] * 3
+    assert reads_after == reads_before
+    # Busy refusals coalesce instead of writing one audit line per refused request.
+    assert audit_after - audit_before <= 1
+
+
 def test_failures_requests_beyond_the_waiters_of_the_heavy_lock_are_refused_at_once(env, monkeypatch):
     broker = env["broker"]
     gate = threading.Event()

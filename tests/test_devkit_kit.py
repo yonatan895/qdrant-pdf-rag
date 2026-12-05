@@ -6852,6 +6852,33 @@ def test_a_hostile_ledger_command_or_a_quoted_path_neither_stops_the_advisor_nor
     assert (review["review"], review["head"]) == ("partly-reviewed", head)
 
 
+def test_a_space_in_a_changed_filename_keeps_mechanical_evidence_and_review_hunks_intact(world, relay):
+    """Git appends a trailing tab to unquoted diff headers for paths containing spaces; Repo.diff and
+    Repo.hunks must strip it so C1 evidence matches the real path and review_input neither duplicates
+    the file nor marks a clean small change as cut."""
+    world.decisions.write_text("- 2026-12-03 Client errors stay fixed.\n  check: added=HTTPException\n"
+                               "- 2026-12-03 The operator console is not used.\n")
+    world.started_under_current_decisions()
+    world.edit("src/my file.py", "def handle():\n    raise HTTPException(400)\n")
+    world.shell("mfr-test", 0)
+    head = world.commit()
+    world.record("end", outcome="succeeded")
+    _ModelStub.answers = [_answer()]
+    done = world.once(MFR_ADVISOR_MODEL="on", MFR_ADVISOR_LLM_SPOOL=str(relay), MFR_LLM_MODEL="m")
+    assert done.returncode == 0, done.stderr
+    c1 = [n for n in world.notes_list() if n["check"] == "C1"]
+    assert len(c1) == 1
+    expected_hash = hashlib.sha256(b"src/my file.py").hexdigest()
+    assert c1[0]["evidence"] == [{"type": "file", "path_sha256": expected_hash, "line": 2, "sha": head}]
+    [request] = _ModelStub.requests
+    data = _request_data(request)
+    assert "+src/my file.py:2:     raise HTTPException(400)" in data
+    assert "src/my file.py\t" not in data
+    assert "[cut] src/my file.py" not in data
+    review = json.loads((world.notes / "reviews.json").read_text())["workers"]["w-1"]
+    assert (review["review"], review["head"], review["context_cut"]) == ("done", head, False)
+
+
 def test_the_review_input_keeps_each_part_to_its_cap_and_marks_every_cut(world):
     brief = world.work / "agent-worktrees/.briefs/w-1.md"
     brief.write_text("TITLE: t\n" + "".join(f"brief line {n} " + "x" * 80 + "\n" for n in range(400)))
@@ -8064,9 +8091,9 @@ def test_many_mfr_test_runs_record_whole_lines_and_lose_none(tmp_path, swarm):
 
 
 def test_mfr_test_runs_that_cross_the_size_cap_together_stay_whole_and_close_the_file(tmp_path, swarm):
-    """16 runs, released together, meet a run-record file 6 KiB short of its 1 MiB cap. Each run reads the
-    size, then appends without a lock: two that read it before either writes can both record past the cap
-    (two cap records, or a run after one), so the bound here is one line a writer, never a torn one."""
+    """16 runs, released together, meet a run-record file 6 KiB short of its 1 MiB cap. Taking an exclusive
+    lock around the size check and append guarantees the cap record is written once when the cap is crossed
+    instead of concurrent writers all seeing a pre-cap size and jumping straight past FILE_MAX."""
     runner = tmp_path / "runner"
     runner.write_text(BARRIER_RUNNER)
     runner.chmod(0o755)
@@ -8088,9 +8115,9 @@ def test_mfr_test_runs_that_cross_the_size_cap_together_stay_whole_and_close_the
     kinds = [r["k"] for r in records]
     tokens = [r["argv"][0] for r in records if r["k"] == "run"]
     assert all(len(line) + 1 <= 4096 for line in full.read_bytes().split(b"\n"))
-    assert "cap" in kinds and len(records) <= 16 and len(tokens) == len(set(tokens))
-    assert full.stat().st_size <= (1 << 20) + 15 * 4096
-    # The next ordinary runs, once the writers are gone, add at most one cap record between them.
+    assert kinds.count("cap") == 1 and kinds[-1] == "cap" and len(records) <= 16 and len(tokens) == len(set(tokens))
+    assert full.stat().st_size <= (1 << 20) + 4096
+    # The next ordinary runs, once the writers are gone, add nothing past the cap record.
     size = full.stat().st_size
     go_env = {**env, "READY": str(tmp_path)}
     for token in ("tok-next", "tok-later"):
@@ -8098,7 +8125,7 @@ def test_mfr_test_runs_that_cross_the_size_cap_together_stay_whole_and_close_the
                               text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
         assert done.returncode == 0
     added = _whole_jsonl(full)[count + len(records):]
-    assert [r["k"] for r in added] in ([], ["cap"]) and full.stat().st_size <= size + 4096
+    assert added == [] and full.stat().st_size == size
 
 
 def _notes_world(tmp_path: Path, notes: int) -> tuple[dict, list[str]]:

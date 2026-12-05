@@ -1182,9 +1182,9 @@ class Broker:
 
     def bundle_out(self, ref: str, have: str | None, audit: dict, api: Api) -> dict:
         audit["ref"] = ref
-        self.budget.take_read()
-        api.counter[0] += 1
         with self.locked(self.mirror_lock, self.mirror_waiters):
+            self.budget.take_read()
+            api.counter[0] += 1
             self.git.refresh()
             tracking = f"refs/remotes/origin/{ref}"
             sha = self.git.sha(tracking)

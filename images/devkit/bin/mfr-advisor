@@ -579,9 +579,9 @@ class Repo:
             if line.startswith("diff --git "):
                 old_path = new_path = None
             elif line.startswith("--- "):
-                old_path = line[6:] if line.startswith("--- a/") else None
+                old_path = line[6:].removesuffix("\t") if line.startswith("--- a/") else None
             elif line.startswith("+++ "):
-                new_path = line[6:] if line.startswith("+++ b/") else None
+                new_path = line[6:].removesuffix("\t") if line.startswith("+++ b/") else None
             elif line.startswith("@@"):
                 found = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
                 if found:
@@ -618,9 +618,9 @@ class Repo:
                 old_path = new_path = path = None
                 in_hunk = False
             elif not in_hunk and line.startswith("--- "):
-                old_path = line[6:] if line.startswith("--- a/") else None
+                old_path = line[6:].removesuffix("\t") if line.startswith("--- a/") else None
             elif not in_hunk and line.startswith("+++ "):
-                new_path = line[6:] if line.startswith("+++ b/") else None
+                new_path = line[6:].removesuffix("\t") if line.startswith("+++ b/") else None
                 path = new_path or old_path
             elif line.startswith("@@") and path is not None:
                 found = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
