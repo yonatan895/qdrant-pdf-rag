@@ -326,9 +326,13 @@ class World:
         specs = {"pushed": [("w-a", 1, True, 0, "ended", True)],
                  "ahead-dirty": [("w-a", 1, False, 1, "ended", True)],
                  "two-pushed": [("w-a", 1, True, 0, "ended", True), ("w-b", 1, True, 0, "ended", True)],
-                 "live-base": [("w-a", 0, False, 0, "live", False)]}[kind]
+                 "live-base": [("w-a", 0, False, 0, "live", False)],
+                 "lone-branch": [("w-a", 1, False, 0, "ended", True)]}[kind]
         for name, commits, push, edits, term, snapshot in specs:
             self.add_worker(name, commits, push, edits, term, snapshot)
+        if kind == "lone-branch":  # a person removed the tree; the branch stays
+            shutil.rmtree(r / "worktrees/w-a")
+            _git(r / "repo", "worktree", "prune")
 
     def add_worker(self, name: str, commits: int, push: bool, edits: int, term: str, snapshot: bool) -> None:
         r = self.root
@@ -557,6 +561,7 @@ def worlds(tmp_path):
 
 CORE = replace(model.CONFIGS["core"], name="conformance-core", env_budget=4, crash_budget=1, witnesses=())
 FORCED = replace(model.CONFIGS["forced"], name="conformance-forced", env_budget=3, witnesses=())
+LONE = replace(model.CONFIGS["lone"], name="conformance-lone", witnesses=())
 START = replace(model.CONFIGS["start"], name="conformance-start", env_budget=4, crash_budget=1, witnesses=())
 INTRUDER = replace(model.CONFIGS["intruder"], name="conformance-intruder", witnesses=())
 TWO = replace(model.CONFIGS["two"], name="conformance-two", witnesses=())
@@ -818,10 +823,13 @@ def test_a_planted_record_touches_only_its_own_name(worlds):
     assert w.converged(), "\n".join(w.c.trace)
 
 
-def test_a_restart_after_gitlab_deleted_the_branch_leaves_the_old_removal_as_the_model_does(worlds):
-    """The model's pinned path (agent_prune.OLD_RECORD): a prune killed after it unlinked the meta record;
-    GitLab deletes the branch, so start removes the stale tracking ref and the name starts again; while
-    the new worker is kept, every prune skips the old record as another start's."""
+# --- a stopped removal with only its branch left, and a name started again after a stopped removal -------
+
+
+def test_a_restart_after_gitlab_deleted_the_branch_supersedes_the_old_removal(worlds):
+    """A prune killed after it unlinked the meta record; GitLab deletes the branch, so start removes the
+    stale tracking ref and the name starts again; the next prune, which keeps the new worker, marks the old
+    record superseded, so no removal stays unfinished."""
     w = worlds(CORE)
     assert w.prune(kill_on=("unlink w-a.meta.json", 1)).returncode == -9
     _git(w.root / "repo", "push", "-q", str(w.root / "gitlab.git"), "main")  # GitLab answers for main
@@ -835,17 +843,62 @@ def test_a_restart_after_gitlab_deleted_the_branch_leaves_the_old_removal_as_the
     w.worker_ends()
     w.edit()
     assert "worker=w-a pruned=no reason=uncommitted-changes" in _lines(w.prune())
-    assert [a["record"]["state"] for a in w.archives()] == ["removing"]
+    assert [a["record"]["state"] for a in w.archives()] == ["abandoned-superseded"]
+    assert _reached(w, "P: w0's stopped removal of an earlier start abandoned (superseded)"), "\n".join(w.c.trace)
+    assert w.converged(), "\n".join(w.c.trace)
+    assert w.raw()["workers"]["w-a"]["tree"] and w.raw()["workers"]["w-a"]["sessions"]
 
 
-def test_a_prune_killed_between_the_tree_and_the_branch_leaves_a_name_as_the_model_does(worlds):
-    """The model's pinned path (agent_prune.STUCK_BRANCH): a prune killed after git worktree remove, then
-    GitLab deletes the branch; the resumed removal is abandoned and the name is kept for good."""
-    w = worlds(CORE)
-    assert w.prune(kill_on=("git worktree remove", 1)).returncode == -9
-    shutil.rmtree(w.root / "gitlab.git/refs/heads/agents")
-    w._observe("E", "GitLab no longer answers")
-    assert "worker=w-a pruned=no reason=not-on-gitlab" in _lines(w.prune())
-    assert "worker=w-a pruned=no reason=not-on-its-branch" in _lines(w.prune("--force", "w-a"))
-    assert w.start().returncode == 2
-    assert w.raw()["workers"]["w-a"]["branch"] and not w.raw()["workers"]["w-a"]["tree"]
+def test_a_prune_killed_between_the_tree_and_the_branch_bundles_a_branch_gitlab_deleted(worlds):
+    """A prune killed after git worktree remove, then GitLab deletes the branch: the resumed removal
+    bundles the branch into its archive before it deletes it, killed after each of its writes too, and
+    the name starts again."""
+    w = worlds(replace(CORE, name="conformance-core-2", crash_budget=2))
+    n = 1
+    while True:
+        w.reset()
+        assert w.prune(kill_on=("git worktree remove", 1)).returncode == -9
+        _git(w.root / "repo", "push", "-q", str(w.root / "gitlab.git"), "main")  # GitLab answers for main
+        shutil.rmtree(w.root / "gitlab.git/refs/heads/agents")
+        w._observe("E", "GitLab no longer answers")
+        done = w.prune(kill_at=n)
+        if done.returncode != -9:
+            break
+        assert w.prune().returncode == 0
+        assert w.converged(), "\n".join(w.c.trace)
+        assert not w.raw()["workers"]["w-a"]["branch"]
+        n += 1
+    assert any(line.startswith("worker=w-a pruned=yes proof=branch ") for line in _lines(done)), done.stdout
+    assert _reached(w, "P: commits.bundle of w0 into its archive"), "\n".join(w.c.trace)
+    assert w.converged(), "\n".join(w.c.trace)
+    (archive,) = w.archives()
+    assert archive["record"]["state"] == "done" and w.commits[archive["bundle"]] == 1, archive
+    assert not any(".commits.bundle." in f for f in archive["files"]), archive["files"]
+    raw = w.raw()["workers"]["w-a"]
+    assert not raw["tree"] and not raw["branch"] and raw["started"] is None
+    assert w.start().returncode == 0
+    assert w.raw()["workers"]["w-a"]["term"] == "live"
+
+
+def test_a_forced_prune_of_a_branch_without_its_worktree_conforms_and_frees_the_name(worlds):
+    """A name whose worktree went and whose branch holds a commit GitLab lacks: an ordinary prune keeps
+    it; prune --force, killed after each of its writes, archives the branch alone and removes it, and
+    the name starts again."""
+    w = worlds(LONE)
+    assert "worker=w-a pruned=no reason=not-on-its-branch" in _lines(w.prune())
+    n = 1
+    while True:
+        w.reset()
+        done = w.prune("--force", "w-a", kill_at=n)
+        if done.returncode != -9:
+            break
+        assert w.prune("--force", "w-a").returncode == 0
+        assert w.converged(), "\n".join(w.c.trace)
+        assert not w.raw()["workers"]["w-a"]["branch"]
+        n += 1
+    assert any(line.startswith("worker=w-a pruned=yes proof=forced ") for line in _lines(done)), done.stdout
+    (archive,) = w.archives()
+    assert archive["record"]["state"] == "done" and w.commits[archive["bundle"]] == 1, archive
+    assert archive["edits"] is None and "forced.diff" not in archive["files"], archive
+    assert w.start().returncode == 0
+    assert w.raw()["workers"]["w-a"]["term"] == "live"

@@ -11,8 +11,6 @@ real code are not repeated here.
 
 from __future__ import annotations
 
-import shutil
-
 import pytest
 
 from tests.test_specs_agent_prune_conformance import CORE, INTRUDER, World
@@ -72,19 +70,3 @@ def test_a_kept_worker_keeps_its_sessions(tmp_path):
     assert "worker=w-a pruned=no reason=git-refused" in done.stdout.splitlines()
     assert w.raw()["workers"]["w-a"]["sessions"]
 
-
-# Fix: a resumed removal whose tree is gone deletes the branch at its recorded HEAD when GitLab held it at the
-# proof (the record says so), or prune lets --force archive a branch with no worktree (a bundle) and remove it.
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "a prune killed between git worktree remove and the branch deletion, then GitLab deleting the branch, "
-    "abandons the resumed removal (not-on-gitlab); the name keeps a meta record and a branch beyond its base "
-    "with no worktree: prune keeps it as not-on-its-branch even under --force, and start refuses it for good"))
-def test_a_prune_killed_between_the_tree_and_the_branch_leaves_a_name_that_starts_again(tmp_path):
-    w = World(tmp_path, CORE)
-    assert w.prune(kill_on=("git worktree remove", 1)).returncode == -9
-    shutil.rmtree(w.root / "gitlab.git/refs/heads/agents")
-    w._observe("E", "GitLab no longer answers")
-    w.prune()
-    w.prune()
-    assert w.raw()["workers"]["w-a"]["started"] is None, "prune never clears the name"
-    assert w.start().returncode == 0

@@ -135,6 +135,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -1408,8 +1409,9 @@ class Verdict:
     """What prune decided for one worker: keep (with the reason) or remove (with the proof)."""
 
     def __init__(self, name: str, keep: str | None = None, proof: str | None = None, head: str | None = None,
-                 record: dict | None = None, archive: Path | None = None) -> None:
+                 record: dict | None = None, archive: Path | None = None, *, need_bundle: bool = False) -> None:
         self.name, self.keep, self.proof, self.head, self.record, self.archive = name, keep, proof, head, record, archive
+        self.need_bundle = need_bundle
 
 
 class Pruner:
@@ -1449,6 +1451,9 @@ class Pruner:
         started = started_at(meta)
         pending = self.pending.get(name)
         if pending and started is not None and pending[1].get("started") != started.strftime(STAMP):
+            if not self.dry_run:
+                pending[1].update(worktree=str(tree), branch=f"agents/{name}", state="abandoned-superseded")
+                write_record(pending[0], pending[1])
             pending = None  # the name was started again after that prune: another worker
         if name in self.live or (tree.is_dir() and processes_in(tree)):
             return Verdict(name, keep="running")
@@ -1490,8 +1495,8 @@ class Pruner:
             elif proof in ("base", "no-worktree"):
                 if head != meta.get("base"):
                     return drop("not-on-gitlab")
-            elif self.gitlab.holds(self.repo, branch, head) is None:
-                return drop("not-on-gitlab")
+            elif self.gitlab.holds(self.repo, branch, head) is None and not self.holds_commits(archive, record):
+                return Verdict(name, proof=proof, head=head, record=record, archive=archive, need_bundle=True)
         return Verdict(name, proof=record.get("proof"), head=head, record=record, archive=archive)
 
     def decide(self, name: str, tree: Path, meta: dict, started: datetime.datetime | None) -> Verdict:
@@ -1502,11 +1507,13 @@ class Pruner:
         if not tree.exists() and not tree.is_symlink():
             # A start stopped between its briefs and this worktree (killed, or an older start's failed
             # step). Under prune's lock no start is in that window, and nothing of the worker exists
-            # beyond a branch still at its base.
+            # beyond a branch still at its base. A forced prune can still archive and remove a lone branch.
             tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
             if tip is None or tip == meta.get("base"):
                 return Verdict(name, proof="no-worktree", head=tip, record=self.record(name, tip, "no-worktree",
                                                                                       meta, started))
+            if name in self.forced and COMMIT.fullmatch(tip):
+                return Verdict(name, proof="forced", head=tip, record=self.record(name, tip, "forced", meta, started))
         if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
             return Verdict(name, keep=f"younger-than-{self.days}d")
         # Unknown is not none: with the advisor off or down nothing proves the worker has no open notes.
@@ -1554,35 +1561,79 @@ class Pruner:
         try:
             if verdict.proof == "forced":
                 tree = Path(record["worktree"])
-                diff = subprocess.run(["git", "-C", str(tree), "diff", "--binary", "HEAD"], stdin=subprocess.DEVNULL,
-                                      capture_output=True, check=False)
-                if diff.returncode != 0:
-                    raise incomplete
-                (staging / "forced.diff").write_bytes(diff.stdout)
-                untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
-                if untracked.returncode != 0:
-                    raise incomplete
-                with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
-                    for rel in filter(None, untracked.stdout.split("\0")):
-                        tar.add(tree / rel, arcname=rel, recursive=False)
-                if not self.under_base(record):
-                    # From the base when the repository has it, else the whole branch: either way the
-                    # bundle holds every commit the branch has beyond what stays.
-                    base = record.get("base")
-                    known = isinstance(base, str) and COMMIT.fullmatch(base) and run(
-                        ["git", "-C", str(self.repo), "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0
-                    done = run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
-                                f"refs/heads/{record['branch']}", *([f"^{base}"] if known else [])])
-                    if done.returncode != 0:
+                if tree.is_dir():
+                    diff = subprocess.run(["git", "-C", str(tree), "diff", "--binary", "HEAD"], stdin=subprocess.DEVNULL,
+                                          capture_output=True, check=False)
+                    if diff.returncode != 0:
                         raise incomplete
-                if not self.holds_commits(staging, record):
-                    raise incomplete
+                    (staging / "forced.diff").write_bytes(diff.stdout)
+                    self.archive_untracked(tree, staging, incomplete)
+                self.bundle_branch(staging, record)
             write_record(staging, record)
             os.rename(staging, target)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         verdict.archive = target
+
+    def archive_untracked(self, tree: Path, staging: Path, incomplete: Refused) -> None:
+        """Tar untracked files and any nested git repositories (untracked or staged as gitlinks) into staging."""
+        untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
+        if untracked.returncode != 0:
+            raise incomplete
+        staged = run(["git", "-C", str(tree), "ls-files", "-z", "--stage"])
+        if staged.returncode != 0:
+            raise incomplete
+        entries: list[str] = []
+        seen: set[str] = set()
+        for rel in filter(None, untracked.stdout.split("\0")):
+            norm = rel.rstrip("/")
+            if norm and norm not in seen:
+                seen.add(norm)
+                entries.append(rel)
+        for line in filter(None, staged.stdout.split("\0")):
+            meta_part, sep, rel = line.partition("\t")
+            if sep and meta_part.startswith("160000 "):
+                norm = rel.rstrip("/")
+                if norm and norm not in seen and (tree / norm).is_dir():
+                    seen.add(norm)
+                    entries.append(norm)
+        try:
+            with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
+                for rel in entries:
+                    item = tree / rel
+                    tar.add(item, arcname=rel.rstrip("/"), recursive=item.is_dir() and not item.is_symlink())
+        except (OSError, tarfile.TarError):
+            raise incomplete from None
+
+    def bundle_branch(self, dest: Path, record: dict, *, atomic: bool = False) -> None:
+        """Archive the branch's commits since its base into dest/commits.bundle and verify the pack."""
+        incomplete = Refused(f"the archive of {record['name']} does not hold what only its tree holds; "
+                             "nothing of it was removed")
+        if self.under_base(record):
+            return
+        bundle = dest / (f".commits.bundle.{os.urandom(4).hex()}" if atomic else "commits.bundle")
+        if atomic:  # what a removal killed between its bundle and the rename left
+            for stale in dest.glob(".commits.bundle.*"):
+                with contextlib.suppress(OSError):
+                    stale.unlink()
+        try:
+            # From the base when the repository has it, else the whole branch: either way the
+            # bundle holds every commit the branch has beyond what stays.
+            base = record.get("base")
+            known = isinstance(base, str) and COMMIT.fullmatch(base) and run(
+                ["git", "-C", str(self.repo), "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0
+            done = run(["git", "-C", str(self.repo), "bundle", "create", str(bundle),
+                        f"refs/heads/{record['branch']}", *([f"^{base}"] if known else [])])
+            if done.returncode != 0 or not self.holds_commits(dest, record, bundle=bundle):
+                raise incomplete
+            if atomic:
+                os.replace(bundle, dest / "commits.bundle")
+        except BaseException:
+            if atomic:
+                with contextlib.suppress(OSError):
+                    bundle.unlink()
+            raise
 
     def under_base(self, record: dict) -> bool:
         """Whether the record's HEAD is its base or an ancestor of it: no commit beyond the base to keep."""
@@ -1591,23 +1642,58 @@ class Pruner:
                 and COMMIT.fullmatch(base) is not None
                 and run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", head, base]).returncode == 0)
 
-    def holds_commits(self, archive: Path, record: dict) -> bool:
+    def holds_commits(self, archive: Path, record: dict, *, bundle: Path | None = None) -> bool:
         """Whether archive keeps the commits of the record's HEAD: none beyond its base, or a commits.bundle
-        that is a regular non-empty file, that git bundle verify accepts here, and whose one ref is the
-        branch at that HEAD. Neither check reads the pack, so a bundle cut short inside it passes: the
-        exit code of git bundle create is what guards the pack."""
+        that is a regular non-empty file, that git bundle verify accepts here, whose one ref is the branch at
+        that HEAD, and whose pack unpacks cleanly in a scratch repository and actually contains that commit."""
         if self.under_base(record):
             return True
-        head, bundle = record.get("head"), archive / "commits.bundle"
+        head, branch = record.get("head"), record.get("branch")
+        if not isinstance(head, str) or not COMMIT.fullmatch(head) or not isinstance(branch, str):
+            return False
+        path = bundle if bundle is not None else archive / "commits.bundle"
         try:
-            if bundle.is_symlink() or not bundle.is_file() or bundle.stat().st_size == 0:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
                 return False
         except OSError:
             return False
-        if run(["git", "-C", str(self.repo), "bundle", "verify", "--quiet", str(bundle)]).returncode != 0:
+        if run(["git", "-C", str(self.repo), "bundle", "verify", "--quiet", str(path)]).returncode != 0:
             return False
-        heads = run(["git", "-C", str(self.repo), "bundle", "list-heads", str(bundle)])
-        return heads.returncode == 0 and heads.stdout.split() == [head, f"refs/heads/{record.get('branch')}"]
+        expected = [head, f"refs/heads/{branch}"]
+        heads = run(["git", "-C", str(self.repo), "bundle", "list-heads", str(path)])
+        if heads.returncode != 0 or heads.stdout.split() != expected:
+            return False
+        common = git_out("-C", str(self.repo), "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common:
+            return False
+        obj_format = git_out("-C", str(self.repo), "rev-parse", "--show-object-format") or "sha1"
+        try:
+            with tempfile.TemporaryDirectory() as scratch_dir:
+                scratch = Path(scratch_dir)
+                init_argv = ["git", "init", "--bare", "-q",
+                             *([f"--object-format={obj_format}"] if obj_format != "sha1" else []), str(scratch)]
+                if run(init_argv).returncode != 0:
+                    return False
+                (scratch / "objects/info/alternates").write_text(f"{Path(common) / 'objects'}\n", encoding="utf-8")
+                unbundle = run(["git", *REVIEW_GIT, "-C", str(scratch), "bundle", "unbundle", str(path)])
+                if unbundle.returncode != 0 or unbundle.stdout.split() != expected:
+                    return False
+                packs = list((scratch / "objects/pack").glob("*.idx"))
+                if not packs:
+                    return False
+                for idx_path in packs:
+                    shown = subprocess.run(["git", "-C", str(scratch), "show-index",
+                                            *([f"--object-format={obj_format}"] if obj_format != "sha1" else [])],
+                                           input=idx_path.read_bytes(),
+                                           capture_output=True, check=False)
+                    if shown.returncode == 0 and any(
+                            parts[1] == head for line in shown.stdout.decode("ascii", "replace").splitlines()
+                            if len(parts := line.split()) >= 2):
+                        return True
+        except OSError:
+            return False
+        return False
 
     def remove(self, verdict: Verdict) -> int:
         """Sessions, snapshot store, worktree, branch and finished terminal, then the evidence into the
@@ -1630,6 +1716,8 @@ class Pruner:
             status = run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=all"])
             if verdict.proof != "forced" and (status.returncode != 0 or status.stdout.strip()):
                 raise keep("uncommitted-changes")
+        if verdict.need_bundle:
+            self.bundle_branch(target, record, atomic=True)
         sessions = self.delete_sessions(name, tree)
         with contextlib.suppress(OSError):
             key = hashlib.sha1(str(tree).encode(), usedforsecurity=False).hexdigest()

@@ -1397,6 +1397,180 @@ def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning
     assert not (ctx["briefs"] / f"{name}.meta.json").exists()
 
 
+@pytest.mark.parametrize("damage", ["truncated", "corrupt", "wrong-pack"])
+def test_a_resumed_forced_prune_keeps_the_branch_when_its_bundle_is_truncated_or_corrupt(pruning, damage):
+    ctx = pruning
+    repo = ctx["repo"]
+    head = _git(ctx["worktrees"] / "w-ahead", "rev-parse", "HEAD")
+    other_bundle = ctx["tmp"] / "other.bundle"
+    if damage == "wrong-pack":
+        _git(repo, "bundle", "create", "-q", str(other_bundle), "refs/heads/agents/w-done",
+             f"^{json.loads((ctx['briefs'] / 'w-done.meta.json').read_text())['base']}")
+    shim = ctx["tmp"] / "git"
+    shim.write_text(KILL_AT_BRANCH_DELETE)
+    shim.chmod(0o755)
+    ctx["env"].update(KILL_PRUNE="1", REAL_GIT=shutil.which("git"))
+    killed = _prune(ctx, "--force", "w-ahead")
+    assert killed.returncode == -signal.SIGKILL
+    del ctx["env"]["KILL_PRUNE"]
+    first = _archive(ctx, "w-ahead")
+    bundle = first / "commits.bundle"
+    data = bundle.read_bytes()
+    if damage == "truncated":
+        bundle.write_bytes(data[:-40])
+    elif damage == "corrupt":
+        buf = bytearray(data)
+        buf[-10] ^= 0xFF
+        bundle.write_bytes(bytes(buf))
+    else:
+        header, _, _ = data.partition(b"\n\n")
+        _, _, other_pack = other_bundle.read_bytes().partition(b"\n\n")
+        bundle.write_bytes(header + b"\n\n" + other_pack)
+    resumed = _prune(ctx)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "worker=w-ahead pruned=no reason=archive-incomplete" in resumed.stdout.splitlines()
+    assert json.loads((first / "prune.json").read_text())["state"] == "abandoned-archive-incomplete"
+    assert _git(repo, "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+    # Once a person forces the tree-less branch, a fresh complete bundle archives the commits and frees the name.
+    forced = _prune(ctx, "--force", "w-ahead")
+    assert forced.returncode == 0, forced.stdout + forced.stderr
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in forced.stdout.splitlines())
+    second = _archive(ctx, "w-ahead")
+    assert second != first
+    _git(repo, "bundle", "verify", str(second / "commits.bundle"))
+    assert _git(repo, "branch", "--list", "agents/w-ahead") == ""
+    assert not (ctx["briefs"] / "w-ahead.meta.json").exists()
+    ctx["tasks"].write_text("ahead\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_a_forced_prune_archives_a_nested_git_repositorys_files(pruning):
+    ctx = pruning
+    tree = ctx["worktrees"] / "w-ahead"
+    sub = tree / "sub"
+    sub.mkdir()
+    _git(sub, "init", "-q")
+    (sub / "committed.txt").write_text("nested-committed\n")
+    _git(sub, "add", "committed.txt")
+    _git(sub, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "nested")
+    (sub / "unsaved.txt").write_text("nested-unsaved\n")
+    linked = tree / "linked"
+    linked.mkdir()
+    _git(linked, "init", "-q")
+    (linked / "inner.txt").write_text("gitlink-inner\n")
+    _git(linked, "add", "inner.txt")
+    _git(linked, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "linked")
+    _git(tree, "add", "linked")
+    done = _prune(ctx, "--force", "w-ahead")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in done.stdout.splitlines())
+    assert not tree.exists()
+    archive = _archive(ctx, "w-ahead")
+    with tarfile.open(archive / "untracked.tar.gz") as tar:
+        files = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+    assert files.get("sub/committed.txt") == b"nested-committed\n"
+    assert files.get("sub/unsaved.txt") == b"nested-unsaved\n"
+    assert "sub/.git/HEAD" in files
+    assert files.get("linked/inner.txt") == b"gitlink-inner\n"
+    ctx["tasks"].write_text("ahead\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_a_prune_killed_before_branch_delete_bundles_and_clears_when_gitlab_drops_the_branch(pruning):
+    ctx = pruning
+    repo, bare = ctx["repo"], ctx["bare"]
+    _git(repo, "push", "-q", str(bare), "main")
+    head = _git(ctx["worktrees"] / "w-done", "rev-parse", "HEAD")
+    shim = ctx["tmp"] / "git"
+    shim.write_text(KILL_AT_BRANCH_DELETE)
+    shim.chmod(0o755)
+    ctx["env"].update(KILL_PRUNE="1", REAL_GIT=shutil.which("git"))
+    killed = _prune(ctx)
+    assert killed.returncode == -signal.SIGKILL
+    del ctx["env"]["KILL_PRUNE"]
+    assert not (ctx["worktrees"] / "w-done").exists()
+    assert _git(repo, "rev-parse", "--verify", "refs/heads/agents/w-done") == head
+    _git(bare, "update-ref", "-d", "refs/heads/agents/w-done")
+    resumed = _prune(ctx)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in resumed.stdout.splitlines())
+    archive = _archive(ctx, "w-done")
+    assert json.loads((archive / "prune.json").read_text())["state"] == "done"
+    bundle = archive / "commits.bundle"
+    assert bundle.is_file()
+    _git(repo, "bundle", "verify", str(bundle))
+    assert _git(repo, "bundle", "list-heads", str(bundle)) == f"{head} refs/heads/agents/w-done"
+    assert _git(repo, "branch", "--list", "agents/w-done") == ""
+    assert not (ctx["briefs"] / "w-done.meta.json").exists()
+    ctx["tasks"].write_text("done\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["worktrees"] / "w-done").is_dir()
+
+
+def test_a_forced_prune_clears_a_branch_whose_worktree_is_already_gone(pruning):
+    ctx = pruning
+    repo = ctx["repo"]
+    tree = ctx["worktrees"] / "w-ahead"
+    head = _git(tree, "rev-parse", "HEAD")
+    shutil.rmtree(tree)
+    _git(repo, "worktree", "prune")
+    kept = _prune(ctx)
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    assert "worker=w-ahead pruned=no reason=not-on-its-branch" in kept.stdout.splitlines()
+    assert _git(repo, "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+    forced = _prune(ctx, "--force", "w-ahead")
+    assert forced.returncode == 0, forced.stdout + forced.stderr
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in forced.stdout.splitlines())
+    archive = _archive(ctx, "w-ahead")
+    assert json.loads((archive / "prune.json").read_text())["state"] == "done"
+    bundle = archive / "commits.bundle"
+    assert bundle.is_file()
+    assert not (archive / "forced.diff").exists() and not (archive / "untracked.tar.gz").exists()
+    _git(repo, "bundle", "verify", str(bundle))
+    assert _git(repo, "bundle", "list-heads", str(bundle)) == f"{head} refs/heads/agents/w-ahead"
+    assert _git(repo, "branch", "--list", "agents/w-ahead") == ""
+    assert not (ctx["briefs"] / "w-ahead.meta.json").exists()
+    ctx["tasks"].write_text("ahead\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["worktrees"] / "w-ahead").is_dir()
+
+
+def test_prune_abandons_a_stale_removing_record_after_the_name_starts_again(pruning):
+    ctx = pruning
+    repo = ctx["repo"]
+    # Prune w-idle, then simulate a kill right after w-idle.meta.json was unlinked before state became done.
+    first_run = _prune(ctx)
+    assert first_run.returncode == 0, first_run.stdout + first_run.stderr
+    old_archive = _archive(ctx, "w-idle")
+    old_record = json.loads((old_archive / "prune.json").read_text())
+    old_record["state"] = "removing"
+    (old_archive / "prune.json").write_text(json.dumps(old_record, sort_keys=True) + "\n")
+    # The name starts again and has uncommitted edits so later prunes keep the new worker.
+    ctx["tasks"].write_text("idle\tRestarted\n")
+    restarted = _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    assert restarted.returncode == 0, restarted.stdout + restarted.stderr
+    (ctx["worktrees"] / "w-idle/edit.txt").write_text("unsaved\n")
+    # A dry run leaves the stale removing record untouched.
+    dry = _prune(ctx, "--dry-run")
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert json.loads((old_archive / "prune.json").read_text())["state"] == "removing"
+    # A real prune keeps the new worker and abandons the stale removing record from the earlier start.
+    kept = _prune(ctx)
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    assert "worker=w-idle pruned=no reason=younger-than-7d" in kept.stdout.splitlines()
+    assert json.loads((old_archive / "prune.json").read_text())["state"] == "abandoned-superseded"
+    # The next ordinary forced prune removes the restarted worker cleanly into a new archive.
+    forced = _prune(ctx, "--force", "w-idle")
+    assert forced.returncode == 0, forced.stdout + forced.stderr
+    assert any(line.startswith("worker=w-idle pruned=yes proof=forced ") for line in forced.stdout.splitlines())
+    assert json.loads((old_archive / "prune.json").read_text())["state"] == "abandoned-superseded"
+    assert json.loads((_archive(ctx, "w-idle") / "prune.json").read_text())["state"] == "done"
+
+
 def test_a_pruned_name_starts_again_once_gitlab_no_longer_holds_its_branch(pruning):
     ctx = pruning
     repo, bare = ctx["repo"], ctx["bare"]
