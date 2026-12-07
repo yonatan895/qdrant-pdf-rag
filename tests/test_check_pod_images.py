@@ -228,11 +228,12 @@ def test_oauth_proxy_requires_its_own_container_status():
 @pytest.mark.parametrize(("role", "kind", "name", "container", "other_role"), [
     ("openobserve", "Deployment", "openobserve", "openobserve", None),
     ("openwebui", "Deployment", "rag-openwebui", "openwebui", None),
-    # These three run the agent image as their own workloads; the agent role must not find them.
+    # These four run the agent image as their own workloads; the agent role must not find them.
     ("feedback", "StatefulSet", "rag-feedback", "feedback", "agent"),
     ("splunk_gateway", "Deployment", "rag-splunk-gateway", "gateway", "agent"),
+    ("gitlab_gateway", "Deployment", "rag-gitlab-gateway", "gateway", "agent"),
     ("zos_bridge", "Deployment", "rag-mcp-ftp", "bridge", "agent"),
-], ids=["openobserve", "openwebui", "feedback", "splunk_gateway", "zos_bridge"])
+], ids=["openobserve", "openwebui", "feedback", "splunk_gateway", "gitlab_gateway", "zos_bridge"])
 def test_role_is_bound_to_its_own_workload_and_container(role, kind, name, container, other_role):
     document = rollout(kind, name=name, container=container)
     assert check(document, role=role) == []

@@ -66,6 +66,12 @@ ALLOWED = {
     ('v1', 'Service', 'rag-splunk-gateway'),
     ('v1', 'ConfigMap', 'rag-splunk-gateway'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-splunk-gateway'),
+    # GitLab gateway (ADR-0014), default off; likewise disabled-cleanup entries:
+    # GITLAB_GATEWAY_ENABLED=false lets the release prune them.
+    ('apps/v1', 'Deployment', 'rag-gitlab-gateway'),
+    ('v1', 'Service', 'rag-gitlab-gateway'),
+    ('v1', 'ConfigMap', 'rag-gitlab-gateway'),
+    ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-gitlab-gateway'),
     # Read-only z/OS FTP bridge (ADR-0012), default off. Likewise none is a
     # disabled-cleanup entry (the ConfigMap exists in ftps mode only).
     ('apps/v1', 'Deployment', 'rag-mcp-ftp'),

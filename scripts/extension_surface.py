@@ -38,8 +38,10 @@ MAP_VALUES = Path("scripts/airgap/map_values.py")
 ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
 IDP_CA = Path("tests/fixtures/extension-surface-idp-ca.pem")  # A loadable certificate; no key exists.
 SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")
+GITLAB_CONFIG = Path("tests/fixtures/extension-surface-gitlab-gateway.json")
 INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Taskfile.yml"),
-          Path("taskfiles"), ADR_DIR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, RELEASE_NOTES, SNAPSHOT)
+          Path("taskfiles"), ADR_DIR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, GITLAB_CONFIG,
+          RELEASE_NOTES, SNAPSHOT)
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")
 REFRESH = ".venv/bin/python scripts/extension_surface.py --write"
@@ -81,6 +83,10 @@ MAXIMAL_INPUT = {
     "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_SECRET": "splunk",
     "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089",
     "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "192.0.2.20/32", "SPLUNK_GATEWAY_IDP_EGRESS_PORT": "443",
+    "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_SECRET": "gitlab",
+    "GITLAB_GATEWAY_APPROVED_ROLES": "users,admins",
+    "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.40/32", "GITLAB_GATEWAY_EGRESS_PORT": "443",
+    "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "192.0.2.20/32", "GITLAB_GATEWAY_IDP_EGRESS_PORT": "443",
     "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "TEAM_MODEL_EGRESS_PORT": "443",
     "TEAM_TOOLS_GROUP_ID": "00000000-0000-4000-8000-000000000000",
     "LLM_BASE_URL": "http://llm.example.invalid/v1", "LLM_MODEL_REASONING": "reasoner",
@@ -106,7 +112,7 @@ MAXIMAL_INPUT = {
     "QDRANT_REPLICATION_FACTOR": "1", "QDRANT_WRITE_CONSISTENCY_FACTOR": "1",
     "QDRANT_DATA_SIZE": "1Gi", "QDRANT_SNAPSHOT_SIZE": "1Gi",
     **{f"{prefix}_{res}_{kind}": ("1" if res == "CPU" else "1Gi")
-       for prefix in ("QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
+       for prefix in ("QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
     **{f"IMAGE_DIGEST_{role}": _DIGEST
        for role in ("AGENT", "INGEST", "OAUTH_PROXY", "OPENWEBUI", "OPENWEBUI_PROXY")},
 }
@@ -264,6 +270,9 @@ def chart_values(root: Path) -> list[str]:
                        # The Splunk gateway's site files: a synthetic config and a loadable CA.
                        "SPLUNK_GATEWAY_CONFIG_FILE": str(root / SPLUNK_CONFIG),
                        "SPLUNK_GATEWAY_CA_FILE": str(root / IDP_CA),
+                       # The GitLab gateway's, likewise.
+                       "GITLAB_GATEWAY_CONFIG_FILE": str(root / GITLAB_CONFIG),
+                       "GITLAB_GATEWAY_CA_FILE": str(root / IDP_CA),
                        # The z/OS bridge's site CA: the same loadable certificate.
                        "ZOS_FTP_CA_FILE": str(root / IDP_CA)}
         retired = retired_keys(root)
