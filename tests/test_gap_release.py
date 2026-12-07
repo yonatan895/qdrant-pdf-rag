@@ -146,12 +146,13 @@ def keypairs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 
 
 def _build_fixture(
-    tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False
+    tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False,
+    base_files: dict[str, bytes] | None = None,
 ) -> dict[str, Path | str]:
     """An upstream base bundle and a GitLab fork remote tagged gap-release-1 on a gap merge.
 
     factory_images: base app archives have the factory's COPY src/ and scripts/ layers,
-    so layer replacement can run."""
+    so layer replacement can run. base_files: more files of the base upstream commit."""
     remote = tmp_path / "gitlab-remote"
     remote.mkdir()
     _git(remote, "init", "-b", "main")
@@ -167,6 +168,9 @@ def _build_fixture(
     (remote / "src").mkdir(exist_ok=True)
     (remote / "src/app.py").write_text("X = 1\n", encoding="utf-8")
     (remote / "requirements.lock.txt").write_text("pkg==1.0\n", encoding="utf-8")
+    for rel, data in (base_files or {}).items():
+        (remote / rel).parent.mkdir(parents=True, exist_ok=True)
+        (remote / rel).write_bytes(data)
     _git(remote, "add", ".")
     _git(remote, "commit", "-m", "Upstream release 1")
     base_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
@@ -930,14 +934,14 @@ def test_vendored_subchart_in_candidate_is_refused_by_pack_and_by_verify(
     assert str(exc.value) == allowlist.REFUSAL_MESSAGE
 
 
-def _installed_release(root: Path, up_priv: Path) -> Path:
+def _installed_release(root: Path, up_priv: Path, extra: tuple[str, ...] = ()) -> Path:
     """A verified signed release workspace as bootstrap leaves it: a git checkout
     of the release scripts whose HEAD equals the signed dist/MANIFEST.txt sha."""
     from tests.helpers_airgap import write_signed_manifest
 
     for rel in ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py", "scripts/gap/release.sh",
                 "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
-                "scripts/gap/image_layers.py"):
+                "scripts/gap/image_layers.py", *extra):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, root / rel)
     _git(root, "init", "-q", "-b", "main")

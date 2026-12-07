@@ -408,6 +408,67 @@ Bootstrap refuses a bundle that declares `origin: gap` unless
 `SNEAKERNET_GAP_TRUSTED_PUB` is set (never trust on first use), and every
 guard refuses gap fields on an `origin: upstream` MANIFEST.
 
+## Release driver
+
+[`scripts/gap/release_driver.py`](../../scripts/gap/release_driver.py) runs
+steps 2, 4, 5, 7 and 8 in order by starting the commands above, unchanged. A
+step's refusal reaches you with that step's exit code and message; the driver
+has no flag or variable that skips or weakens one. It signs nothing and takes
+no key or credential. Like every release tool it runs from the installed
+release, so a change to it takes effect one release later.
+
+```sh
+python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-only GitLab URL> \
+  --base-bundle /work/<base>/qdrant-pdf-rag-<base sha>.tar --work-dir /work/gap-release/gap-release-<n> \
+  --rehearsal-dir <empty directory> --promote-dir <another empty directory> \
+  --rehearsal-namespace <ns> --prod-namespace <live ns> \
+  --rehearsal-registry <rehearsal INTERNAL_REGISTRY> --prod-registry <live INTERNAL_REGISTRY> \
+  --kube-context <the rehearsal cluster's context name>
+```
+
+- **Stops** (exit 0; the stop is the last line printed).
+  `STOP signature-needed` follows pack: sign as in step 3 and copy
+  `SHA256SUMS.sig` into the work directory. `STOP promote-needed` follows the
+  rehearsal pipeline and the bootstrap of the promotion workspace in
+  `--promote-dir`: run the go-live checks, empty the rehearsal namespace,
+  merge the record, obtain the sign-off, and put the live settings in the
+  promotion workspace's `airgap.env`. Promotion runs only when the command
+  line also carries `--promote <release identity from the record>`; the
+  stages check that identity as in step 8, and the state file alone never
+  promotes. The run ends with `PROMOTED <sha> <identity>`.
+- **Sessions.** Log out before the first run (pack refuses a cluster or
+  registry session). Log in to the rehearsal cluster before the run that
+  follows the signature, and to the live cluster before the promotion run.
+- **Resume.** Rerun the same command line.
+  `<work-dir>/release-driver.state.json` records a step once its command
+  exited 0 and left what its step above states. A recorded step is not
+  repeated, except `verify`: it only reads, and it runs again in every run
+  that executes bundle code. A step that failed or was interrupted runs
+  again. After the rehearsal bootstrap, `rehearse-check` refuses until the
+  rehearsal workspace's `airgap.env` holds the rehearsal settings: fill it
+  and rerun. The two directories must be absent or empty before their
+  bootstrap; the driver never deletes or reuses a workspace. Keep the
+  rehearsal workspace until `STOP promote-needed`: before that, a recorded
+  workspace that is gone is refused. `--promote-dir` becomes the live
+  workspace of step 8 (the promotion record names its path, and a rollback
+  to this release runs from it), so choose where it will stay.
+- **Refused state** (one fixed `STOP:` line, before any step): a state file
+  from another tag or another base bundle, one whose checksum does not match
+  (edited by hand or torn), and one whose recorded step no longer matches the
+  work directory or its workspace. The driver never repairs a state file:
+  move it aside and rerun with two new empty directories (after the
+  rehearsal teardown, when the rehearsal had begun); each step then
+  converges or refuses by its own rule. The file is a progress record, not
+  an attestation: whoever can write `/work` can write it, so the stage
+  guards and the record still decide.
+- **Gate table.** At each stop and after a failed step it prints the rows of
+  the [record template](../gap-release-record.md), ready to paste. It writes
+  `PASS` for four rows only (verify, the rehearsal bootstrap, the gateway
+  probe, the promotion identity), `FAIL` when verify, the rehearsal bootstrap
+  or the rehearsal pipeline failed, and `NOT RUN` for everything else;
+  `INHERITED` and `WAIVED` are a person's to write. It does not check the
+  layer-replacement prerequisites below.
+
 ## Not yet in the pipeline
 
 - For layer replacement: the registry round trip has run only by hand
@@ -415,6 +476,8 @@ guard refuses gap fields on an `origin: upstream` MANIFEST.
   and a Kind lane that rehearses a gap bundle with a visible `src/` change
   are deferred until the first gap release that replaces a layer and are
   **required before that release is promoted**.
-- The generated gate table, the upstream-after-gap check (D8: record-only
+- Gate-table rows other than the four the [release driver](#release-driver)
+  fills, the upstream-after-gap check (D8: record-only
   until the first upstream import after a gap release), the promotion
-  attestation (D9) and a Kind lane that rehearses a gap bundle.
+  attestation (D9) and a Kind lane that rehearses a gap bundle. The driver's
+  cluster steps have run only against test stand-ins.
