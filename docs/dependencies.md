@@ -187,6 +187,21 @@ over 512 characters, which now starts a new root. The SDK release also adds a
 default limit of 2000 label combinations per metric
 ([observability](observability.md#inbound-trace-context)).
 
+## filelock
+
+`filelock` is transitive only: `huggingface_hub` requires `filelock>=3.10.0`,
+and no module of this repository imports it. The runtime and dev profiles pin
+`filelock==4.3.3`; the build profile does not carry it. No other pin moved and
+no package was added: 4.3.3 declares no dependencies, and its declared licence
+(MIT) and licence-file digest equal those of 4.2.1. On 2026-12-07 the GitHub
+Advisory Database and PyPI listed 30 advisories against 4.2.1 (5 medium, 25
+low; 29 first patched in 4.3.0, one in 4.2.12) and none against 4.3.0 through
+4.3.3; advisory status is evidence, not an approval. In clean runtime
+environments installed offline from the 4.2.1 and the 4.3.3 lock, loading the
+bundled BM25 sparse model with connections blocked acquired no file lock and
+attempted no connection under either version. The same instrumentation counted
+a direct `FileLock` and huggingface_hub's `WeakFileLock` in both.
+
 ## Reproduce, refresh and roll back
 
 Generation uses the existing pip 26.2.2 report format, not a new package manager.

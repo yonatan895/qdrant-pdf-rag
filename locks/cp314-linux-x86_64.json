@@ -79,10 +79,10 @@
       "wheel": "fastembed-0.9.1-py3-none-any.whl"
     },
     "filelock": {
-      "sha256": "7be2662e9e826b9bba28afc0f843a123280d799a2ea44bb5d35ccec67905ae44",
-      "url": "https://files.pythonhosted.org/packages/28/00/db89d339bc4ecdc8087fa7b8607ba22ffc27bf96286f340c9620bea428b3/filelock-4.2.1-py3-none-any.whl",
-      "version": "4.2.1",
-      "wheel": "filelock-4.2.1-py3-none-any.whl"
+      "sha256": "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3",
+      "url": "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl",
+      "version": "4.3.3",
+      "wheel": "filelock-4.3.3-py3-none-any.whl"
     },
     "flatbuffers": {
       "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
@@ -603,7 +603,7 @@
         "wheel"
       ],
       "requirements": "requirements.dev.lock.txt",
-      "sha256": "fcafa5022367c482e250fcc11e82bb4350ddd058952cc0eb91d68db08b74c575"
+      "sha256": "d48d2a7af3f4d100d7049b3544386c7a97de6258d1b1d970b2fa94614c46b1ad"
     },
     "runtime": {
       "packages": [
@@ -675,7 +675,7 @@
         "uvicorn"
       ],
       "requirements": "requirements.lock.txt",
-      "sha256": "e52bd70beeed8e9bd8f0ea2449b62576f3dd77bef251f38208839c0dc009a3b1"
+      "sha256": "42b2e199c57c41ff8eba9de54e634cf01559d08a73e76a73a7d993132075ab65"
     }
   },
   "resolver": {

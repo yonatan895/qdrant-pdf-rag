@@ -3547,11 +3547,11 @@
       ],
       "license_spdx": "MIT",
       "name": "filelock",
-      "sha256": "7be2662e9e826b9bba28afc0f843a123280d799a2ea44bb5d35ccec67905ae44",
+      "sha256": "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3",
       "spdx_basis": "declared-expression",
       "status": "declared",
-      "version": "4.2.1",
-      "wheel": "filelock-4.2.1-py3-none-any.whl"
+      "version": "4.3.3",
+      "wheel": "filelock-4.3.3-py3-none-any.whl"
     },
     {
       "approval_ref": "gh:yonatan895/qdrant-pdf-rag#376 maintainer decisions comment 2026-10-23",
