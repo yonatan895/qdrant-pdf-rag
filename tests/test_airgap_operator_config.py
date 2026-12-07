@@ -647,7 +647,8 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
         "LLM_MODEL_REASONING": "reasoner", "GATEWAY_BASE_URL": "https://llm.example.test/v1",
         "GATEWAY_API_KEY_SECRET": "gw-keys",
-        # Bearer mode is accepted with the team group's grant (ADR-0014 D4 guard (b), second form).
+        # Bearer mode with the team group's grant (ADR-0014 D4 guard (b), second form); no admin
+        # role is set here, so there is none to approve.
         "TEAM_TOOLS_GROUP_ID": "0f8fad5b-d9cb-469f-a165-70867728950e",
     }
     with_splunk = {
@@ -663,9 +664,10 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
     assert team_errors({"OPENWEBUI_ENABLED": "false"}) == []
     assert team_errors(enabled) == []
     assert team_errors(with_splunk) == []
-    # ADR-0014 D4 guard (b): bearer mode without the team group needs every sign-in and admin
-    # role approved; oidc mode and a gateway that is off are not subject to it.
-    guard_b = "must name the team group (ADR-0014 D4 guard (b)); role names are not shown"
+    # ADR-0014 D4 guard (b) as enforced: bearer mode needs every admin role approved, and every
+    # sign-in role too without the team group; oidc mode and a gateway that is off are not
+    # subject to it.
+    guard_b = "unless TEAM_TOOLS_GROUP_ID names the team group (ADR-0014 D4 guard (b)); role names are not shown"
     sign_in = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-team", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-leads"}
     for base in (enabled, with_splunk):
         no_group = {**base, **sign_in, "TEAM_TOOLS_GROUP_ID": ""}
@@ -675,8 +677,15 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
             assert any(guard_b in e for e in errors), (chosen, errors)
             assert not any("zq-" in e for e in errors), errors
         assert team_errors({**no_group, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-leads,zq-team"}) == []
-        assert team_errors({**base, **sign_in}) == []
+        # With the team group, the admin role still has to be approved; the sign-in role does not.
+        for chosen in ({}, {"GITLAB_GATEWAY_APPROVED_ROLES": "zq-team"}, {"GITLAB_GATEWAY_APPROVED_ROLES": "ZQ-LEADS"},
+                       {"ZOS_READ_APPROVED_ROLES": "zq-team,zq-leads"}):
+            errors = team_errors({**base, **sign_in, **chosen})
+            assert any(guard_b in e for e in errors), (chosen, errors)
+            assert not any("zq-" in e or "ZQ-" in e or "0f8fad5b" in e for e in errors), errors
+        assert team_errors({**base, **sign_in, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-leads"}) == []
         assert team_errors({**no_group, "GITLAB_GATEWAY_ENABLED": "false"}) == []
+        assert team_errors({**base, **sign_in, "GITLAB_GATEWAY_ENABLED": "false"}) == []
     assert any("GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names" in e
                for e in team_errors({"GITLAB_GATEWAY_APPROVED_ROLES": "zq-team, zq-leads"}))
     for base in (enabled, with_splunk):

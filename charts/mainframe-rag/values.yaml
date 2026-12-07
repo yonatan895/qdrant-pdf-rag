@@ -265,9 +265,9 @@ teamTools:
     # Operator Secret: gitlab-token; bearer-secret (bearer mode); optional
     # token-exchange-client-secret (oidc mode).
     secretName: ""
-    # Bearer mode (ADR-0014 D4 guard (b)): refused at render unless groupId above
-    # names the team group, or every Open WebUI sign-in and admin role is listed
-    # here (exact names).
+    # Bearer mode (ADR-0014 D4 guard (b)): refused at render unless every Open
+    # WebUI admin role is listed here (exact names) and, unless groupId above
+    # names the team group, every sign-in role as well.
     approvedRoles: []
     # Gateway config JSON (base_url, allowed_groups, allowed_projects, limits).
     config: ""

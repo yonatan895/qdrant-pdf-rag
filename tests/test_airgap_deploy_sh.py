@@ -3778,9 +3778,9 @@ GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 
 def _gitlab_env(tree, *, auth=None, splunk=False, **env):
-    """An enabled bearer-mode GitLab gateway granted to the team group (ADR-0014 D4 guard (b),
-    second form; the fake cluster answers every bearer-secret read with SPLUNK_BEARER_B64);
-    with `splunk`, the Splunk gateway is on too."""
+    """An enabled bearer-mode GitLab gateway granted to the team group with the admin role
+    approved (ADR-0014 D4 guard (b), second form; the fake cluster answers every bearer-secret
+    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too."""
     root = tree[0]
     config = root / "site-gitlab-gateway.json"
     doc = {"gateway": "gitlab", "backend": {
@@ -3798,7 +3798,8 @@ def _gitlab_env(tree, *, auth=None, splunk=False, **env):
     selected.update({
         "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
-        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP, **env,
+        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
+        "GITLAB_GATEWAY_APPROVED_ROLES": "docs-admins", **env,
     })
     return tuple(selected.items())
 
@@ -3908,11 +3909,15 @@ def test_invalid_gitlab_gateway_selection_fails_before_any_mutation(tree, env, m
     assert "upgrade" not in _helm_log(tree)
 
 
-_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: either every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
-                   "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in GITLAB_GATEWAY_APPROVED_ROLES, or TEAM_TOOLS_GROUP_ID "
-                   "must name the team group (ADR-0014 D4 guard (b)); role names are not shown")
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
+                   "listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
+                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0014 D4 guard (b)); role names are not shown")
 # People outside the team sign in, and an admin role is not a team role.
 _GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_GITLAB_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+# No team group and no approved list (the fixture sets both).
+_GITLAB_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": "", "GITLAB_GATEWAY_APPROVED_ROLES": ""}
 
 
 @pytest.mark.parametrize("env", [
@@ -3924,7 +3929,7 @@ _GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OP
 def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_fails_before_any_mutation(tree, env):
     """ADR-0014 D4 guard (b): refused before the release changes, alone and beside the Splunk gateway."""
     for splunk in (False, True):
-        r = _gitlab_deploy(tree, splunk=splunk, TEAM_TOOLS_GROUP_ID="", **env)
+        r = _gitlab_deploy(tree, splunk=splunk, **{**_GITLAB_NO_GROUP, **env})
         assert r.returncode != 0
         assert _GITLAB_GUARD_B in r.stderr
         for role in ("staff", "docs-admins", "zq-"):
@@ -3932,9 +3937,52 @@ def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_fails_befor
         assert "upgrade" not in _helm_log(tree)
 
 
+@pytest.mark.parametrize("env", [
+    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
+    {**_GITLAB_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+     "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
+        "sign-in-role-approved-admin-role-not", "second-admin-role-not-approved"])
+def test_gitlab_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
+        tree, env):
+    """With the team group set, an Open WebUI admin still reaches the tools without a grant:
+    refused before the release changes, alone and beside the Splunk gateway, showing no role
+    and no group id."""
+    for splunk in (False, True):
+        r = _gitlab_deploy(tree, splunk=splunk, **env)
+        assert r.returncode != 0
+        assert _GITLAB_GUARD_B in r.stderr
+        for shown in ("staff", "docs-admins", "zq-", GITLAB_TEAM_GROUP, GITLAB_TEAM_GROUP[:8]):
+            assert shown not in r.stderr
+        log = _helm_log(tree).split()
+        for verb in ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
+                     "annotate", "label", "scale", "rollout", "set"):
+            assert verb not in log, verb
+        for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml"):
+            assert not (tree[0] / "dist" / name).exists(), name
+
+
+def test_a_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
+    """Lifecycle: after an accepted deploy, the refused one leaves the release alone, and the
+    next ordinary deploy with the admin role approved upgrades again."""
+    first = _gitlab_deploy(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert first.returncode == 0, first.stderr
+    upgrades = _helm_log(tree).split().count("upgrade")
+    assert upgrades
+    refused = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert refused.returncode != 0 and _GITLAB_GUARD_B in refused.stderr
+    assert _helm_log(tree).split().count("upgrade") == upgrades
+    again = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN, GITLAB_GATEWAY_APPROVED_ROLES="zq-it-admins")
+    assert again.returncode == 0, again.stderr
+    assert _helm_log(tree).split().count("upgrade") > upgrades
+
+
 def test_gitlab_bearer_mode_deploys_under_each_form_of_the_guard(tree):
-    """Second form: the team group is the only grant, whoever signs in. First form: only approved
-    team roles sign in, and without a group the tool server stays admin-only."""
+    """Second form: the team group is the only grant and every admin role is approved, whoever
+    signs in. First form: only approved team roles sign in, and without a group the tool server
+    stays admin-only."""
     def tool_server_grants():
         docs = [d for d in yaml.safe_load_all((tree[0] / "dist" / "agent-rendered.yaml").read_text()) if d]
         (owui,) = [d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-openwebui")]
@@ -3943,7 +3991,7 @@ def test_gitlab_bearer_mode_deploys_under_each_form_of_the_guard(tree):
         return {c["info"]["id"]: c["config"]["access_grants"]
                 for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
 
-    group = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN)
+    group = _gitlab_deploy(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
     assert group.returncode == 0, group.stderr
     assert tool_server_grants() == {"gitlab": [
         {"principal_type": "group", "principal_id": GITLAB_TEAM_GROUP, "permission": "read"}]}
@@ -3955,7 +4003,7 @@ def test_gitlab_bearer_mode_deploys_under_each_form_of_the_guard(tree):
 def test_gitlab_oidc_mode_deploys_without_approved_roles_or_a_group(tree):
     r = _gitlab_deploy(tree, auth={"allowed_groups": ["gitlab-users"]}, GITLAB_GATEWAY_AUTH_MODE="oidc",
                        GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="",
-                       TEAM_TOOLS_GROUP_ID="", **_GITLAB_WIDER_SIGN_IN)
+                       **_GITLAB_NO_GROUP, **_GITLAB_WIDER_SIGN_IN)
     assert r.returncode == 0, r.stderr
     assert "oidc mode" in r.stdout
 

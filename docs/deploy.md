@@ -3189,8 +3189,9 @@ fixed messages that name keys, never values:
   `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` (`E_TEAM_MODEL_KEY`).
 - Chart layer (direct `helm template/upgrade`): the same checks on `teamTools.gitlab.*` and
   the shared Team model values, except the job-log rule; an empty or null port is refused.
-- Both layers, bearer mode only: a configuration that establishes neither form of
-  ADR-0014 D4 guard (b) (caller mode, below). `airgap:validate`, `airgap:config check`,
+- Both layers, bearer mode only: a configuration that does not meet ADR-0014 D4 guard (b)
+  as enforced here (caller mode, below): an admin role that is not approved, or neither
+  form established. `airgap:validate`, `airgap:config check`,
   `map_values.py` and so `airgap:deploy` refuse it before any cluster change
   (`model_config.team_tools_config`); the chart repeats the refusal for a direct `helm`
   render (`mainframe-rag.gitlabGatewayEnabled`). The message names the keys, never a
@@ -3204,29 +3205,39 @@ configuration's `auth` audience naming this gateway. In bearer mode the gateway 
 user, so ADR-0014 D4's two guards decide who reaches the team token, and this gateway's
 validate, deploy and render enforce both:
 - Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
-- Guard (b): bearer mode is refused unless one of its two forms holds.
-  - *Only team members sign in.* Every value of `OPENWEBUI_OIDC_ALLOWED_ROLES` and
+- Guard (b): bearer mode is refused unless every admin role is an approved team role and
+  one of the guard's two forms holds.
+  - *Every admin role is a team role, in both forms.* Every value of
     `OPENWEBUI_OIDC_ADMIN_ROLES` is listed in `GITLAB_GATEWAY_APPROVED_ROLES`
-    (`teamTools.gitlab.approvedRoles`; comma-separated, exact names). Admin roles count,
-    because an admin role alone signs a user in. A site satisfies it by listing a role
-    there after the E4 premise review (step 1) has confirmed that every holder is a team
-    member. A role approved for z/OS reads (`ZOS_READ_APPROVED_ROLES`) does not count:
-    that approval rests on another premise.
-  - *Other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID` (`teamTools.groupId`) is set,
-    so the only grant on each tool-server entry is that one group, never everyone. A site
-    satisfies it with steps 6 and 9: the id is the team group's, and the Team model is
-    granted to the same group only. This form is weaker: Open WebUI is then the only
-    control in front of GitLab, and an admin can widen either grant. The grant adds the
-    group and does not remove Open WebUI admins, who reach a tool server without one (an
-    entry with no grant is admin-only), so every holder of an admin role must be a team
-    member as well: a site record, which nothing here checks. It is the pilot posture.
+    (`teamTools.gitlab.approvedRoles`; comma-separated, exact names). An Open WebUI admin
+    reaches a tool server and the Team model whatever is granted: an entry with no grant
+    is admin-only, and a grant to the team group adds the group without removing admins.
+    An admin role held outside the team would therefore read GitLab through the team
+    token. Under the second form this is stricter than ADR-0014 D4's own words
+    (maintainer, 2026-12-07).
+  - *First form: only team members sign in.* `TEAM_TOOLS_GROUP_ID` is empty, and every
+    value of `OPENWEBUI_OIDC_ALLOWED_ROLES` is listed in `GITLAB_GATEWAY_APPROVED_ROLES`
+    as well. The tool servers stay admin-only.
+  - *Second form: other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID`
+    (`teamTools.groupId`) is set, so the only grant on each tool-server entry is that one
+    group, never everyone; the sign-in roles may then be wider than the team and need not
+    be listed. A site satisfies it with steps 6 and 9: the id is the team group's, and
+    the Team model is granted to the same group only. This form is weaker: Open WebUI is
+    then the only control in front of GitLab, and an admin can widen either grant. It is
+    the pilot posture.
 
-  Refused: bearer mode with `TEAM_TOOLS_GROUP_ID` empty and a sign-in or admin role
-  that is not in `GITLAB_GATEWAY_APPROVED_ROLES` (an empty list approves nothing):
-  neither form is then established. What the refusal cannot see stays a site record:
-  that the group id is the team group's, who is in it, the Team model's own grant
-  (step 9) and, under the second form, that every admin-role holder is a team member.
-  oidc mode and a gateway that is off are not subject to guard (b).
+  A site lists a role in `GITLAB_GATEWAY_APPROVED_ROLES` after the E4 premise review
+  (step 1) has confirmed that every holder is a team member. A role approved for z/OS
+  reads (`ZOS_READ_APPROVED_ROLES`) does not count: that approval rests on another
+  premise.
+
+  Refused: bearer mode with an admin role that is not in `GITLAB_GATEWAY_APPROVED_ROLES`
+  (an empty list approves nothing), whether or not `TEAM_TOOLS_GROUP_ID` is set; and,
+  with `TEAM_TOOLS_GROUP_ID` empty, a sign-in role that is not in the list. What the
+  refusal cannot see stays a site record: that the listed roles are team roles (every
+  holder a team member), that the group id is the team group's and who is in it, and the
+  Team model's own grant, which is set in Open WebUI (step 9) and not rendered. oidc mode
+  and a gateway that is off are not subject to guard (b).
 
 **Site procedure.** Step 1 needs the GitLab group owner, steps 2 and 3 the platform team.
 1. **GitLab side (group owner).**
@@ -3271,8 +3282,9 @@ validate, deploy and render enforce both:
    `GITLAB_GATEWAY_CONFIG_FILE` to its path.
 6. **Open WebUI group.** The team group of Splunk's step 6; `TEAM_TOOLS_GROUP_ID` is
    shared by both gateways. Empty leaves the tool servers admin-only, which bearer mode
-   accepts only when every sign-in and admin role is in `GITLAB_GATEWAY_APPROVED_ROLES`
-   (guard (b), caller mode above).
+   accepts only when every sign-in and admin role is in `GITLAB_GATEWAY_APPROVED_ROLES`;
+   with the group set, bearer mode still needs every admin role there (guard (b), caller
+   mode above).
 7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE=bearer`
    (B1, the pilot; unset means `oidc`) or `oidc`, then run
    `sh scripts/tools/run-task.sh airgap:validate` and
@@ -3314,11 +3326,11 @@ validate, deploy and render enforce both:
    the model's tools are `server:mcp:splunk` and `server:mcp:gitlab`. Verify who sees the
    tool as there, with `server:mcp:gitlab` in place of (or beside) `server:mcp:splunk`.
    ADR-0014 D4 guard (b) in bearer mode (caller mode above): validate, deploy and the
-   chart have already refused a configuration with neither form. With
-   `TEAM_TOOLS_GROUP_ID` set, this step completes the second form: grant the Team model
-   to that group only, never to everyone, and check both tool-server entries as above.
-   With `GITLAB_GATEWAY_APPROVED_ROLES` instead, only team roles sign in. Record which
-   form holds.
+   chart have already refused an admin role that is not approved, and a configuration
+   with neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second
+   form: grant the Team model to that group only, never to everyone, and check both
+   tool-server entries as above. With the group empty, only approved team roles sign in.
+   Record which form holds.
 10. **Rollback.** Set `GITLAB_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the four gateway objects and Open WebUI loses the GitLab tool server; the
     Splunk gateway, when on, and the Docs models are unaffected. Remove the tool from the

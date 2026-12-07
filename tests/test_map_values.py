@@ -2289,9 +2289,9 @@ def _gitlab_doc(**top) -> dict:
 
 def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca: str | bytes | None = None,
                 splunk: bool = False, **env) -> tuple[Path, Path]:
-    """Open WebUI on plus an enabled bearer-mode GitLab gateway granted to the team group
-    (ADR-0014 D4 guard (b), second form), and the Splunk one when `splunk`; env overrides
-    (None unsets)."""
+    """Open WebUI on plus an enabled bearer-mode GitLab gateway granted to the team group, with
+    the admin role approved (ADR-0014 D4 guard (b), second form), and the Splunk one when
+    `splunk`; env overrides (None unsets)."""
     if splunk:
         _splunk_env(monkeypatch, tmp_path)
     else:
@@ -2308,7 +2308,8 @@ def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
         "GITLAB_GATEWAY_CA_FILE": str(ca_file), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
         "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
         "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
-        "TEAM_TOOLS_GROUP_ID": TEAM_GROUP, **env,
+        "TEAM_TOOLS_GROUP_ID": TEAM_GROUP,
+        "GITLAB_GATEWAY_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"], **env,
     }
     for key, value in selected.items():
         if value is None:
@@ -2364,6 +2365,7 @@ def test_gitlab_gateway_alone_emits_the_exact_block(monkeypatch, mapper_env, tmp
             "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
             "idpEgress": {"cidrs": [], "port": 443},
             "resources": _GITLAB_RESOURCES,
+            "approvedRoles": [OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]],
         },
     }
     assert values["models"]["reasoning"]["model"] == "reasoner"
@@ -2464,17 +2466,22 @@ def test_gitlab_gateway_refusals_are_fixed_and_write_nothing(monkeypatch, mapper
             assert value not in r.stderr, value
 
 
-# ADR-0014 D4 guard (b): in bearer mode the gateway knows no user, so the configuration is
-# accepted only when every sign-in and admin role is an approved team role (the z/OS role
-# guard's rule) or the tool servers are granted to the team group.
-_GL_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: either every role in "
-               "OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES must be listed in "
-               "GITLAB_GATEWAY_APPROVED_ROLES, or TEAM_TOOLS_GROUP_ID must name the team group "
+# ADR-0014 D4 guard (b) as enforced: in bearer mode the gateway knows no user. Every admin role
+# is an approved team role, because an Open WebUI admin reaches the tools whatever is granted;
+# every sign-in role is one too (the z/OS role guard's rule) unless the tool servers are
+# granted to the team group.
+_GL_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
+               "must be listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in "
+               "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
                "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
-               "review, set the team group id, or keep GITLAB_GATEWAY_ENABLED=false")
+               "review, or keep GITLAB_GATEWAY_ENABLED=false")
 _GL_TEAM_ROLES = ",".join([OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"], OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]])
 # People outside the team sign in, and an admin role is not a team role.
 _GL_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_GL_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+# No team group and no approved list (the fixture sets both).
+_GL_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": None, "GITLAB_GATEWAY_APPROVED_ROLES": None}
 _GL_GUARD_B_REFUSED = [
     ("nothing-approved", {}),
     ("wider-sign-in", _GL_WIDER_SIGN_IN),
@@ -2491,7 +2498,7 @@ _GL_GUARD_B_REFUSED = [
 
 @pytest.mark.parametrize("env", [e for _, e in _GL_GUARD_B_REFUSED], ids=[i for i, _ in _GL_GUARD_B_REFUSED])
 def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_is_refused(monkeypatch, mapper_env, tmp_path, env):
-    _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=None, **env)
+    _gitlab_env(monkeypatch, tmp_path, **{**_GL_NO_GROUP, **env})
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
     assert _GL_GUARD_B in r.stderr
@@ -2499,12 +2506,78 @@ def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_is_refused(
         assert role not in r.stderr
 
 
-def test_gitlab_bearer_mode_with_the_team_group_is_accepted_whoever_signs_in(monkeypatch, mapper_env, tmp_path):
-    """Second form: the tool-server grant is the team group, never everyone."""
-    _gitlab_env(monkeypatch, tmp_path, **_GL_WIDER_SIGN_IN)
-    team = mapped(mapper_env)["teamTools"]
+_GL_APPROVED = "GITLAB_GATEWAY_APPROVED_ROLES"
+# The team group is set: an Open WebUI admin still reaches the tool server and the Team model
+# without a grant, so an admin role that is not an approved team role is refused. The match
+# is the exact name, as Open WebUI compares role names.
+_GL_GROUP_REFUSED = [
+    ("wider-sign-in-and-admin-nothing-approved", {**_GL_WIDER_SIGN_IN, _GL_APPROVED: None}),
+    ("stock-roles-nothing-approved", {_GL_APPROVED: None}),
+    ("empty-list", {**_GL_TEAM_ADMINS, _GL_APPROVED: ""}),
+    ("sign-in-role-approved-admin-role-not", {**_GL_WIDER_SIGN_IN, _GL_APPROVED: "zq-all-employees"}),
+    ("approved-in-another-case", {**_GL_TEAM_ADMINS, _GL_APPROVED: "ZQ-TEAM-LEADS"}),
+    ("admin-role-in-another-case", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "ZQ-TEAM-LEADS",
+                                    _GL_APPROVED: "zq-team-leads"}),
+    ("admin-role-is-a-prefix-of-the-approved", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team",
+                                                _GL_APPROVED: "zq-team-leads"}),
+    ("approved-is-a-prefix-of-the-admin-role", {**_GL_TEAM_ADMINS, _GL_APPROVED: "zq-team"}),
+    ("second-admin-role-not-approved", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+                                        _GL_APPROVED: "zq-team-leads"}),
+    ("first-admin-role-not-approved", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins,zq-team-leads",
+                                       _GL_APPROVED: "zq-team-leads"}),
+    ("approved-for-zos-reads-only", {**_GL_TEAM_ADMINS, _GL_APPROVED: None,
+                                     "ZOS_READ_APPROVED_ROLES": "zq-all-employees,zq-team-leads"}),
+]
+
+
+@pytest.mark.parametrize("env", [e for _, e in _GL_GROUP_REFUSED], ids=[i for i, _ in _GL_GROUP_REFUSED])
+def test_gitlab_bearer_mode_with_the_team_group_is_refused_while_an_admin_role_is_not_approved(
+        monkeypatch, mapper_env, tmp_path, env):
+    """Second form, alone and beside the Splunk gateway: nothing is written, and neither a role
+    nor the group id is shown."""
+    for splunk in (False, True):
+        _gitlab_env(monkeypatch, tmp_path, splunk=splunk, **env)
+        r, out = mapper_env()
+        assert r.returncode != 0 and not out.exists()
+        assert _GL_GUARD_B in r.stderr
+        for shown in ("staff", "docs-admins", "zq-", "ZQ-", TEAM_GROUP, TEAM_GROUP[:8]):
+            assert shown not in r.stderr
+
+
+@pytest.mark.parametrize("approved", ["zq-team-leads, zq-team", " zq-team-leads", "zq-team-leads,,zq-team", ","],
+                         ids=["space-after-comma", "leading-space", "empty-item", "lone-comma"])
+def test_gitlab_bearer_mode_with_the_team_group_refuses_a_malformed_approved_list(
+        monkeypatch, mapper_env, tmp_path, approved):
+    _gitlab_env(monkeypatch, tmp_path, **_GL_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES=approved)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert "GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names" in r.stderr
+    assert "zq-" not in r.stderr
+
+
+def test_gitlab_bearer_mode_with_the_team_group_and_every_admin_role_approved_is_accepted_whoever_signs_in(
+        monkeypatch, mapper_env, tmp_path):
+    """Second form: the sign-in roles may be wider than the team and unapproved; the tool-server
+    grant is the team group, never everyone. A duplicate in the list is written once."""
+    _gitlab_env(monkeypatch, tmp_path, **{**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-team-owners"},
+                GITLAB_GATEWAY_APPROVED_ROLES="zq-team-owners,zq-team-leads,zq-team-owners")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    team = values["teamTools"]
     assert team["groupId"] == TEAM_GROUP
-    assert "approvedRoles" not in team["gitlab"]
+    assert team["gitlab"]["approvedRoles"] == ["zq-team-owners", "zq-team-leads"]
+    assert values["openwebui"]["oidc"]["allowedRoles"] == "zq-all-employees"
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
+    (conn,) = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert conn["info"]["id"] == "gitlab"
+    assert conn["config"]["access_grants"] == [
+        {"principal_type": "group", "principal_id": TEAM_GROUP, "permission": "read"}]
 
 
 def test_gitlab_bearer_mode_with_every_role_approved_is_accepted_without_a_group(monkeypatch, mapper_env, tmp_path):
@@ -2528,13 +2601,16 @@ def test_gitlab_bearer_mode_with_every_role_approved_is_accepted_without_a_group
     assert "zq-also-approved" not in rendered.stdout
 
 
-def test_gitlab_approved_roles_reach_the_chart_exactly_with_domain_qualified_names(monkeypatch, mapper_env, tmp_path):
+@pytest.mark.parametrize("group", [None, TEAM_GROUP], ids=["no-group", "team-group"])
+def test_gitlab_approved_roles_reach_the_chart_exactly_with_domain_qualified_names(
+        monkeypatch, mapper_env, tmp_path, group):
     """Role names travel unchanged from airgap.env to the chart's comparison (AD FS names carry a
-    backslash); a name that differs only in its separator approves nothing at either layer."""
+    backslash); an admin role whose approval differs only in its separator is approved at
+    neither layer, with the team group and without it."""
     sign_in = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users,CORP\\docs.readers",
                "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins"}
     approved = ["CORP\\docs-admins", "CORP\\docs-users", "CORP\\docs.readers"]
-    _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=None, GITLAB_GATEWAY_APPROVED_ROLES=",".join(approved),
+    _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=group, GITLAB_GATEWAY_APPROVED_ROLES=",".join(approved),
                 **sign_in)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -2552,7 +2628,7 @@ def test_gitlab_approved_roles_reach_the_chart_exactly_with_domain_qualified_nam
     near_miss.write_text(yaml.safe_dump(values))
     refused = render(near_miss)
     assert refused.returncode != 0
-    assert "teamTools.groupId must name the team group (ADR-0014 D4 guard (b))" in refused.stderr
+    assert "unless teamTools.groupId names the team group (ADR-0014 D4 guard (b))" in refused.stderr
     assert "CORP" not in refused.stderr
     monkeypatch.setenv("GITLAB_GATEWAY_APPROVED_ROLES", ",".join(["CORP/docs-admins", *approved[1:]]))
     r, out = mapper_env()
@@ -2564,7 +2640,7 @@ def test_gitlab_oidc_mode_is_accepted_without_approved_roles_or_a_group(monkeypa
     """Guard (b) belongs to bearer mode: in oidc mode the gateway verifies each user itself."""
     _gitlab_env(monkeypatch, tmp_path, config=_gitlab_doc(auth={"allowed_groups": ["gitlab-users"]}),
                 GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
-                TEAM_TOOLS_GROUP_ID=None, **_GL_WIDER_SIGN_IN)
+                **_GL_NO_GROUP, **_GL_WIDER_SIGN_IN)
     team = mapped(mapper_env)["teamTools"]
     assert team["groupId"] == "" and team["gitlab"]["authMode"] == "oidc"
     assert "approvedRoles" not in team["gitlab"]
