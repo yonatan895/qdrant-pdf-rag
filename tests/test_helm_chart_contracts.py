@@ -4563,9 +4563,8 @@ def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart
 def test_tool_research_chart_catalogue_is_the_agents():
     """The chart's refusal names the catalogue; it is the agent's closed tool table, so a tool
     the agent gains fails here until the chart accepts it."""
-    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
-
     from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
 
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
     (listed,) = re.findall(r'\$catalogue := list((?: "[a-z_]+")+) -', helpers)
