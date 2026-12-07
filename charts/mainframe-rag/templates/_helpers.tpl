@@ -300,6 +300,28 @@ true
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
 {{- end -}}
+{{- /* ADR-0014 D4 guard (b): in bearer mode the gateway knows no user. Either the tool
+servers are granted to the team group (teamTools.groupId), or every sign-in and admin
+role is an approved team role (the z/OS role guard's rule; an admin role alone signs
+a user in). No sign-in role at all establishes neither. */ -}}
+{{- if and (eq $mode "bearer") (not $t.groupId) -}}
+{{- $guardB := "teamTools.gitlab.enabled=true refused in bearer mode: either every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, or teamTools.groupId must name the team group (ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, set the team group id, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)" -}}
+{{- $approved := $s.approvedRoles | default list -}}
+{{- $oidc := .Values.openwebui.oidc | default dict -}}
+{{- $signedIn := 0 -}}
+{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
+{{- $role := trim $raw -}}
+{{- if $role -}}
+{{- $signedIn = add $signedIn 1 -}}
+{{- if not (has $role $approved) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $signedIn -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}
 {{- if not $s.secretName }}{{ $missing = append $missing "teamTools.gitlab.secretName" }}{{ end -}}

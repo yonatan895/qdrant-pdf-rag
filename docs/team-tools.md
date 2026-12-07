@@ -349,7 +349,8 @@ then one caller, so the limits are instance-wide. In this mode the defaults are
 A key set in the file's `limits` keeps its value; `oidc` mode keeps the runtime
 defaults (1 and 30). Its deployment
 guards (ingress from Open WebUI only; team-only sign-in or a team-only model
-grant) are ADR-0014 D4 and belong to the deployment.
+grant) are ADR-0014 D4 and belong to the deployment, which refuses bearer mode
+without them ([caller mode](deploy.md#gitlab-gateway-deploy)).
 
 **Team token (ADR-0014 E4).** `GITLAB_TOKEN` holds a group access token. The
 tools get it through `GitLabTokenProvider.token_for(principal)`;

@@ -566,9 +566,19 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
+# ADR-0014 D4 guard (b), repeated by the chart (mainframe-rag.gitlabGatewayEnabled): in bearer mode
+# the gateway knows no user, so who signs in to Open WebUI, or the team group's grant, is the only
+# control on who reaches the tools. The diagnostic names keys, never roles or the group id.
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: either every role in "
+                   "OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES must be listed in "
+                   "GITLAB_GATEWAY_APPROVED_ROLES, or TEAM_TOOLS_GROUP_ID must name the team group "
+                   "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
+                   "review, set the team group id, or keep GITLAB_GATEWAY_ENABLED=false")
+
+
 def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
     """The chart's `teamTools.gitlab` values, or None while the GitLab gateway is off. The same rules as
-    the Splunk gateway's below; the Team model inputs are shared."""
+    the Splunk gateway's below, plus the bearer-mode guard (b) refusal; the Team model inputs are shared."""
     enabled = parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False)
     mode = values.get("GITLAB_GATEWAY_AUTH_MODE", "") or "oidc"
     if mode not in GITLAB_AUTH_MODES:
@@ -581,11 +591,23 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     idp_cidrs = _cidr_list("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("GITLAB_GATEWAY_IDP_EGRESS_PORT", values.get("GITLAB_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "GITLAB_GATEWAY")
+    raw_roles = values.get("GITLAB_GATEWAY_APPROVED_ROLES", "")
+    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
+        raise ValueError("GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names")
+    approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
     if not enabled:
         return None
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
+    # Form 2 is the team group's grant (TEAM_TOOLS_GROUP_ID, shape-checked by the caller). Form 1 is
+    # the z/OS role guard's rule (ADR-0012 D3(b)): admin roles count, because an admin role alone
+    # signs a user in. No sign-in role at all establishes neither form.
+    if mode == "bearer" and not values.get("TEAM_TOOLS_GROUP_ID", ""):
+        signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+                     for role in values.get(key, "").split(",") if role.strip()]
+        if not signed_in or any(role not in approved for role in signed_in):
+            raise ValueError(_GITLAB_GUARD_B)
     config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
@@ -617,6 +639,8 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
         "gitlabEgress": {"cidrs": gitlab_cidrs, "port": gitlab_port},
         "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
         "resources": resources,
+        # Written only when set, so a site that names no approved role writes what it did.
+        **({"approvedRoles": approved} if approved else {}),
     }
 
 

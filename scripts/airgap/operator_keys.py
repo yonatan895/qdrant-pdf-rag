@@ -881,6 +881,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="teamTools.gitlab.secretName",
     ),
     OperatorKey(
+        "GITLAB_GATEWAY_APPROVED_ROLES", _SEC_TEAM_GITLAB, "str", "",
+        "Comma-separated team roles approved for bearer mode: every Open WebUI sign-in and admin role, "
+        "unless TEAM_TOOLS_GROUP_ID is set.",
+        _EX_MAP, helm_path="teamTools.gitlab.approvedRoles",
+    ),
+    OperatorKey(
         "GITLAB_GATEWAY_CONFIG_FILE", _SEC_TEAM_GITLAB, "path", "",
         "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
         _EX_MAP, helm_path="teamTools.gitlab.config",

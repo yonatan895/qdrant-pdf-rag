@@ -595,6 +595,12 @@
               "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
               "description": "Operator-created Secret with gitlab-token (and bearer-secret, token-exchange-client-secret); never key material."
             },
+            "approvedRoles": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[^,\\s]+$" },
+              "description": "Bearer mode: Open WebUI sign-in and admin roles approved as team roles (ADR-0014 D4 guard (b))."
+            },
             "config": { "type": "string", "description": "The site's gateway configuration JSON (no secrets)." },
             "caBundle": { "type": "string", "description": "PEM certificates of the CA behind the GitLab HTTPS endpoint." },
             "gitlabEgress": {

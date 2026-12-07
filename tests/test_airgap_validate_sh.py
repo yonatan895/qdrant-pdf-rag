@@ -2331,6 +2331,7 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
 # ------------------------------------------- GitLab gateway (ADR-0014)
 
 GITLAB_KUBECTL = SPLUNK_KUBECTL.replace("splunk-gw", "gitlab-gw").replace("SG_SECRET", "GG_SECRET")
+GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 
 def _gitlab_validate(tree, **env):
@@ -2351,6 +2352,8 @@ def _gitlab_validate(tree, **env):
         "GITLAB_GATEWAY_CA_FILE": str(ca), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
         "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
         "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        # Bearer mode is accepted with the team group's grant (ADR-0014 D4 guard (b), second form).
+        "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
         "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
     }
     return _run(tree, selected)
@@ -2384,6 +2387,52 @@ def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message
     for value in env.values():
         if value not in ("", "oidc", "false"):
             assert value not in r.stderr
+
+
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: either every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+                   "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in GITLAB_GATEWAY_APPROVED_ROLES, or TEAM_TOOLS_GROUP_ID "
+                   "must name the team group (ADR-0014 D4 guard (b)); role names are not shown")
+# People outside the team sign in, and an admin role is not a team role.
+_GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+
+
+@pytest.mark.parametrize("env", [
+    {},
+    _GITLAB_WIDER_SIGN_IN,
+    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff"},
+    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
+], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role"])
+def test_validate_refuses_gitlab_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
+    """ADR-0014 D4 guard (b): in bearer mode people outside the team must not reach the tools."""
+    r = _gitlab_validate(tree, TEAM_TOOLS_GROUP_ID="", **env)
+    assert r.returncode != 0
+    assert _GITLAB_GUARD_B in r.stderr
+    for role in ("staff", "docs-admins", "zq-"):
+        assert role not in r.stderr
+
+
+def test_validate_accepts_gitlab_bearer_mode_under_each_form_of_the_guard(tree):
+    group = _gitlab_validate(tree, **_GITLAB_WIDER_SIGN_IN)
+    assert group.returncode == 0, group.stderr
+    roles = _gitlab_validate(tree, TEAM_TOOLS_GROUP_ID="", GITLAB_GATEWAY_APPROVED_ROLES="docs-admins,staff")
+    assert roles.returncode == 0, roles.stderr
+    assert "TEAM_TOOLS_GROUP_ID unset: admins only" in roles.stdout
+
+
+def test_validate_gitlab_oidc_mode_and_gateway_off_need_no_approved_roles_or_group(tree):
+    import json
+
+    off = _gitlab_validate(tree, GITLAB_GATEWAY_ENABLED="false", TEAM_TOOLS_GROUP_ID="", **_GITLAB_WIDER_SIGN_IN)
+    assert off.returncode == 0, off.stderr
+    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in off.stdout
+    config = tree / "site-gitlab-gateway-oidc.json"
+    config.write_text(json.dumps({"gateway": "gitlab", "auth": {"allowed_groups": ["gitlab-users"]}, "backend": {
+        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
+        "allowed_groups": ["team-example"]}}))
+    oidc = _gitlab_validate(tree, GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
+                            GITLAB_GATEWAY_CONFIG_FILE=str(config), TEAM_TOOLS_GROUP_ID="", **_GITLAB_WIDER_SIGN_IN)
+    assert oidc.returncode == 0, oidc.stderr
+    assert "oidc mode" in oidc.stdout
 
 
 def test_validate_live_verifies_the_gitlab_gateway_secret(tree):
