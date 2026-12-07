@@ -1791,9 +1791,10 @@ def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, r
 def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_agent, research_on,
                                                                           monkeypatch):
     """Every research switch on: the agent's stream for the research entry carries keepalive
-    comments while the model is silent and the opening progress frames, the research stage
-    stays within its search ceiling, and the Pipe shows the same answer and banner as without
-    them, with no keepalive or progress text in content or events."""
+    comments while the model is silent and a progress frame as each search and planning call
+    of its stage starts and ends, the research stage stays within its search ceiling, and the
+    Pipe shows the same answer and banner as without them, with no keepalive or progress text
+    in content or events."""
     import time
 
     from mainframe_rag.agent import app as app_mod
@@ -1839,10 +1840,12 @@ def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_a
     assert b": keepalive" not in body[first_token:]
     frames = [json.loads(line[len(b"data: "):]) for line in body.split(b"\n")
               if line.startswith(b"data: {")]
-    assert [f["progress"] for f in frames if "progress" in f] == [
-        {"step": 1, "kind": "search", "state": "done"},
-        {"step": 2, "kind": "planning", "state": "done"},
-        {"step": 3, "kind": "answering", "state": "started"},
+    assert [(f["progress"]["step"], f["progress"]["kind"], f["progress"]["state"])
+            for f in frames if "progress" in f] == [
+        (1, "search", "started"), (1, "search", "done"),
+        (2, "planning", "started"), (2, "planning", "done"),
+        (3, "search", "started"), (3, "search", "done"),
+        (4, "answering", "started"),
     ]
     finish = [f for f in frames if f.get("choices") and f["choices"][0].get("finish_reason")]
     assert finish[-1]["choices"][0]["research_searches"] == len(searches) == 2

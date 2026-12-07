@@ -1061,8 +1061,20 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
             "research_mode": True,
         },
     )
-    assert err_resp.status_code == 502
-    assert err_resp.json() == {"code": "upstream_error", "message": "retrieval failed"}
+    failure = {"code": "upstream_error", "message": "retrieval failed"}
+    if not stream:
+        assert err_resp.status_code == 502
+        assert err_resp.json() == failure
+    else:
+        # The response started before the search: the same code and message in the stream's
+        # one error frame, then [DONE], and no answer frame.
+        assert err_resp.status_code == 200
+        assert err_resp.text.rstrip().endswith("data: [DONE]")
+        frames = chat_frames(err_resp.text)
+        assert [f for f in frames if "error" in f] == frames[-1:] == [
+            {"error": failure, "verification_state": "generation_incomplete"}]
+        assert not any(f.get("choices") for f in frames)
+        assert "secret upstream backend failure" not in err_resp.text
 
 
 def _research_count(resp, stream: bool) -> object:

@@ -253,8 +253,12 @@ async def run_research(
     *,
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
+    on_step: Callable[[str, str], None] | None = None,
 ) -> tuple[RetrievalResult, ResearchOutcome]:
-    """Run the bounded research planning stage after first retrieval (ADR-0013)."""
+    """Run the bounded research planning stage after first retrieval (ADR-0013).
+    `on_step(kind, state)` (a chat stream) is told each planning call and follow-up search as
+    it starts and, when it ended and the stage goes on or stops, as it ends: closed kinds and
+    states only, never a query."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -264,8 +268,23 @@ async def run_research(
     seen_ids: set[str] = {hit.chunk_id for hit in hits}
     searches = 1
     rounds = 0
+    open_step: str | None = None
+
+    def _started(kind: str) -> None:
+        nonlocal open_step
+        open_step = kind
+        if on_step is not None:
+            on_step(kind, "started")
+
+    def _ended() -> None:
+        nonlocal open_step
+        if open_step is not None:
+            kind, open_step = open_step, None
+            if on_step is not None:
+                on_step(kind, "done")
 
     def _finish(stop_reason: ResearchStopReason) -> tuple[RetrievalResult, ResearchOutcome]:
+        _ended()
         outcome = ResearchOutcome(
             mode=_mode_for(rounds, searches),
             rounds=rounds,
@@ -335,6 +354,7 @@ async def run_research(
                 "rag.research_new_hits": 0,
             },
         ) as round_span:
+            _started("planning")
             try:
                 async with asyncio.timeout(remaining) as plan_timeout:
                     chat_res = await deps.llm.chat(
@@ -354,6 +374,7 @@ async def run_research(
                     return _finish("plan_timeout")
                 log.warning("research planning call failed (%s)", error_type(exc))
                 return _finish("plan_error")
+            _ended()
 
             content = chat_res.content if isinstance(chat_res.content, str) else ""
             decision = parse_plan_reply(content)
@@ -376,12 +397,14 @@ async def run_research(
 
             # Once started, a follow-up search is not aborted by the stage budget, only by its own
             # timeouts and the request deadline; retrieval failure propagates as 502 upstream_error.
+            _started("search")
             followup = await deps.retrieve(
                 followup_query,
                 product=source.product,
                 version=source.version,
                 settings=settings,
             )
+            _ended()
             for key, value in followup.timings.items():
                 timings[key] = timings.get(key, 0) + value
 

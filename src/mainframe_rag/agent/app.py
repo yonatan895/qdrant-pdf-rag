@@ -2459,13 +2459,9 @@ async def _stream_answer_core(
     token_frame: Callable[[str], str],
     final_frames: Callable[[AnswerCoreOutput], Iterator[str]],
     error_frames: Callable[[str, str], Iterable[str]],
-    opening_frames: Iterable[str] = (),
 ) -> AsyncGenerator[str]:
-    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames
-    (`opening_frames`: an opted-in chat's progress). Closed before a final or error frame, the
-    turn is recorded as generation_incomplete."""
-    for frame in opening_frames:
-        yield frame
+    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
+    Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(core_input, deps, parent_span=owner.span)
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -2935,7 +2931,8 @@ async def _prepare_chat_remote(
 
     `images` (/v1/chat*) are each read once and join what retrieval searches. A retrieval-leg
     failure is recorded here (`owner.endpoint`) and raised as AppError. `on_step` (a stream) is
-    told when the search starts; the caller states its end."""
+    told when the search starts, and each planning call and follow-up search of research
+    mode's stage as it starts and ends; the caller states the end of the last open step."""
     turn, deps = local.turn, local.deps
 
     turn_images = (
@@ -2977,7 +2974,9 @@ async def _prepare_chat_remote(
     try:
         with use_span(owner.span, end_on_exit=False):
             plan = await plan_search(search_input, deps, parent_span=owner.span)
-            found = await retrieve_for_answer(plan, search_input, deps, owner.span)
+            found = await retrieve_for_answer(
+                plan, search_input, deps, owner.span, on_step=on_step
+            )
     except Exception as exc:
         raise _retrieval_failed(owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc) from exc
 
@@ -3081,7 +3080,9 @@ def _chat_stream_first(req, owner: _RequestSpan, effort, local: _ChatLocal, *, t
     admitted: everything that waits on the model, the embedder, Qdrant or the z/OS bridge runs
     inside it (`_chat_stream`), under the keepalive."""
     frames: asyncio.Queue = asyncio.Queue()
-    stated = tool_research
+    # Progress frames: a tool-research turn by its mode alone; any other turn while the
+    # stream-progress switch is on. The keepalive is every streaming chat turn's.
+    stated = tool_research or settings.chat_stream_progress_enabled
     steps = _StepFrames(
         frames.put_nowait if stated else None,
         f"chatcmpl-{owner.request.state.request_id}", local.llm_model,
@@ -3232,10 +3233,12 @@ async def _chat_response(req, response, owner):
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
         owner.rebound(settings.tool_research_deadline_s)
     local = await _prepare_chat_local(owner, req.messages, req.splunk_context)
-    if tool_research:
-        # A tool-research turn is a stream (`tool_research_stream_only`): its response starts
-        # here, before the first retrieval, step 0 and the loop (ADR-0017 D6).
-        return _chat_stream_first(req, owner, effort, local, tool_research=True)
+    if req.stream:
+        # The response starts here, before anything that waits on the model, the embedder,
+        # Qdrant or the z/OS bridge (ADR-0017 D6): that work runs inside the stream.
+        return _chat_stream_first(req, owner, effort, local, tool_research=tool_research)
+    # A buffered answer is one JSON document with a real status (never a tool-research turn:
+    # `tool_research_stream_only`).
     deps, llm_model = local.deps, local.llm_model
     core_input = await _prepare_chat_remote(
         owner,
@@ -3250,58 +3253,25 @@ async def _chat_response(req, response, owner):
         research_mode=bool(req.research_mode),
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
-    is_stream = req.stream
     images = core_input.images
     await _attach_zos_observation(owner, core_input, core_input.query)
 
-    if not is_stream:
-        if any(not math.isfinite(h.score) for h in hits):
-            # Strict JSON: a NaN/Infinity score would 500 in the encoder.
-            raise AppError(502, "upstream_error", "retrieval failed")
-        output = await _execute_core_or_raise(
-            core_input, deps, owner, "chat", "chat_answer", kind, len(hits)
-        )
+    if any(not math.isfinite(h.score) for h in hits):
+        # Strict JSON: a NaN/Infinity score would 500 in the encoder.
+        raise AppError(502, "upstream_error", "retrieval failed")
+    output = await _execute_core_or_raise(
+        core_input, deps, owner, "chat", "chat_answer", kind, len(hits)
+    )
 
-        _alert_finish_reason_non_stop(request_id, output.finish_reason)
+    _alert_finish_reason_non_stop(request_id, output.finish_reason)
 
-        if not output.hits:
-            _record_no_hits(owner, "chat", kind, output)
-            with use_span(root_span, end_on_exit=False):
-                root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
-                log.info(json_log(request_id, "chat", query_kind=kind, hits=0))
-            _record_feedback(owner.request, "chat", output, _with_image_fields(
-                _output_log_fields(output, kind, timings, started, stream=False), images))
-            return _chat_json(images, ChatCompletionsResponse(
-                id=f"chatcmpl-{request_id}",
-                created=int(time.time()),
-                model=llm_model,
-                choices=[
-                    ChatCompletionChoice(
-                        index=0,
-                        message=ChatMessageResponse(role="assistant", content=output.answer),
-                        finish_reason="stop",
-                    )
-                ],
-                usage=TokenUsage(),
-                hits=[],
-                **_answer_metadata(output),
-            ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
-
-        content = output.answer
-        # parse_answer moves script fences into `script`; buffered chat clients read only content,
-        # so the script returns as one language-tagged fence. Streams keep raw deltas.
-        if output.script is not None:
-            content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
-        if output.citations:
-            content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
-
+    if not output.hits:
+        _record_no_hits(owner, "chat", kind, output)
         with use_span(root_span, end_on_exit=False):
-            fields = _with_image_fields(
-                _output_log_fields(output, kind, timings, started, stream=False), images)
-            log.info(json_log(request_id, "chat", **fields))
-            _record_feedback(owner.request, "chat", output, fields)
-        _record_answered(owner, "chat", kind, output, llm_model)
-
+            root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
+            log.info(json_log(request_id, "chat", query_kind=kind, hits=0))
+        _record_feedback(owner.request, "chat", output, _with_image_fields(
+            _output_log_fields(output, kind, timings, started, stream=False), images))
         return _chat_json(images, ChatCompletionsResponse(
             id=f"chatcmpl-{request_id}",
             created=int(time.time()),
@@ -3309,51 +3279,44 @@ async def _chat_response(req, response, owner):
             choices=[
                 ChatCompletionChoice(
                     index=0,
-                    message=ChatMessageResponse(role="assistant", content=content),
-                    finish_reason=output.finish_reason,
+                    message=ChatMessageResponse(role="assistant", content=output.answer),
+                    finish_reason="stop",
                 )
             ],
-            usage=output.usage,
-            hits=output.hits,
+            usage=TokenUsage(),
+            hits=[],
             **_answer_metadata(output),
         ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
-    chat_id = f"chatcmpl-{request_id}"
-    # A research-mode stream while the switch is on: its stage ran before the headers, so each
-    # step is stated as done; the answer call is next.
-    if settings.chat_stream_progress_enabled and req.research_mode is True:
-        steps = ("search", "planning", "answering")
-    else:
-        steps = ()
-    progress = bool(steps)
-    opening = tuple(
-        format_openai_progress(
-            chat_id, llm_model, number, step, "started" if step == "answering" else "done"
-        )
-        for number, step in enumerate(steps, start=1)
-    )
-    return owner.stream(
-        _stream_answer_core(
-            core_input,
-            deps,
-            owner,
-            opening_frames=opening,
-            endpoint="chat",
-            action="chat_stream",
-            kind=kind,
-            hit_count=len(hits),
-            token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
-            final_frames=lambda output: _chat_final_frames(
-                owner, chat_id, kind, timings, llm_model, output, images
-            ),
-            error_frames=lambda code, message: (
-                format_openai_error(code, message), format_openai_done()
-            ),
-        ),
-        query_class=kind,
-        hits=len(hits),
-        progress=progress,
-        media_type="text/event-stream",
-    )
+    content = output.answer
+    # parse_answer moves script fences into `script`; buffered chat clients read only content,
+    # so the script returns as one language-tagged fence. Streams keep raw deltas.
+    if output.script is not None:
+        content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
+    if output.citations:
+        content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
+
+    with use_span(root_span, end_on_exit=False):
+        fields = _with_image_fields(
+            _output_log_fields(output, kind, timings, started, stream=False), images)
+        log.info(json_log(request_id, "chat", **fields))
+        _record_feedback(owner.request, "chat", output, fields)
+    _record_answered(owner, "chat", kind, output, llm_model)
+
+    return _chat_json(images, ChatCompletionsResponse(
+        id=f"chatcmpl-{request_id}",
+        created=int(time.time()),
+        model=llm_model,
+        choices=[
+            ChatCompletionChoice(
+                index=0,
+                message=ChatMessageResponse(role="assistant", content=content),
+                finish_reason=output.finish_reason,
+            )
+        ],
+        usage=output.usage,
+        hits=output.hits,
+        **_answer_metadata(output),
+    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
 
