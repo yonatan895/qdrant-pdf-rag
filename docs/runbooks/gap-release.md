@@ -411,7 +411,12 @@ guard refuses gap fields on an `origin: upstream` MANIFEST.
 ## Release driver
 
 [`scripts/gap/release_driver.py`](../../scripts/gap/release_driver.py) runs
-steps 2, 4, 5, 7 and 8 in order by starting the commands above, unchanged. A
+steps 2, 4, 5 and 8 and, of step 7, the workspace bootstrap, `rehearse-check`
+and the pipeline, in order, by starting the commands above, unchanged. It does
+**not** apply the rehearsal egress policy of step 7
+(`rehearsal-egress.template.yaml`), and `rehearse-check` does not look for
+it: you apply it at `STOP signature-needed` (below). The go-live checks and
+the teardown of step 7 and steps 1, 3, 6, 9 and 10 are yours too. A
 step's refusal reaches you with that step's exit code and message; the driver
 has no flag or variable that skips or weakens one. It signs nothing and takes
 no key or credential. Like every release tool it runs from the installed
@@ -428,25 +433,67 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
 
 - **Stops** (exit 0; the stop is the last line printed).
   `STOP signature-needed` follows pack: sign as in step 3 and copy
-  `SHA256SUMS.sig` into the work directory. `STOP promote-needed` follows the
+  `SHA256SUMS.sig` into the work directory. Then log in to the rehearsal
+  cluster and apply the rehearsal egress policy to the rehearsal namespace, as
+  step 7 says, before you rerun: no later run waits for it, and it is what
+  keeps the unpromoted candidate's pods from the production namespace and
+  from Vault. `STOP promote-needed` follows the
   rehearsal pipeline and the bootstrap of the promotion workspace in
   `--promote-dir`: run the go-live checks, empty the rehearsal namespace,
   merge the record, obtain the sign-off, and put the live settings in the
   promotion workspace's `airgap.env`. Promotion runs only when the command
   line also carries `--promote <release identity from the record>`; the
   stages check that identity as in step 8, and the state file alone never
-  promotes. The run ends with `PROMOTED <sha> <identity>`.
+  promotes. The run ends with `PROMOTED <sha> <identity>`; after that, a
+  `--promote` value that is not that identity is refused (exit 1).
 - **Sessions.** Log out before the first run (pack refuses a cluster or
   registry session). Log in to the rehearsal cluster before the run that
   follows the signature, and to the live cluster before the promotion run.
 - **Resume.** Rerun the same command line.
   `<work-dir>/release-driver.state.json` records a step once its command
-  exited 0 and left what its step above states. A recorded step is not
+  exited 0 and left what its step above states: the `VERIFIED` and
+  `REHEARSE READY` lines name this release and the typed target, every
+  writing stage of the rehearsal names the typed target, and the promotion
+  record names this identity and this workspace. A recorded step is not
   repeated, except `verify`: it only reads, and it runs again in every run
   that executes bundle code. A step that failed or was interrupted runs
-  again. After the rehearsal bootstrap, `rehearse-check` refuses until the
-  rehearsal workspace's `airgap.env` holds the rehearsal settings: fill it
-  and rerun. The two directories must be absent or empty before their
+  again. Ctrl-C ends the run with one `STOP:` line and exit 130, and the
+  step it interrupted is not recorded.
+- **A recorded step counts only for the inputs it was done with.** With each
+  step the file keeps digests (never the values) of what the step depended
+  on, and every run compares them before it skips the step:
+
+  | Step | Inputs | When they changed |
+  |---|---|---|
+  | pack, assemble | the tag, the base bundle, the commit and `out/SHA256SUMS` | refused |
+  | verify | the same, and the tarball's checksum file | runs again (it always does) |
+  | either bootstrap | the bundle, the directory and the workspace in it | refused |
+  | `rehearse-check` | the bundle and rehearsal workspace; the five typed target values and the installed workspace; and, until the rehearsal pipeline is recorded, `NAMESPACE`, `INTERNAL_REGISTRY`, `QDRANT_RELEASE`, `KC`, `KUBECONFIG` and `HELM_KUBECONTEXT` as both workspaces' `airgap.env` and the shell set them, and both MANIFESTs | runs again; when the rehearsal pipeline is already recorded, see the next row |
+  | rehearsal pipeline | the bundle, the rehearsal workspace, the five typed target values and the installed workspace | refused |
+  | promotion pipeline | the bundle and the promotion workspace | refused |
+
+  A step that only reads runs again and refuses in its own words (a
+  rehearsal moved to a namespace in use stops at `rehearse-check`; a
+  rehearsal that failed in the namespace it was moved from still needs its
+  teardown there). A
+  recorded step that wrote is refused with one `STOP:` line and nothing is
+  run: it completed for the old inputs, so it is neither taken as done for the
+  new ones nor repeated. Give the command line the release was run with, or
+  start over as under "Refused state". Of `airgap.env` only those six
+  assignments enter a digest; no key and not the remote does. Settings whose
+  target the file's own text does not show (anything in the file but plain
+  assignments, a target value taken from a variable or a command, an exported
+  `AIRGAP_ENV`) never equal a record: `rehearse-check` then runs before
+  every pipeline, so a failed rehearsal must be torn down before it is rerun.
+  Once the rehearsal pipeline is recorded the rehearsal workspace's settings
+  are no longer compared (nothing runs there again); the typed values still
+  are. The promotion workspace's `NAMESPACE` and `INTERNAL_REGISTRY` are
+  yours to set, as by hand: the driver does not compare them with the typed
+  live values (it could only after the deploy), and the promotion record
+  holds later stages to them (step 8).
+- **Settings.** After the rehearsal bootstrap, `rehearse-check` refuses
+  until the rehearsal workspace's `airgap.env` holds the rehearsal settings:
+  fill it and rerun. The two directories must be absent or empty before their
   bootstrap; the driver never deletes or reuses a workspace. Keep the
   rehearsal workspace until `STOP promote-needed`: before that, a recorded
   workspace that is gone is refused. `--promote-dir` becomes the live
@@ -454,8 +501,10 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   to this release runs from it), so choose where it will stay.
 - **Refused state** (one fixed `STOP:` line, before any step): a state file
   from another tag or another base bundle, one whose checksum does not match
-  (edited by hand or torn), and one whose recorded step no longer matches the
-  work directory or its workspace. The driver never repairs a state file:
+  (edited by hand or torn, or written by an earlier version of the driver),
+  one whose recorded step no longer matches the work directory or its
+  workspace, and one whose recorded writing step was done for other inputs
+  (table above). The driver never repairs a state file:
   move it aside and rerun with two new empty directories (after the
   rehearsal teardown, when the rehearsal had begun); each step then
   converges or refuses by its own rule. The file is a progress record, not
@@ -465,7 +514,10 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   the [record template](../gap-release-record.md), ready to paste. It writes
   `PASS` for four rows only (verify, the rehearsal bootstrap, the gateway
   probe, the promotion identity), `FAIL` when verify, the rehearsal bootstrap
-  or the rehearsal pipeline failed, and `NOT RUN` for everything else;
+  or the rehearsal pipeline failed, and `NOT RUN` for everything else. A row
+  is `PASS` or `FAIL` only on a step recorded for this run's bundle and
+  target: what a step did for other inputs is dropped, and its row is
+  `NOT RUN`;
   `INHERITED` and `WAIVED` are a person's to write. It does not check the
   layer-replacement prerequisites below.
 

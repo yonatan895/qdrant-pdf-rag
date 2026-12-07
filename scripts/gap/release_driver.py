@@ -7,7 +7,9 @@ rehearse-check, the bundle's bootstrap.sh and the airgap pipeline of a bootstrap
 and returns a failing command's exit code as it is, so every refusal is the step's own. It
 holds no authority: it never signs and takes no key, credential or bypass. It stops with exit 0
 and one fixed line where a person acts: the signature, and the promotion, which runs only when
-this invocation carries the release identity. Standard library only (runs under python3 -I).
+this invocation carries the release identity. A recorded step counts only for the inputs it was
+done with (Driver.inputs): a step that only reads runs again when they changed, a recorded step
+that wrote is refused. Standard library only (runs under python3 -I).
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -27,7 +30,7 @@ from pathlib import Path
 STATE_NAME = "release-driver.state.json"
 LOCK_NAME = "release-driver.lock"
 SIGNATURE_NAME = "SHA256SUMS.sig"
-STATE_VERSION = "1"
+STATE_VERSION = "2"
 
 # Runbook order. verify is read-only: it runs again in every invocation that executes bundle
 # code, so its record feeds the gate table and never lets a later step skip it.
@@ -38,6 +41,10 @@ STEPS: tuple[str, ...] = (
 ORDERED: tuple[str, ...] = tuple(step for step in STEPS if step != "verify")
 BEFORE_PROMOTION: tuple[str, ...] = ORDERED[:-1]
 BOOTSTRAPS: tuple[str, ...] = ("rehearsal-bootstrap", "promote-bootstrap")
+# Steps that only read. When the inputs of a recorded one changed it runs again; a recorded step
+# that wrote (every other one) is refused instead: it is neither assumed nor repeated.
+READ_ONLY: tuple[str, ...] = ("verify", "rehearse-check")
+REHEARSAL: tuple[str, ...] = ("rehearsal-bootstrap", "rehearse-check", "rehearsal-pipeline")
 STATUSES = ("started", "done", "failed")
 
 # The two points where a person acts (exit 0), and the end of the release.
@@ -52,12 +59,19 @@ REFUSE_STATE = _REFUSED + ("the state file is not one this driver wrote (unreada
 REFUSE_TAG = _REFUSED + "the state file belongs to another tag; nothing was run"
 REFUSE_BASE = _REFUSED + "the state file belongs to another base release; nothing was run"
 REFUSE_STALE = _REFUSED + "the recorded step {step} no longer matches the release workspace; nothing was run"
+REFUSE_INPUTS = _REFUSED + ("the recorded step {step} was done for another bundle, workspace directory or target "
+                            "than this command line names; nothing was run")
 REFUSE_POSTCONDITION = _REFUSED + "{step} exited 0 but its postcondition does not hold; the step was not recorded"
 REFUSE_EARLY_PROMOTE = _REFUSED + "--promote was given before the rehearsal completed; nothing was run"
+REFUSE_PROMOTED_IDENTITY = _REFUSED + ("--promote does not name the release identity that was promoted; "
+                                       "nothing was run")
 REFUSE_BUSY = _REFUSED + "another run holds this release workspace; nothing was run"
 REFUSE_DIRS = _REFUSED + ("--rehearsal-dir and --promote-dir must be two directories of their own, absent or "
                           "empty before their bootstrap; nothing was run")
 REFUSE_PATH = _REFUSED + "a path in the release workspace is unreadable or unwritable"
+REFUSE_OUTPUT = _REFUSED + "its standard output was closed; rerun the same command line"
+# Ctrl-C (exit 130): the step in progress received it too and is left recorded as started.
+INTERRUPTED = "STOP: gap release driver interrupted: a step that had not completed is not recorded as done"
 
 # What the steps print when they complete (parity with their sources is pinned by test).
 PIPELINE_LIVE = "PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed"
@@ -65,6 +79,11 @@ PIPELINE_LIVE_NO_INGEST = "PIPELINE STAGES COMPLETE: deployment and smoke passed
 PIPELINE_DRYRUN = "PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN"
 BOOTSTRAP_DONE = "SUCCESS: Sneakernet bootstrap completed successfully."
 REHEARSE_READY = "REHEARSE READY "
+# The target rehearse-check resolved, and the one each writing stage of a declared rehearsal resolved.
+READY_TARGET = REHEARSE_READY + "namespace={namespace} registry={registry} context={context} "
+STAGE_REHEARSAL = "==> Gap release rehearsal: "
+STAGE_TARGET = (STAGE_REHEARSAL + "namespace={namespace} registry={registry} context={context} "
+                "(installed release namespace={prod_namespace})")
 _PACKED = re.compile(r"PACKED ([0-9a-f]{40}) ([0-9a-f]{64})")
 _ASSEMBLED = re.compile(r"ASSEMBLED ([0-9a-f]{40}) ([0-9a-f]{64}) ([0-9a-f]{64})")
 _VERIFIED = re.compile(r"VERIFIED ([0-9a-f]{40}) ([0-9a-f]{64})")
@@ -73,6 +92,17 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 DEFAULT_WORKSPACE = "qdrant-pdf-rag"  # bootstrap.sh's own default for AIRGAP_WORKSPACE
 PROMOTION_MARKER = "dist/gap-promotion.txt"  # written by the declared promotion deploy (common.sh)
+# What that record names of this release (runbook step 8): the bundle and the workspace. Its
+# namespace and registry lines are the promotion workspace's own settings, which nothing ties to
+# the typed values and which could only be compared after the deploy: the stages hold later runs
+# to them, the driver does not.
+MARKER_LINES: tuple[str, ...] = ("gap_promotion: 1", "release_identity: {identity}", "workspace: {workspace}")
+# The operator settings that decide where a workspace deploys (release.py resolves the same ones).
+# Names and plain values: of a settings file only these assignments enter a digest.
+TARGET_KEYS: tuple[str, ...] = ("NAMESPACE", "INTERNAL_REGISTRY", "QDRANT_RELEASE", "KC", "KUBECONFIG",
+                                "HELM_KUBECONTEXT")
+_TARGET_ASSIGNMENT = re.compile(rf"(?:{'|'.join(TARGET_KEYS)})\+?=")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
 @dataclass(frozen=True)
@@ -134,12 +164,14 @@ class State:
     tarball_sha256: str = ""
     dirs: dict[str, str] = field(default_factory=dict)
     steps: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Per step, the digests of the inputs it ran with (Driver.inputs). Digests only: no site value.
+    inputs: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def body(self) -> dict[str, object]:
         return {
             "version": STATE_VERSION, "tag": self.tag, "base_identity": self.base_identity, "sha": self.sha,
             "release_identity": self.release_identity, "gap_base": self.gap_base,
-            "tarball_sha256": self.tarball_sha256, "dirs": self.dirs, "steps": self.steps,
+            "tarball_sha256": self.tarball_sha256, "dirs": self.dirs, "steps": self.steps, "inputs": self.inputs,
         }
 
     def status(self, step: str) -> str:
@@ -178,14 +210,16 @@ def load_state(path: Path) -> State | None:
                                                 "tarball_sha256")}
         if not all(isinstance(value, str) for value in scalars.values()):
             raise ValueError("field type")
-        steps_raw = raw["steps"]
-        if not isinstance(steps_raw, dict):
+        steps_raw, inputs_raw = raw["steps"], raw["inputs"]
+        if not isinstance(steps_raw, dict) or not isinstance(inputs_raw, dict):
             raise TypeError("steps")
         state = State(dirs=_str_map(raw["dirs"]), steps={name: _str_map(rec) for name, rec in steps_raw.items()},
-                      **scalars)
+                      inputs={name: _str_map(rec) for name, rec in inputs_raw.items()}, **scalars)
     except (OSError, ValueError, KeyError, TypeError):
         raise DriverRefusal(REFUSE_STATE) from None
     if not set(state.steps) <= set(STEPS) or not set(state.dirs) <= set(BOOTSTRAPS):
+        raise DriverRefusal(REFUSE_STATE)
+    if not set(state.inputs) <= set(STEPS):
         raise DriverRefusal(REFUSE_STATE)
     if any(record.get("status") not in STATUSES for record in state.steps.values()):
         raise DriverRefusal(REFUSE_STATE)
@@ -203,8 +237,11 @@ def save_state(path: Path, state: State) -> None:
     body = state.body()
     text = json.dumps({**body, "checksum": _checksum(body)}, indent=2, sort_keys=True) + "\n"
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)  # an interrupted write leaves the state as it was and no file beside it
 
 
 def _sha256_file(path: Path) -> str:
@@ -213,6 +250,38 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
+
+
+def _file_digest(path: Path) -> str:
+    return _sha256_file(path) if path.is_file() else "absent"
+
+
+def target_settings(path: Path) -> list[str] | None:
+    """The TARGET_KEYS assignments of an operator settings file, in file order and as sh reads their
+    quoting; [] without a file. None when the target cannot be read from the file's own text:
+    anything but a list of assignments (a condition, a command, a sourced file, eval, a
+    parameter expansion that assigns, text sh would not parse) or a target value built from a
+    variable or a command. Such settings never equal a recorded fingerprint."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError):
+        return None
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if not all(_ASSIGNMENT.match(token) or token in ("export", ";") for token in tokens):
+        return None
+    assignments = [token for token in tokens if _TARGET_ASSIGNMENT.match(token)]
+    return None if any("$" in token or "`" in token for token in assignments) else assignments
 
 
 def _read_kv(path: Path) -> dict[str, str]:
@@ -257,13 +326,20 @@ def _run(cmd: Sequence[str], *, cwd: Path | None, env: Mapping[str, str],
     kept: list[str] = []
     with subprocess.Popen(list(cmd), cwd=cwd, env=dict(env), stdout=subprocess.PIPE) as proc:
         assert proc.stdout is not None
-        for raw in proc.stdout:
-            sys.stdout.buffer.write(raw)
-            sys.stdout.buffer.flush()
-            line = raw.decode("utf-8", "replace").strip()
-            if keep(line):
-                kept.append(line)
-        code = proc.wait()
+        try:
+            for raw in proc.stdout:
+                sys.stdout.buffer.write(raw)
+                sys.stdout.buffer.flush()
+                line = raw.decode("utf-8", "replace").strip()
+                if keep(line):
+                    kept.append(line)
+            code = proc.wait()
+        except KeyboardInterrupt:
+            # The terminal sent the interrupt to the step as well. Let it end before the driver
+            # does (a second interrupt gives up the wait); its output is no longer read.
+            proc.stdout.close()
+            proc.wait()
+            raise
         return (128 - code if code < 0 else code), kept  # a signal reads as the shell reports it
 
 
@@ -284,6 +360,7 @@ class Driver:
         self.dirs = {"rehearsal-bootstrap": args.rehearsal_dir.resolve(),
                      "promote-bootstrap": args.promote_dir.resolve()}
         self._verified = False
+        self._base_identity: str | None = None
 
     # --- paths ---------------------------------------------------------------------------
 
@@ -293,8 +370,87 @@ class Driver:
     def tarball(self) -> Path:
         return self.work_dir / f"qdrant-pdf-rag-{self.state.sha}.tar"
 
+    def base_identity(self) -> str:
+        if self._base_identity is None:
+            self._base_identity = bundle_identity(self.base_bundle)
+        return self._base_identity
+
     def _save(self) -> None:
         save_state(self.state_path, self.state)
+
+    # --- the inputs a recorded step counts for ---------------------------------------------
+
+    def inputs(self, step: str) -> dict[str, str]:
+        """The digests of what `step` depends on, as this command line, this environment and the
+        workspaces show it now. Compared with the ones recorded when the step started (_counts).
+        No digest holds the remote (it may carry a token), a key, or any assignment of a settings
+        file but the TARGET_KEYS.
+
+        release / bundle: the tag, the base bundle's identity and, after pack, the commit and the
+        identity of out/SHA256SUMS. tarball (verify): the checksum assemble wrote beside it.
+        workspace: the bootstrap directory and the workspace in it. target (the rehearsal): the
+        five typed target values and the installed workspace. settings (rehearse-check, until the
+        rehearsal pipeline is recorded: nothing runs in that workspace afterwards): the TARGET_KEYS
+        of both workspaces' airgap.env and of the environment, and both MANIFESTs; "" when they
+        cannot be read statically, which never equals a record. Not the login: the typed context
+        and the stage guard cover it, and the promotion runs in another one.
+        """
+        args = self.args
+        request_file, sums = self.work_dir / "request.txt", self.work_dir / "out" / "SHA256SUMS"
+        if step == "pack":
+            return {"release": _digest(args.tag, self.base_identity())}
+        request = _read_kv(request_file) if request_file.is_file() else {}
+        parts = {"bundle": _digest(args.tag, self.base_identity(), request.get("sha", ""), _file_digest(sums))}
+        if step == "verify":
+            sidecar = Path(str(self.tarball()) + ".sha256")
+            parts["tarball"] = _digest(sidecar.read_text(encoding="utf-8") if sidecar.is_file() else "absent")
+        if step in ("assemble", "verify"):
+            return parts
+        bootstrap = "rehearsal-bootstrap" if step in REHEARSAL else "promote-bootstrap"
+        parts["workspace"] = _digest(str(self.dirs[bootstrap]), str(self.workspace(bootstrap)))
+        if step in ("rehearse-check", "rehearsal-pipeline"):
+            parts["target"] = _digest(args.rehearsal_namespace, args.prod_namespace, args.rehearsal_registry,
+                                      args.prod_registry, args.kube_context, str(self.repo_root))
+            if step == "rehearse-check" and not self.state.done("rehearsal-pipeline"):
+                parts["settings"] = self._rehearsal_settings()
+        return parts
+
+    def _rehearsal_settings(self) -> str:
+        workspace = self.workspace("rehearsal-bootstrap")
+        files = [target_settings(root / "airgap.env") for root in (workspace, self.repo_root)]
+        if None in files or self.env.get("AIRGAP_ENV"):  # another settings file would be resolved
+            return ""
+        exported = [f"{key}={self.env[key]}" for key in TARGET_KEYS if key in self.env]
+        manifests = [_file_digest(root / "dist" / "MANIFEST.txt") for root in (workspace, self.repo_root)]
+        return _digest(json.dumps([files, exported, manifests]))
+
+    def _counts(self, step: str) -> bool:
+        recorded = self.state.inputs.get(step, {})
+        return all(value and recorded.get(name) == value for name, value in self.inputs(step).items())
+
+    def _forget(self, steps: Sequence[str]) -> None:
+        for step in steps:
+            self.state.steps.pop(step, None)
+            self.state.inputs.pop(step, None)
+
+    def _reconcile(self) -> None:
+        """A recorded step counts only for the inputs it was done with. The first recorded step
+        whose inputs changed, and every step after it, is no longer done: a step that only reads
+        runs again; a recorded step that wrote is refused, because it completed for the old inputs
+        and is neither assumed for the new ones nor repeated. What is left of a failed or
+        interrupted step, and of verify, for other inputs is dropped, so no gate row rests on it."""
+        state = self.state
+        for index, step in enumerate(ORDERED):
+            if not state.done(step):
+                break
+            if self._counts(step):
+                continue
+            wrote = [step] if step not in READ_ONLY else [name for name in ORDERED[index + 1:] if state.done(name)]
+            if wrote:
+                raise DriverRefusal(REFUSE_INPUTS.format(step=wrote[0]))
+            self._forget(ORDERED[index:])
+            break
+        self._forget([step for step in state.steps if not self._counts(step)])
 
     # --- what a recorded step left in the workspace ----------------------------------------
 
@@ -315,6 +471,7 @@ class Driver:
         sidecar = Path(str(tarball) + ".sha256")
         if not (marker.is_file() and tarball.is_file() and sidecar.is_file()):
             return False
+        # The tarball's own bytes are verify's to judge, before any bundle code, in every run.
         return (marker.read_text(encoding="utf-8").strip() == self.state.release_identity
                 and sidecar.read_text(encoding="utf-8") == f"{self.state.tarball_sha256}  {tarball.name}\n")
 
@@ -328,10 +485,14 @@ class Driver:
                 and _git_head(workspace, self.env) == self.state.sha)
 
     def _promotion_holds(self) -> bool:
-        marker = self.workspace("promote-bootstrap") / PROMOTION_MARKER
+        """The record the promotion deploy wrote names this bundle and this workspace."""
+        workspace = self.workspace("promote-bootstrap")
+        marker = workspace / PROMOTION_MARKER
         if marker.is_symlink() or not marker.is_file():
             return False
-        return f"release_identity: {self.state.release_identity}" in marker.read_text(encoding="utf-8").splitlines()
+        written = marker.read_text(encoding="utf-8").splitlines()
+        return all(line.format(identity=self.state.release_identity, workspace=os.path.realpath(workspace))
+                   in written for line in MARKER_LINES)
 
     def _recheck(self) -> None:
         """A recorded step counts only while the workspace still shows what it left."""
@@ -371,7 +532,10 @@ class Driver:
     def _step(self, name: str, cmd: Sequence[str], *, cwd: Path | None, keep: Callable[[str], bool],
               post: Callable[[list[str]], dict[str, str]], env: Mapping[str, str] | None = None) -> int:
         print(f"==> gap release step: {name}", flush=True)
+        if name in ORDERED:
+            self._forget(ORDERED[ORDERED.index(name) + 1:])  # nothing recorded after a step that runs again
         self.state.steps[name] = {"status": "started"}
+        self.state.inputs[name] = self.inputs(name)
         self._save()
         code, kept = _run(cmd, cwd=cwd, env=self.env if env is None else env, keep=keep)
         if code != 0:
@@ -398,7 +562,7 @@ class Driver:
             state = self.state
             state.sha, state.release_identity = match.group(1), match.group(2)
             state.gap_base = request.get("gap_base", "")
-            state.base_identity = bundle_identity(self.base_bundle)
+            state.base_identity = self.base_identity()
             if not (_HEX40.fullmatch(state.gap_base) and state.base_identity and self._pack_holds()):
                 raise _Unmet
             return {}
@@ -458,13 +622,16 @@ class Driver:
                           post=post)
 
     def _rehearse_check(self) -> int:
+        args = self.args
+        ready = READY_TARGET.format(namespace=args.rehearsal_namespace, registry=args.rehearsal_registry,
+                                    context=args.kube_context)
+
         def post(kept: list[str]) -> dict[str, str]:
-            if not kept:
+            if len(kept) != 1 or not kept[0].startswith(ready):  # READY, and for the typed target
                 raise _Unmet
             return {}
 
         workspace = self.workspace("rehearsal-bootstrap")
-        args = self.args
         return self._step("rehearse-check", [
             "sh", self.release_sh, "rehearse-check", "--rehearsal-workspace", str(workspace),
             "--rehearsal-namespace", args.rehearsal_namespace, "--prod-namespace", args.prod_namespace,
@@ -475,17 +642,26 @@ class Driver:
         ], cwd=None, keep=lambda line: line.startswith(REHEARSE_READY), post=post)
 
     def _pipeline(self, name: str, bootstrap: str, declared: Mapping[str, str]) -> int:
+        args = self.args
+        closing = (PIPELINE_LIVE, PIPELINE_LIVE_NO_INGEST, PIPELINE_DRYRUN)
+        rehearsed = STAGE_TARGET.format(namespace=args.rehearsal_namespace, registry=args.rehearsal_registry,
+                                        context=args.kube_context, prod_namespace=args.prod_namespace)
+
         def post(kept: list[str]) -> dict[str, str]:
-            if not kept or PIPELINE_DRYRUN in kept:
+            closed = [line for line in kept if line in closing]
+            stages = [line for line in kept if line not in closing]
+            if not closed or PIPELINE_DRYRUN in closed:
+                raise _Unmet
+            # Every writing stage of a rehearsal states the target it resolved: the typed one.
+            if name == "rehearsal-pipeline" and (not stages or any(line != rehearsed for line in stages)):
                 raise _Unmet
             if name == "promote-pipeline" and not self._promotion_holds():
                 raise _Unmet
-            return {"ingest": "ran" if kept[-1] == PIPELINE_LIVE else "not-run"}
+            return {"ingest": "ran" if closed[-1] == PIPELINE_LIVE else "not-run"}
 
-        closing = (PIPELINE_LIVE, PIPELINE_LIVE_NO_INGEST, PIPELINE_DRYRUN)
         return self._step(name, ["sh", "scripts/tools/run-task.sh", "airgap:pipeline"],
-                          cwd=self.workspace(bootstrap), keep=lambda line: line in closing, post=post,
-                          env={**self.env, **declared})
+                          cwd=self.workspace(bootstrap), post=post, env={**self.env, **declared},
+                          keep=lambda line: line in closing or line.startswith(STAGE_REHEARSAL))
 
     # --- the release ---------------------------------------------------------------------------
 
@@ -505,12 +681,15 @@ class Driver:
         state = self.state
         if state.tag != self.args.tag:
             raise DriverRefusal(REFUSE_TAG)
-        if state.base_identity and state.base_identity != bundle_identity(self.base_bundle):
+        if state.base_identity and state.base_identity != self.base_identity():
             raise DriverRefusal(REFUSE_BASE)
         self._recheck()
         self._check_dirs()
+        self._reconcile()
         if self.args.promote and not all(state.done(step) for step in BEFORE_PROMOTION):
             raise DriverRefusal(REFUSE_EARLY_PROMOTE)
+        if self.args.promote and state.done("promote-pipeline") and self.args.promote != state.release_identity:
+            raise DriverRefusal(REFUSE_PROMOTED_IDENTITY)
 
         try:
             return self._steps()
@@ -639,8 +818,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     driver = Driver(args, os.environ, Path(__file__).resolve().parents[2])
     try:
         return driver.run()
+    except KeyboardInterrupt:
+        print(INTERRUPTED, file=sys.stderr)
+        return 130
     except DriverRefusal as refusal:
         print(str(refusal), file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        # The reader is gone: send what is still buffered nowhere, so the interpreter's exit says nothing more.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        print(REFUSE_OUTPUT, file=sys.stderr)
         return 1
     except (OSError, ValueError, tarfile.TarError):
         print(REFUSE_PATH, file=sys.stderr)

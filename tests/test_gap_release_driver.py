@@ -1,7 +1,7 @@
 """Gap release driver (scripts/gap/release_driver.py, docs/runbooks/gap-release.md).
 
-Step order, the two stops, resume, the state-file cases, pass-through of each step's own refusal
-and the gate table. Pack, assemble, verify, bootstrap and rehearse-check are the real ones on a
+Step order, the two stops, resume, the state-file cases, the inputs a recorded step counts for,
+pass-through of each step's own refusal and the gate table. Pack, assemble, verify, bootstrap and rehearse-check are the real ones on a
 throwaway fork and base bundle; the pipeline of a bootstrapped workspace is a stand-in stage that
 runs the real checkout guard and gap stage guard of common.sh against a fake kubectl.
 """
@@ -13,15 +13,17 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
 from scripts.gap import release_driver as rd
 
-from tests.helpers_airgap import GAP_TOOLS, REPO
+from tests.helpers_airgap import GAP_TOOLS, REPO, write_signed_manifest
 from tests.test_gap_release import (  # noqa: F401 — `keypairs` is a fixture
     _FAKE_KUBECTL,
     CTX,
@@ -55,6 +57,7 @@ check_gap_release_stage "$MANIFEST"
 printf '%s|%s|%s|%s\\n' "$REPO_ROOT" "${{GAP_PROMOTE_IDENTITY:-}}" \\
     "${{GAP_REHEARSAL_INSTALLED_WORKSPACE:-}}" "${{GAP_REHEARSAL_KUBE_CONTEXT:-}}" >> "$FAKE_STAGE_LOG"
 if [ -n "${{FAKE_STAGE_EXIT:-}}" ]; then echo "FAIL: the stage refused" >&2; exit "$FAKE_STAGE_EXIT"; fi
+if [ -n "${{FAKE_STAGE_HOLD:-}}" ]; then : > "$FAKE_STAGE_HOLD"; sleep 120; fi
 record_gap_promotion
 if [ "$AIRGAP_DRYRUN" = 1 ]; then
     echo "   {rd.PIPELINE_DRYRUN}"
@@ -64,6 +67,17 @@ else
     echo "   {rd.PIPELINE_LIVE}"
 fi
 """
+
+# A step that exits 0 and prints what it is told, for the postcondition cases: FAKE_STEP is
+# "<script name>:<first argument>". Every other command runs under the real sh.
+_STAND_IN_SH = """#!/bin/sh
+if [ -n "${FAKE_STEP:-}" ] && [ "${1##*/}:${2:-}" = "$FAKE_STEP" ]; then
+    [ -z "${FAKE_STEP_OUT:-}" ] || printf '%s\\n' "$FAKE_STEP_OUT"
+    exit 0
+fi
+exec /bin/sh "$@"
+"""
+OTHER_NS = "mfr-other"
 
 
 def _bundle_tree() -> dict[str, bytes]:
@@ -118,7 +132,7 @@ class World:
         return subprocess.run(cmd, env={**self.env, **(env or {})}, cwd=cwd, capture_output=True, text=True,
                               check=False, timeout=600)
 
-    def drive(self, *extra: str, env: dict[str, str] | None = None, **over: str) -> subprocess.CompletedProcess[str]:
+    def command(self, *extra: str, **over: str) -> list[str]:
         flags = {
             "tag": self.tag, "remote": str(self.remote), "base-bundle": str(self.base), "work-dir": str(self.work),
             "rehearsal-dir": str(self.rehearsal_dir), "promote-dir": str(self.promote_dir),
@@ -127,8 +141,30 @@ class World:
         }
         flags.update({key.replace("_", "-"): value for key, value in over.items()})
         argv = [arg for key, value in flags.items() for arg in (f"--{key}", value)]
-        return self._proc([sys.executable, "-I", str(self.installed / "scripts/gap/release_driver.py"),
-                           *argv, *extra], env, self.root)
+        return [sys.executable, "-I", str(self.installed / "scripts/gap/release_driver.py"), *argv, *extra]
+
+    def drive(self, *extra: str, env: dict[str, str] | None = None, **over: str) -> subprocess.CompletedProcess[str]:
+        return self._proc(self.command(*extra, **over), env, self.root)
+
+    def stand_in(self, step: str, out: str) -> dict[str, str]:
+        """The environment in which `step` ("<script name>:<first argument>") exits 0 printing `out`."""
+        stand_in = self.root / "bin" / "sh"
+        stand_in.write_text(_STAND_IN_SH, encoding="utf-8")
+        stand_in.chmod(0o755)
+        return {"FAKE_STEP": step, "FAKE_STEP_OUT": out}
+
+    def rehearse_check(self, namespace: str = REH_NS) -> subprocess.CompletedProcess[str]:
+        """rehearse-check by hand, as step 7 writes it."""
+        return self.release_sh(
+            "rehearse-check", "--rehearsal-workspace", str(self.rehearsal_ws), "--rehearsal-namespace", namespace,
+            "--prod-namespace", LIVE_NS, "--rehearsal-registry", REH_REG, "--prod-registry", LIVE_REG,
+            "--kube-context", CTX, "--candidate-manifest", str(self.rehearsal_ws / "dist/MANIFEST.txt"),
+            "--installed-manifest", str(self.installed / "dist/MANIFEST.txt"))
+
+    def in_use(self, namespace: str) -> Path:
+        objects = self.cluster / f"{namespace}.json"
+        objects.write_text('{"items": [{"metadata": {"name": "rag-agent"}}]}', encoding="utf-8")
+        return objects
 
     def release_sh(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         """A step run by hand, as the runbook writes it."""
@@ -580,6 +616,338 @@ def test_a_second_run_on_the_same_release_workspace_is_refused(world: World):
     assert not world.state_path().exists()
 
 
+def _only(passing: tuple[str, ...]) -> dict[str, str]:
+    return {**dict.fromkeys((row.key for row in rd.GATE_ROWS), rd.NOT_RUN), **dict.fromkeys(passing, rd.PASS)}
+
+
+def test_a_recorded_rehearse_check_counts_only_for_the_target_and_settings_it_checked(world: World):
+    world.to_signature_stop()
+    world.sign()
+    assert world.drive().returncode == 1  # the rehearsal settings are not filled yet
+    check = "==> gap release step: rehearse-check"
+
+    def checked_then_the_pipeline_failed() -> int:
+        world.settings(world.rehearsal_ws, REH_NS, REH_REG)
+        world.settings(world.installed, LIVE_NS, LIVE_REG)
+        failed = world.drive(env={"FAKE_STAGE_EXIT": "7"})
+        assert failed.returncode == 7 and check in failed.stdout, failed.stdout + failed.stderr
+        assert world.statuses()["rehearse-check"] == "done" and world.statuses()["rehearsal-pipeline"] == "failed"
+        return len(world.stage_runs())
+
+    # The rehearsal is moved to a namespace that holds objects. The recorded check was for the
+    # other namespace, so it runs again and its own refusal comes through, as by hand.
+    runs = checked_then_the_pipeline_failed()
+    world.in_use(OTHER_NS)
+    world.settings(world.rehearsal_ws, OTHER_NS, REH_REG)
+    by_hand = world.rehearse_check(OTHER_NS)
+    moved = world.drive(rehearsal_namespace=OTHER_NS)
+    assert (moved.returncode, moved.stderr) == (by_hand.returncode, by_hand.stderr)
+    assert moved.returncode == 1 and "is not empty" in moved.stderr and len(world.stage_runs()) == runs
+    # The pipeline that failed ran on the other target: it is no evidence for this one.
+    assert _statuses(moved) == _only(("verify", "rehearsal-bootstrap"))
+    assert world.statuses() == {"pack": "done", "assemble": "done", "verify": "done",
+                                "rehearsal-bootstrap": "done", "rehearse-check": "failed"}
+    # The state that run left is one the driver reads: an ordinary rerun says the same.
+    again = world.drive(rehearsal_namespace=OTHER_NS)
+    assert (again.returncode, again.stderr) == (moved.returncode, moved.stderr)
+    assert len(world.stage_runs()) == runs
+
+    # Each input of the check, changed on its own after the check passed: the check runs again
+    # before any stage does, and refuses in its own words.
+    def changed(expected: str, env: dict[str, str] | None = None, **over: str) -> None:
+        rerun = world.drive(env=env, **over)
+        assert rerun.returncode == 1 and check in rerun.stdout and expected in rerun.stderr, rerun.stderr
+        assert len(world.stage_runs()) == runs and world.statuses()["rehearse-check"] == "failed"
+
+    runs = checked_then_the_pipeline_failed()
+    world.settings(world.rehearsal_ws, OTHER_NS, REH_REG)  # the settings only; the command line as before
+    changed("--rehearsal-namespace does not match")
+    runs = checked_then_the_pipeline_failed()
+    world.settings(world.installed, "mfr-prod-2", LIVE_REG)  # the installed release's settings
+    changed("--prod-namespace does not match")
+    runs = checked_then_the_pipeline_failed()
+    changed("--prod-registry does not match", prod_registry="reg.example/other")
+    runs = checked_then_the_pipeline_failed()
+    changed("--kube-context does not match", kube_context="another/context")
+    runs = checked_then_the_pipeline_failed()
+    changed("rehearsal refused", env={"NAMESPACE": OTHER_NS})  # a target key exported in the shell
+    # The check compares the two MANIFESTs (fixed-tag images): another installed one, another check.
+    runs = checked_then_the_pipeline_failed()
+    head = _git(world.installed, "rev-parse", "HEAD").stdout.strip()
+    write_signed_manifest(world.installed / "dist", f"sha: {head}\nqdrant_digest: sha256:{'a' * 64}\n",
+                          key=world.keys["up_priv"])
+    rechecked = world.drive(env={"FAKE_STAGE_EXIT": "7"})
+    assert check in rechecked.stdout and len(world.stage_runs()) <= runs + 1, rechecked.stdout + rechecked.stderr
+    write_signed_manifest(world.installed / "dist", f"sha: {head}\n", key=world.keys["up_priv"])
+
+    # Unchanged inputs: the recorded check stands and the cluster is not listed again.
+    runs, listings = checked_then_the_pipeline_failed(), world.listings()
+    resumed = world.drive(env={"FAKE_STAGE_EXIT": "7"})
+    assert resumed.returncode == 7 and check not in resumed.stdout
+    assert len(world.stage_runs()) == runs + 1 and world.listings() == listings
+
+    # Settings whose target cannot be read from the file's text never equal a record: the check
+    # runs before every pipeline.
+    settings = world.rehearsal_ws / "airgap.env"
+    settings.write_text(settings.read_text(encoding="utf-8").replace(f"NAMESPACE='{REH_NS}'",
+                                                                     f"NS='{REH_NS}'\nNAMESPACE=\"$NS\""), encoding="utf-8")
+    for _ in range(2):
+        opaque = world.drive(env={"FAKE_STAGE_EXIT": "7"})
+        assert opaque.returncode == 7 and check in opaque.stdout
+    world.settings(world.rehearsal_ws, REH_NS, REH_REG)
+    rehearsed = world.drive()
+    assert _last(rehearsed) == rd.STOP_PROMOTE, rehearsed.stdout + rehearsed.stderr
+    assert _statuses(rehearsed) == _only(("verify", "rehearsal-bootstrap", "gateway-probe"))
+
+
+def test_a_completed_rehearsal_and_promotion_count_only_for_the_target_they_ran_on(world: World):
+    identity = world.to_promote_stop()
+    good, runs = world.state_path().read_bytes(), len(world.stage_runs())
+
+    # Another target on the command line after the rehearsal completed: the recorded rehearsal is
+    # not evidence for it, and a completed deploy is neither assumed nor repeated.
+    refusal = rd.REFUSE_INPUTS.format(step="rehearsal-pipeline")
+    for change in ({"rehearsal_namespace": OTHER_NS}, {"rehearsal_registry": "reg.example/other"},
+                   {"prod_namespace": "mfr-prod-2"}, {"prod_registry": "reg.example/other"},
+                   {"kube_context": "another/context"}):
+        _refused(world.drive(**change), refusal)
+        _refused(world.drive("--promote", identity, **change), refusal)
+    assert world.state_path().read_bytes() == good and len(world.stage_runs()) == runs
+    assert not (world.promote_ws / rd.PROMOTION_MARKER).exists()
+    # The command line it was rehearsed with still stands at the stop. The rehearsal workspace's
+    # settings are not read once its pipeline is recorded: nothing runs there again.
+    world.settings(world.rehearsal_ws, OTHER_NS, REH_REG)
+    idle = world.drive()
+    assert (idle.returncode, _last(idle)) == (0, rd.STOP_PROMOTE) and "==> gap release step" not in idle.stdout
+    assert _statuses(idle) == _only(("verify", "rehearsal-bootstrap", "gateway-probe"))
+
+    # The promotion workspace's own settings are the person's, as by hand: a registry spelled
+    # otherwise than the typed one is no refusal after a deploy that completed.
+    world.settings(world.promote_ws, LIVE_NS, LIVE_REG + "/")
+    promoted = world.drive("--promote", identity)
+    assert _last(promoted) == f"PROMOTED {world.sha} {identity}", promoted.stdout + promoted.stderr
+    runs, good = len(world.stage_runs()), world.state_path().read_bytes()
+
+    # The recorded promotion is checked again on every run against what the deploy wrote: this
+    # identity and this workspace.
+    marker = world.promote_ws / rd.PROMOTION_MARKER
+    kept = marker.read_text(encoding="utf-8")
+    assert kept.splitlines()[:3] == ["gap_promotion: 1", f"release_identity: {identity}",
+                                     f"workspace: {world.promote_ws}"]
+    stale = rd.REFUSE_STALE.format(step="promote-pipeline")
+    for text in (kept.replace(identity, "0" * 64), kept.replace(f"workspace: {world.promote_ws}", "workspace: /work/x"),
+                 kept.replace("gap_promotion: 1\n", ""), ""):
+        assert text != kept
+        marker.write_text(text, encoding="utf-8")
+        _refused(world.drive(), stale)
+    marker.unlink()
+    _refused(world.drive(), stale)
+    marker.write_text(kept, encoding="utf-8")
+    # Another target on the command line after PROMOTED is refused like before it.
+    _refused(world.drive(prod_namespace="mfr-prod-2"), refusal)
+
+    # After PROMOTED a wrong identity is refused as it is before the promotion; the right one
+    # and none end with the same line, and nothing runs.
+    _refused(world.drive("--promote", "0" * 64), rd.REFUSE_PROMOTED_IDENTITY)
+    for extra in ((), ("--promote", identity)):
+        done = world.drive(*extra)
+        assert (done.returncode, _last(done)) == (0, f"PROMOTED {world.sha} {identity}")
+        assert "==> gap release step" not in done.stdout and _statuses(done)["promotion-identity"] == rd.PASS
+    assert len(world.stage_runs()) == runs and world.state_path().read_bytes() == good
+
+
+def test_promotion_waits_for_every_step_before_it_and_takes_the_identity_only_as_the_record_writes_it(world: World):
+    identity = world.to_signature_stop()
+    world.sign()
+    assert world.drive().returncode == 1
+    world.settings(world.rehearsal_ws, REH_NS, REH_REG)
+    assert world.drive(env={"FAKE_STAGE_EXIT": "7"}).returncode == 7
+
+    def early() -> None:
+        before, runs = world.state_path().read_bytes(), len(world.stage_runs())
+        _refused(world.drive("--promote", identity), rd.REFUSE_EARLY_PROMOTE)
+        assert world.state_path().read_bytes() == before and len(world.stage_runs()) == runs
+
+    # rehearse-check is recorded, the rehearsal pipeline is not.
+    assert world.statuses()["rehearse-check"] == "done" and world.statuses()["rehearsal-pipeline"] == "failed"
+    early()
+    assert _last(world.drive()) == rd.STOP_PROMOTE
+    world.settings(world.promote_ws, LIVE_NS, LIVE_REG)
+    good = world.state_path().read_bytes()
+    # The rehearsal is recorded, the bootstrap of the promotion workspace is not.
+    for record in ({"status": "failed", "exit": "1"}, {"status": "started"}):
+        state = world.state()
+        state.steps["promote-bootstrap"] = record
+        rd.save_state(world.state_path(), state)
+        early()
+    world.state_path().write_bytes(good)
+
+    # The identity as the record writes it: 64 lower-case hex characters and nothing around them.
+    letter = next(char for char in identity if char in "abcdef")
+    runs = len(world.stage_runs())
+    for typed in (identity.upper(), identity.replace(letter, letter.upper(), 1), f" {identity}", f"{identity} ",
+                  f"{identity}\n", f"sha256:{identity}", identity[:63], identity + "0", ""):
+        assert typed != identity
+        refused = world.drive("--promote", typed)
+        assert refused.returncode == 2 and "the release identity is 64 lower-case hex characters" in refused.stderr
+        assert "==> gap release step" not in refused.stdout
+    assert world.state_path().read_bytes() == good and len(world.stage_runs()) == runs
+    assert not (world.promote_ws / rd.PROMOTION_MARKER).exists()
+
+
+def test_a_step_that_exits_0_without_what_its_runbook_step_states_is_not_recorded(world: World):
+    identity = world.to_signature_stop()
+    world.sign()
+
+    def unmet(step: str, stand_in: str, out: str, *extra: str) -> subprocess.CompletedProcess[str]:
+        run = world.drive(*extra, env=world.stand_in(stand_in, out))
+        assert run.returncode == 1, run.stdout + run.stderr
+        assert run.stderr.splitlines()[-1] == rd.REFUSE_POSTCONDITION.format(step=step)
+        assert world.statuses()[step] == "failed"
+        assert rd.STOP_PROMOTE not in run.stdout and "PROMOTED" not in run.stdout
+        return run
+
+    # verify: no VERIFIED line, or one for another commit or another identity.
+    for line in ("", f"VERIFIED {world.sha} {'0' * 64}", f"VERIFIED {'0' * 40} {identity}"):
+        run = unmet("verify", "release.sh:verify", line)
+        assert _statuses(run)["verify"] == rd.FAIL and not world.rehearsal_dir.exists()
+
+    # bootstrap: its closing line over a directory that is not the release's verified checkout.
+    run = unmet("rehearsal-bootstrap", "bootstrap.sh:", rd.BOOTSTRAP_DONE)
+    assert _statuses(run)["rehearsal-bootstrap"] == rd.FAIL
+    assert world.drive().returncode == 1  # the real bootstrap; rehearse-check refuses the example settings
+    assert world.statuses()["rehearsal-bootstrap"] == "done"
+    world.settings(world.rehearsal_ws, REH_NS, REH_REG)
+
+    # rehearse-check: no READY line, or one that names another target than the one typed.
+    ready = "qdrant_release=qdrant app_release=mainframe-rag"
+    for line in ("", rd.READY_TARGET.format(namespace=OTHER_NS, registry=REH_REG, context=CTX) + ready,
+                 rd.READY_TARGET.format(namespace=REH_NS, registry=REH_REG, context="another/context") + ready):
+        unmet("rehearse-check", "release.sh:rehearse-check", line)
+        assert world.stage_runs() == []
+
+    # The rehearsal pipeline: no closing line, no line from the stage guard, a guard line for
+    # another target, or a dry-run line.
+    here = rd.STAGE_TARGET.format(namespace=REH_NS, registry=REH_REG, context=CTX, prod_namespace=LIVE_NS)
+    there = rd.STAGE_TARGET.format(namespace=OTHER_NS, registry=REH_REG, context=CTX, prod_namespace=LIVE_NS)
+    live = f"   {rd.PIPELINE_LIVE}"
+    for out in (here, live, f"{there}\n{live}", f"{here}\n{there}\n{live}", f"{here}\n   {rd.PIPELINE_DRYRUN}\n{live}"):
+        run = unmet("rehearsal-pipeline", "run-task.sh:airgap:pipeline", out)
+        assert _statuses(run)["gateway-probe"] == rd.NOT_RUN and not world.promote_dir.exists()
+    assert world.stage_runs() == []
+    rehearsed = world.drive()
+    assert _last(rehearsed) == rd.STOP_PROMOTE, rehearsed.stdout + rehearsed.stderr
+    world.settings(world.promote_ws, LIVE_NS, LIVE_REG)
+
+    # The promotion pipeline: its closing line without the record the promotion deploy writes.
+    run = unmet("promote-pipeline", "run-task.sh:airgap:pipeline", live, "--promote", identity)
+    assert _statuses(run)["promotion-identity"] == rd.NOT_RUN
+    assert not (world.promote_ws / rd.PROMOTION_MARKER).exists()
+
+
+def test_a_recorded_step_is_checked_again_by_what_its_files_contain(world: World):
+    world.to_signature_stop()
+    world.sign()
+    assert world.drive().returncode == 1  # assembled, verified and bootstrapped; the settings are not filled
+    assert world.statuses()["assemble"] == "done" and world.statuses()["rehearsal-bootstrap"] == "done"
+    good = world.state_path().read_bytes()
+
+    def stale(step: str, path: Path, content: bytes) -> None:
+        kept = path.read_bytes()
+        assert content != kept
+        path.chmod(0o644)
+        path.write_bytes(content)
+        _refused(world.drive(), rd.REFUSE_STALE.format(step=step))
+        path.write_bytes(kept)
+        assert world.state_path().read_bytes() == good
+
+    # assemble: the signed identity it recorded, and the checksum it wrote beside the tarball.
+    tarball = world.work / f"qdrant-pdf-rag-{world.sha}.tar"
+    stale("assemble", world.work / "signed.sha256", b"0" * 64 + b"\n")
+    stale("assemble", Path(f"{tarball}.sha256"), f"{'0' * 64}  {tarball.name}\n".encode())
+
+    # The bootstrapped workspace: the checksums of the signed members, the origin, the commit.
+    dist = world.rehearsal_ws / "dist"
+    stale("rehearsal-bootstrap", dist / "SHA256SUMS", (dist / "SHA256SUMS").read_bytes() + b"\n")
+    manifest = (dist / "MANIFEST.txt").read_bytes()
+    stale("rehearsal-bootstrap", dist / "MANIFEST.txt", manifest.replace(b"origin: gap\n", b"origin: upstream\n"))
+    _git(world.rehearsal_ws, "commit", "-q", "--allow-empty", "-m", "another commit")
+    _refused(world.drive(), rd.REFUSE_STALE.format(step="rehearsal-bootstrap"))
+    _git(world.rehearsal_ws, "reset", "-q", "--hard", world.sha)
+
+    # Restored: the same state resumes.
+    resumed = world.drive()
+    assert resumed.returncode == 1 and "rehearsal refused" in resumed.stderr
+    assert resumed.stdout.count("==> gap release step") == 2  # verify and rehearse-check
+
+
+def test_an_interrupt_or_a_closed_output_ends_with_one_fixed_line_and_records_no_step_as_done(world: World):
+    # The reader of the output is gone before the first step: one line, and nothing was started.
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        closed = subprocess.run(world.command(), env=world.env, cwd=world.root, stdout=write_end,
+                                stderr=subprocess.PIPE, text=True, check=False, timeout=600)
+    finally:
+        os.close(write_end)
+    assert (closed.returncode, closed.stderr) == (1, rd.REFUSE_OUTPUT + "\n")
+    assert not world.state_path().exists() and not (world.work / "out").exists()
+
+    world.to_signature_stop()
+    world.sign()
+    assert world.drive().returncode == 1
+    world.settings(world.rehearsal_ws, REH_NS, REH_REG)
+
+    # Ctrl-C while the rehearsal pipeline runs reaches the driver and the step, as from a terminal.
+    hold = world.root / "stage-started"
+    # (A test runner may itself run with interrupts ignored, which a child inherits: start the
+    # driver with the default disposition, as a terminal does.)
+    as_from_a_terminal = "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])"
+    proc = subprocess.Popen([sys.executable, "-c", as_from_a_terminal, *world.command()],
+                            env={**world.env, "FAKE_STAGE_HOLD": str(hold)}, cwd=world.root,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 120
+        while not hold.exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGINT)
+        out, err = proc.communicate(timeout=120)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+    assert proc.returncode == 130, out + err
+    assert err == rd.INTERRUPTED + "\n" and "STOP " not in out and "GATE TABLE" not in out
+    assert world.statuses()["rehearsal-pipeline"] == "started" and len(world.stage_runs()) == 1
+    assert not list(world.work.glob(rd.STATE_NAME + ".tmp.*"))
+
+    # Nothing holds the release workspace afterwards, and the interrupted step runs again.
+    resumed = world.drive()
+    assert _last(resumed) == rd.STOP_PROMOTE, resumed.stdout + resumed.stderr
+    assert "==> gap release step: rehearsal-pipeline" in resumed.stdout and len(world.stage_runs()) == 2
+
+
+def test_only_the_target_keys_of_a_settings_file_are_fingerprinted(tmp_path: Path):
+    settings = tmp_path / "airgap.env"
+    assert rd.target_settings(settings) == []
+    settings.write_text(
+        "# NAMESPACE=commented\n"
+        "export NAMESPACE='mfr-reh'; TRACE_QUERY_PASSWORD=not-read\n"
+        'INTERNAL_REGISTRY="reg.example:5000/mfr"   # a note\n'
+        "PULL_SECRET=pull\nSTORAGE_CLASS=block\nKC=/usr/bin/oc\nKCX=other\n", encoding="utf-8")
+    assert rd.target_settings(settings) == ["NAMESPACE=mfr-reh", "INTERNAL_REGISTRY=reg.example:5000/mfr",
+                                            "KC=/usr/bin/oc"]
+    # A target whose text comes from elsewhere, anything but a list of assignments, and a file sh
+    # would not read as written.
+    for opaque in ('NAMESPACE="$NS"\n', "KC=`which oc`\n", ". ./site.env\n", "source site.env\n", 'eval "NAMESPACE=x"\n',
+                   ": ${NAMESPACE:=mfr-reh}\n", '[ -n "$LAB" ] && NAMESPACE=lab\n', "export NAMESPACE\n",
+                   "if true; then NAMESPACE=lab; fi\n", "readonly NAMESPACE=mfr-reh\n", "NAMESPACE='unterminated\n"):
+        settings.write_text(opaque, encoding="utf-8")
+        assert rd.target_settings(settings) is None
+    assert rd.TARGET_KEYS == ("NAMESPACE", "INTERNAL_REGISTRY", "QDRANT_RELEASE", "KC", "KUBECONFIG", "HELM_KUBECONTEXT")
+
+
 def test_gate_rows_are_the_record_templates_and_the_driver_never_writes_inherited_or_waived():
     template = (REPO / "docs/gap-release-record.md").read_text(encoding="utf-8")
     gate = template.split("## Gate", 1)[1]
@@ -605,8 +973,18 @@ def test_the_completion_lines_the_driver_reads_are_the_ones_the_steps_print():
                    'print(f"ASSEMBLED {sha} {release_identity} {tar_sha256}")',
                    'print(f"VERIFIED {sha} {release_identity}")', f'print(f"{rd.REHEARSE_READY}namespace='):
         assert marker in release
+    # The lines that name a target: rehearse-check's, and the stage guard's in every writing stage.
+    joined = re.sub(r'"\s*\n\s*f"', "", release)
+    resolved = {"namespace": "{reh.namespace}", "registry": "{reh.registry}", "context": "{reh.context}"}
+    assert f'print(f"{rd.READY_TARGET.format(**resolved)}' in joined
+    assert f'print(f"{rd.STAGE_TARGET.format(**resolved, prod_namespace="{live.namespace}")}")' in joined
     common = (REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8")
     assert f"_GAP_PROMOTION_MARKER={rd.PROMOTION_MARKER} " in common and "release_identity: %s" in common
+    # The promotion record's fields, as the declared deploy writes them.
+    written = next(line for line in common.splitlines() if "printf 'gap_promotion: 1" in line)
+    fields = written.split("'")[1].split("\\n")
+    assert [re.sub(r"\{[a-z]+\}", "%s", line) for line in rd.MARKER_LINES] == fields[:3]
+    assert fields[3:] == ["workspace_inode: %s", "namespace: %s", "internal_registry: %s"]
 
 
 def test_the_pipelines_closing_line_reaches_the_driver_through_the_pinned_task_entry(tmp_path: Path):
@@ -629,13 +1007,15 @@ def test_the_pipelines_closing_line_reaches_the_driver_through_the_pinned_task_e
     shutil.copytree(REPO / "taskfiles", tree / "taskfiles")
     (tree / "scripts/airgap").mkdir()
     closing = (rd.PIPELINE_LIVE, rd.PIPELINE_LIVE_NO_INGEST, rd.PIPELINE_DRYRUN)
+    # A writing stage's statement of its rehearsal target passes through the same way.
+    stage = rd.STAGE_TARGET.format(namespace=REH_NS, registry=REH_REG, context=CTX, prod_namespace=LIVE_NS)
     (tree / "scripts/airgap/pipeline.sh").write_text(
-        "echo '>>> STAGE 5/5: SMOKE VERIFICATION'\n" + "".join(f'echo "   {line}"\n' for line in closing),
-        encoding="utf-8")
+        f"echo '{stage}'\necho '>>> STAGE 5/5: SMOKE VERIFICATION'\n"
+        + "".join(f'echo "   {line}"\n' for line in closing), encoding="utf-8")
     code, kept = rd._run(["sh", "scripts/tools/run-task.sh", "airgap:pipeline"], cwd=tree,
                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
-                         keep=lambda line: line in closing)
-    assert (code, kept) == (0, list(closing))
+                         keep=lambda line: line in closing or line.startswith(rd.STAGE_REHEARSAL))
+    assert (code, kept) == (0, [stage, *closing])
 
 
 def test_the_driver_takes_no_key_and_adds_no_switch_that_weakens_a_step():
@@ -645,10 +1025,12 @@ def test_the_driver_takes_no_key_and_adds_no_switch_that_weakens_a_step():
                      "--rehearsal-namespace", "--prod-namespace", "--rehearsal-registry", "--prod-registry",
                      "--kube-context", "--promote"}
     # The only environment it sets is the stage declaration of the pipeline it starts; it reads
-    # AIRGAP_WORKSPACE as bootstrap.sh does and nothing else.
+    # AIRGAP_WORKSPACE as bootstrap.sh does, and AIRGAP_ENV and the deploy-target keys only to tell
+    # whether a recorded rehearse-check still stands. No key, token or anchor variable.
     assert set(re.findall(r'"((?:GAP|AIRGAP|SNEAKERNET|CI|MFR)_[A-Z_]+)"', source)) == {
         "GAP_REHEARSAL_INSTALLED_WORKSPACE", "GAP_REHEARSAL_KUBE_CONTEXT", "GAP_PROMOTE_IDENTITY",
-        "AIRGAP_WORKSPACE"}
+        "AIRGAP_WORKSPACE", "AIRGAP_ENV"}
+    assert not re.search(r'"[A-Z_]*(?:KEY|TOKEN|PASSWORD|SECRET)[A-Z_]*"', source)
     # Every step is one of the runbook's commands; pack gets no session or label argument.
     for forbidden in ("--session-dir", "--signed-label", "--skip-load", "--skip-ingest", "--dry-run",
                       "sign_vault", "vault-sign", "key-sign", "pack.sh"):
