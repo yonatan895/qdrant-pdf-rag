@@ -1131,6 +1131,10 @@ def test_the_ledger_states_searches_in_call_order_among_the_reads():
     only = answer_tools.ToolLedger((), "model_done", 2,
                                    (answer_tools.ManualsSearch(0, "complete", hits=1, new_hits=1),))
     assert only.text() == f"Live reads for this answer:\n1. {_SEARCH_DONE.format(1, 1)}"
+    # The same order as closed kinds (a stream's progress): no target, count or outcome.
+    assert ledger.call_kinds() == ("read", "search", "read", "search")
+    assert only.call_kinds() == ("search",)
+    assert answer_tools.ToolLedger((), "model_done", 1).call_kinds() == ()
 
 
 def test_a_catalogue_without_the_search_keeps_the_planning_prompt_bytes():

@@ -1245,7 +1245,8 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
     if not stream:
         data = res.json()
         return data["choices"][0]["message"]["content"], data
-    frames = chat_frames(res.text)
+    # As a chat client reads the stream: a frame with empty `choices` (progress) is no text.
+    frames = [f for f in chat_frames(res.text) if f["choices"]]
     text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
     return text, frames[-1]["choices"][0]
 
@@ -2217,10 +2218,25 @@ def test_tool_research_on_leaves_a_request_without_the_field_byte_identical(
     assert tools.plans == [] and len(tools.mock_search.calls) == 3  # one search per run
 
 
-def test_tool_research_stream_is_not_opted_into_keepalive_or_progress(tools, monkeypatch):
-    """Stream progress opts in research-mode streams only: a tool-research stream with every
-    switch on carries no comment and no progress frame, and shows the same text and terminal
-    metadata as with the progress switch off; its loop stays within the configured ceilings."""
+def _progress(res) -> list[str]:
+    """The progress frames of a chat stream, in order, as "<step> <kind> <state>"; each must
+    hold nothing else."""
+    stated = []
+    for frame in chat_frames(res.text):
+        if "progress" in frame:
+            assert frame["choices"] == [] and set(frame) == {
+                "id", "object", "created", "model", "choices", "progress"}
+            assert set(frame["progress"]) == {"step", "kind", "state"}
+            stated.append("{step} {kind} {state}".format(**frame["progress"]))
+    return stated
+
+
+def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tools, monkeypatch):
+    """ADR-0017 D6: a tool-research stream opens with one progress frame per step its stage
+    made (the first retrieval, step 0, each planning call and the read it asked for) and the
+    answer call, by the mode alone: the stream-progress switch, which opts in research-mode
+    streams, changes no frame, text or terminal metadata. An answer that starts at once
+    carries no comment. Its loop stays within the configured ceilings."""
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     noise = {"request_id", "id", "created", "usage", "timings", "elapsed_ms", "llm_ms"}
     runs = {}
@@ -2231,12 +2247,16 @@ def test_tool_research_stream_is_not_opted_into_keepalive_or_progress(tools, mon
                    "tool_research": True}
         res = tools.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
         assert res.status_code == 200, res.text
-        assert ": keepalive" not in res.text and '"progress"' not in res.text
-        frames = chat_frames(res.text)
+        assert ": keepalive" not in res.text
+        frames = [f for f in chat_frames(res.text) if f["choices"]]
         text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
         final = frames[-1]["choices"][0]
-        runs[progress] = (text, {k: v for k, v in final.items() if k not in noise})
+        runs[progress] = (text, {k: v for k, v in final.items() if k not in noise}, _progress(res))
+        assert res.text.index('"progress"') < res.text.index('"content"'), "progress opens the stream"
     assert runs[True] == runs[False]
+    assert runs[True][2] == [
+        "1 search done", "2 read done", "3 planning done", "4 read done", "5 planning done",
+        "6 answering started"]
     loop = runs[True][1]["tool_research"]
     assert loop == {
         "stop_reason": "model_done", "steps": 2, "source_calls": 2, "searches": 0}
@@ -2421,6 +2441,64 @@ def searching(tools, monkeypatch):
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,manuals_search")
     monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
     return tools
+
+
+@pytest.mark.parametrize("question, replies, stated, stop", [
+    # The model is done at once: one planning call, no call.
+    ("What is IEA500I?", ['{"done": true}'], ["planning"], "model_done"),
+    # A reply that is no action ends the loop: the planning call was still made.
+    ("What is IEA500I?", ["read everything"], ["planning"], "malformed_reply"),
+    # Step 0 from the user's own words, then a planning call that asks for nothing.
+    (_ZOS_QUESTION, ['{"done": true}'], ["read", "planning"], "model_done"),
+    # A read and a search, each after its planning call, in the order made.
+    ("What is IEA500I?",
+     [_tool_ask("BIG.DATA.SET"), json.dumps({"tool": "manuals_search", "args": {"query": _FOLLOWUP}}),
+      '{"done": true}'],
+     ["planning", "read", "planning", "search", "planning"], "model_done"),
+    # A search first, then a read; the last planning call repeats the read and is refused.
+    ("What is IEA500I?",
+     [json.dumps({"tool": "manuals_search", "args": {"query": _FOLLOWUP}}),
+      _tool_ask("BIG.DATA.SET"), _tool_ask("BIG.DATA.SET")],
+     ["planning", "search", "planning", "read", "planning"], "repeated_action"),
+    # A read that the bridge refuses is still a read that was made.
+    ("What is IEA500I?", [_tool_ask("NOT.ALLOWED.DATA"), '{"done": true}'],
+     ["planning", "read", "planning"], "model_done"),
+])
+def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_it(
+    searching, question, replies, stated, stop,
+):
+    """ADR-0017 D6: the frames are the first retrieval, then what the stage did in order, then
+    the answer call, numbered from 1; every stage step is `done` (the stage ran before the
+    headers). They hold closed words only: no dataset name, query, read text or planning reply."""
+    searching.plan(*replies)
+    payload = {"messages": [{"role": "user", "content": question}], "stream": True,
+               "tool_research": True}
+    res = searching.post("/v1/chat/completions", json=payload, headers=_PIPE_HEADERS)
+    assert res.status_code == 200, res.text
+    expected = ["search done", *(f"{kind} done" for kind in stated), "answering started"]
+    assert _progress(res) == [f"{n} {text}" for n, text in enumerate(expected, start=1)]
+    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    assert final["tool_research"]["stop_reason"] == stop
+    assert final["tool_research"]["steps"] == stated.count("planning")
+    wire = "".join(line for line in res.text.splitlines() if '"progress"' in line)
+    for secret in ("BIG.DATA", "NOT.ALLOWED", "SYS1", "IEASYS00", _QUERY_CANARY, "IEA500I", "LFAREA",
+                   "GDGBASE", "dataset_read", "manuals_search", "args", "everything", stop):
+        assert secret not in wire
+
+
+def test_tool_research_stream_without_first_round_evidence_states_no_planning(searching):
+    """No first-round hit: the stage makes no planning call (ADR-0017 D1), so the stream states
+    the search and the answer step only, then the fixed no-evidence text, with no comment."""
+    searching.mock_search.return_hits = False
+    payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
+               "tool_research": True}
+    res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    assert res.status_code == 200, res.text
+    assert searching.plans == []
+    assert _progress(res) == ["1 search done", "2 answering started"]
+    assert ": keepalive" not in res.text and res.text.rstrip().endswith("data: [DONE]")
+    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    assert final["verification_state"] == "insufficient_evidence"
 
 
 def test_tool_research_search_keeps_the_requests_scope_and_its_hits_are_citable_evidence(

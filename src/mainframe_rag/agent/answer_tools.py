@@ -234,6 +234,14 @@ class ToolLedger:
             for obs in self.observations
         ]
 
+    def call_kinds(self) -> tuple[Literal["read", "search"], ...]:
+        """Each call of the request as a closed kind, in the order made (a stream's progress,
+        ADR-0017 D6): a source read or a manuals search, and nothing of either."""
+        return tuple(
+            "search" if isinstance(call, ManualsSearch) else "read"
+            for call in _in_call_order(self.observations, self.searches)
+        )
+
     def summary(self) -> dict[str, str | int]:
         return {
             "stop_reason": self.stop_reason,
