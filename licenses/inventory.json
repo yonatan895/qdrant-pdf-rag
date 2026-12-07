@@ -1737,8 +1737,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "maintainer decision 2026-12-05, working session: \"Approve all four\" (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and herdr-app 0.1.20 for Windows added)",
-      "approved_digest": "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
+      "approval_ref": "maintainer decision 2026-12-07, working session: \"I approve both digests\" (kit digest 792bc0e7: filelock 4.3.3 replaces 4.2.1; licence MIT and licence file unchanged)",
+      "approved_digest": "792bc0e75314dae194eaa565f4dbea3f76e8c801d58fe61879e44166a757ec7d"
     },
     "components": [
       {
@@ -4854,8 +4854,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-04, working session: \"I approve\" (release scope digest af254a88: OpenCode 2.4.4, herdr-core 0.1.22 and the agent tool reference docs)",
-    "approved_digest": "af254a8800f4953575a0448546b14cf3ac028285cb219405130ede893f8aceed"
+    "approval_ref": "maintainer decision 2026-12-07, working session: \"I approve both digests\" (release scope digest f6b8159c: filelock 4.3.3 replaces 4.2.1; licence MIT and licence file unchanged)",
+    "approved_digest": "f6b8159cbc647fce57597e10828a0a672a9f7d70e6effbfcdb96164c95016ae8"
   },
   "schema_version": 1
 }
