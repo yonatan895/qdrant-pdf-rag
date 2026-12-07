@@ -1630,10 +1630,10 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     # ADR-0017 D6, producer to consumer: every progress frame of the agent's stream is one
     # status of the Pipe, in order and with no gap in the step numbers: the first retrieval,
     # step 0's read, each planning call and the read it asked for, each as it starts and as
-    # it ends, then the answer call. The Pipe's own first status comes before the request.
+    # it ends, then the answer call. The Pipe's own first status, shown before the request,
+    # is the first step's, and the frame that repeats it is not shown twice.
     assert [e["data"]["description"] for e in events
             if e["type"] == "status" and not e["data"]["done"]] == [
-        "Searching the documentation…",
         "Step 1: Searching the documentation…",
         "Step 1: Searched the documentation",
         "Step 2: Reading a live source…",
@@ -1650,11 +1650,22 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     for identity in (*user.values(), key, _PIPE_SECRET):
         assert identity not in caplog.text
 
+    # The first retrieval fails inside the stream the agent has already started: the Pipe
+    # shows its fixed text for the frame's code and a failed request, and asks once.
+    tools.mock_search.by_query[tools.mock_search.calls[-1]["query"]] = RuntimeError("down")
+    failed, events = ask()
+    tools.mock_search.by_query.clear()
+    assert failed == "The documentation service could not complete this request. Retry in a moment."
+    assert [(e["data"]["description"], e["data"]["done"]) for e in events
+            if e["type"] == "status"] == [
+        ("Step 1: Searching the documentation…", False), ("Request failed", True)]
+    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     refused, events = ask()
     assert refused == ("Tool research is not available in this deployment. "
                        "Choose another Rosetta model and retry.")
-    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+    assert len(seen) == 3 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
 
 
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])

@@ -683,19 +683,35 @@ def test_model_text_that_looks_like_a_frame_stays_text(delta: str):
     assert [e["type"] for e in events] == ["status", "source", "status"]
 
 
-@pytest.mark.parametrize("frames", [
-    pytest.param(_frames("Partial", done=False), id="missing-done"),
-    pytest.param(_frames("Partial", finish=None), id="missing-finish"),
-    pytest.param(["data: {not json\n\n", *_frames("Partial")], id="malformed-frame"),
+@pytest.mark.parametrize("frames, status", [
+    pytest.param(_frames("Partial", done=False), "Incomplete generation — output was cut off",
+                 id="missing-done"),
+    pytest.param(_frames("Partial", finish=None), "Incomplete generation — output was cut off",
+                 id="missing-finish"),
+    # Nothing was shown before the stream broke: there is no output that was cut off.
+    pytest.param(["data: {not json\n\n", *_frames("Partial")], "Request failed",
+                 id="malformed-frame"),
 ])
-def test_truncated_stream_is_incomplete_never_accepted(frames: list[str]):
+def test_truncated_stream_is_incomplete_never_accepted(frames: list[str], status: str):
     content, events = run_pipe(FakeAgent(frames))
     assert content.endswith(
         "The answer stream ended before it completed. "
         "Treat any text above as incomplete and retry."
     )
-    assert _final_status(events) == "Incomplete generation — output was cut off"
+    assert _final_status(events) == status
     assert _sources(events) == []
+
+
+@pytest.mark.parametrize("frames", [
+    pytest.param([*_frames("Partial", done=False)[:1], format_openai_error()], id="error-frame"),
+    pytest.param(_frames("Partial", done=False)[:1], id="cut-stream"),
+])
+def test_stream_that_fails_right_after_its_only_delta_keeps_the_cut_off_label(frames: list[str]):
+    """The Pipe holds each delta until the next frame: a failure right after the only delta
+    shows that text with the fixed text below it, so the output was cut off, not refused."""
+    content, events = run_pipe(FakeAgent(frames))
+    assert content.startswith("Partial\n\n")
+    assert _final_status(events) == "Incomplete generation — output was cut off"
 
 
 # --- Citations ---------------------------------------------------------------
@@ -2489,6 +2505,8 @@ TOOLS_OFF_TEXT = ("Tool research is not available in this deployment. "
 TOOLS_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA500I?"}],'
               b'"stream":true,"reasoning_depth":"standard","tool_research":true}')
 WORKING_STATUS = "Searching the documentation…"
+# The tool-research entry numbers its steps: its own first status is the first step's.
+TOOLS_WORKING_STATUS = "Step 1: Searching the documentation…"
 
 
 @pytest.fixture
@@ -2634,6 +2652,7 @@ def _progress_frames() -> list[str]:
     from mainframe_rag.agent import sse
 
     return [sse.KEEPALIVE_FRAME,
+            sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "started"),
             sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "done"),
             sse.format_openai_progress("chatcmpl-x", "m", 2, "planning", "started"),
             sse.KEEPALIVE_FRAME,
@@ -2647,12 +2666,13 @@ def _progress_frames() -> list[str]:
 def test_tool_research_entry_shows_progress_as_fixed_statuses_and_never_as_content(
         tools_on, stream):
     """ADR-0017 D6: each progress frame of the agent's own formatter becomes one fixed
-    status; keepalive comments are skipped; the answer and its banner are unchanged."""
+    status; the first step's `started` frame repeats the Pipe's own first status and is not
+    shown twice; keepalive comments are skipped; the answer and its banner are unchanged."""
     content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER, stream=stream,
                                body_extra={"model": TOOLS_MODEL})
     assert content == "Follow the recovery procedure." + SHOWN_LIST_A
     assert _statuses(events) == [
-        {"description": WORKING_STATUS, "done": False},
+        {"description": TOOLS_WORKING_STATUS, "done": False},
         {"description": "Step 1: Searched the documentation", "done": False},
         {"description": "Step 2: Planning the next step…", "done": False},
         {"description": "Step 2: Planned the next step", "done": False},
@@ -2700,7 +2720,7 @@ def test_progress_outside_the_closed_vocabulary_is_never_shown(tools_on, progres
     content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
                                body_extra={"model": TOOLS_MODEL})
     assert content == "Answer." + SHOWN_LIST_A
-    assert [s["description"] for s in _statuses(events)] == [WORKING_STATUS, SOURCE_MATCHED]
+    assert [s["description"] for s in _statuses(events)] == [TOOLS_WORKING_STATUS, SOURCE_MATCHED]
     assert PROGRESS_CANARY not in content + json.dumps(events)
 
 
@@ -2712,7 +2732,7 @@ def test_a_known_progress_frame_shows_only_its_fixed_text(tools_on):
     _content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
                                 body_extra={"model": TOOLS_MODEL})
     assert [s["description"] for s in _statuses(events)] == [
-        WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
+        TOOLS_WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
     assert PROGRESS_CANARY not in json.dumps(events)
 
 
@@ -2744,9 +2764,68 @@ def test_a_live_read_frame_shows_its_fixed_text(tools_on):
     _content, events = run_pipe(FakeAgent([*frames, *_frames("Answer.")]), user=AUDIT_USER,
                                 body_extra={"model": TOOLS_MODEL})
     assert [s["description"] for s in _statuses(events)] == [
-        WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
+        TOOLS_WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
         SOURCE_MATCHED]
     assert PROGRESS_CANARY not in json.dumps(events)
+
+
+def _stage_frames(*steps: str) -> list[str]:
+    """The agent's own frames for a tool-research turn whose steps are `steps`, in order, the
+    last one started and not ended (the step in flight when the turn ended)."""
+    from mainframe_rag.agent import sse
+
+    frames = []
+    for number, kind in enumerate(steps, start=1):
+        frames.append(sse.format_openai_progress("chatcmpl-x", "m", number, kind, "started"))
+        if number < len(steps):
+            frames.append(sse.format_openai_progress("chatcmpl-x", "m", number, kind, "done"))
+    return frames
+
+
+@pytest.mark.parametrize("steps, code, message, shown", [
+    # The first retrieval fails.
+    (("search",), "upstream_error", "retrieval failed", []),
+    # A model-written search fails after a read and two planning calls.
+    (("search", "read", "planning", "planning", "search"), "upstream_error", "retrieval failed", [
+        "Step 1: Searched the documentation",
+        "Step 2: Reading a live source…", "Step 2: Live read finished",
+        "Step 3: Planning the next step…", "Step 3: Planned the next step",
+        "Step 4: Planning the next step…", "Step 4: Planned the next step",
+        "Step 5: Searching the documentation…"]),
+    # The deadline passes during the first retrieval.
+    (("search",), "deadline_exceeded", "request deadline exceeded", []),
+    # The embedder refuses the input.
+    (("search",), "invalid_request", "request body failed validation", []),
+])
+def test_tool_research_stream_that_fails_before_the_answer_is_a_failed_request(
+        tools_on, steps, code, message, shown):
+    """The agent reports a failure of its work before the answer inside the stream it has
+    already started: the Pipe shows each step once as it was stated, then its own fixed text
+    for the frame's code (never the frame's message) and "Request failed", not the cut-off
+    label, and sends one request (no retry)."""
+    from mainframe_rag.agent import sse
+
+    fake = FakeAgent([*_stage_frames(*steps), sse.format_openai_error(code, message)])
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content == docs_pipe.ERROR_MESSAGES[code] and message not in content
+    assert _statuses(events) == [
+        {"description": TOOLS_WORKING_STATUS, "done": False},
+        *({"description": text, "done": False} for text in shown),
+        {"description": "Request failed", "done": True},
+    ]
+    assert len(fake.requests) == 1 and _sources(events) == []
+
+
+def test_tool_research_stream_that_fails_after_answer_text_keeps_the_cut_off_label(tools_on):
+    """A failure once answer text was shown (here the ledger) is output that was cut off."""
+    from mainframe_rag.agent import sse
+
+    frames = _frames(LEDGER, "Follow the", done=False)[:2]
+    fake = FakeAgent([*_stage_frames("search", "answering"), *frames, sse.format_openai_error()])
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content.startswith(LEDGER) and content.endswith(docs_pipe.ERROR_MESSAGES["upstream_error"])
+    assert _final_status(events) == "Incomplete generation — output was cut off"
+    assert len(fake.requests) == 1
 
 
 LEDGER = ("Live reads for this answer:\n"
