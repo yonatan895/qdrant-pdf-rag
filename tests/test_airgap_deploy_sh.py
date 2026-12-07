@@ -4482,6 +4482,28 @@ def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, me
     assert "upgrade" in _helm_log(tree)
 
 
+@pytest.mark.parametrize("raw", [
+    "zq_write", "dataset_read,zq_write", "manuals_search,ZqSecretShaped0123456789abcdefABCDEF", "zq write; $(id)",
+])
+def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
+    """The refusal says tool names are not shown. A value the mapper refuses, which may be a
+    pasted secret, appears in no output of the deploy: the summary line that shows the tool
+    list is printed only for a selection the mapper accepted."""
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS=raw)
+    assert r.returncode != 0
+    assert "tool names are not shown" in r.stderr
+    shown = r.stdout + r.stderr + _helm_log(tree)
+    for part in ("zq_write", "ZqSecretShaped0123456789abcdefABCDEF", "zq write", "$(id)", raw):
+        assert part not in shown, part
+    assert "Tool research" not in r.stdout
+    assert "upgrade" not in _helm_log(tree)
+    # An accepted selection is still summarised, tool list included.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; the docs Pipe "
+                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+
+
 @pytest.mark.parametrize(("env", "needed"), [
     ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "0"}, 267),
     ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),

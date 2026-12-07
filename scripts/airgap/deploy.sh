@@ -56,7 +56,6 @@ echo "==> Open WebUI front end $(describe_openwebui)"
 echo "==> Splunk gateway $(describe_splunk_gateway)"
 echo "==> GitLab gateway $(describe_gitlab_gateway)"
 echo "==> z/OS reads $(describe_zos_read)"
-[ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "==> Tool research $(describe_tool_research)"
 
 refuse_nfs_storage
 resolve_qdrant_release_inputs
@@ -81,6 +80,9 @@ KC=${KC:-$(kc)}
 # the release values, the render and the inventories the steps below use.
 preflight_cluster_inputs dist
 preflight_render dist
+# Printed only here: map_values.py (preflight_render) has accepted the tool selection, so a
+# value it refuses is shown nowhere.
+[ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "==> Tool research $(describe_tool_research)"
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml dist/agent-route.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/mainframe-rag/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
