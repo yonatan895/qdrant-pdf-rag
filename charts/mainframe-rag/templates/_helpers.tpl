@@ -300,25 +300,30 @@ true
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
 {{- end -}}
-{{- /* ADR-0014 D4 guard (b): in bearer mode the gateway knows no user. Either the tool
-servers are granted to the team group (teamTools.groupId), or every sign-in and admin
-role is an approved team role (the z/OS role guard's rule; an admin role alone signs
-a user in). No sign-in role at all establishes neither. */ -}}
-{{- if and (eq $mode "bearer") (not $t.groupId) -}}
-{{- $guardB := "teamTools.gitlab.enabled=true refused in bearer mode: either every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, or teamTools.groupId must name the team group (ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, set the team group id, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)" -}}
+{{- /* ADR-0014 D4 guard (b): in bearer mode the gateway knows no user. Every admin role
+is an approved team role in both forms, because an Open WebUI admin reaches a tool
+server and the Team model whatever is granted. Either the tool servers are granted to
+the team group (teamTools.groupId), or every sign-in role is an approved team role too
+(the z/OS role guard's rule); without the group, no role at all establishes nothing. */ -}}
+{{- if eq $mode "bearer" -}}
+{{- $guardB := "teamTools.gitlab.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)" -}}
 {{- $approved := $s.approvedRoles | default list -}}
 {{- $oidc := .Values.openwebui.oidc | default dict -}}
-{{- $signedIn := 0 -}}
-{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
+{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
+{{- if not $t.groupId -}}
+{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
+{{- end -}}
+{{- $checked := 0 -}}
+{{- range $raw := $teamOnly -}}
 {{- $role := trim $raw -}}
 {{- if $role -}}
-{{- $signedIn = add $signedIn 1 -}}
+{{- $checked = add $checked 1 -}}
 {{- if not (has $role $approved) -}}
 {{- fail $guardB -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if not $signedIn -}}
+{{- if and (not $t.groupId) (not $checked) -}}
 {{- fail $guardB -}}
 {{- end -}}
 {{- end -}}

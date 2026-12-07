@@ -567,13 +567,14 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
 
 
 # ADR-0014 D4 guard (b), repeated by the chart (mainframe-rag.gitlabGatewayEnabled): in bearer mode
-# the gateway knows no user, so who signs in to Open WebUI, or the team group's grant, is the only
-# control on who reaches the tools. The diagnostic names keys, never roles or the group id.
-_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: either every role in "
-                   "OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES must be listed in "
-                   "GITLAB_GATEWAY_APPROVED_ROLES, or TEAM_TOOLS_GROUP_ID must name the team group "
+# the gateway knows no user, so who signs in to Open WebUI, who administers it, and the team group's
+# grant are the only controls on who reaches the tools. The diagnostic names keys, never roles or
+# the group id.
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
+                   "must be listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in "
+                   "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
                    "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
-                   "review, set the team group id, or keep GITLAB_GATEWAY_ENABLED=false")
+                   "review, or keep GITLAB_GATEWAY_ENABLED=false")
 
 
 def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
@@ -600,13 +601,17 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
-    # Form 2 is the team group's grant (TEAM_TOOLS_GROUP_ID, shape-checked by the caller). Form 1 is
-    # the z/OS role guard's rule (ADR-0012 D3(b)): admin roles count, because an admin role alone
-    # signs a user in. No sign-in role at all establishes neither form.
-    if mode == "bearer" and not values.get("TEAM_TOOLS_GROUP_ID", ""):
-        signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
-                     for role in values.get(key, "").split(",") if role.strip()]
-        if not signed_in or any(role not in approved for role in signed_in):
+    # Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
+    # tool server and the Team model whatever is granted. Form 2 is the team group's grant
+    # (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
+    # the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
+    # sign-in role is approved too, and no role at all establishes nothing.
+    if mode == "bearer":
+        team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
+        role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
+            "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+        team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
+        if (not team_group and not team_only) or any(role not in approved for role in team_only):
             raise ValueError(_GITLAB_GUARD_B)
     config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")

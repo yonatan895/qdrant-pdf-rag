@@ -882,8 +882,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "GITLAB_GATEWAY_APPROVED_ROLES", _SEC_TEAM_GITLAB, "str", "",
-        "Comma-separated team roles approved for bearer mode: every Open WebUI sign-in and admin role, "
-        "unless TEAM_TOOLS_GROUP_ID is set.",
+        "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
+        "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
         _EX_MAP, helm_path="teamTools.gitlab.approvedRoles",
     ),
     OperatorKey(
