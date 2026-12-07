@@ -2789,7 +2789,10 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode != 0
     assert message in r.stderr
-    assert "zq_write" not in r.stderr
+    # validate checks the selection (validate_model_config) before its summary, so a refused
+    # value is not printed there either.
+    assert "zq_write" not in r.stdout + r.stderr
+    assert "Tool research:" not in r.stdout
 
 
 @pytest.mark.parametrize(("env", "needed"), [
