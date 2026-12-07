@@ -663,33 +663,55 @@ strict stream-end rule above is the upstream reasoning wire and the
   reasons are fixed labels (`missing [DONE]`, `upstream error frame`,
   `malformed frame`, `missing finish reason`) — upstream error bodies are
   never copied into client responses, logs, or exception text.
-- **Stream progress (ADR-0017 D6).** While `CHAT_STREAM_PROGRESS_ENABLED` is
-  on, a streaming `/v1/chat*` request in [research mode](#research-mode)
-  (`research_mode: true`, the only opted-in operation today) gets two
-  additions; every other stream, and every request while the switch is off,
-  is byte-identical (`/v1/answer` and `/ui/chat*` have no research mode).
-  There is no request field of its own. (1) **Keepalive:** from the response
+- **Stream progress (ADR-0017 D6).** Two streaming `/v1/chat*` operations get
+  the two additions below; every other stream is byte-identical (`/v1/answer`
+  and `/ui/chat*` have neither mode). There is no request field of its own.
+  A [tool-research](#tool-directed-research) turn (`tool_research: true`) is
+  opted in by its mode alone: D6 puts both additions "on mode requests only",
+  so `TOOL_RESEARCH_ENABLED` is its switch and `CHAT_STREAM_PROGRESS_ENABLED`
+  makes no difference to it. A [research-mode](#research-mode) turn
+  (`research_mode: true`) is opted in only while
+  `CHAT_STREAM_PROGRESS_ENABLED` is on, and is byte-identical while it is off.
+  (1) **Keepalive:** from the response
   headers until the first answer token, the agent sends the SSE comment frame
   `: keepalive` (`sse.KEEPALIVE_FRAME`) after every `KEEPALIVE_INTERVAL_S`
   (15 s, below the smallest idle limit a hop falls back to) without a frame,
   so idle-limited hops between the agent and its client see traffic while the
-  model thinks. A notice token does not close the window; the first model
-  token, the terminal frames and a producer deadline do. It is a whole frame
+  model thinks. A notice token (a tool turn's ledger included) does not close
+  the window; the first model token, the terminal frames and a producer
+  deadline do. It is a whole frame
   between events and goes through the same deadline-bounded send as every
   frame, so it never extends the deadline. Owner: `app._KeepaliveSend`.
   (2) **Progress:** right after the headers, frames with empty `choices` and
   one `progress` object `{"step", "kind", "state"}` from closed vocabularies
-  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`;
-  `sse.PROGRESS_STATES`: `started`, `done`): today `1 search done`,
-  `2 planning done` and `3 answering started`, because the research stage
-  runs before the headers. Progress never carries a name, query, argument or
-  model text and never enters message content. Consumers: the SSE grammar
+  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`, `read`;
+  `sse.PROGRESS_STATES`: `started`, `done`). `step` numbers the frames of
+  one stream from 1. Both stages run before the headers, so each of their
+  steps is stated as `done` and the answer call as `started`. A research-mode
+  stream sends `1 search done`, `2 planning done` and `3 answering started`.
+  A tool-research stream sends `search done` for the first retrieval,
+  `read done` when step 0 made its read, then for each planning call
+  `planning done` followed by the `read done` or `search done` of the call it
+  asked for (a refused, failed or cut-short call included; nothing for a
+  planning call that ended the loop), then `answering started`: from 2 frames
+  (no step 0 read and no planning call) to at most 12 (owner:
+  `app._stage_progress`).
+  Progress never carries a name, query, argument, outcome or
+  model text and never enters message content. **Before the headers nothing
+  is sent:** the keepalive starts with the response, and the stage of either
+  mode has finished by then. For a tool turn that wait is, after the first
+  retrieval, at most step 0's read (`zowe_mcp_timeout_s`), the stage budget
+  (`tool_research_stage_budget_s`) and one call in flight when it expires:
+  15 + 20 + 15 = 50 s with the defaults and `dataset_read`, and never past the
+  [answer reserve](#tool-directed-research). A hop whose limit on the wait
+  for a response is below that is not helped by the keepalive. Consumers: the SSE grammar
   drops comment lines, and the docs Pipe skips non-`data:` lines and frames
   with empty `choices` (as it does usage frames); the Pipe's research
-  entry, which always streams, is the opted-in caller today; a `tool_research`
-  stream ([tool-directed research](#tool-directed-research)) is not opted in. `eval/measurement.read_chat_stream` would read an
+  entry, which always streams, is the opted-in caller today, and no shipped
+  surface sends `tool_research` yet. `eval/measurement.read_chat_stream` would read an
   empty-`choices` frame as malformed; no eval or probe reader sends research
-  mode. No deadline changes: the request deadline bounds these streams too.
+  mode or tool research. No deadline changes: the deadline of the request
+  (for a tool turn its operation deadline) bounds these streams too.
 - `LLM_STREAM` (default off) opts the server-side reasoning calls into TTFT
   measurement on the first content token and the streaming recovery policy in
   the HTTP/model contract; the JSON paths still return one answer. The
@@ -1345,7 +1367,7 @@ readers:
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Operator key `RESEARCH_MODE_ENABLED`, chart `models.reasoning.researchModeEnabled`, which also lists the docs Pipe's research entry ([deploy](deploy.md#owui-research-mode)); the other research Settings are environment only. `research_max_packed_excerpts` also bounds the hits the manuals searches of a [tool-research](#tool-directed-research) turn add, whether or not research mode is on |
-| `chat_stream_progress_enabled` | `false` | [stream progress](#3-streaming-sse) (ADR-0017 D6): keepalive comments and progress frames on streaming research-mode `/v1/chat*` requests. Default off: byte-identical when off or not in research mode. Settings/environment only (no chart value or operator key); the docs Pipe's research entry is a streaming research-mode request, so it receives these frames while the switch is on |
+| `chat_stream_progress_enabled` | `false` | [stream progress](#3-streaming-sse) (ADR-0017 D6): keepalive comments and progress frames on streaming research-mode `/v1/chat*` requests. Default off: a research-mode stream is byte-identical when off, and a stream in neither mode always is. A tool-research stream gets both by its own mode switch (`tool_research_enabled`), whatever this one says. Settings/environment only (no chart value or operator key); the docs Pipe's research entry is a streaming research-mode request, so it receives these frames while the switch is on |
 | `tool_research_enabled` / `tool_research_tools` / `tool_research_max_steps` / `tool_research_max_zos_calls` / `tool_research_max_searches` / `tool_research_stage_budget_s` / `tool_research_answer_reserve_s` / `tool_research_plan_max_tokens` / `tool_research_deadline_s` | `false` / empty / 6 (1..6) / 2 (1..2) / 2 (1..2) / 20.0 (0..120) / 232.0 (0..3600) / 8192 (32..16384) / 0.0 (0 keeps `request_deadline_s`; below 300) | [tool-directed research](#tool-directed-research) (ADR-0017): bounded model-directed read stage on opted-in streaming `/v1/chat*` turns that carry the docs Pipe's secret and audit tag. Default off (byte-identical when off or not requested). `tool_research_tools` is the operator's comma-separated tool list (`dataset_read`, `manuals_search`). `tool_research_deadline_s` is the mode's own [operation deadline](#6a-request-admission-total-deadline-and-embed-input-bound). Hard ceilings in code; start-up rules in that section. The hits its manuals searches add are bounded by research mode's `research_max_packed_excerpts` (the row above). Settings/environment only (no chart value, operator key or Pipe entry yet) |
 | `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable) |
 | `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
@@ -2001,19 +2023,18 @@ fails before retrieval or any model call with `422 research_mode_disabled`
 `dataset_read` and the model-written `manuals_search` (Settings/environment
 only; no chart value, operator key, render guard or Pipe entry yet, so no shipped
 surface can ask for it; the docs Pipe's research entry sends `research_mode`, not
-this field). Not built here: keepalive and progress frames on a tool-research
-stream ([stream progress](#3-streaming-sse) opts in research-mode streams only, so
-a tool-research stream is byte-identical with `CHAT_STREAM_PROGRESS_ENABLED` on or
-off), an operation deadline value (the mechanism, `tool_research_deadline_s`, ships
-unset, and no value of 300 s or more starts), the Splunk and GitLab tools.
+this field). Not built here: an operation deadline value (the mechanism,
+`tool_research_deadline_s`, ships unset, and no value of 300 s or more starts),
+the Splunk and GitLab tools.
 **Decision owners:** `agent/answer_tools.py` (source table, ceilings, strict
 action parser, validation, planning prompt, loop, ledger),
 `live_state` (name grammar `exact_dataset_name`, the audited read
 `read_named_dataset`, the observation frame, the audit record),
 `answer_research.screen_followup_query` (the user-query screens of a manuals
 search, ADR-0013 D3), `app.require_tool_research` (entry),
-`app._start_tool_catalogue` (catalogue) and `app._attach_tool_research` (the
-search call in the request's own scope, its failure mapping, the hit merge).
+`app._start_tool_catalogue` (catalogue), `app._attach_tool_research` (the
+search call in the request's own scope, its failure mapping, the hit merge) and
+`app._stage_progress` (the steps a tool turn's stream states).
 
 Off, or on a request without `tool_research: true`, prompts, responses, log
 lines and spans are byte-identical, the [Docs-path read](#source-observations)
@@ -2033,7 +2054,8 @@ included.
 | Call (D2, D3) | One call in flight, through `fetch_live` and the bridge, which stays the authority: a valid name off its allowlist reads `denied` with no FTP command, is stated in the ledger, and the loop may continue. No retry |
 | Stage budget (D2) | One `tool_research_stage_budget_s` across the loop's steps (step 0 runs before it starts), not renewed, checked before each planning call and before each tool call (`stage_budget`). A read or search in flight at expiry finishes under its own timeout and its result is kept (ADR-0013 D4 for a search) |
 | Answer reserve at run time (D2) | No wait of the stage outlasts `deadline left − tool_research_answer_reserve_s − RESERVE_GUARD_S` (1 s; the deadline is the turn's operation deadline when set, else the request deadline), so the stage never spends reserve time, whatever ran before it. Step 0, each planning call (its prompt-fit check included) and each read wait at most `min(own bound, that time)`; the read's HTTP timeout is shortened to the same value. With no such time left, step 0 makes no read (a marked chat keeps its notice) and no planning call or read starts; the stop reason is `stage_budget` with its fixed sentence. A read whose wait is cut is recorded as `unavailable` (`timeout`), still counts, and its worker thread may finish later and write its own audit line. A search waits at most that time (its own bound is its legs' timeouts); one cut there is stated as not finished, adds no hits, still counts, is audited as `timeout`, and is not a `502`: the turn answers from the evidence held, the third outcome of a search beside finishing and the fixed `502` (ADR-0017 D2, the maintainer's ruling of 2026-12-07). A request that reaches the stage with less than the reserve left keeps what it has: the stage adds no wait |
-| Client disconnect | Step 0 and the loop run before the response starts; while they run the handler watches for `http.disconnect`. A disconnect cancels the wait on the planning call or read in flight, starts no further step, calls no answer model, and ends the request as `client_disconnect` with slot and body bytes released. A bridge request already in a worker thread ends under its own timeout |
+| Client disconnect | Step 0 and the loop run before the response starts; while they run the handler watches for `http.disconnect`. A disconnect cancels the wait on the planning call or read in flight, starts no further step, calls no answer model, and ends the request as `client_disconnect` with slot and body bytes released. A bridge request already in a worker thread ends under its own timeout. Once the stream is open a disconnect ends it as on every stream: the keepalive stops, the answer call is closed and the slot is released |
+| Stream (D6) | A tool turn is opted into [stream progress](#3-streaming-sse) by the mode alone, on both routes: right after the headers one progress frame per step the stage made (the first retrieval, step 0's read, each planning call and the read or search it asked for, all `done`) and `answering started`, then the `: keepalive` comment every `KEEPALIVE_INTERVAL_S` until the first model token, a terminal frame or the deadline. The ledger is agent text and does not end the comments. Frames hold the closed kinds and a frame number only: never a dataset name, query, argument, outcome, stop reason or planning text. A turn refused or failed before the response starts (the `422` entries, the fixed `502` of a failed search, the `504`) is the same JSON as before, with no frame. The stage itself runs before the headers, where nothing can be sent: see the bound in [stream progress](#3-streaming-sse) |
 | Untrusted text (D5) | In the planning prompt excerpt text sits between `<<<EXCERPTS_DATA>>>` lines and each read in the z/OS observation frame; lookalikes of both delimiters are neutralized in searched texts, excerpt text and labels, ledger lines and observation text, and each frame is always closed. In the answer prompt every read that brought text is one block in the [observation frame](#source-observations), in acquisition order; together they get the single `ZOS_WINDOW_SHARE`, spent in that order |
 | Ledger (D2, D6, D7) | The agent writes it as the first stream text, before any model token: `Live reads for this answer:`, then one numbered line per call in order (the `[z/OS observation]` citation line when its text reached the prompt; otherwise the fixed outcome text without the marker; for a search `Follow-up search of the manuals, outcome: complete (excerpts found: N, new: M, in the answer: K).`, or its fixed not-finished line, never its query; K counts those of the search's M new excerpts that are in the answer prompt, taken from the final packed prompt (`PromptEvidence.entries`) and not from the hits appended, so a window that trims them all reads `in the answer: 0`; a planning prompt, built before packing, states the same search as `(excerpts found: N, added: M)`), then, when the loop did not end on `done`, `The investigation ended early: <fixed text per stop reason>.` (`answer_tools.STOP_SENTENCES`). No call and `done`: no ledger |
 | Response (D7) | The finish chunk adds `observations` (one object per call in order: `source`, `tool` and the `zos_observation` fields) and `tool_research` (`stop_reason`, `steps`, `source_calls`, `searches`: the model-written searches made, 0..2; counts, never query text). A search is not an observation and adds no `observations` entry; its hits join `hits`. `zos_observation` stays: the first read whose text reached the prompt, else the first call, so the docs Pipe's live-observation status part still appears whenever observation text was in the prompt. `citations` and `verification_state` are computed from manual citations only |
