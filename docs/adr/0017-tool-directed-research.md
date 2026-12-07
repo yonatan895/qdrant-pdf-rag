@@ -165,9 +165,15 @@
      For a search that is ADR-0013 D4's rule and reason. A source call could
      be cancelled, but cancelling does not stop the Splunk job or the FTP
      transfer already started, and the call has already been counted against
-     the request and the shared quota, so a finished result is kept. Start-up refuses the mode unless
-     `stage budget + the largest enabled tool timeout + the answer reserve < operation deadline`
-     (D6).
+     the request and the shared quota, so a finished result is kept.
+     **Proposed 2026-12-08, pending the maintainer's approval** (it replaces
+     the sum that also counted the largest enabled tool timeout): Start-up
+     refuses the mode unless
+     `stage budget + the answer reserve < operation deadline` (D6). No tool
+     timeout is in the sum: no planning call, read or search is awaited past
+     the start of the answer's reserved time, so a slow call shortens the
+     investigation and is stated in the ledger, and it cannot take the
+     answer's time.
      **Decided 2026-12-07 (maintainer):** a search has a third outcome. One
      still running when the answer's reserved time starts is no longer
      awaited: the turn is answered from the evidence held, the ledger states
@@ -321,11 +327,15 @@
      after the keepalive has landed and the paced slow-model check has
      shown a stream outliving 300 s over the whole path. Until then the
      operation deadline stays below the route timeout, as the existing test
-     requires. Under D2's inequality that leaves, beside a 60 s Splunk
-     timeout and an answer reserve near the recorded 232 s, a stage budget
-     of a few seconds: **no Splunk tool is offered before that check**, and
-     only a short z/OS-only loop fits. The site HAProxy's behaviour is a
-     site-qualification item (D8).
+     requires. **Proposed 2026-12-08, pending the maintainer's approval**
+     (it replaces the sentence that counted a 60 s Splunk timeout in D2's
+     sum): Under D2's inequality that leaves, beside an answer reserve near
+     the recorded 232 s, an investigation of about a minute at most, and a
+     call still running when the answer's reserved time starts is cut and
+     stated (D2). A Splunk search with its 60 s timeout would seldom finish
+     inside it, and cutting the wait does not stop the Splunk job, so
+     **no Splunk tool is offered before that check**, and only a short loop
+     fits. The site HAProxy's behaviour is a site-qualification item (D8).
    - *Progress.* Each step emits a frame with empty `choices` and one
      `progress` object: step number, a closed kind (planning, a source
      read, a manuals search, answering) and a closed state. By code reading
