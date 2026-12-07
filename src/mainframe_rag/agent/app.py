@@ -92,6 +92,7 @@ from mainframe_rag.agent.chat_turn import (
     prepare_chat_turn,
     too_large_message,
 )
+from mainframe_rag.agent.core_ports import RetrievalResult
 from mainframe_rag.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -117,6 +118,7 @@ from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
     ZosObservation,
+    audit_manuals_search,
     cut_short_read,
     docs_question_target,
     docs_read_tag,
@@ -898,8 +900,9 @@ async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0:
-    the loop's reads join the turn's ledger, and a turn that made any source call stays out
-    of the feedback store. Every count and check is the stage's own."""
+    the loop's reads join the turn's ledger, the hits of its manuals searches join the turn's
+    evidence after the first-round hits, and a turn that made any source call stays out of
+    the feedback store. Every count and check is the stage's own."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:  # unreachable past require_tool_research; a read is never untagged
@@ -914,18 +917,47 @@ async def _attach_tool_research(
                 settings, zowe_mcp, request.state.request_id, target, tag,
             )
 
+    async def search(query: str, step: int) -> RetrievalResult:
+        """One screened model-written query through the turn's own retrieval call: the
+        request's product and version, the server's limits, nothing from the model but the
+        text. A failure is the fixed retrieval failure of a first-round search."""
+        degraded: str | None = "timeout"  # the stage stopped waiting before the search ended
+        try:
+            with use_span(owner.span, end_on_exit=False):
+                found = await deps.retrieve(
+                    query, product=core_input.product, version=core_input.version,
+                    settings=deps.settings,
+                )
+            degraded = None
+            return found
+        except Exception as exc:
+            degraded = "upstream_error"
+            raise _retrieval_failed(
+                owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc
+            ) from exc
+        finally:
+            audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
+
     ledger = await run_tool_research(
         searched=core_input.searched_texts,
         hits=core_input.hits or [],
         step0=core_input.zos,
         catalogue=tool_catalogue,
         read=read,
+        search=search,
         deps=deps,
         parent_span=owner.span,
         deadline_left=owner.remaining,
     )
     core_input.tool_ledger = ledger
     core_input.zos = None
+    if ledger.searches:
+        # Ordinary retrieval hits (ADR-0013 D7): appended, first-round order untouched.
+        core_input.hits = [*(core_input.hits or []), *ledger.added]
+        timings = dict(core_input.timings or {})
+        for key, value in ledger.search_timings.items():
+            timings[key] = timings.get(key, 0) + value
+        core_input.timings = timings
     if ledger.observations:
         request.state.feedback_suppressed = True
 
@@ -2985,6 +3017,8 @@ async def _chat_response(req, response, owner):
     images = core_input.images
     if tool_research:
         await _tool_research_stage(owner, core_input, deps)
+        # A manuals search of the stage may have added hits and retrieval time.
+        hits, timings = core_input.hits, core_input.timings
     else:
         await _attach_zos_observation(owner, core_input, core_input.query)
 
