@@ -298,6 +298,9 @@ the run id and GHCR tags in the PR.
 running `tests/live_agent_probes.py`. With the approved dev
 wheelhouse, Task/Helm tools and those images already prepared, the local entry is
 `ALLOW_HASH_MODE=1 sh scripts/tools/run-task.sh qa:unit -- -m integration tests/live_agent_probes.py -v`.
+Where no Docker daemon exists (the offline GitLab `agent-probes` job), `QDRANT_SIM_URL` and
+`OPENOBSERVE_PROBE_URL` name already-running disposable services at the same pinned digests, and
+`ZO_ROOT_USER_EMAIL`/`ZO_ROOT_USER_PASSWORD` the OpenObserve root user it was started with.
 Verification uses `--pull=never`, original synthetic PDFs, actual agent HTTP and
 fresh OpenObserve traces. The model stand-in scripts grounded text and trap refusal;
 this proves application transport, citation labeling and cleanup, not semantic

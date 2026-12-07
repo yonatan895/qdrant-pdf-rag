@@ -652,7 +652,13 @@ path, so the proof holds with a worktree's own `.venv` and still reports a
 plugin that loads only from the checkout. It runs the sim tier against the mirrored Qdrant
 service. Every shard and sim reject skipped and xfailed tests
 through their JUnit report, and sim omits only `tests/test_qdrant_auth.py` and
-`tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. The
+`tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. Its
+`load` job runs `qa:load` against the same mirrored Qdrant service
+(`QDRANT_SIM_URL`), and its `agent-probes` job runs
+`tests/live_agent_probes.py` with a mirrored OpenObserve as a second service
+(`OPENOBSERVE_PROBE_URL`; the suite reads the service's root user from the
+`ZO_ROOT_USER_*` job variables and never falls back to Docker or skips). Both
+reject skipped and xfailed tests through their JUnit report. The
 kit image has no dash, so the dash cases of the job-step shell proofs are
 collected only where dash exists and always on GitHub
 (`tests/helpers_posix_shells.py`). Merge

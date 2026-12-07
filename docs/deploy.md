@@ -1721,7 +1721,8 @@ introduced after 17.0. `tests/test_ci_gitlab_parity.py` refuses
 | `workflow:auto_cancel:on_new_commit`, `workflow:rules:auto_cancel` | `.gitlab-ci.yml` | GA in 16.10 | `ci/yaml/index.md#workflowauto_cancelon_new_commit` |
 | `interruptible`, also on trigger jobs | every job, `lanes` | trigger jobs from 16.8 | `ci/yaml/index.md#interruptible` |
 | `default` (`image`, `interruptible`, `tags`), `extends`, `stages`, `variables`, `GIT_DEPTH` | `.gitlab-ci.yml` | documented, no later note | `ci/yaml/index.md#default` |
-| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias` | all jobs, `sim`, `gate-l1` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
+| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias`; two services in one job | all jobs, `sim`, `gate-l1`, `load`, `agent-probes` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
+| Job `variables` passed to the job's service containers; a variable value that references `CI_COMMIT_SHA` (no persisted variable) | `agent-probes` (OpenObserve settings; no `services:variables`, `command` or `entrypoint`) | documented, no later note | `ci/services/index.md#passing-cicd-variables-to-services`, `ci/variables/index.md#use-cicd-variables-in-other-variables` |
 | `parallel: N`, `needs`, `timeout`, `artifacts` (`paths`, `when`, `reports:junit`) | `test`, `lanes`, every job | documented, no later note | `ci/yaml/index.md#parallel`, `#timeout`, `#artifactsreportsjunit` |
 | `trigger:include:artifact`, `trigger:strategy: depend`, `trigger:forward:yaml_variables` | `lanes` | `forward` GA in 15.1 | `ci/yaml/index.md#triggerforward`, `ci/pipelines/downstream_pipelines.md` |
 | Draft detection by title (`Draft:`, `[Draft]`, `(Draft)`, any case) through `CI_MERGE_REQUEST_TITLE` | `workflow:rules` | documented, no later note | `user/project/merge_requests/drafts.md`; `lib/gitlab/regex/merge_requests.rb` (`merge_request_draft`), read by `MergeRequest#draft?` in `app/models/merge_request.rb` |
@@ -1760,13 +1761,24 @@ default per-leg data keys. The API key value never enters Helm values or `airgap
 GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
 lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
-in four shards, hazards, the sim tier and gate-l1 only (no e2e, load, deploy,
-multi-peer docker, GHCR, or PDFs/tokens/hostnames in file). Merge request and
+in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
+probes only (no e2e, deploy, multi-peer docker, browser, GHCR, or
+PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
+`agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
+GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
+at the `images.txt` digests in place of local Docker containers; the site
+registry paths are `qdrant/qdrant` and `openobserve/openobserve`, which the
+CI pull robot and the runner's `allowed_services` must cover.
+`scripts/gitlab_lanes.py` is the one map from classifier lane to GitLab job:
+`eval_retrieval` is produced by `gate-l1`, as on GitHub, and `ha` and
+`packaging` are NOT RUN. Merge request and
 tag pipelines run every GitLab lane on the `gate` runner tag, a draft merge
 request (by its title) every lane on `wip`; branch pipelines
 run on `wip` and select lanes with the fail-closed classifier through a child
-pipeline; a newer commit cancels the older pipeline on the same ref, never a
-tag pipeline (ADR-0009 section 2). GitLab unit/sim
+pipeline (`agent-probes` also for the inputs GitHub's own selector names in
+`agent-probes.yml`, read from that file); a newer commit cancels the older
+pipeline on the same ref, never a tag pipeline (ADR-0009 section 2). GitLab
+unit, sim, load and probe
 reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`);
 `tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
 live in `.github/workflows/e2e.yml`.

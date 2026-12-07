@@ -4,6 +4,7 @@ Hermetic: job scripts run with stub tools under each JOB_SHELLS shell and every 
 has negative controls. A real GitLab pipeline run is still required to prove runner, image,
 service, child-pipeline and auto-cancel behavior.
 """
+import ast
 import copy
 import importlib.util
 import json
@@ -14,18 +15,29 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 import yaml
-from scripts.gitlab_lanes import LANE_JOBS, child_config, selected_jobs
+from scripts.acceptance_evidence import PRODUCERS
+from scripts.gitlab_lanes import (
+    LANE_JOBS,
+    NOT_RUN_LANES,
+    PROBE_SELECTOR,
+    child_config,
+    probe_inputs,
+    selected_jobs,
+)
+from scripts.review_tooling import ALL_KNOWN_LANES
 
 from tests.helpers_posix_shells import posix_shells
 
 ROOT = Path(__file__).resolve().parents[1]
 GITLAB = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())
 GITHUB = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
-REQUIRED_JOBS = {'hygiene', 'lint', 'test', 'hazards', 'sim', 'gate-l1'}
+REQUIRED_JOBS = {'hygiene', 'lint', 'test', 'hazards', 'sim', 'gate-l1', 'load', 'agent-probes'}
 SELECTION_JOBS = {'select', 'lanes'}
 UNIT_SHARDS = 4
 # The unit lane's only selection options. Plugin loading mirrors scripts/unit_evidence.py
@@ -40,9 +52,18 @@ GITHUB_UNIT_PLUGINS = ['_pytest', 'anyio.pytest_plugin', 'tests/ci_shard.py', 't
 # may not exceed that job's timeout-minutes times the parallelism GitLab lacks.
 TIMEOUT_COUNTERPARTS = {'select': ('ci.yml', 'select'), 'hygiene': ('agent-context.yml', 'check-context'),
                         'lint': ('ci.yml', 'lint'), 'test': ('ci.yml', 'unit'), 'hazards': ('ci.yml', 'hazards'),
-                        'sim': ('ci.yml', 'sim'), 'gate-l1': ('ci.yml', 'gate-l1')}
-WORKFLOWS = {'ci.yml': GITHUB,
-             'agent-context.yml': yaml.safe_load((ROOT / '.github/workflows/agent-context.yml').read_text())}
+                        'sim': ('ci.yml', 'sim'), 'gate-l1': ('ci.yml', 'gate-l1'),
+                        'load': ('load.yml', 'load'), 'agent-probes': ('agent-probes.yml', 'agent-probes')}
+WORKFLOWS = {'ci.yml': GITHUB, **{name: yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
+                                  for name in ('agent-context.yml', 'load.yml', 'agent-probes.yml')}}
+# The gate rows the gap cannot produce (ADR-0009 section 6): Docker-driven peers, image build and Kind.
+NOT_RUN = {'ha', 'packaging'}
+# Job keys a service entry may carry: the GitLab 17.0 audit in docs/deploy.md lists no other.
+SERVICE_KEYS = {'name', 'alias'}
+# The disposable OpenObserve of tests/live_agent_probes.py: its settings, as its own container gets them.
+PROBE_TEST = ROOT / 'tests/live_agent_probes.py'
+# A service has no volume or tmpfs: the data directory and HOME of the test's container do not carry over.
+O2_CONTAINER_ONLY = {'ZO_DATA_DIR'}
 # GitLab's runner runs job scripts with bash under errexit and pipefail; the kit
 # image's `sh` is bash (POSIX mode) and GitHub's is dash. Steps run under both
 # where dash exists, and always on GitHub (posix_shells).
@@ -71,7 +92,7 @@ KIT_PIN = ROOT / 'scripts/tools/devkit-pin.txt'
 KIT_REPOSITORY = '$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit'
 KIT_PYTHON = 'python3 scripts/prepare_python.py --kit --venv "$CI_PROJECT_DIR/.venv"'
 KIT_TOOLS = 'sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"'
-TOOL_JOBS = ('test', 'hazards', 'sim')
+TOOL_JOBS = ('test', 'hazards', 'sim', 'load', 'agent-probes')
 # Retired inputs (docs/release-notes.md): no job may read them again.
 RETIRED_INPUTS = ('install-task.sh', 'install-helm.sh', 'CI_HELM_ARCHIVE', 'PIP_FIND_LINKS', 'PIP_INDEX_URL',
                   '--wheelhouse', '--internal-index')
@@ -233,7 +254,7 @@ def kit_violations(doc):
             or 'export PATH="$CI_PROJECT_DIR/.venv/bin:$PATH"' not in base:
         found.append('.py-base: Python does not come from the kit (prepare_python.py --kit)')
     all_jobs = jobs(doc)
-    for name in ('lint', 'test', 'hazards', 'sim', 'gate-l1'):
+    for name in ('lint', 'test', 'hazards', 'sim', 'gate-l1', 'load', 'agent-probes'):
         parents = all_jobs[name].get('extends', [])
         if '.py-base' not in ([parents] if isinstance(parents, str) else parents):
             found.append(f'{name}: does not run on the kit environment (.py-base)')
@@ -412,7 +433,7 @@ def violations(doc):
     pdf = re.search(r"grep -Ei '([^']+)'", github_step('unit', 'git ls-files')['run'])
     if 'scripts/check_agent_context.py' not in hygiene or not pdf or pdf.group(1) not in hygiene:
         found.append('hygiene lost the context check or the binary refusal')
-    for name in ('test', 'sim'):
+    for name in ('test', 'sim', 'agent-probes'):
         job = all_jobs[name]
         body = lines(job)
         command = pytest_line(job)
@@ -469,9 +490,161 @@ def violations(doc):
     if 'qa:hazards' not in haz or 'qa:hazards' not in github_step('hazards', 'qa:hazards')['run']:
         found.append('hazards: catalogue not run')
     digest = re.search(r'sha256:[0-9a-f]{64}', (ROOT / 'images.txt').read_text()).group(0)
-    for name in ('sim', 'gate-l1'):
+    for name in ('sim', 'gate-l1', 'load', 'agent-probes'):
         if not any(digest in s.get('name', '') for s in all_jobs[name].get('services', [])):
             found.append(f'{name}: Qdrant service is not the approved digest')
+    found += load_violations(doc)
+    found += probe_violations(doc)
+    found += mapping_violations(LANE_JOBS, NOT_RUN_LANES, doc)
+    return found
+
+
+def github_env(workflow, job, key):
+    return str(WORKFLOWS[workflow]['jobs'][job].get('env', {}).get(key, '')) or None
+
+
+def hash_opt_in_violations(doc):
+    """Hash embeddings are opted into exactly where the GitHub twin opts in, spelled as it spells it."""
+    found = []
+    if 'ALLOW_HASH_MODE' in doc.get('variables', {}) or 'ALLOW_HASH_MODE' in yaml.safe_dump(doc.get('default', {})):
+        found.append('ALLOW_HASH_MODE is set for every job')
+    for name in jobs(doc):
+        counterpart = TIMEOUT_COUNTERPARTS.get(name)
+        expected = github_env(*counterpart, 'ALLOW_HASH_MODE') if counterpart else None
+        if resolve(doc, name).get('variables', {}).get('ALLOW_HASH_MODE') != expected:
+            found.append(f'{name}: ALLOW_HASH_MODE differs from the GitHub job')
+        if any('ALLOW_HASH_MODE' in step or 'EMBED_MODE' in step for key in ('script', 'before_script')
+               for step in lines(resolve(doc, name), key)):
+            found.append(f'{name}: embedding mode set in the script')
+    return found
+
+
+def service_violations(doc):
+    found = []
+    for name, job in jobs(doc).items():
+        for service in job.get('services', []):
+            if not isinstance(service, dict) or set(service) != SERVICE_KEYS:
+                found.append(f'{name}: a service may carry only {sorted(SERVICE_KEYS)} (GitLab 17.0 audit)')
+    return found
+
+
+def load_violations(doc):
+    """The load job runs GitHub's load command, unnarrowed and untuned, behind the clean-report gate."""
+    found = []
+    job = jobs(doc)['load']
+    body = lines(job)
+    github = '\n'.join(step.get('run', '') for step in WORKFLOWS['load.yml']['jobs']['load']['steps'])
+    command = re.search(r'-- \\\n\s*(sh scripts/tools/run-task\.sh qa:load)\b', github)
+    addopts = re.search(r'export PYTEST_ADDOPTS="--junitxml=\$RUNNER_TEMP/load\.xml"', github)
+    if not command or not addopts:
+        return ['load: the GitHub load job no longer runs qa:load with a JUnit report through PYTEST_ADDOPTS']
+    runs = [i for i, s in enumerate(body) if 'run-task.sh' in s or s.startswith(('pytest ', 'python -m pytest '))]
+    if [body[i] for i in runs] != [command.group(1)]:
+        found.append('load: must run exactly the GitHub load command')
+        return found
+    exports = [i for i, s in enumerate(body) if 'PYTEST_ADDOPTS' in s]
+    report = re.fullmatch(r'export PYTEST_ADDOPTS="--junitxml=\$CI_PROJECT_DIR/(\S+)"', body[exports[0]]) \
+        if len(exports) == 1 else None
+    gate = [i for i, s in enumerate(body) if s.startswith('python scripts/check_junit_clean.py ')]
+    if not report or exports[0] > runs[0]:
+        found.append('load: the report path must reach pytest through PYTEST_ADDOPTS alone, as on GitHub')
+    elif len(gate) != 1 or body[gate[0]].split()[-1] != report.group(1) or gate[0] <= runs[0]:
+        found.append('load: skip/xfail gate must follow the tier on the same report')
+    elif f'rm -f {report.group(1)}' not in body[:runs[0]]:
+        found.append('load: a stale report could satisfy the gate')
+    elif report.group(1) not in job.get('artifacts', {}).get('paths', []) \
+            or job.get('artifacts', {}).get('when') != 'always':
+        found.append('load: report must be retained on failure')
+    if job.get('variables', {}).get('QDRANT_SIM_URL') is None:
+        found.append('load: no Qdrant service URL')
+    # The tier reads its concurrency and duration knobs from the environment: GitHub sets none.
+    if 'LOAD_' in yaml.safe_dump({k: v for k, v in resolve(doc, 'load').items() if k != 'artifacts'}):
+        found.append('load: a tier knob is set; GitHub runs the defaults')
+    return found
+
+
+def probe_container_settings():
+    """ZO_* settings the test's own OpenObserve container is started with (literal values only)."""
+    return dict(re.findall(r'(ZO_[A-Z_]+)=([\w./]+)\\n', PROBE_TEST.read_text()))
+
+
+def probe_violations(doc):
+    """The agent-probes job runs GitHub's probe commands against Qdrant and OpenObserve job services."""
+    found = []
+    job = jobs(doc)['agent-probes']
+    body = lines(job)
+    variables = job.get('variables', {})
+    github = WORKFLOWS['agent-probes.yml']['jobs']['agent-probes']['steps']
+    runs = [' '.join(step.get('run', '').split()) for step in github]
+    doctor = next((r for r in runs if r.startswith('python scripts/agent_doctor.py ')), None)
+    probes = next((r.split(' -- ', 1)[1] for r in runs if ' -- python -m pytest ' in r), None)
+    if not doctor or not probes:
+        return ['agent-probes: the GitHub job no longer runs the doctor and one pytest command']
+    command = pytest_line(job) or ''
+    selection = [t for t in shlex.split(command) if not t.startswith('--junitxml=')]
+    if selection != [t for t in shlex.split(probes) if not t.startswith('--junitxml=')]:
+        found.append('agent-probes: must run exactly the GitHub probe selection')
+    if doctor not in body or (command in body and body.index(doctor) > body.index(command)):
+        found.append('agent-probes: the GitHub prerequisite doctor must run before the probes')
+    line = next(l for l in (ROOT / 'images.txt').read_text().splitlines()
+                if l.startswith('docker.io/openobserve/openobserve:'))
+    image = '${CI_APPROVED_REGISTRY}/openobserve/openobserve@' + line.split()[1]
+    services = {s.get('alias'): s.get('name') for s in job.get('services', []) if isinstance(s, dict)}
+    if services.get('openobserve') != image:
+        found.append('agent-probes: OpenObserve service is not the approved digest')
+    if variables.get('QDRANT_SIM_URL') != 'http://qdrant:6333' \
+            or variables.get('OPENOBSERVE_PROBE_URL') != 'http://openobserve:5080':
+        found.append('agent-probes: the probes are not pointed at the job services')
+    if 'OPENOBSERVE_PROBE_URL' not in PROBE_TEST.read_text():
+        found.append('agent-probes: the probe suite no longer accepts a running OpenObserve')
+    # One reference, to a variable GitLab itself expands: a persisted one (CI_PIPELINE_ID, CI_JOB_ID,
+    # CI_JOB_TOKEN) is expanded only by the runner, and a token must never become a service password.
+    password = str(variables.get('ZO_ROOT_USER_PASSWORD', ''))
+    if not variables.get('ZO_ROOT_USER_EMAIL') or not re.fullmatch(r'[^$]*\$\{CI_COMMIT_SHA\}[^$]*', password):
+        found.append('agent-probes: the OpenObserve root user must be set and its password derived from the '
+                     'commit sha alone, never a committed literal')
+    container = probe_container_settings()
+    if not {'ZO_LOCAL_MODE', 'ZO_TELEMETRY', 'ZO_HTTP_ADDR'} <= set(container):
+        found.append('agent-probes: the container settings of the probe suite could not be read')
+    for key, value in container.items():
+        if key not in O2_CONTAINER_ONLY and variables.get(key) != value:
+            found.append(f'agent-probes: {key} differs from the probe suite\'s own container')
+    extra = {k for k in variables if k.startswith('ZO_')} - set(container) - {'ZO_ROOT_USER_EMAIL',
+                                                                             'ZO_ROOT_USER_PASSWORD'}
+    if extra:
+        found.append(f'agent-probes: OpenObserve settings the probe suite does not use: {sorted(extra)}')
+    return found + hash_opt_in_violations(doc) + service_violations(doc)
+
+
+def github_selector(workflow, job):
+    """The text that decides whether a GitHub producer job runs: its `if`, and its own select job."""
+    document = WORKFLOWS[workflow]['jobs']
+    text = str(document[job].get('if', ''))
+    if 'needs.select.outputs.required' in text:
+        text += '\n'.join(step.get('run', '') for step in document['select']['steps'])
+    return text
+
+
+def mapping_violations(lane_jobs, not_run, doc):
+    """Both directions of the gate-row map: every classifier lane names its GitLab producer or is
+    NOT RUN, and a GitLab job claims a lane only as the counterpart of the GitHub job producing it."""
+    found = []
+    if set(not_run) != NOT_RUN:
+        found.append(f'NOT RUN rows must be exactly {sorted(NOT_RUN)}')
+    if set(lane_jobs) & set(not_run):
+        found.append('a lane is both produced and NOT RUN')
+    if set(lane_jobs) | set(not_run) != set(ALL_KNOWN_LANES):
+        found.append('every classifier lane must name its GitLab job or be NOT RUN, and no other lane may')
+    producers = {}
+    for producer in PRODUCERS:
+        producers.setdefault(producer.lane, set()).add((producer.workflow, producer.job_key))
+    for lane, job in sorted(lane_jobs.items()):
+        if job not in jobs(doc):
+            found.append(f'{lane}: {job} is not a GitLab job')
+        elif {TIMEOUT_COUNTERPARTS.get(job)} != producers.get(lane):
+            found.append(f'{lane}: {job} is not the counterpart of the GitHub job that produces the lane')
+        elif lane != 'context_check' and f"'{lane}'" not in github_selector(*TIMEOUT_COUNTERPARTS[job]):
+            found.append(f'{lane}: GitHub does not select its producer by this lane')
     return found
 
 
@@ -544,6 +717,99 @@ def mutated(mutator):
 
 def test_current_gitlab_definition_conforms():
     assert violations(GITLAB) == []
+
+
+def test_every_gate_row_names_its_gitlab_producer_or_is_not_run():
+    # Independent expectation of the whole map: the rows of the gap release record's gate table.
+    assert LANE_JOBS == {
+        'context_check': 'hygiene', 'lint_and_types': 'lint', 'unit_tests': 'test', 'hazards': 'hazards',
+        'simulation': 'sim', 'gate_l1': 'gate-l1', 'eval_retrieval': 'gate-l1', 'load': 'load',
+        'agent_probes': 'agent-probes'}
+    assert set(NOT_RUN_LANES) == {'ha', 'packaging'} and len(NOT_RUN_LANES) == 2
+    assert set(LANE_JOBS) | set(NOT_RUN_LANES) == set(ALL_KNOWN_LANES)
+    # GitHub runs one gate-l1 job for both lanes, so one GitLab gate-l1 job produces both rows.
+    selector = GITHUB['jobs']['gate-l1']['if']
+    assert "'gate_l1'" in selector and "'eval_retrieval'" in selector and ' || ' in selector
+    assert mapping_violations(LANE_JOBS, NOT_RUN_LANES, GITLAB) == []
+
+
+MAPPING_CONTROLS = {
+    'eval_retrieval left without a producer': lambda m, n: m.pop('eval_retrieval'),
+    'eval_retrieval produced by the sim job': lambda m, n: m.update(eval_retrieval='sim'),
+    'load produced by the sim job': lambda m, n: m.update(load='sim'),
+    'agent_probes produced by the load job': lambda m, n: m.update(agent_probes='load'),
+    'gate_l1 produced by the agent-probes job': lambda m, n: m.update(gate_l1='agent-probes'),
+    'ha claimed by the sim job': lambda m, n: (m.update(ha='sim'), n.remove('ha')),
+    'packaging claimed by the hazards job': lambda m, n: (m.update(packaging='hazards'), n.remove('packaging')),
+    'load both produced and NOT RUN': lambda m, n: n.append('load'),
+    'load moved back to NOT RUN': lambda m, n: (m.pop('load'), n.append('load')),
+    'ha dropped from the map': lambda m, n: n.remove('ha'),
+    'a lane the classifier does not know': lambda m, n: m.update(browser='test'),
+    'a lane mapped to a job that does not exist': lambda m, n: m.update(load='load-tier'),
+}
+
+
+@pytest.mark.parametrize('name', sorted(MAPPING_CONTROLS))
+def test_gate_row_map_rejects_each_wrong_or_missing_producer(name):
+    lane_jobs, not_run = dict(LANE_JOBS), list(NOT_RUN_LANES)
+    MAPPING_CONTROLS[name](lane_jobs, not_run)
+    assert mapping_violations(lane_jobs, not_run, GITLAB), f'{name} was not detected'
+
+
+PROBE_CASE = '''from tests.live_agent_probes import o2_backend  # noqa: F401
+
+
+def test_backend(o2_backend):
+    print('BACKEND', *o2_backend[:2], *o2_backend[2])
+'''
+
+
+@pytest.mark.parametrize('label, change, passes, docker_used', [
+    ('a running OpenObserve is used as it is', {}, True, False),
+    ('its root user is required, never guessed', {'ZO_ROOT_USER_PASSWORD': None}, False, False),
+    # GitHub sets no address: the suite still starts its own pinned container.
+    ('no address starts the container', {'OPENOBSERVE_PROBE_URL': None}, False, True),
+])
+def test_probe_suite_reaches_openobserve_by_address_or_by_its_own_container(tmp_path, label, change, passes,
+                                                                             docker_used):
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == '/healthz' else 404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Health)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f'http://127.0.0.1:{server.server_port}'
+    bin_dir, case = tmp_path / 'bin', tmp_path / 'case'
+    bin_dir.mkdir()
+    case.mkdir()
+    (bin_dir / 'docker').write_text(f'#!/bin/sh\necho "docker $*" >> {shlex.quote(str(tmp_path / "docker.log"))}\nexit 1\n')
+    (bin_dir / 'docker').chmod(0o755)
+    (case / 'test_case.py').write_text(PROBE_CASE)
+    env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'PYTEST_ADDOPTS': '',
+           'PYTHONPATH': os.pathsep.join((str(ROOT), str(ROOT / 'src'))),
+           'OPENOBSERVE_PROBE_URL': origin + '/', 'ZO_ROOT_USER_EMAIL': 'probe@openobserve.invalid',
+           'ZO_ROOT_USER_PASSWORD': 'synthetic-root-password'}
+    for key, value in change.items():
+        env.pop(key) if value is None else env.update({key: value})
+    try:
+        proc = subprocess.run([sys.executable, '-m', 'pytest', '-o', 'addopts=', '-p', 'no:cacheprovider', '-q',
+                               '-s', '-rs', '--rootdir', str(case), str(case)], cwd=case, check=False,
+                              capture_output=True, text=True, env=env, timeout=120)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+    assert 'skipped' not in proc.stdout  # a missing prerequisite is an error, never a skip
+    assert (tmp_path / 'docker.log').exists() is docker_used, label
+    if passes:
+        assert (f'BACKEND {origin} {origin}/api/default probe@openobserve.invalid synthetic-root-password'
+                in proc.stdout)
 
 
 def test_sim_exclusions_are_exactly_the_docker_driving_integration_files():
@@ -713,6 +979,78 @@ NEGATIVE_CONTROLS = {
     'gate-l1 args changed': lambda d: d['gate-l1']['script'].__setitem__(
         0, d['gate-l1']['script'][0].replace('--delta eval-delta.md', '')),
     'hazards removed': lambda d: d.pop('hazards'),
+    'load job removed': lambda d: d.pop('load'),
+    'load runs a narrowed pytest instead of the Task': lambda d: replace(
+        d['load'], 'sh scripts/tools/run-task.sh', 'python -m pytest -m integration tests/test_load_tier.py -k search'),
+    'load Task given an extra argument': lambda d: extend(d['load'], 'sh scripts/tools/run-task.sh', ' -- -k search'),
+    'load skip gate removed': lambda d: d['load']['script'].remove(
+        'python scripts/check_junit_clean.py load-junit.xml'),
+    'load skip gate reads another report': lambda d: replace(
+        d['load'], 'python scripts/check_junit_clean.py', 'python scripts/check_junit_clean.py sim-junit.xml'),
+    'load report not retained': lambda d: d['load'].pop('artifacts'),
+    'load keeps a stale report': lambda d: d['load']['script'].remove('rm -f load-junit.xml'),
+    'load report option after the tier': lambda d: d['load']['script'].append(
+        d['load']['script'].pop(next(i for i, s in enumerate(d['load']['script']) if 'PYTEST_ADDOPTS' in s))),
+    'load selection narrowed through PYTEST_ADDOPTS': lambda d: extend(
+        d['load'], 'export PYTEST_ADDOPTS', ' && export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -k search"'),
+    'load tier knob lowered': lambda d: d['load']['variables'].update(LOAD_SEARCH_DURATION_S='1'),
+    'load tier knob lowered in the script': lambda d: d['load']['script'].insert(
+        0, 'export LOAD_STREAMS=1'),
+    'load without the Qdrant service address': lambda d: d['load']['variables'].pop('QDRANT_SIM_URL'),
+    'load service not approved digest': lambda d: d['load']['services'][0].update(
+        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant:latest'),
+    'load opts into hash mode for the job': lambda d: d['load']['variables'].update(ALLOW_HASH_MODE='true'),
+    'load outside the kit environment': lambda d: d['load'].update(extends='.gate-pipeline'),
+    'load tools not from the kit': lambda d: d['load']['script'].remove(KIT_TOOLS),
+    'agent-probes job removed': lambda d: d.pop('agent-probes'),
+    'agent-probes selection narrowed by -k': lambda d: extend(
+        d['agent-probes'], 'python -m pytest ', ' -k contract'),
+    'agent-probes selection deselects a probe': lambda d: extend(
+        d['agent-probes'], 'python -m pytest ', ' --deselect tests/live_agent_probes.py::test_live_agent_fixed_overlong_envelope'),
+    'agent-probes runs another file': lambda d: replace(
+        d['agent-probes'], 'python -m pytest ',
+        'python -m pytest -m integration tests/test_load_tier.py -v --junitxml=agent-probes-junit.xml'),
+    'agent-probes skip gate removed': lambda d: d['agent-probes']['script'].remove(
+        'python scripts/check_junit_clean.py agent-probes-junit.xml'),
+    'agent-probes report not retained': lambda d: d['agent-probes'].pop('artifacts'),
+    'agent-probes doctor removed': lambda d: d['agent-probes']['script'].remove(
+        'python scripts/agent_doctor.py --profile load --python "$(command -v python)"'),
+    'agent-probes doctor on the unit profile': lambda d: replace(
+        d['agent-probes'], 'python scripts/agent_doctor.py', 'python scripts/agent_doctor.py --python "$(command -v python)"'),
+    'agent-probes without the OpenObserve service': lambda d: d['agent-probes']['services'].pop(),
+    'agent-probes OpenObserve by a mutable tag': lambda d: d['agent-probes']['services'][1].update(
+        name='${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'),
+    'agent-probes OpenObserve from the GitLab registry': lambda d: d['agent-probes']['services'][1].update(
+        name=d['agent-probes']['services'][1]['name'].replace('CI_APPROVED_REGISTRY', 'CI_REGISTRY')),
+    'agent-probes Qdrant service not approved digest': lambda d: d['agent-probes']['services'][0].update(
+        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant:latest'),
+    'agent-probes not pointed at the OpenObserve service': lambda d: d['agent-probes']['variables'].pop(
+        'OPENOBSERVE_PROBE_URL'),
+    'agent-probes not pointed at the Qdrant service': lambda d: d['agent-probes']['variables'].pop('QDRANT_SIM_URL'),
+    'agent-probes committed OpenObserve password': lambda d: d['agent-probes']['variables'].update(
+        ZO_ROOT_USER_PASSWORD='Committed-pass-Aa1!'),
+    'agent-probes OpenObserve password from a runner-expanded variable': lambda d: d['agent-probes'][
+        'variables'].update(ZO_ROOT_USER_PASSWORD='Aa1!${CI_PIPELINE_ID}${CI_COMMIT_SHA}'),
+    'agent-probes OpenObserve password from the job token': lambda d: d['agent-probes']['variables'].update(
+        ZO_ROOT_USER_PASSWORD='Aa1!${CI_JOB_TOKEN}'),
+    'agent-probes OpenObserve telemetry left on': lambda d: d['agent-probes']['variables'].pop('ZO_TELEMETRY'),
+    'agent-probes OpenObserve given an unreviewed setting': lambda d: d['agent-probes']['variables'].update(
+        ZO_AUTH_DISABLED='true'),
+    'agent-probes without the hash-mode opt-in': lambda d: d['agent-probes']['variables'].pop('ALLOW_HASH_MODE'),
+    'agent-probes hash-mode opt-in spelled differently': lambda d: d['agent-probes']['variables'].update(
+        ALLOW_HASH_MODE='1'),
+    'hash mode opted in for every job': lambda d: d['variables'].update(ALLOW_HASH_MODE='true'),
+    'hash mode opted in on the sim job': lambda d: d['sim']['variables'].update(ALLOW_HASH_MODE='true'),
+    'hash mode forced in a script': lambda d: d['gate-l1']['script'].insert(0, 'export EMBED_MODE=hash'),
+    'service configured outside the audited keys': lambda d: d['agent-probes']['services'][1].update(
+        variables={'ZO_ROOT_USER_PASSWORD': 'Committed-pass-Aa1!'}),
+    'service entrypoint overridden': lambda d: d['load']['services'][0].update(entrypoint=['/bin/true']),
+    'agent-probes outside the kit environment': lambda d: d['agent-probes'].update(extends='.gate-pipeline'),
+    'agent-probes with its own rules': lambda d: d['agent-probes'].update(rules=[{'if': '$CI_COMMIT_TAG'}]),
+    'load not interruptible': lambda d: d['load'].update(interruptible=False),
+    'agent-probes pins its own runner tag': lambda d: d['agent-probes'].update(tags=['gate']),
+    'load allowed to fail': lambda d: d['load'].update(allow_failure=True),
+    'manual agent-probes': lambda d: d['agent-probes'].update(when='manual'),
 }
 # Each weakening below must be caught by its own rule, not only by another one.
 TIMEOUT_CONTROLS = {
@@ -724,6 +1062,9 @@ TIMEOUT_CONTROLS = {
         d['hazards'], 'sh scripts/tools/run-task.sh qa:hazards', lines(d['hazards'])[-1] + ' WORKERS=8'),
     'timeout not in whole minutes': lambda d: d['lint'].update(timeout='1h'),
     'timeout on the trigger job': lambda d: d['lanes'].update(timeout='5m'),
+    'load job without a timeout': lambda d: d['load'].pop('timeout'),
+    'load timeout above the GitHub job': lambda d: d['load'].update(timeout='21m'),
+    'agent-probes timeout above the GitHub job': lambda d: d['agent-probes'].update(timeout='16m'),
 }
 PLUGIN_CONTROLS = {
     'unit plugins autoload': lambda d: d['test']['script'].remove(AUTOLOAD_OFF),
@@ -758,14 +1099,15 @@ def test_timeout_and_plugin_rules_each_catch_their_weakening(rule, name):
 def test_timeouts_are_the_scaled_github_ceilings():
     # Independent expectation: GitHub's timeout-minutes (select 5, check-context 5,
     # lint 10, unit 15 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
-    # processes, gate-l1 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
+    # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
-        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 30, 'hazards': 40, 'sim': 60, 'gate-l1': 15}
+        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 30, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
+        'load': 20, 'agent-probes': 15}
     # sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
     # and would not bound a hung sim holding the single `gate` slot.
     assert {n: resolve(GITLAB, n)['timeout'] for n in TIMEOUT_COUNTERPARTS} == {
         'select': '5m', 'hygiene': '5m', 'lint': '10m', 'test': '30m', 'hazards': '40m', 'sim': '40m',
-        'gate-l1': '15m'}
+        'gate-l1': '15m', 'load': '20m', 'agent-probes': '15m'}
 
 
 # ---- behavior: execute the real job scripts with stub tools -----------------
@@ -805,6 +1147,12 @@ def stage(tmp_path):
     (tmp_path / 'scripts/devkit').mkdir(exist_ok=True)
     (tmp_path / 'scripts/devkit/link-tools.sh').write_text(
         'printf \'link-tools %s\\n\' "$*" >> "$STUB_LOG"\nexit "${LINK_STATUS:-0}"\n')
+    # The Task launcher: the tier's pytest gets its report path from PYTEST_ADDOPTS alone.
+    (tools / 'run-task.sh').write_text(
+        'printf \'run-task %s addopts=%s\\n\' "$*" "${PYTEST_ADDOPTS-unset}" >> "$STUB_LOG"\n'
+        'for a in ${PYTEST_ADDOPTS-}; do case "$a" in --junitxml=*) out="${a#--junitxml=}";; esac; done\n'
+        'if [ "${JUNIT_KIND:-clean}" != none ]; then printf \'%s\' "$JUNIT_BODY" > "$out"; fi\n'
+        'exit "${TASK_STATUS:-0}"\n')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir(exist_ok=True)
     (bin_dir / 'python').write_text(STUB_PYTHON)
@@ -914,22 +1262,71 @@ def test_lint_job_fails_when_any_tool_fails(tmp_path, shell, failing, expected_a
         ('garbage', 0, False),
         ('none', 0, False))],       # pytest produced no report at all
     *[('sim', 'sim-junit.xml', 'rm -f sim-junit.xml', kind, status, passes) for kind, status, passes in (
-        ('clean', 0, True), ('clean', 1, False), ('skipped', 0, False))]])
+        ('clean', 0, True), ('clean', 1, False), ('skipped', 0, False))],
+    *[(job, f'{job}-junit.xml', f'rm -f {job}-junit.xml', kind, status, passes)
+      for job in ('load', 'agent-probes') for kind, status, passes in (
+        ('clean', 0, True), ('clean', 1, False), ('failure', 0, False), ('skipped', 0, False),
+        ('xfail', 0, False), ('empty', 0, False), ('none', 0, False))]])
 def test_unit_and_sim_jobs_reject_every_non_clean_outcome(
         tmp_path, shell, job, report, tail, kind, pytest_status, passes):
     body = JUNIT.get(kind, '')
     proc, log = run_job(tmp_path, job, start=tail, shell=shell, JUNIT_KIND=kind, JUNIT_BODY=body,
-                        PYTEST_STATUS=str(pytest_status))
+                        PYTEST_STATUS=str(pytest_status), TASK_STATUS=str(pytest_status))
     assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
     if pytest_status:
         assert 'check_junit_clean' not in log  # a failing run stops before the gate
 
 
-def test_stale_report_cannot_satisfy_the_gate(tmp_path, shell):
+@pytest.mark.parametrize('job, report', [('test', 'unit-junit.xml'), ('load', 'load-junit.xml'),
+                                         ('agent-probes', 'agent-probes-junit.xml')])
+def test_stale_report_cannot_satisfy_the_gate(tmp_path, shell, job, report):
     # A clean report left by an earlier run must not survive a run that writes none.
-    (tmp_path / 'unit-junit.xml').write_text(JUNIT['clean'])
-    proc, _ = run_job(tmp_path, 'test', start='rm -f unit-junit.xml', shell=shell, JUNIT_KIND='none')
+    (tmp_path / report).write_text(JUNIT['clean'])
+    proc, _ = run_job(tmp_path, job, start=f'rm -f {report}', shell=shell, JUNIT_KIND='none')
     assert proc.returncode != 0
+
+
+@pytest.mark.parametrize('failing_env, passes', [
+    ({}, True), ({'CI_TASK_ARCHIVE': None}, False), ({'LINK_STATUS': '2'}, False), ({'TASK_STATUS': '1'}, False),
+    # A report option set on the project cannot move or narrow the tier's report.
+    ({'PYTEST_ADDOPTS': '-k search --junitxml=elsewhere.xml'}, True)])
+def test_load_job_runs_the_github_task_with_only_the_report_option(tmp_path, shell, failing_env, passes):
+    env = {'CI_TASK_ARCHIVE': str(tmp_path / 'task.tgz'), 'JUNIT_BODY': JUNIT['clean']}
+    for key, value in failing_env.items():
+        if value is None:
+            env.pop(key)
+        else:
+            env[key] = value
+    proc, log = run_job(tmp_path, 'load', shell=shell, **env)
+    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+    ran = [l for l in log.splitlines() if l.startswith('run-task ')]
+    if 'CI_TASK_ARCHIVE' not in env or 'LINK_STATUS' in env:
+        assert ran == []  # the tools are verified before anything runs
+    else:
+        assert ran == [f'run-task qa:load addopts=--junitxml={tmp_path}/load-junit.xml']
+        assert log.splitlines()[0] == f'link-tools --task-archive {env["CI_TASK_ARCHIVE"]}'
+    assert ('check_junit_clean.py load-junit.xml' in log) is passes
+
+
+@pytest.mark.parametrize('failing_env, passes', [
+    ({}, True), ({'DOCTOR_STATUS': '2'}, False), ({'CI_TASK_ARCHIVE': None}, False), ({'LINK_STATUS': '2'}, False)])
+def test_agent_probes_job_prerequisites_fail_before_pytest(tmp_path, shell, failing_env, passes):
+    env = {'CI_TASK_ARCHIVE': str(tmp_path / 'task.tgz'), 'JUNIT_BODY': JUNIT['clean']}
+    for key, value in failing_env.items():
+        if value is None:
+            env.pop(key)
+        else:
+            env[key] = value
+    proc, log = run_job(tmp_path, 'agent-probes', shell=shell, **env)
+    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+    assert ('pytest ' in log) is passes
+    if passes:
+        executed = log.splitlines()
+        assert executed.index('scripts/agent_doctor.py --profile load --python ' + str(tmp_path / 'bin/python')) \
+            < next(i for i, l in enumerate(executed) if l.startswith('pytest '))
+        selection = next(l for l in executed if l.startswith('pytest '))
+        assert selection == ('pytest -m integration tests/live_agent_probes.py -v '
+                             '--junitxml=agent-probes-junit.xml')
 
 
 @pytest.mark.parametrize('failing_env, passes', [
@@ -1077,7 +1474,7 @@ def test_a_newer_commit_cancels_older_merge_request_and_branch_pipelines(variabl
 # ---- the select job, run for real on synthetic histories ---------------------
 
 SELECT_INPUTS = ('scripts/__init__.py', 'scripts/review_tooling.py', 'scripts/gitlab_lanes.py',
-                 'src/mainframe_rag/ingest/rules_version.py')
+                 'src/mainframe_rag/ingest/rules_version.py', PROBE_SELECTOR)
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'ci',
            'GIT_AUTHOR_EMAIL': 'ci@example.invalid', 'GIT_COMMITTER_NAME': 'ci',
            'GIT_COMMITTER_EMAIL': 'ci@example.invalid'}
@@ -1097,12 +1494,12 @@ def python_on_path(tmp_path):
     return bin_dir
 
 
-def run_select(tmp_path, commits, shell='bash'):
+def run_select(tmp_path, commits, shell='bash', inputs=SELECT_INPUTS):
     """Push `main`, branch off it, commit `commits`, then run the real select job in a fresh clone."""
     seed = tmp_path / 'seed'
     seed.mkdir()
     git(seed, 'init', '-q', '-b', 'main')
-    for name in (*SELECT_INPUTS, '.gitlab-ci.yml'):
+    for name in (*inputs, '.gitlab-ci.yml'):
         (seed / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / name, seed / name)
     (seed / 'README.md').write_text('seed\n')
@@ -1137,27 +1534,61 @@ def run_select(tmp_path, commits, shell='bash'):
     ('tests only', [{'tests/test_config.py': 'x = 1\n'}], {'hygiene', 'lint', 'test', 'hazards'}, set()),
     # The base is the merge base, not the previous push: a docs push after a
     # storage change (whose pipeline was auto-cancelled) still selects sim.
+    # A storage change selects the load tier, and no HTTP probes: the classifier decides, as on GitHub.
     ('storage then prose', [{'src/mainframe_rag/ingest/chunker.py': 'x = 1\n'}, {'README.md': 'y\n'}],
-     REQUIRED_JOBS, {'ha', 'load'}),
-    ('unmapped path fails closed', [{'unmapped/thing.bin': 'x\n'}], REQUIRED_JOBS, {'ha', 'load'}),
+     REQUIRED_JOBS - {'agent-probes'}, {'ha'}),
+    ('agent code', [{'src/mainframe_rag/agent/app.py': 'x = 1\n'}],
+     REQUIRED_JOBS - {'gate-l1'}, set()),
+    # GitHub's agent-probes selector also runs for its own inputs, which select no agent_probes lane.
+    ('an input of the probe suite', [{'scripts/check_live.py': 'x = 1\n'}],
+     {'hygiene', 'lint', 'test', 'hazards', 'agent-probes'}, set()),
+    ('unmapped path fails closed', [{'unmapped/thing.bin': 'x\n'}], REQUIRED_JOBS, {'ha', 'packaging'}),
     ('GitLab pipeline definition', [{'.gitlab-ci.yml': '# changed\n', 'pyproject.toml': '\n'}],
      REQUIRED_JOBS, {'packaging'}),
-    ('no change against the default branch', [], REQUIRED_JOBS, {'ha', 'load'}),
+    ('no change against the default branch', [], REQUIRED_JOBS, {'ha', 'packaging'}),
 ])
 def test_select_job_child_pipeline_runs_exactly_the_classified_lanes(tmp_path, shell, label, commits, expected,
                                                                      not_run):
     child, output = run_select(tmp_path, commits, shell)
     assert child is not None and child['variables'] == {'CI_RUNNER_TAG': 'wip'}
     assert child['jobs'] == expected, output
-    if not_run:  # lanes with no GitLab job are named, never counted as run
-        reported = next(l for l in output.splitlines() if l.startswith('NOT RUN (no GitLab job): '))
-        assert not_run <= set(reported.split(': ', 1)[1].split()), output
+    reported = [l for l in output.splitlines() if l.startswith('NOT RUN (no GitLab job): ')]
+    # Lanes with no GitLab job are named, never counted as run; a produced lane is never named.
+    assert set(' '.join(reported).split(': ', 1)[-1].split() if reported else ()) == not_run, output
+
+
+def test_select_job_runs_every_lane_when_the_probe_selector_cannot_be_read(tmp_path, shell):
+    inputs = tuple(name for name in SELECT_INPUTS if name != PROBE_SELECTOR)
+    child, output = run_select(tmp_path, [{'docs/notes.md': 'x\n'}], shell, inputs=inputs)
+    assert child['jobs'] == REQUIRED_JOBS, output
+    assert f'agent-probes selector unreadable: {PROBE_SELECTOR}' in output
+
+
+def test_the_probe_selector_paths_are_read_from_the_github_workflow(tmp_path):
+    # Independent reading: the select step's own Python literal, evaluated.
+    step = next(s['run'] for s in WORKFLOWS['agent-probes.yml']['jobs']['select']['steps']
+                if 'own_inputs' in s.get('run', ''))
+    literal = re.search(r'own_inputs = (\{.*?\})', step, re.DOTALL).group(1)
+    expected = ast.literal_eval(literal)
+    assert probe_inputs() == frozenset(expected) and 'tests/live_agent_probes.py' in expected
+    assert "'agent_probes' in manifest['required_lanes'] or bool(own_inputs.intersection(" in step
+    for broken in ("own_inputs = {'a.py', path}\n", "own_inputs = {}\n", 'no selector\n',
+                   "own_inputs = {'a.py'}\nown_inputs = {'b.py'}\n"):
+        (tmp_path / PROBE_SELECTOR).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / PROBE_SELECTOR).write_text(broken)
+        assert probe_inputs(tmp_path) is None, broken
+    assert probe_inputs(tmp_path / 'absent') is None
 
 
 @pytest.mark.parametrize('manifest, expected', [
     ({'required_lanes': ['context_check', 'packaging'], 'changed_paths': ['charts/x.yaml']}, {'hygiene'}),
     ({'required_lanes': ['context_check', 'new_lane'], 'changed_paths': ['a.py']}, REQUIRED_JOBS),
     ({'required_lanes': [], 'changed_paths': ['scripts/check_junit_clean.py']}, REQUIRED_JOBS),
+    ({'required_lanes': ['eval_retrieval'], 'changed_paths': ['a.py']}, {'hygiene', 'gate-l1'}),
+    ({'required_lanes': ['load', 'agent_probes', 'ha'], 'changed_paths': ['a.py']},
+     {'hygiene', 'load', 'agent-probes'}),
+    ({'required_lanes': ['context_check'], 'changed_paths': ['tests/live_agent_probes.py']},
+     {'hygiene', 'agent-probes'}),
 ])
 def test_generator_fails_closed_on_unknown_lanes_and_pipeline_inputs(manifest, expected):
     assert set(selected_jobs(manifest)[0]) == expected
@@ -1381,14 +1812,18 @@ def test_job_and_service_images_come_only_from_the_operator_set_registry():
     assert references['default image'] == '$CI_PYTHON_IMAGE'
     assert references['CI_PYTHON_IMAGE'].startswith(KIT_REPOSITORY + '@sha256:')
     services = {k: v for k, v in references.items() if 'service' in k}
-    assert set(services) == {'sim service 0', 'gate-l1 service 0'}
+    assert set(services) == {'sim service 0', 'gate-l1 service 0', 'load service 0', 'agent-probes service 0',
+                             'agent-probes service 1'}
+    openobserve = services.pop('agent-probes service 1')
+    assert re.fullmatch(r'\$\{CI_APPROVED_REGISTRY\}/openobserve/openobserve@sha256:[0-9a-f]{64}', openobserve)
+    assert openobserve.rsplit('@', 1)[1] in (ROOT / 'images.txt').read_text()
     for ref in services.values():
         assert ref.startswith('${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:')
     text = (ROOT / '.gitlab-ci.yml').read_text()
     code = '\n'.join(l for l in text.splitlines() if not l.lstrip().startswith('#'))
     assert 'CI_REGISTRY' not in code
     # The registry is an operator variable: no host, URL or credential in the file.
-    assert not re.search(r'https?://(?!qdrant:6333)|\.(internal|local|corp)\b|glpat-', text)
+    assert not re.search(r'https?://(?!qdrant:6333|openobserve:5080)|\.(internal|local|corp)\b|glpat-', text)
 
 
 def test_documented_quay_roles_match_the_image_paths_load_sh_pushes():

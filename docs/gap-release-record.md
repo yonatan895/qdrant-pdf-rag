@@ -38,6 +38,11 @@ in this record, never counted as `PASS`); `NOT RUN`; `FAIL`. Promotion
 needs every required row `PASS` or `INHERITED`. A `NOT RUN` required row
 blocks it.
 
+In the lanes row, the tag pipeline's `load`, `agent-probes` and `gate-l1`
+jobs produce `load`, `agent_probes` and `eval_retrieval`
+(`scripts/gitlab_lanes.py`): cite each job. `ha` has no GitLab job, so it is
+`INHERITED` or `WAIVED`, never `PASS` from the pipeline.
+
 | Check | Required | Status | Evidence / reason |
 |---|---|---|---|
 | Tag pipeline on `gate`, every lane | always | NOT RUN | |

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import select
 import socket
 import subprocess
@@ -46,7 +47,13 @@ _ROOT_FIELDS = frozenset({
 @pytest.fixture(scope="module")
 def o2_backend(tmp_path_factory):
     """Disposable pinned OpenObserve (ADR-0006): (query URL, OTLP origin, (user, password)).
-    Credentials reach the container only via a 0600 --env-file; the image is never pulled."""
+    Credentials reach the container only via a 0600 --env-file; the image is never pulled.
+    OPENOBSERVE_PROBE_URL names an already-running disposable one instead (a CI job service,
+    as QDRANT_SIM_URL does for Qdrant); its root user is the ZO_ROOT_USER_* pair it was started with."""
+    external = os.environ.get("OPENOBSERVE_PROBE_URL")
+    if external:
+        yield _external_o2(external.rstrip("/"))
+        return
     line = next(line for line in (ROOT / "images.txt").read_text().splitlines()
                 if line.startswith("docker.io/openobserve/openobserve:"))
     tag, digest = line.split()[:2]
@@ -85,6 +92,23 @@ def o2_backend(tmp_path_factory):
         yield origin, origin + "/api/default", (user, password)
     finally:
         subprocess.run(["docker", "rm", "--force", container], check=True, capture_output=True)
+
+
+def _external_o2(origin: str) -> tuple[str, str, tuple[str, str]]:
+    """Fail-closed like the container path: a missing credential or an unready service raises."""
+    user, password = os.environ["ZO_ROOT_USER_EMAIL"], os.environ["ZO_ROOT_USER_PASSWORD"]
+    assert user and password, "OPENOBSERVE_PROBE_URL needs the service's ZO_ROOT_USER_EMAIL and ZO_ROOT_USER_PASSWORD"
+    deadline = time.monotonic() + 60
+    with httpx2.Client(timeout=1) as client:
+        while True:
+            try:
+                if client.get(origin + "/healthz").status_code == 200:
+                    break
+            except httpx2.HTTPError:
+                pass
+            assert time.monotonic() < deadline, "OPENOBSERVE_PROBE_URL: OpenObserve failed to become ready"
+            time.sleep(0.2)
+    return origin, origin + "/api/default", (user, password)
 
 
 @pytest.fixture(scope="module")

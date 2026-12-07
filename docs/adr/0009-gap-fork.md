@@ -708,9 +708,11 @@ release.
   - The required approvals are present.
   - The MR body lists each [live-stack](../live-stack.md#verification-minimums)
     row the diff selects, with the GitLab job that produced it (`hygiene`,
-    `lint`, `test`, `hazards`, `sim` or `gate-l1`) or NOT RUN.
-  - Rows with no GitLab producer (HTTP probes, browser, HA, load, packaging,
-    semantic eval) are NOT RUN in development for now (Q7). A change that
+    `lint`, `test`, `hazards`, `sim`, `gate-l1`, `load` or `agent-probes`)
+    or NOT RUN. `scripts/gitlab_lanes.py` maps each classifier lane to its
+    job; `gate-l1` also produces the `eval_retrieval` lane, as on GitHub.
+  - Rows with no GitLab producer (browser, HA, packaging, semantic eval)
+    are NOT RUN in development for now (Q7). A change that
     selects them is verified only through a gap-release rehearsal (§5). A
     NOT RUN required row is not a pass.
 - **acceptance.py and the Verifier** stay in the tree byte-identical and
