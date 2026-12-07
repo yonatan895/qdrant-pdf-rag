@@ -14,7 +14,7 @@
   [ADR-0012](0012-zos-dataset-read-pilot.md) (proposed): named exception E3
   for a read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
   DD-scoped `jes_spool_read`). Amended by
-  [ADR-0014](0014-gitlab-team-token-gateway.md) (proposed): named exception E4
+  [ADR-0014](0014-gitlab-team-token-gateway.md) (accepted 2026-12-07): named exception E4
   (one read-only GitLab team token) and the bearer caller credential B1.
   Amended by [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (approved by
   the maintainer 2026-11-25 in session; accepted by merging): E1 becomes an
