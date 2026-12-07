@@ -23,14 +23,14 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic import ValidationError
 
 from mainframe_rag import config
-from mainframe_rag.agent import answer_tools, live_state
+from mainframe_rag.agent import answer_research, answer_tools, live_state
 from mainframe_rag.agent.answer import build_chat_messages
-from mainframe_rag.agent.answer_core import AnswerCoreDeps
+from mainframe_rag.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
 from mainframe_rag.agent.core_ports import RetrievalResult
 from mainframe_rag.agent.live_state import ZosObservation
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import ChatMessage, ChatResult
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import NeighbourHit, SearchHit
 
 pytestmark = pytest.mark.anyio
 
@@ -837,7 +837,11 @@ def test_the_mode_deadline_is_read_from_its_environment_key(monkeypatch):
 
 # --- the model-written manuals search (ADR-0017 D2, D3; ADR-0013 D2, D3) --------------------
 
-_SEARCH_DONE = "Follow-up search of the manuals, outcome: complete (excerpts found: {}, added: {})."
+# A search as the answer's ledger states it (found, new, in the answer prompt) and as a later
+# planning prompt states it (found, added).
+_SEARCH_DONE = ("Follow-up search of the manuals, outcome: complete "
+                "(excerpts found: {}, new: {}, in the answer: {}).")
+_SEARCH_PLANNED = "Follow-up search of the manuals, outcome: complete (excerpts found: {}, added: {})."
 _SEARCH_CUT = ("Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
                "search did not finish in the time allowed.")
 
@@ -978,17 +982,170 @@ async def test_a_repeat_of_an_earlier_follow_up_query_ends_the_loop():
     assert (len(searches.calls), ledger.stop_reason, ledger.steps) == (1, "duplicate_query", 2)
 
 
-async def test_a_search_that_adds_nothing_is_stated_and_the_loop_may_continue():
-    searches = Searches({"LFAREA again": [_hit("h1")]})
-    model, reads = ScriptedModel(_search_ask("LFAREA again"), _ask("SYS1.DATA.N1"), '{"done": true}'), Reads()
+@pytest.mark.parametrize("found", [["h1"], []])
+async def test_a_search_that_adds_no_new_hit_ends_the_loop_as_a_research_round_does(found: list[str]):
+    """ADR-0013 D4, kept for a model-written search: a search that adds no new chunk is stated
+    and ends the loop, under research mode's own stop reason."""
+    searches = Searches({"LFAREA again": [_hit(chunk_id) for chunk_id in found]})
+    model = ScriptedModel(_search_ask("LFAREA again"), AssertionError("a second planning call"))
+    reads = Reads()
     ledger = await _run_search(model, searches, reads)
-    assert ledger.searches == (answer_tools.ManualsSearch(0, "complete", hits=1, new_hits=0),)
-    assert ledger.added == () and len(reads.calls) == 1 and ledger.stop_reason == "model_done"
-    # A hit one search added is not added again by the next.
+    assert ledger.searches == (
+        answer_tools.ManualsSearch(0, "complete", hits=len(found), new_hits=0),)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("no_new_hits", 1, 1)
+    assert ledger.added == () and reads.calls == []
+    assert ledger.stop_reason in answer_research.ResearchStopReason.__value__.__args__
+    assert ledger.text() == (
+        f"Live reads for this answer:\n1. {_SEARCH_DONE.format(len(found), 0, 0)}\n"
+        "The investigation ended early: a follow-up search of the manuals found no new excerpts.")
+
+
+async def test_a_hit_an_earlier_search_added_is_not_new_to_the_next():
     searches = Searches({"a": [_hit("n1")], "b": [_hit("n1"), _hit("n2")]})
     ledger = await _run_search(ScriptedModel(_search_ask("a"), _search_ask("b"), '{"done": true}'), searches)
     assert [hit.chunk_id for hit in ledger.added] == ["n1", "n2"]
     assert [(s.hits, s.new_hits) for s in ledger.searches] == [(1, 1), (2, 1)]
+    assert ledger.stop_reason == "model_done"
+    searches = Searches({"a": [_hit("n1")], "b": [_hit("n1"), _hit("h1")]})
+    model = ScriptedModel(_search_ask("a"), _search_ask("b"), AssertionError("a third planning call"))
+    ledger = await _run_search(model, searches)
+    assert [hit.chunk_id for hit in ledger.added] == ["n1"]
+    assert [(s.hits, s.new_hits) for s in ledger.searches] == [(1, 1), (2, 0)]
+    assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 2)
+
+
+async def _research_mode_adds(held: list[SearchHit], result: list[SearchHit],
+                              settings: Settings) -> tuple[list[str], str, int]:
+    """What ADR-0013's own stage appends to `held` when its one follow-up search returns
+    `result`: (the chunk ids, its stop reason, its follow-up retrieval calls)."""
+    calls: list[str] = []
+
+    async def retrieve(query: str, **_: object) -> RetrievalResult:
+        calls.append(query)
+        return RetrievalResult(list(result), "nl", {})
+
+    merged, outcome = await answer_research.run_research(
+        SearchPlan("literal", "What is LFAREA?"), RetrievalResult(list(held), "nl", {}),
+        AnswerCoreInput(query="What is LFAREA?", is_chat=True, research_mode=True),
+        AnswerCoreDeps(settings=settings, llm=ScriptedModel(  # type: ignore[arg-type]
+            '{"query": "follow-up query 1"}', '{"done": true}'), retrieve=retrieve),  # type: ignore[arg-type]
+    )
+    return [hit.chunk_id for hit in merged.hits[len(held):]], outcome.stop_reason, len(calls)
+
+
+@pytest.mark.parametrize(("first", "cap", "found"), [
+    (16, 24, 16), (16, 24, 3), (4, 6, 5), (2, 3, 1), (24, 24, 4), (30, 24, 4), (1, 1, 2),
+])
+async def test_a_search_adds_exactly_what_research_mode_adds_under_its_packed_cap(
+    first: int, cap: int, found: int,
+):
+    """ADR-0013 D4's evidence rule, taken from its owner: research mode's own Setting, and the
+    hits research mode's own stage appends for the same first round and the same search."""
+    held = [_hit(f"f{index}") for index in range(first)]
+    result = [_hit("f0"), *(_hit(f"n{index}") for index in range(found))]
+    settings = _search_settings(research_max_packed_excerpts=cap)
+    expected, research_stop, research_calls = await _research_mode_adds(held, result, settings)
+    room = max(first, cap) - first
+    assert expected == [f"n{index}" for index in range(min(found, room))]
+
+    searches = Searches({"follow-up query 1": result})
+    model = ScriptedModel(_search_ask("follow-up query 1"), '{"done": true}')
+    ledger = await _run_search(model, searches, settings=settings, hits=held)
+    assert [hit.chunk_id for hit in ledger.added] == expected
+    if room == 0:
+        # No room: neither stage makes the search, and both name the stop alike.
+        assert (research_stop, research_calls) == ("packed_cap", 0)
+        assert (ledger.stop_reason, ledger.steps, searches.calls) == ("packed_cap", 1, [])
+        assert ledger.searches == () and ledger.text() == (
+            "The investigation ended early: the limit on excerpts that follow-up searches of "
+            "the manuals can add was reached.")
+    else:
+        assert ledger.searches == (answer_tools.ManualsSearch(
+            0, "complete", hits=found + 1, new_hits=len(expected)),)
+        assert ledger.stop_reason == "model_done" and len(searches.calls) == research_calls == 1
+
+
+async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_refused():
+    settings = _search_settings(research_max_packed_excerpts=4)
+    searches = Searches({"a": [_hit("n1"), _hit("n2")], "b": [_hit("n3"), _hit("n4"), _hit("n5")]})
+    model = ScriptedModel(_search_ask("a"), _ask("SYS1.DATA.N1"), _search_ask("b"),
+                          _ask("SYS1.DATA.N2"), _ask("SYS1.DATA.N3"))
+    reads = Reads()
+    ledger = await _run_search(model, searches, reads, settings=settings)
+    # One first-round hit and a cap of four: two, then one more. The cap holds back no read.
+    assert [hit.chunk_id for hit in ledger.added] == ["n1", "n2", "n3"]
+    assert [(s.hits, s.new_hits) for s in ledger.searches] == [(2, 2), (3, 1)]
+    assert (len(reads.calls), ledger.stop_reason, ledger.steps) == (2, "source_call_limit", 5)
+    # A search asked for at the cap is refused with no retrieval call. When the search ceiling
+    # is reached as well, the ceiling is the reason, in research mode's order.
+    full = _search_settings(research_max_packed_excerpts=2)
+    searches = Searches({"a": [_hit("n1"), _hit("n2")]})
+    model = ScriptedModel(_search_ask("a"), _search_ask("b"), AssertionError("a third planning call"))
+    ledger = await _run_search(model, searches, settings=full)
+    assert [call[0] for call in searches.calls] == ["a"]
+    assert (ledger.stop_reason, ledger.steps) == ("packed_cap", 2)
+    assert [hit.chunk_id for hit in ledger.added] == ["n1"]
+    ledger = await _run_search(
+        ScriptedModel(_search_ask("a"), _search_ask("b")), Searches({"a": [_hit("n1")]}),
+        settings=_search_settings(research_max_packed_excerpts=2, tool_research_max_searches=1))
+    assert ledger.stop_reason == "search_limit"
+    # A query that fails a screen reports the screen, at the cap too.
+    ledger = await _run_search(ScriptedModel(_search_ask("What is LFAREA?")), Searches(),
+                               settings=_search_settings(research_max_packed_excerpts=1))
+    assert ledger.stop_reason == "duplicate_query"
+
+
+async def test_neighbours_that_expansion_appended_take_no_room_under_the_packed_cap():
+    """Research mode's stage runs before neighbour expansion and this one after it. The cap
+    counts retrieved hits, so a turn's searches add as many hits as research mode's would."""
+    settings = _search_settings()
+    assert (settings.answer_hit_limit, settings.research_max_packed_excerpts) == (16, 24)
+    retrieved = [_hit(f"f{index}") for index in range(16)]
+    neighbours: list[SearchHit] = [
+        NeighbourHit(**_hit(f"b{index}").model_dump(), neighbour_of="f0") for index in range(16)]
+    found = [neighbours[0], *(_hit(f"n{index}") for index in range(12))]
+    expected, _, _ = await _research_mode_adds(retrieved, found[1:], settings)
+    assert expected == [f"n{index}" for index in range(8)]
+    searches = Searches({"follow-up query 1": found})
+    model = ScriptedModel(_search_ask("follow-up query 1"), _search_ask("follow-up query 2"),
+                          AssertionError("a third planning call"))
+    ledger = await _run_search(model, searches, settings=settings, hits=[*retrieved, *neighbours])
+    assert [hit.chunk_id for hit in ledger.added] == expected  # a held neighbour is not new
+    assert ledger.searches == (answer_tools.ManualsSearch(0, "complete", hits=13, new_hits=8),)
+    assert (ledger.stop_reason, ledger.steps, len(searches.calls)) == ("packed_cap", 2, 1)
+
+
+@pytest.mark.parametrize("stop", ["no_new_hits", "packed_cap"])
+async def test_a_stop_shared_with_research_mode_keeps_the_query_out_of_every_record(
+    stop: str, caplog: pytest.LogCaptureFixture,
+):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test-tools")
+    query = f"{CANARY} reason codes"
+    searches = Searches({query: [_hit("h1")]})
+    model = ScriptedModel(_search_ask(query), AssertionError("a second planning call"))
+    settings = _search_settings(research_max_packed_excerpts=1 if stop == "packed_cap" else 24)
+    with caplog.at_level(logging.DEBUG), tracer.start_as_current_span("root") as root:
+        ledger = await _run_search(model, searches, settings=settings, parent_span=root,
+                                   span_tracer=tracer)
+    assert ledger.stop_reason == stop
+    assert searches.calls == ([] if stop == "packed_cap" else [(query, 1)])
+    spans = exporter.get_finished_spans()
+    (step,) = [dict(s.attributes) for s in spans if s.name == "answer.tool_step"]
+    assert step == ({"rag.tool_step": 1, "rag.tool_step_action": "refused"} if stop == "packed_cap"
+                    else {"rag.tool_step": 1, "rag.tool_step_action": "tool",
+                          "rag.tool_step_source": "manuals", "rag.tool_step_outcome": "complete",
+                          "rag.tool_step_hits": 1, "rag.tool_step_new_hits": 0})
+    assert dict(next(s for s in spans if s.name == "root").attributes) == {
+        "rag.tool_research_steps": 1, "rag.tool_research_calls": 0,
+        "rag.tool_research_searches": 0 if stop == "packed_cap" else 1,
+        "rag.tool_research_stop_reason": stop,
+    }
+    blob = repr([(s.name, dict(s.attributes), [e.name for e in s.events]) for s in spans])
+    assert CANARY not in blob + caplog.text + (ledger.text() or "") + repr(ledger.summary())
+    assert CANARY not in repr(ledger.searches) + repr(ledger.facts())
 
 
 @pytest.mark.parametrize("error", [RuntimeError(f"qdrant said {CANARY}"), TimeoutError()])
@@ -1109,12 +1266,13 @@ def test_the_ledger_states_searches_in_call_order_among_the_reads():
     observations = (_obs("SYS1.PARMLIB(IEASYS00)"), _obs("SYS1.DATA.N1"))
     searches = (answer_tools.ManualsSearch(1, "complete", hits=5, new_hits=3),
                 answer_tools.ManualsSearch(2, "unavailable"))
-    ledger = answer_tools.ToolLedger(observations, "search_limit", 5, searches)
-    assert ledger.text() == (
+    added = (_hit("n1"), _hit("n2"), _hit("n3"))
+    ledger = answer_tools.ToolLedger(observations, "search_limit", 5, searches, added)
+    assert ledger.text(supplied={"h1", "n1", "n2", "n3"}) == (
         "Live reads for this answer:\n"
         f"1. [z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at {_NOW}, "
         "outcome: complete.\n"
-        f"2. {_SEARCH_DONE.format(5, 3)}\n"
+        f"2. {_SEARCH_DONE.format(5, 3, 3)}\n"
         f"3. [z/OS observation] SYS1.DATA.N1: read from z/OS, acquired_at {_NOW}, "
         "outcome: complete.\n"
         f"4. {_SEARCH_CUT}\n"
@@ -1122,15 +1280,54 @@ def test_the_ledger_states_searches_in_call_order_among_the_reads():
         "reached."
     )
     # The prompt cut of each read keeps its read, whatever sits between them.
-    assert "2. " + _SEARCH_DONE.format(5, 3) in ledger.text([0, 40])
+    assert "2. " + _SEARCH_DONE.format(5, 3, 0) in ledger.text([0, 40])
     assert "outcome: truncated. Only part of the text was used." in ledger.text([0, 40]).split("\n")[3]
     # A search is not an observation: the response facts and the source-call count leave it out.
     assert [fact["target"] for fact in ledger.facts()] == ["SYS1.PARMLIB(IEASYS00)", "SYS1.DATA.N1"]
     assert ledger.summary() == {
         "stop_reason": "search_limit", "steps": 5, "source_calls": 2, "searches": 2}
     only = answer_tools.ToolLedger((), "model_done", 2,
-                                   (answer_tools.ManualsSearch(0, "complete", hits=1, new_hits=1),))
-    assert only.text() == f"Live reads for this answer:\n1. {_SEARCH_DONE.format(1, 1)}"
+                                   (answer_tools.ManualsSearch(0, "complete", hits=1, new_hits=1),),
+                                   (_hit("n1"),))
+    assert only.text(supplied={"n1"}) == (
+        f"Live reads for this answer:\n1. {_SEARCH_DONE.format(1, 1, 1)}")
+
+
+def test_a_search_line_counts_its_own_new_hits_that_are_in_the_answer_prompt():
+    """ADR-0017 D7: the count is of the chunk ids packing supplied, per search, so a line can
+    read "new: 3, in the answer: 0" and never claims an excerpt the prompt does not hold."""
+    searches = (answer_tools.ManualsSearch(0, "complete", hits=5, new_hits=3),
+                answer_tools.ManualsSearch(0, "complete", hits=2, new_hits=1))
+    added = (_hit("n1"), _hit("n2"), _hit("n3"), _hit("m1"))
+    ledger = answer_tools.ToolLedger((), "model_done", 3, searches, added)
+
+    def lines(supplied: set[str]) -> list[str]:
+        return (ledger.text(supplied=supplied) or "").split("\n")[1:]
+
+    assert lines({"h1", "n1", "n3", "m1"}) == [
+        f"1. {_SEARCH_DONE.format(5, 3, 2)}", f"2. {_SEARCH_DONE.format(2, 1, 1)}"]
+    assert lines({"h1", "n2"}) == [
+        f"1. {_SEARCH_DONE.format(5, 3, 1)}", f"2. {_SEARCH_DONE.format(2, 1, 0)}"]
+    # Nothing supplied, or no packing result given: none is claimed.
+    assert lines(set()) == (ledger.text() or "").split("\n")[1:] == [
+        f"1. {_SEARCH_DONE.format(5, 3, 0)}", f"2. {_SEARCH_DONE.format(2, 1, 0)}"]
+
+
+def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_packed_count():
+    """The digest was taken before the answer's ledger line gained the count of excerpts in
+    the answer prompt: a planning prompt is built before packing, and its bytes are fixed."""
+    messages = answer_tools.build_plan_messages(
+        searched=("earlier question", "What is LFAREA?"), catalogue=_BOTH,
+        observations=[_obs("SYS1.PARMLIB(IEASYS00)")],
+        hits=[_hit("h1"), _hit("h2", "second excerpt")],
+        searches=[answer_tools.ManualsSearch(0, "complete", hits=5, new_hits=3),
+                  answer_tools.ManualsSearch(1, "unavailable")],
+    )
+    blob = "\x1e".join(f"{m.role}\x1f{m.content}" for m in messages)
+    assert len(blob) == 2219
+    assert hashlib.sha256(blob.encode()).hexdigest() == (
+        "58fa3cf63d9315ee75d30151055413e271c0ea4fd1cdbcd788191bb70aadc93a")
+    assert f"\n1. {_SEARCH_PLANNED.format(5, 3)}\n" in blob and "in the answer" not in blob
 
 
 def test_a_catalogue_without_the_search_keeps_the_planning_prompt_bytes():
@@ -1170,7 +1367,7 @@ async def test_the_planning_prompt_offers_the_search_and_shows_what_it_brought()
     second, third = (call["messages"][1].content for call in model.calls[1:])  # type: ignore[index]
     assert "Follow-up search" not in second and "NEWTEXT" not in second
     assert "Reads already made (do not repeat one):\n1. [z/OS observation] SYS1.DATA.N1" in third
-    assert f"\n2. {_SEARCH_DONE.format(1, 1)}\n\n" in third
+    assert f"\n2. {_SEARCH_PLANNED.format(1, 1)}\n\n" in third
     assert CANARY not in third and third.count("<<<END_EXCERPTS_DATA>>>") == 1
     assert "[2] " in third and "IEA500I NEWTEXT explanation" in third
     # The count of excerpt heads stays fixed: beyond it, added hits reach the answer only.
@@ -1220,14 +1417,15 @@ def test_a_listed_search_counts_its_own_worst_case_timeout_at_start_up_only():
     assert answer_tools.read_bound(only, lambda: None) == float(only.zowe_mcp_timeout_s) == 15.0
 
 
-def test_the_most_hits_two_searches_can_add_still_pack_and_trim_from_the_tail():
-    """No packed cap of its own: each search adds at most `answer_hit_limit` hits, and the
-    existing prompt budget keeps the first-round hits and trims what does not fit."""
-    settings = Settings(_env_file=None)
-    limit = Settings.model_fields["answer_hit_limit"].metadata
-    most = max(getattr(bound, "le", 0) or 0 for bound in limit)
-    assert most == 32
-    total = most + Settings.model_fields["answer_expand_budget"].default + 2 * most
+def test_the_most_hits_a_turn_can_offer_still_pack_and_trim_from_the_tail():
+    """ADR-0013 D4, kept: the searches of a turn add at most what research mode's packed cap
+    leaves beside the first-round hits (8 at the defaults), and the existing prompt budget
+    keeps the first-round hits and trims what does not fit."""
+    defaults = Settings(_env_file=None)
+    room = defaults.research_max_packed_excerpts - defaults.answer_hit_limit
+    assert room == 8
+    total = defaults.answer_hit_limit + defaults.answer_expand_budget + room
+    settings = Settings(_env_file=None, llm_max_model_len=32768)
 
     def numbered(index: int) -> SearchHit:
         return _hit(f"c{index}", f"EXCERPT{index:03d} " + "x" * 3900).model_copy(update={

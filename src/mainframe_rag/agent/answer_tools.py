@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -37,7 +37,7 @@ from mainframe_rag.agent.live_state import (
 from mainframe_rag.config import Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import NeighbourHit, SearchHit
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
 
@@ -55,7 +55,8 @@ MAX_PLANNING_CALLS: Final = 6
 MAX_SOURCE_CALLS: Final = 4
 SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 2})
 # Model-written manuals searches, counted apart from source calls: with the first retrieval
-# that is the three searches per request of ADR-0013 D4.
+# that is the three searches per request of ADR-0013 D4. The hits they add are bounded by
+# research mode's own packed cap, the Setting `research_max_packed_excerpts` (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 2
 # The closed table of tools and the source each belongs to (ADR-0017 D3).
 SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
@@ -84,6 +85,8 @@ type ToolStopReason = Literal[
     "invalid_arguments",
     "repeated_action",
     "search_limit",
+    "packed_cap",
+    "no_new_hits",
     "screen_unsearchable",
     "screen_trap",
     "screen_too_long",
@@ -108,6 +111,10 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
     "repeated_action": "the model asked for a read it had already made",
     "search_limit": "the limit on follow-up searches of the manuals was reached",
+    "packed_cap": (
+        "the limit on excerpts that follow-up searches of the manuals can add was reached"
+    ),
+    "no_new_hits": "a follow-up search of the manuals found no new excerpts",
     "screen_unsearchable": _QUERY_REFUSED,
     "screen_trap": _QUERY_REFUSED,
     "screen_too_long": _QUERY_REFUSED,
@@ -166,16 +173,23 @@ class ManualsSearch:
     hits: int = 0
     new_hits: int = 0
 
-    def ledger_line(self) -> str:
-        """The fixed line stating this search: counts only."""
-        if self.outcome == "complete":
+    def ledger_line(self, in_answer: int | None = None) -> str:
+        """The fixed line stating this search: counts only. The answer's ledger gives
+        `in_answer`, how many of the excerpts this search added are in the answer prompt
+        (ADR-0017 D7); a planning prompt is built before packing and states what was added."""
+        if self.outcome != "complete":
+            return (
+                "Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
+                "search did not finish in the time allowed."
+            )
+        if in_answer is None:
             return (
                 "Follow-up search of the manuals, outcome: complete "
                 f"(excerpts found: {self.hits}, added: {self.new_hits})."
             )
         return (
-            "Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
-            "search did not finish in the time allowed."
+            "Follow-up search of the manuals, outcome: complete "
+            f"(excerpts found: {self.hits}, new: {self.new_hits}, in the answer: {in_answer})."
         )
 
 
@@ -193,7 +207,8 @@ def _in_call_order(
 @dataclass(frozen=True)
 class ToolLedger:
     """Every call of one request, in order, and why the loop ended. Text-free but for `added`:
-    the ordinary retrieval hits the searches brought, which join the turn's evidence."""
+    the ordinary retrieval hits the searches brought, which join the turn's evidence, each
+    search's new hits in the order the searches were made."""
 
     observations: tuple[ZosObservation, ...]
     stop_reason: ToolStopReason
@@ -202,14 +217,27 @@ class ToolLedger:
     added: tuple[SearchHit, ...] = ()
     search_timings: Mapping[str, int] = field(default_factory=dict)
 
-    def text(self, omitted: Sequence[int] = ()) -> str | None:
+    def in_answer(self, supplied: Collection[str]) -> list[int]:
+        """For each search in order, how many of the hits it added are among `supplied`."""
+        counts: list[int] = []
+        start = 0
+        for made in self.searches:
+            own = self.added[start : start + made.new_hits]
+            start += made.new_hits
+            counts.append(sum(1 for hit in own if hit.chunk_id in supplied))
+        return counts
+
+    def text(self, omitted: Sequence[int] = (), supplied: Collection[str] = ()) -> str | None:
         """The agent-written ledger that opens the answer, or None when there is nothing to
-        state. `omitted` holds the prompt cut of each observation that brought text, in order."""
+        state. `omitted` holds the prompt cut of each observation that brought text, in order;
+        `supplied` the chunk ids of the excerpts packing put in the answer prompt, from which
+        a search's line counts its own (none when it is not given)."""
         cuts = iter(omitted)
+        packed = iter(self.in_answer(supplied))
         lines = [
             f"{index}. "
             + (
-                call.ledger_line()
+                call.ledger_line(next(packed))
                 if isinstance(call, ManualsSearch)
                 else call.ledger_line(next(cuts, 0) if call.has_content else 0)
             )
@@ -407,7 +435,8 @@ async def run_tool_research(
     `search(query, step)` runs one screened model-written query through the answer path's own
     retrieval, in the request's own scope, which this function never sees; its failure
     propagates (the caller's fixed retrieval failure) and its new hits are returned in the
-    ledger. No planning call, read or search is awaited past the answer reserve
+    ledger, up to research mode's packed cap; a search that adds none ends the loop
+    (ADR-0013 D4). No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
     deadline. Cancelling the stage cancels the call in flight and starts no further step."""
     settings = deps.settings
@@ -442,6 +471,12 @@ async def run_tool_research(
         "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
     }
     max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
+    # Research mode's packed cap (ADR-0013 D4; the rule of `answer_research.run_research`, on
+    # its own Setting): retrieved hits, the first round's and the searches', never exceed it.
+    # That stage runs before neighbour expansion and this one after it, so the neighbours
+    # expansion appended are not counted, and a turn's searches add as many hits either way.
+    retrieved = sum(1 for hit in hits if not isinstance(hit, NeighbourHit))
+    packed_cap = max(retrieved, settings.research_max_packed_excerpts)
     calls: dict[str, int] = {"zos": len(observations)}
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
@@ -528,6 +563,8 @@ async def run_tool_research(
                 refusal = screen_followup_query(target, searched_keys, settings)
                 if refusal is None and len(searches) >= max_searches:
                     refusal = "search_limit"
+                if refusal is None and retrieved + len(added) >= packed_cap:
+                    refusal = "packed_cap"
             elif (tool, target) in asked:
                 refusal = "repeated_action"
             elif calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:
@@ -556,9 +593,10 @@ async def run_tool_research(
                         raise
                     made = ManualsSearch(len(observations), "unavailable")
                 else:
-                    new_hits = []
+                    room = packed_cap - retrieved - len(added)
+                    new_hits: list[SearchHit] = []
                     for hit in found.hits:
-                        if hit.chunk_id not in seen_ids:
+                        if hit.chunk_id not in seen_ids and len(new_hits) < room:
                             seen_ids.add(hit.chunk_id)
                             new_hits.append(hit)
                     held.extend(new_hits)
@@ -575,6 +613,8 @@ async def run_tool_research(
                     "rag.tool_step_hits": made.hits,
                     "rag.tool_step_new_hits": made.new_hits,
                 })
+                if made.outcome == "complete" and not made.new_hits:
+                    return _finish("no_new_hits")
                 continue
 
             asked.add((tool, target))

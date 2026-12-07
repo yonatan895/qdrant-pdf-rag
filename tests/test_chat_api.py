@@ -2405,9 +2405,24 @@ def _search_ask(query: str, **extra) -> str:
     return json.dumps({"tool": "manuals_search", "args": {"query": query, **extra}})
 
 
-def _search_line(index: int, found: int, added: int) -> str:
+def _search_line(index: int, found: int, new: int, packed: int) -> str:
+    """A search as the answer's ledger states it: `packed` of its new excerpts are in the
+    answer prompt."""
+    return (f"{index}. Follow-up search of the manuals, outcome: complete "
+            f"(excerpts found: {found}, new: {new}, in the answer: {packed}).")
+
+
+def _plan_search_line(index: int, found: int, added: int) -> str:
+    """The same search as a later planning prompt states it."""
     return (f"{index}. Follow-up search of the manuals, outcome: complete "
             f"(excerpts found: {found}, added: {added}).")
+
+
+def _long_hit(name: str, index: int, doc_id: str) -> SearchHit:
+    """A 4000-character excerpt that opens with its own name."""
+    label = f"{name}{index:02d}"
+    return agent_hit(text=(f"{label} " + "the device is boxed until it is varied online. " * 90)[:4000],
+                     doc_id=doc_id, page_label=f"{index + 1}-1", chunk_id=label.lower())
 
 
 def _followup_hit() -> SearchHit:
@@ -2457,7 +2472,7 @@ def test_tool_research_search_keeps_the_requests_scope_and_its_hits_are_citable_
     assert searching.mock_search.calls[1:] == [
         first_round, {"query": _FOLLOWUP, "product": "zos", "version": "3.1"}]
     assert searching.ftp.logons == 0
-    assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 2, 1)}\n\nReason 08 means")
+    assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 2, 1, 1)}\n\nReason 08 means")
     assert [hit["chunk_id"] for hit in final["hits"]] == ["abc123", "def456"]
     assert "Reason code 08: the device is boxed." in _final_prompt(searching, True)[-1].content
     assert final["citations"] == [_MANUAL_CITE, extra.cite]
@@ -2480,7 +2495,7 @@ def test_tool_research_search_keeps_the_requests_scope_and_its_hits_are_citable_
     assert record.query == "What is IEA500I?" and extra.cite in record.supplied
     assert _QUERY_CANARY not in text + json.dumps(final) + caplog.text + repr(record)
     # The next planning prompt states the search with its counts, never its query.
-    assert f"\n{_search_line(1, 2, 1)}\n" in searching.plans[2][1].content
+    assert f"\n{_plan_search_line(1, 2, 1)}\n" in searching.plans[2][1].content
     assert all(_QUERY_CANARY not in m.content for plan in searching.plans for m in plan)
 
 
@@ -2523,20 +2538,24 @@ def test_tool_research_a_search_with_scope_keys_or_outside_the_screens_is_refuse
 def test_tool_research_two_searches_per_answer_then_the_fixed_stop_and_a_repeat_is_refused(
     searching,
 ):
+    for index in (1, 2):  # each search brings one new excerpt, so the loop goes on
+        searching.mock_search.by_query[f"follow-up query {index}"] = [
+            agent_hit(text=f"Reason code 0{index}.", page_label=f"3-{index}", chunk_id=f"new{index}")]
     searching.plan(*(_search_ask(f"follow-up query {index}") for index in (1, 2, 3)))
     text, final = _ask(searching, _ZOS_QUESTION, True, tool_research=True)
     assert [call["query"] for call in searching.mock_search.calls][1:] == [
         "follow-up query 1", "follow-up query 2"]
     # Step 0's read and both searches: the searches took nothing from the z/OS ceiling.
     assert text.startswith(
-        f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_search_line(2, 1, 0)}\n"
-        f"{_search_line(3, 1, 0)}\nThe investigation ended early: the limit on follow-up "
+        f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_search_line(2, 1, 1, 1)}\n"
+        f"{_search_line(3, 1, 1, 1)}\nThe investigation ended early: the limit on follow-up "
         "searches of the manuals was reached.\n\nFollow the")
     assert final["tool_research"] == {
         "stop_reason": "search_limit", "steps": 3, "source_calls": 1, "searches": 2}
     assert len(final["observations"]) == 1 and final["feedback_suppressed"] is True
 
     searching.mock_search.calls.clear()
+    searching.mock_search.by_query["IEA500I reason codes"] = [_followup_hit()]
     searching.plan(_search_ask("IEA500I reason codes"), _search_ask(" iea500i  REASON codes "))
     text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
     assert len(searching.mock_search.calls) == 2  # the first retrieval and one follow-up
@@ -2544,6 +2563,98 @@ def test_tool_research_two_searches_per_answer_then_the_fixed_stop_and_a_repeat_
             "already been made.\n\n") in text
     assert final["tool_research"] == {
         "stop_reason": "duplicate_query", "steps": 2, "source_calls": 0, "searches": 1}
+
+
+@pytest.mark.parametrize(("window", "packed"), [(16384, 0), (None, 3)])
+def test_tool_research_the_search_line_counts_its_excerpts_that_reached_the_answer(
+    searching, monkeypatch, window, packed,
+):
+    """ADR-0017 D7: the ledger states how many of the excerpts a search added are in the
+    answer prompt, counted from the packed prompt and not from the hits appended. A window
+    that trims every one of them reads 0; `hits`, `supplied_evidence` and citation validation
+    are what they were."""
+    _ask(searching, "What is IEA500I?", True)
+    first_query = searching.mock_search.calls[-1]["query"]
+    first = [_long_hit("FIRSTROUND", index, "SA22-0000-00") for index in range(16)]
+    added = [_long_hit("FOLLOWUP", index, "SA22-0000-01") for index in range(3)]
+    offered = [*first, *added]
+    searching.mock_search.by_query[first_query] = first
+    searching.mock_search.by_query[_FOLLOWUP] = [first[0], *added]
+    if window is not None:
+        monkeypatch.setattr(app_mod.settings, "llm_max_model_len", window)
+
+    async def cite_a_follow_up(messages, reasoning_effort=None, temperature=None):
+        searching.fake_llm.stream_calls.append({"messages": messages})
+        yield {"type": "token", "delta": "The device is boxed.\n\n", "ttft_ms": 30}
+        yield {"type": "token", "delta": f"Citations:\n- {first[0].cite}\n- {added[0].cite}\n"}
+        yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 30}
+
+    monkeypatch.setattr(searching.fake_llm, "chat_stream", cite_a_follow_up)
+    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
+    text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
+    prompt = _final_prompt(searching, True)[-1].content
+    in_prompt = [index for index, hit in enumerate(offered, start=1) if hit.text[:12] in prompt]
+    assert len([index for index in in_prompt if index > len(first)]) == packed
+    assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 4, 3, packed)}\n\nThe device")
+    # First-round excerpts first, trimmed from the tail; the response says what was supplied.
+    assert in_prompt and in_prompt == list(range(1, len(in_prompt) + 1))
+    assert [hit["chunk_id"] for hit in final["hits"]] == [hit.chunk_id for hit in offered]
+    assert [entry["index"] for entry in final["supplied_evidence"]] == in_prompt
+    assert final["evidence_omitted"] == len(offered) - len(in_prompt)
+    assert final["citations"] == [first[0].cite, *([added[0].cite] if packed else [])]
+    assert final["tool_research"] == {
+        "stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
+
+
+def test_tool_research_a_search_that_brings_nothing_new_ends_the_investigation(
+    searching, caplog,
+):
+    """ADR-0013 D4's rule, kept for a model-written search (ADR-0017 D2): a search whose hits
+    are all held already ends the loop under research mode's own stop reason; the next
+    planned step is never asked for."""
+    import logging
+
+    searching.mock_search.by_query[_FOLLOWUP] = [_hit()]
+    searching.plan(_search_ask(_FOLLOWUP))
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
+    assert len(searching.plans) == 1 and len(searching.mock_search.calls) == 2
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n{_search_line(1, 1, 0, 0)}\nThe investigation ended early: a "
+        "follow-up search of the manuals found no new excerpts.\n\nFollow the")
+    assert final["tool_research"] == {
+        "stop_reason": "no_new_hits", "steps": 1, "source_calls": 0, "searches": 1}
+    assert [hit["chunk_id"] for hit in final["hits"]] == ["abc123"]
+    assert [(a["step"], a["route"], a["degraded"]) for a in _tool_audits(caplog)] == [
+        (1, "live", None)]
+    assert _QUERY_CANARY not in text + json.dumps(final) + caplog.text
+
+
+def test_tool_research_searches_add_no_more_excerpts_than_research_mode_would_pack(
+    searching, monkeypatch, caplog,
+):
+    """ADR-0013 D4's packed cap, read from research mode's own Setting: new hits are appended
+    up to it, and a search asked for once it is reached is refused with no retrieval request,
+    under research mode's own stop reason."""
+    import logging
+
+    monkeypatch.setattr(app_mod.settings, "research_max_packed_excerpts", 3)
+    found = [agent_hit(text=f"Reason code 1{index}.", page_label=f"4-{index}",
+                       chunk_id=f"new{index}") for index in range(4)]
+    searching.mock_search.by_query["follow-up query 1"] = [_hit(), *found]
+    searching.plan(_search_ask("follow-up query 1"), _search_ask(_FOLLOWUP))
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
+    assert [call["query"] for call in searching.mock_search.calls][1:] == ["follow-up query 1"]
+    assert [hit["chunk_id"] for hit in final["hits"]] == ["abc123", "new0", "new1"]
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n{_search_line(1, 5, 2, 2)}\nThe investigation ended early: the "
+        "limit on excerpts that follow-up searches of the manuals can add was reached."
+        "\n\nFollow the")
+    assert final["tool_research"] == {
+        "stop_reason": "packed_cap", "steps": 2, "source_calls": 0, "searches": 1}
+    assert len(_tool_audits(caplog)) == 1  # the refused search is not a call
+    assert _QUERY_CANARY not in text + json.dumps(final) + caplog.text
 
 
 def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first_round_one(
