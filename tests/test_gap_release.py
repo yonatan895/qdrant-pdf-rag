@@ -146,12 +146,13 @@ def keypairs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 
 
 def _build_fixture(
-    tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False
+    tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False,
+    extra_files: dict[str, bytes] | None = None,
 ) -> dict[str, Path | str]:
     """An upstream base bundle and a GitLab fork remote tagged gap-release-1 on a gap merge.
 
     factory_images: base app archives have the factory's COPY src/ and scripts/ layers,
-    so layer replacement can run."""
+    so layer replacement can run. extra_files: more tracked files of the upstream release."""
     remote = tmp_path / "gitlab-remote"
     remote.mkdir()
     _git(remote, "init", "-b", "main")
@@ -167,6 +168,9 @@ def _build_fixture(
     (remote / "src").mkdir(exist_ok=True)
     (remote / "src/app.py").write_text("X = 1\n", encoding="utf-8")
     (remote / "requirements.lock.txt").write_text("pkg==1.0\n", encoding="utf-8")
+    for rel, data in (extra_files or {}).items():
+        (remote / rel).parent.mkdir(parents=True, exist_ok=True)
+        (remote / rel).write_bytes(data)
     _git(remote, "add", ".")
     _git(remote, "commit", "-m", "Upstream release 1")
     base_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
@@ -1678,3 +1682,342 @@ def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
     target = _ledger(repo, f"## GL#11 {patch}\n- path: b.txt\nNotes: ".encode() + b"caf\xe9\n")
 
     assert release.verify_ledger_proof(repo, base, target) == ["b.txt"]
+
+
+# --- the Kind rehearsal lane (scripts/ci/gap_rehearsal.sh and gap_rehearsal_checks.py) --------
+# What the lane does without a cluster runs here on the fixture release; its cluster steps
+# are judged by the pure functions below.
+
+LANE = REPO / "scripts/ci/gap_rehearsal.sh"
+_LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py", "scripts/gap/release.sh",
+                       "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
+                       "scripts/gap/image_layers.py")
+_AGENT_APP = "src/mainframe_rag/agent/app.py"
+
+
+def _lane(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["sh", str(LANE), *args], capture_output=True, text=True, check=False,
+                          env={"PATH": os.environ["PATH"], **env})
+
+
+def _lane_release(tmp_path: Path, keypairs: dict[str, Path]) -> tuple[dict[str, Path | str], Path, Path]:
+    """An upstream release that ships the release tools and the agent's version line, its
+    bundle in a handoff directory, and that release installed from it: the Kind job's shape."""
+    from tests.helpers_airgap import write_signed_manifest
+
+    checks = gi.rehearsal_checks()
+    line = checks.MARKER_LINE.search((REPO / _AGENT_APP).read_text(encoding="utf-8"))
+    assert line is not None
+    extra = {rel: (REPO / rel).read_bytes() for rel in _LANE_RELEASE_FILES}
+    extra[_AGENT_APP] = b"lifespan = None\n" + line.group(0).encode() + b"\n"
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True, extra_files=extra)
+    handoff = tmp_path / "handoff"
+    handoff.mkdir()
+    base_tar = handoff / Path(fx["base_tar"]).name
+    shutil.move(str(fx["base_tar"]), base_tar)
+    installed = tmp_path / "installed" / "qdrant-pdf-rag"
+    installed.parent.mkdir()
+    _git(tmp_path, "clone", "-q", str(fx["remote"]), str(installed))
+    _git(installed, "checkout", "-q", "--detach", str(fx["base_sha"]))
+    write_signed_manifest(installed / "dist", f"sha: {fx['base_sha']}\n", key=keypairs["up_priv"])
+    return fx, base_tar, installed
+
+
+def _factory_image(path: Path, repo: Path, commit: str) -> Path:
+    def layer(directory: str) -> bytes:
+        return gi.tree_layer(gi.layer_entries(f"app/{directory}", gi.tracked_files(repo, commit, directory)))
+
+    gi.make_app_image(path, src_layer=layer("src"), scripts_layer=layer("scripts"))
+    return path
+
+
+def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
+    tmp_path: Path, keypairs: dict[str, Path]
+):
+    checks = gi.rehearsal_checks()
+    fx, base_tar, installed = _lane_release(tmp_path, keypairs)
+    base_sha = str(fx["base_sha"])
+    # The Kind job's environment names live registry and cluster credentials; the pack runs
+    # in a process without them.
+    credential = tmp_path / "live-credential"
+    credential.write_text("{}", encoding="utf-8")
+    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
+           "KUBECONFIG": str(credential), "REGISTRY_AUTH_FILE": str(credential)}
+    state = tmp_path / "state"
+
+    proc = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
+    sha, version = values["FORK_SHA"], values["MARKER_VERSION"]
+    assert values["BASE_SHA"] == base_sha and values["MARKER_BASE"] == "0.1.0"
+    assert re.fullmatch(r"0\.1\.0\+gap-rehearsal\.[0-9a-f]{12}", version)
+    assert f"prepared: commit {sha}, release identity {values['IDENTITY']}, marked version {version}" in proc.stdout
+
+    # The second workspace is the tagged commit, bootstrapped from the signed gap bundle.
+    workspace = state / "gapbox/qdrant-pdf-rag"
+    assert _git(workspace, "rev-parse", "HEAD").stdout.strip() == sha
+    assert sorted(p.name for p in (state / "gapbox").iterdir()) == ["qdrant-pdf-rag"]
+    changed = _git(workspace, "diff", "--name-only", base_sha, sha).stdout.split()
+    assert changed == ["gap/README.md", "gap/patches.md", _AGENT_APP]
+    marked = (workspace / _AGENT_APP).read_bytes()
+    assert f'version="{version}"'.encode() in marked and hashlib.sha256(marked).hexdigest() == values["MARKER_SHA256"]
+    manifest = release.parse_manifest((workspace / "dist/MANIFEST.txt").read_text(encoding="utf-8"))[0]
+    assert (manifest["origin"], manifest["signed"], manifest["gap_base"], manifest["sha"]) == (
+        "gap", "ephemeral", base_sha, sha)
+    assert sha256_bytes((workspace / "dist/SHA256SUMS").read_bytes()) == values["IDENTITY"]
+
+    # The release path's own verdict lines, and both controls.
+    evidence = state / "evidence"
+    assert f"VERIFIED {sha} {values['IDENTITY']}" in (evidence / "verify.log").read_text()
+    control = (evidence / "control-classify.log").read_text()
+    assert "refused\trequirements.lock.txt\t" in control and allowlist.REFUSAL_MESSAGE in control
+    tamper = (evidence / "control-tamper-verify.log").read_text()
+    assert f"STOP: OCI image archive app-agent-{sha}.tar failed structural or digest verification" in tamper
+    assert "VERIFIED" not in tamper
+    assert "classify: refused requirements.lock.txt" in proc.stdout and "refused as expected (exit 1)" in proc.stdout
+
+    # The key is encrypted and private, its anchor is outside every bundle and workspace, and
+    # neither the key nor its passphrase reaches the evidence; the spent copies are gone.
+    assert (state / "signer").stat().st_mode & 0o777 == 0o700
+    assert (state / "signer/gap.key").read_text().startswith("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+    passphrase = (state / "signer/passphrase").read_text()
+    assert len(passphrase) == 64
+    for item in evidence.iterdir():
+        text = item.read_text()
+        assert passphrase not in text and "PRIVATE KEY" not in text, item.name
+    assert not any((state / name).exists() for name in ("work", "tampered", "scratch"))
+
+    # The differential on what the lane packed: equal to a factory build of the tagged commit,
+    # and not to one of the base commit.
+    replaced = workspace / f"dist/app-agent-{sha}.tar"
+    expect = {f"app/{_AGENT_APP}": values["MARKER_SHA256"]}
+    same = checks.compare_images(replaced, _factory_image(tmp_path / "factory.tar", state / "fork", sha), expect)
+    assert same.differences == []
+    stale = checks.compare_images(replaced, _factory_image(tmp_path / "stale.tar", state / "fork", base_sha), expect)
+    assert stale.differences == [f"layer 2: app/{_AGENT_APP}: size, sha256 differ"]
+
+    # One state directory per rehearsal: a second prepare changes nothing.
+    again = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+    assert again.returncode == 1 and "already exists; one directory per rehearsal" in again.stderr
+    assert (state / "state.env").read_text().count(sha) == 1
+
+
+def test_rehearsal_lane_stops_before_packing_when_the_agent_has_no_single_version_line(
+    tmp_path: Path, keypairs: dict[str, Path]
+):
+    _, base_tar, installed = _lane_release(tmp_path, keypairs)
+    app = installed / _AGENT_APP
+    app.write_text(app.read_text() * 2, encoding="utf-8")
+    _git(installed, "commit", "-q", "-am", "two version lines")
+    state = tmp_path / "state"
+
+    proc = _lane("prepare", str(installed), str(base_tar), str(state),
+                 env={"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])})
+
+    assert proc.returncode == 1
+    assert "holds 2 lines that set the agent's OpenAPI version; exactly one is expected" in proc.stderr
+    assert not (state / "work").exists() and not (state / "state.env").exists()
+    assert _git(state / "fork", "tag", "--list", "gap-rehearsal-*").stdout == ""
+
+
+def test_rehearsal_lane_arguments_and_missing_inputs(tmp_path: Path):
+    env = {"HOME": str(tmp_path)}
+    for args in ((), ("promote",), ("prepare", "a"), ("rehearse", "a", "b"), ("differential", "a")):
+        proc = _lane(*args, env=env)
+        assert proc.returncode == 2 and proc.stderr.startswith("gap_rehearsal.sh prepare <installed-workspace>"), args
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    state.mkdir()
+    bundle = tmp_path / "bundle.tar"
+    bundle.write_bytes(b"")
+    cases = [
+        (("prepare", str(workspace), str(bundle), str(tmp_path / "new")), {}, "SNEAKERNET_TRUSTED_PUB"),
+        (("prepare", str(workspace), str(bundle), str(tmp_path / "new")),
+         {"SNEAKERNET_TRUSTED_PUB": str(bundle)}, "is not an installed release workspace"),
+        (("prepare", str(workspace), str(tmp_path / "absent.tar"), str(tmp_path / "new")),
+         {"SNEAKERNET_TRUSTED_PUB": str(bundle)}, "is not a file"),
+        (("rehearse", str(workspace), str(state), "rehearsal"),
+         {"SNEAKERNET_TRUSTED_PUB": str(bundle)}, "state.env is missing (did prepare finish?)"),
+        (("differential", str(state), str(workspace), "python3"), {}, "state.env is missing (did prepare finish?)"),
+    ]
+    for args, extra, message in cases:
+        proc = _lane(*args, env={**env, **extra})
+        assert proc.returncode == 1 and message in proc.stderr, (args, proc.stderr)
+    assert not (tmp_path / "new").exists()
+
+
+def test_rehearsal_lane_marker_changes_exactly_the_agents_served_version():
+    checks = gi.rehearsal_checks()
+    source = (REPO / _AGENT_APP).read_text(encoding="utf-8")
+
+    marked, base, version = checks.apply_marker(source, "0123456789ab")
+
+    assert version == f"{base}+gap-rehearsal.0123456789ab"
+    changed = [(a, b) for a, b in zip(source.splitlines(), marked.splitlines(), strict=True) if a != b]
+    assert changed == [(f'app = FastAPI(title="mainframe-rag agent", version="{base}", lifespan=lifespan)',
+                        f'app = FastAPI(title="mainframe-rag agent", version="{version}", lifespan=lifespan)')]
+    assert checks.openapi_version({"info": {"version": version}}) == version
+    for nonce in ("", "0123456789AB", "0123456789abc", "../../etc"):
+        with pytest.raises(checks.CheckFailed, match="12 lowercase hex"):
+            checks.apply_marker(source, nonce)
+    with pytest.raises(checks.CheckFailed, match="holds 0 lines"):
+        checks.apply_marker("app = FastAPI()\n", "0123456789ab")
+    for document in ({}, {"info": {}}, {"info": {"version": 1}}, []):
+        with pytest.raises(checks.CheckFailed, match="no info.version"):
+            checks.openapi_version(document)
+
+
+def test_rehearsal_lane_refusal_checks_follow_the_release_tools_own_lines():
+    checks = gi.rehearsal_checks()
+    # The fixed lines the lane waits for are the tools' own.
+    assert allowlist.REFUSAL_MESSAGE.startswith(checks.CLASSIFY_REFUSAL)
+    assert f'die "{checks.STAGE_GUARD_REFUSAL} — export GAP_REHEARSAL_INSTALLED_WORKSPACE' in (
+        REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8")
+    assert f"{{archive_path.name}} {checks.LAYER_DIGEST_REFUSAL}" in (
+        REPO / "scripts/gap/release.py").read_text(encoding="utf-8")
+
+    refused = f"base_sha: a\ntarget_sha: b\nrefused\trequirements.lock.txt\tlock\n{allowlist.REFUSAL_MESSAGE}\n"
+    checks.classify_refused(1, refused, "requirements.lock.txt")
+    for rc, log, message in (
+        (0, refused, "it must exit 1"),
+        (2, refused, "it must exit 1"),
+        (1, refused.replace("refused\t", "allowed-no-layer\t"), "did not list requirements.lock.txt as refused"),
+        (1, refused.replace("requirements.lock.txt", "locks/x.json"), "did not list requirements.lock.txt as refused"),
+        (1, "refused\trequirements.lock.txt\tlock\n", "fixed refusal line"),
+    ):
+        with pytest.raises(checks.CheckFailed, match=message):
+            checks.classify_refused(rc, log, "requirements.lock.txt")
+
+    report = allowlist.classify_paths([_AGENT_APP, "gap/patches.md"]).to_dict()
+    checks.classify_layer(report, _AGENT_APP)
+    for paths, message in (
+        (["gap/patches.md"], "exactly"),
+        ([_AGENT_APP, "scripts/ingest.sh"], "exactly"),
+        ([_AGENT_APP, "requirements.lock.txt"], "did not allow"),
+    ):
+        with pytest.raises(checks.CheckFailed, match=message):
+            checks.classify_layer(allowlist.classify_paths(paths).to_dict(), _AGENT_APP)
+
+    checks.expect_refusal(201, f"FAIL: {checks.STAGE_GUARD_REFUSAL} — export ...", checks.STAGE_GUARD_REFUSAL, None)
+    for rc, log, forbid, message in (
+        (0, checks.STAGE_GUARD_REFUSAL, None, "it must be refused"),
+        (1, "FAIL: skopeo is not installed", None, "not with the expected refusal"),
+        (1, f"{checks.STAGE_GUARD_REFUSAL}\nVERIFIED x y", "VERIFIED", "still printed its success line"),
+    ):
+        with pytest.raises(checks.CheckFailed, match=message):
+            checks.expect_refusal(rc, log, checks.STAGE_GUARD_REFUSAL, forbid)
+
+
+_LANE_ENV = """\
+# operator settings
+NAMESPACE=rag-kind-0123456789ab
+INTERNAL_REGISTRY="kind-registry:5000"
+EMBED_BASE_URL=https://test-gateway:4000/v1
+LLM_BASE_URL=https://test-gateway:4000/v1
+RERANK_BASE_URL=https://rerank.platform.example:8443/v1
+GATEWAY_API_KEY_SECRET=test-gateway-keys
+GATEWAY_CA_CONFIGMAP=test-gateway-ca
+PULL_SECRET=rehearsal-pull
+PULL_SECRET=rehearsal-pull
+"""
+_INSTALLED_POLICY = {
+    "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+    "metadata": {"name": "rehearsal-default-deny-egress", "namespace": "rag-kind-0123456789ab", "uid": "u-1"},
+    "spec": {
+        "podSelector": {"matchExpressions": [{"key": "app", "operator": "NotIn", "values": ["rag-openwebui"]}]},
+        "policyTypes": ["Egress"],
+        "egress": [
+            {"to": [{"podSelector": {}}]},
+            {"to": [{"ipBlock": {"cidr": "172.18.0.0/16"}}], "ports": [{"port": 6443, "protocol": "TCP"}]},
+        ],
+    },
+}
+
+
+def test_rehearsal_namespace_gets_the_platforms_objects_and_no_workload():
+    """What the lane creates before rehearse-check is of kinds that check does not count, and
+    leaves the rehearsal namespace behind the installed namespace's egress boundary."""
+    checks = gi.rehearsal_checks()
+    env = checks.env_values(_LANE_ENV)
+    assert env["INTERNAL_REGISTRY"] == "kind-registry:5000"
+    assert checks.stand_in_objects(env) == [
+        ("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca")]
+
+    listed = checks.stand_in_manifests(env, "rag-kind-0123456789ab", _INSTALLED_POLICY)
+
+    kinds = [item["kind"] for item in listed["items"]]
+    assert kinds == ["Service", "NetworkPolicy"]
+    assert not {kind.lower() + "s" for kind in kinds} & {k.split(".")[0] for k in release._REHEARSAL_KINDS}
+    # A bare Service name resolves only in its own namespace: the same name (the TLS name)
+    # points at the installed namespace's stand-in. A platform host name needs no alias.
+    assert listed["items"][0] == {
+        "apiVersion": "v1", "kind": "Service", "metadata": {"name": "test-gateway"},
+        "spec": {"type": "ExternalName",
+                 "externalName": "test-gateway.rag-kind-0123456789ab.svc.cluster.local"}}
+    policy = listed["items"][1]
+    assert policy["metadata"] == {"name": "gap-rehearsal-default-deny-egress"}
+    assert policy["spec"]["podSelector"] == _INSTALLED_POLICY["spec"]["podSelector"]
+    assert policy["spec"]["policyTypes"] == ["Egress"]
+    assert policy["spec"]["egress"] == [*_INSTALLED_POLICY["spec"]["egress"], {"to": [{
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "rag-kind-0123456789ab"}},
+        "podSelector": {}}]}]
+    assert release.check_rendered_egress({"items": [policy]}) == [policy]
+
+    # No boundary to copy means no rehearsal, not a rehearsal without one.
+    for broken, message in (
+        ({**_INSTALLED_POLICY, "kind": "ConfigMap"}, "is not a NetworkPolicy"),
+        ({**_INSTALLED_POLICY, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}, "does not restrict egress"),
+        ({**_INSTALLED_POLICY, "spec": {"policyTypes": ["Egress"], "egress": [{"ports": [{"port": 443}]}]}},
+         "allows every destination"),
+        ({**_INSTALLED_POLICY, "spec": {"policyTypes": ["Egress"], "egress": [{"to": []}]}},
+         "allows every destination"),
+    ):
+        with pytest.raises(checks.CheckFailed, match=message):
+            checks.stand_in_manifests(env, "rag-kind-0123456789ab", broken)
+    with pytest.raises(checks.CheckFailed, match="not a namespace name"):
+        checks.stand_in_manifests(env, "Not_A_Namespace", _INSTALLED_POLICY)
+    with pytest.raises(checks.CheckFailed, match="GATEWAY_API_KEY_SECRET is not an object name"):
+        checks.stand_in_objects({"GATEWAY_API_KEY_SECRET": "keys; rm -rf /"})
+    with pytest.raises(checks.CheckFailed, match="EMBED_BASE_URL names a host that is not a Service name"):
+        checks.gateway_hosts({"EMBED_BASE_URL": "https://Bad_Host:4000/v1"})
+
+    secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "data": {"api-key": "c2VjcmV0"},
+              "metadata": {"name": "test-gateway-keys", "namespace": "rag-kind-0123456789ab", "uid": "u-2",
+                           "resourceVersion": "7", "ownerReferences": [{"name": "x"}],
+                           "annotations": {"kubectl.kubernetes.io/last-applied-configuration": "{}"}}}
+    # A copy carries no label, so it can never read as a Helm release Secret to rehearse-check.
+    assert checks.portable_object(secret) == {
+        "apiVersion": "v1", "kind": "Secret", "type": "Opaque", "data": {"api-key": "c2VjcmV0"},
+        "metadata": {"name": "test-gateway-keys"}}
+    with pytest.raises(checks.CheckFailed, match="only a Secret or a ConfigMap"):
+        checks.portable_object({"kind": "Deployment", "metadata": {"name": "rag-agent"}})
+
+
+def test_rehearsal_lane_detects_any_change_to_the_installed_release():
+    checks = gi.rehearsal_checks()
+
+    def listing(generation=3, pod_uid="p-1", image="kind-registry:5000/agent@sha256:" + "a" * 64, extra=()):
+        return {"kind": "List", "items": [
+            {"kind": "Deployment", "metadata": {"name": "rag-agent", "uid": "d-1", "generation": generation}},
+            {"kind": "StatefulSet", "metadata": {"name": "qdrant", "uid": "s-1", "generation": 1}},
+            {"kind": "Pod", "metadata": {"name": "rag-agent-abc", "uid": pod_uid},
+             "status": {"containerStatuses": [{"name": "agent", "imageID": image, "restartCount": 0}]}},
+            *extra]}
+
+    assert checks.unchanged(listing(), listing()) == 3
+    restarted = listing()
+    restarted["items"][2]["status"]["containerStatuses"][0]["restartCount"] = 1
+    assert checks.unchanged(listing(), restarted) == 3  # a restart is not a change of release
+    for after, name in (
+        (listing(generation=4), "Deployment/rag-agent"),
+        (listing(pod_uid="p-2"), "Pod/rag-agent-abc"),
+        (listing(image="kind-registry:5000/agent@sha256:" + "b" * 64), "Pod/rag-agent-abc"),
+        (listing(extra=({"kind": "Pod", "metadata": {"name": "new", "uid": "p-9"}},)), "Pod/new"),
+    ):
+        with pytest.raises(checks.CheckFailed, match=f"changed the installed release: {name}"):
+            checks.unchanged(listing(), after)
+    with pytest.raises(checks.CheckFailed, match="listed no workload"):
+        checks.unchanged({"kind": "List", "items": []}, {"kind": "List", "items": []})
+    with pytest.raises(checks.CheckFailed, match="not a Kubernetes List"):
+        checks.unchanged({"kind": "Status"}, listing())
