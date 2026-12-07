@@ -133,6 +133,8 @@ PROGRESS_TEXTS: dict[tuple[str, str], str] = {
     ("search", "done"): "Searched the documentation",
     ("planning", "started"): "Planning the next step…",
     ("planning", "done"): "Planned the next step",
+    ("read", "started"): "Reading a live source…",
+    ("read", "done"): "Live read finished",
     ("answering", "started"): "Writing the answer…",
     ("answering", "done"): "Answer written",
 }

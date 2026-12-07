@@ -1983,6 +1983,61 @@ def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answ
     _run_compressed(main)
 
 
+# The docs Pipe's status text for each progress pair a tool stage sends, written out here on
+# purpose: the Pipe's own table is the thing under test.
+PIPE_STEP_TEXTS = {
+    ("search", "done"): "Searched the documentation",
+    ("read", "done"): "Live read finished",
+    ("planning", "done"): "Planned the next step",
+    ("answering", "started"): "Writing the answer…",
+}
+
+
+def test_the_docs_pipe_shows_every_step_of_a_tool_research_stream_and_no_keepalive(env):
+    """ADR-0017 D6, producer to consumer: the bytes the agent's handler sends for a
+    tool-research turn whose model thinks 4 minutes (compressed clock), keepalive comments
+    and progress frames included, go through the docs Pipe's own stream reader. Each progress
+    frame becomes one fixed status, numbered without a gap; a keepalive becomes nothing; the
+    content is the agent's ledger and answer."""
+    from tests.test_openwebui_docs_pipe import docs_pipe
+
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+
+    async def main():
+        llm = _PacedToolLLM(TOOL_THINK_S, plan_s=TOOL_PLAN_S)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=False)
+            body = {"messages": [{"role": "user", "content": TOOL_QUESTION}], "stream": True,
+                    "tool_research": True}
+            call = _TimedCall("/v1/chat", body, headers=headers).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200, call.body
+        sent = _tool_progress(_chat_frames(call.body))
+        assert {"step": 2, "kind": "read", "state": "done"} in sent
+        wire = call.body.decode().splitlines()
+        assert wire.count(KEEPALIVE.decode().strip()) >= TOOL_THINK_S // KEEPALIVE_INTERVAL_S - 1
+
+        async def lines():
+            for line in wire:
+                yield line
+
+        shown: list[str] = []
+
+        async def status(text: str) -> None:
+            shown.append(text)
+
+        final: dict = {}
+        content = "".join([delta async for delta in docs_pipe._deltas(lines(), final, [], status)])
+        assert shown == [
+            f"Step {p['step']}: {PIPE_STEP_TEXTS[p['kind'], p['state']]}" for p in sent]
+        assert content.startswith("Live reads for this answer:") and ANSWER_TEXT in content
+        assert final["finish_reason"] == "stop"
+        assert "keepalive" not in content + "".join(shown)
+        assert '"progress"' not in content
+
+    _run_compressed(main)
+
+
 def test_tool_research_stream_that_fails_before_any_token_ends_its_keepalives(env):
     """A tool-research answer call that fails after 100 s of silence (compressed clock): the
     comments run until the fixed error frame and stop there; the stream ends, the slot is free."""

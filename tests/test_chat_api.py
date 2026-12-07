@@ -1615,6 +1615,19 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     (final,) = [e["data"]["description"] for e in events
                 if e["type"] == "status" and e["data"]["done"]]
     assert final.endswith("Includes a z/OS observation — live text, not a manual citation")
+    # ADR-0017 D6, producer to consumer: every progress frame of the agent's stream is one
+    # status of the Pipe, in order and with no gap in the step numbers: the first retrieval,
+    # step 0's read, each planning call and the read it asked for, then the answer call.
+    assert [e["data"]["description"] for e in events
+            if e["type"] == "status" and not e["data"]["done"]] == [
+        "Searching the documentation…",
+        "Step 1: Searched the documentation",
+        "Step 2: Live read finished",
+        "Step 3: Planned the next step",
+        "Step 4: Live read finished",
+        "Step 5: Planned the next step",
+        "Step 6: Writing the answer…",
+    ]
     assert "Answer reference" not in content and tools.feedback.records == []
     for identity in (*user.values(), key, _PIPE_SECRET):
         assert identity not in caplog.text

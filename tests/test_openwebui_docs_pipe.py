@@ -2678,7 +2678,7 @@ PROGRESS_CANARY = "SYS1.PARMLIB(IEASYS00) LFAREA"
 @pytest.mark.parametrize("progress", [
     {"step": 1, "kind": PROGRESS_CANARY, "state": "done"},
     {"step": 1, "kind": "search", "state": PROGRESS_CANARY},
-    {"step": 1, "kind": "read", "state": "started"},
+    {"step": 1, "kind": "write", "state": "started"},
     {"step": 0, "kind": "search", "state": "done"},
     {"step": 100, "kind": "search", "state": "done"},
     {"step": True, "kind": "search", "state": "done"},
@@ -2715,13 +2715,35 @@ def test_a_known_progress_frame_shows_only_its_fixed_text(tools_on):
 
 def test_progress_texts_cover_exactly_the_agents_closed_vocabulary():
     """The Pipe cannot import the agent, so its table is a copy: a new kind or state at the
-    agent fails here until the Pipe has a text for it."""
+    agent fails here until the Pipe has a text for it, and a pair the agent no longer sends
+    fails here until the Pipe drops it. Each pair has its own text, so two steps of a turn
+    never read the same."""
     from mainframe_rag.agent import sse
 
     assert set(docs_pipe.PROGRESS_TEXTS) == {
         (kind, state) for kind in sse.PROGRESS_KINDS for state in sse.PROGRESS_STATES}
     assert docs_pipe.PROGRESS_TEXTS[("search", "started")] == WORKING_STATUS
     assert all(text and "{" not in text for text in docs_pipe.PROGRESS_TEXTS.values())
+    assert len(set(docs_pipe.PROGRESS_TEXTS.values())) == len(docs_pipe.PROGRESS_TEXTS)
+    # Every frame the agent can build from its vocabulary is shown, with its step number.
+    for kind in sse.PROGRESS_KINDS:
+        for state in sse.PROGRESS_STATES:
+            shown = docs_pipe._progress_text({"step": 7, "kind": kind, "state": state})
+            assert shown == f"Step 7: {docs_pipe.PROGRESS_TEXTS[(kind, state)]}"
+
+
+def test_a_live_read_frame_shows_its_fixed_text(tools_on):
+    """ADR-0017 D6: a source read is one of the closed kinds. Its status says that a live
+    read was started or has ended, never what was read or how it ended."""
+    frames = ["data: " + json.dumps({"choices": [], "progress": {
+        "step": step, "kind": "read", "state": state, "target": PROGRESS_CANARY}}) + "\n\n"
+        for step, state in ((2, "started"), (3, "done"))]
+    _content, events = run_pipe(FakeAgent([*frames, *_frames("Answer.")]), user=AUDIT_USER,
+                                body_extra={"model": TOOLS_MODEL})
+    assert [s["description"] for s in _statuses(events)] == [
+        WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
+        SOURCE_MATCHED]
+    assert PROGRESS_CANARY not in json.dumps(events)
 
 
 LEDGER = ("Live reads for this answer:\n"
