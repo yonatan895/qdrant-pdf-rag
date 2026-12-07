@@ -2786,3 +2786,30 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     assert r.returncode != 0
     assert message in r.stderr
     assert "zq_write" not in r.stderr
+
+
+@pytest.mark.parametrize(("env", "needed"), [
+    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "120"}, 267),
+    ({"REQUEST_DEADLINE_S": "0"}, 267),
+    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+])
+def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env, needed):
+    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget,
+    the largest listed tool timeout and its answer reserve fit strictly below the request
+    deadline. validate says so, naming the keys, instead of a rollout that never completes."""
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert "Tool research:" not in r.stdout
+    for secret in (ZOS_GOOD_TOKEN, ZOS_GOOD_PIPE, "zos-pipe", "zos-audit"):
+        assert secret not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"REQUEST_DEADLINE_S": "268"}, {"REQUEST_DEADLINE_S": "299"},
+    {"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""},
+])
+def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env):
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode == 0, r.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools " in r.stdout

@@ -3170,3 +3170,170 @@ def test_tool_research_mapper_catalogue_is_the_agents():
 
     assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
     assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
+
+
+# --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---
+
+def _tools_start_up(needed: int, stage: int, tool: int, reserve: int) -> str:
+    return (f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start unless "
+            f"its stage budget ({stage} s) plus the largest timeout of a tool in TOOL_RESEARCH_TOOLS ({tool} s) plus "
+            f"its answer reserve ({reserve} s) is strictly below the request deadline (ADR-0017 D2, D6), and "
+            "REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, remove a tool from TOOL_RESEARCH_TOOLS, "
+            "or set TOOL_RESEARCH_ENABLED=false")
+
+
+# Tools listed; the agent's Settings that differ from their defaults (by Setting name); the
+# request deadline; whether the agent starts. The sums are written out, not computed.
+_START_UP_TABLE = [
+    # dataset_read at the defaults: 20 + 15 + 232 = 267, so 268 and up.
+    (("dataset_read",), {}, 267.0, False),
+    (("dataset_read",), {}, 268.0, True),
+    (("dataset_read",), {}, 270.0, True),
+    (("dataset_read",), {}, 299.0, True),
+    (("dataset_read",), {}, 240.0, False),
+    (("dataset_read",), {}, 0.0, False),
+    (("dataset_read",), {"rerank_enabled": True}, 268.0, True),  # rerank lengthens a search only
+    # The mode with no tool: 20 + 0 + 232 = 252.
+    ((), {}, 252.0, False),
+    ((), {}, 253.0, True),
+    ((), {}, 0.0, False),
+    # manuals_search at the defaults: 20 + (60 + 30) + 232 = 342, so no deadline below 300.
+    (("manuals_search",), {}, 270.0, False),
+    (("manuals_search",), {}, 299.0, False),
+    (("manuals_search",), {}, 342.0, False),
+    (("manuals_search",), {}, 343.0, True),
+    (("manuals_search",), {"rerank_enabled": True}, 347.0, False),  # + rerank 5 = 347
+    (("manuals_search",), {"rerank_enabled": True}, 348.0, True),
+    (("manuals_search",), {"rerank_enabled": True, "rerank_timeout_s": 30.0}, 372.0, False),
+    (("dataset_read", "manuals_search"), {}, 299.0, False),  # the largest listed tool counts
+    (("manuals_search", "dataset_read"), {}, 343.0, True),
+    # Lower leg timeouts or a lower reserve let the search start.
+    (("manuals_search",), {"tool_research_stage_budget_s": 5.0, "embed_timeout_s": 20.0, "qdrant_timeout_s": 10},
+     270.0, True),  # 5 + 30 + 232 = 267
+    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 299.0, True),  # 20 + 40 + 232 = 292
+    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 292.0, False),
+    (("manuals_search",), {"tool_research_answer_reserve_s": 150.0}, 270.0, True),  # 20 + 90 + 150 = 260
+    (("manuals_search",), {"tool_research_answer_reserve_s": 180.0}, 270.0, False),  # 290
+    # The mode's own deadline, when set, is the one compared; the request deadline must still be set.
+    (("manuals_search",), {"tool_research_answer_reserve_s": 180.0, "tool_research_deadline_s": 299.9}, 270.0, True),
+    (("dataset_read",), {"tool_research_deadline_s": 267.0}, 299.0, False),
+    (("dataset_read",), {"tool_research_deadline_s": 268.0}, 100.0, True),
+    (("dataset_read",), {"tool_research_deadline_s": 268.0}, 0.0, False),
+    # A longer read.
+    (("dataset_read",), {"zowe_mcp_timeout_s": 47.0}, 299.0, False),  # 20 + 47 + 232 = 299
+    (("dataset_read",), {"zowe_mcp_timeout_s": 46.0}, 299.0, True),
+]
+
+
+@pytest.mark.parametrize("tools,overrides,deadline,starts", _START_UP_TABLE,
+                         ids=[str(i) for i in range(len(_START_UP_TABLE))])
+def test_the_mappers_start_up_rule_is_the_agents(tools, overrides, deadline, starts):
+    """The operator scripts run without the agent package, so they restate the agent's
+    start-up rule for the mode. One table drives the agent's own Settings and the mapper's
+    function: a configuration the agent refuses to start with is one the mapper refuses."""
+    from pydantic import ValidationError
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    try:
+        Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
+                 zowe_mcp_enabled=True, request_deadline_s=deadline, **overrides)
+        agent_starts = True
+    except ValidationError as exc:
+        agent_starts = False
+        assert "REQUEST_DEADLINE_S" in str(exc) or "TOOL_RESEARCH_DEADLINE_S" in str(exc)
+    assert agent_starts is starts
+    assert model_config.tool_research_starts(tools, deadline, **overrides) is starts
+
+
+def test_the_mappers_start_up_numbers_are_the_agents_defaults():
+    """The mapper's numbers are the agent's Settings defaults, by Setting name, and the request
+    deadline it assumes for an unset key is the chart's."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    assert set(model_config.TOOL_RESEARCH_AGENT_DEFAULTS) == {
+        "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s",
+        "zowe_mcp_timeout_s", "embed_timeout_s", "qdrant_timeout_s", "rerank_timeout_s", "rerank_enabled"}
+    for name, value in model_config.TOOL_RESEARCH_AGENT_DEFAULTS.items():
+        assert Settings.model_fields[name].default == value, name
+    assert CHART_VALUES["requestDeadlineSeconds"] == model_config.REQUEST_DEADLINE_DEFAULT_S
+    assert model_config.tool_research_needed_s(("dataset_read",)) == 267
+    assert model_config.tool_research_needed_s(("manuals_search",)) == 342
+    assert model_config.tool_research_needed_s(()) == 252
+
+
+def _agent_settings(monkeypatch, agent_env, **override):
+    """Settings as the agent pod builds them: every literal variable of the rendered container."""
+    from mainframe_rag.config import Settings
+
+    with monkeypatch.context() as scoped:
+        for name, value in {**agent_env, **override}.items():
+            if value is not None:
+                scoped.setenv(name, value)
+        return Settings(_env_file=None)
+
+
+# TOOL_RESEARCH_TOOLS, REQUEST_DEADLINE_S, RERANK_ENABLED (None leaves a key unset: the chart
+# default 270, rerank off); the seconds the agent needs below its deadline; whether it starts.
+_OPERATOR_START_UP = [
+    ("dataset_read", None, None, (267, 20, 15, 232), True),
+    ("dataset_read", "268", None, (267, 20, 15, 232), True),
+    ("dataset_read", "299", None, (267, 20, 15, 232), True),
+    ("dataset_read", "267", None, (267, 20, 15, 232), False),
+    ("dataset_read", "240", None, (267, 20, 15, 232), False),
+    ("dataset_read", "120", None, (267, 20, 15, 232), False),
+    ("dataset_read", "0", None, (267, 20, 15, 232), False),
+    ("dataset_read", "268", "true", (267, 20, 15, 232), True),
+    ("", None, None, (252, 20, 0, 232), True),
+    ("", "253", None, (252, 20, 0, 232), True),
+    ("", "252", None, (252, 20, 0, 232), False),
+    ("", "0", None, (252, 20, 0, 232), False),
+]
+
+
+@pytest.mark.parametrize("tools,deadline,rerank,sums,starts", _OPERATOR_START_UP,
+                         ids=[str(i) for i in range(len(_OPERATOR_START_UP))])
+def test_a_selection_the_agent_would_not_start_with_is_refused_and_writes_nothing(
+        monkeypatch, mapper_env, tmp_path, tools, deadline, rerank, sums, starts):
+    """Operator keys -> release values -> chart -> the agent pod's own variables -> Settings:
+    the mapper accepts a tool-research selection exactly when the agent would start with it,
+    with the same number of seconds, and a refusal names the keys and writes no values."""
+    from pydantic import ValidationError
+
+    _zos_env(monkeypatch, tmp_path, REQUEST_DEADLINE_S=deadline, RERANK_ENABLED=rerank)
+    # What the agent pod would get: the release values of the same keys with the mode off,
+    # plus the mode's block (the chart has no start-up rule of its own).
+    wanted = {**mapped(mapper_env), "toolResearch": {
+        "enabled": True, "tools": [name for name in tools.split(",") if name]}}
+    rendered = tmp_path / "wanted-values.yaml"
+    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
+    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
+    # None of the other numbers of the rule reaches the pod, so the agent uses its defaults.
+    for name in ("TOOL_RESEARCH_STAGE_BUDGET_S", "TOOL_RESEARCH_ANSWER_RESERVE_S", "TOOL_RESEARCH_DEADLINE_S",
+                 "ZOWE_MCP_TIMEOUT_S", "EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S", "RERANK_TIMEOUT_S"):
+        assert name not in agent, name
+    try:
+        _agent_settings(monkeypatch, agent)
+        agent_starts = True
+    except ValidationError as exc:
+        agent_starts = False
+        assert "REQUEST_DEADLINE_S" in str(exc)
+    assert agent_starts is starts
+    relaxed = _agent_settings(monkeypatch, agent, REQUEST_DEADLINE_S="3600")
+    assert (relaxed.tool_research_stage_budget_s + relaxed.tool_research_tool_timeout_s()
+            + relaxed.tool_research_answer_reserve_s) == sums[0]
+
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", tools)
+    r, out = mapper_env()
+    if starts:
+        assert r.returncode == 0, r.stderr
+        assert load_values(out) == wanted
+    else:
+        assert r.returncode != 0 and not out.exists()
+        assert _tools_start_up(*sums) in r.stderr
+        for value in ("zos-pipe", "zos-audit", "zos-read", "zos-bridge"):
+            assert value not in r.stderr

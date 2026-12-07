@@ -4476,3 +4476,26 @@ def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, me
     r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize(("env", "needed"), [
+    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "0"}, 267),
+    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+])
+def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env, needed):
+    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget,
+    the largest listed tool timeout and its answer reserve fit strictly below the request
+    deadline. The deploy stops before the release, so no rollout waits for a pod that exits
+    and no Open WebUI pod gets the entry switch while the serving agent refuses the mode."""
+    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    _assert_token_never_shown(tree, r)
+    # The next deploy inside the bound is accepted and both pods get the switch.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="268")
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "268"
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"

@@ -2634,9 +2634,15 @@ release value or script output changes.
   agent's catalogue is then empty and it refuses every tool-research turn.
 - **Before turning it on.** z/OS reads are deployed and their probes pass
   ([z/OS reads](#zos-read-deploy)). The agent refuses to start unless `REQUEST_DEADLINE_S` is
-  above zero and its stage budget (20 s), the bridge timeout (15 s) and the answer reserve
-  (232 s) together stay below it. The chart's 270 s passes with the defaults; a lower
-  `REQUEST_DEADLINE_S` does not, and validate does not check it.
+  above zero and its stage budget (20 s), the largest timeout of a listed tool (the bridge
+  timeout, 15 s, for `dataset_read`) and the answer reserve (232 s) together stay strictly
+  below it. Validate, and deploy before any change, refuse a selection outside that bound with
+  a fixed message that names the keys, so the rollout is never started with it. With
+  `dataset_read` a `REQUEST_DEADLINE_S` from 268 to 299 passes, the chart's 270 s (the key
+  unset) included; the mode with no tool needs 253 or more. The stage budget, the tool
+  timeouts and the reserve have no operator key: the check uses the agent's defaults for
+  them, as the agent pod does (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this
+  rule and the agent's own with one table).
 - **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS=dataset_read`,
   run `airgap:validate` (the summary gains a "Tool research" line) and `airgap:deploy`.
 - **Check after.** In this order:

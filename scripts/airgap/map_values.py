@@ -24,6 +24,7 @@ try:
         feedback_config,
         ingest_overrides,
         ingest_resources,
+        lenient_bool,
         network_policy,
         openwebui_config,
         parse_strict_bool,
@@ -51,6 +52,7 @@ except ModuleNotFoundError:
         feedback_config,
         ingest_overrides,
         ingest_resources,
+        lenient_bool,
         network_policy,
         openwebui_config,
         parse_strict_bool,
@@ -103,12 +105,6 @@ def optional_bool(name: str, raw: str) -> bool | None:
     if low in ("false", "0", "no"):
         return False
     die(f"{name} must be true/false (got {raw!r})")
-
-
-def lenient_bool(raw: str) -> bool:
-    """Operator flags without shell validation: only truthy spellings enable
-    (the agent treats any non-"true" rendering as off)."""
-    return raw.lower() in ("true", "1", "yes")
 
 
 def resolve_otel() -> tuple[bool, str]:

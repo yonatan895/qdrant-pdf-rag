@@ -131,6 +131,8 @@ ZOS_INPUT = {
     "ZOS_FTP_PORT": "21", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
     "ZOS_FTP_ENCODING": "latin-1",
     "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+    # The mode's start-up bound: the mapper refuses the maximal input's 200 s with the mode on.
+    "REQUEST_DEADLINE_S": "270",
     **{f"ZOS_BRIDGE_{res}_{kind}": ("1" if res == "CPU" else "1Gi") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
 }
 
