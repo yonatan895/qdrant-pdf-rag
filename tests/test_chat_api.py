@@ -2584,6 +2584,33 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
         assert secret not in wire
 
 
+def test_tool_research_needs_the_zos_read_switch_whatever_tool_is_listed(searching, monkeypatch):
+    """ADR-0017 D4: the mode's caller proof is the docs Pipe's secret and one audit tag, and
+    the agent accepts them only while z/OS reads are on. With the manuals search listed alone
+    and z/OS reads off the agent starts and has a catalogue, yet every opt-in is the mode-off
+    refusal, before any retrieval or call. The operator tooling refuses that selection."""
+    from mainframe_rag.agent import answer_tools
+    from mainframe_rag.config import Settings
+
+    alone = Settings(_env_file=None, tool_research_enabled=True, tool_research_tools="manuals_search",
+                     zowe_mcp_enabled=False, request_deadline_s=3600.0)
+    assert answer_tools.start_catalogue(alone, None) == ("manuals_search",)
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "manuals_search")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search",))
+    payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
+               "tool_research": True}
+    searching.plan('{"done": true}')
+    served = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    assert served.status_code == 200, served.text
+    searches, plans = len(searching.mock_search.calls), len(searching.plans)
+    assert (searches, plans) == (1, 1)
+
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
+    refused = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    assert (refused.status_code, refused.json()) == (422, _TOOL_OFF)
+    assert (len(searching.mock_search.calls), len(searching.plans)) == (searches, plans)
+
+
 def test_tool_research_stream_without_first_round_evidence_states_no_planning(searching):
     """No first-round hit: the stage makes no planning call (ADR-0017 D1), so the stream states
     the search and the answer step only, then the fixed no-evidence text, with no comment."""

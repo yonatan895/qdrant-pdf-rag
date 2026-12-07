@@ -1031,6 +1031,14 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
                          "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
                          "or remove dataset_read from TOOL_RESEARCH_TOOLS")
+    # Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
+    # request only with the docs Pipe's secret and one audit tag, and it accepts those only
+    # while its z/OS read switch is on (app.require_tool_research, live_state.docs_read_tag).
+    if tools and not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a "
+                         "tool-research request only with the docs Pipe's secret and audit tag, which are the "
+                         "z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Set "
+                         "ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
     if not enabled:
         return None
     # The deadline and the rerank switch as the agent pod will get them: the operator's key,

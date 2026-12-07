@@ -3047,6 +3047,10 @@ TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manual
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
                    "dataset_read from TOOL_RESEARCH_TOOLS")
+TOOLS_NEED_ZOS_READS = (
+    "TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
+    "only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so "
+    "the entry could never answer. Set ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 
 
 def _rendered_deployment_env(output, template, container):
@@ -3141,6 +3145,12 @@ _TOOLS_REFUSALS = [
     ({"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
     ({"ZOS_READ_ENABLED": "false"}, TOOLS_NEEDS_ZOS),
     ({"ZOS_READ_ENABLED": None}, TOOLS_NEEDS_ZOS),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"}, TOOLS_NEEDS_ZOS),
+    # Any tool needs z/OS reads on: the Pipe's secret and audit tag are the z/OS read's.
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"}, TOOLS_NEED_ZOS_READS),
+    ({"ZOS_READ_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search"}, TOOLS_NEED_ZOS_READS),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "299"},
+     TOOLS_NEED_ZOS_READS),
     # The z/OS read's own guards, from their one owner (ADR-0017 D4): roles and caller paths.
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
     ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),

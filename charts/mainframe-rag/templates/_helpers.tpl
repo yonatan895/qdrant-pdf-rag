@@ -587,6 +587,12 @@ audit tag) are the z/OS read's, so this helper asks that owner instead of repeat
 {{- if and (has "dataset_read" $tools) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
 {{- fail "toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
+{{- /* Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
+       request only with the docs Pipe's secret and audit tag, and accepts those only while
+       its z/OS read switch is on. */ -}}
+{{- if and $tools (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
 {{- if $t.enabled -}}
 true
 {{- end -}}

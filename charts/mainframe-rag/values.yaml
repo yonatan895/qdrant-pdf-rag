@@ -354,9 +354,9 @@ zosRead:
 # a tool is listed and every listed z/OS tool is also registered by the bridge
 # (dataset_read in zosRead.enabledTools); manuals_search is the agent's own
 # retrieval and needs no registration. Refused at render: a tool without enabled,
-# a name outside the catalogue, dataset_read without zosRead.enabled (its
-# approved-roles and caller-path guards, Pipe secret and audit tag are the z/OS
-# read's).
+# a name outside the catalogue, any tool without zosRead.enabled (dataset_read's
+# approved-roles and caller-path guards are the z/OS read's, and so are the Pipe
+# secret and audit tag without which the agent answers no tool-research request).
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search.

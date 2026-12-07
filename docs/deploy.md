@@ -2626,7 +2626,11 @@ the Open WebUI pod, which makes the docs Pipe list one more entry, last:
 release value or script output changes.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  `dataset_read` without `ZOS_READ_ENABLED=true`. The tool's guards are the z/OS read's own, so
+  `dataset_read` without `ZOS_READ_ENABLED=true`; any other tool without it too, because the
+  agent answers a tool-research request only with the docs Pipe's secret and audit tag, which
+  are the z/OS read's, and accepts them only while its z/OS read switch is on (an entry listed
+  without them could never answer). The mode alone, with no tool, is still accepted without
+  z/OS reads and lists no entry. The z/OS tool's guards are the z/OS read's own, so
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
   `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
@@ -2676,7 +2680,7 @@ release value or script output changes.
   `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The entry disappears and the agent refuses
   the field. A chat that names the entry falls back to `DEFAULT_MODELS` on opening, as for
   research mode above. The grant row stays unused. Turning z/OS reads off needs
-  `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first; validate refuses otherwise.
+  `TOOL_RESEARCH_TOOLS` cleared first; validate refuses otherwise.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the

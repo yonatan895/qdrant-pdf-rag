@@ -4395,6 +4395,11 @@ TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
+TOOLS_NEED_ZOS_READS = (
+    "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request "
+    "only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so "
+    "the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear "
+    "TOOL_RESEARCH_TOOLS")
 
 
 def _tools_values(tools: dict | None = None, zos: dict | None = None, **top) -> dict:
@@ -4500,6 +4505,16 @@ def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos
     pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
                           "toolResearch": {"enabled": True, "tools": ["dataset_read"]}},
                  TOOLS_NEEDS_ZOS, id="z/OS tool on a chart with no z/OS block"),
+    pytest.param(lambda: _tools_values({"tools": ["manuals_search"]}, zos={"enabled": False}),
+                 TOOLS_NEED_ZOS_READS, id="the manuals search alone with z/OS reads off"),
+    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
+                          "toolResearch": {"enabled": True, "tools": ["manuals_search"]}},
+                 TOOLS_NEED_ZOS_READS, id="the manuals search alone on a chart with no z/OS block"),
+    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)), "openwebui": {"enabled": False},
+                          "toolResearch": {"enabled": True, "tools": ["manuals_search"]}},
+                 TOOLS_NEED_ZOS_READS, id="the manuals search alone with Open WebUI off too"),
+    pytest.param(lambda: _tools_values({"tools": ["manuals_search", "dataset_read"]}, zos={"enabled": False}),
+                 TOOLS_NEEDS_ZOS, id="both tools with z/OS reads off"),
 ])
 def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     """ADR-0017 D10: a tool switch without the mode switch or without its render guards (D4)
