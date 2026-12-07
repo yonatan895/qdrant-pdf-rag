@@ -6,8 +6,10 @@
 # Intentional differences from GitHub: 4 unit shards (not 8), lane selection for
 # branch pipelines, the `gate`/`wip` runner tags, the dev kit image with Task and
 # Helm used in place, no Docker-driven sim tests, Qdrant and OpenObserve as job
-# services where GitHub starts containers, and hygiene on markdown-only
-# changes. Each timeout is at most GitHub's scaled by the parallelism GitLab lacks.
+# services where GitHub starts containers (named by the tag scripts/airgap/load.sh
+# pushes, never by a digest: docs/deploy.md#quay-image-roles), no retry, and
+# hygiene on markdown-only changes. Each timeout is at most GitHub's scaled by the
+# parallelism GitLab lacks.
 # Job scripts run under bash (errexit, pipefail) and the kit's sh is bash in POSIX
 # mode, where GitHub's is dash; the parity test runs the steps under both.
 #
@@ -27,6 +29,7 @@
 #
 # Project variables (names only, no secrets):
 #   CI_APPROVED_REGISTRY  required: registry path for every job and service image; no default.
+#   PYTEST_ADDOPTS, PYTEST_PLUGINS  never set: test, load and agent-probes refuse them.
 #   CI_PYTHON_IMAGE       leave unset: defaults to the kit named by scripts/tools/devkit-pin.txt.
 #   CI_TASK_ARCHIVE       test, sim, hazards, load, agent-probes: runner path to the pinned Task archive.
 #   CI_BM25_CACHE_DIR     sim: offline BM25 cache, verified against bm25-weights.sha256.
@@ -213,14 +216,14 @@ hazards:
     when: always
     paths: [dist/critical-hazards/]
 
-# The Qdrant digest runs as a mirrored service; the excluded Docker-driven tests need a
-# local Docker daemon this runner does not provide.
+# Qdrant runs as a job service, the image and tag load.sh pushes; the excluded Docker-driven
+# tests need a local Docker daemon this runner does not provide.
 sim:
   timeout: 40m
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
       alias: qdrant
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
@@ -247,7 +250,7 @@ gate-l1:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
       alias: qdrant
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
@@ -284,7 +287,7 @@ load:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
       alias: qdrant
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
@@ -292,10 +295,18 @@ load:
     - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
     - rm -f load-junit.xml
+    # A project variable outranks a YAML one and reaches the Task's pytest: refused as in the unit lane.
+    - |
+      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
+        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the load lane takes neither." >&2
+        echo "Delete that project or pipeline variable (it would narrow the tier GitHub runs whole)." >&2
+        exit 1
+      fi
     # The Task runs pytest; the report path reaches it the way GitHub's load job passes it.
     - export PYTEST_ADDOPTS="--junitxml=$CI_PROJECT_DIR/load-junit.xml"
     - sh scripts/tools/run-task.sh qa:load
-    - python scripts/check_junit_clean.py load-junit.xml
+    # The report must hold exactly what the Task's selection collects: a partial run is not a pass.
+    - python scripts/check_junit_clean.py --selection="-m integration tests/test_load_tier.py" load-junit.xml
   artifacts:
     when: always
     paths: [load-junit.xml]
@@ -313,9 +324,9 @@ agent-probes:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
       alias: qdrant
-    - name: ${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
+    - name: ${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2
       alias: openobserve
   variables:
     ALLOW_HASH_MODE: "true"
@@ -335,8 +346,15 @@ agent-probes:
     - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
     - python scripts/agent_doctor.py --profile load --python "$(command -v python)"
     - rm -f agent-probes-junit.xml
+    - |
+      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
+        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the agent-probes lane takes neither." >&2
+        echo "Delete that project or pipeline variable (it would narrow the probes GitHub runs whole)." >&2
+        exit 1
+      fi
     - python -m pytest -m integration tests/live_agent_probes.py -v --junitxml=agent-probes-junit.xml
-    - python scripts/check_junit_clean.py agent-probes-junit.xml
+    # Exactly the selection's tests, and the named witnesses GitHub's acceptance requires of this lane.
+    - python scripts/check_junit_clean.py --selection="-m integration tests/live_agent_probes.py" --witnesses=agent_probes agent-probes-junit.xml
   artifacts:
     when: always
     paths: [agent-probes-junit.xml]

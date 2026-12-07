@@ -649,16 +649,22 @@ real collection that the four shards are disjoint and complete and load only
 GitHub's producer plugins. Its probe names a module installed in the
 interpreter's site-packages and reports any other module under the checkout by
 path, so the proof holds with a worktree's own `.venv` and still reports a
-plugin that loads only from the checkout. It runs the sim tier against the mirrored Qdrant
-service. Every shard and sim reject skipped and xfailed tests
+plugin that loads only from the checkout. It runs the sim tier against a Qdrant
+job service, the image and tag `load.sh` pushes. Every shard and sim reject skipped and xfailed tests
 through their JUnit report, and sim omits only `tests/test_qdrant_auth.py` and
 `tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. Its
-`load` job runs `qa:load` against the same mirrored Qdrant service
+`load` job runs `qa:load` against the same Qdrant service
 (`QDRANT_SIM_URL`), and its `agent-probes` job runs
-`tests/live_agent_probes.py` with a mirrored OpenObserve as a second service
+`tests/live_agent_probes.py` with OpenObserve as a second service
 (`OPENOBSERVE_PROBE_URL`; the suite reads the service's root user from the
 `ZO_ROOT_USER_*` job variables and never falls back to Docker or skips). Both
-reject skipped and xfailed tests through their JUnit report. The
+reject skipped and xfailed tests through their JUnit report, refuse an ambient
+`PYTEST_ADDOPTS` or `PYTEST_PLUGINS` as the unit lane does, and pass only when
+the report holds exactly the tests their selection collects:
+`check_junit_clean.py --selection` collects it in a fresh pytest that inherits
+neither variable. The probe gate also requires the named witnesses of
+GitHub's acceptance (`--witnesses=agent_probes`, the same
+`require_witnesses` in `scripts/acceptance_evidence.py`). The
 kit image has no dash, so the dash cases of the job-step shell proofs are
 collected only where dash exists and always on GitHub
 (`tests/helpers_posix_shells.py`). Merge

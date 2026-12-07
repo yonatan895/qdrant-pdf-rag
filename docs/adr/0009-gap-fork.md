@@ -504,8 +504,24 @@ After `IMPORT READY`:
      GitLab issue with its note: "not re-applied on upstream release <SHA>;
      rework or retire". A rework is a new gap patch. A note that the release
      made the patch's change to a path is a comment only.
+   - **Job services (proposed, pending the maintainer).** When the release
+     adds or changes a job service image (`$R/release-notes.diff` says so),
+     do its site step in [deploy](../deploy.md#quay-image-roles) before the
+     push: the image and tag `load.sh` pushed is under the CI registry
+     path, the CI pull-only robot can read it, and the runner's
+     `allowed_services` covers it.
 2. Push the branch with the command the script printed
    (`git -C "$FORK" push origin "import/$SHA"`).
+   **Proposed, pending the maintainer:** let the branch pipeline of that
+   push finish before step 3. No merge request is open yet, so it runs on
+   `wip`, never on the `gate` slot, and an import that changes
+   `.gitlab-ci.yml` selects every lane. Go on only when every job is green
+   there, `load` and `agent-probes` included: both gate from the first
+   import. If a job cannot be made green, hold the import and report it
+   upstream, for a release without that job (the job, its lane map row and
+   their pins together); never remove or soften the job in the gap. After
+   the import merges, `ci_status` reads a branch that predates it as FAILED
+   (`expected job load did not run`) until the branch takes the new `main`.
 3. Open a draft MR named `Import upstream release <SHA>`. Its body gives
    `SHA`, `PREV`, `$R/reapplied.txt` and the follow-up commits.
 4. Ordinary approvals and the second approver (§6) apply. The gap maintainer
@@ -719,6 +735,25 @@ release.
   inert. They need `gh` and GitHub check-runs, and no gap job runs them.
   Their protected list is reused as data. The second named approval is the
   gap's Verifier decision.
+- **Proposed, pending the maintainer** (the `load` and `agent-probes` jobs
+  already apply the checks; the accepted sentences above stand until this
+  is decided):
+  - In "Required verification met", replace "The latest pipeline on the MR
+    head is green, every job ran, and the clean-JUnit gate passes." with:
+    "The latest pipeline on the MR head is green, every job ran, and the
+    clean-JUnit gate passes. For `load` and `agent-probes` that gate also
+    requires the report to hold exactly the tests the job's selection
+    collects, and for `agent-probes` the named witnesses GitHub's
+    acceptance requires of that lane (`LANE_WITNESSES` in
+    `scripts/acceptance_evidence.py`)."
+  - In "acceptance.py and the Verifier", replace "Their protected list is
+    reused as data." with: "Their protected list is reused as data, and so
+    is one rule of `scripts/acceptance_evidence.py`: the `agent-probes`
+    gate calls its named-witness check (`require_witnesses`), which needs
+    neither `gh` nor a check-run."
+  - Decide whether `scripts/acceptance_evidence.py` joins the protected
+    list: `scripts/check_junit_clean.py` is on it and now imports that
+    file for the witness names.
 - **Reading AGENTS.md in the gap:** "PR" means MR, and "yonatan895" means
   the gap maintainer group. Agents open draft MRs, are not code owners or
   named approvers, and never approve, mark ready or merge.

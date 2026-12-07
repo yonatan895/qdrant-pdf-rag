@@ -1671,14 +1671,41 @@ and CI tooling have different owners and pull credentials.
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
 | Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
 | Dev workspace RPM image (ADR-0009 §8) | `qdrant-pdf-rag-devkit-rpms:<RPM key>` | its reference by digest in `images/devkit-rpms-pin.txt` and in the `FROM` of `images/Containerfile.devkit`, both recorded in one pin PR after the factory pushes the image for that key; the key tag is set once, and main builds nothing while it exists | `.github/workflows/devkit-rpm-image.yml` from `images/Containerfile.devkit-rpms`, on the connected side only | the dev workspace image build; never transferred on its own, since the kit image contains its layers |
-| CI Qdrant service | `qdrant/qdrant@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner (`sim`, `gate-l1`) |
+| CI job services | `qdrant/qdrant:v1.19.2-unprivileged` and `openobserve/openobserve:v1.1.2`, under the CI registry path (`CI_APPROVED_REGISTRY`) | the image and tag `load.sh` pushes and reads back against the signed MANIFEST (`<image>_config_digest`); never the `images.txt` digest, which no load produces (below) | `load.sh`, where the CI registry path is the path it pushes to; otherwise a copy of each loaded tag into the CI path after every load (site step below) | GitLab runner: Qdrant for `sim`, `gate-l1`, `load` and `agent-probes`; OpenObserve for `agent-probes` |
 
-The CI Qdrant service is a different role from the runtime Qdrant image. `load.sh`
-pushes the single platform image from an OCI archive: its registry manifest digest
-is the platform digest, never the `images.txt` manifest-list pin (see above), so a
-digest reference to the pin only resolves for a copy made registry to registry. Prove it with `skopeo inspect` against the `images.txt`
-digest before relying on it; a repository shared by both roles must satisfy both
-forms. Registry-side tag immutability, retention and scanning remain Quay policy,
+The CI job services are the runtime Qdrant and OpenObserve images in a second
+role, named by the tag `load.sh` pushes. Their `images.txt` pins are manifest
+lists. The bundle holds the one platform image of each, `load.sh` pushes that
+image and refuses a registry image that is not a single-image manifest, and a
+registry may re-serialize the manifest it is given
+([image identity](#image-identity-across-archive-and-registry-formats)). So the
+pinned digest never resolves in a registry that `load.sh` filled, and no other
+digest written in `.gitlab-ci.yml` is certain to. The tag resolves at every
+site that ran `airgap:load`; `tests/test_ci_gitlab_parity.py` keeps each
+service name equal to a `load.sh` destination whose name `images.txt` pins.
+The service's identity is therefore the tag's, as for the runtime Qdrant: load
+verified the packed config digest when it pushed the tag, nothing verifies it
+again when a job pod starts, and a node that already holds the tag does not
+pull it again (`pull_policy` is `if-not-present` in the example runner
+configurations).
+
+Site step, after every `airgap:load` and before the first pipeline that names
+a new or changed service image:
+
+1. Both tags are under the CI registry path. Either `CI_APPROVED_REGISTRY` is
+   the path `load.sh` pushed to (`INTERNAL_REGISTRY`), or copy each loaded tag
+   into the CI path, for example
+   `skopeo copy docker://<runtime path>/openobserve/openobserve:v1.1.2 docker://<CI path>/openobserve/openobserve:v1.1.2`,
+   and the same for `qdrant/qdrant:v1.19.2-unprivileged`. Prove each copy:
+   `skopeo inspect --raw` returns a single-image manifest whose config digest
+   is the MANIFEST's `openobserve_config_digest` or `qdrant_config_digest`.
+2. The CI pull-only robot can read both repositories.
+3. The runner's `allowed_services` covers both paths (the example runner
+   configurations allow every path under the registry path).
+
+The import order that proves the jobs before they gate is proposed in
+[ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure).
+Registry-side tag immutability, retention and scanning remain Quay policy,
 not repository behavior.
 
 Release pipelines run from a protected tag: the tag pipeline runs the same jobs as
@@ -1766,9 +1793,13 @@ probes only (no e2e, deploy, multi-peer docker, browser, GHCR, or
 PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
 `agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
 GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
-at the `images.txt` digests in place of local Docker containers; the site
-registry paths are `qdrant/qdrant` and `openobserve/openobserve`, which the
-CI pull robot and the runner's `allowed_services` must cover.
+in place of local Docker containers: the images and tags `load.sh` pushes,
+which the CI pull-only robot and the runner's `allowed_services` must cover
+([image roles](#quay-image-roles) has the site step). Job variables reach
+every container of a job pod: the Qdrant service receives the `ZO_*` settings,
+and the OpenObserve service every project or group variable the job gets.
+Each of the two jobs takes about two minutes on GitHub's hosted runners; their
+time on one CPU of the `gate` slot is not measured.
 `scripts/gitlab_lanes.py` is the one map from classifier lane to GitLab job:
 `eval_retrieval` is produced by `gate-l1`, as on GitHub, and `ha` and
 `packaging` are NOT RUN. Merge request and
@@ -1779,7 +1810,13 @@ pipeline (`agent-probes` also for the inputs GitHub's own selector names in
 `agent-probes.yml`, read from that file); a newer commit cancels the older
 pipeline on the same ref, never a tag pipeline (ADR-0009 section 2). GitLab
 unit, sim, load and probe
-reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`);
+reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`).
+`test`, `load` and `agent-probes` refuse an ambient `PYTEST_ADDOPTS` or
+`PYTEST_PLUGINS`, no job sets a pytest option as a variable, and no job
+retries. The `load` and `agent-probes` reports must also hold exactly the
+tests that an independent collection of the job's selection yields, and the
+probe report the named witnesses GitHub's acceptance requires of that lane
+(`LANE_WITNESSES` in `scripts/acceptance_evidence.py` owns the names);
 `tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
 live in `.github/workflows/e2e.yml`.
 
