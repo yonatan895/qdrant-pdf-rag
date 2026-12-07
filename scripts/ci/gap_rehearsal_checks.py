@@ -10,13 +10,14 @@ check plus ids, digests, counts and path names; never file content, keys or Secr
     gap_rehearsal_checks.py marker-check --openapi F --expect VERSION
     gap_rehearsal_checks.py classify-layer --json F --path P
     gap_rehearsal_checks.py classify-refused --rc N --log F --path P
-    gap_rehearsal_checks.py refusal-text --name stage-guard|layer-digest
+    gap_rehearsal_checks.py refusal-text --name stage-guard | --name layer-digest --archive NAME
     gap_rehearsal_checks.py expect-refusal --rc N --log F --message TEXT [--forbid TEXT]
     gap_rehearsal_checks.py tamper-layer --archive IN --out OUT
     gap_rehearsal_checks.py diff-images --replaced A --factory B [--expect-file NAME=SHA256] [--out F]
-    gap_rehearsal_checks.py env-value --env-file F --key K
-    gap_rehearsal_checks.py stand-in-objects --env-file F
-    gap_rehearsal_checks.py stand-in-manifests --env-file F --installed-namespace NS --egress-policy F
+    gap_rehearsal_checks.py setting --settings F --key K      (F: a workspace's resolved settings)
+    gap_rehearsal_checks.py stand-in-objects --settings F
+    gap_rehearsal_checks.py gateway-hosts --settings F
+    gap_rehearsal_checks.py stand-in-manifests [--host H]... --installed-namespace NS --egress-policy F
     gap_rehearsal_checks.py portable-object            (object JSON on stdin, copy on stdout)
     gap_rehearsal_checks.py unchanged --before F --after F
 """
@@ -84,7 +85,15 @@ STAGE_GUARD_REFUSAL = (
     "this checkout is a gap release (origin: gap): it runs only as a declared rehearsal or promotion"
 )
 LAYER_DIGEST_REFUSAL = "failed structural or digest verification"
-REFUSALS = {"stage-guard": STAGE_GUARD_REFUSAL, "layer-digest": LAYER_DIGEST_REFUSAL}
+
+
+def refusal_line(name: str, archive: str | None) -> str:
+    """The fixed line one control waits for; the layer control's line names its archive."""
+    if name == "stage-guard" and archive is None:
+        return STAGE_GUARD_REFUSAL
+    if name == "layer-digest" and archive:
+        return f"STOP: OCI image archive {archive} {LAYER_DIGEST_REFUSAL}"
+    raise CheckFailed("that control has no such refusal line")
 
 
 def classify_layer(payload: object, path: str) -> None:
@@ -114,6 +123,8 @@ def classify_refused(rc: int, log: str, path: str) -> None:
 
 
 def expect_refusal(rc: int, log: str, message: str, forbid: str | None) -> None:
+    if not message.strip():
+        raise CheckFailed("no refusal line was given to wait for")
     if rc == 0:
         raise CheckFailed("the step succeeded; it must be refused")
     if message not in log:
@@ -216,8 +227,10 @@ ENTRY_FIELDS = ("type", "mode", "uid", "gid", "uname", "gname", "size", "linknam
 
 def layer_entries(outer: tarfile.TarFile, layer: Layer) -> dict[str, tuple]:
     """path -> (type, mode, uid, gid, owner name, group name, size, link target, device, other
-    PAX records, content sha256) for every entry of one layer; the blob is checked against its
-    digest first. Entry times are not read: two builds of one tree never agree on them."""
+    PAX records, content sha256, bytecode) for every entry of one layer; the blob is checked
+    against its digest first. Entry times are not read: two builds of one tree never agree on
+    them. `bytecode` is "" except for a `__pycache__/*.pyc` file that validates by its source's
+    time: then it is the sha256 of the content with that recorded time zeroed."""
     stream = outer.extractfile(_member(outer, _blob_name(layer.digest)))
     assert stream is not None
     seen = hashlib.sha256()
@@ -233,13 +246,18 @@ def layer_entries(outer: tarfile.TarFile, layer: Layer) -> dict[str, tuple]:
     try:
         with tarfile.open(fileobj=raw, mode="r|") as inner:
             for item in inner:
-                content = ""
+                content = bytecode = ""
                 if item.isreg():
                     data = inner.extractfile(item)
                     assert data is not None
                     digest = hashlib.sha256()
-                    while block := data.read(_CHUNK):
-                        digest.update(block)
+                    if _BYTECODE.search(item.name):
+                        whole = data.read()
+                        digest.update(whole)
+                        bytecode = timestamp_bytecode_hash(whole)
+                    else:
+                        while block := data.read(_CHUNK):
+                            digest.update(block)
                     content = digest.hexdigest()
                 name, repeat = item.name, 1
                 while name in entries:  # a path listed again keeps its place: "<path>#2", ...
@@ -248,7 +266,7 @@ def layer_entries(outer: tarfile.TarFile, layer: Layer) -> dict[str, tuple]:
                 pax = tuple(sorted((k, v) for k, v in item.pax_headers.items() if k not in _PAX_IGNORED))
                 entries[name] = (
                     item.type.decode("ascii", "replace"), item.mode, item.uid, item.gid, item.uname, item.gname,
-                    item.size, item.linkname, (item.devmajor, item.devminor), pax, content,
+                    item.size, item.linkname, (item.devmajor, item.devminor), pax, content, bytecode,
                 )
     except (tarfile.TarError, OSError, EOFError) as exc:
         raise CheckFailed(f"an image layer is not a readable tar ({type(exc).__name__})") from None
@@ -257,10 +275,20 @@ def layer_entries(outer: tarfile.TarFile, layer: Layer) -> dict[str, tuple]:
 
 # --- the factory differential ----------------------------------------------------------------------
 
-# Compiled bytecode records the install time of its source, so two runs of the same pip install
-# step never agree on it. Only the content hash of these entries is left out, and only outside the
-# two tree layers (which hold no bytecode: .dockerignore).
+# Compiled bytecode that validates by time records the time of its source in header bytes 8-11
+# (after the magic number and the flags word, which is 0 for this kind), and an install step
+# writes each source at install time, so two runs of the same step never agree on those four
+# bytes. They are the only bytes left out, only for that kind of file (a hash-validated one is
+# compared whole), and only outside the two tree layers (which hold no bytecode: .dockerignore).
 _BYTECODE = re.compile(r"(^|/)__pycache__/[^/]+\.pyc$")
+_PYC_HEADER = 16
+
+
+def timestamp_bytecode_hash(content: bytes) -> str:
+    """sha256 of a time-validated .pyc with its recorded source time zeroed; "" for any other."""
+    if len(content) < _PYC_HEADER or content[4:8] != b"\0\0\0\0":
+        return ""
+    return hashlib.sha256(content[:8] + b"\0\0\0\0" + content[12:]).hexdigest()
 _CONFIG_TIMES = ("created",)
 MAX_SHOWN = 20
 
@@ -291,7 +319,7 @@ class Differential:
             "equal": not self.differences,
             "differences": len(self.differences),
             "shown": self.differences[:MAX_SHOWN],
-            "bytecode_content_not_compared": self.bytecode_excepted,
+            "bytecode_equal_apart_from_source_time": self.bytecode_excepted,
             "layers": self.layers,
         }
 
@@ -307,8 +335,9 @@ def compare_layer(index: int, tree: bool, ours: dict[str, tuple], theirs: dict[s
             out.differences.append(f"layer {index}: {name}: only in the factory image")
             differing += 1
             continue
-        fields = [f for f, a, b in zip(ENTRY_FIELDS, ours[name], theirs[name], strict=True) if a != b]
-        if fields == ["sha256"] and not tree and _BYTECODE.search(name):
+        mine, other = ours[name], theirs[name]
+        fields = [f for f, a, b in zip(ENTRY_FIELDS, mine[:-1], other[:-1], strict=True) if a != b]
+        if fields == ["sha256"] and not tree and mine[-1] and mine[-1] == other[-1]:
             excepted += 1
             continue
         if fields:
@@ -317,7 +346,7 @@ def compare_layer(index: int, tree: bool, ours: dict[str, tuple], theirs: dict[s
     out.bytecode_excepted += excepted
     out.layers.append({
         "index": index, "tree_layer": tree, "entries_replaced": len(ours), "entries_factory": len(theirs),
-        "differing": differing, "bytecode_content_not_compared": excepted,
+        "differing": differing, "bytecode_equal_apart_from_source_time": excepted,
     })
 
 
@@ -326,8 +355,9 @@ def compare_images(replaced_path: Path, factory_path: Path, expect_files: dict[s
 
     Equal means: the same config apart from creation times and layer hashes; and, layer by
     layer, the same paths with the same type, mode, numeric and named owner, size, link target,
-    device numbers, extended records and content. Not compared: entry times, compression and
-    blob digests, and the content hash of bytecode outside the two tree layers."""
+    device numbers, extended records and content. Not compared: entry times, entry order,
+    compression and blob digests, and the four source-time bytes of time-validated bytecode
+    outside the two tree layers."""
     out = Differential()
     with tarfile.open(replaced_path, "r:") as ours_tar, tarfile.open(factory_path, "r:") as theirs_tar:
         ours, theirs = read_image(replaced_path, ours_tar), read_image(factory_path, theirs_tar)
@@ -349,7 +379,7 @@ def compare_images(replaced_path: Path, factory_path: Path, expect_files: dict[s
             tree = index in trees.values()
             entries = layer_entries(ours_tar, a)
             for name in [n for n in wanted if n in entries]:
-                if entries[name][-1] != wanted.pop(name):
+                if entries[name][-2] != wanted.pop(name):
                     out.differences.append(f"layer {index}: {name}: not the tagged commit's content")
             compare_layer(index, tree, entries, layer_entries(theirs_tar, b), out)
         for name in wanted:
@@ -410,57 +440,60 @@ def tamper_layer(source: Path, dest: Path, *, flip: bool = True) -> str:
 
 # --- the rehearsal namespace's platform stand-ins ------------------------------------------------------
 
-_ENV_LINE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+# The lane reads no airgap.env: gap_rehearsal.sh asks the workspace's own common.sh for the
+# settings its stages resolve (shell quoting and comments, aliases, defaults) and passes them
+# here as NUL-separated KEY=value records.
 _DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 _OBJECT_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
-_SECRET_KEYS = ("GATEWAY_API_KEY_SECRET", "PULL_SECRET")
-_CONFIGMAP_KEYS = ("GATEWAY_CA_CONFIGMAP",)
-_URL_KEYS = ("GATEWAY_BASE_URL", "EMBED_BASE_URL", "LLM_BASE_URL", "RERANK_BASE_URL", "CONTEXT_LLM_BASE_URL")
+# Operator-created objects the deploy reads by name from its own namespace.
+_COPIED = (("secret", "GATEWAY_API_KEY_SECRET"), ("secret", "PULL_SECRET"), ("configmap", "GATEWAY_CA_CONFIGMAP"))
+OPENOBSERVE_SECRET = "openobserve-credentials"  # preflight.sh requires it when tracing is bundled
+_URL_KEYS = ("EMBED_BASE_URL", "LLM_BASE_URL", "RERANK_BASE_URL", "CONTEXT_LLM_BASE_URL")
 EGRESS_POLICY = "gap-rehearsal-default-deny-egress"
 
 
-def env_values(text: str) -> dict[str, str]:
-    """KEY=VALUE lines of an airgap.env (last one wins; one pair of surrounding quotes dropped)."""
+def settings_values(data: bytes) -> dict[str, str]:
+    """The records gap_rehearsal.sh wrote from a workspace's resolved settings, exactly."""
     values: dict[str, str] = {}
-    for line in text.splitlines():
-        found = _ENV_LINE.match(line.strip())
-        if not found:
-            continue
-        value = found.group(2).strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        values[found.group(1)] = value
+    for record in data.split(b"\0")[:-1]:
+        key, sep, value = record.decode("utf-8").partition("=")
+        if not sep or not key:
+            raise CheckFailed("the resolved settings are not KEY=value records")
+        values[key] = value
+    if not values or not data.endswith(b"\0"):
+        raise CheckFailed("the resolved settings are empty or cut short")
     return values
 
 
-def stand_in_objects(env: dict[str, str]) -> list[tuple[str, str]]:
-    """(kind, name) of the operator-created objects the deploy reads by name from its namespace."""
+def setting(values: dict[str, str], key: str) -> str:
+    if key not in values:
+        raise CheckFailed(f"{key} was not resolved for this workspace")
+    return values[key]
+
+
+def stand_in_objects(settings: dict[str, str]) -> list[tuple[str, str]]:
+    """(kind, name) of the operator-created objects the deploy reads by name from its namespace.
+    Names are the tooling's to judge (check_secret_name, then the API server), not the lane's."""
     out = []
-    for kind, keys in (("secret", _SECRET_KEYS), ("configmap", _CONFIGMAP_KEYS)):
-        for key in keys:
-            name = env.get(key, "")
-            if not name:
-                continue
-            if not _OBJECT_NAME.fullmatch(name):
-                raise CheckFailed(f"{key} is not an object name")
-            if (kind, name) not in out:
-                out.append((kind, name))
+    for kind, key in _COPIED:
+        name = settings.get(key, "")
+        if name and (kind, name) not in out:
+            out.append((kind, name))
+    if settings.get("OTEL_BUNDLED") == "1":
+        out.append(("secret", OPENOBSERVE_SECRET))
     return out
 
 
-def gateway_hosts(env: dict[str, str]) -> list[str]:
-    """Model endpoints named by a bare Service name: they resolve only inside their own namespace."""
+def gateway_hosts(settings: dict[str, str]) -> list[str]:
+    """Hosts of the resolved model endpoints that can be a Service name: such a name resolves
+    only inside its own namespace. Any other value is the deploy's to accept or refuse."""
     hosts = set()
     for key in _URL_KEYS:
-        value = env.get(key, "")
-        if not value:
+        try:
+            host = urlsplit(settings.get(key, "")).hostname or ""
+        except ValueError:
             continue
-        host = urlsplit(value).hostname or ""
-        if not host:
-            raise CheckFailed(f"{key} is not a URL")
-        if "." not in host:
-            if not _DNS_LABEL.fullmatch(host):
-                raise CheckFailed(f"{key} names a host that is not a Service name")
+        if _DNS_LABEL.fullmatch(host):
             hosts.add(host)
     return sorted(hosts)
 
@@ -495,18 +528,20 @@ def rehearsal_egress_policy(installed_policy: object, installed_namespace: str) 
     }
 
 
-def stand_in_manifests(env: dict[str, str], installed_namespace: str, installed_policy: object) -> dict:
+def stand_in_manifests(hosts: list[str], installed_namespace: str, installed_policy: object) -> dict:
     """What the rehearsal namespace needs besides copies of the operator's objects, in kinds the
-    rehearsal's emptiness check does not count: each model endpoint's Service name pointed at the
-    installed namespace's stand-in (same TLS name), and the egress policy above."""
+    rehearsal's emptiness check does not count: each given Service name of the installed namespace
+    (a model endpoint there) under the same name (the TLS name), and the egress policy above."""
     if not _DNS_LABEL.fullmatch(installed_namespace):
         raise CheckFailed("the installed namespace is not a namespace name")
+    if not all(_DNS_LABEL.fullmatch(host) for host in hosts):
+        raise CheckFailed("a model endpoint host is not a Service name")
     items: list[dict] = [
         {
             "apiVersion": "v1", "kind": "Service", "metadata": {"name": host},
             "spec": {"type": "ExternalName", "externalName": f"{host}.{installed_namespace}.svc.cluster.local"},
         }
-        for host in gateway_hosts(env)
+        for host in sorted(set(hosts))
     ]
     items.append(rehearsal_egress_policy(installed_policy, installed_namespace))
     return {"apiVersion": "v1", "kind": "List", "items": items}
@@ -581,7 +616,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--log", required=True)
     p.add_argument("--path", required=True)
     p = sub.add_parser("refusal-text")
-    p.add_argument("--name", required=True, choices=sorted(REFUSALS))
+    p.add_argument("--name", required=True, choices=("layer-digest", "stage-guard"))
+    p.add_argument("--archive", default=None)
     p = sub.add_parser("expect-refusal")
     p.add_argument("--rc", required=True, type=int)
     p.add_argument("--log", required=True)
@@ -595,13 +631,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--factory", required=True, type=Path)
     p.add_argument("--expect-file", action="append", default=[], metavar="NAME=SHA256")
     p.add_argument("--out", type=Path, default=None)
-    p = sub.add_parser("env-value")
-    p.add_argument("--env-file", required=True)
+    p = sub.add_parser("setting")
+    p.add_argument("--settings", required=True, type=Path)
     p.add_argument("--key", required=True)
     p = sub.add_parser("stand-in-objects")
-    p.add_argument("--env-file", required=True)
+    p.add_argument("--settings", required=True, type=Path)
+    p = sub.add_parser("gateway-hosts")
+    p.add_argument("--settings", required=True, type=Path)
     p = sub.add_parser("stand-in-manifests")
-    p.add_argument("--env-file", required=True)
+    p.add_argument("--host", action="append", default=[])
     p.add_argument("--installed-namespace", required=True)
     p.add_argument("--egress-policy", required=True)
     sub.add_parser("portable-object")
@@ -626,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
             classify_refused(args.rc, _read(args.log), args.path)
             print(f"classify: refused {args.path}")
         elif args.command == "refusal-text":
-            print(REFUSALS[args.name])
+            print(refusal_line(args.name, args.archive))
         elif args.command == "expect-refusal":
             expect_refusal(args.rc, _read(args.log), args.message, args.forbid)
             print(f"refused as expected (exit {args.rc})")
@@ -643,18 +681,19 @@ def main(argv: list[str] | None = None) -> int:
                 raise CheckFailed(
                     f"the layer-replaced image differs from the factory build in {len(result.differences)} place(s)"
                 )
-            print(f"differential: equal over {len(result.layers)} layers "
-                  f"(bytecode content not compared: {result.bytecode_excepted} entries)")
-        elif args.command == "env-value":
-            value = env_values(_read(args.env_file)).get(args.key, "")
-            if not value:
-                raise CheckFailed(f"{args.key} is not set in the workspace's airgap.env")
-            print(value)
+            print(f"differential: equal over {len(result.layers)} layers and "
+                  f"{sum(item['entries_replaced'] for item in result.layers)} entries "
+                  f"({result.bytecode_excepted} bytecode files equal apart from their recorded source time)")
+        elif args.command == "setting":
+            print(setting(settings_values(args.settings.read_bytes()), args.key))
         elif args.command == "stand-in-objects":
-            for kind, name in stand_in_objects(env_values(_read(args.env_file))):
+            for kind, name in stand_in_objects(settings_values(args.settings.read_bytes())):
                 print(f"{kind} {name}")
+        elif args.command == "gateway-hosts":
+            for host in gateway_hosts(settings_values(args.settings.read_bytes())):
+                print(host)
         elif args.command == "stand-in-manifests":
-            json.dump(stand_in_manifests(env_values(_read(args.env_file)), args.installed_namespace,
+            json.dump(stand_in_manifests(args.host, args.installed_namespace,
                                          json.loads(_read(args.egress_policy))), sys.stdout)
         elif args.command == "portable-object":
             json.dump(portable_object(json.load(sys.stdin)), sys.stdout)

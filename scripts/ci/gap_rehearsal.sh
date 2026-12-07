@@ -4,12 +4,14 @@
 # Owner: docs/runbooks/gap-release.md, "Kind rehearsal lane and factory differential".
 #
 # The lane's own upstream bundle, already bootstrapped and deployed by the job, is the installed
-# release. Every release step below is the shipped one, run as the runbook runs it; this script
-# only supplies what a site supplies: a fork with a tagged change, a signing key (generated here,
-# thrown away with the runner), a second namespace and the declarations.
+# release. Every release step below is the shipped one; this script only supplies what a site
+# supplies: a fork with a tagged change, a signing key (generated here, thrown away with the
+# runner), a second namespace and the declarations. It reads no airgap.env: a workspace's settings
+# are what that workspace's own common.sh resolves.
 #
 # Needs SNEAKERNET_TRUSTED_PUB (the installed release's anchor). Evidence (verdict lines, ids,
-# digests, counts) goes to <state-dir>/evidence. The signing key and its passphrase stay in
+# digests, counts) goes to <state-dir>/evidence; each fact the run observed is also printed as a
+# "gap rehearsal proved:" line and, in CI, added to the job summary. The signing key and its passphrase stay in
 # <state-dir>/signer, copies of the platform's Secrets pass through <state-dir>/private; neither
 # directory is evidence.
 
@@ -23,7 +25,6 @@ LOCK_FILE=requirements.lock.txt
 # The fork's ledger wants an issue reference per patch; the throwaway fork has one issue.
 FORK_ISSUE='GL#1'
 INSTALLED_EGRESS_POLICY="${GAP_REHEARSAL_INSTALLED_EGRESS_POLICY:-rehearsal-default-deny-egress}"
-OPENOBSERVE_SECRET=openobserve-credentials
 
 usage() {
     cat >&2 <<'EOF'
@@ -86,6 +87,35 @@ sign_sums() {
     python3 -I "$INSTALLED/scripts/gap/sign_vault.py" key-sign --sums "$1" --out "$2" \
         --key "$STATE/signer/gap.key" --passin "file:$STATE/signer/passphrase" \
         --expected-identity "$(sha256sum "$1" | awk '{print $1}')" --verify-pub "$GAP_PUB"
+}
+
+# proved <line>: a verdict this run observed, stated in the step log, in the retained evidence
+# and (in CI) in the job summary. A recorded green run cites the job's conclusion and these lines.
+proved() {
+    echo "gap rehearsal proved: $*"
+    printf '%s\n' "$*" >> "$EVIDENCE/proved.txt"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        printf -- '- gap rehearsal proved: %s\n' "$*" >> "$GITHUB_STEP_SUMMARY" ||
+            echo "gap rehearsal: the job summary could not be written" >&2
+    fi
+}
+
+# The settings the lane needs from a workspace. It reads no airgap.env itself.
+SETTING_KEYS="NAMESPACE INTERNAL_REGISTRY IMAGE_SHA PULL_SECRET GATEWAY_API_KEY_SECRET GATEWAY_CA_CONFIGMAP \
+EMBED_BASE_URL LLM_BASE_URL RERANK_BASE_URL CONTEXT_LLM_BASE_URL OTEL_BUNDLED"
+
+# settings <workspace> <out>: what that workspace's own tooling resolves from its airgap.env and
+# this environment (its common.sh: shell quoting and comments, aliases, defaults, and whether
+# tracing is bundled), as NUL-separated KEY=value records.
+settings() {
+    sh -c '. "$1"
+resolve_aliases
+resolve_observability
+for _gr_key in $2; do
+    eval "_gr_value=\${$_gr_key:-}"
+    printf "%s=%s\\0" "$_gr_key" "$_gr_value"
+done' "$1/scripts/airgap/gap-rehearsal" "$1/scripts/airgap/common.sh" "$SETTING_KEYS" > "$2" < /dev/null ||
+        die "the settings of $1 could not be resolved by its own common.sh"
 }
 
 # field <prefix> <n> <file>: field n of the one line that starts with prefix.
@@ -170,6 +200,7 @@ Gap-Release: $FORK_ISSUE" HEAD
     release classify --repo "$STATE/fork" --tag "$CONTROL_TAG" --base-sha "$BASE_SHA" \
         > "$EVIDENCE/control-classify.log" 2>&1 || rc=$?
     check classify-refused --rc "$rc" --log "$EVIDENCE/control-classify.log" --path "$LOCK_FILE"
+    proved "control: classify refused a tagged commit that changes $LOCK_FILE (exit $rc)"
 
     step "classify the rehearsal tag"
     release classify --repo "$STATE/fork" --tag "$TAG" --base-sha "$BASE_SHA" --json > "$EVIDENCE/classify.json"
@@ -206,6 +237,7 @@ Gap-Release: $FORK_ISSUE" HEAD
     { [ "$(field VERIFIED 2 "$EVIDENCE/verify.log")" = "$FORK_SHA" ] &&
         [ "$(field VERIFIED 3 "$EVIDENCE/verify.log")" = "$IDENTITY" ]; } ||
         die "verify did not report the packed commit and release identity"
+    proved "verify: VERIFIED $FORK_SHA $IDENTITY (src change carried by layer replacement: $MARKER_FILE)"
 
     step "unpack the signed bundle as an operator receives it"
     mkdir "$STATE/gapbox"
@@ -229,8 +261,9 @@ Gap-Release: $FORK_ISSUE" HEAD
     rc=0
     SNEAKERNET_GAP_TRUSTED_PUB="$GAP_PUB" release verify --bundle "$STATE/tampered" --base-bundle "$BASE_BUNDLE" \
         --scratch-dir "$STATE/scratch" > "$EVIDENCE/control-tamper-verify.log" 2>&1 || rc=$?
-    check expect-refusal --rc "$rc" --log "$EVIDENCE/control-tamper-verify.log" \
-        --message "$(check refusal-text --name layer-digest)" --forbid VERIFIED
+    refusal=$(check refusal-text --name layer-digest --archive "$AGENT_ARCHIVE")
+    check expect-refusal --rc "$rc" --log "$EVIDENCE/control-tamper-verify.log" --message "$refusal" --forbid VERIFIED
+    proved "control: verify refused a re-signed bundle whose replaced layer was changed: $refusal"
     rm -rf "${STATE:?}/tampered" "${STATE:?}/scratch"
 
     step "bootstrap the gap bundle into a second workspace (both anchors)"
@@ -290,33 +323,43 @@ cmd_rehearse() {
     FORK_SHA=$(state_get FORK_SHA)
     MARKER_BASE=$(state_get MARKER_BASE)
     MARKER_VERSION=$(state_get MARKER_VERSION)
-    INSTALLED_NS=$(check env-value --env-file "$INSTALLED/airgap.env" --key NAMESPACE)
-    REGISTRY=$(check env-value --env-file "$INSTALLED/airgap.env" --key INTERNAL_REGISTRY)
+    case "$REHEARSAL_NS" in
+        '' | *[!a-z0-9-]* | -* | *-) die "the rehearsal namespace is not a namespace name" ;;
+    esac
+    settings "$INSTALLED" "$STATE/settings-installed"
+    INSTALLED_NS=$(check setting --settings "$STATE/settings-installed" --key NAMESPACE)
+    REGISTRY=$(check setting --settings "$STATE/settings-installed" --key INTERNAL_REGISTRY)
     [ "$REHEARSAL_NS" != "$INSTALLED_NS" ] || die "the rehearsal namespace is the installed release's namespace"
     CONTEXT=$("$KUBECTL" config current-context)
     export SNEAKERNET_GAP_TRUSTED_PUB="$GAP_PUB"
     unset GAP_REHEARSAL_INSTALLED_WORKSPACE GAP_REHEARSAL_KUBE_CONTEXT GAP_PROMOTE_IDENTITY
 
-    step "the gap workspace's own airgap.env: the installed release's settings, its own namespace and commit"
-    sed -e "s|^NAMESPACE=.*|NAMESPACE=$REHEARSAL_NS|" -e "s|^IMAGE_SHA=.*|IMAGE_SHA=$FORK_SHA|" \
-        "$INSTALLED/airgap.env" > "$WORKSPACE/airgap.env"
-    { grep -qx "NAMESPACE=$REHEARSAL_NS" "$WORKSPACE/airgap.env" &&
-        grep -qx "IMAGE_SHA=$FORK_SHA" "$WORKSPACE/airgap.env"; } ||
-        die "the gap workspace's airgap.env does not name its namespace and commit"
+    step "the gap workspace's own airgap.env: the installed release's file, then its own namespace and commit"
+    {
+        cat "$INSTALLED/airgap.env"
+        echo
+        echo "# gap rehearsal: this workspace's own target (the last assignment wins)"
+        echo "NAMESPACE=$REHEARSAL_NS"
+        echo "IMAGE_SHA=$FORK_SHA"
+    } > "$WORKSPACE/airgap.env"
+    settings "$WORKSPACE" "$STATE/settings-rehearsal"
+    { [ "$(check setting --settings "$STATE/settings-rehearsal" --key NAMESPACE)" = "$REHEARSAL_NS" ] &&
+        [ "$(check setting --settings "$STATE/settings-rehearsal" --key IMAGE_SHA)" = "$FORK_SHA" ]; } ||
+        die "the gap workspace does not resolve to its own namespace and commit (is NAMESPACE or IMAGE_SHA set in this environment?)"
 
     step "control: a gap bundle with no rehearsal declaration is refused by the stage guard"
     rc=0
     (cd "$WORKSPACE" && sh scripts/tools/run-task.sh airgap:load) \
         > "$EVIDENCE/control-undeclared-load.log" 2>&1 < /dev/null || rc=$?
-    check expect-refusal --rc "$rc" --log "$EVIDENCE/control-undeclared-load.log" \
-        --message "$(check refusal-text --name stage-guard)"
+    refusal=$(check refusal-text --name stage-guard)
+    check expect-refusal --rc "$rc" --log "$EVIDENCE/control-undeclared-load.log" --message "$refusal"
+    proved "control: an undeclared airgap:load from the gap workspace was refused by the stage guard (exit $rc)"
 
     step "the rehearsal namespace $REHEARSAL_NS, with the platform's objects and no workload"
     (umask 077 && mkdir "$STATE/private")
     trap rehearsal_stopped EXIT
     "$KUBECTL" create namespace "$REHEARSAL_NS"
-    check stand-in-objects --env-file "$WORKSPACE/airgap.env" > "$STATE/stand-in-objects.txt"
-    echo "secret $OPENOBSERVE_SECRET" >> "$STATE/stand-in-objects.txt"
+    check stand-in-objects --settings "$STATE/settings-rehearsal" > "$STATE/stand-in-objects.txt"
     while read -r kind name; do
         (
             umask 077
@@ -327,7 +370,7 @@ cmd_rehearse() {
         rm -f "$STATE/private/object.json" "$STATE/private/copy.json"
         echo "    copied $kind/$name"
     done < "$STATE/stand-in-objects.txt"
-    PULL_SECRET=$(sed -n 's/^PULL_SECRET=//p' "$WORKSPACE/airgap.env" | tail -n 1)
+    PULL_SECRET=$(check setting --settings "$STATE/settings-rehearsal" --key PULL_SECRET)
     if [ -n "$PULL_SECRET" ]; then
         attempt=0
         until "$KUBECTL" -n "$REHEARSAL_NS" get serviceaccount default > /dev/null 2>&1; do
@@ -340,7 +383,17 @@ cmd_rehearse() {
     fi
     "$KUBECTL" -n "$INSTALLED_NS" get networkpolicy "$INSTALLED_EGRESS_POLICY" -o json \
         > "$STATE/installed-egress-policy.json"
-    check stand-in-manifests --env-file "$WORKSPACE/airgap.env" --installed-namespace "$INSTALLED_NS" \
+    # A model endpoint named by a bare host is a Service of the installed namespace (its gateway
+    # stand-in), or it is not this lane's to alias.
+    check gateway-hosts --settings "$STATE/settings-rehearsal" > "$STATE/gateway-hosts.txt"
+    set --
+    while read -r host; do
+        if "$KUBECTL" -n "$INSTALLED_NS" get service "$host" -o name > /dev/null 2>&1 < /dev/null; then
+            set -- "$@" --host "$host"
+            echo "    $host: a Service of $INSTALLED_NS, reachable here under the same name"
+        fi
+    done < "$STATE/gateway-hosts.txt"
+    check stand-in-manifests "$@" --installed-namespace "$INSTALLED_NS" \
         --egress-policy "$STATE/installed-egress-policy.json" > "$STATE/stand-in-manifests.json"
     "$KUBECTL" -n "$REHEARSAL_NS" apply -f "$STATE/stand-in-manifests.json"
 
@@ -351,8 +404,9 @@ cmd_rehearse() {
         --candidate-manifest "$WORKSPACE/dist/MANIFEST.txt" --installed-manifest "$INSTALLED/dist/MANIFEST.txt" \
         > "$EVIDENCE/rehearse-check.log" 2>&1 ||
         { cat "$EVIDENCE/rehearse-check.log" >&2; die "rehearse-check refused"; }
-    grep -q "^REHEARSE READY namespace=$REHEARSAL_NS " "$EVIDENCE/rehearse-check.log" ||
+    ready=$(grep "^REHEARSE READY namespace=$REHEARSAL_NS " "$EVIDENCE/rehearse-check.log") ||
         die "rehearse-check did not report the rehearsal namespace ready"
+    proved "rehearse-check: $ready"
 
     "$KUBECTL" -n "$INSTALLED_NS" get deployments,statefulsets,pods -o json > "$STATE/installed-before.json"
 
@@ -360,20 +414,24 @@ cmd_rehearse() {
     export GAP_REHEARSAL_INSTALLED_WORKSPACE="$INSTALLED" GAP_REHEARSAL_KUBE_CONTEXT="$CONTEXT"
     (cd "$WORKSPACE" && sh scripts/tools/run-task.sh airgap:load)
     (cd "$WORKSPACE" && sh scripts/tools/run-task.sh airgap:deploy)
+    proved "declared rehearsal: airgap:load and airgap:deploy of $FORK_SHA into $REHEARSAL_NS succeeded"
 
     step "the running agent serves the tagged commit's marked version"
     served_version "$REHEARSAL_NS" "$STATE/openapi-rehearsal.json"
     check marker-check --openapi "$STATE/openapi-rehearsal.json" --expect "$MARKER_VERSION" > "$EVIDENCE/marker-rehearsal.txt"
-    cat "$EVIDENCE/marker-rehearsal.txt"
+    line=$(cat "$EVIDENCE/marker-rehearsal.txt")
+    proved "rehearsal namespace $REHEARSAL_NS, read inside the running agent pod: $line"
 
     step "the installed release still serves its own version and was not changed"
     served_version "$INSTALLED_NS" "$STATE/openapi-installed.json"
     check marker-check --openapi "$STATE/openapi-installed.json" --expect "$MARKER_BASE" > "$EVIDENCE/marker-installed.txt"
-    cat "$EVIDENCE/marker-installed.txt"
+    line=$(cat "$EVIDENCE/marker-installed.txt")
+    proved "installed namespace $INSTALLED_NS, read inside the running agent pod: $line"
     "$KUBECTL" -n "$INSTALLED_NS" get deployments,statefulsets,pods -o json > "$STATE/installed-after.json"
     check unchanged --before "$STATE/installed-before.json" --after "$STATE/installed-after.json" \
         > "$EVIDENCE/installed-unchanged.txt"
-    cat "$EVIDENCE/installed-unchanged.txt"
+    line=$(cat "$EVIDENCE/installed-unchanged.txt")
+    proved "installed namespace $INSTALLED_NS: $line"
     trap - EXIT
     rm -rf "${STATE:?}/private"
 }
@@ -403,7 +461,10 @@ cmd_differential() {
         skopeo copy --quiet "docker-daemon:gap-rehearsal/$role:$FORK_SHA" "oci-archive:$STATE/factory-$role.tar"
         step "differential: the layer-replaced $role image against the factory build"
         check diff-images --replaced "$WORKSPACE/dist/app-$role-$FORK_SHA.tar" --factory "$STATE/factory-$role.tar" \
-            --expect-file "app/$MARKER_FILE=$MARKER_SHA256" --out "$EVIDENCE/differential-$role.json"
+            --expect-file "app/$MARKER_FILE=$MARKER_SHA256" --out "$EVIDENCE/differential-$role.json" \
+            > "$EVIDENCE/differential-$role.txt"
+        line=$(cat "$EVIDENCE/differential-$role.txt")
+        proved "$role image of $FORK_SHA, layer-replaced against a factory build: $line"
         rm -f "$STATE/factory-$role.tar"
     done
 }

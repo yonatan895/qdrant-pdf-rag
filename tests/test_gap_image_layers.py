@@ -554,43 +554,69 @@ def test_differential_names_every_difference_from_the_factory_build(
         assert result.to_dict()["equal"] is False, name
 
 
-def test_differential_leaves_out_only_bytecode_content_outside_the_tree_layers(
+def _pyc(code: bytes, *, source_time: int = 1, flags: int = 0, source_size: int = 5) -> bytes:
+    """A .pyc as CPython writes it: magic, flags, then source time and size (or, for a
+    hash-validated file, the source hash in those eight bytes), then the code."""
+    return (b"\x2b\x0e\r\n" + flags.to_bytes(4, "little") + source_time.to_bytes(4, "little")
+            + source_size.to_bytes(4, "little") + code)
+
+
+def test_differential_leaves_out_only_the_source_time_of_bytecode_outside_the_tree_layers(
     tmp_path: Path, repo: tuple[Path, str]
 ) -> None:
     checks = gi.rehearsal_checks()
     root, base = repo
     pyc = "opt/lib/__pycache__/dep.cpython-314.pyc"
 
-    def extra(code: bytes, note: bytes) -> list[tuple[str, bytes | None]]:
-        return [("opt", None), ("opt/lib", None), ("opt/lib/__pycache__", None), (pyc, code),
+    def extra(compiled: bytes, note: bytes = b"same\n") -> list[tuple[str, bytes | None]]:
+        return [("opt", None), ("opt/lib", None), ("opt/lib/__pycache__", None), (pyc, compiled),
                 ("opt/lib/dep.py", note)]
 
-    archive = _base_archive(tmp_path, root, base, run_extra=extra(b"\x00one", b"same\n"))
+    archive = _base_archive(tmp_path, root, base, run_extra=extra(_pyc(b"code")))
     target = _commit(root, {"src/pkg/mod.py": (0o644, b"X = 2\n")})
     plan = _plan(archive, root, base, target)
     assert plan is not None
     replaced = tmp_path / "replaced.tar"
     il.write_archive(archive, plan, replaced)
 
-    # Two runs of one install step compile different bytecode of equal size: not a difference.
-    same = checks.compare_images(
-        replaced, _base_archive(tmp_path, root, target, name="f1.tar", run_extra=extra(b"\x00two", b"same\n")), {})
-    assert same.differences == [] and same.bytecode_excepted == 1
-    assert same.layers[4]["bytecode_content_not_compared"] == 1
+    def against(name: str, compiled: bytes, note: bytes = b"same\n"):
+        return checks.compare_images(
+            replaced, _base_archive(tmp_path, root, target, name=name, run_extra=extra(compiled, note)), {})
 
-    # Anything else about that entry, and any other file's content, still counts.
-    sized = checks.compare_images(
-        replaced, _base_archive(tmp_path, root, target, name="f2.tar", run_extra=extra(b"\x00longer", b"same\n")), {})
-    assert sized.differences == [f"layer 4: {pyc}: size, sha256 differ"]
-    source = checks.compare_images(
-        replaced, _base_archive(tmp_path, root, target, name="f3.tar", run_extra=extra(b"\x00one", b"diff\n")), {})
-    assert source.differences == ["layer 4: opt/lib/dep.py: sha256 differ"]
+    # Two runs of one install step record different source times in otherwise equal bytecode.
+    same = against("f1.tar", _pyc(b"code", source_time=2))
+    assert same.differences == [] and same.bytecode_excepted == 1
+    assert same.layers[4]["bytecode_equal_apart_from_source_time"] == 1
+    assert same.to_dict()["bytecode_equal_apart_from_source_time"] == 1
+    assert against("f0.tar", _pyc(b"code")).bytecode_excepted == 0  # identical needs no exception
+
+    # Compiled code, any other header field, a hash-validated file and a file too short to have
+    # a header are compared whole; so is every other file.
+    for name, compiled in (
+        ("code.tar", _pyc(b"edoc", source_time=2)),
+        ("size.tar", _pyc(b"code", source_time=2, source_size=6)),
+        ("magic.tar", b"\x2c" + _pyc(b"code", source_time=2)[1:]),
+        ("hashed.tar", _pyc(b"code", source_time=2, flags=1)),
+    ):
+        assert against(name, compiled).differences == [f"layer 4: {pyc}: sha256 differ"], name
+    hashed = _base_archive(tmp_path, root, base, name="hashed-base.tar", run_extra=extra(_pyc(b"code", flags=1)))
+    hashed_plan = _plan(hashed, root, base, target)
+    assert hashed_plan is not None
+    il.write_archive(hashed, hashed_plan, tmp_path / "hashed-replaced.tar")
+    other = checks.compare_images(
+        tmp_path / "hashed-replaced.tar",
+        _base_archive(tmp_path, root, target, name="hashed-2.tar", run_extra=extra(_pyc(b"code", source_time=2, flags=1))),
+        {})
+    assert other.differences == [f"layer 4: {pyc}: sha256 differ"]
+    assert against("long.tar", _pyc(b"longer", source_time=2)).differences == [f"layer 4: {pyc}: size, sha256 differ"]
+    assert against("source.tar", _pyc(b"code"), b"diff\n").differences == ["layer 4: opt/lib/dep.py: sha256 differ"]
+    assert checks.timestamp_bytecode_hash(b"\x2b\x0e\r\n" + bytes(11)) == ""
 
     # Inside a tree layer there is no exception (the build context excludes bytecode).
     entry = ("0", 0o644, 0, 0, "", "", 4, "", (0, 0), ())
     out = checks.Differential()
-    checks.compare_layer(2, True, {"app/src/__pycache__/m.pyc": (*entry, "a" * 64)},
-                         {"app/src/__pycache__/m.pyc": (*entry, "b" * 64)}, out)
+    checks.compare_layer(2, True, {"app/src/__pycache__/m.pyc": (*entry, "a" * 64, "c" * 64)},
+                         {"app/src/__pycache__/m.pyc": (*entry, "b" * 64, "c" * 64)}, out)
     assert out.differences == ["layer 2: app/src/__pycache__/m.pyc: sha256 differ"] and out.bytecode_excepted == 0
 
 

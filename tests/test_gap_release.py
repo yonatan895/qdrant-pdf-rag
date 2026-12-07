@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -1689,7 +1690,8 @@ def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
 # are judged by the pure functions below.
 
 LANE = REPO / "scripts/ci/gap_rehearsal.sh"
-_LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py", "scripts/gap/release.sh",
+_LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py", "scripts/airgap/map_values.py",
+                       "scripts/airgap/model_config.py", "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")
 _AGENT_APP = "src/mainframe_rag/agent/app.py"
@@ -1698,6 +1700,10 @@ _AGENT_APP = "src/mainframe_rag/agent/app.py"
 _STAGE_RUNNER = """#!/bin/sh
 set -eu
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
+if [ "$1" = artifacts:image ]; then  # the factory build: recorded, built by the test
+    printf '["build", "%s", "%s"]\\n' "$(git rev-parse HEAD)" "$*" >> "$FAKE_CLUSTER/calls.log"
+    exit 0
+fi
 printf '["stage", "%s", "asked"]\\n' "$1" >> "$FAKE_CLUSTER/calls.log"
 . scripts/airgap/common.sh
 MANIFEST=dist/MANIFEST.txt
@@ -1728,6 +1734,10 @@ if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and res
     if held is None:
         sys.exit(1)
     print(json.dumps(held))
+elif verb == "get" and rest[0] == "service" and rest[2:] == ["-o", "name"]:
+    if f"{ns}/{rest[1]}" not in cluster["services"]:
+        sys.exit(1)
+    print(f"service/{rest[1]}")
 elif verb in ("create", "apply") and rest[0] == "-f":
     with (root / "written.jsonl").open("a") as out:
         out.write(json.dumps({"verb": verb, "namespace": ns, "document": json.loads(Path(rest[1]).read_text())}) + "\n")
@@ -1761,6 +1771,7 @@ def _lane_release(tmp_path: Path, keypairs: dict[str, Path]) -> tuple[dict[str, 
     extra = {rel: (REPO / rel).read_bytes() for rel in _LANE_RELEASE_FILES}
     extra[_AGENT_APP] = b"lifespan = None\n" + line.group(0).encode() + b"\n"
     extra["scripts/tools/run-task.sh"] = _STAGE_RUNNER.encode()
+    extra["scripts/tools/install-task.sh"] = b'#!/bin/sh\n[ "$1" = --archive ] && [ -f "$2" ] && [ "$#" -eq 2 ]\n'
     fx = _build_fixture(tmp_path, keypairs, factory_images=True, extra_files=extra)
     handoff = tmp_path / "handoff"
     handoff.mkdir()
@@ -1780,11 +1791,14 @@ def _lane_release(tmp_path: Path, keypairs: dict[str, Path]) -> tuple[dict[str, 
     return fx, base_tar, installed
 
 
-def _factory_image(path: Path, repo: Path, commit: str) -> Path:
+def _factory_image(path: Path, repo: Path, commit: str, role: str = "agent") -> Path:
+    """What the fixture's factory builds for one role from one commit (the ingest image's
+    config is its own, as in the fixture release)."""
     def layer(directory: str) -> bytes:
         return gi.tree_layer(gi.layer_entries(f"app/{directory}", gi.tracked_files(repo, commit, directory)))
 
-    gi.make_app_image(path, src_layer=layer("src"), scripts_layer=layer("scripts"))
+    gi.make_app_image(path, src_layer=layer("src"), scripts_layer=layer("scripts"),
+                      workdir="/work" if role == "ingest" else "/app")
     return path
 
 
@@ -1833,6 +1847,15 @@ def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
     assert f"STOP: OCI image archive app-agent-{sha}.tar failed structural or digest verification" in tamper
     assert "VERIFIED" not in tamper
     assert "classify: refused requirements.lock.txt" in proc.stdout and "refused as expected (exit 1)" in proc.stdout
+    proved = [
+        "control: classify refused a tagged commit that changes requirements.lock.txt (exit 1)",
+        f"verify: VERIFIED {sha} {values['IDENTITY']} (src change carried by layer replacement: {_AGENT_APP})",
+        ("control: verify refused a re-signed bundle whose replaced layer was changed: "
+         f"STOP: OCI image archive app-agent-{sha}.tar failed structural or digest verification"),
+    ]
+    assert (evidence / "proved.txt").read_text().splitlines() == proved
+    assert [line for line in proc.stdout.splitlines() if line.startswith("gap rehearsal proved: ")] == [
+        f"gap rehearsal proved: {line}" for line in proved]
 
     # The key is encrypted and private, its anchor is outside every bundle and workspace, and
     # neither the key nor its passphrase reaches the evidence; the spent copies are gone.
@@ -1860,6 +1883,28 @@ def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
     assert (state / "state.env").read_text().count(sha) == 1
 
 
+def _kind_airgap_env(tmp_path: Path, lane: str) -> str:
+    """airgap.env as the Kind job writes it for one lane: the example file bootstrap copies, then
+    the job's own steps (run here as written, with the lane name filled in)."""
+    import yaml
+
+    text = (REPO / ".github/workflows/e2e.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["kind-live-rehearsal"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Operator airgap.env (Kind stand-ins, never prod values)")
+    script = step["run"].replace("${{ matrix.lane }}", lane)
+    assert "${{" not in script
+    box = tmp_path / f"kind-{lane}"
+    workspace = box / "gapbox/qdrant-pdf-rag"
+    workspace.mkdir(parents=True)
+    shutil.copy2(REPO / "airgap.env.example", workspace / "airgap.env")
+    subprocess.run(["bash", "-e", "-c", script], cwd=box, check=True, capture_output=True, env={
+        "PATH": os.environ["PATH"], "SHA": "0123456789ab" + "c" * 28, "GITHUB_ENV": str(box / "github-env")})
+    pull = "s|^PULL_SECRET=.*|PULL_SECRET=rehearsal-pull|"
+    assert f"sed -i '{pull}' gapbox/qdrant-pdf-rag/airgap.env" in text
+    subprocess.run(["sed", "-i", pull, str(workspace / "airgap.env")], check=True)
+    return (workspace / "airgap.env").read_text(encoding="utf-8")
+
+
 def _lane_calls(cluster: Path) -> list[str]:
     """The cluster and stage calls of one rehearse run, in order, one word or two each."""
     out: list[str] = []
@@ -1873,6 +1918,8 @@ def _lane_calls(cluster: Path) -> list[str]:
             ns, verb, rest = call[1], call[2], call[3:]
             if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and "-o" in rest:
                 label = f"read {rest[0]}/{rest[1]} of {ns}"
+            elif verb == "get" and rest[0] == "service":
+                label = f"service {rest[1]} of {ns}?"
             elif verb in ("create", "apply"):
                 label = f"{verb} in {ns}"
             elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
@@ -1906,8 +1953,13 @@ def test_rehearsal_lane_rehearse_runs_the_declared_stages_and_reads_the_change_f
     kubectl = tmp_path / "kubectl"
     kubectl.write_text(_LANE_KUBECTL, encoding="utf-8")
     kubectl.chmod(0o755)
-    (installed / "airgap.env").write_text(
-        _LANE_ENV + f"IMAGE_SHA={values['BASE_SHA']}\nKC={kubectl}\n", encoding="utf-8")
+    # The job's own file for this lane: the example's commented, empty and defaulted lines included.
+    layouts = {lane: _kind_airgap_env(tmp_path, lane) + f"KC={kubectl}\n" for lane in ("gap-rehearsal", "shared-gateway")}
+    assert "\nGATEWAY_BASE_URL=   " in layouts["gap-rehearsal"] and "# shared API base" in layouts["gap-rehearsal"]
+    assert "\nEMBED_BASE_URL=https://test-gateway:4000/v1\n" in layouts["gap-rehearsal"]
+    assert "\nGATEWAY_BASE_URL=https://test-gateway:4000/v1\n" in layouts["shared-gateway"]
+    assert "\nEMBED_BASE_URL=" not in layouts["shared-gateway"]
+    (installed / "airgap.env").write_text(layouts["gap-rehearsal"], encoding="utf-8")
     copied = [("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca"),
               ("secret", "openobserve-credentials")]
     objects = {f"{live}/{kind}/{name}": {
@@ -1927,9 +1979,10 @@ def test_rehearsal_lane_rehearse_runs_the_declared_stages_and_reads_the_change_f
         cluster.mkdir()
         (cluster / "cluster.json").write_text(json.dumps({
             "context": "kind-rehearsal", "objects": objects, "workloads": [workloads, workloads], "rehearsal": {},
+            "services": [f"{live}/test-gateway"],
             "versions": {live: "0.1.0", rehearsal: version}, **changes}), encoding="utf-8")
-        proc = _lane("rehearse", str(installed), str(state), rehearsal,
-                     env={**env, "KUBECTL": str(kubectl), "FAKE_CLUSTER": str(cluster)})
+        proc = _lane("rehearse", str(installed), str(state), rehearsal, env={
+            **env, "KUBECTL": str(kubectl), "FAKE_CLUSTER": str(cluster), "GITHUB_STEP_SUMMARY": str(cluster / "summary")})
         return proc, cluster
 
     proc, cluster = rehearse("green")
@@ -1942,7 +1995,8 @@ def test_rehearsal_lane_rehearse_runs_the_declared_stages_and_reads_the_change_f
         f"namespace {rehearsal}",
         *[step for kind, name in copied for step in (f"read {kind}/{name} of {live}", f"create in {rehearsal}")],
         f"service account of {rehearsal}", f"pull secret of {rehearsal}",
-        f"read networkpolicy/rehearsal-default-deny-egress of {live}", f"apply in {rehearsal}",
+        f"read networkpolicy/rehearsal-default-deny-egress of {live}",
+        f"service test-gateway of {live}?", f"apply in {rehearsal}",
         f"emptiness of {rehearsal}",
         f"workloads of {live}",
         "airgap:load asked", f"airgap:load ran in {rehearsal} at {short}",
@@ -1962,10 +2016,41 @@ def test_rehearsal_lane_rehearse_runs_the_declared_stages_and_reads_the_change_f
     written = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()]
     assert {item["namespace"] for item in written} == {rehearsal}
     assert [item["document"]["metadata"] for item in written[:4]] == [{"name": name} for _, name in copied]
+    assert written[4]["document"]["items"][0] == {
+        "apiVersion": "v1", "kind": "Service", "metadata": {"name": "test-gateway"},
+        "spec": {"type": "ExternalName", "externalName": f"test-gateway.{live}.svc.cluster.local"}}
     assert not (state / "private").exists()
     for item in state.rglob("*"):
         if item.is_file() and ".git" not in item.parts and item.suffix != ".tar":
             assert canary.encode() not in item.read_bytes(), item
+    # The verdicts the run observed are in its log, its evidence and the job summary alike.
+    proved = [
+        "control: an undeclared airgap:load from the gap workspace was refused by the stage guard (exit 1)",
+        (f"rehearse-check: REHEARSE READY namespace={rehearsal} registry=kind-registry:5000 context=kind-rehearsal "
+         "qdrant_release=qdrant app_release=mainframe-rag"),
+        f"declared rehearsal: airgap:load and airgap:deploy of {sha} into {rehearsal} succeeded",
+        (f"rehearsal namespace {rehearsal}, read inside the running agent pod: "
+         f"marker: the agent serves OpenAPI version {version}"),
+        f"installed namespace {live}, read inside the running agent pod: marker: the agent serves OpenAPI version 0.1.0",
+        f"installed namespace {live}: installed release unchanged: 2 workloads and pods",
+    ]
+    assert (evidence / "proved.txt").read_text().splitlines()[-len(proved):] == proved
+    assert (cluster / "summary").read_text().splitlines() == [f"- gap rehearsal proved: {line}" for line in proved]
+    assert [line for line in proc.stdout.splitlines() if line.startswith("gap rehearsal proved: ")] == [
+        f"gap rehearsal proved: {line}" for line in proved]
+
+    # The shared-gateway layout names no per-operation URL: the tooling's own fallback gives the
+    # same endpoints, so the same objects and the same alias. A bare host that is no Service of
+    # the installed namespace gets no alias.
+    (installed / "airgap.env").write_text(layouts["shared-gateway"], encoding="utf-8")
+    proc, cluster = rehearse("shared")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _lane_calls(cluster)[1:13] == _lane_calls(tmp_path / "green")[1:13]
+    proc, cluster = rehearse("elsewhere", services=[])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    applied = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()][4]["document"]
+    assert [item["kind"] for item in applied["items"]] == ["NetworkPolicy"]
+    (installed / "airgap.env").write_text(layouts["gap-rehearsal"], encoding="utf-8")
 
     # Each of these stops the lane, and the stopped lane leaves no Secret copy behind either.
     for name, changes, message, last in (
@@ -1982,6 +2067,69 @@ def test_rehearsal_lane_rehearse_runs_the_declared_stages_and_reads_the_change_f
         assert calls[-2:] == [last, f"state of {rehearsal}"], (name, calls)
         assert not (state / "private").exists(), name
     assert "airgap:load ran" not in " ".join(calls)  # an occupied namespace is never loaded into
+
+
+_FAKE_SKOPEO = """#!/bin/sh
+set -eu
+[ "$1 $2" = "copy --quiet" ] && [ "$#" -eq 4 ]
+printf '["export", "%s"]\\n' "$3" >> "$FAKE_CLUSTER/calls.log"
+role=${3#docker-daemon:gap-rehearsal/}
+cp "$FAKE_BUILT/${role%%:*}.tar" "${4#oci-archive:}"
+"""
+
+
+def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and_compares_it(
+    tmp_path: Path, keypairs: dict[str, Path]
+):
+    """The factory build and the image export are stood in for (a recorded build, an archive
+    the test made); the checkout, the build's inputs, the comparison and the verdicts are the lane's."""
+    _, base_tar, installed = _lane_release(tmp_path, keypairs)
+    state = tmp_path / "state"
+    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])}
+    prepared = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
+    sha = values["FORK_SHA"]
+    inputs, tools, built = tmp_path / "inputs", tmp_path / "tools", tmp_path / "built"
+    for directory in (inputs / "wheelhouse", inputs / "bm25-weights", tools, built):
+        directory.mkdir(parents=True)
+    (tools / "skopeo").write_text(_FAKE_SKOPEO, encoding="utf-8")
+    (tools / "skopeo").chmod(0o755)
+    run_env = {**env, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_CLUSTER": str(tmp_path), "FAKE_BUILT": str(built),
+               "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    for role in ("agent", "ingest"):
+        _factory_image(built / f"{role}.tar", state / "fork", sha, role)
+
+    proc = _lane("differential", str(state), str(inputs / "wheelhouse"), sys.executable, env=run_env)
+    assert proc.returncode == 1 and "does not hold the build's wheelhouse and bm25-weights" in proc.stderr
+    proc = _lane("differential", str(state), str(inputs), sys.executable, env=run_env)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = [json.loads(line) for line in (tmp_path / "calls.log").read_text().splitlines()]
+    assert calls == [step for role in ("agent", "ingest") for step in (
+        ["build", sha, (f"artifacts:image ROLE={role} IMAGE_NAME=gap-rehearsal/{role} IMAGE_TAG={sha} "
+                        f"BUNDLE_DIR={inputs} PY={sys.executable}")],
+        ["export", f"docker-daemon:gap-rehearsal/{role}:{sha}"])]
+    # The build ran in a clean checkout of the tagged commit, not in either workspace.
+    assert _git(state / "factory", "status", "--porcelain").stdout == ""
+    evidence = state / "evidence"
+    proved = (evidence / "proved.txt").read_text().splitlines()[-2:]
+    for role, line in zip(("agent", "ingest"), proved, strict=True):
+        report = json.loads((evidence / f"differential-{role}.json").read_text())
+        assert (report["equal"], report["differences"], report["shown"]) == (True, 0, [])
+        assert line.startswith(f"{role} image of {sha}, layer-replaced against a factory build: differential: equal over ")
+    assert (tmp_path / "summary").read_text().splitlines() == [f"- gap rehearsal proved: {line}" for line in proved]
+    assert not list(state.glob("factory-*.tar"))
+
+    # A factory build of another tree is a red lane that names the file, and proves nothing.
+    shutil.rmtree(state / "factory")
+    _factory_image(built / "agent.tar", state / "fork", values["BASE_SHA"])
+    proc = _lane("differential", str(state), str(inputs), sys.executable, env=run_env)
+    assert proc.returncode == 1
+    assert f"layer 2: app/{_AGENT_APP}: size, sha256 differ" in proc.stderr
+    assert "differs from the factory build in 1 place(s)" in proc.stderr
+    assert json.loads((evidence / "differential-agent.json").read_text())["equal"] is False
+    assert (evidence / "proved.txt").read_text().splitlines()[-2:] == proved
 
 
 def test_rehearsal_lane_stops_before_packing_when_the_agent_has_no_single_version_line(
@@ -2080,28 +2228,31 @@ def test_rehearsal_lane_refusal_checks_follow_the_release_tools_own_lines():
         with pytest.raises(checks.CheckFailed, match=message):
             checks.classify_layer(allowlist.classify_paths(paths).to_dict(), _AGENT_APP)
 
-    checks.expect_refusal(201, f"FAIL: {checks.STAGE_GUARD_REFUSAL} — export ...", checks.STAGE_GUARD_REFUSAL, None)
+    guard = checks.refusal_line("stage-guard", None)
+    assert guard == checks.STAGE_GUARD_REFUSAL
+    checks.expect_refusal(201, f"FAIL: {guard} — export ...", guard, None)
     for rc, log, forbid, message in (
-        (0, checks.STAGE_GUARD_REFUSAL, None, "it must be refused"),
+        (0, guard, None, "it must be refused"),
         (1, "FAIL: skopeo is not installed", None, "not with the expected refusal"),
-        (1, f"{checks.STAGE_GUARD_REFUSAL}\nVERIFIED x y", "VERIFIED", "still printed its success line"),
+        (1, f"{guard}\nVERIFIED x y", "VERIFIED", "still printed its success line"),
     ):
         with pytest.raises(checks.CheckFailed, match=message):
-            checks.expect_refusal(rc, log, checks.STAGE_GUARD_REFUSAL, forbid)
+            checks.expect_refusal(rc, log, guard, forbid)
+    # A control that was given nothing to wait for has shown nothing.
+    for nothing in ("", " \n"):
+        with pytest.raises(checks.CheckFailed, match="no refusal line was given"):
+            checks.expect_refusal(1, "any failure at all", nothing, None)
+    # The layer control waits for the whole line, with the archive it changed.
+    layer = checks.refusal_line("layer-digest", "app-agent-abc.tar")
+    assert layer == "STOP: OCI image archive app-agent-abc.tar failed structural or digest verification"
+    checks.expect_refusal(1, layer + "\n", layer, "VERIFIED")
+    with pytest.raises(checks.CheckFailed, match="not with the expected refusal"):
+        checks.expect_refusal(1, layer.replace("app-agent-", "app-ingest-"), layer, "VERIFIED")
+    for name, archive in (("layer-digest", None), ("layer-digest", ""), ("stage-guard", "x.tar"), ("other", None)):
+        with pytest.raises(checks.CheckFailed, match="no such refusal line"):
+            checks.refusal_line(name, archive)
 
 
-_LANE_ENV = """\
-# operator settings
-NAMESPACE=rag-kind-0123456789ab
-INTERNAL_REGISTRY="kind-registry:5000"
-EMBED_BASE_URL=https://test-gateway:4000/v1
-LLM_BASE_URL=https://test-gateway:4000/v1
-RERANK_BASE_URL=https://rerank.platform.example:8443/v1
-GATEWAY_API_KEY_SECRET=test-gateway-keys
-GATEWAY_CA_CONFIGMAP=test-gateway-ca
-PULL_SECRET=rehearsal-pull
-PULL_SECRET=rehearsal-pull
-"""
 _INSTALLED_POLICY = {
     "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
     "metadata": {"name": "rehearsal-default-deny-egress", "namespace": "rag-kind-0123456789ab", "uid": "u-1"},
@@ -2116,16 +2267,43 @@ _INSTALLED_POLICY = {
 }
 
 
+def test_rehearsal_lane_settings_are_the_workspaces_own_resolution(tmp_path: Path):
+    """The lane reads a workspace's settings through that workspace's common.sh, so the Kind
+    job's airgap.env (the example file with its commented, empty lines) means what it means to
+    the deploy; the records it gets back are read exactly."""
+    checks = gi.rehearsal_checks()
+    assert checks.settings_values(b"NAMESPACE=a\0EMBED_BASE_URL=https://h/v1?x=1 # not a comment\0PULL_SECRET=\0") == {
+        "NAMESPACE": "a", "EMBED_BASE_URL": "https://h/v1?x=1 # not a comment", "PULL_SECRET": ""}
+    for cut in (b"", b"NAMESPACE=a", b"NAMESPACE\0", b"=a\0"):
+        with pytest.raises(checks.CheckFailed, match="resolved settings"):
+            checks.settings_values(cut)
+    with pytest.raises(checks.CheckFailed, match="IMAGE_SHA was not resolved"):
+        checks.setting({"NAMESPACE": "a"}, "IMAGE_SHA")
+
+    # An empty optional URL, a platform host name, an address and a value no URL reader accepts
+    # are the deploy's to judge: none is refused here and none gets an alias.
+    assert checks.gateway_hosts({
+        "EMBED_BASE_URL": "https://test-gateway:4000/v1", "LLM_BASE_URL": "", "GATEWAY_BASE_URL": "# a comment",
+        "RERANK_BASE_URL": "https://rerank.platform.example:8443/v1", "CONTEXT_LLM_BASE_URL": "http://[::1]:8000/v1",
+    }) == ["test-gateway"]
+    assert checks.gateway_hosts({"EMBED_BASE_URL": "https://Bad_Host:4000/v1", "LLM_BASE_URL": "http://[::1"}) == []
+    assert checks.gateway_hosts({}) == []
+    named = {"GATEWAY_API_KEY_SECRET": "test-gateway-keys", "PULL_SECRET": "rehearsal-pull",
+             "GATEWAY_CA_CONFIGMAP": "test-gateway-ca"}
+    assert checks.stand_in_objects({**named, "OTEL_BUNDLED": "1"}) == [
+        ("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca"),
+        ("secret", "openobserve-credentials")]
+    # Tracing not bundled, no pull secret: the deploy reads neither, so neither is copied.
+    assert checks.stand_in_objects({**named, "PULL_SECRET": "", "OTEL_BUNDLED": "0"}) == [
+        ("secret", "test-gateway-keys"), ("configmap", "test-gateway-ca")]
+
+
 def test_rehearsal_namespace_gets_the_platforms_objects_and_no_workload():
     """What the lane creates before rehearse-check is of kinds that check does not count, and
     leaves the rehearsal namespace behind the installed namespace's egress boundary."""
     checks = gi.rehearsal_checks()
-    env = checks.env_values(_LANE_ENV)
-    assert env["INTERNAL_REGISTRY"] == "kind-registry:5000"
-    assert checks.stand_in_objects(env) == [
-        ("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca")]
 
-    listed = checks.stand_in_manifests(env, "rag-kind-0123456789ab", _INSTALLED_POLICY)
+    listed = checks.stand_in_manifests(["test-gateway"], "rag-kind-0123456789ab", _INSTALLED_POLICY)
 
     kinds = [item["kind"] for item in listed["items"]]
     assert kinds == ["Service", "NetworkPolicy"]
@@ -2155,13 +2333,13 @@ def test_rehearsal_namespace_gets_the_platforms_objects_and_no_workload():
          "allows every destination"),
     ):
         with pytest.raises(checks.CheckFailed, match=message):
-            checks.stand_in_manifests(env, "rag-kind-0123456789ab", broken)
+            checks.stand_in_manifests(["test-gateway"], "rag-kind-0123456789ab", broken)
     with pytest.raises(checks.CheckFailed, match="not a namespace name"):
-        checks.stand_in_manifests(env, "Not_A_Namespace", _INSTALLED_POLICY)
-    with pytest.raises(checks.CheckFailed, match="GATEWAY_API_KEY_SECRET is not an object name"):
-        checks.stand_in_objects({"GATEWAY_API_KEY_SECRET": "keys; rm -rf /"})
-    with pytest.raises(checks.CheckFailed, match="EMBED_BASE_URL names a host that is not a Service name"):
-        checks.gateway_hosts({"EMBED_BASE_URL": "https://Bad_Host:4000/v1"})
+        checks.stand_in_manifests([], "Not_A_Namespace", _INSTALLED_POLICY)
+    with pytest.raises(checks.CheckFailed, match="not a Service name"):
+        checks.stand_in_manifests(["a.b"], "rag-kind-0123456789ab", _INSTALLED_POLICY)
+    assert [i["kind"] for i in checks.stand_in_manifests([], "rag-kind-0123456789ab", _INSTALLED_POLICY)["items"]] == [
+        "NetworkPolicy"]
 
     secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "data": {"api-key": "c2VjcmV0"},
               "metadata": {"name": "test-gateway-keys", "namespace": "rag-kind-0123456789ab", "uid": "u-2",

@@ -415,11 +415,19 @@ guard refuses gap fields on an `origin: upstream` MANIFEST.
 [`scripts/ci/gap_rehearsal.sh`](../../scripts/ci/gap_rehearsal.sh) on the
 lane's own cluster. The upstream bundle that job has already bootstrapped and
 deployed is the installed release. The lane adds what a site adds: a fork, a
-key, a second namespace and the declarations. Every release step is this
-runbook's command, unchanged.
+key, a second namespace and the declarations. The release steps it runs are
+this runbook's commands; what it does not run as written is listed at the end
+of this section.
 
-**Status: the lane exists and no run of it has been seen. Its job may fail
-without failing the workflow until a green run is recorded here.**
+**Status: no green run. One dispatched run verified the bundle and saw all
+three refusals, then stopped in `rehearse` on a defect of the lane itself (it
+read `airgap.env` with its own parser); no run has reached `rehearse-check`,
+the load, the deploy, either served version or the differential. The job may
+fail without failing the workflow, so a green workflow says nothing about
+this lane. A recorded green run cites the `kind-gap-rehearsal` job's own
+conclusion and its `gap rehearsal proved:` lines, which the lane prints only
+after it observed each fact, to the step log, the job summary and
+`proved.txt` in the evidence artifact.**
 
 1. `prepare`, behind the egress boundary, with no cluster or registry
    access.
@@ -436,20 +444,28 @@ without failing the workflow until a green run is recorded here.**
      `verify` with `--remote`, and `bootstrap.sh` with both anchors into a
      second workspace.
 2. `rehearse`, behind the boundary. The second workspace's `airgap.env` is
-   the installed one with its own `NAMESPACE` and `IMAGE_SHA`. Before
-   `rehearse-check` the rehearsal namespace receives only kinds that check
-   does not count: copies of the platform's objects (the gateway key Secret,
-   the CA ConfigMap, the pull Secret, the OpenObserve credentials), one
-   ExternalName Service per model endpoint named by a bare Service name,
-   pointing at the installed namespace's gateway stand-in under the same TLS
-   name, and the installed namespace's default-deny egress policy with that
-   namespace added as a peer. Then `rehearse-check`, the two declarations,
+   the installed file followed by its own `NAMESPACE` and `IMAGE_SHA`. The
+   lane parses neither file: it asks each workspace's own `common.sh` for
+   the settings its stages resolve (shell quoting and comments,
+   `GATEWAY_BASE_URL` fallbacks, defaults, whether tracing is bundled).
+   Before `rehearse-check` the rehearsal namespace receives only kinds that
+   check does not count: copies of the operator-created objects the deploy
+   reads by name (the gateway key Secret, the CA ConfigMap, the pull Secret
+   when one is set, the OpenObserve credentials when tracing is bundled), one
+   ExternalName Service for each resolved model endpoint whose host is a
+   Service of the installed namespace (its gateway stand-in, under the same
+   TLS name), and the installed namespace's default-deny egress policy with
+   that namespace added as a peer. Then `rehearse-check`, the two declarations,
    `airgap:load` and `airgap:deploy`. Ingest and smoke are not run there.
    The lane reads `/openapi.json` inside the agent pod of each namespace:
    - the rehearsal namespace serves this run's version;
    - the installed namespace still serves its own;
    - the installed namespace's Deployments and StatefulSets (generation) and
      Pods (identity, running image ids) are what they were before the load.
+     That comparison does not see container restarts, ConfigMaps, Secrets,
+     Services or volume contents, and the load pushes the fixed-tag
+     third-party images again to the same registry path (`rehearse-check`
+     requires their digests unchanged).
 3. `differential`, a connected build host step, so outside the boundary;
    its interpreter, base images and build inputs are fetched before the
    boundary closes. Both app images are built from a clean checkout of the
@@ -471,19 +487,25 @@ without failing the workflow until a green run is recorded here.**
   extended header records and content hash;
 - the changed file present with the tagged commit's content hash.
 
-Not compared: entry times, compression and blob digests. One exception, by
-name: the content hash of `__pycache__/*.pyc` entries outside the two tree
-layers (their number is in the evidence). Two factory builds of one tree
-already differ there: the signed 1335a9f7 and 5bdf0ece bundles, built from
-identical locks and Containerfiles, differ in 2,588 of the 7,537 entries of
-the dependency install layer, all of them bytecode of equal size, and
-otherwise only in `etc/shadow`, where the `rag` account's last-change
+Not compared: entry times, the order of entries in a layer, compression and
+blob digests. One exception, by name: in a `__pycache__/*.pyc` file outside
+the two tree layers whose header says it validates by its source's time
+(flags word 0), the four bytes that record that time (header bytes 8-11) are
+left out; the magic number, the flags, the source size and all compiled code
+are compared, a hash-validated file is compared whole, and the number of
+files that are equal only apart from those bytes is in the evidence. Two
+factory builds of one tree already differ there: the signed 1335a9f7 and
+5bdf0ece bundles, built from identical locks and Containerfiles, differ in
+2,588 of the 7,537 entries of the dependency install layer of each app
+image; with this reader all 2,588 are equal apart from those four bytes and
+none differs in anything else. Otherwise the two builds differ only in
+`etc/shadow`, where the `rag` account's last-change
 field is the build day (three signed bundles built on three days differ in
 that field and nothing else of the file). `etc/shadow` is compared, so a
-run whose two builds fall on different UTC days fails there; rerun it. **That exception is narrower than "identical root
-filesystem" and is not yet an approved reading of the required differential:
-until it is, a green run does not by itself discharge the requirement
-below.**
+run whose two builds fall on different UTC days fails there; rerun it.
+**Whether a recorded source time counts among the timestamps the required
+differential leaves out is not yet an approved reading: until it is, a green
+run does not by itself discharge the requirement below.**
 
 Controls, each of which must be refused:
 
@@ -492,9 +514,11 @@ Controls, each of which must be refused:
 - `verify` on a copy of the signed bundle in which one content byte of the
   agent archive's replaced `src/` layer is changed, with `SHA256SUMS`
   recomputed and signed again by the same key, so the signature and member
-  hashes hold: `OCI image archive … failed structural or digest
-  verification`. The copy is read back first; that layer blob is its only
-  defect.
+  hashes hold: the whole line `STOP: OCI image archive app-agent-<sha>.tar
+  failed structural or digest verification`. The copy is read back first;
+  that layer blob is its only defect. An archive that is consistent in
+  itself but is not the rebuild from the tagged commit is refused by another
+  check, which unit tests cover and this lane does not.
 - `airgap:load` from the second workspace with no declaration: a failed
   stage with the stage guard's refusal line. `load.sh` runs that guard
   before its first push; the lane does not inspect the registry.
@@ -506,13 +530,20 @@ and counts only.
 
 What the lane does not show: the bastion's session separation (the runner
 holds registry and cluster credentials; only the pack process does not name
-them), Vault signing, a replaced `scripts/` layer, ingest or the go-live
+them, and its session directory is an empty one the lane made), Vault
+signing, a replaced `scripts/` layer, the ingest image running (its replaced
+layer is pushed and compared, never pulled by a node), ingest or the go-live
 checks in the rehearsal namespace, promotion, and anything OpenShift or the
-site registry adds.
+site registry adds. Not run as this runbook writes them: the rehearsal
+namespace's egress policy comes from the installed lane's policy, not from
+the `rehearsal-egress` template and `render-role`; the stages run as
+`airgap:load` and `airgap:deploy`, not as one `airgap:pipeline`; and `pack`
+runs with `--signed-label ephemeral --require-rsa-3072` and the lane's own
+`--session-dir`.
 
 ## Not yet in the pipeline
 
-- For layer replacement: no run of the [Kind rehearsal lane](#kind-rehearsal-lane-and-factory-differential)
+- For layer replacement: no green run of the [Kind rehearsal lane](#kind-rehearsal-lane-and-factory-differential)
   is recorded. It takes a replaced layer through `load.sh` and a deploy and
   compares it with a factory build of the same tree; until then the registry
   round trip has run only by hand with `load.sh`'s skopeo commands. A
