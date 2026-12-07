@@ -348,6 +348,18 @@ zosRead:
       cpu: 500m
       memory: 512Mi
 
+# Tool-directed research (ADR-0017 D10); see docs/deploy.md (Tool-directed research).
+# Off: nothing renders. enabled sets the agent's mode switch and tools its tool
+# list. With Open WebUI on, the docs Pipe lists its tool-research entry only when
+# a listed tool is also registered by its source (dataset_read in
+# zosRead.enabledTools). Refused at render: a tool without enabled, a name
+# outside the catalogue, dataset_read without zosRead.enabled (its approved-roles
+# and caller-path guards, Pipe secret and audit tag are the z/OS read's).
+toolResearch:
+  enabled: false
+  # One name per tool switched on. Catalogue: dataset_read.
+  tools: []
+
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.
 storage:

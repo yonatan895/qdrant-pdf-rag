@@ -34,6 +34,7 @@ try:
         require_no_retired_keys,
         require_one_follow_up_mode,
         team_tools_config,
+        tool_research_config,
         validate_model_config,
         yaml_json_string,
         zos_read_config,
@@ -60,6 +61,7 @@ except ModuleNotFoundError:
         require_no_retired_keys,
         require_one_follow_up_mode,
         team_tools_config,
+        tool_research_config,
         validate_model_config,
         yaml_json_string,
         zos_read_config,
@@ -284,6 +286,12 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # ADR-0012 z/OS reads, default off; the owner also holds the ADR's deploy refusals.
     try:
         zos_read = zos_read_config(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
+    # ADR-0017 tool-directed research, default off; after the z/OS owner, whose guards it needs.
+    try:
+        tool_research = tool_research_config(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -524,6 +532,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         "openwebui": openwebui if openwebui else {"enabled": False},
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
+        **({"toolResearch": tool_research} if tool_research else {}),
         "route": {
             "enabled": agent_route,
             "timeoutSeconds": 300,

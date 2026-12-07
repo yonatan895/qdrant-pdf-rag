@@ -130,6 +130,7 @@ ZOS_INPUT = {
     "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
     "ZOS_FTP_PORT": "21", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
     "ZOS_FTP_ENCODING": "latin-1",
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
     **{f"ZOS_BRIDGE_{res}_{kind}": ("1" if res == "CPU" else "1Gi") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
 }
 

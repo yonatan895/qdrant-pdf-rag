@@ -721,6 +721,20 @@
         "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the bridge container." }
       }
     },
+    "toolResearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Tool-directed research for the Docs chat (ADR-0017); default off.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "One name per tool switched on; the chart refuses a name outside its catalogue.",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        }
+      }
+    },
     "storage": {
       "type": "object",
       "additionalProperties": false,

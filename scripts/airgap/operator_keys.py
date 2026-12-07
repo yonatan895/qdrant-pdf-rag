@@ -120,6 +120,7 @@ _SEC_OWUI = "Open WebUI docs front end (ADR-0007, default ON)"
 _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
 _SEC_TEAM_GITLAB = "Team tools: GitLab gateway (ADR-0014)"
 _SEC_ZOS = "Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, default OFF)"
+_SEC_TOOL_RESEARCH = "Tool-directed research for the Docs chat (ADR-0017, default OFF)"
 _SEC_AGENT_EXTRAS = "Prod agent extras"
 _SEC_INGEST = "Optional ingest (sh scripts/tools/run-task.sh airgap:ingest)"
 _SEC_POLICY = "Collection distribution policy"
@@ -148,6 +149,7 @@ SECTIONS: tuple[str, ...] = (
     _SEC_TEAM,
     _SEC_TEAM_GITLAB,
     _SEC_ZOS,
+    _SEC_TOOL_RESEARCH,
     _SEC_AGENT_EXTRAS,
     _SEC_INGEST,
     _SEC_POLICY,
@@ -1057,6 +1059,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_BRIDGE_MEMORY_LIMIT", _SEC_ZOS, "str", "512Mi",
         "Site sizing override for the bridge container memory limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.memory",
+    ),
+
+    # --- Tool-directed research (default OFF) ---
+    OperatorKey(
+        "TOOL_RESEARCH_ENABLED", _SEC_TOOL_RESEARCH, "bool", False,
+        "Tool-directed research (ADR-0017): the agent's mode switch; with a tool listed, the docs Pipe's entry.",
+        _EX_CHART, helm_path="toolResearch.enabled",
+        chart_env=("TOOL_RESEARCH_ENABLED", "RAG_TOOL_RESEARCH"),
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
+        "Comma-separated tool switches for the mode, a subset of dataset_read (ADR-0017 D10).",
+        _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
     ),
 
     # --- Prod agent extras ---

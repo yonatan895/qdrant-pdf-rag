@@ -4419,3 +4419,60 @@ def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
     assert "openshift-service-ca.crt" in calls
     assert "Namespace service CA readable (PEM bundle)" in validated.stdout
     _assert_validate_left_no_trace(tree)
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+def _deployment_env(tree, name, container):
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    doc = next(d for d in yaml.safe_load_all(rendered)
+               if d and d["kind"] == "Deployment" and d["metadata"]["name"] == name)
+    containers = doc["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in next(c for c in containers if c["name"] == container)["env"]}
+
+
+def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
+    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false")):
+        assert r.returncode == 0, r.stderr
+        assert "ool research" not in r.stdout + r.stderr
+        assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+        assert "toolResearch" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+
+
+def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tree):
+    """One selection sets the agent's mode and tool list and the docs Pipe's entry switch;
+    the next ordinary deploy without it renders neither."""
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert "==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in r.stdout
+    agent = _deployment_env(tree, "rag-agent", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+    values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
+    assert values["toolResearch"] == {"enabled": True, "tools": ["dataset_read"]}
+    _assert_token_never_shown(tree, r)
+    off = _zos_deploy(tree)
+    assert off.returncode == 0, off.stderr
+    assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "ool research" not in off.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    ({"TOOL_RESEARCH_TOOLS": "zq_write"}, "TOOL_RESEARCH_TOOLS must be a subset of dataset_read"),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED must be true/false"),
+    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+])
+def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, message):
+    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree) and "zq_write" not in r.stderr
+    # The next ordinary deploy after the refusal is accepted.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)

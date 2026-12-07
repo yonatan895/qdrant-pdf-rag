@@ -137,7 +137,7 @@ OPERATOR_BOOL_KEYS = (
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
-    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED",
+    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -959,6 +959,32 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
+# Tool-directed research (ADR-0017 D10). The closed list is the agent's
+# config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue; a test pins the three.
+TOOL_RESEARCH_TOOLS = ("dataset_read",)
+
+
+def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `toolResearch` values, or None while the mode is off (off writes nothing).
+    ADR-0017 D10 refuses a tool switch without the mode switch or without its render guards
+    (D4); dataset_read's guards are the z/OS read's, which `zos_read_config` owns, so call
+    that owner first. A name outside the closed list is refused whatever the switch says."""
+    enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
+    tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
+    if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
+        raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
+                         "(ADR-0017 D3); tool names are not shown")
+    if tools and not enabled:
+        raise ValueError("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the "
+                         "mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+    if "dataset_read" in tools and not parse_strict_bool(
+            "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
+                         "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
+                         "or remove dataset_read from TOOL_RESEARCH_TOOLS")
+    return {"enabled": True, "tools": tools} if enabled else None
+
+
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
     require_no_retired_keys(values)
     for name in OPERATOR_BOOL_KEYS:
@@ -1322,6 +1348,7 @@ def main(argv: list[str] | None = None) -> int:
         openwebui_config(os.environ)
         team_tools_config(os.environ)
         zos_read_config(os.environ)
+        tool_research_config(os.environ)
         validate_model_config(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

@@ -2754,3 +2754,35 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
     r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))
     assert r.returncode == 0, r.stderr
     assert "stand-in CA" not in r.stdout
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+def test_validate_reports_tool_research_only_while_on(tree):
+    """Off, the summary has no new line; on, it names the switch and the listed tools."""
+    for off in (_run(tree, {}), _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")):
+        assert off.returncode == 0, off.stderr
+        assert "ool research" not in off.stdout + off.stderr
+    on = _zos_validate(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert on.returncode == 0, on.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in on.stdout
+    alone = _run(tree, {"TOOL_RESEARCH_ENABLED": "true"})
+    assert alone.returncode == 0, alone.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"}, "TOOL_RESEARCH_TOOLS must be a subset of dataset_read"),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
+    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+])
+def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "zq_write" not in r.stderr

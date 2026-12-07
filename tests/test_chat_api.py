@@ -1564,6 +1564,68 @@ def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(
     assert audit["audit_tag"] == expected and audit["targets"] == [_MEMBER]
 
 
+def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
+    tools, monkeypatch, caplog
+):
+    """ADR-0017 D4, D10, producer to consumer: the docs Pipe's tool-research entry asks for
+    the mode with the Pipe-held secret and the audit tag; the agent runs step 0 and one
+    model-named read; the Pipe shows the agent's ledger first and the observation banner.
+    The same entry against an agent with the mode off is the Pipe's fixed text and no read."""
+    import logging
+
+    import httpx
+
+    from tests.test_openwebui_docs_pipe import run_pipe
+
+    key, user = "site-audit-key-0123456789abcdefghij", {
+        "id": "3f2b8c1e-7a4d-4e9b-a6c5-0d1e2f3a4b5c", "name": "Dana Sentinel-Name",
+        "email": "dana.sentinel@corp.invalid"}
+    for name, value in (("RAG_TOOL_RESEARCH", "true"), ("RAG_ZOS_AUDIT_TAG", "true"),
+                        ("RAG_ZOS_AUDIT_KEY", key), ("RAG_ZOS_PIPE_SECRET", _PIPE_SECRET)):
+        monkeypatch.setenv(name, value)
+    seen: list[httpx.Request] = []
+
+    def forward(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        headers = {k: v for k, v in request.headers.items()
+                   if k not in ("host", "content-length", "accept-encoding", "connection")}
+        res = tools.post(request.url.path, content=request.content, headers=headers)
+        return httpx.Response(res.status_code, content=res.content,
+                              headers={"content-type": res.headers["content-type"]})
+
+    def ask() -> tuple[str, list[dict]]:
+        return run_pipe(None, transport=httpx.MockTransport(forward), user=user,
+                        messages=[{"role": "user", "content": _ZOS_QUESTION}],
+                        body_extra={"model": "mainframe_rag_docs.tool_research"})
+
+    tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        content, events = ask()
+    (request,) = seen
+    assert json.loads(request.content) == {
+        "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
+        "reasoning_depth": "standard", "tool_research": True}
+    assert request.headers["x-zos-pipe-secret"] == _PIPE_SECRET
+    assert request.headers["x-zos-audit-tag"] == _PIPE_TAG
+    assert _retrs(tools) == ["RETR 'SYS1.PARMLIB'(IEASYS00)", "RETR 'BIG.DATA.SET'"]
+    assert content.startswith(
+        f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n\nFollow the")
+    assert [(a["step"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
+        (0, _PIPE_TAG), (1, _PIPE_TAG)]
+    (final,) = [e["data"]["description"] for e in events
+                if e["type"] == "status" and e["data"]["done"]]
+    assert final.endswith("Includes a z/OS observation — live text, not a manual citation")
+    assert "Answer reference" not in content and tools.feedback.records == []
+    for identity in (*user.values(), key, _PIPE_SECRET):
+        assert identity not in caplog.text
+
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
+    refused, events = ask()
+    assert refused == ("Tool research is not available in this deployment. "
+                       "Choose another Rosetta model and retry.")
+    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+
+
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])
 def test_zos_audit_tag_authorizes_nothing(zos, monkeypatch, route, caplog):
     """ADR-0012 D3(d), D3(e): the tag is logged, never compared or trusted. A missing or
