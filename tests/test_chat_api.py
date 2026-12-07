@@ -2657,6 +2657,35 @@ def test_tool_research_searches_add_no_more_excerpts_than_research_mode_would_pa
     assert _QUERY_CANARY not in text + json.dumps(final) + caplog.text
 
 
+def test_tool_research_neighbours_from_expansion_take_no_room_from_the_searches(
+    searching, monkeypatch,
+):
+    """Neighbour expansion runs before the stage, research mode's stage before expansion: the
+    neighbours it appended reach the stage as neighbours and are not counted under the cap."""
+    from mainframe_rag.agent import answer_expand
+    from mainframe_rag.retrieve.query import NeighbourHit
+
+    async def expand(reader, settings, hits, **scope):
+        near = [NeighbourHit(**agent_hit(text=f"Neighbour text {index}.", page_label=f"7-{index}",
+                                         chunk_id=f"near{index}").model_dump(),
+                             neighbour_of=hits[0].chunk_id) for index in range(3)]
+        return [*hits, *near], answer_expand.ExpandOutcome("expanded", added=3, expanded=1)
+
+    monkeypatch.setattr(answer_expand, "expand_hits", expand)
+    monkeypatch.setattr(app_mod.settings, "research_max_packed_excerpts", 3)
+    searching.mock_search.by_query["follow-up query 1"] = [
+        agent_hit(text=f"Reason code 2{index}.", page_label=f"5-{index}", chunk_id=f"new{index}")
+        for index in range(3)]
+    searching.plan(_search_ask("follow-up query 1"), '{"done": true}')
+    text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
+    # One retrieved hit and a cap of three leave room for two, whatever expansion appended.
+    assert [hit["chunk_id"] for hit in final["hits"]] == [
+        "abc123", "near0", "near1", "near2", "new0", "new1"]
+    assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 3, 2, 2)}\n\nFollow the")
+    assert final["tool_research"] == {
+        "stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
+
+
 def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first_round_one(
     searching, caplog,
 ):

@@ -140,16 +140,14 @@
      GitLab at most 2. A refused or failed call counts.
    - *Manuals searches:* counted apart from source calls: at most 3 with the
      first retrieval included, so 2 model-written ones (ADR-0013 D4, kept).
-     **Decided 2026-12-07 (maintainer):** a model-written search also keeps
-     ADR-0013 D4's evidence rule. Its new hits are appended up to that
-     record's packed-excerpt cap, read from the same Setting; a search asked
-     for once the cap is reached is refused and ends the loop; and a search
-     that adds no new hit ends the loop. Each of the two stops carries
-     ADR-0013's own label. The cap counts retrieved hits only, because this
-     stage runs after neighbour expansion and ADR-0013's before it, so a
-     turn's searches add as many hits in either mode. *Alternative
-     considered:* no cap and a loop that goes on after a search that found
-     nothing new, as first built.
+     **Decided 2026-12-07 (maintainer):** a model-written search matches
+     research mode here: its new hits are appended up to ADR-0013 D4's
+     packed-excerpt cap, and a search that adds no new hit ends the loop.
+     *The build's reading, pending the maintainer's approval:* the cap is
+     ADR-0013's own Setting and counts retrieved hits only, because this
+     stage runs after neighbour expansion and ADR-0013's before it; a search
+     asked for once the cap is reached is refused and ends the loop, and the
+     cap holds back no read. Both stops carry ADR-0013's labels.
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -170,16 +168,10 @@
      the request and the shared quota, so a finished result is kept. Start-up refuses the mode unless
      `stage budget + the largest enabled tool timeout + the answer reserve < operation deadline`
      (D6).
-     **Decided 2026-12-07 (maintainer):** the answer reserve is a second
-     bound on that wait, and for a search it gives a third outcome beside
-     finishing and failing. A search still running when the answer's
-     reserved time starts is no longer awaited: the turn is answered from the
-     evidence held, the ledger states that the search did not finish, and
-     the request is not a `502`. The stage budget alone still never abandons
-     a search, and a failed search stays the fixed `502`. *Alternative
-     considered:* ADR-0013 D4's outcome, where only the search's own timeouts
-     and the deadline bound the wait and an answer that runs out of time is
-     the `504`.
+     **Decided 2026-12-07 (maintainer):** a search has a third outcome. One
+     still running when the answer's reserved time starts is no longer
+     awaited: the turn is answered from the evidence held, the ledger states
+     that the search did not finish, and the request is not a `502`.
    - *Stop rule:* the loop ends on `done`, on any bound, on a malformed
      reply, on an action that fails validation (D3), on a repeated action
      (same tool and arguments), or on a failed planning call. It then makes
@@ -546,7 +538,8 @@ the maintainer decided all of them as recommended. Each recommendation is
 the decision, with no change of substance, and sits in the decision it
 belongs to. No open point remains.
 Three later rulings of the maintainer (2026-12-07) are folded into D2 and D7
-and marked there with their date.
+and marked there with their date; the wording is proposed text until he
+approves it.
 
 | Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|
