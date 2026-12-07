@@ -322,7 +322,7 @@ always mounted.
 ```text
 Contract / scope: the read-only GitLab gateway process
 Status: implemented with evidence (process, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#gitlab-gateway-deploy, default off; site checks pending
-Source of authority: ADR-0010 (TD2, TD3, TD6), ADR-0014 (E4, B1; proposed, approved in session 2026-11-21)
+Source of authority: ADR-0010 (TD2, TD3, TD6), ADR-0014 (E4, B1; accepted 2026-12-07)
 Decision owner: src/mainframe_rag/gateways/gitlab.py (build_gateway, check_token_scopes, GitLabTools, GitLabBackend)
 Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); GITLAB_TOKEN; GITLAB_AUTH_MODE; GITLAB_GATEWAY_BEARER_SECRET (bearer mode)
 Producers -> persisted state -> consumers: Open WebUI tool call -> gateway (no state) -> GitLab REST v4 GET -> framed text to the model
