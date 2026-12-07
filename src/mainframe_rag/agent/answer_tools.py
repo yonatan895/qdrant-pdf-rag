@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -23,7 +23,11 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
 from mainframe_rag.agent.answer import is_model_timeout
-from mainframe_rag.agent.answer_research import _planning_prompt_fits_sync
+from mainframe_rag.agent.answer_research import (
+    _planning_prompt_fits_sync,
+    normalize_query,
+    screen_followup_query,
+)
 from mainframe_rag.agent.live_state import (
     ZosObservation,
     cut_short_read,
@@ -39,6 +43,7 @@ from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
 
 if TYPE_CHECKING:
     from mainframe_rag.agent.answer_core import AnswerCoreDeps
+    from mainframe_rag.agent.core_ports import RetrievalResult
 
 tracer: trace.Tracer = trace.get_tracer("mainframe-rag.agent")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.agent")
@@ -49,8 +54,13 @@ log = logging.getLogger(__name__)
 MAX_PLANNING_CALLS: Final = 6
 MAX_SOURCE_CALLS: Final = 4
 SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 2})
+# Model-written manuals searches, counted apart from source calls: with the first retrieval
+# that is the three searches per request of ADR-0013 D4.
+MAX_MANUALS_SEARCHES: Final = 2
 # The closed table of tools and the source each belongs to (ADR-0017 D3).
-SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType({"dataset_read": "zos"})
+SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
+    {"dataset_read": "zos", "manuals_search": "manuals"}
+)
 
 # Fixed lengths of what a planning prompt shows (ADR-0017 D2).
 PLAN_MAX_EXCERPTS: Final = 8
@@ -73,11 +83,17 @@ type ToolStopReason = Literal[
     "unknown_tool",
     "invalid_arguments",
     "repeated_action",
+    "search_limit",
+    "screen_unsearchable",
+    "screen_trap",
+    "screen_too_long",
+    "duplicate_query",
     "no_hits",
     "no_usable_excerpts",
     "trap_query",
 ]
 
+_QUERY_REFUSED: Final = "the model asked for a manuals search with a query that is not permitted"
 # The ledger's last line when the loop did not end on the model's own "done". Stops that
 # happen before any planning call say nothing: no investigation was started.
 STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
@@ -91,6 +107,11 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "unknown_tool": "the model asked for a tool that is not offered",
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
     "repeated_action": "the model asked for a read it had already made",
+    "search_limit": "the limit on follow-up searches of the manuals was reached",
+    "screen_unsearchable": _QUERY_REFUSED,
+    "screen_trap": _QUERY_REFUSED,
+    "screen_too_long": _QUERY_REFUSED,
+    "duplicate_query": "the model asked for a manuals search that had already been made",
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
 
@@ -99,6 +120,12 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         '- dataset_read: reads one z/OS dataset or PDS member by its exact name. '
         'Arguments: {"dataset": "<exact upper-case name, for example HLQ.NAME.DATA or '
         'HLQ.NAME.PDS(MEMBER)>"}. No wildcards, quotes, generation references or member lists.'
+    ),
+    "manuals_search": (
+        "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
+        'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
+        "a message ID, parameter, control block or component named in an excerpt or an "
+        "observation and not covered by the excerpts. No filters, scope or other keys."
     ),
 })
 
@@ -130,27 +157,73 @@ class Action:
 
 
 @dataclass(frozen=True)
+class ManualsSearch:
+    """One model-written manuals search of the request (ADR-0017 D3): the number of source
+    calls recorded before it, its outcome and counts. It never holds its query."""
+
+    after: int
+    outcome: Literal["complete", "unavailable"]
+    hits: int = 0
+    new_hits: int = 0
+
+    def ledger_line(self) -> str:
+        """The fixed line stating this search: counts only."""
+        if self.outcome == "complete":
+            return (
+                "Follow-up search of the manuals, outcome: complete "
+                f"(excerpts found: {self.hits}, added: {self.new_hits})."
+            )
+        return (
+            "Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
+            "search did not finish in the time allowed."
+        )
+
+
+def _in_call_order(
+    observations: Sequence[ZosObservation], searches: Sequence[ManualsSearch]
+) -> list[ZosObservation | ManualsSearch]:
+    """The calls of one request in the order they were made."""
+    ordered: list[ZosObservation | ManualsSearch] = []
+    for index in range(len(observations) + 1):
+        ordered.extend(made for made in searches if min(made.after, len(observations)) == index)
+        ordered.extend(observations[index : index + 1])
+    return ordered
+
+
+@dataclass(frozen=True)
 class ToolLedger:
-    """Every source call of one request, in order, and why the loop ended; text-free."""
+    """Every call of one request, in order, and why the loop ended. Text-free but for `added`:
+    the ordinary retrieval hits the searches brought, which join the turn's evidence."""
 
     observations: tuple[ZosObservation, ...]
     stop_reason: ToolStopReason
     steps: int
+    searches: tuple[ManualsSearch, ...] = ()
+    added: tuple[SearchHit, ...] = ()
+    search_timings: Mapping[str, int] = field(default_factory=dict)
 
     def text(self, omitted: Sequence[int] = ()) -> str | None:
         """The agent-written ledger that opens the answer, or None when there is nothing to
         state. `omitted` holds the prompt cut of each observation that brought text, in order."""
         cuts = iter(omitted)
         lines = [
-            f"{index}. {obs.ledger_line(next(cuts, 0) if obs.has_content else 0)}"
-            for index, obs in enumerate(self.observations, start=1)
+            f"{index}. "
+            + (
+                call.ledger_line()
+                if isinstance(call, ManualsSearch)
+                else call.ledger_line(next(cuts, 0) if call.has_content else 0)
+            )
+            for index, call in enumerate(
+                _in_call_order(self.observations, self.searches), start=1
+            )
         ]
+        called = bool(lines)
         stop = STOP_SENTENCES.get(self.stop_reason)
         if stop is not None:
             lines.append(f"The investigation ended early: {stop}.")
         if not lines:
             return None
-        return "\n".join([LEDGER_HEADER, *lines]) if self.observations else lines[0]
+        return "\n".join([LEDGER_HEADER, *lines]) if called else lines[0]
 
     def facts(self, omitted: Sequence[int] = ()) -> list[dict[str, Any]]:
         """The response's `observations`: ids, times and counts only."""
@@ -166,12 +239,14 @@ class ToolLedger:
             "stop_reason": self.stop_reason,
             "steps": self.steps,
             "source_calls": len(self.observations),
+            "searches": len(self.searches),
         }
 
     def span_attributes(self) -> dict[str, str | int]:
         return {
             "rag.tool_research_steps": self.steps,
             "rag.tool_research_calls": len(self.observations),
+            "rag.tool_research_searches": len(self.searches),
             "rag.tool_research_stop_reason": self.stop_reason,
         }
 
@@ -190,7 +265,7 @@ def time_before_reserve(
 def read_bound(settings: Settings, deadline_left: Callable[[], float | None]) -> float:
     """How long one source read may be awaited: its own timeout, or less when the answer
     reserve comes first (never negative)."""
-    own = settings.tool_research_tool_timeout_s() or float(settings.zowe_mcp_timeout_s)
+    own = float(settings.zowe_mcp_timeout_s)
     before_reserve = time_before_reserve(settings, deadline_left)
     return own if before_reserve is None else max(0.0, min(own, before_reserve))
 
@@ -227,30 +302,36 @@ def parse_action(content: str) -> Action:
 def validated_target(
     action: Action, catalogue: Sequence[str]
 ) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments"]:
-    """(tool, exact target) of a tool action that may be called, else the fixed refusal. The
-    tool must be in this request's catalogue and in the source table; the arguments must be
-    exactly the tool's own, unchanged, inside the ADR-0012 name grammar."""
+    """(tool, its one argument) of a tool action that may be called, else the fixed refusal.
+    The tool must be in this request's catalogue and in the source table; the arguments must
+    be exactly the tool's own one string, unchanged: a dataset name inside the ADR-0012
+    grammar, or the query of a manuals search (ADR-0013 D2: a query and nothing else; the
+    loop then applies the user-query screens)."""
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
-    if set(args.keys()) != {"dataset"}:
+    search = SOURCE_TOOLS[tool] == "manuals"
+    if set(args.keys()) != {"query" if search else "dataset"}:
         return "invalid_arguments"
-    target = args["dataset"]
-    if not isinstance(target, str) or not exact_dataset_name(target):
+    target = args["query" if search else "dataset"]
+    if not isinstance(target, str) or not (search or exact_dataset_name(target)):
         return "invalid_arguments"
     return tool, target
 
 
 def start_catalogue(settings: Settings, registered: Sequence[str] | None) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
-    name on it is in the source table and registered by its source, else empty (fail
-    closed). `registered` is the source's own tools/list, None when it could not be read."""
+    name on it is in the source table and every z/OS tool on it is registered by the bridge,
+    else empty (fail closed). `registered` is the bridge's own tools/list, None when it could
+    not be read. The manuals search is the agent's own retrieval: it needs the operator's
+    listing and no registration, and a server that registers its name does not offer it."""
     if not settings.tool_research_enabled:
         return ()
     listed = settings.tool_research_tool_names()
-    if registered is None or any(
-        name not in SOURCE_TOOLS or name not in registered for name in listed
-    ):
+    if any(name not in SOURCE_TOOLS for name in listed):
+        return ()
+    bridged = [name for name in listed if SOURCE_TOOLS[name] != "manuals"]
+    if bridged and (registered is None or any(name not in registered for name in bridged)):
         return ()
     return listed
 
@@ -274,16 +355,18 @@ def build_plan_messages(
     catalogue: Sequence[str],
     observations: Sequence[ZosObservation],
     hits: Sequence[SearchHit],
+    searches: Sequence[ManualsSearch] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
-    observation text sits inside delimiters it cannot close or reopen."""
+    observation text sits inside delimiters it cannot close or reopen. A search is listed
+    among the calls made with its counts only, never its query."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(_TOOL_LINES[name] for name in catalogue))
-    if observations:
+    if observations or searches:
         made = "\n".join(
-            f"{index}. {_neutralize(obs.ledger_line())}"
-            for index, obs in enumerate(observations, start=1)
+            f"{index}. {_neutralize(call.ledger_line())}"
+            for index, call in enumerate(_in_call_order(observations, searches), start=1)
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
     excerpt_blocks = "\n\n".join(
@@ -311,6 +394,7 @@ async def run_tool_research(
     step0: ZosObservation | None,
     catalogue: Sequence[str],
     read: Callable[[str, str, int, float], Awaitable[ZosObservation]],
+    search: Callable[[str, int], Awaitable[RetrievalResult]],
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
     deadline_left: Callable[[], float | None] = lambda: None,
@@ -320,17 +404,27 @@ async def run_tool_research(
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
     owns every count. A model fault ends the loop and the answer is written from what is held.
-    No planning call or read is awaited past the answer reserve (`time_before_reserve`), so
-    the stage returns with the reserve still left of the request deadline. Cancelling the
-    stage cancels the call in flight and starts no further step."""
+    `search(query, step)` runs one screened model-written query through the answer path's own
+    retrieval, in the request's own scope, which this function never sees; its failure
+    propagates (the caller's fixed retrieval failure) and its new hits are returned in the
+    ledger. No planning call, read or search is awaited past the answer reserve
+    (`time_before_reserve`), so the stage returns with the reserve still left of the request
+    deadline. Cancelling the stage cancels the call in flight and starts no further step."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
     observations: list[ZosObservation] = [] if step0 is None else [step0]
+    searches: list[ManualsSearch] = []
+    held = list(hits)
+    added: list[SearchHit] = []
+    search_timings: dict[str, int] = {}
     steps = 0
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
-        ledger = ToolLedger(tuple(observations), stop_reason, steps)
+        ledger = ToolLedger(
+            tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
+            search_timings,
+        )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
         return ledger
@@ -347,8 +441,11 @@ async def run_tool_research(
         **SOURCE_CALL_CEILINGS,
         "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
     }
+    max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
     calls: dict[str, int] = {"zos": len(observations)}
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
+    searched_keys: set[str] = {normalize_query(text) for text in searched}
+    seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
     plan_effort = settings.reasoning_depth_effort("quick")
 
@@ -366,7 +463,8 @@ async def run_tool_research(
         if remaining <= 0:
             return _finish("stage_budget")
         messages = build_plan_messages(
-            searched=searched, catalogue=catalogue, observations=observations, hits=hits,
+            searched=searched, catalogue=catalogue, observations=observations, hits=held,
+            searches=searches,
         )
         try:
             async with asyncio.timeout(remaining):
@@ -423,14 +521,61 @@ async def run_tool_research(
                 return _finish(checked)
             tool, target = checked
             source = SOURCE_TOOLS[tool]
-            if (tool, target) in asked:
+            refusal: ToolStopReason | None
+            if source == "manuals":
+                # The user-query screens of ADR-0013 D3, unchanged: a query that fails one, or
+                # repeats a text this request already searched, is dropped, never repaired.
+                refusal = screen_followup_query(target, searched_keys, settings)
+                if refusal is None and len(searches) >= max_searches:
+                    refusal = "search_limit"
+            elif (tool, target) in asked:
+                refusal = "repeated_action"
+            elif calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:
+                refusal = "source_call_limit"
+            else:
+                refusal = None
+            if refusal is not None:
                 step_span.set_attribute("rag.tool_step_action", "refused")
-                return _finish("repeated_action")
-            if calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:
-                step_span.set_attribute("rag.tool_step_action", "refused")
-                return _finish("source_call_limit")
+                return _finish(refusal)
             if _left() <= 0:
                 return _finish("stage_budget")
+
+            if source == "manuals":
+                searched_keys.add(normalize_query(target))
+                # Once started, a search is not abandoned by the stage budget: its hits are
+                # kept and the next check ends the loop. The answer reserve does cut the wait:
+                # the search is then stated as not finished and adds nothing. A failure,
+                # its own timeout included, propagates as the caller's retrieval failure.
+                try:
+                    async with asyncio.timeout(
+                        time_before_reserve(settings, deadline_left)
+                    ) as reserve:
+                        found = await search(target, step)
+                except TimeoutError:
+                    if not reserve.expired():
+                        raise
+                    made = ManualsSearch(len(observations), "unavailable")
+                else:
+                    new_hits = []
+                    for hit in found.hits:
+                        if hit.chunk_id not in seen_ids:
+                            seen_ids.add(hit.chunk_id)
+                            new_hits.append(hit)
+                    held.extend(new_hits)
+                    added.extend(new_hits)
+                    for key, value in found.timings.items():
+                        search_timings[key] = search_timings.get(key, 0) + value
+                    made = ManualsSearch(
+                        len(observations), "complete", len(found.hits), len(new_hits)
+                    )
+                searches.append(made)
+                step_span.set_attributes({
+                    "rag.tool_step_source": source,
+                    "rag.tool_step_outcome": made.outcome,
+                    "rag.tool_step_hits": made.hits,
+                    "rag.tool_step_new_hits": made.new_hits,
+                })
+                continue
 
             asked.add((tool, target))
             calls[source] += 1
