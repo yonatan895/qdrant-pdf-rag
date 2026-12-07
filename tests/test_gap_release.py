@@ -1693,6 +1693,56 @@ _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_manifes
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")
 _AGENT_APP = "src/mainframe_rag/agent/app.py"
+# The fixture release's runner: a stage proves its checkout and passes the release's own stage
+# guard, as load.sh and deploy.sh do before any write, and then only records itself.
+_STAGE_RUNNER = """#!/bin/sh
+set -eu
+cd "$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
+printf '["stage", "%s", "asked"]\\n' "$1" >> "$FAKE_CLUSTER/calls.log"
+. scripts/airgap/common.sh
+MANIFEST=dist/MANIFEST.txt
+check_checkout_sha
+check_gap_release_stage "$MANIFEST"
+printf '["stage", "%s", "%s", "%s"]\\n' "$1" "$NAMESPACE" "$IMAGE_SHA" >> "$FAKE_CLUSTER/calls.log"
+"""
+# A cluster for the lane: answers from cluster.json and records every call but the context read.
+_LANE_KUBECTL = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+root = Path(os.environ["FAKE_CLUSTER"])
+args = sys.argv[1:]
+cluster = json.loads((root / "cluster.json").read_text())
+if args == ["config", "current-context"]:
+    print(cluster["context"])
+    sys.exit(0)
+with (root / "calls.log").open("a") as log:
+    log.write(json.dumps(args) + "\n")
+if args[:2] == ["create", "namespace"]:
+    sys.exit(0)
+if args[0] != "-n" or len(args) < 4:
+    sys.exit(64)
+ns, verb, rest = args[1], args[2], args[3:]
+if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and rest[2:] == ["-o", "json"]:
+    held = cluster["objects"].get(f"{ns}/{rest[0]}/{rest[1]}")
+    if held is None:
+        sys.exit(1)
+    print(json.dumps(held))
+elif verb in ("create", "apply") and rest[0] == "-f":
+    with (root / "written.jsonl").open("a") as out:
+        out.write(json.dumps({"verb": verb, "namespace": ns, "document": json.loads(Path(rest[1]).read_text())}) + "\n")
+elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
+    asked = sum("deployments,statefulsets,pods" in line for line in (root / "calls.log").read_text().splitlines())
+    print(json.dumps(cluster["workloads"][min(asked, len(cluster["workloads"])) - 1]))
+elif verb == "get" and rest[1:3] == ["-o", "json"]:
+    print(json.dumps({"kind": "List", "items": cluster["rehearsal"].get(rest[0], [])}))
+elif verb == "exec":
+    print(json.dumps({"info": {"version": cluster["versions"][ns]}}))
+elif verb in ("get", "patch", "logs"):
+    print("state of", ns)
+else:
+    sys.exit(64)
+'''
 
 
 def _lane(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -1710,6 +1760,7 @@ def _lane_release(tmp_path: Path, keypairs: dict[str, Path]) -> tuple[dict[str, 
     assert line is not None
     extra = {rel: (REPO / rel).read_bytes() for rel in _LANE_RELEASE_FILES}
     extra[_AGENT_APP] = b"lifespan = None\n" + line.group(0).encode() + b"\n"
+    extra["scripts/tools/run-task.sh"] = _STAGE_RUNNER.encode()
     fx = _build_fixture(tmp_path, keypairs, factory_images=True, extra_files=extra)
     handoff = tmp_path / "handoff"
     handoff.mkdir()
@@ -1719,7 +1770,13 @@ def _lane_release(tmp_path: Path, keypairs: dict[str, Path]) -> tuple[dict[str, 
     installed.parent.mkdir()
     _git(tmp_path, "clone", "-q", str(fx["remote"]), str(installed))
     _git(installed, "checkout", "-q", "--detach", str(fx["base_sha"]))
-    write_signed_manifest(installed / "dist", f"sha: {fx['base_sha']}\n", key=keypairs["up_priv"])
+    # Installed, the workspace holds the bundle's own MANIFEST: a rehearsal is judged against it.
+    with tarfile.open(base_tar) as tf:
+        member = tf.extractfile("MANIFEST.txt")
+        assert member is not None
+        manifest = member.read().decode()
+    assert f"sha: {fx['base_sha']}\n" in manifest and "origin: upstream\n" in manifest
+    write_signed_manifest(installed / "dist", manifest, origin=None, key=keypairs["up_priv"])
     return fx, base_tar, installed
 
 
@@ -1801,6 +1858,130 @@ def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
     again = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
     assert again.returncode == 1 and "already exists; one directory per rehearsal" in again.stderr
     assert (state / "state.env").read_text().count(sha) == 1
+
+
+def _lane_calls(cluster: Path) -> list[str]:
+    """The cluster and stage calls of one rehearse run, in order, one word or two each."""
+    out: list[str] = []
+    for line in (cluster / "calls.log").read_text().splitlines():
+        call = json.loads(line)
+        if call[0] == "stage":
+            label = f"{call[1]} asked" if call[2] == "asked" else f"{call[1]} ran in {call[2]} at {call[3][:7]}"
+        elif call[:2] == ["create", "namespace"]:
+            label = f"namespace {call[2]}"
+        else:
+            ns, verb, rest = call[1], call[2], call[3:]
+            if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and "-o" in rest:
+                label = f"read {rest[0]}/{rest[1]} of {ns}"
+            elif verb in ("create", "apply"):
+                label = f"{verb} in {ns}"
+            elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
+                label = f"workloads of {ns}"
+            elif verb == "get" and rest[1:3] == ["-o", "json"]:
+                label = f"emptiness of {ns}"
+            elif verb == "exec":
+                label = f"served by {ns}"
+            elif verb == "patch":
+                label = f"pull secret of {ns}"
+            elif rest[0] == "serviceaccount":
+                label = f"service account of {ns}"
+            else:
+                label = f"state of {ns}"
+        if not out or out[-1] != label:
+            out.append(label)
+    return out
+
+
+def test_rehearsal_lane_rehearse_runs_the_declared_stages_and_reads_the_change_from_the_running_agent(
+    tmp_path: Path, keypairs: dict[str, Path]
+):
+    _, base_tar, installed = _lane_release(tmp_path, keypairs)
+    state = tmp_path / "state"
+    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])}
+    prepared = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
+    sha, version = values["FORK_SHA"], values["MARKER_VERSION"]
+    live, rehearsal, canary = "rag-kind-0123456789ab", "rag-kind-0123456789ab-gap", "Y2FuYXJ5LXNlY3JldA=="
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(_LANE_KUBECTL, encoding="utf-8")
+    kubectl.chmod(0o755)
+    (installed / "airgap.env").write_text(
+        _LANE_ENV + f"IMAGE_SHA={values['BASE_SHA']}\nKC={kubectl}\n", encoding="utf-8")
+    copied = [("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca"),
+              ("secret", "openobserve-credentials")]
+    objects = {f"{live}/{kind}/{name}": {
+        "apiVersion": "v1", "kind": kind.capitalize().replace("map", "Map"), "data": {"value": canary},
+        "metadata": {"name": name, "namespace": live, "uid": "u-3", "resourceVersion": "9"}}
+        for kind, name in copied}
+    objects[f"{live}/networkpolicy/rehearsal-default-deny-egress"] = _INSTALLED_POLICY
+    workloads = {"kind": "List", "items": [
+        {"kind": "Deployment", "metadata": {"name": "rag-agent", "uid": "d-1", "generation": 3}},
+        {"kind": "Pod", "metadata": {"name": "rag-agent-abc", "uid": "p-1"},
+         "status": {"containerStatuses": [{"name": "agent", "imageID": "kind-registry:5000/agent@sha256:" + "a" * 64}]}}]}
+    moved = json.loads(json.dumps(workloads))
+    moved["items"][1]["metadata"]["uid"] = "p-2"
+
+    def rehearse(name: str, **changes: object) -> tuple[subprocess.CompletedProcess[str], Path]:
+        cluster = tmp_path / name
+        cluster.mkdir()
+        (cluster / "cluster.json").write_text(json.dumps({
+            "context": "kind-rehearsal", "objects": objects, "workloads": [workloads, workloads], "rehearsal": {},
+            "versions": {live: "0.1.0", rehearsal: version}, **changes}), encoding="utf-8")
+        proc = _lane("rehearse", str(installed), str(state), rehearsal,
+                     env={**env, "KUBECTL": str(kubectl), "FAKE_CLUSTER": str(cluster)})
+        return proc, cluster
+
+    proc, cluster = rehearse("green")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    short = sha[:7]
+    assert _lane_calls(cluster) == [
+        # Undeclared, the stage is refused by the release's own guard before it does anything.
+        "airgap:load asked",
+        f"namespace {rehearsal}",
+        *[step for kind, name in copied for step in (f"read {kind}/{name} of {live}", f"create in {rehearsal}")],
+        f"service account of {rehearsal}", f"pull secret of {rehearsal}",
+        f"read networkpolicy/rehearsal-default-deny-egress of {live}", f"apply in {rehearsal}",
+        f"emptiness of {rehearsal}",
+        f"workloads of {live}",
+        "airgap:load asked", f"airgap:load ran in {rehearsal} at {short}",
+        "airgap:deploy asked", f"airgap:deploy ran in {rehearsal} at {short}",
+        f"served by {rehearsal}", f"served by {live}", f"workloads of {live}",
+    ]
+    evidence = state / "evidence"
+    refused = (evidence / "control-undeclared-load.log").read_text()
+    assert "FAIL: this checkout is a gap release (origin: gap): it runs only as a declared rehearsal" in refused
+    assert f"REHEARSE READY namespace={rehearsal} registry=kind-registry:5000 context=kind-rehearsal " in (
+        evidence / "rehearse-check.log").read_text()
+    assert (evidence / "marker-rehearsal.txt").read_text() == f"marker: the agent serves OpenAPI version {version}\n"
+    assert (evidence / "marker-installed.txt").read_text() == "marker: the agent serves OpenAPI version 0.1.0\n"
+    assert f"==> Gap release rehearsal: namespace={rehearsal} registry=kind-registry:5000" in proc.stdout
+    # Nothing was written to the installed namespace, and what was read from its Secrets is
+    # nowhere under the state directory afterwards.
+    written = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()]
+    assert {item["namespace"] for item in written} == {rehearsal}
+    assert [item["document"]["metadata"] for item in written[:4]] == [{"name": name} for _, name in copied]
+    assert not (state / "private").exists()
+    for item in state.rglob("*"):
+        if item.is_file() and ".git" not in item.parts and item.suffix != ".tar":
+            assert canary.encode() not in item.read_bytes(), item
+
+    # Each of these stops the lane, and the stopped lane leaves no Secret copy behind either.
+    for name, changes, message, last in (
+        ("stale", {"versions": {live: "0.1.0", rehearsal: "0.1.0"}},
+         "the agent does not serve the expected OpenAPI version", f"served by {rehearsal}"),
+        ("moved", {"workloads": [workloads, moved]},
+         "the rehearsal changed the installed release: Pod/rag-agent-abc", f"workloads of {live}"),
+        ("occupied", {"rehearsal": {"pods": [{"kind": "Pod", "metadata": {"name": "left-over"}}]}},
+         f"target namespace {rehearsal} is not empty (1 existing object(s))", f"emptiness of {rehearsal}"),
+    ):
+        proc, cluster = rehearse(name, **changes)
+        calls = _lane_calls(cluster)
+        assert proc.returncode == 1 and message in proc.stderr, (name, proc.stderr)
+        assert calls[-2:] == [last, f"state of {rehearsal}"], (name, calls)
+        assert not (state / "private").exists(), name
+    assert "airgap:load ran" not in " ".join(calls)  # an occupied namespace is never loaded into
 
 
 def test_rehearsal_lane_stops_before_packing_when_the_agent_has_no_single_version_line(

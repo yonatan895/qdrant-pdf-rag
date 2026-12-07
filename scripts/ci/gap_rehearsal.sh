@@ -267,13 +267,14 @@ sys.stdout.write(urllib.request.urlopen("http://127.0.0.1:8080/openapi.json", ti
 ' > "$2" < /dev/null
 }
 
-rehearsal_diagnostics() {
+# A rehearsal that stops: the rehearsal namespace's state goes to the step log, as the job's own
+# failure step prints the installed namespace's. It is not evidence.
+rehearsal_stopped() {
     {
-        "$KUBECTL" -n "$REHEARSAL_NS" get pods,deployments,statefulsets,services,networkpolicies -o wide
-        "$KUBECTL" -n "$REHEARSAL_NS" get events --sort-by=.lastTimestamp
-        "$KUBECTL" -n "$REHEARSAL_NS" describe pods
-        "$KUBECTL" -n "$REHEARSAL_NS" logs deploy/rag-agent -c agent --tail=200
-    } > "$EVIDENCE/rehearsal-namespace.txt" 2>&1 < /dev/null || true
+        "$KUBECTL" -n "$REHEARSAL_NS" get pods,pvc,svc,jobs,networkpolicies -o wide
+        "$KUBECTL" -n "$REHEARSAL_NS" get events --sort-by=.lastTimestamp | tail -n 40
+        "$KUBECTL" -n "$REHEARSAL_NS" logs deploy/rag-agent --all-containers --tail=100
+    } >&2 < /dev/null || true
     rm -rf "${STATE:?}/private"
 }
 
@@ -312,7 +313,7 @@ cmd_rehearse() {
 
     step "the rehearsal namespace $REHEARSAL_NS, with the platform's objects and no workload"
     (umask 077 && mkdir "$STATE/private")
-    trap rehearsal_diagnostics EXIT
+    trap rehearsal_stopped EXIT
     "$KUBECTL" create namespace "$REHEARSAL_NS"
     check stand-in-objects --env-file "$WORKSPACE/airgap.env" > "$STATE/stand-in-objects.txt"
     echo "secret $OPENOBSERVE_SECRET" >> "$STATE/stand-in-objects.txt"
@@ -374,7 +375,7 @@ cmd_rehearse() {
         > "$EVIDENCE/installed-unchanged.txt"
     cat "$EVIDENCE/installed-unchanged.txt"
     trap - EXIT
-    rehearsal_diagnostics
+    rm -rf "${STATE:?}/private"
 }
 
 cmd_differential() {

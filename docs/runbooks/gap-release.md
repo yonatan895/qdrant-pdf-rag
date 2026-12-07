@@ -477,9 +477,10 @@ layers (their number is in the evidence). Two factory builds of one tree
 already differ there: the signed 1335a9f7 and 5bdf0ece bundles, built from
 identical locks and Containerfiles, differ in 2,588 of the 7,537 entries of
 the dependency install layer, all of them bytecode of equal size, and
-otherwise only in `etc/shadow`, which records the build day. `etc/shadow`
-is compared, so a run whose two builds fall on different UTC days fails
-there; rerun it. **That exception is narrower than "identical root
+otherwise only in `etc/shadow`, where the `rag` account's last-change
+field is the build day (three signed bundles built on three days differ in
+that field and nothing else of the file). `etc/shadow` is compared, so a
+run whose two builds fall on different UTC days fails there; rerun it. **That exception is narrower than "identical root
 filesystem" and is not yet an approved reading of the required differential:
 until it is, a green run does not by itself discharge the requirement
 below.**
@@ -494,8 +495,14 @@ Controls, each of which must be refused:
   hashes hold: `OCI image archive … failed structural or digest
   verification`. The copy is read back first; that layer blob is its only
   defect.
-- `airgap:load` from the second workspace with no declaration: the stage
-  guard's line, before any push.
+- `airgap:load` from the second workspace with no declaration: a failed
+  stage with the stage guard's refusal line. `load.sh` runs that guard
+  before its first push; the lane does not inspect the registry.
+
+A rehearsal that stops prints the rehearsal namespace's listing, last events
+and agent log tail to the step log, as the job's failure step does for the
+installed namespace; the retained evidence holds verdict lines, ids, digests
+and counts only.
 
 What the lane does not show: the bastion's session separation (the runner
 holds registry and cluster credentials; only the pack process does not name
