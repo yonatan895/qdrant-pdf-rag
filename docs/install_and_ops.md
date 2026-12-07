@@ -950,9 +950,11 @@ Two operator keys add one Docs-chat entry whose answers may read from the listed
 tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, which needs
-`ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals.
-Validate and deploy refuse a tool without the mode, a name outside the
-catalogue and `dataset_read` without z/OS reads. Unset, nothing changes. The
+`ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals, and
+`manuals_search`, which the agent's start-up rule leaves no room for at the
+shipped numbers. Validate and deploy refuse a tool without the mode, a name
+outside the catalogue, `dataset_read` without z/OS reads, and a selection the
+agent would not start with. Unset, nothing changes. The
 entry's listing rule, the checks after switching on, the model grant and the
 switch-off are in [deploy: tool-directed research](deploy.md#owui-tool-research).
 

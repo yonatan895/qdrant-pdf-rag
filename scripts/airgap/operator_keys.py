@@ -1070,7 +1070,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
-        "Comma-separated tool switches for the mode, a subset of dataset_read (ADR-0017 D10).",
+        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
     ),
 

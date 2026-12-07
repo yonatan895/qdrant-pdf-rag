@@ -2774,7 +2774,8 @@ def test_validate_reports_tool_research_only_while_on(tree):
 @pytest.mark.parametrize(("env", "message"), [
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
-    ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"}, "TOOL_RESEARCH_TOOLS must be a subset of dataset_read"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
+     "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
     ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
     # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.

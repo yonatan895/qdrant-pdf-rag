@@ -4391,7 +4391,8 @@ def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
-TOOLS_CATALOGUE = "toolResearch.tools must be a subset of dataset_read (ADR-0017 D3); tool names are not shown"
+TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search (ADR-0017 D3); "
+                   "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 
@@ -4549,11 +4550,52 @@ def test_tool_research_chart_catalogue_is_the_agents():
     the agent gains fails here until the chart accepts it."""
     from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
 
+    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
     (listed,) = re.findall(r'\$catalogue := list((?: "[a-z_]+")+) -', helpers)
-    assert tuple(re.findall(r'"([a-z_]+)"', listed)) == TOOL_RESEARCH_TOOL_NAMES
+    assert tuple(re.findall(r'"([a-z_]+)"', listed)) == TOOL_RESEARCH_TOOL_NAMES == tuple(SOURCE_TOOLS)
     assert TOOLS_CATALOGUE.startswith(
         f"toolResearch.tools must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
+    # The names whose source is the bridge, which must register a tool before the agent
+    # offers it (answer_tools.start_catalogue); the manuals search needs no registration.
+    (bridged,) = re.findall(r'\$bridged := list((?: "[a-z_]+")+) -', helpers)
+    assert tuple(re.findall(r'"([a-z_]+)"', bridged)) == tuple(
+        name for name, source in SOURCE_TOOLS.items() if source != "manuals")
+    # The listing rule names no tool beyond that list: it follows the lists, not one name.
+    entry = helpers.split('define "mainframe-rag.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
+    assert [line for line in entry.splitlines()
+            if any(f'"{name}"' in line for name in TOOL_RESEARCH_TOOL_NAMES)] == [
+        next(line for line in entry.splitlines() if "$bridged :=" in line)]
+
+
+_BOTH_TOOLS = ["dataset_read", "manuals_search"]
+
+
+@pytest.mark.parametrize("tools", [[], ["dataset_read"], ["manuals_search"], _BOTH_TOOLS, _BOTH_TOOLS[::-1]])
+@pytest.mark.parametrize("registered", [["dataset_read"], ["job_status"], ["dataset_read", "job_status"]])
+def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_empty(
+        zos_chart, tools, registered):
+    """ADR-0017 D3, D10: the agent offers the operator's whole list when the bridge registers
+    every z/OS tool on it, else nothing, and it refuses every turn with nothing to offer. The
+    chart lists the docs Pipe's entry for exactly the selections the agent's own rule gives a
+    catalogue for, and hands the agent the list as written."""
+    from mainframe_rag.agent.answer_tools import start_catalogue
+    from mainframe_rag.config import Settings
+
+    offered = start_catalogue(
+        Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
+                 zowe_mcp_enabled=True, request_deadline_s=3600.0), registered)
+    zos = {"enabledTools": registered,
+           **({"jesJobnamePrefixes": ["TEAM"]} if "job_status" in registered else {})}
+    docs = run_new_template(_tools_values({"tools": tools}, zos=zos), chart=zos_chart)
+    agent = env_map(docs["Deployment", "rag-agent"])
+    assert agent["TOOL_RESEARCH_ENABLED"]["value"] == "true"
+    assert agent.get("TOOL_RESEARCH_TOOLS", {"value": ""})["value"] == ",".join(tools)
+    listed = TOOLS_OWUI_ENV in env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    assert listed is bool(offered), (tools, registered, offered)
+    # Written out as well, so the agent's rule cannot move both sides at once unseen.
+    assert listed is (bool(tools) and ("dataset_read" not in tools or "dataset_read" in registered))
 
 
 @pytest.mark.parametrize("block", [

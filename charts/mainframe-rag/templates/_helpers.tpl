@@ -575,7 +575,7 @@ audit tag) are the z/OS read's, so this helper asks that owner instead of repeat
 {{- define "mainframe-rag.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -593,13 +593,24 @@ true
 {{- end -}}
 
 {{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
-     entry only while the agent can run the mode. The agent's catalogue is the operator's
-     list when its source registers every name on it, else empty (D3), and an empty
-     catalogue refuses every turn; so the entry needs the mode on, a tool listed, and the
-     bridge registering it. A tool added to the catalogue adds its own condition here. */}}
+     entry only while the agent can run the mode. The agent offers the operator's whole list
+     when the bridge registers every z/OS tool on it, else nothing (D3,
+     answer_tools.start_catalogue), and with nothing to offer it refuses every turn; so the
+     entry needs the mode on, a tool listed, and every listed tool of $bridged among the
+     bridge's tools. The manuals search is the agent's own retrieval and needs no
+     registration. $bridged is the catalogue's z/OS names (a test pins it to the agent's
+     table); a tool added to the catalogue with a bridge source adds its name there. */}}
 {{- define "mainframe-rag.toolResearchEntry" -}}
 {{- $tools := (.Values.toolResearch).tools | default list -}}
-{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) (has "dataset_read" $tools) (has "dataset_read" ((.Values.zosRead).enabledTools | default list)) -}}
+{{- $bridged := list "dataset_read" -}}
+{{- $registered := (.Values.zosRead).enabledTools | default list -}}
+{{- $offered := not (empty $tools) -}}
+{{- range $tools -}}
+{{- if and (has (toString .) $bridged) (not (has (toString .) $registered)) -}}
+{{- $offered = false -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) $offered -}}
 true
 {{- end -}}
 {{- end -}}

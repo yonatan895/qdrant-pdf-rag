@@ -2616,7 +2616,9 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
-on, comma-separated. The catalogue is `dataset_read`; a later tool adds its name. One chart block
+on, comma-separated. The catalogue is the agent's: `dataset_read` and `manuals_search`
+(`config.TOOL_RESEARCH_TOOL_NAMES`; the operator scripts and the chart each keep a copy, and tests
+fail when the three differ). One chart block
 sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
 contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
 the Open WebUI pod, which makes the docs Pipe list one more entry, last:
@@ -2628,10 +2630,12 @@ release value or script output changes.
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
   `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
-- **When the entry is listed.** Only while the agent can run the mode: the mode on, `dataset_read`
-  listed, and `dataset_read` in `ZOS_READ_ENABLED_TOOLS` (the bridge registers it). The mode
-  alone, or a listed tool the bridge does not register, is accepted and lists no entry: the
-  agent's catalogue is then empty and it refuses every tool-research turn.
+- **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
+  listed, and every listed z/OS tool registered by the bridge (`dataset_read` in
+  `ZOS_READ_ENABLED_TOOLS`). `manuals_search` is the agent's own retrieval and needs no
+  registration. The mode alone, or a list with a tool the bridge does not register, is accepted
+  and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
+  and refuses every tool-research turn.
 - **Before turning it on.** z/OS reads are deployed and their probes pass
   ([z/OS reads](#zos-read-deploy)). The agent refuses to start unless `REQUEST_DEADLINE_S` is
   above zero and its stage budget (20 s), the largest timeout of a listed tool (the bridge
@@ -2642,7 +2646,12 @@ release value or script output changes.
   unset) included; the mode with no tool needs 253 or more. The stage budget, the tool
   timeouts and the reserve have no operator key: the check uses the agent's defaults for
   them, as the agent pod does (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this
-  rule and the agent's own with one table).
+  rule and the agent's own with one table). **`manuals_search` cannot be switched on with the
+  shipped numbers:** one search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s
+  more with rerank on), so the agent needs 342 s (347 s) below a deadline that stays below
+  300 s, and validate refuses the selection, alone or beside `dataset_read`. Using it needs an
+  approved change to the answer reserve or the two leg timeouts, which have no operator key
+  ([agent contract](agent.md#tool-directed-research)).
 - **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS=dataset_read`,
   run `airgap:validate` (the summary gains a "Tool research" line) and `airgap:deploy`.
 - **Check after.** In this order:

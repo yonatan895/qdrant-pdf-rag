@@ -3042,7 +3042,8 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
-TOOLS_CATALOGUE = "TOOL_RESEARCH_TOOLS must be a subset of dataset_read (ADR-0017 D3); tool names are not shown"
+TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); "
+                   "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
                    "dataset_read from TOOL_RESEARCH_TOOLS")
@@ -3291,6 +3292,14 @@ _OPERATOR_START_UP = [
     ("", "253", None, (252, 20, 0, 232), True),
     ("", "252", None, (252, 20, 0, 232), False),
     ("", "0", None, (252, 20, 0, 232), False),
+    # The manuals search is a name of the catalogue, and at the agent's defaults one search can
+    # take 60 + 30 s: no request deadline below 300 leaves room for it, alone or beside a read.
+    ("manuals_search", None, None, (342, 20, 90, 232), False),
+    ("manuals_search", "299", None, (342, 20, 90, 232), False),
+    ("dataset_read,manuals_search", "299", None, (342, 20, 90, 232), False),
+    ("manuals_search", "299", "true", (347, 20, 95, 232), False),
+    ("manuals_search", "299", "yes", (347, 20, 95, 232), False),
+    ("manuals_search", "299", "on", (342, 20, 90, 232), False),
 ]
 
 

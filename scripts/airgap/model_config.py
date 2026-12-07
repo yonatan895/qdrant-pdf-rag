@@ -960,8 +960,10 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 
 
 # Tool-directed research (ADR-0017 D10). The closed list is the agent's
-# config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue; a test pins the three.
-TOOL_RESEARCH_TOOLS = ("dataset_read",)
+# config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue. These scripts run on the
+# bastion without the agent package and the chart cannot read Python, so each keeps a copy;
+# tests fail when the three differ.
+TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
 
 
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
