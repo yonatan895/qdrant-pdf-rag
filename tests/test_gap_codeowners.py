@@ -7,6 +7,7 @@ shadowing file and must run first in its job, isolated (`python3 -I`).
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import os
 import re
@@ -33,6 +34,9 @@ APPROVERS = ['@first.approver', '@second_approver-2']
 GAP_GATES = {'.gitlab-ci.yml', '.gitlab/CODEOWNERS', 'scripts/check_junit_clean.py', 'scripts/gate_l1.py',
              'scripts/tools/devkit-pin.txt', 'scripts/airgap/pack.sh', 'scripts/devkit/pack.sh',
              'scripts/gap_codeowners.py',
+             # The release driver: it decides which commands a release runs, with which
+             # arguments and stage declaration, and what reaches the live namespace.
+             'scripts/gap/release_driver.py',
              # Every code-owner file GitLab reads first: adding one needs the
              # approver even if the hygiene step were neutralised.
              'CODEOWNERS', 'docs/CODEOWNERS'}
@@ -126,6 +130,31 @@ def test_the_import_guards_track_where_the_signing_closure_imports_repository_mo
             'scripts/airgap/dependency_lock.py'} <= set(codeowners.import_guards())
     # A guard never names a real file: that would be a closure member instead.
     assert [p for p in codeowners.import_guards() if (ROOT / p).exists()] == []
+
+
+def test_the_release_driver_needs_the_named_approver_and_reaches_no_unprotected_code():
+    # Listed by name, not as a signing entry point: an entry point's closure follows the Task
+    # entry into a binary outside the tree, which the derivation refuses. The driver needs no
+    # closure while it imports only the standard library, runs isolated, and starts nothing from
+    # the repository but release.sh, the verified bundle's bootstrap.sh and the Task entry, which
+    # are protected. A new import or command fails here until it is reviewed.
+    driver = 'scripts/gap/release_driver.py'
+    protected = set(codeowners.protected_paths())
+    assert driver in codeowners.GAP_GATES and driver in protected and (ROOT / driver).is_file()
+    assert driver not in codeowners.SIGNING_ENTRY_POINTS
+    assert {'scripts/gap/release.sh', 'scripts/airgap/bootstrap.sh', 'scripts/tools/run-task.sh'} <= protected
+    source = (ROOT / driver).read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    imports = [node for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))]
+    modules = {alias.name.split('.')[0] for node in imports if isinstance(node, ast.Import) for alias in node.names}
+    modules |= {(node.module or '').split('.')[0] for node in imports if isinstance(node, ast.ImportFrom)}
+    assert not any(isinstance(node, ast.ImportFrom) and node.level for node in imports)
+    assert modules <= sys.stdlib_module_names and not modules & {'scripts', 'tests', 'src'}
+    assert 'importlib' not in modules and '__import__' not in source and 'sys.path' not in source
+    literals = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    assert {text for text in literals if re.fullmatch(r'[\w./-]+\.(?:sh|py)', text)} == {
+        'release.sh', 'bootstrap.sh', 'scripts/tools/run-task.sh'}
+    assert 'python3 -I scripts/gap/release_driver.py' in (ROOT / 'docs/runbooks/gap-release.md').read_text(encoding='utf-8')
 
 
 def test_every_path_the_verifier_binds_is_protected_and_every_named_path_exists():

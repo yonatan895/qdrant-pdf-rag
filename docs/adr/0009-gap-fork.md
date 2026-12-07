@@ -659,6 +659,14 @@ release.
     It does not see paths built at run time (loop variables, string
     formatting), files read through a directory, the text `eval` runs, or
     code loaded from outside the repository.
+  - **The release driver** (`scripts/gap/release_driver.py`) is on the list
+    by name, among the gap's own gates: it decides the arguments, the order
+    and the stage declaration of every release step. It is not an entry
+    point of the derivation (the Task entry it starts leads to a binary
+    outside the tree). It needs no closure while it imports only the standard
+    library, runs as `python3 -I` and starts nothing from the repository but
+    `release.sh`, the verified bundle's `bootstrap.sh` and the Task entry,
+    which are protected; the upstream test pins each of these.
   - **No standard-library shadow runs in a signer or verifier.** Every
     host-side Python call the entry points reach runs as `python3 -I`, and
     the scripts that import a sibling append their own directory. The

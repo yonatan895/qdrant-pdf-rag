@@ -34,8 +34,9 @@ VERIFIER_LIST = (
     '.github/workflows/agent-context.yml', '.github/workflows/agent-probes.yml', '.github/workflows/ci.yml',
     '.github/workflows/e2e.yml', '.github/workflows/ha.yml', '.github/workflows/load.yml',
 )
-# The gap's own gates (ADR-0009 section 6), including signers, this generator (hygiene is only as
-# strong as its check) and every code-owner file GitLab reads first.
+# The gap's own gates (ADR-0009 section 6), including signers, the release driver (it decides the
+# arguments, order and stage declaration of every release step), this generator (hygiene is only
+# as strong as its check) and every code-owner file GitLab reads first.
 GAP_GATES = (
     '.gitlab-ci.yml',
     TARGET,
@@ -44,6 +45,7 @@ GAP_GATES = (
     'scripts/tools/devkit-pin.txt',
     'scripts/airgap/pack.sh',
     'scripts/devkit/pack.sh',
+    'scripts/gap/release_driver.py',
     'scripts/gap_codeowners.py',
     *SHADOWING,
 )
