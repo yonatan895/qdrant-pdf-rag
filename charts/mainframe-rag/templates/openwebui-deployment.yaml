@@ -288,6 +288,13 @@ spec:
             - name: RAG_RESEARCH_MODE
               value: "true"
             {{- end }}
+            {{- if include "mainframe-rag.toolResearchEntry" . }}
+            # Tool-directed research (ADR-0017 D10): the docs Pipe lists its tool-research
+            # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
+            # chart values; the secret and audit tag are the z/OS read's, above.
+            - name: RAG_TOOL_RESEARCH
+              value: "true"
+            {{- end }}
             # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.
             - name: DEFAULT_MODELS

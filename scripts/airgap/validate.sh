@@ -37,6 +37,7 @@ resolve_openwebui
 resolve_splunk_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+resolve_tool_research
 
 case "${RERANK_ENDPOINT_ORDER:-score_first}" in
     score_first|rerank_first) ;;
@@ -81,6 +82,7 @@ echo "    NetworkPolicy:     $(describe_network_policy)"
 echo "    Feedback service:  $(describe_feedback)"
 echo "    Splunk gateway:    $(describe_splunk_gateway)"
 echo "    z/OS reads:        $(describe_zos_read)"
+[ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "    Tool research:     $(describe_tool_research)"
 
 echo "==> 2. Validating required CLI tools"
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required on the air-gap bastion"

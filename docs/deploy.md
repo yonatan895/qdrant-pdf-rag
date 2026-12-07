@@ -2606,6 +2606,57 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
 
+<a id="owui-tool-research"></a>
+**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
+`airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
+switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
+on, comma-separated. The catalogue is `dataset_read`; a later tool adds its name. One chart block
+sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
+contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
+the Open WebUI pod, which makes the docs Pipe list one more entry, last:
+`mainframe_rag_docs.tool_research` "Rosetta – tool research". With neither key set no manifest,
+release value or script output changes.
+- **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
+  a tool without the mode switch; a name outside the catalogue (also while the mode is off);
+  `dataset_read` without `ZOS_READ_ENABLED=true`. The tool's guards are the z/OS read's own, so
+  every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
+  `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
+  the Pipe secret and the audit key.
+- **When the entry is listed.** Only while the agent can run the mode: the mode on, `dataset_read`
+  listed, and `dataset_read` in `ZOS_READ_ENABLED_TOOLS` (the bridge registers it). The mode
+  alone, or a listed tool the bridge does not register, is accepted and lists no entry: the
+  agent's catalogue is then empty and it refuses every tool-research turn.
+- **Before turning it on.** z/OS reads are deployed and their probes pass
+  ([z/OS reads](#zos-read-deploy)). The agent refuses to start unless `REQUEST_DEADLINE_S` is
+  above zero and its stage budget (20 s), the bridge timeout (15 s) and the answer reserve
+  (232 s) together stay below it. The chart's 270 s passes with the defaults; a lower
+  `REQUEST_DEADLINE_S` does not, and validate does not check it.
+- **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS=dataset_read`,
+  run `airgap:validate` (the summary gains a "Tool research" line) and `airgap:deploy`.
+- **Check after.** In this order:
+  1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
+     that does not start names the refused Setting in its log.
+  2. Both sides carry the switch:
+     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode
+     and the tool list, and the same command on `deploy/rag-openwebui` shows
+     `RAG_TOOL_RESEARCH=true`.
+  3. The agent's start-up log line `tool_research_catalogue` has `tools` equal to `listed`.
+     `tools=0` means the bridge's tool list could not be read when the agent started, or does
+     not register a listed tool; the mode stays refused until the agent restarts
+     (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp` is Ready).
+  4. Grant the entry. Open WebUI shows a model only with its own read grant: an admin grants
+     `mainframe_rag_docs.tool_research` to the docs group, as for the depth entries
+     ([answer depth](#owui-answer-depth)); no tools, no knowledge, `citations` on.
+  5. A signed-in user picks the entry and asks about an allowlisted dataset. The answer starts
+     with the agent's list of calls, and the final status carries the z/OS observation part.
+     The fixed text "Tool research is not available in this deployment" means the agent refused
+     the mode: repeat checks 1 to 3. The wording is pending maintainer approval.
+- **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
+  `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The entry disappears and the agent refuses
+  the field. A chat that names the entry falls back to `DEFAULT_MODELS` on opening, as for
+  research mode above. The grant row stays unused. Turning z/OS reads off needs
+  `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first; validate refuses otherwise.
+
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
 base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an

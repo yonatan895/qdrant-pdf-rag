@@ -46,10 +46,12 @@ ZOS_KEYS = (
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
 )
+TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS")
 MAPPER_KEYS = [
     *OPENWEBUI_KEYS,
     *TEAM_TOOLS_KEYS,
     *ZOS_KEYS,
+    *TOOL_RESEARCH_KEYS,
     "INTERNAL_REGISTRY", "REGISTRY_INTERNAL", "NAMESPACE", "OPENSHIFT_NAMESPACE",
     "QDRANT_RELEASE", "IMAGE_SHA", "EMBED_BASE_URL", "VLLM_BASE_URL",
     "EMBED_MODEL", "DENSE_DIM", "EMBED_MODEL_REVISION",
@@ -960,6 +962,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("ANSWER_CODING_MODE_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGES_ENABLED", "unsupported-private-value"),
     ("RESEARCH_MODE_ENABLED", "unsupported-private-value"),
+    ("TOOL_RESEARCH_ENABLED", "unsupported-private-value"),
     ("ANSWER_SELECT_ENABLED", "unsupported-private-value"),
     ("ANSWER_EXPAND_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGE_MAX_BYTES", "1023"), ("CHAT_IMAGE_MAX_BYTES", "20971521"),
@@ -2597,3 +2600,137 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
         except ValueError:
             got = None
         assert got == want, raw
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
+                    "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+TOOLS_CATALOGUE = "TOOL_RESEARCH_TOOLS must be a subset of dataset_read (ADR-0017 D3); tool names are not shown"
+TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
+                   "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
+                   "dataset_read from TOOL_RESEARCH_TOOLS")
+
+
+def _rendered_deployment_env(output, template, container):
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
+         "--namespace", "ns", "--show-only", f"templates/{template}"],
+        capture_output=True, text=True, check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    containers = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"]
+    return {entry["name"]: entry.get("value")
+            for entry in next(c for c in containers if c["name"] == container)["env"]}
+
+
+def test_tool_research_off_emits_nothing_and_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
+    """Unset, an explicit false and an empty tool list write the same bytes, with z/OS reads
+    off and on."""
+    for zos in (False, True):
+        if zos:
+            _zos_env(monkeypatch, tmp_path)
+        for key in TOOL_RESEARCH_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        r, out = mapper_env()
+        assert r.returncode == 0, r.stderr
+        unset = out.read_bytes()
+        assert b"toolResearch" not in unset
+        for selected in ({"TOOL_RESEARCH_ENABLED": "false"}, {"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": ""},
+                         {"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": " , "}):
+            for key in TOOL_RESEARCH_KEYS:
+                monkeypatch.delenv(key, raising=False)
+            for key, value in selected.items():
+                monkeypatch.setenv(key, value)
+            r, out = mapper_env()
+            assert r.returncode == 0, r.stderr
+            assert out.read_bytes() == unset, selected
+
+
+@pytest.mark.parametrize("raw", ["dataset_read", " dataset_read ,dataset_read, ", "dataset_read\n"])
+def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_env, tmp_path, raw):
+    """Operator text -> values -> chart -> the agent's Settings and the docs Pipe's switch:
+    one list, across whitespace, a trailing comma and a repeated name; nothing else in the
+    release values changes."""
+    from mainframe_rag.config import Settings
+
+    _zos_env(monkeypatch, tmp_path)
+    off = mapped(mapper_env)
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", raw)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values.pop("toolResearch") == {"enabled": True, "tools": ["dataset_read"]}
+    assert values == off
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
+    owui = _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+    assert owui["RAG_TOOL_RESEARCH"] == "true" and owui["RAG_ZOS_AUDIT_TAG"] == "true"
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL",
+                 "REQUEST_DEADLINE_S"):
+        monkeypatch.setenv(name, agent[name])
+    settings = Settings(_env_file=None)
+    assert settings.tool_research_enabled is True
+    assert settings.tool_research_tool_names() == ("dataset_read",)
+
+
+def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch, mapper_env, tmp_path):
+    """The mode switch with no tool is accepted, with or without z/OS reads: the agent's
+    catalogue is empty, so the docs Pipe's switch is not rendered."""
+    _owui_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert load_values(out)["toolResearch"] == {"enabled": True, "tools": []}
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    assert agent["TOOL_RESEARCH_ENABLED"] == "true" and "TOOL_RESEARCH_TOOLS" not in agent
+    assert "RAG_TOOL_RESEARCH" not in _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+    # A listed tool the bridge does not register: accepted, and still no entry.
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED_TOOLS="job_status", ZOS_READ_JES_JOBNAME_PREFIXES="TEAM",
+             TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert _rendered_deployment_env(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_TOOLS"] == "dataset_read"
+    assert "RAG_TOOL_RESEARCH" not in _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+
+
+_TOOLS_REFUSALS = [
+    ({"TOOL_RESEARCH_ENABLED": None}, TOOLS_NEEDS_MODE),
+    ({"TOOL_RESEARCH_ENABLED": "false"}, TOOLS_NEEDS_MODE),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,job_status"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_TOOLS": "Dataset Read"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
+    ({"ZOS_READ_ENABLED": "false"}, TOOLS_NEEDS_ZOS),
+    ({"ZOS_READ_ENABLED": None}, TOOLS_NEEDS_ZOS),
+    # The z/OS read's own guards, from their one owner (ADR-0017 D4): roles and caller paths.
+    ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
+    ({"ZOS_READ_PIPE_SECRET": None}, ZOS_PIPE_SECRET_MISSING),
+]
+
+
+@pytest.mark.parametrize("env,message", _TOOLS_REFUSALS, ids=[str(i) for i in range(len(_TOOLS_REFUSALS))])
+def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, message):
+    """ADR-0017 D10: a tool switch without the mode switch or without its render guards (D4)
+    is refused, as is a name outside the closed catalogue (D3)."""
+    _zos_env(monkeypatch, tmp_path, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert message in r.stderr
+    for value in ("zq_write", "zq-tools", "job_status", "Dataset Read", "zos-pipe"):
+        assert value not in r.stderr, value
+
+
+def test_tool_research_mapper_catalogue_is_the_agents():
+    """The mapper's list is the agent's closed tool table."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+
+    assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
+    assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")

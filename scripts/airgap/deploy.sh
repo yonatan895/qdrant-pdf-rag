@@ -28,6 +28,7 @@ resolve_openwebui
 resolve_splunk_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+resolve_tool_research
 require_image_sha
 MANIFEST=$(find_manifest)
 check_manifest_sha
@@ -53,6 +54,7 @@ fi
 echo "==> Open WebUI front end $(describe_openwebui)"
 echo "==> Splunk gateway $(describe_splunk_gateway)"
 echo "==> z/OS reads $(describe_zos_read)"
+[ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "==> Tool research $(describe_tool_research)"
 
 refuse_nfs_storage
 resolve_qdrant_release_inputs

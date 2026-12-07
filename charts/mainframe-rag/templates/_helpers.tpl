@@ -445,3 +445,41 @@ code; without it reads would be unattributed. */ -}}
 true
 {{- end -}}
 {{- end -}}
+
+{{/*
+The one owner of the chart's tool-research render refusals (ADR-0017 D10); messages name
+keys, never values. A tool switch is refused without the mode switch and without its render
+guards (D4). dataset_read's guards (approved roles, closed caller paths, the Pipe secret and
+audit tag) are the z/OS read's, so this helper asks that owner instead of repeating them.
+*/}}
+{{- define "mainframe-rag.toolResearchEnabled" -}}
+{{- $t := .Values.toolResearch | default dict -}}
+{{- $tools := $t.tools | default list -}}
+{{- $catalogue := list "dataset_read" -}}
+{{- range $tools -}}
+{{- if not (has (toString .) $catalogue) -}}
+{{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $tools (not $t.enabled) -}}
+{{- fail "toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true in airgap.env, or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if and (has "dataset_read" $tools) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if $t.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
+     entry only while the agent can run the mode. The agent's catalogue is the operator's
+     list when its source registers every name on it, else empty (D3), and an empty
+     catalogue refuses every turn; so the entry needs the mode on, a tool listed, and the
+     bridge registering it. A tool added to the catalogue adds its own condition here. */}}
+{{- define "mainframe-rag.toolResearchEntry" -}}
+{{- $tools := (.Values.toolResearch).tools | default list -}}
+{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) (has "dataset_read" $tools) (has "dataset_read" ((.Values.zosRead).enabledTools | default list)) -}}
+true
+{{- end -}}
+{{- end -}}
