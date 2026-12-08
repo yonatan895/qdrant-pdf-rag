@@ -1693,8 +1693,10 @@ the runner's `allowed_services` covers it. Prove it with `skopeo inspect`
 against the `images.txt` digest before relying on it; a repository shared by
 both roles must satisfy both forms. `tests/test_ci_gitlab_parity.py` keeps
 every service reference equal to its `images.txt` pin in that form and refuses
-a tag. The import order that proves the jobs before they gate is proposed in
-[ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure).
+a tag. [ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1
+("Job services"), says when this step is due before an import is pushed and
+what fails without it; its step 2 is the order that proves the jobs before
+they gate.
 Registry-side tag immutability, retention and scanning remain Quay policy,
 not repository behavior.
 
@@ -1790,7 +1792,10 @@ CI pull robot and the runner's `allowed_services` must cover
 every container of a job pod: the Qdrant service receives the `ZO_*` settings,
 and the OpenObserve service every project or group variable the job gets.
 Each of the two jobs takes about two minutes on GitHub's hosted runners; their
-time on one CPU of the `gate` slot is not measured.
+time on one CPU of the `gate` slot is not measured here: the branch pipeline
+of an import runs both on `wip`, and their durations from it are written in
+the release record
+([ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 2).
 `scripts/gitlab_lanes.py` is the one map from classifier lane to GitLab job:
 `eval_retrieval` is produced by `gate-l1`, as on GitHub, and `ha` and
 `packaging` are NOT RUN. Merge request and

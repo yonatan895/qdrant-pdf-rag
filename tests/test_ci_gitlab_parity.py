@@ -2213,6 +2213,13 @@ def test_every_job_service_is_the_images_txt_pin_in_digest_form():
     for phrase in ('For each of the two images', '`skopeo inspect` against the `images.txt` digest',
                    'CI pull-only robot', '`allowed_services`'):
         assert phrase in step, phrase
+    # It links the release-import step that says when the mirror step is due, and that step is there.
+    assert '[ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1 ("Job services")' in step
+    procedure = (ROOT / 'docs/adr/0009-gap-fork.md').read_text().split('\n## 4. Release import procedure\n')[1]
+    job_services = ' '.join(procedure.split('\n## ')[0].split('**Job services.**')[1].split('\n2. ')[0].split())
+    assert job_services.startswith('When the release adds or changes a job service image')
+    assert '[deploy](../deploy.md#quay-image-roles)' in job_services and '<a id="quay-image-roles"></a>' in deploy
+    assert job_services.endswith('do not push the import branch until the `skopeo inspect` proof of that step passes.')
 
 
 def test_documented_quay_roles_match_the_image_paths_load_sh_pushes():
