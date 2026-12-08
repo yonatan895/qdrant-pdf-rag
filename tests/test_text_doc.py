@@ -207,8 +207,9 @@ def test_identity_and_labels_never_come_from_the_text(tmp_path):
 # (line the unified Markdown form writes, the author's line). The writer
 # (tools/docx_unify/unified.py) puts one backslash before a body line, a sub-item line (after
 # its three-space indent) or an unwrapped table cell that starts with a number sign, three
-# backticks, three tildes, a greater-than sign or a vertical bar, and before every vertical
-# bar inside a table cell. These are its lines, written out by hand.
+# backticks, three tildes, a greater-than sign, a vertical bar, or a backslash followed by one
+# of those or by another backslash, and before every vertical bar inside a table cell. These
+# are its lines for each author line, written out by hand: the tool is never imported here.
 ESCAPED_LINES = [
     ("\\# הערה: הרץ את WKBKUP01 רק בלילה", "# הערה: הרץ את WKBKUP01 רק בלילה"),
     ("\\#5 בתור ההדפסה של PRT01", "#5 בתור ההדפסה של PRT01"),
@@ -221,10 +222,10 @@ ESCAPED_LINES = [
     ("\\~~~ סוף הרשימה", "~~~ סוף הרשימה"),
     ("   \\# תת-סעיף: SYS1.PARMLIB(IEASYS00)", "   # תת-סעיף: SYS1.PARMLIB(IEASYS00)"),
     ("   \\> sub-item quote", "   > sub-item quote"),
-    # The writer does not write these yet (docs/ingest.md section 2 names the change): a line
-    # whose leading backslashes come before a mark. Nor the heading "## שפת C \\#" in _unified.
+    # A line the author starts with a backslash before one of those marks or another backslash.
     ("\\\\# a backslash the author typed first", "\\# a backslash the author typed first"),
     ("\\\\\\> two backslashes the author typed first", "\\\\> two backslashes the author typed first"),
+    ("\\\\\\server\\share", "\\\\server\\share"),
 ]
 ESCAPED_ROWS = [
     ("| קוד | משמעות |", "| קוד | משמעות |"),
@@ -232,7 +233,7 @@ ESCAPED_ROWS = [
     ("| נתיב | a\\\\|b |", "| נתיב | a\\|b |"),
 ]
 # Backslashes that escape nothing the writer escapes: stored as written.
-NOT_ESCAPES = ["a \\# b in the middle", "\\*not an escape*", "\\- not an escape", "\\\\server\\share"]
+NOT_ESCAPES = ["a \\# b in the middle", "\\*not an escape*", "\\- not an escape", "\\server\\share"]
 
 
 def _unified(body: list[str]) -> str:
@@ -264,6 +265,20 @@ def test_no_escape_is_removed_inside_a_fence_or_from_plain_text(tmp_path):
     assert [w for w, _ in ESCAPED_LINES] == text.page_texts[0].split("\n")[3:-1]
     plain = "\n".join(w for w, _ in [*ESCAPED_LINES, *ESCAPED_ROWS])
     assert read_text_document(_write(tmp_path, "SITE-PLAIN-1.txt", plain)).page_texts == (plain,)
+
+
+def test_a_hand_written_backslash_before_a_mark_is_read_as_the_escape(tmp_path):
+    """A file the tool did not write follows the same rules: one backslash typed before a
+    mark at a line start, before a bar in a table row or before a heading's final number
+    signs is removed. Any other backslash stays."""
+    typed = ["# T", "\\# typed", "\\\\server\\share", "\\server\\share", "| a \\| b |", "x \\| y", "## C \\\\#", "body"]
+    source = "\n\n".join(typed) + "\n"
+    text = read_text_document(_write(tmp_path, "SITE-HAND-1.md", source))
+    lines = "\n".join(text.page_texts).split("\n")
+    assert [line for line in lines if line.strip()] == [
+        "T", "# typed", "\\server\\share", "\\server\\share", "| a | b |", "x \\| y", "C \\#", "body",
+    ]
+    assert text.parsed.toc == ((2, "C \\#", 2),)
 
 
 def test_the_site_check_finds_an_unescaped_line_in_its_stored_form(tmp_path, monkeypatch):
@@ -872,7 +887,9 @@ def test_the_site_check_refuses_with_fixed_messages(tmp_path, capsys, monkeypatc
             return [], None
 
     monkeypatch.setattr(text_check, "_client_and_settings", lambda: (Store(), SimpleNamespace(qdrant_collection="c")))
-    for command in (["stored", str(path)], *([] if connect_fails else [["plan", str(path)]])):
+    # plan reports a file that is not UTF-8 on its own line instead (the plan check's test).
+    plan_refuses = not connect_fails and not message.startswith("text_not_utf8")
+    for command in (["stored", str(path)], *([["plan", str(path)]] if plan_refuses else [])):
         assert text_check.main(command) == 2
         captured = capsys.readouterr()
         assert captured.err == f"text_check: refused: {message}\n" and captured.out == ""
@@ -909,11 +926,15 @@ def test_the_plan_check_reports_what_ingest_would_store_or_refuse_without_the_te
         "SITE-LONG-1.md": ("# T\n\n" + "x" * 301 + "\n", "over_bound_text_line_chars"),
         "SITE-EMPTY-1.md": ("\n \n", "no_text"),
     }
-    paths = [good, listing, secret, *(_write(tmp_path, name, body) for name, (body, _) in refused.items())]
+    legacy = tmp_path / "SITE-CP1255-1.md"
+    legacy.write_bytes("# T\n\nשלום\n".encode("cp1255"))
+    refused["SITE-CP1255-1.md"] = ("", "text_not_utf8")
+    paths = [good, listing, secret, legacy, *(_write(tmp_path, name, body) for name, (body, _) in refused.items() if body)]
     assert text_check.main(["plan", *map(str, paths)]) == 1
     out = capsys.readouterr().out
     receipts = {r["doc_id"]: r for r in map(json.loads, out.splitlines())}
-    assert len(receipts) == 7 and not any(line in out for line in (*HEBREW_LINES, TITLE, "HUNTER22", "ABCDEF123456", "PROCLIB"))
+    assert len(out.splitlines()) == len(paths), "one line per file, a file that is not UTF-8 included"
+    assert len(receipts) == 8 and not any(line in out for line in (*HEBREW_LINES, TITLE, "HUNTER22", "ABCDEF123456", "PROCLIB"))
     assert {k: receipts[STEM][k] for k in ("result", "pages", "outline_entries", "chunks", "secret_like_lines", "title_is_doc_id")} == {
         "result": "ok", "pages": 4, "outline_entries": 4, "chunks": 4, "secret_like_lines": [], "title_is_doc_id": False,
     }

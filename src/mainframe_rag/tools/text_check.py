@@ -119,8 +119,9 @@ def source_line_counts(raw: bytes, markdown: bool, stored_texts: Iterable[str]) 
     return counts
 
 
-def source_bytes(path: Path, name: Path | None = None) -> tuple[bytes, Path]:
-    """(bytes, corpus name) of the file, or of standard input when the path is "-"."""
+def source_bytes(path: Path, name: Path | None = None, *, utf8: bool = True) -> tuple[bytes, Path]:
+    """(bytes, corpus name) of the file, or of standard input when the path is "-". utf8:
+    refuse bytes that are not UTF-8 (plan reports them per file instead)."""
     from_stdin = str(path) == "-"
     if from_stdin and name is None:
         raise Refused("standard input needs --name, the file's corpus name")
@@ -134,7 +135,8 @@ def source_bytes(path: Path, name: Path | None = None) -> tuple[bytes, Path]:
     try:
         raw.decode("utf-8")
     except UnicodeDecodeError:
-        raise Refused(str(TextDocumentNotUtf8())) from None
+        if utf8:
+            raise Refused(str(TextDocumentNotUtf8())) from None
     return raw, named
 
 
@@ -262,9 +264,13 @@ def plan(path: Path) -> dict[str, Any]:
     from mainframe_rag.ingest.bounds import DocumentTooLarge, require_document_within
     from mainframe_rag.tools.text_to_pdf import _secret_lines
 
-    raw, path = source_bytes(path)
+    raw, path = source_bytes(path, utf8=False)
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return {"check": "text_document_plan", "doc_id": path.stem, "result": "refused",
+                "refusal": TextDocumentNotUtf8.code}
     settings = load_settings()
-    lines = raw.decode("utf-8").splitlines()
     receipt: dict[str, Any] = {
         "check": "text_document_plan",
         "doc_id": path.stem,

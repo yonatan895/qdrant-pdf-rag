@@ -1173,8 +1173,8 @@ enters this way once it is saved or converted to Markdown.
   `#` comment in it is not a heading; any other `# comment` line is a
   heading.
 - **Backslashes.** A backslash at a line start before `#`, `>`, `|`, three
-  backticks or three tildes, before `|` in a table row, or before a heading's
-  closing `#` marks is removed: it is the Markdown escape the Word migration
+  backticks, three tildes or another backslash, before `|` in a table row, or
+  before a heading's closing `#` marks is removed: it is the Markdown escape the Word migration
   tool writes, and the stored line is the author's. In a hand-written file
   that backslash is lost the same way ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
   "Escapes").
@@ -1257,7 +1257,10 @@ other result, 2 on a refusal.
 
 Where the file and a questions file are both on the side that runs the
 command and the settings reach Qdrant with the read-only key, `stored FILE
---questions QUESTIONS.txt` (one question per line) adds lexical-leg counts:
+--questions QUESTIONS.txt` (one question per line) adds lexical-leg counts.
+Outside the agent pod, also export `BM25_CACHE_DIR` naming the directory of
+the pinned BM25 weights; without it the sparse model is not found and the
+check refuses ("the sparse model could not be loaded"). The counts:
 how many of the questions' search terms occur in the document's chunks
 (`query_terms_in_document` of `query_terms`,
 `questions_with_no_term_in_document`). A Hebrew question shares no term with
@@ -1281,9 +1284,10 @@ into a new generation and cuts the alias over when it is complete; the
 published corpus keeps serving until then. Size the ingest window and the
 embedding endpoint for the whole corpus, once. Before that run, list the
 `.md` files under the corpus root (`find /work/corpus -name '*.md'`): move
-out every one that is not a document, and for each Markdown source kept
-beside the PDF converted from it, keep one of the two as above, or the run
-stops at `text_pdf_same_stem`.
+out every one that is not a document, and move out each Markdown source kept
+beside the PDF converted from it, or the run stops at `text_pdf_same_stem`.
+Replacing such a PDF by its text document is done after the upgrade, in two
+ordinary runs as above.
 
 **3. Place and ingest.** Copy the PDFs and text documents into their layout
 folders on the corpus volume, the same way as manuals, then run the ordinary

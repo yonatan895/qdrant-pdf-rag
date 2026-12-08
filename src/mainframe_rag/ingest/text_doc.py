@@ -60,17 +60,17 @@ _HEADING_RE = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
 # only a run of the same character at least as long. No heading is read inside one.
 _FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
 # The escapes of the unified Markdown form, the exact inverse of its writer: at most three
-# spaces, then a run of backslashes directly before a mark that would otherwise make the line
-# structure or change how it is read (a number sign, a greater-than sign, a vertical bar,
-# three backticks, three tildes). The run loses one backslash; the spaces, the rest of the
-# run and the mark stay. A backslash before anything else is text (a share path).
-_LINE_ESCAPE_RE = re.compile(r"( {0,3})\\(?=\\*(?:[#>|]|```|~~~))")
+# spaces, then one backslash before a number sign, three backticks, three tildes, a
+# greater-than sign, a vertical bar or another backslash. That one backslash goes; the
+# spaces and the rest of the line stay. A backslash before anything else is text.
+_LINE_ESCAPE_RE = re.compile(r"( {0,3})\\(?=[#>|\\]|```|~~~)")
 # A table row starts with a vertical bar that is not escaped. In a row, a vertical bar that is
 # part of a cell's text is written with one backslash before it; the backslash goes.
 _TABLE_ROW_RE = re.compile(r" {0,3}\|")
-# A heading whose words end in a run of number signs that is the author's text writes one
-# backslash before the run, so the run is not read as the closing marks; the backslash goes.
-_HEADING_END_ESCAPE_RE = re.compile(r"(?:(?<=[ \t])|^)\\(#+)$")
+# A heading whose words end in a blank, then backslashes and number signs, has one backslash
+# more than the author's words, so the final run of number signs is not read as the closing
+# marks; that one backslash goes.
+_HEADING_END_ESCAPE_RE = re.compile(r"(?<=[ \t])\\(\\*#+)$")
 # Front matter: the first line is three hyphens and a later line, three hyphens or three
 # dots, closes it. Its lines are stored as written and none is a heading or an escape.
 _FRONT_MATTER_OPEN = ("---",)

@@ -355,10 +355,10 @@ What an operator does:
   only.
 - **A Markdown source beside the PDF converted from it** (same stem) stops the
   run before anything is written (`text_pdf_same_stem`, naming both files).
-  Keep one: move the `.md` out of the corpus to keep the PDF as it is (the
-  simple choice for the upgrade run). To store the text instead, remove the
-  `.pdf` and retire its doc id with the `.md` also out of the corpus, then
-  place the `.md` again in the next run
+  For the upgrade run, move the `.md` out of the corpus: the PDF stays as it
+  is. To store the text instead, after the upgrade, remove the `.pdf` and
+  retire its doc id in an ordinary run with the `.md` still out of the
+  corpus, then place the `.md` again in the next run
   ([adding documents](install_and_ops.md#adding-documents)).
 - `airgap:config -- show` gains four rows under the site tunables heading.
 

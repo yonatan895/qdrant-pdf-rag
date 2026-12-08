@@ -194,8 +194,8 @@ A Markdown (`.md`) or plain-text (`.txt`) file in the corpus is read by
 is rendered and none is extracted: `run_ingest.parse_walked` and the parse
 worker send a file to this reader by its suffix alone
 (`walk.is_text_document`), before the PDF library is touched (PyMuPDF opens
-a text file as a document of its own, laid out on as many pages as its lines
-fill, so a missed dispatch would not fail).
+a text file as a document of its own, with pages, so a missed dispatch would
+not fail).
 
 What is stored is the file's text in the order it was written (logical order,
 in any script). The reader changes five things and nothing else:
@@ -261,49 +261,55 @@ Structure:
   the reader's page (5. above), not a page of a PDF. The citation string is
   `retrieve.query.format_citation`'s, unchanged.
 
-Escapes. The Word migration tool writes a unified Markdown form; it puts one
-backslash before a mark that would otherwise make a line structure, and the
-reader removes exactly those backslashes, so the stored line is the author's
-line (`text_doc.markdown_lines`; the contract tests hold the tool's own escaped
-lines, Hebrew and mixed-direction lines among them):
+Escapes. The Word migration tool writes a unified Markdown form; on a body
+line, a sub-step line and an unwrapped table cell it puts one backslash before
+a leading mark that would otherwise make the line structure, and on a table row
+one before every `|` in a cell. The reader removes exactly those backslashes,
+so the stored line is the author's line (`text_doc.markdown_lines`, restated
+here, never imported from the tool; the contract tests hold the tool's own
+escaped lines, Hebrew and mixed-direction lines among them):
 
-| The tool writes | Stored | Rule |
+| The tool writes | Reader rule | Stored |
 |---|---|---|
-| `\# note`, `\#5`, `\#######` | `# note`, `#5`, `#######` | line start |
-| `\> quote`, `\>>> READY` | `> quote`, `>>> READY` | line start |
-| `` \```jcl ``, `\~~~ end` | `` ```jcl ``, `~~~ end` | line start |
-| three spaces, then any of these (a sub-item) | the three spaces and the line without the backslash | line start |
-| `\\# x` (the author typed `\# x`) | `\# x` | line start |
-| `## C \#` | the heading `C #` | heading end |
+| `\# note`, `\#5`, `\#######` | line start | `# note`, `#5`, `#######` |
+| `\> quote`, `\>>> READY` | line start | `> quote`, `>>> READY` |
+| `` \```jcl ``, `\~~~ end` | line start | `` ```jcl ``, `~~~ end` |
+| `\\# x`, `\\\server` (the author typed `\# x`, `\\server`) | line start | `\# x`, `\\server` |
+| three spaces, then any of these (a sub-step) | line start | the three spaces and the line without that backslash |
+| `## C \#` (not written by the tool today) | heading end | the heading `C #` |
 
 Vertical bars, kept out of the table above: a paragraph the tool writes as
 `\| text \| more` is stored as `| text \| more` (line start only), and a
 table row the tool writes as `| REXX | say a \|\| b |` is stored as
 `| REXX | say a || b |` (table row).
 
-- **Line start:** after at most three spaces, a run of backslashes directly
-  before `#`, `>`, `|`, three backticks or three tildes loses one backslash.
-  The line is read before the backslash goes: `\# note` is not a heading and
-  an escaped fence opens nothing. A backslash before any other character is
-  text (`\\server\share`, `\*`, `\-`).
+- **Line start:** after at most three spaces, one backslash followed by `#`,
+  `>`, `|`, three backticks, three tildes or another backslash is removed;
+  the rest of the line stays. The line is read before the backslash goes:
+  `\# note` is not a heading and an escaped fence opens nothing. A backslash
+  before any other character is text (`\server\share`, `\*`, `\-`).
 - **Table row:** a line whose first mark is an unescaped `|`. Every `\|` in
-  it is `|`, the tool's form of a bar in a cell's own text; the stored row
+  it is `|`, so a cell's stored text is the author's cell text; the stored row
   then does not mark where cells meet when a cell holds a bar.
-- **Heading end:** in a heading of level 1 to 3, a backslash directly before a
-  final run of `#` after a blank makes the run part of the words instead of
-  the closing marks.
+- **Heading end:** in a heading of level 1 to 3 whose words end in a blank,
+  then backslashes and a run of `#`, one backslash is removed and the run is
+  part of the words instead of the closing marks. The tool does not escape
+  headings today, so a heading whose words end in a blank and `#` (`C #`)
+  loses that run, and one ending in `\#` loses its backslash; the tool's
+  side of this rule is one backslash before such a final run.
 - Nowhere else: a backslash in the middle of any other line, in front matter,
   inside a fenced code block and in a `.txt` file is text.
 
-The tool's side of the contract: it escapes every line, sub-item and unwrapped
-table cell whose text, after any leading backslashes, starts with one of the
-line-start marks (one backslash more than the author typed), every bar in a
-table cell, and the final `#` run of a heading whose words end in a blank and
-`#`. A line the tool did not escape that way is read by these rules as well.
-A Markdown file written by hand follows the same rules: a backslash typed
-before one of those marks at a line start, before a bar in a table row or
-before a heading's final `#` run is removed, as a Markdown viewer hides it
-(`\# x` typed by hand is stored as `# x`).
+The tool does not escape heading, label or note lines. A heading's words are
+read as above; a label line (`#### ...`) is level-4 text, stored as written;
+a note paragraph after the first one of its note is written without its
+`[^n]:` prefix, so one that starts with `#` is read as a heading.
+
+A Markdown file written by hand follows the same rules: a backslash typed at
+a line start before one of those marks or another backslash, before a bar in
+a table row or before a heading's final `#` run is removed, as a Markdown
+viewer hides it (`\# x` typed by hand is stored as `# x`, `\\server\share`
+as `\server\share`).
 
 Rules of the PDF path that are **not** applied, and why:
 
