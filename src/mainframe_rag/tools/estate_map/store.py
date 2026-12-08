@@ -19,7 +19,7 @@ from pathlib import Path
 from mainframe_rag.tools.estate_map.listing import Cover, Entity, cover_of
 from mainframe_rag.tools.estate_map.relations import EstateError, Row, Snapshot, is_unresolved
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _SCHEMA = (
     "CREATE TABLE snapshot (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE relation (id INTEGER PRIMARY KEY, type TEXT NOT NULL, fields TEXT NOT NULL, resolved INTEGER NOT NULL)",
@@ -74,7 +74,7 @@ def write(snapshot: Snapshot, entities: list[Entity], path: Path) -> None:
             "not_expanded": str(cover.not_expanded),
             "expanded": str(cover.expanded),
             "without_statement": str(cover.without_statement),
-            "not_exported": json.dumps(list(cover.not_exported)),
+            "not_read": json.dumps([list(item) for item in cover.not_read]),
             "in_stream_not_read": str(cover.in_stream),
             "counts": json.dumps(snapshot.counts, sort_keys=True),
         }
@@ -123,8 +123,8 @@ def read_cover(db: sqlite3.Connection) -> Cover:
     return Cover(facts["snapshot_date"], facts["oldest_library_date"],
                  tuple(name for name, role, _ in libraries if role != "other"), int(facts["members"]),
                  int(facts["unresolved"]), int(facts["not_parsed"]), int(facts["not_expanded"]),
-                 int(facts["in_stream_not_read"]), tuple(name for name, role, _ in libraries if role == "other"),
-                 int(facts["expanded"]), int(facts["without_statement"]), tuple(json.loads(facts["not_exported"])))
+                 int(facts["in_stream_not_read"]), tuple((name, state) for name, state in json.loads(facts["not_read"])),
+                 int(facts["expanded"]), int(facts["without_statement"]))
 
 
 def lookup(path: Path, listing: str, name: str) -> tuple[Cover, list[tuple[str, str, list[str]]]]:

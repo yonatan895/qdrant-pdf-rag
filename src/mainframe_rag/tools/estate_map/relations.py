@@ -65,6 +65,80 @@ KNOWN_OPERATIONS = IGNORED_OPERATIONS | COMMAND_VERBS | {
 }
 DD_KINDS = {"SYSOUT": "sysout", "DDNAME": "ddname_ref", "PATH": "path", "SUBSYS": "subsys"}
 
+
+class Field(NamedTuple):
+    """A field of a statement that can hold a name, and how the snapshot reads it."""
+
+    operation: str
+    field: str  # the keyword as coded ("VOL=REF": the REF subparameter of VOL), "" for the first positional operand
+    kind: str  # the kind of name it holds
+    how: str  # how it is read (see NAME_FIELDS); "" when it is not
+
+
+NAME_FIELD = "(NAME)"
+EXPRESSION = "(EXPRESSION)"
+SYMBOL_NAMES = "(SYMBOL NAMES)"
+EVERY_OPERAND = "*"
+# What the snapshot reads for names, and what it does not: the one table the walk over every
+# statement (name_coded) follows and the sentence of an empty answer is written from. How a
+# field is read: "value" the operand's value; "first" its first subparameter when that is not a
+# keyword; "ref" the REF subparameter; "each" every subparameter; "leading" the statement's first
+# operand only; "name" the name field; "in_stream_name" the name field in a jobs library;
+# "symbols" each symbol in it, as coded. "defines" and "references" are the symbol facts
+# (symbol_def, symbol_use) read with every statement. The fields read for no name are written
+# from memory of the JCL Reference, not checked against it: operands that can hold a data set,
+# program, member or symbol name that this slice does not read.
+NAME_FIELDS: tuple[Field, ...] = (
+    Field("DD", "DSN", "dataset", "value"),
+    Field("DD", "DSNAME", "dataset", "value"),
+    Field("DD", "DCB", "dataset", "first"),
+    Field("DD", "LIKE", "dataset", "value"),
+    Field("DD", "VOL=REF", "dataset", "ref"),
+    Field("DD", "VOLUME=REF", "dataset", "ref"),
+    Field("DD", "SECMODEL", "dataset", "first"),
+    Field("EXEC", "PGM", "program", "leading"),
+    Field("EXEC", "PROC", "proc", "leading"),
+    Field("EXEC", "", "proc", "leading"),
+    Field("INCLUDE", "MEMBER", "include", "value"),
+    Field("JCLLIB", "ORDER", "dataset", "each"),
+    Field("JOB", NAME_FIELD, "job", "name"),
+    Field("PROC", NAME_FIELD, "proc", "in_stream_name"),
+    Field("IF", EXPRESSION, "symbol", "symbols"),
+    Field("SET", SYMBOL_NAMES, "symbol", "defines"),
+    Field("PROC", SYMBOL_NAMES, "symbol", "defines"),
+    Field("EXEC", SYMBOL_NAMES, "symbol", "defines"),
+    Field(EVERY_OPERAND, EVERY_OPERAND, "symbol", "references"),
+    Field("DD", "LGSTREAM", "dataset", ""),
+    Field("DD", "PATH", "dataset", ""),
+    Field("DD", "SUBSYS", "dataset", ""),
+    Field("DD", "SYSOUT", "program", ""),
+    Field("DD", "FCB", "member", ""),
+    Field("DD", "UCS", "member", ""),
+    Field("DD", "CHARS", "member", ""),
+    Field("DD", "FLASH", "member", ""),
+    Field("DD", "MODIFY", "member", ""),
+    Field("DD", "SYMLIST", "symbol", ""),
+    Field("EXEC", "PARM", "dataset", ""),
+    Field("OUTPUT", "USERLIB", "dataset", ""),
+    Field("OUTPUT", "FORMDEF", "member", ""),
+    Field("OUTPUT", "PAGEDEF", "member", ""),
+    Field("OUTPUT", "COMSETUP", "member", ""),
+    Field("OUTPUT", "OVERLAYF", "member", ""),
+    Field("OUTPUT", "OVERLAYB", "member", ""),
+    Field("OUTPUT", "COLORMAP", "member", ""),
+    Field("OUTPUT", "FCB", "member", ""),
+    Field("OUTPUT", "UCS", "member", ""),
+    Field("OUTPUT", "CHARS", "member", ""),
+    Field("OUTPUT", "FLASH", "member", ""),
+    Field("OUTPUT", "MODIFY", "member", ""),
+    Field("OUTPUT", "WRITER", "program", ""),
+    Field("EXPORT", "SYMLIST", "symbol", ""),
+)
+# Operands that name a data set as a model or a reference: listed as coded, with no use and no
+# disposition. From memory, not checked against the JCL Reference.
+MODEL_OPERANDS = frozenset({"DCB", "LIKE", "VOL=REF", "VOLUME=REF", "SECMODEL"})
+_WALKED = ("value", "first", "ref", "each", "leading", "name", "in_stream_name", "symbols")
+
 # A name of more than eight characters after an ampersand is not a symbol.
 _SYMBOL_RE = re.compile(r"&&|&([A-Z0-9#@$]{1,8})(?![A-Z0-9#@$])(\.?)")
 _LONE_AMPERSAND_RE = re.compile(r"(?<!&)&(?!&)")
@@ -77,6 +151,7 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _QUALIFIED_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7}){0,21}")
 _DATASET_SUFFIX_RE = re.compile(r"\((?:[A-Z@#$][A-Z0-9@#$]{0,7}|0|[+-]\d{1,3})\)")
 _TEMPORARY_RE = re.compile(r"&&[A-Z@#$][A-Z0-9@#$]{0,7}(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?")
+_KEYWORD_PART_RE = re.compile(r"[A-Z0-9#@$]+=")
 _SELECTION_KEY_RE = re.compile(r"(?:JOBPARM PROCLIB|MAIN PROC)=[A-Z0-9@#$]{1,8}")
 MANIFEST_KEYS = ("libraries", "default_order", "system_symbols", "exec_keywords", "jes_proclib_selections")
 
@@ -316,21 +391,91 @@ class _Walk:
     def ref(self, line: int, token: str) -> tuple[Ref, ...]:
         return (Ref("statement", self.lib, self.member, line, token),)
 
-    def coded(self, statement: Statement, operand: Operand, kind: str, text: str, offset: int = 0,
+    def coded(self, statement: Statement, field: Field, operand: Operand, text: str, offset: int = 0,
               part: str | None = None) -> Emitted:
         """The name_coded row of a value that is a name as coded; none for any other value
         (a symbol, a backward reference, NULLFILE, a scheduler variable)."""
-        valid = is_dataset_name if kind == "dataset" else is_member_name
+        valid = is_dataset_name if field.kind == "dataset" else is_member_name
         if text == "NULLFILE" or _LONE_AMPERSAND_RE.search(text) or not valid(text):
             return []
         line, token = _token(operand, offset, part)
-        return [("name_coded", (self.lib, self.member, line, statement.op, kind, text), self.ref(line, token))]
+        row = (self.lib, self.member, line, statement.op, field.field, field.kind, text)
+        return [("name_coded", row, self.ref(line, token))]
 
-    def name_field(self, statement: Statement, kind: str) -> Emitted:
+    def name_field(self, statement: Statement, field: Field) -> Emitted:
         if not is_member_name(statement.name):
             return []
-        return [("name_coded", (self.lib, self.member, statement.line, statement.op, kind, statement.name),
-                 self.ref(statement.line, statement.name))]
+        row = (self.lib, self.member, statement.line, statement.op, field.field, field.kind, statement.name)
+        return [("name_coded", row, self.ref(statement.line, statement.name))]
+
+
+def _symbol_refs(operand: Operand) -> Iterator[tuple[str, int]]:
+    """(symbol, offset) of each symbol reference the system would substitute in an operand:
+    outside apostrophes, and inside them only on the parameters that allow it."""
+    base = (operand.key or "").split(".")[0]
+    quoted = False
+    position = 0
+    value = operand.value
+    while position < len(value):
+        ch = value[position]
+        if ch == "'":
+            quoted = not quoted
+            position += 1
+            continue
+        match = _SYMBOL_RE.match(value, position) if ch == "&" else None
+        if match is None:
+            position += 1
+            continue
+        if match.group(1) and (not quoted or base in SUBSTITUTED_IN_APOSTROPHES):
+            yield match.group(1), position
+        position = match.end()
+
+
+def _first_subparameter(value: str) -> list[tuple[int, str]]:
+    """(offset, text) of the first subparameter when it is not a keyword (DCB=name, DCB=(name,...))."""
+    parts = _sublist_offsets(value)[:1]
+    return [(offset, part) for offset, part in parts if not _KEYWORD_PART_RE.match(part)]
+
+
+def _ref_subparameter(value: str, key: str) -> list[tuple[int, str]]:
+    """(offset, text) of the value of a KEY= subparameter: VOL=REF=name, VOL=(...,REF=name)."""
+    prefix = key + "="
+    if value.startswith(prefix):
+        return [(len(prefix), value[len(prefix) :])]
+    return [(offset + len(prefix), part[len(prefix) :]) for offset, part in _sublist_offsets(value)
+            if value.startswith("(") and part.startswith(prefix)]
+
+
+def _names(walk: _Walk, statement: Statement) -> Emitted:
+    """The name_coded rows of one statement: every field NAME_FIELDS says the walk reads."""
+    out: Emitted = []
+    operands = statement.operands
+    for spec in _FIELDS_WALKED.get(statement.op, ()):
+        if spec.how == "name" or (spec.how == "in_stream_name" and walk.role == "jobs"):
+            out += walk.name_field(statement, spec)
+        elif spec.how == "symbols":
+            for operand in operands:
+                for symbol, offset in _symbol_refs(operand):
+                    line, token = _token(operand, offset, "&" + symbol)
+                    row = (walk.lib, walk.member, line, statement.op, spec.field, spec.kind, symbol)
+                    out.append(("name_coded", row, walk.ref(line, token)))
+        elif spec.how == "leading":
+            if operands and (operands[0].key or "") == spec.field:
+                out += walk.coded(statement, spec, operands[0], unquote(operands[0].value))
+        else:
+            key, _, sub = spec.field.partition("=")
+            for operand in (o for o in operands if o.key == key and o.value):
+                if spec.how == "value":
+                    places = [(0, operand.value)]
+                elif spec.how == "each":
+                    places = _sublist_offsets(operand.value)
+                elif spec.how == "first":
+                    places = _first_subparameter(operand.value)
+                else:
+                    places = _ref_subparameter(operand.value, sub)
+                for offset, part in places:
+                    out += walk.coded(statement, spec, operand, unquote(part), offset, part)
+    return out
 
 
 def _visit_nothing(walk: _Walk, statement: Statement, here: bool) -> Emitted:
@@ -339,15 +484,15 @@ def _visit_nothing(walk: _Walk, statement: Statement, here: bool) -> Emitted:
 
 def _visit_job(walk: _Walk, statement: Statement, here: bool) -> Emitted:
     walk.step, walk.ddname, walk.index = "", "", -1
-    return walk.name_field(statement, "job")
+    return []
 
 
 def _visit_proc(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    # An in-stream definition names a procedure (NAME_FIELDS); a cataloged procedure is looked
+    # up by its member name, whatever its PROC statement's name field says.
     walk.outer.append(walk.step)
     walk.step = ""
-    # An in-stream definition names a procedure; a cataloged procedure is looked up by its
-    # member name, whatever its PROC statement's name field says.
-    return walk.name_field(statement, "proc") if walk.role == "jobs" else []
+    return []
 
 
 def _visit_pend(walk: _Walk, statement: Statement, here: bool) -> Emitted:
@@ -358,36 +503,28 @@ def _visit_pend(walk: _Walk, statement: Statement, here: bool) -> Emitted:
 def _visit_exec(walk: _Walk, statement: Statement, here: bool) -> Emitted:
     walk.step, walk.ddname, walk.index = statement.name, "", -1
     first = statement.operands[0] if statement.operands else None
-    if first is None or first.key not in (None, "PGM", "PROC"):
+    if here or first is None or first.key not in (None, "PGM", "PROC"):
         return []
     text = unquote(first.value)
-    kind = "program" if first.key == "PGM" else "proc"
-    out = walk.coded(statement, first, kind, text)
-    if not here:
-        if first.key == "PGM" and first.value.startswith("*."):
-            value = UNRESOLVED + "referback_program"
-        else:
-            value = _as_coded(text, is_member_name, "not_a_member_name")
-        line, token = _token(first)
-        out.append(("member_program" if kind == "program" else "member_proc",
-                    (walk.lib, walk.member, walk.step, value), walk.ref(line, token)))
-    return out
+    if first.key == "PGM" and first.value.startswith("*."):
+        value = UNRESOLVED + "referback_program"
+    else:
+        value = _as_coded(text, is_member_name, "not_a_member_name")
+    line, token = _token(first)
+    return [("member_program" if first.key == "PGM" else "member_proc",
+             (walk.lib, walk.member, walk.step, value), walk.ref(line, token))]
 
 
 def _visit_dd(walk: _Walk, statement: Statement, here: bool) -> Emitted:
     walk.ddname, walk.index = (statement.name, 0) if statement.name else (walk.ddname, walk.index + 1)
-    out: Emitted = []
-    for operand in statement.operands:
-        if operand.key in ("DSN", "DSNAME") and operand.value:
-            out += walk.coded(statement, operand, "dataset", unquote(operand.value))
     if here:
-        return out
+        return []
     operands = statement.operands
     dsn = next((o for o in operands if o.key in ("DSN", "DSNAME") and o.value), None)
     if statement.in_stream or dsn is None or unquote(dsn.value) == "NULLFILE":
-        return out
+        return []
     if any(o.key == "SYSOUT" or (o.key is None and o.value == "DUMMY") for o in operands):
-        return out
+        return []
     text = unquote(dsn.value)
     dataset = (UNRESOLVED + "referback" if text.startswith("*.")
                else _as_coded(text, is_dataset_name, "not_a_data_set_name"))
@@ -395,38 +532,31 @@ def _visit_dd(walk: _Walk, statement: Statement, here: bool) -> Emitted:
     line, token = _token(dsn)
     refs = (*walk.ref(line, token), *((Ref("disp", walk.lib, walk.member, disp.line, "DISP="),) if disp else ()))
     row = (walk.lib, walk.member, walk.step, walk.ddname, max(walk.index, 0), dataset, disp.value if disp else "")
-    return [*out, ("member_dd", row, refs)]
+    return [("member_dd", row, refs)]
 
 
 def _visit_include(walk: _Walk, statement: Statement, here: bool) -> Emitted:
     operand = next((o for o in statement.operands if o.key == "MEMBER"), None)
-    if operand is None:
+    if here or operand is None:
         return []
-    out = walk.coded(statement, operand, "include", unquote(operand.value))
-    if not here:
-        line, token = _token(operand)
-        group = _as_coded(unquote(operand.value), is_member_name, "not_a_member_name")
-        out.append(("member_include", (walk.lib, walk.member, walk.step, group), walk.ref(line, token)))
-    return out
+    line, token = _token(operand)
+    group = _as_coded(unquote(operand.value), is_member_name, "not_a_member_name")
+    return [("member_include", (walk.lib, walk.member, walk.step, group), walk.ref(line, token))]
 
 
-def _visit_jcllib(walk: _Walk, statement: Statement, here: bool) -> Emitted:
-    out: Emitted = []
-    for operand in statement.operands:
-        if operand.key == "ORDER":
-            for offset, part in _sublist_offsets(operand.value):
-                out += walk.coded(statement, operand, "dataset", unquote(part), offset, part)
-    return out
-
-
-# What each statement the parser recognises names, by operation. Every known operation has an
-# entry (tests/test_estate_map.py checks it), so a new one cannot be added without saying what
-# it names. The others name nothing a query reads: their operands are symbols, conditions,
-# output or scheduling options, command text, or nothing.
+# The member-level row of each statement the parser recognises that no job's expansion reached,
+# by operation, beside the walk's place in the member. Every known operation has an entry
+# (tests/test_estate_map.py checks it), so a new one cannot be added without saying what it
+# gives; the names each one codes are NAME_FIELDS' business (_names).
 _VISITS: dict[str, Callable[[_Walk, Statement, bool], Emitted]] = {
-    "DD": _visit_dd, "EXEC": _visit_exec, "INCLUDE": _visit_include, "JCLLIB": _visit_jcllib, "JOB": _visit_job,
-    "PEND": _visit_pend, "PROC": _visit_proc,
-    **dict.fromkeys(("ELSE", "ENDIF", "IF", "SET", JES_SELECTION, *IGNORED_OPERATIONS, *COMMAND_VERBS), _visit_nothing),
+    "DD": _visit_dd, "EXEC": _visit_exec, "INCLUDE": _visit_include, "JOB": _visit_job, "PEND": _visit_pend,
+    "PROC": _visit_proc,
+    **dict.fromkeys(("ELSE", "ENDIF", "IF", "JCLLIB", "SET", JES_SELECTION, *IGNORED_OPERATIONS, *COMMAND_VERBS),
+                    _visit_nothing),
+}
+_FIELDS_WALKED: dict[str, tuple[Field, ...]] = {
+    operation: tuple(f for f in NAME_FIELDS if f.operation == operation and f.how in _WALKED)
+    for operation in {f.operation for f in NAME_FIELDS if f.how in _WALKED}
 }
 
 
@@ -598,23 +728,7 @@ class Estate:
 
     def symbols_in(self, operand: Operand) -> Iterator[tuple[str, int]]:
         """(symbol, offset) for each symbol reference the system would substitute in an operand."""
-        base = (operand.key or "").split(".")[0]
-        quoted = False
-        position = 0
-        value = operand.value
-        while position < len(value):
-            ch = value[position]
-            if ch == "'":
-                quoted = not quoted
-                position += 1
-                continue
-            match = _SYMBOL_RE.match(value, position) if ch == "&" else None
-            if match is None:
-                position += 1
-                continue
-            if match.group(1) and (not quoted or base in SUBSTITUTED_IN_APOSTROPHES):
-                yield match.group(1), position
-            position = match.end()
+        return _symbol_refs(operand)
 
     def facts(self, library: Library, member: str, parsed: Member) -> None:
         snap = self.snapshot
@@ -726,6 +840,12 @@ class Estate:
         if not chosen:
             job.base = [(library, "declared_order") for library in self.manifest.default_order]
             return
+        for statement in chosen:
+            # Every selection the job codes is a fact of the job, whatever its lookups do: one
+            # the manifest does not declare names a concatenation no library read stands for.
+            operand = statement.operands[0]
+            self.snapshot.add("jes_selection", (job.id, statement.name),
+                              (Ref("statement", job.library, job.member, operand.line, operand.value),))
         first = chosen[0]
         job.selection = Ref("selection", job.library, job.member, first.operands[0].line, first.operands[0].value)
         declared = self.manifest.jes_proclib_selections.get(first.name)
@@ -749,7 +869,7 @@ class Estate:
                 visit = _VISITS.get(statement.op)
                 if visit is None:
                     continue  # an unknown operation: listed as not parsed
-                for kind, row, refs in visit(walk, statement, here):
+                for kind, row, refs in (*visit(walk, statement, here), *_names(walk, statement)):
                     snap.add(kind, row, refs)
             if not parsed.every:
                 snap.count("members_without_statement")

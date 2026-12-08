@@ -246,18 +246,24 @@ class _Reader:
             field += part
             lines += [index + 1] * len(part)
 
-    def read_if(self, first: int, rest: str) -> tuple[str, int] | None:
+    def read_if(self, first: int, rest: str) -> tuple[str, tuple[int, ...], int] | None:
         """The relational expression of an IF statement, which may continue over records
-        until THEN."""
+        until THEN, with the record of each of its characters."""
         text = rest
+        lines = [first + 1] * len(rest)
         index = first
         while not _THEN_RE.search(text):
             following = self.next_continuation(index)
             if following is None:
                 return None
             index = following
-            text += " " + self.card(index)[2:].strip()
-        return _THEN_RE.split(text)[0].strip(), index
+            more = " " + self.card(index)[2:].strip()
+            text += more
+            lines += [index + 1] * len(more)
+        before = _THEN_RE.split(text)[0]
+        start = len(before) - len(before.lstrip())
+        expression = before.strip()
+        return expression, tuple(lines[start : start + len(expression)]), index
 
     def skip_data(self, first: int, operands: tuple[Operand, ...], slashes_end: bool) -> None:
         """Skip records that are data: after DD * (ended by /* or the next // record), after
@@ -397,8 +403,10 @@ class _Reader:
                     self.not_parsed.append(NotParsed(first + 1, "IF without THEN"))
                     self.index += 1
                     continue
-                expression, last = read
-                self.emit(Statement(first + 1, name, op, (Operand(None, expression, first + 1),)))
+                expression, spans, last = read
+                line = spans[0] if spans else first + 1
+                spans = spans if len(set(spans)) > 1 else ()
+                self.emit(Statement(first + 1, name, op, (Operand(None, expression, line, spans),)))
                 self.index = last + 1
                 continue
             in_control_group = False

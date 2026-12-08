@@ -1173,19 +1173,28 @@ set. A statement no exported job reaches (a procedure nobody calls, a member
 without a JOB statement, the records after a job's null statement) is still
 listed, as its member codes it. Every name a statement codes in a naming
 field (a DSN, a PGM, a procedure an EXEC calls, an INCLUDE member, a JCLLIB
-library, a JOB or in-stream PROC name) can be queried: one no other entry
-carries, such as a data set on a DD that every call overrides or on a DUMMY
-DD, is listed as `CODED`. A procedure or INCLUDE group is one entry under its
+library, a JOB or in-stream PROC name, a data set a DD names in `DCB=`,
+`LIKE=`, `VOL=REF=` or `SECMODEL=`, a symbol in an IF expression) can be
+queried: one no other entry carries, such as a data set on a DD that every
+call overrides or on a DUMMY DD, is listed as `CODED`, and a model or
+reference data set or an IF symbol is listed with no use, disposition or
+substitution stated. A procedure or INCLUDE group is one entry under its
 name holding every call of it: the resolved ones with the library the call
 found, and the unresolved ones as `UNRESOLVED` with the reason, so its total
 counts both. Every header counts the members read, expanded and not
-expanded, and names the libraries not read (role `other`, or named in a
-search order and not exported). An empty answer reads `NOT FOUND IN THE
-SNAPSHOT OF <date>: NO STATEMENT OF THE <n> MEMBERS READ (...) OF <libraries
-read> NAMES IT. NOT SEARCHED: <m> IN-STREAM RECORDS, <k> STATEMENTS NOT
-PARSED, COMMENTS, PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL;
-LIBRARIES NOT READ: <libraries>.` No other text of the tool says NOT FOUND,
-and this one claims what was searched and nothing more.
+expanded, and names the libraries not read: a procedure-library
+concatenation a job selects through JES (`/*JOBPARM PROCLIB=`, `//*MAIN
+PROC=`) that the manifest does not declare, a library of role `other`, and
+a library named in a search order and not exported. An empty answer reads
+`NOT FOUND IN THE SNAPSHOT OF <date>: NO STATEMENT OF THE <n> MEMBERS READ
+(...) OF <libraries read> NAMES IT IN A FIELD SEARCHED: <fields>. NOT
+SEARCHED EXCEPT FOR &NAME SYMBOL REFERENCES: <operands and statements>. NOT
+SEARCHED: <m> IN-STREAM RECORDS, <k> STATEMENTS NOT PARSED, ...; LIBRARIES
+NOT READ: <libraries>.` Its fields come from the table the reading itself
+follows (`NAME_FIELDS` in `src/mainframe_rag/tools/estate_map/relations.py`),
+which also lists the operands known to hold a name that are not read. No
+other text of the tool says NOT FOUND, and this one claims what was searched
+and nothing more.
 
 **Licensing:** the relations file and the listing hold names and lines of
 site library members, so the licensing rule above applies to them and to the
@@ -1235,8 +1244,11 @@ jobs search, and the system procedure libraries where they can be exported.
   codes `/*JOBPARM PROCLIB=` (JES2) or `//*MAIN PROC=` (JES3) does not search
   `default_order`; a procedure it does not find in-stream or through JCLLIB is
   printed `UNRESOLVED JES_PROCLIB_SELECTION <selection>` until the selection
-  is declared here. Copy the selection as that line prints it. Any other key
-  is refused.
+  is declared here. Copy the selection as that line prints it. Until then the
+  selection is also named among the libraries not read, as `CONCATENATION
+  <selection> (NOT DECLARED)`, in every header, every empty answer, the note
+  of each procedure its jobs could not find, and the coverage report. Any
+  other key is refused.
 
 **3. Build.**
 
