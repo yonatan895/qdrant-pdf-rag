@@ -1239,15 +1239,18 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    | `decimalZero` | 1 and up | 01, 09, 10 |
    | `lowerLetter`, `upperLetter` | 1 to 780 | a, z, aa, zz, aaa |
    | `lowerRoman`, `upperRoman` | 1 to 3999 | iv, xl, mcmxciv |
-   | `hebrew1` | 1 to 16, the round tens, the round hundreds to 400, and 123 | א, יא, טו, טז, כ, ק, קכג |
+   | `hebrew1` | 1 to 11, 15, 16, the round tens, the round hundreds to 400, and 123 | א, יא, טו, טז, כ, ק, קכג |
    | `hebrew2` | 1 to 22, and 123 | U+200F then one letter (Word adds the mark) |
    | `bullet` | always | `-` |
    | `none` | always | nothing (not a list item) |
    | a level with `isLgl` | every number of its text in decimal | 1.1 |
 
-   Any other format or value (the other `hebrew1` and `hebrew2` values, whose
-   letter order the standard's enumeration example writes against its own
-   steps, ECMA-376 17.18.59; 123 is the field-switch example of 17.16.4.3;
+   Any other format or value (the other `hebrew1` values, which combine
+   letters in an order the standard does not settle: its fifth-edition
+   enumeration example writes 17-19 and 21 with the ones letter first,
+   against its steps, ECMA-376 17.18.59; 11 is printed because the first
+   edition's example writes it, 123 because the field-switch example of
+   17.16.4.3 does; the other `hebrew2` values;
    an unsettled override or restart rule as above; a level or definition
    that does not resolve)
    is carried as a `-` list item with no number of the tool's own and counted
@@ -1353,8 +1356,9 @@ what was unaccounted or counted twice by element kind) and the label check
 text. Words are compared as written, whitespace-separated with their
 punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
 `RC=0`) is a changed word; a run of punctuation alone is not compared. The
-label check reads every list label as the Markdown prints it (the words the
-word check aligns with the source's label) back against its level text, with
+label check reads each list label of a paragraph or a top-level table cell as
+the Markdown prints it (the words the word check aligns with the source's
+label; a label inside a nested table or on the title line is not read back) back against its level text, with
 a decoder that shares nothing with the formatter, and compares it with the
 number the extraction counted. It does not recount: a count that is wrong
 the same way in the lines file and the document is not caught by the check;

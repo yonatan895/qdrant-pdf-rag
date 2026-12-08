@@ -125,19 +125,19 @@
    "text": "Hebrew range step 12 at level 0: photograph the busbar",
    "format": "hebrew1",
    "word_label": "יב.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Hebrew range step 13 at level 0: check the rack doors",
    "format": "hebrew1",
    "word_label": "יג.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Hebrew range step 14 at level 0: read the inlet sensor",
    "format": "hebrew1",
    "word_label": "יד.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Hebrew range step 15 at level 0: log the fan speed",

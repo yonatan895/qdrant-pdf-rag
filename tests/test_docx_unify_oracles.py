@@ -69,8 +69,8 @@ def test_generated_english_procedures_file_every_text_step_and_flag_every_image_
 
 def test_generated_hebrew_families_meet_the_same_oracle(generated) -> None:
     """Every step number is the one Word prints, or is not printed and flagged: the generated
-    Hebrew lists use hebrew1, which prints 1-16 and the round tens; the values the standard's own
-    enumeration example writes against its steps (17-19, the other two-letter values) are flagged,
+    Hebrew lists use hebrew1, which prints 1-11, 15, 16 and the round tens; the values whose letter
+    order the standard does not settle (12-14, 17-19, the other combined values) are flagged,
     exactly as many as the generator wrote."""
     runs, oracles = generated
     he = _score(runs, oracles)["he"]
@@ -78,7 +78,7 @@ def test_generated_hebrew_families_meet_the_same_oracle(generated) -> None:
     assert (he["procs_found"], he["extra_procs"], he["steps_found"]) == (he["procs"], 0, he["steps"])
     unrendered = [x for stem, run in runs.items() if oracles[stem]["language"] == "he"
                   for x in run["doc"]["lines"] if x.get("num_unrendered")]
-    settled = {*range(1, 17), *range(20, 100, 10), 100, 200, 300, 400, 123}
+    settled = {*range(1, 12), 15, 16, *range(20, 100, 10), 100, 200, 300, 400, 123}
     unsettled_labels = {label for n, label in HE_NUM.items() if n not in settled}
     want = sum(1 for stem in runs if oracles[stem]["language"] == "he" for proc in oracles[stem]["procedures"]
                for step in proc["steps"] if step["label"] in unsettled_labels)

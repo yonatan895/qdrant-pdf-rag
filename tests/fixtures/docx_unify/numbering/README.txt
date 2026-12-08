@@ -434,3 +434,10 @@ level is flagged" was read as covering the whole count since the last
 restart. The item comes before the first numId 22 paragraph, so its number
 does not depend on whether numId 22 shares the count (the only point that is
 not settled); the specification settles it. word_label is unchanged.
+
+n04 and n21, the items for 12, 13 and 14 (word_label unchanged): expect
+changed from label to flag after review of the contract. The first edition's
+example settles 11 only; the fifth edition's example writes the next combined
+values (17-19, 21) with the ones letter first, so no example settles the
+order of 12-14. Printing a number the standard does not settle is the
+failure this contract forbids; a flag is not. 11 stays label.

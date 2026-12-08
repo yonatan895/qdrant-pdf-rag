@@ -85,17 +85,18 @@ def test_numbering_inherited_from_the_paragraph_style(tmp_path: Path) -> None:
 
 
 def test_hebrew_numerals_print_only_the_values_the_standard_settles(tmp_path: Path) -> None:
-    """hebrew1 (ECMA-376 17.18.59): 13 and 14 (tens letter then ones letter, as the steps give),
-    15 and 16 (step 3) print; 17, which the standard's enumeration example writes with the ones
-    letter first against its own steps, is a list item with no number, flagged."""
-    levels = ('<w:lvl w:ilvl="0"><w:start w:val="13"/><w:numFmt w:val="hebrew1"/><w:lvlText w:val="%1."/>'
+    """hebrew1 (ECMA-376 17.18.59): 11 (an example writes it, tens letter then ones letter), 15
+    and 16 (step 3) print; 12 to 14 (no example writes them) and 17 (the enumeration example writes
+    it with the ones letter first, against the steps) are list items with no number, flagged."""
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="11"/><w:numFmt w:val="hebrew1"/><w:lvlText w:val="%1."/>'
               "</w:lvl>")
     nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
-    body = p(r("שלב"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>') * 5
+    body = p(r("שלב"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>') * 7
     got = lines_of(tmp_path, body, numbering=nums)
-    yod, gimel, dalet, tet, vav, zayin = (chr(c) for c in (0x5D9, 0x5D2, 0x5D3, 0x5D8, 0x5D5, 0x5D6))
-    assert [x["num_label"] for x in got] == [yod + gimel + ".", yod + dalet + ".", tet + vav + ".", tet + zayin + ".", ""]
-    assert [x["num_unrendered"] for x in got] == [None, None, None, None, "hebrew1_out_of_range"]
+    yod, alef, tet, vav, zayin = (chr(c) for c in (0x5D9, 0x5D0, 0x5D8, 0x5D5, 0x5D6))
+    assert [x["num_label"] for x in got] == [yod + alef + ".", "", "", "", tet + vav + ".", tet + zayin + ".", ""]
+    out = "hebrew1_out_of_range"
+    assert [x["num_unrendered"] for x in got] == [None, out, out, out, None, None, out]
     assert ex.format_number(1, "hebrew1") + ex.format_number(400, "hebrew1") == "את"
     assert all(x["rtl"] for x in got)
 
@@ -699,7 +700,7 @@ def test_the_label_check_reads_labels_back_and_fails_a_wrong_one(tmp_path: Path,
 def test_the_label_decoder_reads_back_every_value_the_formatter_prints() -> None:
     from mainframe_rag.tools.docx_unify.numbering import format_number
 
-    hebrew1 = [*range(1, 17), *range(20, 100, 10), 100, 200, 300, 400, 123]
+    hebrew1 = [*range(1, 12), 15, 16, *range(20, 100, 10), 100, 200, 300, 400, 123]
     for fmt, values in (("decimal", range(500)), ("decimalZero", range(1, 500)), ("lowerLetter", range(1, 781)),
                         ("upperLetter", range(1, 781)), ("lowerRoman", range(1, 4000)), ("upperRoman", range(1, 4000)),
                         ("hebrew1", hebrew1), ("hebrew2", [*range(1, 23), 123])):
@@ -707,8 +708,8 @@ def test_the_label_decoder_reads_back_every_value_the_formatter_prints() -> None
             printed = format_number(n, fmt)
             assert printed is not None and unified.decode_number(printed, fmt) == n, (fmt, n)
     assert [format_number(n, f) for f, n in (("lowerLetter", 781), ("upperRoman", 4000), ("upperRoman", 0),
-                                              ("decimalZero", 0), ("hebrew1", 17), ("hebrew1", 21), ("hebrew1", 101),
-                                              ("hebrew2", 23), ("ordinal", 1))] == [None] * 9
+                                              ("decimalZero", 0), ("hebrew1", 12), ("hebrew1", 17), ("hebrew1", 21),
+                                              ("hebrew1", 101), ("hebrew2", 23), ("ordinal", 1))] == [None] * 10
     # the general formatting switch examples (ECMA-376 17.16.4.3), in reading order
     assert format_number(123, "hebrew1") == "".join(map(chr, (0x5E7, 0x5DB, 0x5D2)))
     assert format_number(123, "hebrew2") == chr(0x200F) + chr(0x5EA) * 5 + chr(0x5DE)
@@ -856,6 +857,16 @@ def test_a_table_of_contents_ending_in_a_heading_keeps_the_heading_and_the_words
         ("Contents follow", None), ("Restart the scheduler", 1), ("Step text", None)]
     assert doc["counts"]["census"]["text"]["counted"] == {"field_codes": 1, "toc_cached_text": 2}
     assert doc["counts"]["dropped"]["toc_cached_paragraphs"] == 1
+
+
+def test_a_text_box_anchored_inside_a_table_of_contents_keeps_its_words(tmp_path: Path) -> None:
+    """A text box is a story of its own: an open field of its anchor paragraph does not reach it."""
+    body = (p(r("zqanchor ") + textbox(p(r("zqboxword"))) + _fld("begin") + _instr(' TOC \\o "1-3" ')
+              + _fld("separate") + r("zqentry")) + p(r("zqentry2") + _fld("end")) + p(r("zqafter")))
+    doc = extracted(tmp_path, body)
+    assert [(x["where"], x["text"]) for x in doc["lines"]] == [
+        ("body", "zqanchor"), ("textbox", "zqboxword"), ("body", "zqafter")]
+    assert doc["counts"]["census"]["text"]["counted"]["toc_cached_text"] == 2
 
 
 def test_field_data_and_picture_bullets_are_no_false_alarm(tmp_path: Path) -> None:

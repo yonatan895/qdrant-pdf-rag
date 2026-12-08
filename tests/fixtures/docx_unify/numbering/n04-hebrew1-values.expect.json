@@ -108,19 +108,19 @@
    "text": "בדוק את ארון התקשורת מספר 12",
    "format": "hebrew1",
    "word_label": "יב.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "בדוק את ארון התקשורת מספר 13",
    "format": "hebrew1",
    "word_label": "יג.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "בדוק את ארון התקשורת מספר 14",
    "format": "hebrew1",
    "word_label": "יד.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "בדוק את ארון התקשורת מספר 15",

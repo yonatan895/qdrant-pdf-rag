@@ -961,7 +961,8 @@ class Reader:
     def _boxes(self, boxes: list[ET.Element], ctx: dict[str, Any]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for box in boxes:
-            out += self.container(box, dict(ctx, where="textbox", tstyle=None))
+            # a text box is a story of its own: fields of its anchor paragraph do not reach into it
+            out += self.container(box, dict(ctx, where="textbox", tstyle=None, fields=[]))
         return out
 
     def _note_lines(self, refs: list[tuple[str, str]], owner: dict[str, Any] | None,

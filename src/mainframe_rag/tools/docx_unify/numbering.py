@@ -7,12 +7,14 @@ Formats printed (ECMA-376 Part 1, 17.18.59 ST_NumberFormat; 17.9 numbering; MS-O
   decimalZero  1 to 9 with a leading zero (01 .. 09), 10 and up as decimal
   lowerLetter, upperLetter   1 to 780: a .. z, then the letter repeated (aa .. zz, aaa ..)
   lowerRoman, upperRoman     1 to 3999: subtractive Roman numerals
-  hebrew1      1 to 16 (11-14 the tens letter then the ones letter; 15, 16 tet-vav, tet-zayin), the
-               round tens 20-90, the round hundreds 100-400, and 123: the values the steps of
-               17.18.59 give and no example in the standard writes otherwise. The standard's
-               enumeration example writes 17, 18, 19 and 21 with the ones letter read first,
-               against its steps, and step 6 lets a producer rearrange a group that spells a word,
-               so every other value is unrendered. 123 is the field-switch example (qof kaf gimel).
+  hebrew1      1 to 11, 15, 16, the round tens 20-90, the round hundreds 100-400, and 123: a
+               single letter, the steps' own pairs for 15 and 16 (tet-vav, tet-zayin, 17.18.59
+               step 3), or a value an example in the standard writes in the steps' order (11 as
+               yod-alef in the first edition's enumeration example; 123 as qof-kaf-gimel in the
+               field-switch example, 17.16.4.3). Every other value combines letters in an order
+               the standard does not settle: its fifth-edition enumeration example writes 17, 18,
+               19 and 21 with the ones letter read first, against its steps, and step 6 lets a
+               producer rearrange a group that spells a word, so they are unrendered.
   hebrew2      1 to 22: U+200F then one letter of the alphabet (Word adds the mark: MS-OI29500
                2.1.548 y), and 123, the field-switch example (five tav then mem, tav to the right
                as step 3 says); the enumeration example puts the tav of 23 and 24 on the left,
@@ -57,7 +59,7 @@ ST_NUMBER_FORMATS = frozenset((
 PRINTED = ("decimal", "decimalZero", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman", "hebrew1", "hebrew2")
 LETTERS_MAX = 780
 _HEBREW = "אבגדהוזחטיכלמנסעפצקרשת"  # the 22 letters, alphabet order
-_HEBREW1 = {**{n: _HEBREW[n - 1] for n in range(1, 11)}, **{10 + n: _HEBREW[9] + _HEBREW[n - 1] for n in range(1, 5)},
+_HEBREW1 = {**{n: _HEBREW[n - 1] for n in range(1, 11)}, 11: _HEBREW[9] + _HEBREW[0],
             **{10 * k: _HEBREW[8 + k] for k in range(2, 10)}, **{100 * k: _HEBREW[17 + k] for k in range(1, 5)},
             15: "טו", 16: "טז", 123: "קכג"}
 _HEBREW2 = {**{n: _HEBREW[n - 1] for n in range(1, 23)}, 123: "ת" * 5 + "מ"}
