@@ -4721,10 +4721,13 @@ def _secret_refs(doc) -> set:
             ref = node.get("secretKeyRef")
             if isinstance(ref, dict):
                 found.add((ref.get("name"), ref.get("key")))
-            if isinstance(node.get("secret"), dict):
-                found.add((node["secret"].get("secretName"), "*volume*"))
+            if isinstance(node.get("secret"), dict):    # a volume, or a projected source
+                secret = node["secret"]
+                found.add((secret.get("secretName") or secret.get("name"), "*volume*"))
             if isinstance(node.get("secretRef"), dict):
                 found.add((node["secretRef"].get("name"), "*envFrom*"))
+            for pull in node.get("imagePullSecrets") or ():
+                found.add((pull.get("name"), "*imagePullSecrets*"))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -4767,8 +4770,10 @@ def test_site_eval_pod_holds_only_the_secrets_its_agent_process_calls_with(zos_c
     """Every integration on (feedback, z/OS reads with their bridge token, Pipe secret and audit
     key, tool research, Open WebUI, OpenObserve, the gateway key and CA, metrics): the CronJob
     references exactly the read-only Qdrant key and the gateway's three model keys, and no
-    other Secret by env, envFrom or volume. The agent Deployment keeps every reference it had."""
+    other Secret by env, envFrom, volume or projected volume; the image pull Secret (the
+    kubelet's, not the process's) is the only other reference. The agent Deployment keeps every reference it had."""
     values = _every_agent_env_values()
+    merge_values(values, {"pullSecret": {"name": "pull"}})
     if key:
         merge_values(values, {"gateway": {"apiKeySecretKey": key}})
     docs = run_new_template({**values, "siteEval": {"enabled": True}}, chart=zos_chart)
@@ -4777,7 +4782,8 @@ def test_site_eval_pod_holds_only_the_secrets_its_agent_process_calls_with(zos_c
     assert agent_env["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"]["key"] == "read-only-api-key"
     allowed = {(qdrant, "read-only-api-key")} | {
         ("gw-keys", key or default) for default in ("llm-api-key", "embed-api-key", "rerank-api-key")}
-    assert _secret_refs(docs["CronJob", "rag-site-eval"]) == allowed
+    # The image pull Secret is the kubelet's, never in the process environment.
+    assert _secret_refs(docs["CronJob", "rag-site-eval"]) == allowed | {("pull", "*imagePullSecrets*")}
     held = {(e["valueFrom"]["secretKeyRef"]["name"], e["valueFrom"]["secretKeyRef"]["key"])
             for e in agent_env.values() if "secretKeyRef" in e.get("valueFrom", {})}
     assert held > allowed       # the serving agent still holds its integration credentials

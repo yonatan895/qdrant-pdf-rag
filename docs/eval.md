@@ -1405,7 +1405,7 @@ the design below is as built and awaits his decision.
   digest is never read. Too few usable rows once the model has answered 12 passages per
   planned row (or the sample order has run out) ends the night as `gold_too_small` and
   voids the comparison; a passage whose call failed is not answered and never counts. At
-  the defaults (200 rows, 600 calls a night) a comparison takes 4 nights after the
+  the defaults (200 rows, 600 calls a night, `LLM_STREAM` off) a comparison takes 4 nights after the
   rehearsal at a usable-question rate of 0.5, 5 at 0.25 and 9 at 0.10 (simulated through
   the night's own stop rules, every passage counted at its two calls). The night's record
   and receipt carry the measured rate (`rate`, usable rows per answered passage). After

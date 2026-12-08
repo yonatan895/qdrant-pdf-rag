@@ -3934,8 +3934,9 @@ on a schedule ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed). The
 maintainer decided on 2026-12-08 that the product may run scheduled evaluation at a site
 on its own and recommend key values there, and on the same day decided the load defaults
 below: one call at a time, a 2-second pause, 600 model calls a night, a 4-hour window from
-01:30 on the cluster clock, and the night ends after three failed calls in a row, each a
-site key. The row count, the call ceiling's floor of 100, the commands and the records
+01:30 on the cluster clock, and the night ends after three failed calls in a row. He decided
+each is a site key; the start, window, ceiling and pause are the keys in the table, and one
+call at a time and the three in a row are fixed in code for now. The row count, the call ceiling's floor of 100, the commands and the records
 below are as built and await his decision. Six operator keys on the classic registry path
 (`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses a
 value outside its range with a fixed message that does not show the value. Chart values:
@@ -3991,7 +3992,7 @@ gate: the pause follows every generator call too, and the three in a row count a
 generation, both runs and the boundary between them. The ceiling is counted before a call
 is made, as an upper bound: an answer counts the selection call when selection is on, the
 streamed answer and its one permitted recovery request; a part of generated questions is
-debited at two generator calls per sampled passage before it is asked, and settled at the
+debited at two generator calls per sampled passage (four with `LLM_STREAM`) before it is asked, and settled at the
 calls it made; `LLM_STREAM` adds one possible recovery request to each buffered call.
 Embedding calls are not counted. Validate refuses a ceiling below 100: the rehearsal's
 upper bound with `LLM_STREAM` and selection on is 96 calls, and a smaller ceiling could
@@ -4000,7 +4001,7 @@ ceiling once a call takes more than about 22 seconds (240 minutes over 600 calls
 pause). The pod uses the agent's gateway key; a separate key with its own limits is the
 platform's to issue.
 
-**How many nights a comparison takes.** At the defaults, 4 nights after the rehearsal at a
+**How many nights a comparison takes.** At the defaults (`LLM_STREAM` off, selection on), 4 nights after the rehearsal at a
 usable-question rate of 0.5, 5 at 0.25 and 9 at 0.10 (the floor the passage budget is sized
 for: 12 answered passages per row). The receipt's `rate` is the measured rate. A night of
 an idle plan, or one waiting after two comparisons ended too small, is `idle`, exits 0 and

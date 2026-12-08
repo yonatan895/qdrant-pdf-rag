@@ -512,6 +512,66 @@ def test_a_failed_call_is_a_unit_never_asked_again(tmp_path: Path) -> None:
     assert comparisons(tmp_path)[-1]["errors"]["base-1"] == 1
 
 
+def _new_path_scenario(kind: str, root: Path) -> tuple[World, str]:
+    """A seeded claim and the night whose writes walk one of the paths this round added."""
+    world = World()
+    rehearsed(root, world)
+    if kind in ("probe", "wait"):
+        world.kept_rate = 0.0
+        last_day = 2 if kind == "wait" else 2 + sn.IDLE_NIGHTS_BEFORE_PROBE
+        _days(root, world, range(1, last_day + 1))
+        return world, job(last_day + 1)
+    if kind == "pressure_part":
+        world.gen_fail = {world.gen_calls + n for n in (1, 2, 3)}
+        return world, job(1)
+    return world, job(1)                                  # refuse
+
+
+def _act(kind: str, root: Path, world: World, name: str) -> int:
+    if kind == "refuse":
+        world.clock.at_job(name)
+        return night(root, world, name, PLAN).refuse("failed", "config_mismatch")
+    return run(root, world, name)
+
+
+@pytest.mark.parametrize("kind", ["probe", "wait", "pressure_part", "refuse"])
+@pytest.mark.parametrize("mode", ["before", "torn", "after"])
+def test_a_kill_at_every_write_of_a_probe_a_wait_a_pressure_part_or_a_refusal(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str) -> None:
+    """The probe's open and close, a waiting night, a generation part settled under endpoint
+    pressure and a refused configuration: killed at each write, the same night run again
+    ends as the uninterrupted one did, with one terminal record and no duplicate unit."""
+    seed = tmp_path / "seed"
+    world, name = _new_path_scenario(kind, seed)
+    state = dict(world.__dict__)
+    clean = tmp_path / "clean"
+    shutil.copytree(seed, clean)
+    counter = _arm_kill_mode(monkeypatch, 10**9, "before")
+    code = _act(kind, clean, World(**{**state, "clock": Clock()}), name)
+    monkeypatch.undo()
+    writes, expected = counter[0], _closing(clean)
+    ended = {k: last(clean)[k] for k in ("state", "reason")}
+    assert ended == {"probe": {"state": "skipped", "reason": "gold_too_small"},
+                     "wait": {"state": "idle", "reason": "idle_gold_too_small"},
+                     "pressure_part": {"state": "ran", "reason": "endpoint_pressure"},
+                     "refuse": {"state": "failed", "reason": "config_mismatch"}}[kind]
+    if kind == "probe":
+        assert any(r.get("probe") for r in sn.read_lines(clean / sn.LEDGER)[0])
+    for at in range(1, writes + 1):
+        root = tmp_path / f"{mode}{at}"
+        shutil.copytree(seed, root)
+        w = World(**{**state, "clock": Clock()})
+        _arm_kill_mode(monkeypatch, at, mode)
+        with pytest.raises(Kill):
+            _act(kind, root, w, name)
+        monkeypatch.undo()
+        w.asks, w.gen_calls = 0, state["gen_calls"]     # the replacement pod meets the same faults
+        assert _act(kind, root, w, name) == code, at
+        _one_terminal_per_night_and_no_duplicate_unit(root)
+        assert _closing(root) == expected, at
+        assert {k: last(root)[k] for k in ("state", "reason")} == ended, at
+
+
 def _days(root: Path, world: World, days: range, plan: sn.Plan = PLAN) -> list[tuple[int, str, str]]:
     out = []
     for day in days:

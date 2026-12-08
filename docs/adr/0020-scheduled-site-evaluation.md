@@ -92,19 +92,22 @@
       batch. Every read is a recorded use, and
       after the registered number of uses the set is spent. Without a reviewed set no
       recommendation is labelled *confirmed*.
-  11. **Load** *(the defaults decided by the maintainer, 2026-12-08)*. Each a site key:
-      one model call at a time, a 2-second pause after each, 600 model calls a night, a
-      4-hour window from 01:30 on the cluster clock, and an end to the night after three
-      failed calls in a row. Question generation and asking pass the same gate: every call
+  11. **Load** *(the defaults decided by the maintainer, 2026-12-08)*: one model call at a
+      time, a 2-second pause after each, 600 model calls a night, a 4-hour window from 01:30
+      on the cluster clock, and an end to the night after three failed calls in a row. He
+      decided each is a site key; as built, the start, window, ceiling and pause are keys,
+      and one call at a time and the three in a row are fixed in code (a key for them is a
+      registry change still to make). Question generation and asking pass the same gate: every call
       of either step is paused after, counted against the ceiling as an upper bound before
       it is made, and counted toward the three in a row, whatever step they fall in. No
       call is retried. Keys and ranges:
       [docs/deploy.md](../deploy.md#scheduled-site-evaluation). *As built in this change;
       awaits the maintainer's decision:* the ceiling's smallest accepted value, 100, the
       rehearsal's upper bound with streaming and selection on (96), so that every accepted
-      ceiling can make progress. At these defaults a 200-row comparison takes 4 nights
-      after the rehearsal at a usable-question rate of 0.5, 5 at 0.25 and 9 at 0.10, while
-      a call takes less than about 22 seconds (above that the window ends the night first).
+      ceiling can make progress. At these defaults (`LLM_STREAM` off, selection on) a
+      200-row comparison takes 4 nights after the rehearsal at a usable-question rate of
+      0.5, 5 at 0.25 and 9 at 0.10, while a call takes less than about 22 seconds (above
+      that the window ends the night first).
   12. **Records** *(as built in this change; awaits the maintainer's decision)*. Every
       night ends with one terminal record (ran, failed, skipped or idle, with a reason from
       a closed list). `idle` is a night with nothing to do that spends no call (its plan is
