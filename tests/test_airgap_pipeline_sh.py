@@ -471,16 +471,20 @@ def _operator_lane():
 
 def test_release_gate_open_webui_pass_is_the_ci_operator_lane_with_real_models():
     """The lab's Open WebUI steps are kind-openwebui-operator's: same subcommands and order
-    (mock-only `paced` aside), same deploy-log assertions, same flag edits."""
+    (aside from the steps that need the mock model or the mock z/OS bridge: `paced`, and the
+    lane's closing tool-research turns under the slow model), same deploy-log assertions,
+    same flag edits."""
     import re
 
     doc = (REPO / "docs/release-verification.md").read_text()
     _job, steps = _operator_lane()
     ci = "\n".join(s["run"] for s in steps)
     ci_order = re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", ci)
-    assert "paced" in ci_order
+    mock_only = ("paced", "tools-prepare", "tools-env", "paced-tools")
+    assert all(ci_order.count(c) == 1 for c in mock_only)
+    assert ci_order[-3:] == list(mock_only[1:]), "the tool-research turns close the lane"
     doc_order = re.findall(r"^(?:SKOPEO_NATIVE=0 )?\$OWUI ([a-z-]+)", doc, re.MULTILINE)
-    assert doc_order == [c for c in ci_order if c != "paced"]
+    assert doc_order == [c for c in ci_order if c not in mock_only]
     assert re.search(r'^OWUI="sh scripts/openwebui/acceptance\.sh operator"$', doc, re.MULTILINE)
     for marker in re.findall(r"grep -q '([^']+)'", ci):
         assert f"grep -q '{marker}'" in doc, marker

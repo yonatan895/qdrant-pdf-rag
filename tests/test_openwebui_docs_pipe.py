@@ -683,19 +683,35 @@ def test_model_text_that_looks_like_a_frame_stays_text(delta: str):
     assert [e["type"] for e in events] == ["status", "source", "status"]
 
 
-@pytest.mark.parametrize("frames", [
-    pytest.param(_frames("Partial", done=False), id="missing-done"),
-    pytest.param(_frames("Partial", finish=None), id="missing-finish"),
-    pytest.param(["data: {not json\n\n", *_frames("Partial")], id="malformed-frame"),
+@pytest.mark.parametrize("frames, status", [
+    pytest.param(_frames("Partial", done=False), "Incomplete generation — output was cut off",
+                 id="missing-done"),
+    pytest.param(_frames("Partial", finish=None), "Incomplete generation — output was cut off",
+                 id="missing-finish"),
+    # Nothing was shown before the stream broke: there is no output that was cut off.
+    pytest.param(["data: {not json\n\n", *_frames("Partial")], "Request failed",
+                 id="malformed-frame"),
 ])
-def test_truncated_stream_is_incomplete_never_accepted(frames: list[str]):
+def test_truncated_stream_is_incomplete_never_accepted(frames: list[str], status: str):
     content, events = run_pipe(FakeAgent(frames))
     assert content.endswith(
         "The answer stream ended before it completed. "
         "Treat any text above as incomplete and retry."
     )
-    assert _final_status(events) == "Incomplete generation — output was cut off"
+    assert _final_status(events) == status
     assert _sources(events) == []
+
+
+@pytest.mark.parametrize("frames", [
+    pytest.param([*_frames("Partial", done=False)[:1], format_openai_error()], id="error-frame"),
+    pytest.param(_frames("Partial", done=False)[:1], id="cut-stream"),
+])
+def test_stream_that_fails_right_after_its_only_delta_keeps_the_cut_off_label(frames: list[str]):
+    """The Pipe holds each delta until the next frame: a failure right after the only delta
+    shows that text with the fixed text below it, so the output was cut off, not refused."""
+    content, events = run_pipe(FakeAgent(frames))
+    assert content.startswith("Partial\n\n")
+    assert _final_status(events) == "Incomplete generation — output was cut off"
 
 
 # --- Citations ---------------------------------------------------------------
@@ -1409,8 +1425,11 @@ def real_agent(monkeypatch, servable_representation_gate):
         monkeypatch.setattr(app_mod, "tokenizer", FallbackTokenizer())
 
         def forward(request: httpx.Request) -> httpx.Response:
+            # The body and the Pipe's own z/OS headers (its read secret and audit tag).
+            own = {name: value for name, value in request.headers.items()
+                   if name.lower().startswith("x-zos-")}
             resp = client.post(request.url.path, content=request.content,
-                               headers={"content-type": "application/json"})
+                               headers={"content-type": "application/json", **own})
             return httpx.Response(resp.status_code, content=resp.content,
                                   headers={"content-type": resp.headers["content-type"]})
 
@@ -1791,9 +1810,10 @@ def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, r
 def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_agent, research_on,
                                                                           monkeypatch):
     """Every research switch on: the agent's stream for the research entry carries keepalive
-    comments while the model is silent and the opening progress frames, the research stage
-    stays within its search ceiling, and the Pipe shows the same answer and banner as without
-    them, with no keepalive or progress text in content or events."""
+    comments while the model is silent and a progress frame as each search and planning call
+    of its stage starts and ends, the research stage stays within its search ceiling, and the
+    Pipe shows the same answer and banner as without them, with no keepalive or progress text
+    in content or events."""
     import time
 
     from mainframe_rag.agent import app as app_mod
@@ -1839,10 +1859,12 @@ def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_a
     assert b": keepalive" not in body[first_token:]
     frames = [json.loads(line[len(b"data: "):]) for line in body.split(b"\n")
               if line.startswith(b"data: {")]
-    assert [f["progress"] for f in frames if "progress" in f] == [
-        {"step": 1, "kind": "search", "state": "done"},
-        {"step": 2, "kind": "planning", "state": "done"},
-        {"step": 3, "kind": "answering", "state": "started"},
+    assert [(f["progress"]["step"], f["progress"]["kind"], f["progress"]["state"])
+            for f in frames if "progress" in f] == [
+        (1, "search", "started"), (1, "search", "done"),
+        (2, "planning", "started"), (2, "planning", "done"),
+        (3, "search", "started"), (3, "search", "done"),
+        (4, "answering", "started"),
     ]
     finish = [f for f in frames if f.get("choices") and f["choices"][0].get("finish_reason")]
     assert finish[-1]["choices"][0]["research_searches"] == len(searches) == 2
@@ -2486,6 +2508,8 @@ TOOLS_OFF_TEXT = ("Tool research is not available in this deployment. "
 TOOLS_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA500I?"}],'
               b'"stream":true,"reasoning_depth":"standard","tool_research":true}')
 WORKING_STATUS = "Searching the documentation…"
+# The tool-research entry numbers its steps: its own first status is the first step's.
+TOOLS_WORKING_STATUS = "Step 1: Searching the documentation…"
 
 
 @pytest.fixture
@@ -2631,6 +2655,7 @@ def _progress_frames() -> list[str]:
     from mainframe_rag.agent import sse
 
     return [sse.KEEPALIVE_FRAME,
+            sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "started"),
             sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "done"),
             sse.format_openai_progress("chatcmpl-x", "m", 2, "planning", "started"),
             sse.KEEPALIVE_FRAME,
@@ -2644,12 +2669,13 @@ def _progress_frames() -> list[str]:
 def test_tool_research_entry_shows_progress_as_fixed_statuses_and_never_as_content(
         tools_on, stream):
     """ADR-0017 D6: each progress frame of the agent's own formatter becomes one fixed
-    status; keepalive comments are skipped; the answer and its banner are unchanged."""
+    status; the first step's `started` frame repeats the Pipe's own first status and is not
+    shown twice; keepalive comments are skipped; the answer and its banner are unchanged."""
     content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER, stream=stream,
                                body_extra={"model": TOOLS_MODEL})
     assert content == "Follow the recovery procedure." + SHOWN_LIST_A
     assert _statuses(events) == [
-        {"description": WORKING_STATUS, "done": False},
+        {"description": TOOLS_WORKING_STATUS, "done": False},
         {"description": "Step 1: Searched the documentation", "done": False},
         {"description": "Step 2: Planning the next step…", "done": False},
         {"description": "Step 2: Planned the next step", "done": False},
@@ -2697,7 +2723,7 @@ def test_progress_outside_the_closed_vocabulary_is_never_shown(tools_on, progres
     content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
                                body_extra={"model": TOOLS_MODEL})
     assert content == "Answer." + SHOWN_LIST_A
-    assert [s["description"] for s in _statuses(events)] == [WORKING_STATUS, SOURCE_MATCHED]
+    assert [s["description"] for s in _statuses(events)] == [TOOLS_WORKING_STATUS, SOURCE_MATCHED]
     assert PROGRESS_CANARY not in content + json.dumps(events)
 
 
@@ -2709,7 +2735,7 @@ def test_a_known_progress_frame_shows_only_its_fixed_text(tools_on):
     _content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
                                 body_extra={"model": TOOLS_MODEL})
     assert [s["description"] for s in _statuses(events)] == [
-        WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
+        TOOLS_WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
     assert PROGRESS_CANARY not in json.dumps(events)
 
 
@@ -2741,9 +2767,68 @@ def test_a_live_read_frame_shows_its_fixed_text(tools_on):
     _content, events = run_pipe(FakeAgent([*frames, *_frames("Answer.")]), user=AUDIT_USER,
                                 body_extra={"model": TOOLS_MODEL})
     assert [s["description"] for s in _statuses(events)] == [
-        WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
+        TOOLS_WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
         SOURCE_MATCHED]
     assert PROGRESS_CANARY not in json.dumps(events)
+
+
+def _stage_frames(*steps: str) -> list[str]:
+    """The agent's own frames for a tool-research turn whose steps are `steps`, in order, the
+    last one started and not ended (the step in flight when the turn ended)."""
+    from mainframe_rag.agent import sse
+
+    frames = []
+    for number, kind in enumerate(steps, start=1):
+        frames.append(sse.format_openai_progress("chatcmpl-x", "m", number, kind, "started"))
+        if number < len(steps):
+            frames.append(sse.format_openai_progress("chatcmpl-x", "m", number, kind, "done"))
+    return frames
+
+
+@pytest.mark.parametrize("steps, code, message, shown", [
+    # The first retrieval fails.
+    (("search",), "upstream_error", "retrieval failed", []),
+    # A model-written search fails after a read and two planning calls.
+    (("search", "read", "planning", "planning", "search"), "upstream_error", "retrieval failed", [
+        "Step 1: Searched the documentation",
+        "Step 2: Reading a live source…", "Step 2: Live read finished",
+        "Step 3: Planning the next step…", "Step 3: Planned the next step",
+        "Step 4: Planning the next step…", "Step 4: Planned the next step",
+        "Step 5: Searching the documentation…"]),
+    # The deadline passes during the first retrieval.
+    (("search",), "deadline_exceeded", "request deadline exceeded", []),
+    # The embedder refuses the input.
+    (("search",), "invalid_request", "request body failed validation", []),
+])
+def test_tool_research_stream_that_fails_before_the_answer_is_a_failed_request(
+        tools_on, steps, code, message, shown):
+    """The agent reports a failure of its work before the answer inside the stream it has
+    already started: the Pipe shows each step once as it was stated, then its own fixed text
+    for the frame's code (never the frame's message) and "Request failed", not the cut-off
+    label, and sends one request (no retry)."""
+    from mainframe_rag.agent import sse
+
+    fake = FakeAgent([*_stage_frames(*steps), sse.format_openai_error(code, message)])
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content == docs_pipe.ERROR_MESSAGES[code] and message not in content
+    assert _statuses(events) == [
+        {"description": TOOLS_WORKING_STATUS, "done": False},
+        *({"description": text, "done": False} for text in shown),
+        {"description": "Request failed", "done": True},
+    ]
+    assert len(fake.requests) == 1 and _sources(events) == []
+
+
+def test_tool_research_stream_that_fails_after_answer_text_keeps_the_cut_off_label(tools_on):
+    """A failure once answer text was shown (here the ledger) is output that was cut off."""
+    from mainframe_rag.agent import sse
+
+    frames = _frames(LEDGER, "Follow the", done=False)[:2]
+    fake = FakeAgent([*_stage_frames("search", "answering"), *frames, sse.format_openai_error()])
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content.startswith(LEDGER) and content.endswith(docs_pipe.ERROR_MESSAGES["upstream_error"])
+    assert _final_status(events) == "Incomplete generation — output was cut off"
+    assert len(fake.requests) == 1
 
 
 LEDGER = ("Live reads for this answer:\n"
@@ -2793,3 +2878,130 @@ def test_round_trip_tool_research_entry_with_the_agent_switch_off_is_the_fixed_t
     assert content == TOOLS_OFF_TEXT
     assert searches == [] and transport.efforts == []
     assert _final_status(events) == "Request failed"
+
+
+_FOLLOW_UP_ASK = '{"tool": "manuals_search", "args": {"query": "IEA500I follow-up %d"}}'
+# Tool-research turns that reach a ceiling (ADR-0017 D2): the tools listed, the Settings
+# lowered, the planning replies, the steps the stage makes after the first retrieval, the
+# stop reason and the ledger that opens the answer.
+CEILING_TURNS: dict[str, tuple[Any, ...]] = {
+    # The first round fills the cap and the search is the only tool listed.
+    "packed_cap": (
+        ("manuals_search",), {"research_max_packed_excerpts": 1}, [], [],
+        ("The investigation ended early: the limit on excerpts that follow-up searches of the "
+         "manuals can add was reached.")),
+    # The one permitted search was made and the search is the only tool listed.
+    "search_limit": (
+        ("manuals_search",), {"tool_research_max_searches": 1}, [_FOLLOW_UP_ASK % 1],
+        ["planning", "search"],
+        ("Live reads for this answer:\n1. Follow-up search of the manuals, outcome: complete "
+         "(excerpts found: 2, added: 1, in the answer: 1).\nThe investigation ended early: the "
+         "limit on follow-up searches of the manuals was reached.")),
+    # The one permitted read was made and the read is the only tool listed.
+    "source_call_limit": (
+        ("dataset_read",), {"tool_research_max_zos_calls": 1},
+        ['{"tool": "dataset_read", "args": {"dataset": "SYS1.DATA.N1"}}'], ["planning", "read"],
+        ("Live reads for this answer:\n1. [z/OS observation] SYS1.DATA.N1: read from z/OS, "
+         "acquired_at 2026-12-08T10:00:00Z, outcome: complete.\nThe investigation ended early: "
+         "the limit on live reads was reached.")),
+}
+STEP_STATUSES = {"search": ("Searching the documentation…", "Searched the documentation"),
+                 "planning": ("Planning the next step…", "Planned the next step"),
+                 "read": ("Reading a live source…", "Live read finished")}
+
+
+@pytest.mark.parametrize("ceiling", sorted(CEILING_TURNS))
+def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_other(
+        real_agent, tools_on, monkeypatch, ceiling):
+    """ADR-0017 D2, D6, producer to consumer: a turn that ends at a ceiling with nothing left
+    to offer makes no further planning call, so the agent states none and the Pipe shows none:
+    every step shown as started is shown as ended before the next, and the answer step is
+    last. The keepalive is what it was: comments while the model is silent before its first
+    token and none after. An Open WebUI request that does not stream gets the same ledger,
+    statuses and stop reason."""
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent import live_state
+    from mainframe_rag.ports import ChatResult, TokenUsage
+
+    catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
+    monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
+    for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": PIPE_SECRET,
+                        "tool_research_enabled": True, "tool_research_tools": ",".join(catalogue),
+                        "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",
+                        "llm_reasoning_effort_simple": "medium",
+                        "llm_reasoning_effort_complex": "medium", **lowered}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    monkeypatch.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.05)
+    transport, searches = real_agent
+    answering, first_search = app_mod.llm, app_mod.retrieve_search
+    script: list[str] = []
+
+    class PlanningLLM:
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            return ChatResult(content=script.pop(0), finish_reason="stop", usage=TokenUsage())
+
+        async def chat_stream(self, *args, **kwargs):
+            await asyncio.sleep(0.4)  # the model thinks before its first token
+            async for event in answering.chat_stream(*args, **kwargs):
+                yield event
+
+    def search(_qdrant, _embedder, _collection, query, *args: Any, **kwargs: Any) -> Any:
+        hits, kind, timings = first_search(_qdrant, _embedder, _collection, query, *args, **kwargs)
+        if "follow-up" in query:  # a model-written search brings one new excerpt
+            hits.append(hits[0].model_copy(update={"chunk_id": f"new-{len(searches)}"}))
+        return hits, kind, timings
+
+    class Bridge:
+        def call_tool(self, name, arguments, timeout_s=None):
+            return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(app_mod, "llm", PlanningLLM())
+    monkeypatch.setattr(app_mod, "retrieve_search", search)
+    monkeypatch.setattr(app_mod, "zowe_mcp", Bridge())
+    raw: list[bytes] = []
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        response = transport.handler(request)
+        raw.append(response.content)
+        return response
+
+    steps = ["search", *made]
+    stated = [(number, kind, state) for number, kind in enumerate(steps, start=1)
+              for state in ("started", "done")] + [(len(steps) + 1, "answering", "started")]
+    shown = [f"Step {number}: {STEP_STATUSES[kind][state == 'done']}"
+             for number, kind, state in stated[:-1]] + [f"Step {len(steps) + 1}: Writing the answer…"]
+    runs = []
+    for stream in (True, False):
+        script[:] = replies
+        del raw[:], searches[:]
+        content, events = run_pipe(None, transport=httpx.MockTransport(capture), stream=stream,
+                                   user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+        (body,) = raw
+        assert script == [], "every scripted planning reply was asked for, and no other"
+        first_token = body.index(b"Reissue the command")
+        assert body[:first_token].count(b": keepalive\n\n") >= 2
+        assert b": keepalive" not in body[first_token:]
+        lines = [line for line in body.split(b"\n") if line.startswith(b"data: ")]
+        assert lines[-1] == b"data: [DONE]"
+        frames = [json.loads(line[len(b"data: "):]) for line in lines[:-1]]
+        assert [(f["progress"]["step"], f["progress"]["kind"], f["progress"]["state"])
+                for f in frames if "progress" in f] == stated
+        answer = next(index for index, frame in enumerate(frames) if frame["choices"])
+        assert all("progress" not in frame for frame in frames[answer:])
+        terminal = frames[-1]["choices"][0]
+        assert terminal["finish_reason"] == "stop", "the terminal chunk is the last frame"
+        assert terminal["tool_research"] == {
+            "stop_reason": ceiling, "steps": made.count("planning"),
+            "source_calls": made.count("read"), "searches": made.count("search")}
+        assert len(searches) == 1 + made.count("search")
+        assert content.startswith(f"{ledger}\n\nReissue the command.")
+        statuses = _statuses(events)
+        assert [s["description"] for s in statuses[:-1]] == shown
+        assert [s["done"] for s in statuses] == [False] * len(shown) + [True]
+        assert "keepalive" not in content + json.dumps(events)
+        runs.append((content, statuses, terminal["tool_research"]))
+    assert runs[0] == runs[1]

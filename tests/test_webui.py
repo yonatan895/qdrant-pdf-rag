@@ -399,13 +399,23 @@ class _FaultLLM:
 
 
 # Independent expectations per fault: RED outcome, ERROR-level logging and each route's status
-# (the form keeps its banner statuses, 422 only for the budget refusal; its stream is /v1/chat's).
+# (the form keeps its banner statuses, 422 only for the budget refusal). A /v1/chat stream has
+# started its response before retrieval, so each of its faults is a frame in a 200 stream; the
+# console stream starts after retrieval and keeps the HTTP error for a retrieval-leg fault.
 _FAULTS = {
-    "embed_refusal": ("invalid_request", False, {"chat": 422, "chat_stream": 422, "ui_form": 502, "ui_stream": 422}),
-    "retrieval": ("upstream_error", True, {"chat": 502, "chat_stream": 502, "ui_form": 502, "ui_stream": 502}),
+    "embed_refusal": ("invalid_request", False, {"chat": 422, "chat_stream": 200, "ui_form": 502, "ui_stream": 422}),
+    "retrieval": ("upstream_error", True, {"chat": 502, "chat_stream": 200, "ui_form": 502, "ui_stream": 502}),
     "model_timeout": ("model_timeout", False, {"chat": 504, "chat_stream": 200, "ui_form": 502, "ui_stream": 200}),
     "model_error": ("upstream_error", True, {"chat": 502, "chat_stream": 200, "ui_form": 502, "ui_stream": 200}),
     "budget": ("prompt_budget_exceeded", False, {"chat": 422, "chat_stream": 200, "ui_form": 422, "ui_stream": 200}),
+}
+# The one error frame of a failed /v1/chat stream, per fault: fixed code and message.
+_CHAT_STREAM_ERRORS = {
+    "embed_refusal": {"code": "invalid_request", "message": "request body failed validation"},
+    "retrieval": {"code": "upstream_error", "message": "retrieval failed"},
+    "model_timeout": {"code": "model_timeout", "message": "model response timed out"},
+    "model_error": {"code": "upstream_error", "message": "stream failed"},
+    "budget": {"code": "upstream_error", "message": "stream failed"},
 }
 
 
@@ -459,6 +469,11 @@ def test_console_classifies_each_fault_like_chat(ui_client, monkeypatch, caplog,
     if route == "ui_stream" and resp.status_code == 200:
         names = [name for name, _ in _parse_sse_events(resp.text)]
         assert names.count("error") == 1 and "final" not in names
+    if route == "chat_stream":
+        frames = [json.loads(line[6:]) for line in resp.text.splitlines()
+                  if line.startswith("data: {")]
+        assert [f["error"] for f in frames if "error" in f] == [_CHAT_STREAM_ERRORS[fault]]
+        assert "error" in frames[-1] and resp.text.endswith("data: [DONE]\n\n")
 
 
 def test_ui_chat_body_cap_counts_splunk_context(ui_client, monkeypatch):

@@ -7,7 +7,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 import contextlib
 import os
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -258,9 +258,10 @@ class Settings(BaseSettings):
     research_plan_max_excerpts: int = Field(default=16, ge=1, le=32)
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
-    # Research-mode chat streams (ADR-0017 D6): keepalive comments until the first answer token
-    # and closed-vocabulary progress frames; off leaves a research-mode stream byte-identical.
-    # A tool-research stream gets both by its own mode switch, whatever this one says.
+    # Chat streams that are not tool research (ADR-0017 D6): closed-vocabulary progress frames
+    # as each step starts and ends; off, such a stream carries none. Every chat stream has the
+    # keepalive comments whatever this says, and a tool-research stream states its steps by its
+    # own mode switch.
     chat_stream_progress_enabled: bool = False
     # Bounded model-directed read stage (ADR-0017); off refuses the field with 422. A tool
     # runs only when the operator lists it here (comma-separated; closed set, see
@@ -273,7 +274,8 @@ class Settings(BaseSettings):
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=2)
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=120.0, allow_inf_nan=False)
-    # Time kept for the one answer call after the stage (start-up inequality only).
+    # Time kept for the one answer call after the stage: start-up counts it, and at run
+    # time no wait of the stage runs into it (answer_tools.time_before_reserve).
     tool_research_answer_reserve_s: float = Field(
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
@@ -476,22 +478,13 @@ class Settings(BaseSettings):
         names = [name.strip() for name in self.tool_research_tools.split(",") if name.strip()]
         return tuple(dict.fromkeys(names))
 
-    def tool_research_tool_timeout_s(self) -> float:
-        """The largest timeout among the listed tools (0.0 with none listed): the bridge
-        timeout of a z/OS read, the worst case of one search for the manuals search."""
-        timeouts = [
-            float(self.zowe_mcp_timeout_s) if name == "dataset_read"
-            else self.research_search_overrun_s()
-            for name in self.tool_research_tool_names()
-            if name in ("dataset_read", "manuals_search")
-        ]
-        return max(timeouts, default=0.0)
-
     @model_validator(mode="after")
     def _tool_research_bounds(self) -> Settings:
-        """ADR-0017 D2, D10: a tool needs the mode and its source; the stage, the slowest
-        listed tool and the answer reserve must fit inside the mode's operation deadline (D6),
-        which is the request deadline while TOOL_RESEARCH_DEADLINE_S is unset."""
+        """ADR-0017 D2, D10: a tool needs the mode and its source; the stage budget and the
+        answer reserve must fit inside the mode's operation deadline (D6), which is the
+        request deadline while TOOL_RESEARCH_DEADLINE_S is unset. No tool's own timeout is
+        counted: at run time no wait of the stage outlasts the answer reserve
+        (answer_tools.time_before_reserve), so a slow call is cut and stated instead."""
         names = self.tool_research_tool_names()
         if any(name not in TOOL_RESEARCH_TOOL_NAMES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
@@ -503,23 +496,18 @@ class Settings(BaseSettings):
             raise ValueError("the dataset_read tool requires ZOWE_MCP_ENABLED")
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")
-        needed = (
-            self.tool_research_stage_budget_s
-            + self.tool_research_tool_timeout_s()
-            + self.tool_research_answer_reserve_s
-        )
+        needed = self.tool_research_stage_budget_s + self.tool_research_answer_reserve_s
         if self.tool_research_deadline_s > 0:
             if needed >= self.tool_research_deadline_s:
                 raise ValueError(
-                    "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-                    "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below "
-                    "TOOL_RESEARCH_DEADLINE_S"
+                    "TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be "
+                    "strictly below TOOL_RESEARCH_DEADLINE_S"
                 )
             return self
         if needed >= self.request_deadline_s:
             raise ValueError(
-                "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-                "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below REQUEST_DEADLINE_S"
+                "TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be "
+                "strictly below REQUEST_DEADLINE_S"
             )
         return self
 
@@ -682,6 +670,25 @@ class Settings(BaseSettings):
                 "CONTEXTUAL_EMBED_ENABLED=true."
             )
         return self.context_llm_base_url, self.context_llm_model
+
+    def away_from_default(self) -> list[str]:
+        """Every Setting that differs from its default, by environment name in field order,
+        for the one start-up log line. A number, a boolean and a word of a closed choice are
+        shown as NAME=value; any other value (a text, a URL, a path, a secret) is named
+        alone, so no free text reaches the log."""
+        shown = []
+        for name, field in type(self).model_fields.items():
+            value = getattr(self, name)
+            if value == field.get_default(call_default_factory=True):
+                continue
+            closed = get_args(field.annotation) if get_origin(field.annotation) is Literal else ()
+            if isinstance(value, bool):
+                shown.append(f"{name.upper()}={str(value).lower()}")
+            elif isinstance(value, int | float) or (isinstance(value, str) and value in closed):
+                shown.append(f"{name.upper()}={value}")
+            else:
+                shown.append(name.upper())
+        return shown
 
 
 def load_settings() -> Settings:

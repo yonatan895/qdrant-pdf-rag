@@ -70,9 +70,12 @@ _FAILURE_CLASS = {
 # A served state of None renders unquoted, so match the raw string.
 _STATE_MISMATCH_RE = re.compile(r"^verification state .+ != expected ")
 
-# Only a read timeout or the agent's own deadline means the generation outlived its budget; a
-# connect or pool timeout is an unreachable agent (error).
-_TIMEOUT_RE = re.compile(r"^(request error: ReadTimeout|HTTP 504 \(deadline_exceeded\))$")
+# Only a read timeout or the agent's own deadline (an HTTP 504, or the error frame of a chat
+# stream that had started) means the generation outlived its budget; a connect or pool timeout
+# is an unreachable agent (error).
+_TIMEOUT_RE = re.compile(
+    r"^(request error: ReadTimeout|(HTTP 504|stream error) \(deadline_exceeded\))$"
+)
 # The diagnostic only estimates packing; the served 422 is the stronger signal.
 _PROMPT_BUDGET_RE = re.compile(r"^HTTP 422 \(prompt_budget_exceeded\)$")
 

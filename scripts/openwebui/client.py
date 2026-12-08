@@ -13,6 +13,7 @@ Commands:
   login STATE USER               sign in; print role, groups and visible models
   api-key STATE                  admin: create an API key into STATE/admin-api-key (mode 600)
   access STATE                   admin: create the groups, grant each Rosetta model (answer depth) to them
+  access-tools STATE             admin: grant the tool-research entry to the same groups
   group-id STATE NAME            admin: print the id of group NAME (team tools)
   smoke STATE                    both users: sign in, models, one docs question, blocked paths
   health STATE                   Open WebUI /health through the router and Dex discovery
@@ -21,6 +22,7 @@ Environment: OWUI_URL (https://owui.localhost), DEX_ISSUER (https://dex.localhos
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 import http.cookiejar
 import json
@@ -54,6 +56,8 @@ DOCS_MODELS = (
     (f"{DOCS_FUNCTION}.thorough", "Rosetta \N{EN DASH} thorough"),
 )
 DOCS_MODEL = DOCS_MODELS[0][0]
+# docs_pipe.py TOOL_RESEARCH: listed last, and only while the deployment has tool research on.
+TOOL_RESEARCH_MODEL = (f"{DOCS_FUNCTION}.tool_research", "Rosetta \N{EN DASH} tool research")
 DOCS_GROUPS = ("internal-team", "docs-readers")
 # The site acceptance list (docs/deploy.md, allow-list proxy): each must be 403
 # "denied" from the proxy sidecar. The null-byte form is sent percent-encoded.
@@ -276,10 +280,12 @@ class Session:
         return {"path": "api-stream", "completion_status": status, **timing}
 
     def chat(self, user: str, model: str, text: str, session_id: str | None = None,
-             chat_models: list[str] | None = None) -> dict:
+             chat_models: list[str] | None = None, watch: dict | None = None) -> dict:
         """One saved turn. Without session_id Open WebUI answers on this request; with one it answers at
         once and saves the message from a background task. chat_models is the stored model list (default
-        [model]); another one stands in for a chat saved with a different model."""
+        [model]); another one stands in for a chat saved with a different model. WATCH, when given, takes
+        what the caller judges and never records: "polls", the saved message's status texts at each poll
+        as (seconds, texts), and "content_sha256" of the saved message's stripped text."""
         uid, aid = str(uuid.uuid4()), str(uuid.uuid4())
         chat_models = chat_models or [model]
         now = int(time.time())
@@ -307,12 +313,18 @@ class Session:
         while time.monotonic() < deadline:
             _status, stored = self.api(user, "GET", f"/api/v1/chats/{chat_id}")
             message = (((stored or {}).get("chat") or {}).get("history") or {}).get("messages", {}).get(aid, {})
+            if watch is not None:
+                watch.setdefault("polls", []).append((round(time.monotonic() - t0, 1), [
+                    str(entry.get("description")) for entry in message.get("statusHistory") or []
+                    if isinstance(entry, dict)]))
             if message.get("content") and saved_content_s is None:
                 saved_content_s = round(time.monotonic() - t0, 1)
             if message.get("done"):
                 done_s = round(time.monotonic() - t0, 1)
                 break
             time.sleep(3)
+        if watch is not None:
+            watch["content_sha256"] = hashlib.sha256((message.get("content") or "").strip().encode()).hexdigest()
         sources = message.get("sources") or []
         # The saved message decides content and sources; the reply contributes only timing.
         # saved_content_s and done_s are polled every 3 s, so each is at most 3 s late.
@@ -462,6 +474,25 @@ def cmd_access(state: str) -> None:
         sys.exit(1)
 
 
+def cmd_access_tools(state: str) -> None:
+    """docs/deploy.md, tool-directed research: the entry is granted to the docs groups like the others."""
+    s = Session(state)
+    if not s.login(ADMIN).get("signed_in"):
+        raise SystemExit("admin sign-in failed")
+    ids = s.group_ids()
+    missing = [g for g in DOCS_GROUPS if not ids.get(g)]
+    if missing:
+        out({"missing": missing})
+        sys.exit(1)
+    grants = [{"principal_type": "group", "principal_id": ids[g], "permission": "read"} for g in DOCS_GROUPS]
+    model, name = TOOL_RESEARCH_MODEL
+    status = s.api(ADMIN, "POST", "/api/v1/models/model/access/update",
+                   {"id": model, "name": name, "access_grants": grants})[0]
+    out({"groups": sorted(DOCS_GROUPS), "tool_research_access_update": status})
+    if status != 200:
+        sys.exit(1)
+
+
 def smoke_blocked(results, allowed_control: int) -> tuple[dict[str, str], bool]:
     """Judge the blocked paths with checks.py's rules: 403 `denied` or nginx's 400 for a NUL byte, and the
     control path 200. Via the router stand-in a 400 proves only that an nginx hop refused."""
@@ -540,7 +571,7 @@ def main(argv: list[str]) -> int:
         return 2
     command, state, rest = argv[0], argv[1], argv[2:]
     handlers: dict[str, Any] = {"secrets": cmd_secrets, "users": cmd_users, "dex-config": cmd_dex_config, "login": cmd_login,
-                "api-key": cmd_api_key,  "access": cmd_access, "group-id": cmd_group_id, "smoke": cmd_smoke,
+                "api-key": cmd_api_key,  "access": cmd_access, "access-tools": cmd_access_tools, "group-id": cmd_group_id, "smoke": cmd_smoke,
                 "health": cmd_health}
     if command not in handlers:
         print(__doc__, file=sys.stderr)

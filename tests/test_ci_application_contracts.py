@@ -65,6 +65,48 @@ def test_bad_stream_never_counts_as_success(openai, fault):
         contracts.check_stream(text, openai=openai, failure=False)
 
 
+def progress(step=1, kind='search', state='started'):
+    return 'data: ' + json.dumps({'choices': [], 'progress': {'step': step, 'kind': kind, 'state': state}}) + '\n\n'
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_comment_lines_and_progress_frames_leave_a_chat_stream_what_it_was(failure):
+    text = (': keepalive\n\n' + progress() + ': keepalive\n\n' + progress(state='done')
+            + progress(2, 'answering') + stream(openai=True, failure=failure))
+    contracts.check_stream(text, openai=True, failure=failure)
+    with pytest.raises(AssertionError):
+        contracts.check_stream(text, openai=True, failure=not failure)
+
+
+@pytest.mark.parametrize('frame', [
+    'data: {"choices": []}\n\n', progress(0), progress(kind='other'), progress(state='failed'),
+    'data: {"choices": [], "progress": "search"}\n\n'])
+def test_frame_without_a_choice_outside_the_progress_vocabulary_fails_the_stream(frame):
+    with pytest.raises((AssertionError, LookupError)):
+        contracts.check_stream(frame + stream(openai=True), openai=True, failure=False)
+
+
+def test_progress_frame_after_the_final_chunk_fails_the_stream():
+    text = stream(openai=True).replace('data: [DONE]', progress().strip() + '\n\ndata: [DONE]')
+    with pytest.raises((AssertionError, LookupError)):
+        contracts.check_stream(text, openai=True, failure=False)
+
+
+@pytest.mark.parametrize('failure', [False, True])
+@pytest.mark.parametrize('code,named', [('deadline_exceeded', ' error deadline_exceeded'),
+                                        ('Bearer sk-not-a-code', '')])
+def test_chat_stream_failed_by_another_code_is_neither_outcome_and_names_only_a_code(failure, code, named):
+    """A chat turn that fails after its headers for another reason than the answer call (here the
+    deadline, after progress frames) is not a success and not the expected model failure."""
+    error = {'error': {'code': code, 'message': 'request deadline exceeded'},
+             'verification_state': 'generation_incomplete'}
+    text = progress() + 'data: ' + json.dumps(error) + '\n\ndata: [DONE]\n\n'
+    contracts.step('/v1/chat stream')
+    with pytest.raises(AssertionError):
+        contracts.check_stream(text, openai=True, failure=failure)
+    assert contracts.STEP[0] == '/v1/chat stream' + named
+
+
 class AppClient:
     def __init__(self, *, failure=False, false_success=False):
         self.failure, self.false_success = failure, false_success

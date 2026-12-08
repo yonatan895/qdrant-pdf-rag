@@ -170,6 +170,33 @@ def test_primary_class_of_real_eval_rows(entry, reply, status, diag, primary, al
     assert (got.primary, got.also) == (primary, also)
 
 
+@pytest.mark.parametrize("code, primary", [
+    ("deadline_exceeded", tax.TIMEOUT),
+    ("upstream_error", tax.ERROR),
+    ("model_timeout", tax.ERROR),
+    ("invalid_request", tax.ERROR),
+])
+def test_chat_stream_that_ends_in_an_error_frame_is_classed_by_its_code(code, primary):
+    """A chat turn that fails after its headers is HTTP 200 and an error frame, also after
+    keepalive comments and progress frames: the agent's deadline is a timeout as its 504 is,
+    every other code an error."""
+    from mainframe_rag.agent.sse import (
+        format_openai_done,
+        format_openai_error,
+        format_openai_progress,
+    )
+
+    body = (": keepalive\n\n" + format_openai_progress("abc", "m", 1, "search", "started")
+            + format_openai_error(code, "m") + format_openai_done())
+    client = httpx2.Client(base_url="http://agent", transport=httpx2.MockTransport(
+        lambda request: httpx2.Response(200, content=body.encode(),
+                                        headers={"content-type": "text/event-stream"})))
+    row = run_query(client, _entry(), endpoint="chat")
+    assert row["verdict"] == "error" and row["failures"] == [f"stream error ({code})"]
+    got = tax.classify(row, _OK)
+    assert (got.primary, got.also) == (primary, [])
+
+
 def test_retrieval_gap_keeps_the_gap_targets_and_a_pass_still_passes():
     diag = _diag("partial_retrieval", [("doc", GOLD, "retrieved_packed"), ("doc", OTHER, "not_retrieved")])
     got = tax.classify(_answer_row(_entry(), _payload()), diag)

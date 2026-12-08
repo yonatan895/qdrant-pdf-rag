@@ -304,8 +304,19 @@ async def test_a_model_that_never_says_done_stops_at_the_zos_ceiling_with_no_thi
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads)
     assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 1), ("dataset_read", "SYS1.DATA.N2", 2)]
-    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 3, 3)
+    # The read is the only tool listed: at its ceiling nothing is left to offer, so no third
+    # planning call is made either.
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 2, 2)
     assert [o.target for o in ledger.observations] == ["SYS1.DATA.N1", "SYS1.DATA.N2"]
+    # With the search still on offer the third planning call is made and lists the search
+    # only; this model asks for a third read anyway and is refused under the ceiling's reason.
+    names = _names()
+    model, reads, searches = ScriptedModel(lambda: next(names)), Reads(), Searches()
+    ledger = await _run_search(model, searches, reads)
+    assert len(reads.calls) == 2 and searches.calls == []
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 3, 3)
+    third = model.calls[2]["messages"][1].content  # type: ignore[index]
+    assert "- manuals_search: " in third and "- dataset_read: " not in third
 
 
 async def test_step_zero_counts_as_the_first_zos_call():
@@ -346,9 +357,10 @@ async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
         update={"tool_research_max_zos_calls": 99}))
-    # The total source-call ceiling stops the fifth read; six planning calls is the outer bound.
+    # The total source-call ceiling leaves no fifth read to offer, so no fifth planning call
+    # is made; six planning calls is the outer bound.
     assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 4
-    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 5
+    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 4
     monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 99)
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
@@ -699,7 +711,7 @@ async def test_no_step_is_awaited_into_the_answer_reserve(slow, monkeypatch):
     at each step boundary: the stage returns with the whole reserve left of the deadline."""
     settings = _settings()
     assert (settings.tool_research_stage_budget_s, settings.tool_research_answer_reserve_s,
-            settings.tool_research_tool_timeout_s()) == (20.0, 232.0, 15.0)
+            float(settings.zowe_mcp_timeout_s)) == (20.0, 232.0, 15.0)
     release = threading.Event()
     if slow == "fits":
         monkeypatch.setattr(answer_tools, "_planning_prompt_fits_sync",
@@ -778,37 +790,46 @@ def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline()
         _settings(zowe_mcp_enabled=False)
     with pytest.raises(ValidationError, match="REQUEST_DEADLINE_S"):
         _settings(request_deadline_s=0.0)
-    # 20 s stage + 15 s bridge timeout + 232 s reserve = 267 s: strictly below the deadline.
+    # 20 s stage + 232 s reserve = 252 s: strictly below the deadline.
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _settings(request_deadline_s=267.0)
-    assert _settings(request_deadline_s=267.1).tool_research_tool_timeout_s() == 15.0
+        _settings(request_deadline_s=252.0)
+    assert _settings(request_deadline_s=252.1).tool_research_enabled
+    # The bridge timeout is not in the sum: the wait for a read is cut at the answer reserve
+    # at run time (`read_bound`), so a slower bridge refuses nothing and a faster one admits
+    # nothing.
+    for timeout in (15.0, 18.0, 120.0):
+        assert float(_settings(request_deadline_s=252.1, zowe_mcp_timeout_s=timeout).zowe_mcp_timeout_s) == timeout
+        assert _settings(request_deadline_s=270.0, zowe_mcp_timeout_s=timeout).tool_research_enabled
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _settings(request_deadline_s=270.0, zowe_mcp_timeout_s=18.0)
-    # With no tool listed the mode is on and offers nothing; no tool timeout is counted.
+        _settings(request_deadline_s=252.0, zowe_mcp_timeout_s=0.5)
+    # With no tool listed the mode is on and offers nothing; the rule is the same.
     bare = _settings(tool_research_tools="", zowe_mcp_enabled=False, request_deadline_s=252.1)
-    assert bare.tool_research_tool_names() == () and bare.tool_research_tool_timeout_s() == 0.0
+    assert bare.tool_research_tool_names() == ()
+    with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
+        _settings(tool_research_tools="", zowe_mcp_enabled=False, request_deadline_s=252.0)
     assert _settings(tool_research_tools=" dataset_read , dataset_read ").tool_research_tool_names() == (
         "dataset_read",)
 
 
 def test_the_mode_deadline_is_off_by_default_and_takes_over_the_start_up_inequality():
     """ADR-0017 D6: a mode request's own deadline. Unset (0) the start-up rule stays the request
-    deadline's; set, the stage, the slowest listed tool and the answer reserve must fit inside
-    it instead, and start-up is refused with a fixed message otherwise."""
+    deadline's; set, the stage and the answer reserve must fit inside it instead, and start-up
+    is refused with a fixed message otherwise."""
     assert Settings(_env_file=None).tool_research_deadline_s == 0.0
-    # 20 s stage + 15 s bridge timeout + 232 s reserve = 267 s: strictly below the mode deadline.
+    # 20 s stage + 232 s reserve = 252 s: strictly below the mode deadline.
     fixed = (
-        "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-        "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below TOOL_RESEARCH_DEADLINE_S"
+        "TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly "
+        "below TOOL_RESEARCH_DEADLINE_S"
     )
-    for refused in (267.0, 200.0, 0.1):
+    for refused in (252.0, 200.0, 0.1):
         with pytest.raises(ValidationError) as failure:
             _settings(tool_research_deadline_s=refused)
         assert fixed in str(failure.value)
-    assert _settings(tool_research_deadline_s=267.1).tool_research_deadline_s == 267.1
+        assert "tool timeout" not in str(failure.value)
+    assert _settings(tool_research_deadline_s=252.1).tool_research_deadline_s == 252.1
     # The mode deadline replaces the request deadline in the rule: a request deadline the sum
     # does not fit under no longer refuses, and one it fits under no longer admits.
-    assert _settings(request_deadline_s=100.0, tool_research_deadline_s=267.1).tool_research_enabled
+    assert _settings(request_deadline_s=100.0, tool_research_deadline_s=252.1).tool_research_enabled
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_DEADLINE_S"):
         _settings(request_deadline_s=270.0, tool_research_deadline_s=200.0)
     # A request deadline is still required: it bounds a mode request until the mode is known.
@@ -837,10 +858,10 @@ def test_the_mode_deadline_is_read_from_its_environment_key(monkeypatch):
 
 # --- the model-written manuals search (ADR-0017 D2, D3; ADR-0013 D2, D3) --------------------
 
-# A search as the answer's ledger states it (found, new, in the answer prompt) and as a later
-# planning prompt states it (found, added).
+# A search as the answer's ledger states it (found, added, in the answer prompt) and as a
+# later planning prompt states it (found, added): one word for the hits appended.
 _SEARCH_DONE = ("Follow-up search of the manuals, outcome: complete "
-                "(excerpts found: {}, new: {}, in the answer: {}).")
+                "(excerpts found: {}, added: {}, in the answer: {}).")
 _SEARCH_PLANNED = "Follow-up search of the manuals, outcome: complete (excerpts found: {}, added: {})."
 _SEARCH_CUT = ("Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
                "search did not finish in the time allowed.")
@@ -926,10 +947,12 @@ async def test_searches_and_source_calls_are_counted_apart(monkeypatch):
     model, searches, reads = ScriptedModel(*replies), Searches(), Reads()
     ledger = await _run_search(model, searches, reads)
     # Two searches took nothing from the z/OS ceiling, and two reads nothing from the searches.
+    # Both ceilings are then reached: nothing is left to offer, the fifth planning call is
+    # not made, and the stop is the ceiling the last call (a read) reached.
     assert (len(searches.calls), len(reads.calls)) == (2, 2)
-    assert (ledger.stop_reason, ledger.steps) == ("source_call_limit", 5)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 4, 4)
     assert ledger.summary() == {
-        "stop_reason": "source_call_limit", "steps": 5, "source_calls": 2, "searches": 2}
+        "stop_reason": "source_call_limit", "steps": 4, "source_calls": 2, "searches": 2}
     # ...nor from the total of source calls: with the z/OS ceiling lifted, four reads still fit.
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
     replies = [_search_ask("first follow-up"), _ask("SYS1.DATA.N1"), _search_ask("second follow-up"),
@@ -1053,16 +1076,47 @@ async def test_a_search_adds_exactly_what_research_mode_adds_under_its_packed_ca
     ledger = await _run_search(model, searches, settings=settings, hits=held)
     assert [hit.chunk_id for hit in ledger.added] == expected
     if room == 0:
-        # No room: neither stage makes the search, and both name the stop alike.
+        # No room: neither stage makes the search, and both name the stop alike. The search
+        # was not offered (the read still was); this model asked for it anyway.
         assert (research_stop, research_calls) == ("packed_cap", 0)
         assert (ledger.stop_reason, ledger.steps, searches.calls) == ("packed_cap", 1, [])
-        assert ledger.searches == () and ledger.text() == (
-            "The investigation ended early: the limit on excerpts that follow-up searches of "
-            "the manuals can add was reached.")
+        offered = model.calls[0]["messages"][1].content  # type: ignore[index]
+        assert "- dataset_read: " in offered and "manuals_search" not in offered
+        stated = ("The investigation ended early: the limit on excerpts that follow-up "
+                  "searches of the manuals can add was reached.")
+        assert ledger.searches == () and ledger.text() == stated
+        # With the search listed alone nothing is left to offer: like research mode, the
+        # stage makes no planning call either.
+        unasked = ScriptedModel(AssertionError("a planning call with nothing to offer"))
+        alone = await _run(unasked, Reads(), settings=settings, hits=held,
+                           catalogue=("manuals_search",), searches=searches)
+        assert (alone.stop_reason, alone.steps, unasked.calls, searches.calls) == (
+            "packed_cap", 0, [], [])
+        assert alone.searches == () and alone.text() == stated
     else:
         assert ledger.searches == (answer_tools.ManualsSearch(
             0, "complete", hits=found + 1, new_hits=len(expected)),)
         assert ledger.stop_reason == "model_done" and len(searches.calls) == research_calls == 1
+
+
+@pytest.mark.parametrize("cap", [1, 3, 6, 24, 25, 40, 64])
+async def test_at_every_cap_and_first_round_a_search_adds_what_research_mode_adds(cap: int):
+    """The same rule from the same function (`answer_research.packed_room`), over a grid of
+    the cap, the first-round size and what the search finds: both stages append the same
+    chunks, and make the retrieval call or leave it out alike."""
+    settings = _search_settings(research_max_packed_excerpts=cap)
+    for first in (1, 2, 5, 16, 23, 24, 25, 30, 64, 70):
+        held = [_hit(f"f{index}") for index in range(first)]
+        for found in (0, 1, 5, 12, 50):
+            result = [_hit("f0"), *(_hit(f"n{index}") for index in range(found))]
+            expected, _, research_calls = await _research_mode_adds(held, result, settings)
+            assert expected == [f"n{index}" for index in range(min(found, max(first, cap) - first))]
+            searches = Searches({"follow-up query 1": result})
+            model = ScriptedModel(_search_ask("follow-up query 1"), '{"done": true}')
+            ledger = await _run_search(model, searches, settings=settings, hits=held)
+            assert [hit.chunk_id for hit in ledger.added] == expected, (first, found)
+            assert len(searches.calls) == research_calls, (first, found)
+            assert [made.new_hits for made in ledger.searches] == [len(expected)] * research_calls
 
 
 async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_refused():
@@ -1075,7 +1129,7 @@ async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_r
     # One first-round hit and a cap of four: two, then one more. The cap holds back no read.
     assert [hit.chunk_id for hit in ledger.added] == ["n1", "n2", "n3"]
     assert [(s.hits, s.new_hits) for s in ledger.searches] == [(2, 2), (3, 1)]
-    assert (len(reads.calls), ledger.stop_reason, ledger.steps) == (2, "source_call_limit", 5)
+    assert (len(reads.calls), ledger.stop_reason, ledger.steps) == (2, "source_call_limit", 4)
     # A search asked for at the cap is refused with no retrieval call. When the search ceiling
     # is reached as well, the ceiling is the reason, in research mode's order.
     full = _search_settings(research_max_packed_excerpts=2)
@@ -1085,6 +1139,9 @@ async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_r
     assert [call[0] for call in searches.calls] == ["a"]
     assert (ledger.stop_reason, ledger.steps) == ("packed_cap", 2)
     assert [hit.chunk_id for hit in ledger.added] == ["n1"]
+    # The second planning prompt no longer offered the search this model asked for.
+    before, after = (call["messages"][1].content for call in model.calls)  # type: ignore[index]
+    assert "- manuals_search: " in before and "- manuals_search: " not in after
     ledger = await _run_search(
         ScriptedModel(_search_ask("a"), _search_ask("b")), Searches({"a": [_hit("n1")]}),
         settings=_search_settings(research_max_packed_excerpts=2, tool_research_max_searches=1))
@@ -1113,6 +1170,234 @@ async def test_neighbours_that_expansion_appended_take_no_room_under_the_packed_
     assert [hit.chunk_id for hit in ledger.added] == expected  # a held neighbour is not new
     assert ledger.searches == (answer_tools.ManualsSearch(0, "complete", hits=13, new_hits=8),)
     assert (ledger.stop_reason, ledger.steps, len(searches.calls)) == ("packed_cap", 2, 1)
+
+
+_READ_LINE = (
+    '- dataset_read: reads one z/OS dataset or PDS member by its exact name. '
+    'Arguments: {"dataset": "<exact upper-case name, for example HLQ.NAME.DATA or '
+    'HLQ.NAME.PDS(MEMBER)>"}. No wildcards, quotes, generation references or member lists.'
+)
+_SEARCH_LINE = (
+    "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
+    'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
+    "a message ID, parameter, control block or component named in an excerpt or an "
+    "observation and not covered by the excerpts. No filters, scope or other keys."
+)
+
+
+def _tools_section(prompt: object) -> str:
+    """The "Tools:" section of a planning prompt, as the model reads it."""
+    user = prompt[1].content  # type: ignore[index]
+    return "Tools:\n" + user.split("\n\nTools:\n")[1].split("\n\n")[0]
+
+
+def _steps_told() -> tuple[list[str], Callable[[str, str], None]]:
+    """(what the stage told of its steps, the callable a stream hands it)."""
+    told: list[str] = []
+    return told, lambda kind, state: told.append(f"{kind} {state}")
+
+
+async def test_at_the_packed_cap_the_search_is_not_offered_and_the_cap_holds_back_no_read():
+    """ADR-0017 D2: once the cap leaves no room the next planning prompt does not list the
+    search, so a model that follows the list spends its step on a tool that can run. The
+    search it made stays among the calls already made. Every other byte of the prompt is what
+    a catalogue without the search gives."""
+    settings = _search_settings(research_max_packed_excerpts=2)
+    searches, reads = Searches({"a": [_hit("n1"), _hit("n2")]}), Reads()
+
+    def follow_the_list() -> str:
+        listed = _tools_section(model.calls[-1]["messages"])
+        if "- manuals_search: " in listed:
+            return _search_ask("a" if not searches.calls else "b")
+        return _ask("SYS1.DATA.N1") if not reads.calls else '{"done": true}'
+
+    model = ScriptedModel(follow_the_list)
+    ledger = await _run_search(model, searches, reads, settings=settings)
+    assert [call[0] for call in searches.calls] == ["a"]
+    assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 2)]  # not lost to the cap
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 3)
+    assert [hit.chunk_id for hit in ledger.added] == ["n1"]
+    first, at_cap, last = (call["messages"] for call in model.calls)
+    assert _tools_section(first) == f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}"
+    assert _tools_section(at_cap) == _tools_section(last) == f"Tools:\n{_READ_LINE}"
+    made = f"Reads already made (do not repeat one):\n1. {_SEARCH_PLANNED.format(2, 1)}\n\n"
+    assert made in at_cap[1].content  # type: ignore[index]
+    assert at_cap == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=_CATALOGUE, observations=[],
+        hits=[_hit(), _hit("n1")], searches=ledger.searches)
+    # Short of the cap the prompt is the one the whole catalogue gives.
+    assert first == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=_BOTH, observations=[], hits=[_hit()])
+
+
+@pytest.mark.parametrize("first_round", [1, 24, 30])
+async def test_with_nothing_left_to_offer_the_loop_ends_without_a_planning_call(first_round: int):
+    """ADR-0017 D2: the search listed alone and no room under the cap. A first round that
+    fills the cap ends the stage before any planning call; a search that fills it ends the
+    stage before the next one. No step is told that was not made, and each step told as
+    started is told as ended."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test-tools")
+    held = [_hit(f"f{index}") for index in range(first_round)]
+    settings = _search_settings(tool_research_tools="manuals_search",
+                                research_max_packed_excerpts=2 if first_round == 1 else 24)
+    searches = Searches({"a": [_hit("n1"), _hit("n2")]})
+    model = ScriptedModel(_search_ask("a"), AssertionError("a planning call with nothing to offer"))
+    told, on_step = _steps_told()
+    with tracer.start_as_current_span("root") as root:
+        ledger = await _run(model, Reads(), settings=settings, hits=held, searches=searches,
+                            catalogue=("manuals_search",), on_step=on_step, parent_span=root,
+                            span_tracer=tracer)
+    made = 1 if first_round == 1 else 0  # the planning calls, and the searches
+    assert (ledger.stop_reason, ledger.steps, len(model.calls), len(searches.calls)) == (
+        "packed_cap", made, made, made)
+    assert told == ["planning started", "planning done", "search started", "search done"][:4 * made]
+    stated = ("The investigation ended early: the limit on excerpts that follow-up searches "
+              "of the manuals can add was reached.")
+    assert ledger.text() == (
+        f"Live reads for this answer:\n1. {_SEARCH_DONE.format(2, 1, 0)}\n{stated}" if made
+        else stated)
+    spans = exporter.get_finished_spans()
+    assert len([s for s in spans if s.name == "answer.tool_step"]) == made
+    assert dict(next(s for s in spans if s.name == "root").attributes) == {
+        "rag.tool_research_steps": made, "rag.tool_research_calls": 0,
+        "rag.tool_research_searches": made, "rag.tool_research_stop_reason": "packed_cap"}
+
+
+async def test_at_the_search_ceiling_the_search_is_not_offered_and_a_read_is_still_planned():
+    """ADR-0017 D2: the same rule at the search ceiling. After the last permitted search the
+    planning prompt lists the read only, in the bytes a catalogue without the search gives."""
+    searches, reads = Searches(), Reads()
+
+    def follow_the_list() -> str:
+        listed = _tools_section(model.calls[-1]["messages"])
+        if "- manuals_search: " in listed:
+            return _search_ask(f"follow-up query {len(searches.calls) + 1}")
+        return _ask("SYS1.DATA.N1") if not reads.calls else '{"done": true}'
+
+    model = ScriptedModel(follow_the_list)
+    ledger = await _run_search(model, searches, reads)
+    assert len(searches.calls) == answer_tools.MAX_MANUALS_SEARCHES == 2
+    assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 3)]
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 4)
+    prompts = [call["messages"] for call in model.calls]
+    assert [_tools_section(prompt) for prompt in prompts] == [
+        f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}", f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}",
+        f"Tools:\n{_READ_LINE}", f"Tools:\n{_READ_LINE}"]
+    made = "".join(f"{index}. {_SEARCH_PLANNED.format(1, 1)}\n" for index in (1, 2))
+    assert f"Reads already made (do not repeat one):\n{made}\n" in prompts[2][1].content  # type: ignore[index]
+    assert prompts[2] == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=_CATALOGUE, observations=[],
+        hits=[_hit(), *ledger.added], searches=ledger.searches)
+
+
+async def test_at_a_source_ceiling_its_tool_is_not_offered_and_a_search_is_still_planned():
+    """ADR-0017 D2: the same rule at a source's call ceiling. After the last permitted read
+    the planning prompt lists the search only, and the reads stay among the calls made."""
+    searches, reads = Searches(), Reads()
+
+    def follow_the_list() -> str:
+        listed = _tools_section(model.calls[-1]["messages"])
+        if "- dataset_read: " in listed:
+            return _ask(f"SYS1.DATA.N{len(reads.calls) + 1}")
+        return _search_ask("follow-up query 1") if not searches.calls else '{"done": true}'
+
+    model = ScriptedModel(follow_the_list)
+    ledger = await _run_search(model, searches, reads)
+    assert len(reads.calls) == answer_tools.SOURCE_CALL_CEILINGS["zos"] == 2
+    assert searches.calls == [("follow-up query 1", 3)]
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 4)
+    prompts = [call["messages"] for call in model.calls]
+    assert [_tools_section(prompt) for prompt in prompts] == [
+        f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}", f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}",
+        f"Tools:\n{_SEARCH_LINE}", f"Tools:\n{_SEARCH_LINE}"]
+    assert ("Reads already made (do not repeat one):\n1. [z/OS observation] SYS1.DATA.N1: "
+            in prompts[2][1].content)  # type: ignore[index]
+    assert "\n2. [z/OS observation] SYS1.DATA.N2: " in prompts[2][1].content  # type: ignore[index]
+    assert prompts[2] == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=("manuals_search",),
+        observations=ledger.observations, hits=[_hit()])
+    # The total of source calls is a ceiling of every source tool as well.
+    assert answer_tools.MAX_SOURCE_CALLS == 4
+
+
+@pytest.mark.parametrize(("catalogue", "lowered", "replies", "stop", "told"), [
+    (("manuals_search",), {}, [_search_ask("q1"), _search_ask("q2")], "search_limit",
+     ["planning", "search", "planning", "search"]),
+    (("manuals_search",), {"tool_research_max_searches": 1}, [_search_ask("q1")], "search_limit",
+     ["planning", "search"]),
+    (("dataset_read",), {}, [_ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2")], "source_call_limit",
+     ["planning", "read", "planning", "read"]),
+    (("dataset_read",), {"tool_research_max_zos_calls": 1}, [_ask("SYS1.DATA.N1")],
+     "source_call_limit", ["planning", "read"]),
+])
+async def test_at_the_search_or_a_source_ceiling_with_nothing_left_no_planning_call_is_made(
+    catalogue: tuple[str, ...], lowered: dict[str, object], replies: list[str], stop: str,
+    told: list[str],
+):
+    """ADR-0017 D2: the one listed tool reached its ceiling, so the loop ends where the next
+    planning call would have been made, under the ceiling's own stop reason and sentence. The
+    steps told are the steps made, each started and ended."""
+    model = ScriptedModel(*replies, AssertionError("a planning call with nothing to offer"))
+    reads, searches = Reads(), Searches()
+    said, on_step = _steps_told()
+    ledger = await _run(model, reads, settings=_search_settings(**lowered), catalogue=catalogue,
+                        searches=searches, on_step=on_step)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == (stop, len(replies), len(replies))
+    assert len(reads.calls) + len(searches.calls) == len(replies)
+    assert said == [f"{kind} {state}" for kind in told for state in ("started", "done")]
+    assert (ledger.text() or "").endswith(
+        f"\nThe investigation ended early: {answer_tools.STOP_SENTENCES[stop]}.")
+
+
+async def test_step_zero_at_a_lowered_ceiling_leaves_nothing_to_offer_before_any_planning_call():
+    step0 = _obs("SYS1.PARMLIB(IEASYS00)")
+    model = ScriptedModel(AssertionError("a planning call with nothing to offer"))
+    said, on_step = _steps_told()
+    ledger = await _run(model, Reads(), step0=step0, on_step=on_step,
+                        settings=_settings(tool_research_max_zos_calls=1))
+    assert (ledger.stop_reason, ledger.steps, model.calls, said) == ("source_call_limit", 0, [], [])
+    assert ledger.text() == (
+        "Live reads for this answer:\n"
+        f"1. [z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at {_NOW}, "
+        "outcome: complete.\n"
+        "The investigation ended early: the limit on live reads was reached.")
+
+
+@pytest.mark.parametrize(("replies", "stop"), [
+    ([_search_ask("q1"), _search_ask("q2"), _ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2")],
+     "source_call_limit"),
+    ([_ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2"), _search_ask("q1"), _search_ask("q2")],
+     "search_limit"),
+    ([_ask("SYS1.DATA.N1"), _search_ask("q1"), _ask("SYS1.DATA.N2"), _search_ask("q2")],
+     "search_limit"),
+])
+async def test_with_every_ceiling_reached_the_stop_is_the_one_the_last_call_reached(
+    replies: list[str], stop: str,
+):
+    model = ScriptedModel(*replies, AssertionError("a planning call with nothing to offer"))
+    reads, searches = Reads(), Searches()
+    ledger = await _run_search(model, searches, reads)
+    assert (len(reads.calls), len(searches.calls)) == (2, 2)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == (stop, 4, 4)
+
+
+@pytest.mark.parametrize(("catalogue", "stop"), [
+    (("dataset_read", "manuals_search"), "source_call_limit"),
+    (("manuals_search", "dataset_read"), "packed_cap"),
+])
+async def test_with_every_ceiling_reached_before_the_loop_the_first_listed_tool_names_the_stop(
+    catalogue: tuple[str, ...], stop: str,
+):
+    """Step 0 at a lowered z/OS ceiling and a first round that fills the cap: the loop makes
+    no call, so no call names the stop and the operator's own order does."""
+    model = ScriptedModel(AssertionError("a planning call with nothing to offer"))
+    settings = _search_settings(tool_research_max_zos_calls=1, research_max_packed_excerpts=1)
+    ledger = await _run(model, Reads(), step0=_obs("SYS1.PARMLIB(IEASYS00)"), settings=settings,
+                        catalogue=catalogue, searches=Searches())
+    assert (ledger.stop_reason, ledger.steps, model.calls) == (stop, 0, [])
 
 
 @pytest.mark.parametrize("stop", ["no_new_hits", "packed_cap"])
@@ -1291,15 +1576,11 @@ def test_the_ledger_states_searches_in_call_order_among_the_reads():
                                    (_hit("n1"),))
     assert only.text(supplied={"n1"}) == (
         f"Live reads for this answer:\n1. {_SEARCH_DONE.format(1, 1, 1)}")
-    # The same order as closed kinds (a stream's progress): no target, count or outcome.
-    assert ledger.call_kinds() == ("read", "search", "read", "search")
-    assert only.call_kinds() == ("search",)
-    assert answer_tools.ToolLedger((), "model_done", 1).call_kinds() == ()
 
 
 def test_a_search_line_counts_its_own_new_hits_that_are_in_the_answer_prompt():
     """ADR-0017 D7: the count is of the chunk ids packing supplied, per search, so a line can
-    read "new: 3, in the answer: 0" and never claims an excerpt the prompt does not hold."""
+    read "added: 3, in the answer: 0" and never claims an excerpt the prompt does not hold."""
     searches = (answer_tools.ManualsSearch(0, "complete", hits=5, new_hits=3),
                 answer_tools.ManualsSearch(0, "complete", hits=2, new_hits=1))
     added = (_hit("n1"), _hit("n2"), _hit("n3"), _hit("m1"))
@@ -1395,30 +1676,39 @@ def test_the_search_needs_no_bridge_registration_and_the_zos_tools_still_fail_cl
     assert answer_tools.start_catalogue(_settings(), ["dataset_read", "manuals_search"]) == _CATALOGUE
 
 
-def test_a_listed_search_counts_its_own_worst_case_timeout_at_start_up_only():
-    """ADR-0017 D2: stage budget + the largest listed tool timeout + the answer reserve must be
-    below the operation deadline. One search's own timeout is embed + Qdrant (+ rerank)."""
+def test_a_listed_search_starts_at_the_shipped_numbers_whatever_its_own_timeout_is():
+    """ADR-0017 D2: stage budget + the answer reserve must be below the operation deadline.
+    One search's own timeout (embed + Qdrant, + rerank) is not in the sum: at run time the
+    wait for a search is cut at the answer reserve, so it cannot take the answer's time."""
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="manuals_search")
-    fixed = ("TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-             "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below REQUEST_DEADLINE_S")
-    # The default embed (60 s) and Qdrant (30 s) timeouts do not fit beside the default reserve.
-    with pytest.raises(ValidationError) as failure:
-        _settings(tool_research_tools="manuals_search", zowe_mcp_enabled=False)
-    assert fixed in str(failure.value)
-    only = _settings(tool_research_tools="manuals_search", zowe_mcp_enabled=False,
-                     embed_timeout_s=5.0, qdrant_timeout_s=5)
-    assert only.tool_research_tool_timeout_s() == 10.0  # no bridge is needed for it
-    assert _search_settings().tool_research_tool_timeout_s() == 15.0  # the slower tool
-    slow = _search_settings(embed_timeout_s=10.0, qdrant_timeout_s=7, request_deadline_s=269.1)
-    assert slow.tool_research_tool_timeout_s() == 17.0
+    fixed = ("TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly "
+             "below REQUEST_DEADLINE_S")
+    # The default embed (60 s) and Qdrant (30 s) timeouts, alone and beside the read, with no
+    # bridge needed for the search alone.
+    only = _settings(tool_research_tools="manuals_search", zowe_mcp_enabled=False)
+    assert (only.request_deadline_s, only.research_search_overrun_s()) == (270.0, 90.0)
+    for listed in ("manuals_search", "dataset_read,manuals_search", "manuals_search,dataset_read"):
+        for deadline in (252.1, 253.0, 267.0, 268.0, 270.0, 299.0):
+            started = _settings(tool_research_tools=listed, request_deadline_s=deadline)
+            assert started.tool_research_tool_names() == tuple(listed.split(","))
+        for refused in (252.0, 240.0):
+            with pytest.raises(ValidationError) as failure:
+                _settings(tool_research_tools=listed, request_deadline_s=refused)
+            assert fixed in str(failure.value)
+    # Slower legs and rerank refuse nothing; faster legs admit nothing.
+    slow = _search_settings(embed_timeout_s=600.0, qdrant_timeout_s=600, rerank_enabled=True,
+                            rerank_timeout_s=30.0, request_deadline_s=252.1)
+    assert slow.research_search_overrun_s() == 1230.0
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _search_settings(embed_timeout_s=10.0, qdrant_timeout_s=7, request_deadline_s=269.0)
-    with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _search_settings(rerank_enabled=True, rerank_timeout_s=8.0)  # 5 + 5 + 8 = 18 s
+        _search_settings(embed_timeout_s=1.0, qdrant_timeout_s=1, request_deadline_s=252.0)
     # A read's own bound stays the bridge timeout, whatever a search may take.
     assert answer_tools.read_bound(slow, lambda: None) == 15.0
     assert answer_tools.read_bound(only, lambda: None) == float(only.zowe_mcp_timeout_s) == 15.0
+    # And the wait for either is what is left before the reserve, when that is less.
+    assert answer_tools.time_before_reserve(only, lambda: 270.0) == 37.0  # 270 - 232 - 1 s guard
+    assert answer_tools.time_before_reserve(only, lambda: 299.0) == 66.0
+    assert answer_tools.read_bound(slow, lambda: 240.0) == 7.0
 
 
 def test_the_most_hits_a_turn_can_offer_still_pack_and_trim_from_the_tail():

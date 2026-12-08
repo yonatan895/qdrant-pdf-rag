@@ -167,7 +167,8 @@ proxy images come from the bundle through `airgap:load`. It follows the
   that the copy-later chat is gone. The restricted-v2 UID stand-in also assigns the helper pod
   (`rag-openwebui-copy`) its UID, as the SCC does on OpenShift.
 - <a id="slow-model"></a>**Slow model** (`acceptance.sh operator paced`, CI stand-ins only;
-  it runs between `run` and `record`): the mock model paces only a question that carries the
+  it runs between `run` and `record`; its [tool-research turns](#slow-model-tools) run last
+  in the lane): the mock model paces only a question that carries the
   lane's marker (`MOCK_PACED_*` in `scripts/mock_vllm.py`, set on the lane's mock Deployment). It
   sends its headers, stays silent 150 s, as a reasoning model does while it thinks, then streams
   for 90 s. One such question goes down three paths at once, each through the router stand-in,
@@ -194,11 +195,80 @@ proxy images come from the bundle through `airgap:load`. It follows the
   | Agent to gateway | 300 s per read (`answer_timeout_s`) | `config.py:236`, `agent/answer.py:1812` |
   | Gateway (pinned LiteLLM) | 6000 s (`REQUEST_TIMEOUT` default); the site's gateway is the platform's | image `litellm/constants.py:444,452` |
 
-  The agent sends nothing between its headers and the first token, so every hop above it sees the
-  model's whole first-token silence (the API path for a saved chat sees the whole answer). Real
+  On a `/v1/chat*` stream the agent's headers leave before its first retrieval, and until the
+  first answer token it writes a `: keepalive` comment after every 15 s without a frame
+  ([stream first](agent.md#3-streaming-sse)), so the Pipe's read is never silent for the model's
+  first-token wait. The Pipe passes no comment on: every hop above it still sees that whole
+  silence (the API path for a saved chat sees the whole answer), and these three paths keep
+  asserting it. Real
   models' timing is measured in the [release gate](release-verification.md#openwebui-pass), not here.
+- <a id="slow-model-tools"></a>**Slow model, stream first and tool research** (`acceptance.sh
+  operator tools-prepare`, `tools-env`, `paced-tools`; CI stand-ins only; the lane's last step,
+  so every step above keeps the deployment it had). Tool research is switched on as
+  [deploy.md](deploy.md#owui-tool-research) tells a site:
+  - `tools-prepare` creates the operator Secrets the z/OS read keys name and applies the lane's
+    stand-ins (`kind-zos.yaml`: the fixture members, the kubelet-probe policy the bridge needs to
+    turn Ready on Kind, and the client pod that holds the Pipe's secret as Open WebUI does);
+  - `tools-env` prints the `airgap.env` lines: z/OS reads against those stand-ins, research mode,
+    and `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`, at the chart's request deadline;
+  - the operator's own `airgap:validate` (its summary must state the tools) and `airgap:deploy`
+    deploy the bridge and set both switches;
+  - `paced-tools` puts the deployed bridge in mock mode (lane-only, as the
+    [z/OS read phase](#zos-read-lane) does), restarts the agent once the bridge is Ready (deploy.md's
+    remedy when a replica read the bridge's tool list too early), grants the entry to the docs
+    groups, and runs the phase.
+
+  The phase first holds deploy.md's checks (`tool-research-on`: the switch on both sides, every
+  agent replica's `tool_research_catalogue` line offering both tools, the entry listed for the
+  docs user). Then four marked turns run at once, so the phase takes one answer's time: a
+  tool-research turn through Open WebUI as a user of the entry, and a tool-research, an ordinary
+  and a research-mode turn straight to the agent from the client pod (`stream_probe.py`, the
+  Pipe's request and, for tool research, its two headers). The tool-research question names the
+  fixture member, so the turn reads it through the bridge; the stand-in's planner then asks for
+  one manuals search. A search that added excerpts is followed by the planning call that ends
+  the stage; one that found nothing new ends the stage itself. The lane's corpus decides
+  which, the turn's final frame states it (`model_done` or `no_new_hits`), and the steps
+  expected of the turn follow it. Per direct turn:
+  - `paced-<turn>-start`: status 200 and headers within 2 s of the request;
+  - `paced-<turn>-silence`: no gap between two writes longer than 20 s (the 15 s keepalive
+    interval plus 5 s) from the headers to the first model token, timed on the client's side of
+    the socket; at least nine comments in the 150 s wait, none after the first model token, and
+    a first token that waited the 150 s. The agent's ledger is text but not a model token;
+  - `paced-<turn>-steps`: a `started` and a `done` frame for each step in order (search, read,
+    planning, search, and the second planning call when the search added excerpts), then
+    `answering started`; the first with the headers, all
+    before the first model token, a planning call's two frames at least its planning time apart,
+    and no frame outside the closed vocabulary. An ordinary or research-mode turn states steps
+    only by the agent's switch, so no frame is also right there;
+  - `paced-<turn>-answer`: text spread over the 90 s stream, the cited list, the final frame with
+    `stop`, then `[DONE]` and nothing after; `paced-agent-tool-calls`: one complete read and one
+    search, the stage ended by the planner (or by a search with nothing new), never by a
+    timeout or a limit.
+
+  Through Open WebUI (`paced-owui-tool-steps`): Open WebUI answers the request within 2 s, the
+  saved message shows the Pipe's status for each of those steps in order (either of the two
+  sequences above, never a mix), all on show long before the first model token, then one
+  closing status, and the whole cited answer after the paced time. Then the negative, both ways: the
+  same question with the lane's second marker makes the planner write a query the stand-in
+  embedder refuses (503), so the model-written search fails after the response started.
+  `paced-agent-tool-failed`: the steps up to that search, one error frame with the fixed
+  `upstream_error` / `retrieval failed`, then `[DONE]`. `paced-owui-tool-failed`: the Pipe's
+  fixed text as the whole message and `Request failed` as the closing status. `paced-tool-audit`:
+  the agent's audit lines show each tool turn's search once, so nothing was sent twice. A read
+  that fails at the bridge is not this negative: the agent states it in the ledger and still
+  answers ([contract](agent.md#tool-directed-research)).
+
+  **Planning pacing.** A marked turn's planning call is answered after `MOCK_PACED_PLAN_MS`
+  (2 s) with a strict planning reply, not paced like the answer: at the answer's 240 s it would
+  end the 20 s stage by its timeout before any step, and the turn would prove nothing about
+  steps. At most two planning calls of 2 s keep the stage near 5 s of its 20 s budget and inside the
+  37 s the chart's 270 s deadline leaves before the answer's reserved time, long enough to
+  tell a step's `started` frame from its `done` frame, and leave the 240 s answer 20 s of
+  margin under the deadline (`paced-planner`). The timeline of each turn (seconds to the
+  headers, longest gap, first token, end) is in `paced-tools.json`, with no question, answer,
+  status text, secret or address.
 Evidence: `diagnostics/openwebui/` (`checks.json`, `first-pass.json`, `paced.json`,
-`rollback-*.json`, and the operator's deploy logs).
+`paced-tools.json`, `rollback-*.json`, and the operator's deploy logs).
 
 Not proven here: the real IdP, router, service CA operator and SCC (stand-ins, see the hands-on
 record), model quality and real model timing (mock models), the browser's socket transport

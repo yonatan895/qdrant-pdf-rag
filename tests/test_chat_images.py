@@ -22,7 +22,7 @@ from mainframe_rag.agent import images as img
 from mainframe_rag.agent.answer import HttpxLLMClient, build_chat_messages
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
-from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
+from tests.helpers_agent_local import agent_client, agent_hit, answer_frames
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 _ON = {"CHAT_IMAGES_ENABLED": "true"}
@@ -426,7 +426,7 @@ def test_the_transcription_feeds_retrieval_and_the_answer_carries_the_image(
     assert "Question: what do I do?" in user[0]["text"]
     assert f"[Image 1]\nIEA500I BEFORE IOS COMMAND REJECTED {TRANSCRIPT_MARKER}" in user[0]["text"]
     assert answer["messages"][0]["content"].endswith(img.SYSTEM_PROMPT_IMAGE_EXTENSION)
-    final = [f for f in chat_frames(res.text) if f["choices"][0].get("finish_reason")][-1]
+    final = [f for f in answer_frames(res.text) if f["choices"][0].get("finish_reason")][-1]
     assert final["choices"][0]["image_reads"] == [{"index": 1, "text": (
         f"IEA500I BEFORE IOS COMMAND REJECTED {TRANSCRIPT_MARKER}\n\n"
         "Description: A z/OS console screen.")}]
@@ -579,7 +579,7 @@ def test_typed_turn_continues_when_the_read_fails_and_says_so(gateway_client):
     url = _url(_png())
     res = client.post("/v1/chat", json={"stream": True, "messages": [
         {"role": "user", "content": _parts("IEA500I meaning?", url)}]})
-    final = [f for f in chat_frames(res.text) if f["choices"][0].get("finish_reason")][-1]["choices"][0]
+    final = [f for f in answer_frames(res.text) if f["choices"][0].get("finish_reason")][-1]["choices"][0]
     assert final["image_reads"] == [] and final["image_read_failed"] is True
     assert client.search.queries == ["IEA500I meaning?"]
     (answer,) = gateway.answers()
