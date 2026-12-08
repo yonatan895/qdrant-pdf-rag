@@ -1,6 +1,6 @@
 {
  "case": "n20-override-start-restart-and-mixing",
- "construct": "Four w:num instances of one abstractNum. numId 23 replaces level 2 with a whole w:lvl whose w:start (4) differs from the abstract (1): Word ignores it, items flagged. numId 24 replaces level 2 with a w:lvl whose lvlRestart 0 differs from the abstract (none): Word ignores it, the level restarts after level 0, items flagged. numId 22 replaces level 1 (upperRoman \"%1-%2\"): one level-1 count mixes numId 21 and numId 22 paragraphs (all its items flagged, including the numId 21 item before the first numId 22 item), a later level-1 count holds numId 22 only (labels).",
+ "construct": "Four w:num instances of one abstractNum. numId 23 replaces level 2 with a whole w:lvl whose w:start (4) differs from the abstract (1): Word ignores it, items flagged. numId 24 replaces level 2 with a w:lvl whose lvlRestart 0 differs from the abstract (none): Word ignores it, the level restarts after level 0, items flagged. numId 22 replaces level 1 (upperRoman \"%1-%2\"): one level-1 count mixes numId 21 and numId 22 paragraphs (its items from the first numId 22 item on are flagged; the numId 21 item before it does not depend on the shared count and prints), a later level-1 count holds numId 22 only (labels).",
  "spec": [
   "17.9.8 lvlOverride: \"This element specifies an optional override which shall be applied in place of zero or more levels from the abstract numbering definition for a given numbering definition instance. Each instance of this element is used to override the appearance and behavior of a given numbering level definition within the given abstract numbering definition.\"",
   "MS-OI29500 2.1.292 (17.9.25) b: \"The standard allows start as a child of lvl (Numbering Level Override Definition). Word ignores start if it is a child of lvl (Numbering Level Override Definition).\"",
@@ -78,7 +78,7 @@
    "text": "Override conflict step 08 at level 1: count the spare drives",
    "format": "decimal",
    "word_label": "2.1",
-   "expect": "flag"
+   "expect": "label"
   },
   {
    "text": "Override conflict step 09 at level 1: trace the patch cord",

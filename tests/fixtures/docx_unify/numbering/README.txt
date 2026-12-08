@@ -425,3 +425,12 @@ Sources
 - MS-OI29500 v20260519: 2.1.278, 2.1.282, 2.1.283, 2.1.292, 2.1.548 y.
 - The numbering contract in the task brief, as corrected by the coordinator
   (hebrew ranges; start value wording from 17.9.25).
+
+Changed after the first run of the fixed tool
+---------------------------------------------
+n20, label #7 (the numId 21 level-1 item, word_label "2.1"): expect changed
+from flag to label. The brief's sentence "every item whose label uses that
+level is flagged" was read as covering the whole count since the last
+restart. The item comes before the first numId 22 paragraph, so its number
+does not depend on whether numId 22 shares the count (the only point that is
+not settled); the specification settles it. word_label is unchanged.
