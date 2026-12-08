@@ -166,6 +166,24 @@ feedback:
   storageSize: 10Gi
   retentionDays: 180
 
+# Scheduled site evaluation, off by default: on, the chart adds the CronJob and
+# the 1Gi claim rag-site-eval (docs/deploy.md). Each night the job runs the agent
+# image under the agent's own environment and measures it at the site; it never
+# calls the serving agent. Turning it off removes the CronJob and KEEPS the claim.
+# The load values below are as built and await the maintainer's decision.
+siteEval:
+  enabled: false
+  # Daily start, HH:MM on the cluster's CronJob clock (UTC unless the cluster says otherwise).
+  start: "01:30"
+  # The night ends at start + windowMinutes, however late its pod started.
+  windowMinutes: 240
+  # Model calls one night may make, summed over every pod of that night.
+  maxCalls: 600
+  # Seconds between two calls; never two calls in flight.
+  pauseSeconds: 2
+  # Generated questions per comparison.
+  rows: 200
+
 # Open WebUI docs front end (ADR-0007), on by default (ADR-0008). Missing site
 # inputs fail the render closed; --set openwebui.enabled=false renders nothing
 # here and leaves every other object byte-identical. See docs/deploy.md

@@ -512,8 +512,9 @@ def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
 def test_registry_chart_env_declarations_exist_in_chart_templates():
     from scripts.airgap.operator_keys import OPERATOR_KEYS
 
+    templates = REPO / "charts" / "mainframe-rag" / "templates"
     templates_text = "\n".join(
-        p.read_text(encoding="utf-8") for p in sorted((REPO / "charts" / "mainframe-rag" / "templates").glob("*.yaml"))
+        p.read_text(encoding="utf-8") for p in sorted([*templates.glob("*.yaml"), *templates.glob("*.tpl")])
     )
     for entry in OPERATOR_KEYS:
         if "chart_env" not in entry.surfaces:
@@ -804,6 +805,31 @@ def test_config_check_mirrors_the_zos_read_refusals():
         errors = zos_errors({**enabled, **chosen})
         assert any(rule in e for e in errors), (chosen, errors)
         assert not any(v in e for e in errors for v in chosen.values() if v not in ("", "true", "false")), errors
+
+
+def test_config_check_mirrors_the_site_eval_refusals():
+    """Same fixed texts as map_values.py (one owner, site_eval_config), each key against its
+    range whatever the switch says, no value echoed; unset and the documented bounds pass."""
+    from scripts.airgap.config_tool import check_config
+
+    def site_errors(values):
+        errors, _ = check_config(values)
+        return [e for e in errors if "SITE_EVAL" in e]
+
+    assert site_errors({}) == []
+    assert site_errors({"SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "00:00", "SITE_EVAL_WINDOW_MINUTES": "720",
+                        "SITE_EVAL_MAX_CALLS": "0", "SITE_EVAL_PAUSE_S": "0.25", "SITE_EVAL_ROWS": "48"}) == []
+    for chosen, rule in (
+        ({"SITE_EVAL_ENABLED": "on"}, "SITE_EVAL_ENABLED must be true/false"),
+        ({"SITE_EVAL_START": "24:00"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+        ({"SITE_EVAL_START": "7:15"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+        ({"SITE_EVAL_WINDOW_MINUTES": "29"}, "SITE_EVAL_WINDOW_MINUTES must be an integer from 30 to 720"),
+        ({"SITE_EVAL_MAX_CALLS": "20001"}, "SITE_EVAL_MAX_CALLS must be an integer from 0 to 20000"),
+        ({"SITE_EVAL_PAUSE_S": "90"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
+        ({"SITE_EVAL_ROWS": "401"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
+    ):
+        errors = site_errors({"SITE_EVAL_ENABLED": "false", **chosen})
+        assert errors == [rule], (chosen, errors)
 
 
 def test_config_sh_help_and_argument_errors(tmp_path):

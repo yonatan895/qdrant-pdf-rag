@@ -41,7 +41,8 @@ except ModuleNotFoundError:
 # The preflight bounds tables (model_config) that must carry the registry range.
 PREFLIGHT_BOUNDS_TABLES = (
     "REASONING_INTEGER_FIELDS", "REQUEST_INTEGER_FIELDS", "INGEST_INTEGER_FIELDS",
-    "INGEST_SECONDS_FIELDS", "EMBEDDING_INTEGER_FIELDS",
+    "INGEST_SECONDS_FIELDS", "EMBEDDING_INTEGER_FIELDS", "SITE_EVAL_INTEGER_FIELDS",
+    "SITE_EVAL_SECONDS_FIELDS",
 )
 
 KeyType = Literal["bool", "int", "float", "enum", "str", "path", "secret-ref"]
@@ -130,6 +131,7 @@ _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
 _SEC_TEAM_GITLAB = "Team tools: GitLab gateway (ADR-0014)"
 _SEC_ZOS = "Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, default OFF)"
 _SEC_TOOL_RESEARCH = "Tool-directed research for the Docs chat (ADR-0017, default OFF)"
+_SEC_SITE_EVAL = "Scheduled site evaluation (default OFF)"
 _SEC_AGENT_EXTRAS = "Prod agent extras"
 _SEC_INGEST = "Optional ingest (sh scripts/tools/run-task.sh airgap:ingest)"
 _SEC_POLICY = "Collection distribution policy"
@@ -159,6 +161,7 @@ SECTIONS: tuple[str, ...] = (
     _SEC_TEAM_GITLAB,
     _SEC_ZOS,
     _SEC_TOOL_RESEARCH,
+    _SEC_SITE_EVAL,
     _SEC_AGENT_EXTRAS,
     _SEC_INGEST,
     _SEC_POLICY,
@@ -1082,6 +1085,46 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
+    ),
+
+    # --- Scheduled site evaluation (default OFF) ---
+    # The five load values (start, window, ceiling, pause, rows) are as built and await the
+    # maintainer's decision.
+    OperatorKey(
+        "SITE_EVAL_ENABLED", _SEC_SITE_EVAL, "bool", False,
+        "Render the CronJob and the kept 1Gi claim rag-site-eval: each night the agent image measures "
+        "itself at the site (never calls the serving agent). false removes the CronJob and keeps the claim.",
+        _EX_MAP, helm_path="siteEval.enabled",
+    ),
+    OperatorKey(
+        "SITE_EVAL_START", _SEC_SITE_EVAL, "str", "01:30",
+        "Daily start HH:MM (00:00..23:59) on the cluster's CronJob clock.",
+        _EX_MAP, helm_path="siteEval.start",
+    ),
+    OperatorKey(
+        "SITE_EVAL_WINDOW_MINUTES", _SEC_SITE_EVAL, "int", 240,
+        "Minutes from the scheduled start after which a night stops asking (30..720); a late or "
+        "replaced pod gets only the rest of it.",
+        _EX_CHART, helm_path="siteEval.windowMinutes", chart_env=("SITE_EVAL_WINDOW_MINUTES",),
+        min_value=30, max_value=720,
+    ),
+    OperatorKey(
+        "SITE_EVAL_MAX_CALLS", _SEC_SITE_EVAL, "int", 600,
+        "Model calls one night may make, summed over every pod of that night (0..20000).",
+        _EX_CHART, helm_path="siteEval.maxCalls", chart_env=("SITE_EVAL_MAX_CALLS",),
+        min_value=0, max_value=20000,
+    ),
+    OperatorKey(
+        "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,
+        "Seconds between two calls (0..60); never two calls in flight.",
+        _EX_CHART, helm_path="siteEval.pauseSeconds", chart_env=("SITE_EVAL_PAUSE_S",),
+        min_value=0, max_value=60,
+    ),
+    OperatorKey(
+        "SITE_EVAL_ROWS", _SEC_SITE_EVAL, "int", 200,
+        "Generated questions per comparison (48..400).",
+        _EX_CHART, helm_path="siteEval.rows", chart_env=("SITE_EVAL_ROWS",),
+        min_value=48, max_value=400,
     ),
 
     # --- Prod agent extras ---

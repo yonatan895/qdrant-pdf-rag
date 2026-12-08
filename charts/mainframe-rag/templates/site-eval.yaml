@@ -1,0 +1,146 @@
+{{- /*
+Scheduled site evaluation: one CronJob and one claim, both rag-site-eval, rendered
+only when siteEval.enabled. Off renders nothing here, so a release without the key
+is unchanged byte for byte. No Service, no Route, no API token, no writer key: the
+pod reads Qdrant with the agent's read-only key and calls the model endpoints the
+agent calls. Its environment is the agent container's own list (the shared
+"mainframe-rag.agentEnv" template), so the run measures the serving configuration
+by construction; the module switches the serving-only integrations off for the
+agent process it starts itself. Never in the ingest or generations render (those
+show only ingest-job.yaml); the deploy applies the CronJob and starts no run.
+*/ -}}
+{{- if .Values.siteEval.enabled }}
+{{- $start := splitList ":" .Values.siteEval.start }}
+{{- /* The ledger and the generated questions. Kept like the chart's other data
+claims: turning the key off removes the CronJob and keeps this claim and its
+content until an explicit oc delete pvc rag-site-eval. */}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-site-eval
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app: rag-site-eval
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ .Values.storage.className }}
+  resources:
+    requests:
+      storage: "1Gi"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: rag-site-eval
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-site-eval
+spec:
+  # Daily at siteEval.start, on the cluster's CronJob clock. A Job this creates is
+  # named rag-site-eval-<minutes since the epoch of its scheduled time>: the night's key.
+  schedule: {{ printf "%d %d * * *" (index $start 1 | atoi) (index $start 0 | atoi) | quote }}
+  # Never two nights at once; a start missed by more than an hour is skipped, not piled up.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  jobTemplate:
+    metadata:
+      labels:
+        app: rag-site-eval
+    spec:
+      # A killed or evicted pod is replaced and resumes from the claim; a night that
+      # recorded failed or skipped exits 3, which fails the Job with no second pod.
+      backoffLimit: 2
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: site-eval
+              operator: In
+              values: [3]
+          - action: Ignore
+            onPodConditions:
+              - type: DisruptionTarget
+      # The window plus 15 minutes: the module stops itself at the window's end;
+      # this is the backstop for a pod that does not.
+      activeDeadlineSeconds: {{ add (mul (int .Values.siteEval.windowMinutes) 60) 900 }}
+      template:
+        metadata:
+          labels:
+            app: rag-site-eval
+        spec:
+          restartPolicy: Never
+          # No API use: the night reads its Job name from its own label (downward API).
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          {{- if .Values.pullSecret.name }}
+          imagePullSecrets:
+            - name: {{ .Values.pullSecret.name }}
+          {{- else }}
+          imagePullSecrets: []
+          {{- end }}
+          containers:
+            - name: site-eval
+              image: {{ include "mainframe-rag.image" (dict "name" "agent" "image" .Values.images.agent) }}
+              imagePullPolicy: {{ .Values.images.agent.pullPolicy | default "IfNotPresent" }}
+              command: ["python3", "-m", "mainframe_rag.eval.site_night"]
+              args: ["--root", "/lab"]
+              # The receipt (numbers and closed words, at most 4096 bytes) is the
+              # termination message, readable from the pod after it has ended.
+              terminationMessagePath: /dev/termination-log
+              terminationMessagePolicy: File
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              env:
+                {{- include "mainframe-rag.agentEnv" . | nindent 16 }}
+                - name: SITE_EVAL_WINDOW_MINUTES
+                  value: {{ .Values.siteEval.windowMinutes | int64 | toString | quote }}
+                - name: SITE_EVAL_MAX_CALLS
+                  value: {{ .Values.siteEval.maxCalls | int64 | toString | quote }}
+                - name: SITE_EVAL_PAUSE_S
+                  value: {{ .Values.siteEval.pauseSeconds | toString | quote }}
+                - name: SITE_EVAL_ROWS
+                  value: {{ .Values.siteEval.rows | int64 | toString | quote }}
+                # A night is a Job; a Job the CronJob created is named after its
+                # scheduled minute, any other name was started by hand.
+                - name: SITE_EVAL_JOB
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['job-name']
+              resources:
+                {{- toYaml .Values.resources.agent | nindent 16 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: lab
+                  mountPath: /lab
+                {{- if .Values.gateway.caConfigMapName }}
+                - name: gateway-ca
+                  mountPath: /etc/gateway-ca
+                  readOnly: true
+                {{- end }}
+          volumes:
+            - name: tmp
+              emptyDir: {}
+            - name: lab
+              persistentVolumeClaim:
+                claimName: rag-site-eval
+            {{- if .Values.gateway.caConfigMapName }}
+            - name: gateway-ca
+              configMap:
+                name: {{ .Values.gateway.caConfigMapName }}
+                items:
+                  - key: ca-bundle.crt
+                    path: ca-bundle.crt
+            {{- end }}
+{{- end }}
