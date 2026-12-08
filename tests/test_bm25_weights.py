@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import socket
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -102,6 +105,86 @@ def test_preparation_verifies_bytes_and_refreshes_identity_without_download(prep
     assert calls == ["Qdrant/bm25"]
     assert json.loads(marker.read_text())["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
     bm25.verify_manifest(cache, manifest)
+
+
+def _set_writable(cache: Path, writable: bool) -> None:
+    for path in (cache, *cache.rglob("*")):
+        if not path.is_symlink():
+            mode = path.stat().st_mode
+            path.chmod(mode | 0o200 if writable else mode & ~0o222)
+
+
+def test_verified_read_only_cache_prepares_and_the_receipt_catches_up_when_writable(preparation):
+    """The hashes are the check and the receipt a convenience: a cache that verifies still prepares
+    when it, or also the directory beside it, cannot be written, and acquires nothing. One that does
+    not verify still fails."""
+    cache, manifest, calls = preparation
+    bm25.prepare(cache, manifest)
+    marker = cache / ".task-complete"
+    current = marker.read_text()
+    other_recipe = json.dumps({**json.loads(current), "recipe_sha256": "0" * 64}, sort_keys=True) + "\n"
+    parent_mode = cache.parent.stat().st_mode
+    for parent_read_only in (False, True):
+        marker.write_text(other_recipe)
+        before = _bytes(cache)
+        _set_writable(cache, False)
+        if parent_read_only:
+            cache.parent.chmod(parent_mode & ~0o222)
+        # A privileged test process writes through the mode bits; it then proves only the success.
+        enforced = not os.access(cache, os.W_OK)
+        try:
+            bm25.prepare(cache, manifest)
+            if enforced:
+                assert _bytes(cache) == before
+        finally:
+            cache.parent.chmod(parent_mode)
+            _set_writable(cache, True)
+        bm25.prepare(cache, manifest)
+        assert marker.read_text() == current and calls == ["Qdrant/bm25"]
+        assert {name: data for name, data in _bytes(cache).items() if name != ".task-complete"} == {
+            name: data for name, data in before.items() if name != ".task-complete"}
+
+    blob = next(path for path in (cache / bm25.MODEL_DIR / "blobs").iterdir() if path.stat().st_size)
+    blob.write_bytes(b"tampered")
+    marker.write_text(other_recipe)
+    _set_writable(cache, False)
+    try:
+        if enforced:
+            with pytest.raises(OSError):
+                bm25.prepare(cache, manifest)
+            assert marker.read_text() == other_recipe
+    finally:
+        _set_writable(cache, True)
+    assert calls == ["Qdrant/bm25"] * (2 if enforced else 1)
+    bm25.prepare(cache, manifest)
+    assert calls == ["Qdrant/bm25"] * (3 if enforced else 2) and marker.read_text() == current
+    bm25.verify_manifest(cache, manifest)
+
+
+def test_acquisition_loads_the_embedding_runtime_without_usage_files(tmp_path):
+    """Acquisition runs without the package. FastEmbed loads onnxruntime, which writes a device id
+    and a usage-event queue under HOME unless its opt-out is in force first; the stage already
+    holds the snapshot, so nothing is fetched."""
+    stage = tmp_path / "stage"
+    _write_bm25_cache(stage, _REVISION, _bm25_snapshot_files())
+    home = tmp_path / "home"
+    home.mkdir()
+    code = (
+        "import socket, sys\n"
+        "def refuse(*args, **kwargs):\n"
+        "    raise AssertionError('offline acquisition attempted network access')\n"
+        "socket.socket.connect = refuse\n"
+        "from scripts import fetch_bm25_weights as bm25\n"
+        "bm25._acquire(sys.argv[1], sys.argv[2])\n"
+        "print('onnxruntime' in sys.modules, 'mainframe_rag' in sys.modules)\n"
+    )
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1",
+           "PYTHONPATH": str(Path(bm25.__file__).resolve().parents[1])}
+    run = subprocess.run([sys.executable, "-c", code, bm25.MODEL, str(stage)], env=env, cwd=tmp_path,
+                         check=False, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.split() == ["True", "False"]
+    assert sorted(path.relative_to(home).as_posix() for path in home.rglob("*")) == []
 
 
 @pytest.mark.parametrize("damage", ["corrupt", "reference", "reference_encoding"])

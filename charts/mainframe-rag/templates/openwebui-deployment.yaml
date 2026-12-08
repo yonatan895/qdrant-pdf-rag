@@ -125,6 +125,9 @@ spec:
               value: "true"
             - name: ANONYMIZED_TELEMETRY
               value: "false"
+            # onnxruntime's usage-telemetry opt-out, in case the image's own copy loads.
+            - name: ORT_DISABLE_TELEMETRY
+              value: "1"
             - name: ENABLE_OTEL
               value: "false"
             - name: ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS
