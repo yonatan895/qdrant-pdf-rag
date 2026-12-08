@@ -240,7 +240,7 @@ bool_flag() {
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
     export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL OTEL_EXPORTER_OTLP_ENDPOINT
-    python3 -I scripts/airgap/model_config.py --retired-keys || exit 1
+    python3 -I -B scripts/airgap/model_config.py --retired-keys || exit 1
 }
 
 enforce_product_rules() {
@@ -349,7 +349,7 @@ resolve_aliases() {
 validate_model_config() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for model configuration validation"
     export_operator_env
-    python3 -I scripts/airgap/model_config.py
+    python3 -I -B scripts/airgap/model_config.py
 }
 
 # Qdrant data scratch and snapshots live on block storage; NFS is refused for
@@ -393,7 +393,7 @@ validate_helm_inputs() {
     # Malformed sizing or limit < request fails before any cluster change.
     # shellcheck disable=SC2086
     export $QDRANT_SIZING_KEYS
-    python3 -I scripts/airgap/model_config.py --qdrant-sizing >/dev/null || exit 1
+    python3 -I -B scripts/airgap/model_config.py --qdrant-sizing >/dev/null || exit 1
 }
 
 # kubectl preferred, oc fallback — same choice in deploy/ingest/validate/smoke.
@@ -1004,7 +1004,7 @@ map_app_values() {
     else
         echo "==> Gateway keys off: keyless model endpoints"
     fi
-    python3 -I scripts/airgap/map_values.py "$@"
+    python3 -I -B scripts/airgap/map_values.py "$@"
 }
 
 # Check required referenced keys without emitting their values. Selected
