@@ -306,6 +306,81 @@ def test_clean_import_without_gap_patches(world):
     assert world.refs(world.bare) == bare  # The script never pushes.
 
 
+SERVICES_LINE = ("Job services: .gitlab-ci.yml has a services line the last import's did not; "
+                 'do the "Job services" follow-up (ADR-0009 §4, step 1) before the push')
+NEXT_LINE = "Next: finish the follow-ups in ADR-0009 §4, then push with:"
+QDRANT_A = "${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:" + "a" * 64
+QDRANT_B = "${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:" + "b" * 64
+PROBE_STORE = "${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:" + "c" * 64
+OWN_CI = (REPO / ".gitlab-ci.yml").read_text(encoding="utf-8")
+
+
+def _job(name: str, *references: str, indent: str = "    ", inline: bool = False) -> str:
+    """One job of a .gitlab-ci.yml with its services block."""
+    if inline:
+        services = f"  services: [{', '.join(references)}]\n"
+    else:
+        services = "  services:\n" + "".join(
+            f"{indent}- name: {reference}\n{indent}  alias: {reference.split('/')[-1].split('@')[0]}\n"
+            for reference in references)
+    return f"{name}:\n{services}  script:\n    - run {name}\n"
+
+
+# (what the release does to .gitlab-ci.yml, the file, whether the follow-up line is due)
+JOB_SERVICE_RELEASES = [
+    ("the file arrives with one job service", _job("sim", QDRANT_A), True),
+    ("a comment, a script line and a second job on the same reference",
+     "# header\n" + _job("sim", QDRANT_A).replace("    - name", "    # the mirrored service\n    - name")
+     + "    - more\n" + _job("load", QDRANT_A), False),
+    ("the pin of that service changes", _job("sim", QDRANT_B) + _job("load", QDRANT_B), True),
+    ("a second service in a list at the key's own indentation",
+     _job("sim", QDRANT_B) + _job("probes", QDRANT_B, PROBE_STORE, indent="  "), True),
+    ("a job and its service reference leave", _job("sim", QDRANT_B), False),
+    ("an inline list names another reference", _job("sim", QDRANT_A, inline=True), True),
+    ("the file leaves", None, False),
+    # This repository's own file, so the rule reads the form its services are written in.
+    ("this repository's file arrives", OWN_CI, True),
+    ("its text changes outside every services block", OWN_CI + "# a note\n", False),
+    ("the pin of its last job service moves", "@sha256:".join([*OWN_CI.split("@sha256:")[:-1],
+                                                               "d" * 64 + OWN_CI.split("@sha256:")[-1][64:]]), True),
+]
+
+
+def _merge_import(world: World, sha: str) -> None:
+    """The maintainer merges the import's MR with a merge commit."""
+    world.git(world.fork, "push", "-q", "origin", f"import/{sha}")
+    world.git(world.fork, "switch", "-q", "-C", "main", "origin/main")
+    world.git(world.fork, "merge", "-q", "--no-ff", "-m", f"Merge branch 'import/{sha}' into 'main'", f"import/{sha}")
+    world.git(world.fork, "push", "-q", "origin", "main", f":import/{sha}")
+
+
+def test_a_job_service_the_last_import_did_not_name_prints_one_follow_up_line(world):
+    # ADR-0009 §4 step 1, "Job services": the operator mirrors a job service image before the
+    # push. The import says so, in one fixed line that names no image, exactly when a services
+    # line of the release's .gitlab-ci.yml is not in the last import's.
+    world.create_fork(world.r1)
+    for number, (what, ci, due) in enumerate(JOB_SERVICE_RELEASES, start=2):
+        sha = world.release({".gitlab-ci.yml": ci, "README.md": world.up_text("README.md") + f"release {number}\n"},
+                            f"Release {number}: {what}")
+        result = world.run(sha)
+        assert_ready(world, result, sha)
+        printed = result.stdout.splitlines()
+        assert [line for line in printed if "Job services" in line] == ([SERVICES_LINE] if due else []), what
+        assert printed[-3:-1] == [NEXT_LINE, f"  git -C '{world.fork}' push origin 'import/{sha}'"], what
+        if due:
+            assert printed[-4] == SERVICES_LINE, what
+        assert "sha256:" not in result.stdout.split("Gap patches (")[-1], what  # the line names no image
+        if number in (2, 3):
+            # A rerun after success says the same and changes nothing.
+            before = _snapshot(world, sha)
+            again = world.run(sha)
+            assert_ready(world, again, sha)
+            assert "nothing changed" in again.stdout
+            assert again.stdout.splitlines().count(SERVICES_LINE) == int(due), what
+            assert _snapshot(world, sha) == before
+        _merge_import(world, sha)
+
+
 def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(world):
     world.create_fork(world.r1)
     app = world.read("src/app.py")
