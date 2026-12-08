@@ -224,6 +224,16 @@ def test_live_agent_fixed_overlong_envelope(live_agent):
     assert response.json() == {"code": "invalid_request", "message": "request body failed validation"}
 
 
+def _chat_choices(text: str) -> list[dict]:
+    """The choice of each chunk of a whole `/v1/chat` stream. Comment lines and progress frames
+    carry none; a turn that failed after its headers is an error frame, named here by its code."""
+    packets = [json.loads(line[6:]) for line in text.splitlines()
+               if line.startswith("data: ") and line != "data: [DONE]"]
+    assert [packet["error"]["code"] for packet in packets if "error" in packet] == []
+    return [packet["choices"][0] for packet in packets
+            if not (packet["choices"] == [] and "progress" in packet)]
+
+
 def test_live_agent_stream_final_matches_buffered(live_agent):
     with httpx2.Client(base_url=live_agent[0], timeout=30) as client:
         buffered = client.post("/v1/answer", json={"query": QUERY})
@@ -270,10 +280,8 @@ def test_live_citation_only_generation_is_not_accepted(
         data = final_event(response.text)
         assert data["finish_reason"] == "stop"
     else:
-        packets = [json.loads(line[6:]) for line in response.text.splitlines()
-                   if line.startswith("data: ") and line != "data: [DONE]"]
-        terminals = [packet["choices"][0] for packet in packets
-                     if packet["choices"][0].get("finish_reason")]
+        terminals = [choice for choice in _chat_choices(response.text)
+                     if choice.get("finish_reason")]
         assert len(terminals) == 1 and response.text.splitlines().count("data: [DONE]") == 1
         data = terminals[0]
         assert data["finish_reason"] == "stop"
@@ -344,6 +352,7 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
         ) as response:
             assert response.status_code == 200
             for line in response.iter_lines():
+                assert not line.startswith('data: {"error"'), line  # fixed code and message
                 if line.startswith("data:") and "Provisional " in line:
                     break
             else:
@@ -400,12 +409,10 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
         response = client.post(path, json=next_payload)
         assert response.status_code == 200
         if endpoint == "chat":
-            packets = [json.loads(line[6:]) for line in response.text.splitlines()
-                       if line.startswith("data: ") and line != "data: [DONE]"]
-            finals = [choice for packet in packets for choice in packet["choices"]
-                      if "verification_state" in choice]
+            choices = _chat_choices(response.text)
+            finals = [choice for choice in choices if "verification_state" in choice]
             assert len(finals) == 1 and "data: [DONE]" in response.text
-            content = "".join(packet["choices"][0]["delta"].get("content", "") for packet in packets)
+            content = "".join(choice["delta"].get("content", "") for choice in choices)
             assert grounded({**finals[0], "answer": content})
         else:
             assert grounded(final_event(response.text))

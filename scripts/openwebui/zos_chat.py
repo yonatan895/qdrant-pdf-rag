@@ -58,6 +58,10 @@ def stream() -> None:
                     chunk = json.loads(data)
                 except ValueError:
                     continue
+                if isinstance(chunk.get("error"), dict):  # the turn failed after its headers
+                    code = chunk["error"].get("code")
+                    out["error"] = code[:40] if isinstance(code, str) and code.isidentifier() else "stream_error"
+                    continue
                 choice = (chunk.get("choices") or [{}])[0]
                 delta = (choice.get("delta") or {}).get("content")
                 if delta:

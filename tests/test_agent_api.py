@@ -1347,6 +1347,9 @@ def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path
     for p in parsed:
         if isinstance(p, dict) and "code" in p and p.get("type") == "error":
             assert p["message"] == "stream failed"
+        if isinstance(p, dict) and isinstance(p.get("error"), dict):
+            # A chat stream has started: what would be a 500 is its `internal` error frame.
+            assert p["error"]["code"] != "internal"
 
 
 def test_error_shape_is_structured(client, monkeypatch):
