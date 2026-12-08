@@ -952,10 +952,13 @@ the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, which needs
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals, and
 `manuals_search`, which needs nothing of the z/OS read: a site can offer it
-with z/OS reads off, no bridge and no z/OS service user. The entry has a secret
+with z/OS reads off, no bridge and no z/OS service user. The mode has a secret
 of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
 key `pipe-secret`), required with any tool listed; with z/OS reads off,
-`TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. Validate and
+`TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. That secret
+admits the turn and a z/OS read made in it: revoking the z/OS Pipe secret does
+not stop a tool-research read; `ZOS_READ_ENABLED=false`, or `dataset_read` off
+`TOOL_RESEARCH_TOOLS`, does. Validate and
 deploy refuse a tool without the mode, a name outside the catalogue, a tool
 without the entry's Secret or without an audit-tag key, `dataset_read` without
 z/OS reads, and a selection the agent would not start with. With the mode off,

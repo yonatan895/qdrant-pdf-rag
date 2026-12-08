@@ -1046,9 +1046,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                          "or remove dataset_read from TOOL_RESEARCH_TOOLS")
     if not enabled:
         return None
-    # The entry's own secret and one audit tag are what the agent takes a tool-research request
+    # The mode's own secret and one audit tag are what the agent takes a tool-research request
     # by (app.require_tool_research, live_state.tool_research_entry_tag), with z/OS reads on or
-    # off: a z/OS tool is the only tool that also needs the read's own switch, secret and guards.
+    # off. A z/OS tool is the only tool that also needs the read's own switch and guards, and
+    # those are all a read in the mode needs: the refusal above is what keeps it behind them.
     if tools:
         zos_on = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
         if not pipe_secret:

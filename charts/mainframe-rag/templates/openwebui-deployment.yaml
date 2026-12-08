@@ -291,8 +291,9 @@ spec:
             {{- if include "mainframe-rag.toolResearchEntry" . }}
             # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
             # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
-            # chart values, and both pods reference the entry's own secret, which the
-            # Pipe sends as X-Tool-Research-Secret on that entry's calls only.
+            # chart values, and both pods reference the mode's own secret, which the
+            # Pipe sends as X-Zos-Pipe-Secret on that entry's calls only, in the z/OS
+            # read's place.
             - name: RAG_TOOL_RESEARCH
               value: "true"
             - name: RAG_TOOL_RESEARCH_ENTRY_SECRET

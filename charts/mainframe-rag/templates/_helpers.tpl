@@ -570,10 +570,11 @@ true
 The one owner of the chart's tool-research render refusals (ADR-0017 D4, D10); messages name
 keys, never values. A tool switch is refused without the mode switch, without the entry's own
 Secret and without its source's render guards. dataset_read's guards (approved roles, closed
-caller paths, the read's own Pipe secret and audit tag) are the z/OS read's, so this helper
-asks that owner instead of repeating them; the manuals search is the agent's own retrieval
-and has none. The entry's audit tag is keyed by the z/OS read's key while that read is on,
-so a user has one tag, and by the entry's own key otherwise.
+caller paths, the read's own Secrets) are the z/OS read's, so this helper asks that owner
+instead of repeating them, and they are all a read in the mode needs beyond the mode's own
+secret; the manuals search is the agent's own retrieval and has none. The entry's audit tag
+is keyed by the z/OS read's key while that read is on, so a user has one tag, and by the
+entry's own key otherwise.
 */}}
 {{- define "mainframe-rag.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}

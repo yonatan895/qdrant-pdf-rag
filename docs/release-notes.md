@@ -276,3 +276,53 @@ gap or at the site; nothing there changes.
 - removed `task_names:local:colab:prepare`; retired by ADR-0019
 - removed `task_names:local:colab:run`; retired by ADR-0019
 - removed `task_names:local:colab:stop`; retired by ADR-0019
+
+## 2026-12-08 ADR-0017 Tool research is admitted on a Pipe secret of its own
+
+The agent now takes a tool-research request only with a secret of the mode's
+own, not the z/OS read's (ADR-0017 D4). The docs Pipe sends it, with the
+user's audit tag, in the header pair the z/OS read uses, on the tool-research
+entry's calls only; the other entries send what they sent before. So the
+manuals search can run with z/OS reads off. New `airgap.env` keys:
+
+- `TOOL_RESEARCH_PIPE_SECRET` (chart value
+  `toolResearch.pipeSecret.secretName`): an operator-created Secret with data
+  key `pipe-secret` (at least 32 characters of A-Z a-z 0-9 _ -, no newline),
+  referenced by the agent and Open WebUI. Required whenever
+  `TOOL_RESEARCH_TOOLS` lists a tool. Its value must not be the z/OS read's
+  Pipe secret: validate and deploy compare the two whenever both keys are
+  set, with z/OS reads on or off, and refuse one value in both
+  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`).
+- `TOOL_RESEARCH_AUDIT_SECRET` and `TOOL_RESEARCH_AUDIT_SECRET_KEY` (chart
+  values `toolResearch.auditKey.secretName` and `toolResearch.auditKey.key`,
+  default data key `audit-key`): the audit-tag key for the mode while z/OS
+  reads are off, required then with a tool listed. With z/OS reads on the tag
+  key stays the read's (`ZOS_READ_AUDIT_SECRET`) and this key stays empty, so
+  a user has one tag on every audit line.
+
+**A site that already runs the mode** (`TOOL_RESEARCH_ENABLED=true` with a
+tool listed) must create the Secret and set `TOOL_RESEARCH_PIPE_SECRET` before
+its next deploy; the recipe is in the
+[site procedure](deploy.md#owui-tool-research). Until then validate and deploy
+stop before any change with:
+
+```text
+TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or clear TOOL_RESEARCH_TOOLS
+```
+
+During that deploy, between the agent's rollout and the install of the new
+docs Pipe, the tool-research entry answers its fixed text ("Tool research is
+not available in this deployment. Choose another Rosetta model and retry.");
+every other entry is unaffected.
+
+**What changes for the z/OS read.** A z/OS read made inside a tool-research
+turn no longer asks for the z/OS read's Pipe secret. Revoking the z/OS Pipe
+secret no longer stops a tool-research read. Switching z/OS reads off, or
+removing `dataset_read` from the tool list, does. The read's other guards are
+unchanged and still refuse at validate, render and deploy: the approved roles,
+no agent Route, the agent NetworkPolicy with no extra namespace, and the audit
+key. The ordinary Docs read is unchanged and still needs
+`ZOS_READ_PIPE_SECRET`. With `manuals_search` alone listed, a tool-research
+turn reads no dataset, also with z/OS reads on.
+
+Nothing is removed from the extension surface.

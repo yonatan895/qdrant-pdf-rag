@@ -356,15 +356,17 @@ zosRead:
 # retrieval and needs no registration, no bridge and no z/OS read. Refused at
 # render: a tool without enabled, a name outside the catalogue, a tool without
 # pipeSecret, dataset_read without zosRead.enabled (its approved-roles and
-# caller-path guards and its own Pipe secret are the z/OS read's), and a tool with
+# caller-path guards are the z/OS read's, and they and this list are all a read
+# in the mode needs: the mode's secret admits the request), and a tool with
 # Open WebUI on, zosRead off and no auditKey.
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search.
   tools: []
   pipeSecret:
-    # The entry's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
-    # required with a tool listed; never a zosRead Secret. Both pods reference it.
+    # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
+    # required with a tool listed; never a zosRead Secret, never the value of
+    # zosRead.pipeSecret's. Both pods reference it.
     # Rotation: change it, then restart rag-agent and Open WebUI.
     secretName: ""
   # The entry's audit key (>= 32 random bytes, printable), used only while zosRead

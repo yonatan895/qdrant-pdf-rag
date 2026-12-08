@@ -2624,16 +2624,27 @@ contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_R
 the Open WebUI pod, which makes the docs Pipe list one more entry, last:
 `mainframe_rag_docs.tool_research` "Rosetta – tool research". With the mode off no manifest,
 release value or script output changes, whatever the keys below hold.
-- **The entry's own secret.** The agent takes a tool-research request only with the entry's
+- **The mode's own secret.** The agent takes a tool-research request only with the mode's
   secret and one audit tag, and that secret is not the z/OS read's: `TOOL_RESEARCH_PIPE_SECRET`
   (chart `toolResearch.pipeSecret.secretName`) names an operator-created Secret with data key
   `pipe-secret`, at least 32 of A-Z a-z 0-9 _ - with no newline, required whenever a tool is
   listed. The agent pod reads it as `TOOL_RESEARCH_ENTRY_SECRET` while the mode is on, and the
-  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while the entry is listed. So
-  `manuals_search` needs nothing of the z/OS read: no bridge, no z/OS service user,
-  `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads on with every guard,
-  and the agent reads z/OS in a tool-research turn only for a request that also carries the
-  read's own Pipe secret; the entry's secret never stands in for it.
+  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while the entry is listed. The docs
+  Pipe sends it in the header pair the z/OS read uses (`X-Zos-Pipe-Secret` beside the audit
+  tag), on this entry's calls only and in the read secret's place; the agent compares a
+  tool-research request with this secret alone, so the read's secret on such a request is
+  refused as a wrong one is. So `manuals_search` needs nothing of the z/OS read: no bridge,
+  no z/OS service user, `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads
+  on with every guard, and those guards and the tool list are all a read in the mode needs:
+  the mode's secret admits the request, and a z/OS read inside the turn asks for no second
+  secret.
+- **What stops a tool-research read.** Revoking the z/OS Pipe secret no longer stops a
+  tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
+  list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
+  ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
+  `dataset_read` is off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
+  `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
+  mode. Revoking the mode's own secret stops the whole entry, its searches included.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
   key is the read's (`ZOS_READ_AUDIT_SECRET`), so a user has the same tag on both paths:
   leave `TOOL_RESEARCH_AUDIT_SECRET` empty (naming the read's Secret and data key again is
@@ -2651,7 +2662,13 @@ release value or script output changes, whatever the keys below hold.
   on, a tool without `TOOL_RESEARCH_AUDIT_SECRET`. Validate and deploy also read the Secrets
   before any change: a missing or empty key, a `pipe-secret` value outside the shape
   (`E_TOOL_RESEARCH_PIPE_SECRET`), and the value of the z/OS read's Pipe secret
-  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`) are refused; no value is shown. The mode alone, with
+  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`) are refused; no value is shown. The two values are
+  compared whenever both `TOOL_RESEARCH_PIPE_SECRET` and `ZOS_READ_PIPE_SECRET` are set,
+  with z/OS reads on or off, because both travel in one header: two named Secrets that hold
+  one value are refused with reads off too, not only once reads are switched on. While
+  `ZOS_READ_PIPE_SECRET` is unset, or names a Secret that does not exist yet, there is no
+  value to compare, and the first run that has both values is the one that refuses an equal
+  pair. The mode alone, with
   no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
   z/OS read's own, so
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
@@ -2694,11 +2711,18 @@ release value or script output changes, whatever the keys below hold.
   `TOOL_RESEARCH_TOOLS` to `dataset_read`, `manuals_search` or both, comma-separated
   (`TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`), run `airgap:validate` (the summary
   gains a "Tool research" line with the tool list) and `airgap:deploy`.
-- **A deployment that already lists `dataset_read`.** It must add one thing: the entry's
+- **A deployment that already lists a tool.** It must add one thing: the mode's
   Secret (the first command above) and `TOOL_RESEARCH_PIPE_SECRET`. Until then validate and
   deploy stop before any change with "TOOL_RESEARCH_TOOLS lists a tool without
   TOOL_RESEARCH_PIPE_SECRET: ... Create the Secret (key pipe-secret) and set it, or clear
-  TOOL_RESEARCH_TOOLS". Nothing else changes: the same guards, the same reads, the same tag.
+  TOOL_RESEARCH_TOOLS". The guards and the tag stay as they were; what stops a
+  tool-research read changes (above), and with `manuals_search` alone listed a
+  tool-research turn no longer makes the read the ordinary entry makes: it reads a dataset
+  only while `dataset_read` is listed. During that deploy, between the agent's
+  rollout and the install of the new docs Pipe, the entry answers its fixed text ("Tool
+  research is not available in this deployment. Choose another Rosetta model and retry."):
+  the stored Pipe still sends the z/OS read's secret, which the agent now refuses on a
+  tool-research request. Every other entry is unaffected.
 - **Check after.** In this order:
   1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
      that does not start names the refused Setting in its log.
@@ -2729,9 +2753,10 @@ release value or script output changes, whatever the keys below hold.
   then `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui` and wait for both.
   Between the two restarts the values differ: the entry returns the fixed "not available"
   text after one call and makes no tool call; every other entry, and the ordinary z/OS read,
-  is untouched, because neither uses this secret. Rotating the z/OS read's Pipe secret
-  ([z/OS reads](#zos-read-deploy)) does not move this one either; in its window a
-  tool-research turn runs without z/OS tools, or is refused when none other is listed.
+  is untouched, because neither uses this secret. Run `airgap:validate` after replacing the
+  value: it refuses the z/OS read's value here. Rotating the z/OS read's Pipe secret
+  ([z/OS reads](#zos-read-deploy)) does not touch this entry: a tool-research turn does not
+  use that secret, so it keeps reading z/OS through that window (above).
   Rotating the entry's audit-tag key (z/OS reads off) breaks the link to earlier tags; restart
   `deploy/rag-openwebui` only.
 - **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
@@ -3661,8 +3686,10 @@ environment at start, so a new value takes effect only after a restart:
    for both (`oc -n <ns> rollout status deploy/rag-agent` and
    `oc -n <ns> rollout status deploy/rag-openwebui`).
 
-Between the two restarts the values differ, so no read is planned: Docs
-answers continue as with reads off, and nothing is refused or logged. In that
+Between the two restarts the values differ, so no ordinary read is planned: Docs
+answers continue as with reads off, and nothing is refused or logged. The
+[tool-research entry](#owui-tool-research) does not use this secret: with
+`dataset_read` listed its turns read through the window. In that
 window a follow-up in a chat that already carries a z/OS observation also
 gets the reads-off answer, without the observation marker line; such a turn
 is still kept out of the feedback store while its history holds the marker,
