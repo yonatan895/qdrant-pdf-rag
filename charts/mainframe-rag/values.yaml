@@ -7,7 +7,9 @@
 replicaCount: 3
 
 # Total request deadline, seconds (REQUEST_DEADLINE_S); 0 disables. Kept below
-# the 300 s route/client timeouts so expiry is a 504, not a silent route cut.
+# the 300 s route/client timeouts so expiry is the agent's deadline_exceeded
+# (a 504, or the error frame of a chat stream that has started), not a silent
+# route cut.
 requestDeadlineSeconds: 270
 
 # Request admission per agent replica (REQUEST_MAX_CONCURRENT / _QUEUE_MAX /

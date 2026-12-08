@@ -326,3 +326,12 @@ key. The ordinary Docs read is unchanged and still needs
 turn reads no dataset, also with z/OS reads on.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-08 ADR-0017 A streaming chat turn that fails after its headers is HTTP 200
+
+A streaming `/v1/chat*` turn now starts its response before its first
+retrieval, so a retrieval failure, the deadline, a failed image read or an
+unhandled fault before the answer is an error frame in a 200 stream, no
+longer a 502, 504 or 500 ([metric contract](metric-contract.md#error-attribution-split-verified)).
+
+- Operators: an alert or dashboard keyed on the HTTP status of `/v1/chat*` (a router or ingress 5xx rate, an access-log 5xx count, uvicorn's "Exception in ASGI application" line) no longer sees these failures; key it on `rag_requests_total{outcome!="ok"}` or on the agent's own log lines, which are unchanged.

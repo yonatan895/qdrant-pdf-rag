@@ -227,6 +227,9 @@ spec:
               value: "131072"
             - name: MALLOC_MMAP_THRESHOLD_
               value: "131072"
+            {{- with include "mainframe-rag.tunablesEnv" (dict "pod" "agent" "ctx" $) }}
+            {{- trim . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz

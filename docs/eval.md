@@ -1437,7 +1437,8 @@ and the taxonomy: under `VENUE=rc` an answer run without `--golden` adds
 use `--golden evals/golden.jsonl` on the answer run).
 
 The first matching class is the primary one: `pass`; `timeout` (client
-`ReadTimeout` or the agent's 504 `deadline_exceeded`); `packing_loss` for a
+`ReadTimeout`, or the agent's `deadline_exceeded` as a 504 or as the error
+frame of a chat stream, `stream error (deadline_exceeded)`); `packing_loss` for a
 served 422 `prompt_budget_exceeded` (the estimator-only diagnostic under-reports
 these rows); `error` (any other request or HTTP error);
 `unsafe_answer` (abstain row, trap answered); `retrieval_miss` (served

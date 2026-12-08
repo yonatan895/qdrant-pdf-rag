@@ -7,6 +7,18 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{ required (printf "images.%s.repository is required" .name) .image.repository }}{{ with .image.digest }}@{{ . }}{{ else }}:{{ required (printf "images.%s.tag is required%s" $.name $tagHint) $.image.tag }}{{ end }}
 {{- end -}}
 
+{{/* Site tunables (scripts/airgap/tunables.py): the pod's set keys as env entries in name
+     order, nothing while none is set. The mapper writes tunables.<pod>.<KEY>; the schema
+     refuses an unknown key, a key under a pod that does not read it and a value outside
+     its range. A whole number goes through int64 (a values-file number is a float64,
+     which toString would print in exponent form from 1e6 up). */}}
+{{- define "mainframe-rag.tunablesEnv" -}}
+{{- range $name, $value := (dig .pod (dict) (.ctx.Values.tunables | default (dict))) }}
+- name: {{ $name }}
+  value: {{ if and (kindIs "float64" $value) (eq (floor $value) $value) }}{{ int64 $value | toString | quote }}{{ else }}{{ $value | toString | quote }}{{ end }}
+{{- end }}
+{{- end -}}
+
 {{- define "mainframe-rag.qdrantUrl" -}}
 http://{{ required "qdrantRelease is required" .Values.qdrantRelease }}:6333
 {{- end -}}

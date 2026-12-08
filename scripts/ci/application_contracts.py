@@ -28,7 +28,20 @@ def events(text: str) -> list[tuple[str, object]]:
     return result
 
 
+def is_progress(payload: dict) -> bool:
+    """A chat stream's progress frame: empty `choices`, one `progress` object in the agent's vocabulary."""
+    progress = payload.get('progress')
+    return (payload.get('choices') == [] and isinstance(progress, dict)
+            and type(progress.get('step')) is int and progress['step'] >= 1
+            and progress.get('kind') in ('search', 'planning', 'answering', 'read')
+            and progress.get('state') in ('started', 'done'))
+
+
 def check_stream(text: str, *, openai: bool, failure: bool) -> None:
+    """A stream that answered, or (FAILURE) one the reasoning model failed: its one error is the fixed
+    answer-call failure. Another failure of a started chat stream (retrieval, deadline, refusal) arrives
+    the same way with its own code, is neither, and names that code in the failing step. Comment lines
+    and progress frames carry no answer; any other frame without a choice fails."""
     frames = events(text)
     errors, finishes, tokens = [], [], []
     for kind, payload in frames:
@@ -37,9 +50,13 @@ def check_stream(text: str, *, openai: bool, failure: bool) -> None:
         assert isinstance(payload, dict)
         if kind == 'error' or 'error' in payload:
             error = payload.get('error', payload)
+            if error['code'] != 'upstream_error' and re.fullmatch(r'[a-z_]{1,40}', str(error['code'])):
+                step(f'{STEP[0]} error {error["code"]}')
             assert error['code'] == 'upstream_error'
             assert error['message'] == 'stream failed'
             errors.append(error)
+        elif openai and not finishes and is_progress(payload):
+            continue
         elif openai:
             choice = payload['choices'][0]
             if choice.get('finish_reason') is not None:
@@ -144,7 +161,7 @@ def main() -> int:
         with httpx2.Client(base_url='http://localhost:8080',
                            timeout=load_settings().answer_timeout_s) as client:
             run(client, failure=args.expect_failure, streams_only=args.streams_only)
-    except (AssertionError, ValueError, KeyError, TypeError, httpx2.HTTPError) as exc:
+    except (AssertionError, ValueError, LookupError, TypeError, httpx2.HTTPError) as exc:
         print(f'APPLICATION CONTRACT FAILED at {STEP[0]} ({type(exc).__name__})')
         return 1
     print('APPLICATION CONTRACT PASSED')

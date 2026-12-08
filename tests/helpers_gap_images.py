@@ -8,9 +8,11 @@ from __future__ import annotations
 import copy
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -29,6 +31,19 @@ RUN_STEP = ("RUN /bin/sh -c useradd -u 1000 -M -s /sbin/nologin rag     && chown
             "     && chmod -R g=u /opt/bm25 # buildkit")
 # Go's encoding/json writes "&" as this six-character escape.
 GO_AMP = "\\" + "u0026"
+
+
+def rehearsal_checks():
+    """scripts/ci/gap_rehearsal_checks.py as a module (scripts/ci is not a package)."""
+    name = "gap_rehearsal_checks"
+    if name not in sys.modules:
+        path = Path(__file__).resolve().parents[1] / "scripts/ci/gap_rehearsal_checks.py"
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
 
 
 def sha(data: bytes) -> str:

@@ -74,7 +74,8 @@ SIGNING_CLOSURE = (
     'scripts/airgap/collection-policy.env', 'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh',
     'scripts/airgap/image_manifest.py', 'scripts/airgap/legacy_layout.py', 'scripts/airgap/load.sh',
     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py', 'scripts/airgap/pack.sh',
-    'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/dependency_lock.py',
+    'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/tunables.py',
+    'scripts/dependency_lock.py',
     'scripts/devkit/_agents_vm/__init__.py', 'scripts/devkit/_agents_vm/config.py',
     'scripts/devkit/_agents_vm/containers.py', 'scripts/devkit/_agents_vm/fence.py',
     'scripts/devkit/agents-vm.env.example', 'scripts/devkit/agents_vm.py',
@@ -93,7 +94,7 @@ SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
 SIGNING_IMPORT_NAMES = (
     'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
-    'license_inventory', 'model_config', 'scripts', 'sign_vault',
+    'license_inventory', 'model_config', 'scripts', 'sign_vault', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)

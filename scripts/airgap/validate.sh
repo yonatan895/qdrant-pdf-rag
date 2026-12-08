@@ -85,6 +85,7 @@ echo "    Splunk gateway:    $(describe_splunk_gateway)"
 echo "    GitLab gateway:    $(describe_gitlab_gateway)"
 echo "    z/OS reads:        $(describe_zos_read)"
 [ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "    Tool research:     $(describe_tool_research)"
+describe_tunables "    "
 
 echo "==> 2. Validating required CLI tools"
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required on the air-gap bastion"

@@ -79,6 +79,7 @@ from mainframe_rag.agent.answer_core import (
     SearchPlan,
     execute_answer_core,
     execute_answer_core_stream,
+    local_search_queries,
     plan_search,
     retrieve_for_answer,
 )
@@ -171,7 +172,7 @@ from mainframe_rag.config import (
 from mainframe_rag.feedback.client import FeedbackClient
 from mainframe_rag.feedback.store import AnswerRecord
 from mainframe_rag.feedback.store import Endpoint as FeedbackEndpoint
-from mainframe_rag.ingest.bounds import EmbedInputTooLarge
+from mainframe_rag.ingest.bounds import EmbedInputTooLarge, require_embed_inputs_within
 from mainframe_rag.ingest.embed import build_embedder
 from mainframe_rag.ingest.representation import require_attested_revision
 from mainframe_rag.ingest.rules_version import extraction_rules_version
@@ -187,7 +188,7 @@ from mainframe_rag.ports import (
     ZoweMCP,
     maybe_await,
 )
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import SearchHit, embedded_texts
 from mainframe_rag.retrieve.query import async_search as retrieve_search
 from mainframe_rag.retrieve.rerank import build_reranker, probe_reranker
 from mainframe_rag.tracing import (
@@ -232,7 +233,7 @@ tracer: trace.Tracer = trace.get_tracer("mainframe-rag.agent")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.agent")
 
 
-def _span_error(span: trace.Span, exc: Exception) -> None:
+def _span_error(span: trace.Span, exc: BaseException) -> None:
     """Record the failure type on the active span; never record_exception, whose
     message/stack text can carry query text, URLs or paths."""
     span.add_event("exception", {"exception.type": error_type(exc)})
@@ -257,12 +258,13 @@ class _RequestSpan:
         self.deadline_scope: asyncio.Timeout | None = None
         self.deadline_terminal = False
         self.terminal_delivery_until: float | None = None
-        # Keepalive window of an opted-in stream: it closes at the first answer token, the
+        # Keepalive window of a stream-first chat turn: it closes at the first answer token, the
         # final or error frames, or a producer deadline.
         self.answer_started = False
         self.stream_terminal = False
-        # A stream-first chat turn whose response has started and whose answer call has not:
-        # until it has, a client that leaves is recorded as one that left before the headers.
+        # A stream-first chat turn whose response has started and whose answer has not begun
+        # (`answer_begins`): until it has, a client that leaves is recorded as one that left
+        # before the headers.
         self.before_answer = False
 
     def remaining(self) -> float | None:
@@ -299,6 +301,11 @@ class _RequestSpan:
             finally:
                 self.span.end()
 
+    def answer_begins(self) -> None:
+        """The answer core is about to call the model (or to send the fixed text of a turn
+        with no excerpts): a client that leaves from here on leaves an answer."""
+        self.before_answer = False
+
     def abort(self):
         if getattr(self.request.state, "red_recorded", False):
             return
@@ -318,14 +325,14 @@ class _RequestSpan:
             log.warning(json_log(request_id, self.endpoint, outcome="client_disconnect"))
             _record_endpoint(self.request, self.endpoint, "client_disconnect", self.started)
 
-    def stream(self, source, *, query_class="unknown", hits=None, progress=False, **kwargs):
-        """The SSE response. `progress` (a stream-first chat turn) adds the keepalive; without it
+    def stream(self, source, *, query_class="unknown", hits=None, keepalive=False, **kwargs):
+        """The SSE response. `keepalive` (a stream-first chat turn) adds the keepalive; without it
         (the /v1/answer and console streams) the response carries only its source's frames."""
         response = _RequestStreamingResponse(_SpanStream(source, self), **kwargs)
         self.query_class = query_class
         self.hits = hits
         self.streaming = True
-        response.keepalive = progress
+        response.keepalive = keepalive
         return response
 
 
@@ -422,6 +429,12 @@ class _KeepaliveSend:
                 self._last = loop.time()
 
 
+def _being_cancelled() -> bool:
+    """True when the running task has a cancellation requested that it has not yet met."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 async def _stop_ticker(ticker: asyncio.Task) -> None:
     """Cancel the keepalive ticker and wait (bounded, shielded) until it has ended."""
     ticker.cancel()
@@ -429,15 +442,26 @@ async def _stop_ticker(ticker: asyncio.Task) -> None:
         await asyncio.wait({ticker})
 
 
-async def _stop_work(work: asyncio.Task) -> None:
-    """Cancel a turn's work before the answer and wait (bounded, shielded) until it has ended,
-    so no step starts afterwards; its exception is retrieved here, so asyncio never logs it."""
-    if not work.done():
-        work.cancel()
-        with anyio.move_on_after(1.0, shield=True):
-            await asyncio.wait({work})
-    if work.done() and not work.cancelled():
+def _retrieve_exception(work: asyncio.Task) -> None:
+    if not work.cancelled():
         work.exception()
+
+
+async def _stop_work(work: asyncio.Task) -> None:
+    """Cancel a turn's work before the answer, once, and wait (bounded, shielded) for it to
+    end: a cancelled leg starts no further step. Work that takes longer than the wait to unwind
+    is left to end on its own, after the request: its exception is retrieved whenever it ends,
+    so asyncio never logs it, and a retrieval failure it meets by then is not recorded
+    (`_retrieval_failed`)."""
+    if work.done():
+        return _retrieve_exception(work)
+    if work.cancelling():
+        return None  # stopped before, and waited for once
+    work.cancel()
+    work.add_done_callback(_retrieve_exception)
+    with anyio.move_on_after(1.0, shield=True):
+        await asyncio.wait({work})
+    return None
 
 
 class _RequestStreamingResponse(StreamingResponse):
@@ -1156,6 +1180,7 @@ async def lifespan(_app: FastAPI):
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
     configure_logging(settings.log_level)
+    log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):
         raise RuntimeError(f"EMBED_MODE={settings.embed_mode!r} is not one of hash|vllm")
@@ -2317,7 +2342,11 @@ def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> 
 
 def _retrieval_failed(owner: _RequestSpan, endpoint: str, action: str, exc: Exception) -> AppError:
     """Terminal observation for a failed retrieval leg; returns the same "retrieval failed" error
-    on every endpoint, for the caller to raise from `exc`."""
+    on every endpoint, for the caller to raise from `exc`. A leg that fails after its request
+    has ended (stream work that outlasted `_stop_work`) records nothing: the request has its
+    record, and its span is closed."""
+    if owner.ended:
+        return AppError(502, "upstream_error", "retrieval failed")
     refused = _embed_input_refusal(owner, endpoint, exc)
     if refused is not None:
         return refused
@@ -2499,7 +2528,9 @@ async def _stream_answer_core(
 ) -> AsyncGenerator[str]:
     """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
-    core_events = execute_answer_core_stream(core_input, deps, parent_span=owner.span)
+    core_events = execute_answer_core_stream(
+        core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins
+    )
     bounded = _deadline_iter(owner, core_events)
     try:
         async for item in bounded:
@@ -2948,6 +2979,28 @@ async def _prepare_chat_local(
     return _ChatLocal(turn, deps, llm_model)
 
 
+def _require_embed_legs(
+    owner: _RequestSpan, local: _ChatLocal, splunk_context: str | None
+) -> None:
+    """A streaming chat turn's embed-bound refusal that needs no model call, before the
+    headers: each text the first retrieval will embed that is already known (the follow-up's
+    anchor and every acronym-expanded form; not a condensed query, not an image turn's), checked
+    as the embedder checks its leg, with the 422, record and log line of the buffered route."""
+    prefix = settings.dense_query_prefix
+    source = AnswerCoreInput(
+        query=local.turn.query, messages=local.turn.messages, splunk_context=splunk_context,
+        is_chat=True,
+    )
+    for query in local_search_queries(source, local.deps.settings):
+        texts = [f"{prefix}{text}" for text in embedded_texts(local.deps.settings, query)]
+        try:
+            require_embed_inputs_within(texts, settings.embed_max_input_chars)
+        except EmbedInputTooLarge as exc:
+            raise _retrieval_failed(
+                owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc
+            ) from exc
+
+
 async def _prepare_chat_remote(
     owner: _RequestSpan,
     local: _ChatLocal,
@@ -3080,8 +3133,10 @@ def _record_in_stream_error(owner: _RequestSpan, exc: AppError) -> None:
 
 class _StepFrames:
     """The live progress of one streaming chat turn (ADR-0017 D6): a frame when a step starts
-    and a frame when it ends, at that moment, with one number per step. At most one step is
-    open; a step that starts ends the one before it. `emit` None (frames off) only counts."""
+    and, unless it ends the turn, a frame when it ends, with one number per step. The answer
+    call has its start only, and a step that fails the turn has no end frame: the error frame
+    follows its start. No frame is written after the fact. At most one step is open; a step
+    that starts ends the one before it. `emit` None (frames off) only counts."""
 
     def __init__(self, emit: Callable[[str], None] | None, chat_id: str, model: str) -> None:
         self._emit = emit
@@ -3127,7 +3182,7 @@ def _chat_stream_first(req, owner: _RequestSpan, effort, local: _ChatLocal, *, t
     owner.before_answer = True
     return owner.stream(
         _chat_stream(req, owner, effort, local, steps, frames, tool_research=tool_research),
-        progress=True,
+        keepalive=True,
         media_type="text/event-stream",
     )
 
@@ -3140,9 +3195,13 @@ async def _chat_stream(
     condensation, the first retrieval, a stage, a z/OS read) runs as one task while this
     generator forwards its progress frames, within the request deadline. A failure of that
     work ends the stream with the one error frame carrying the code and message its HTTP
-    error has, then [DONE]; the work is cancelled and has ended before that frame, and the
-    turn is recorded as the HTTP error is. Closing the stream (the client left) cancels the
-    work. Then the answer core streams as on every route."""
+    error has, then [DONE], and the turn is recorded as the HTTP error is; a leg that raises a
+    cancellation nobody asked for is the fixed `internal` failure. The work is cancelled
+    before that frame and has ended by then, unless it takes longer to unwind than
+    `_stop_work` waits: it is then left behind and records nothing. Closing the stream (the
+    client left) cancels the work the same way. Then the answer core streams as on every
+    route; the turn is an answer from where the core calls the model
+    (`_RequestSpan.answer_begins`), and until then a client that leaves left before one."""
     request = owner.request
     request_id = request.state.request_id
     chat_id = f"chatcmpl-{request_id}"
@@ -3184,7 +3243,7 @@ async def _chat_stream(
 
     work = asyncio.ensure_future(before_answer())
     failure: AppError | None = None
-    core_input: AnswerCoreInput | None = None
+    core_input: AnswerCoreInput
     try:
         while True:
             budget = owner.remaining()
@@ -3200,7 +3259,10 @@ async def _chat_stream(
                 # The work ends first: no step may start after the terminal frame, and the
                 # frame's delivery window opens only once it is ready to be sent.
                 await _stop_work(work)
-                failure = _deadline_error(owner)
+                # A leg that failed while it was being stopped is the turn's failure, as it
+                # was the HTTP error's: one failure in the frame and in the record.
+                failed = work.exception() if work.done() and not work.cancelled() else None
+                failure = failed if isinstance(failed, AppError) else _deadline_error(owner)
                 owner.deadline_failed()
                 break
             if item is _WORK_ENDED:
@@ -3211,7 +3273,11 @@ async def _chat_stream(
                 core_input = work.result()
             except AppError as exc:
                 failure = exc
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
+                # A cancellation here is a leg's own: only `_stop_work` cancels the work, and a
+                # client that left cancels this generator at a wait, not at a finished task.
+                if isinstance(exc, asyncio.CancelledError) and _being_cancelled():
+                    raise
                 # The fixed-text boundary of the stream. As before the headers: the trace stays in the server log, the span is marked,
                 # the outcome is `internal`, and the client gets the fixed envelope's text.
                 _span_error(owner.span, exc)
@@ -3220,9 +3286,8 @@ async def _chat_stream(
                 failure = AppError(500, "internal", "internal error")
     finally:
         await _stop_work(work)
-    if failure is not None or core_input is None:
+    if failure is not None:
         owner.stream_terminal = True
-        failure = failure or AppError(500, "internal", "internal error")
         _record_in_stream_error(owner, failure)
         yield format_openai_error(failure.code, failure.message)
         yield format_openai_done()
@@ -3233,9 +3298,6 @@ async def _chat_stream(
         item = frames.get_nowait()
         if item is not _WORK_ENDED:
             yield item
-    # From here the turn is an answer stream like any other: a client that leaves now is
-    # recorded as leaving an answer.
-    owner.before_answer = False
     kind, timings = core_input.query_kind or "unknown", core_input.timings or {}
     images = core_input.images
     answer = _stream_answer_core(
@@ -3275,6 +3337,8 @@ async def _chat_response(req, response, owner):
         owner.rebound(settings.tool_research_deadline_s)
     local = await _prepare_chat_local(owner, req.messages, req.splunk_context)
     if req.stream:
+        if not req.images:
+            _require_embed_legs(owner, local, req.splunk_context)
         # The response starts here, before anything that waits on the model, the embedder,
         # Qdrant or the z/OS bridge (ADR-0017 D6): that work runs inside the stream.
         return _chat_stream_first(req, owner, effort, local, tool_research=tool_research)

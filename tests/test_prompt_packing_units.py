@@ -1002,6 +1002,86 @@ def test_the_projection_total_follows_the_offered_count_with_expansion_on(
     assert [not s.text_clipped for s in supplied] == [n < kept_whole for n in range(offered)]
 
 
+def _in_lines(hits: list[SearchHit]) -> list[SearchHit]:
+    """The same hits with one sentence a line, the same length: as manual text is laid out."""
+    return [hit.model_copy(update={"text": hit.text.replace(". ", ".\n")}) for hit in hits]
+
+
+@pytest.mark.parametrize(("switches", "counted"), [
+    ({}, 16),
+    ({"answer_expand_enabled": True}, 40),
+    ({"research_mode_enabled": True, "request_deadline_s": 270.0}, 40),
+    ({"tool_research_enabled": True, "tool_research_tools": "manuals_search",
+      "request_deadline_s": 270.0}, 40),
+])
+def test_one_rule_sizes_the_projection_for_every_stage_that_appends_hits(switches, counted):
+    """Neighbour expansion, research mode and tool research each size the supplied-evidence
+    total from the hits offered to packing; with none on it is the answer hit limit. Forty
+    6,000-character excerpts keep their text under any of the three and sixteen with none."""
+    from mainframe_rag.config import Settings
+
+    settings = Settings(**settings_kw(llm_max_model_len=262144,
+                                      **{"answer_expand_enabled": False, **switches}))
+    hits = _in_lines(_depth_hits(40, 5, 6000))
+    prepared = build_messages("What does the operator do?", hits, tokenizer=_QuarterTokenizer(),
+                              settings=settings, max_chunk_chars=6000)
+    assert [s.index for s in prepared.supplied] == list(range(1, 41))
+    assert [bool(s.text) and not s.text_clipped for s in prepared.supplied] == [
+        n < counted for n in range(40)]
+
+
+class _QuarterTokenizer:
+    """A server count of four characters per token, in one pass over the messages."""
+
+    remote_confirmed = True
+
+    def count_messages(self, messages, *, reasoning_effort=None) -> int:
+        return sum(len(m.content) for m in messages) // 4
+
+
+@pytest.mark.parametrize("expand", [False, True])
+@pytest.mark.parametrize("stage", ["research_mode", "tool_research"])
+@pytest.mark.parametrize(("cap", "window"), [(24, 262144), (25, 262144), (40, 262144),
+                                             (64, 262144), (64, 49152)])
+def test_hits_a_search_stage_appended_keep_their_text_in_the_projection(cap, window, stage, expand):
+    """One rule for every stage that appends hits (neighbour expansion, research mode, tool
+    research): while one is on, the projection total is sized from the hits offered to
+    packing. With the packed cap at any accepted value and excerpts at the 4,000-character
+    packing cap, every supplied entry keeps its whole text; what the window trims is listed
+    as omitted. No entry is supplied with empty text. Only the stage under test is on."""
+    from mainframe_rag.config import Settings
+
+    mode = ({"research_mode_enabled": True} if stage == "research_mode" else
+            {"tool_research_enabled": True, "tool_research_tools": "manuals_search"})
+    settings = Settings(**settings_kw(answer_expand_enabled=expand, llm_max_model_len=window,
+                                      research_max_packed_excerpts=cap,
+                                      request_deadline_s=270.0, **mode))
+    assert settings.answer_hit_limit == 16 and settings.prompt_max_chunk_chars == 4000
+    chunk = settings.prompt_max_chunk_chars
+    # Sixteen first-round hits and what the stage's searches appended up to the cap; with
+    # expansion on, four neighbours as well.
+    hits = _depth_hits(cap, settings.retrieve_max_chunks_per_doc, chunk)
+    if expand:
+        hits = _with_neighbours(hits, 4, chunk)
+    hits = _in_lines(hits)
+    prepared = build_chat_messages(
+        [ChatMessage(role="user", content="What does the operator do?")], hits,
+        max_chunk_chars=chunk, tokenizer=_QuarterTokenizer(), settings=settings)
+    supplied = prepared.supplied
+    kept = [entry.prompt_index for entry in prepared.evidence.entries]
+    assert [s.index for s in supplied] == kept == list(range(1, len(kept) + 1))
+    assert prepared.evidence.omitted_indices == tuple(range(len(kept) + 1, len(hits) + 1))
+    for entry in supplied:
+        source = hits[entry.index - 1].text.strip()
+        assert entry.text == source[entry.start_char:entry.end_char] and not entry.text_clipped
+        assert entry.text and entry.text in prepared.messages[-1].content
+        assert len(entry.text) == chunk or (entry.truncated_end and entry.index == kept[-1])
+    if window == 262144:
+        assert len(supplied) == len(hits)
+    else:
+        assert 16 <= len(supplied) < len(hits)
+
+
 @pytest.mark.parametrize("order", ["retrieval", "stable_cache"])
 @pytest.mark.parametrize("question", ["What does the operator do?", "What does IEA500I mean?"])
 @pytest.mark.parametrize("chat", [False, True])

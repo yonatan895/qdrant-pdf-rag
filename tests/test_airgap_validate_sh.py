@@ -18,6 +18,7 @@ from tests.helpers_airgap import (
     copy_chart,
     install_rendering_helm,
     make_bin_tree,
+    operator_lane_tool_env,
     retired_keys_listed,
     run_sh,
     symlink_tools,
@@ -2811,6 +2812,35 @@ def test_validate_reports_tool_research_only_while_on(tree):
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
 
 
+def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states_both_tools(tree, tmp_path_factory):
+    """The Open WebUI operator lane's airgap.env as its closing step leaves it, read from the
+    file: validate accepts it and its summary has the line the lane then looks for in the
+    validate log (the workflow's own pattern), with both tools."""
+    _openwebui_tree(tree)
+    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp"}
+    stub = ZOS_KUBECTL
+    for fixture, lane in names.items():
+        stub = stub.replace(f"get secret {fixture}", f"get secret {lane}")
+    write_stub(tree / "bin" / "kubectl", stub)
+    text, _site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
+        "INTERNAL_REGISTRY": "reg.internal:5000", "NAMESPACE": "mainframe-rag", "STORAGE_CLASS": "standard",
+        "IMAGE_SHA": IMAGE_SHA, "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci",
+        "DENSE_DIM": "1024", "CORPUS_PVC": "corpus"})
+    for line in (f"ZOS_READ_SECRET={names['zos-read']}", f"ZOS_BRIDGE_TOKEN_SECRET={names['zos-bridge']}",
+                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}"):
+        assert f"\n{line}\n" in text, line
+    env_file = tree / "lane-airgap.env"
+    env_file.write_text(text)
+    r = _run(tree, {"AIRGAP_ENV": str(env_file), "OPENWEBUI_ENABLED": None, "EMBED_MODEL": None, "DENSE_DIM": None,
+                    "EMBED_MODEL_REVISION": None, "EMBED_BASE_URL": None,
+                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode())})
+    assert r.returncode == 0, r.stderr
+    assert "z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
+    workflow = (REPO / ".github/workflows/e2e.yml").read_text()
+    looked_for = re.search(r"grep -qE '([^']+)' \"\$OWUI_STATE/logs/validate-tools\.log\"", workflow)
+    assert looked_for and re.search(looked_for.group(1), r.stdout), "the lane's pattern is validate's summary line"
+
+
 @pytest.mark.parametrize(("env", "message"), [
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
@@ -2980,3 +3010,27 @@ def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, to
     r = _zos_validate(tree, **{**_TOOLS_ON, **env})
     assert r.returncode == 0, r.stderr
     assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout
+
+
+def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
+    """One block from the registry (scripts/airgap/tunables.py): the set keys as KEY=value,
+    then the measured ones away from their default. A refused value is printed nowhere."""
+    from scripts.airgap import tunables
+
+    chosen = {}
+    for klass in tunables.CLASSES:
+        entry = next(item for item in tunables.TUNABLES if item.klass == klass and item.kind == "int")
+        chosen[entry.name] = str(entry.minimum if entry.default != entry.minimum else entry.maximum)
+    block = tunables.describe(chosen)
+    assert len(block) == 2
+    plain = _run(tree)
+    assert plain.returncode == 0, plain.stderr
+    assert "tunables" not in (plain.stdout + plain.stderr).lower()
+    r = _run(tree, chosen)
+    assert r.returncode == 0, r.stderr
+    shown = "".join(f"    {line}\n" for line in block)
+    assert r.stdout.count(shown) == 1 and len(r.stdout.splitlines()) == len(plain.stdout.splitlines()) + 2
+    entry = tunables.BY_NAME[next(iter(chosen))]
+    bad = _run(tree, {**chosen, entry.name: "zz-supplied-zz"})
+    assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
+    assert "zz-supplied-zz" not in bad.stdout + bad.stderr and "ite tunables" not in bad.stdout

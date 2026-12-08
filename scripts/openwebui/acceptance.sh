@@ -21,6 +21,10 @@
 #   ... operator copy-later|restored   acceptance.py checks after the copy-out's next deploy /
 #                                      after the restore
 #   ... operator paced     CI stand-in models only: browser, API-chat and API-stream paths at once
+#   ... operator tools-prepare|tools-env   the z/OS read's operator Secrets and the lane's bridge
+#                          stand-ins (kind-zos.yaml); the airgap.env lines that turn tool research on
+#   ... operator paced-tools   after that deploy: mock mode on the deployed bridge, the entry's grant,
+#                          then the slow model for a tool-research turn and the agent's own streams
 #                          against mock_vllm.py MOCK_PACED_*
 #
 # Inputs (KIND_NAME, APP_NS, OWUI_STATE have no defaults, so a typo cannot touch another cluster):
@@ -284,6 +288,7 @@ team_tools() {
 # After run: the chart's read-only FTP bridge (ADR-0012), mock mode applied lane-side only (the chart
 # never renders it), and the agent's ZOWE_MCP_* as rendered; then acceptance.py zos-read.
 ZOS_ALLOWLIST='["LANEZOS.NOTES(OPSNOTE)"]'
+ZOS_LANE_MEMBER='LANEZOS.NOTES(OPSNOTE)'  # the one name on it, as an operator writes it in airgap.env
 ZOS_FIXTURES='{"opsnote": "datasets/LANEZOS.NOTES/OPSNOTE", "hidden": "datasets/LANEZOS.NOTES/HIDDEN"}'
 ZOS_MOCK_DIR=/etc/mainframe-rag/zos-mock
 
@@ -597,6 +602,90 @@ operator_restore() {
     say "restore: webui.db sha256 equal to the copy's; Open WebUI is down until the deploy"
 }
 
+# Tool research under the slow model. Before the deploy, as a site does: the operator Secrets the
+# z/OS read keys name (files, never argv) and, Kind only, the fixtures, the kubelet-probe policy the
+# bridge needs to turn Ready, and the client pod that calls the agent as the docs Pipe does.
+operator_tools_prepare() {
+    prepare_state
+    require_workspace
+    zos_dir="$STATE/zos"
+    mkdir -p "$zos_dir"; chmod 700 "$zos_dir"
+    AGENT_IMAGE=$(k -n "$APP_NS" get deploy rag-agent -o 'jsonpath={.spec.template.spec.containers[0].image}')
+    [ -n "$AGENT_IMAGE" ] || die "cannot read the image of deploy/rag-agent"
+    ( umask 077
+      for f in bridge-token ftp-password audit-key pipe-secret; do
+          [ -s "$zos_dir/$f" ] || $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$zos_dir/$f"
+      done
+      printf 'LANEUSR' > "$zos_dir/ftp-user" )
+    k -n "$APP_NS" create secret generic rag-mcp-ftp --from-file="$zos_dir/ftp-user" \
+        --from-file="$zos_dir/ftp-password" --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-zos-bridge --from-file="$zos_dir/bridge-token" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-zos-pipe --from-file="$zos_dir/pipe-secret" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    set -- $(kind_net)
+    sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
+        -e "s#@CLIENT_UID@#$(uid_for zos-client)#g" "$HERE/kind-zos.yaml" > "$STATE/render/zos.yaml"
+    k apply -f "$STATE/render/zos.yaml" > "$STATE/logs/apply-zos.log"
+    k -n "$APP_NS" wait --for=condition=Ready pod/zos-read-client --timeout=300s >/dev/null
+}
+
+# docs/deploy.md (z/OS reads, tool-directed research) for the stand-ins above: the keys a site sets,
+# both tools listed, the chart's request deadline. 192.0.2.0/24 is documentation-only: the egress
+# rule renders, nothing answers there. The file is sourced by sh, so the member name is quoted.
+operator_tools_env() {
+    cat <<EOF
+ZOS_READ_ENABLED=true
+ZOS_READ_SECRET=rag-mcp-ftp
+ZOS_BRIDGE_TOKEN_SECRET=rag-zos-bridge
+ZOS_READ_PIPE_SECRET=rag-zos-pipe
+ZOS_READ_AUDIT_SECRET=rag-zos-audit
+ZOS_READ_APPROVED_ROLES=internal-team,docs-readers,owui-admins
+ZOS_READ_DATASET_ALLOWLIST='$ZOS_LANE_MEMBER'
+ZOS_FTP_HOST=zos.lane.invalid
+ZOS_FTP_HOST_IP=192.0.2.21
+ZOS_FTP_PASSIVE_PORTS=50000-50009
+ZOS_FTP_TRANSPORT_MODE=plain
+ZOS_FTP_PLAIN_ACCEPTED=true
+TOOL_RESEARCH_ENABLED=true
+TOOL_RESEARCH_TOOLS=dataset_read,manuals_search
+RESEARCH_MODE_ENABLED=true
+EOF
+}
+
+# After the deploy: mock mode on the bridge the operator scripts deployed (lane-only, a strategic
+# merge by name as in zos_read), then the agent restarted once the bridge is Ready, which is
+# docs/deploy.md's remedy when a replica read the bridge's tool list too early; the entry granted.
+operator_paced_tools() {
+    prepare_state
+    require_workspace
+    k -n "$APP_NS" rollout status deploy/rag-mcp-ftp --timeout=300s
+    "$PY" -I - "$ZOS_MOCK_DIR" "$ZOS_FIXTURES" > "$STATE/render/zos-mock-patch.json" <<'PY'
+import json, sys
+mock_dir, fixtures = sys.argv[1], json.loads(sys.argv[2])
+print(json.dumps({"spec": {"template": {"spec": {
+    "containers": [{"name": "bridge", "args": ["--mock", mock_dir],
+                    "volumeMounts": [{"name": "zos-mock", "mountPath": mock_dir, "readOnly": True}]}],
+    "volumes": [{"name": "zos-mock", "configMap": {
+        "name": "zos-mock-fixtures", "items": [{"key": k, "path": p} for k, p in fixtures.items()]}}]}}}}))
+PY
+    k -n "$APP_NS" patch deploy/rag-mcp-ftp --type strategic --patch-file "$STATE/render/zos-mock-patch.json" >/dev/null
+    if ! k -n "$APP_NS" rollout status deploy/rag-mcp-ftp --timeout=300s; then
+        k -n "$APP_NS" logs deploy/rag-mcp-ftp --tail=20 >&2 || true
+        die "the z/OS bridge is not Ready in mock mode"
+    fi
+    k -n "$APP_NS" rollout restart deploy/rag-agent >/dev/null
+    k -n "$APP_NS" rollout status deploy/rag-agent --timeout=300s
+    k -n "$APP_NS" rollout status deploy/rag-openwebui --timeout=300s
+    k -n "$APP_NS" wait --for=condition=Ready pod/zos-read-client --timeout=300s >/dev/null
+    admit_route
+    start_forwards
+    $PYH access-tools "$STATE"
+    phase paced-tools
+}
+
 operator_run() {
     prepare_state
     require_workspace
@@ -621,6 +710,9 @@ operator() {
         restore) operator_restore ;;
         restored) prepare_state; require_workspace; admit_route; start_forwards; phase restored ;;
         paced) prepare_state; require_workspace; start_forwards; phase paced ;;
+        tools-prepare) operator_tools_prepare ;;
+        tools-env) operator_tools_env ;;
+        paced-tools) operator_paced_tools ;;
         *) sed -n '2,/^set -eu/p' "$0" | sed '$d' >&2; exit 2 ;;
     esac
 }

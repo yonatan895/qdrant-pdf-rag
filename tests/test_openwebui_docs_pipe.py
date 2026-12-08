@@ -1428,8 +1428,11 @@ def real_agent(monkeypatch, servable_representation_gate):
         monkeypatch.setattr(app_mod, "tokenizer", FallbackTokenizer())
 
         def forward(request: httpx.Request) -> httpx.Response:
+            # The body and the Pipe's own z/OS headers (its read secret and audit tag).
+            own = {name: value for name, value in request.headers.items()
+                   if name.lower().startswith("x-zos-")}
             resp = client.post(request.url.path, content=request.content,
-                               headers={"content-type": "application/json"})
+                               headers={"content-type": "application/json", **own})
             return httpx.Response(resp.status_code, content=resp.content,
                                   headers={"content-type": resp.headers["content-type"]})
 
@@ -3033,3 +3036,130 @@ def test_round_trip_tool_research_entry_with_the_agent_switch_off_is_the_fixed_t
     assert content == TOOLS_OFF_TEXT
     assert searches == [] and transport.efforts == []
     assert _final_status(events) == "Request failed"
+
+
+_FOLLOW_UP_ASK = '{"tool": "manuals_search", "args": {"query": "IEA500I follow-up %d"}}'
+# Tool-research turns that reach a ceiling (ADR-0017 D2): the tools listed, the Settings
+# lowered, the planning replies, the steps the stage makes after the first retrieval, the
+# stop reason and the ledger that opens the answer.
+CEILING_TURNS: dict[str, tuple[Any, ...]] = {
+    # The first round fills the cap and the search is the only tool listed.
+    "packed_cap": (
+        ("manuals_search",), {"research_max_packed_excerpts": 1}, [], [],
+        ("The investigation ended early: the limit on excerpts that follow-up searches of the "
+         "manuals can add was reached.")),
+    # The one permitted search was made and the search is the only tool listed.
+    "search_limit": (
+        ("manuals_search",), {"tool_research_max_searches": 1}, [_FOLLOW_UP_ASK % 1],
+        ["planning", "search"],
+        ("Live reads for this answer:\n1. Follow-up search of the manuals, outcome: complete "
+         "(excerpts found: 2, added: 1, in the answer: 1).\nThe investigation ended early: the "
+         "limit on follow-up searches of the manuals was reached.")),
+    # The one permitted read was made and the read is the only tool listed.
+    "source_call_limit": (
+        ("dataset_read",), {"tool_research_max_zos_calls": 1},
+        ['{"tool": "dataset_read", "args": {"dataset": "SYS1.DATA.N1"}}'], ["planning", "read"],
+        ("Live reads for this answer:\n1. [z/OS observation] SYS1.DATA.N1: read from z/OS, "
+         "acquired_at 2026-12-08T10:00:00Z, outcome: complete.\nThe investigation ended early: "
+         "the limit on live reads was reached.")),
+}
+STEP_STATUSES = {"search": ("Searching the documentation…", "Searched the documentation"),
+                 "planning": ("Planning the next step…", "Planned the next step"),
+                 "read": ("Reading a live source…", "Live read finished")}
+
+
+@pytest.mark.parametrize("ceiling", sorted(CEILING_TURNS))
+def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_other(
+        real_agent, tools_on, monkeypatch, ceiling):
+    """ADR-0017 D2, D6, producer to consumer: a turn that ends at a ceiling with nothing left
+    to offer makes no further planning call, so the agent states none and the Pipe shows none:
+    every step shown as started is shown as ended before the next, and the answer step is
+    last. The keepalive is what it was: comments while the model is silent before its first
+    token and none after. An Open WebUI request that does not stream gets the same ledger,
+    statuses and stop reason."""
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent import live_state
+    from mainframe_rag.ports import ChatResult, TokenUsage
+
+    catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
+    monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
+    for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": PIPE_SECRET,
+                        "tool_research_enabled": True, "tool_research_tools": ",".join(catalogue),
+                        "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",
+                        "llm_reasoning_effort_simple": "medium",
+                        "llm_reasoning_effort_complex": "medium", **lowered}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    monkeypatch.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.05)
+    transport, searches = real_agent
+    answering, first_search = app_mod.llm, app_mod.retrieve_search
+    script: list[str] = []
+
+    class PlanningLLM:
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            return ChatResult(content=script.pop(0), finish_reason="stop", usage=TokenUsage())
+
+        async def chat_stream(self, *args, **kwargs):
+            await asyncio.sleep(0.4)  # the model thinks before its first token
+            async for event in answering.chat_stream(*args, **kwargs):
+                yield event
+
+    def search(_qdrant, _embedder, _collection, query, *args: Any, **kwargs: Any) -> Any:
+        hits, kind, timings = first_search(_qdrant, _embedder, _collection, query, *args, **kwargs)
+        if "follow-up" in query:  # a model-written search brings one new excerpt
+            hits.append(hits[0].model_copy(update={"chunk_id": f"new-{len(searches)}"}))
+        return hits, kind, timings
+
+    class Bridge:
+        def call_tool(self, name, arguments, timeout_s=None):
+            return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(app_mod, "llm", PlanningLLM())
+    monkeypatch.setattr(app_mod, "retrieve_search", search)
+    monkeypatch.setattr(app_mod, "zowe_mcp", Bridge())
+    raw: list[bytes] = []
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        response = transport.handler(request)
+        raw.append(response.content)
+        return response
+
+    steps = ["search", *made]
+    stated = [(number, kind, state) for number, kind in enumerate(steps, start=1)
+              for state in ("started", "done")] + [(len(steps) + 1, "answering", "started")]
+    shown = [f"Step {number}: {STEP_STATUSES[kind][state == 'done']}"
+             for number, kind, state in stated[:-1]] + [f"Step {len(steps) + 1}: Writing the answer…"]
+    runs = []
+    for stream in (True, False):
+        script[:] = replies
+        del raw[:], searches[:]
+        content, events = run_pipe(None, transport=httpx.MockTransport(capture), stream=stream,
+                                   user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+        (body,) = raw
+        assert script == [], "every scripted planning reply was asked for, and no other"
+        first_token = body.index(b"Reissue the command")
+        assert body[:first_token].count(b": keepalive\n\n") >= 2
+        assert b": keepalive" not in body[first_token:]
+        lines = [line for line in body.split(b"\n") if line.startswith(b"data: ")]
+        assert lines[-1] == b"data: [DONE]"
+        frames = [json.loads(line[len(b"data: "):]) for line in lines[:-1]]
+        assert [(f["progress"]["step"], f["progress"]["kind"], f["progress"]["state"])
+                for f in frames if "progress" in f] == stated
+        answer = next(index for index, frame in enumerate(frames) if frame["choices"])
+        assert all("progress" not in frame for frame in frames[answer:])
+        terminal = frames[-1]["choices"][0]
+        assert terminal["finish_reason"] == "stop", "the terminal chunk is the last frame"
+        assert terminal["tool_research"] == {
+            "stop_reason": ceiling, "steps": made.count("planning"),
+            "source_calls": made.count("read"), "searches": made.count("search")}
+        assert len(searches) == 1 + made.count("search")
+        assert content.startswith(f"{ledger}\n\nReissue the command.")
+        statuses = _statuses(events)
+        assert [s["description"] for s in statuses[:-1]] == shown
+        assert [s["done"] for s in statuses] == [False] * len(shown) + [True]
+        assert "keepalive" not in content + json.dumps(events)
+        runs.append((content, statuses, terminal["tool_research"]))
+    assert runs[0] == runs[1]

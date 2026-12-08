@@ -1616,7 +1616,9 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   weights baked to `/opt/bm25`; `mock_vllm.py` is excluded via
   `.dockerignore` so the CI mock never ships; images run as UID 1000
   (non-root), agent serving uvicorn on 8080, ingest entrypointing
-  `run_ingest`.
+  `run_ingest`. Amendment 2026-12-08 (maintainer's decision): builds use
+  `--no-index` from the wheelhouse mounted for the install step only; the
+  image holds no copy of it.
 - `qdrant-client` in the lockfile must track the 1.19 server and chart.
   `sh scripts/tools/run-task.sh artifacts:chart-fetch` pulls latest unpinned — a drift risk if re-run without
   a `--version` pin; the committed tgz is the contract.
@@ -1624,7 +1626,9 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   air-gap cut: a `requirements.lock.txt` bump (e.g. `jinja2` +
   `python-multipart` for ADR-0004) means `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25` plus
   a connected image rebuild/push and a fresh pack. The air-gap images
-  install only from the baked wheelhouse (`--no-index`).
+  install only from the baked wheelhouse (`--no-index`). Amendment 2026-12-08
+  (maintainer's decision): the air-gap images install only from the wheelhouse
+  mounted for the install step (`--no-index`); the image holds no copy of it.
 - The oauth-proxy digest is recorded in `images.txt`. Connected packaging
   requires `skopeo login registry.redhat.io`; GitHub's `airgap-package` job
   requires `REDHAT_REGISTRY_USER` and `REDHAT_REGISTRY_PASSWORD` secrets
@@ -1829,6 +1833,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
+| `kind-gap-rehearsal` | Not gating until its first green run on `main`; a green run on the commit a release is cut from is required before a gap release that replaces a layer is promoted. Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, OAuth, Routes, node pulls and egress are verified on the site |
 
 <a id="kind-rerank-lane"></a>
@@ -2612,6 +2617,52 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
 
+<a id="research-packed-cap"></a>
+**Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
+optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 64; a
+measured [site tunable](#site-tunables) of the agent), sets the agent's
+`research_max_packed_excerpts`: the most retrieved excerpts a turn holds once research mode's
+follow-up searches, or tool research's manuals searches, have added theirs. Both modes read
+the one Setting, whichever switch is on ([agent contract](agent.md#research-mode)). The
+agent's default is 24, set from a measurement on the stand-in model; the key exists so a site
+can try another value on its own model without a new image. Unset (the default) renders no
+variable, so the agent keeps 24 and manifests, release values and the output of validate and
+deploy are unchanged.
+- **What the number does.** The first search's excerpts are never dropped or reordered, so a
+  turn holds at most the larger of the cap and the first search's own count. A value at or
+  below that count adds nothing. With `ANSWER_HIT_LIMIT` (16 by default) at or above the cap,
+  a first search that returns its full count leaves a follow-up search, and a listed
+  `manuals_search`, nothing to add: research mode then makes no planning call and the turn
+  answers from the first search alone. Keep
+  the cap above `ANSWER_HIT_LIMIT` for the follow-up searches to matter (24 beside 16 leaves
+  them 8). Neighbour-expansion excerpts are not counted, and the prompt budget still trims
+  from the tail.
+- **Trying a value at a site.** With research mode on, set for example
+  `RESEARCH_MAX_PACKED_EXCERPTS=32` in `airgap.env`, run `airgap:validate` (the summary names
+  the key and its value under "Site tunables set", and names it again as a measured key away
+  from its default) and `airgap:deploy`, which rolls the agent out.
+  `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep RESEARCH_MAX_PACKED_EXCERPTS`
+  shows the value the pod runs with. Ask the same questions before and after.
+- **What to watch.**
+  - *How many excerpts the searches added.* A tool-research answer states it per search: its
+    ledger line ends `(excerpts found: F, new: N, in the answer: A)`, and `A` below `N` means
+    the prompt budget trimmed some. A research-mode answer shows only "Research mode: N
+    searches"; its trace has `rag.research_new_hits` per round and
+    `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
+  - *Prompt size against the model window.* Each excerpt is at most 4,000 characters, so the
+    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64) before
+    neighbour expansion adds its own. What does not fit `LLM_MAX_MODEL_LEN` is trimmed from
+    the tail, later searches first: the response's `evidence_omitted` counts it, and in the
+    trace `rag.hits` minus `rag.evidence` is the same number. A cap whose added excerpts are
+    mostly trimmed buys nothing.
+  - *Time.* A larger prompt takes the model longer to read; the request deadline is unchanged.
+- **Going back.** Remove the line and re-run `airgap:deploy`. The variable is no longer
+  rendered and the agent starts with 24 again; nothing else changes.
+- **Tool research.** The key bounds tool research only through `manuals_search`, and the
+  start-up rule [below](#owui-tool-research) decides whether that tool can be switched on at
+  a site. Where validate refuses it, the site observes the key through research mode alone,
+  and the ledger's "in the answer" count is out of reach there.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
@@ -2687,15 +2738,20 @@ release value or script output changes, whatever the keys below hold.
   Validate, and deploy before any change, refuse a selection outside that bound with a fixed
   message that names the keys, so the rollout is never started with it. A
   `REQUEST_DEADLINE_S` from 253 to 299 passes, the chart's 270 s (the key unset) included,
-  with `dataset_read`, `manuals_search`, both, or no tool. The stage budget and the reserve
-  have no operator key: the check uses the agent's defaults for them, as the agent pod does
-  (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this rule and the agent's own
-  with one table). This rule is pending the maintainer's approval (ADR-0017 D2).
+  with `dataset_read`, `manuals_search`, both, or no tool. Those figures are the defaults:
+  the stage budget, the reserve and the mode's own deadline are [site tunables](#site-tunables)
+  (`TOOL_RESEARCH_STAGE_BUDGET_S`, `TOOL_RESEARCH_ANSWER_RESERVE_S`,
+  `TOOL_RESEARCH_DEADLINE_S`), and the check reads each as the agent pod will hold it, the
+  operator's value when the key is set and the agent's default otherwise
+  (`tunables.effective`; tests drive this rule and the agent's own with one table). Its
+  refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
+  strictly below that deadline instead, and the refusal names that key.
+  This rule is pending the maintainer's approval (ADR-0017 D2).
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
-  `REQUEST_DEADLINE_S` less 233 s from the start of the request, the first retrieval
-  included: 37 s at 270, 66 s at 299, 20 s at 253. A read may take the bridge timeout (15 s). A
+  `REQUEST_DEADLINE_S` less 233 s (the default reserve and its 1 s guard) from the start of
+  the request, the first retrieval included: 37 s at 270, 66 s at 299, 20 s at 253. A read may take the bridge timeout (15 s). A
   search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s more with rerank on),
   longer than the investigation at any accepted deadline, so a search that slow is always
   cut. A search whose embed or Qdrant call fails or times out before that point still ends
@@ -3747,6 +3803,65 @@ an example alone or agent-only render is insufficient.
 4. Run `python3 -I scripts/airgap/operator_keys.py --check` and
    `tests/test_airgap_operator_config.py` — any missing or unregistered surface
    fails closed.
+
+<a id="site-tunables"></a>
+**Site tunables.** `scripts/airgap/operator_keys.py` stays the one registry of operator keys; `scripts/airgap/tunables.py` is where a new tunable is declared, and each declaration becomes an entry of that one registry.
+A tunable is a bounded application Setting that a site may change without a new release. Its
+key is the Setting's environment name. Its entry holds the type, the operator range or
+choices, the default, the pods that read it, its class and one line of description, and
+nothing else is written by hand for it.
+- **What one entry gives.** `airgap:validate`, `airgap:config -- check` and the values mapper
+  refuse a value outside the entry, before any change, with one fixed message that shows no
+  value: `KEY must be an integer from A to B`, `KEY must be a number from A to B`,
+  `KEY must be true/false` or `KEY must be one of a, b`. The mapper writes
+  `tunables.<pod>.<KEY>` only for a key that is set, and one block shared by the pod templates
+  (`mainframe-rag.tunablesEnv`) renders the variable into each pod the entry lists: the agent
+  Deployment, the ingest Job, or both. A generations Job gets none. With no tunable set, no
+  values file, no manifest and no output of validate, deploy, ingest or the dry run differs;
+  `airgap:config -- show` gains one row per key with its default, and prints a set value as
+  typed.
+- **One spelling.** An integer is plain decimal digits with an optional leading minus, a
+  number is a plain decimal with an optional fraction, a boolean is exactly `true` or
+  `false`, and `KEY=` is unset. Digits are the ASCII ones; leading zeros are taken and
+  rendered plainly (`0024` renders 24). `+24`, `24.0` for an integer, `1_0`, an exponent
+  and a value with a blank or a line end are refused. The scripts are stricter than the
+  application's own parser and never looser: every value they accept is the value the pod
+  starts with, and every value the application would refuse they refuse first.
+- **A direct Helm caller.** Validate and the mapper refuse the text form; the chart sees a
+  YAML value and refuses one of the wrong type or outside the range, a key the registry does
+  not declare and a pod the entry does not list, and its refusal shows the number. So a
+  values file may spell an integer `24.0`, `1e1`, `0x18` or `+24`, and `0024` there is
+  octal 20; `--set` takes `24` and `+24` and refuses the other forms as text. Whatever the
+  chart accepts is in range and is rendered as a plain number, which the pod starts with.
+- **Where to set one.** In the operator file (`airgap.env`) or the caller's environment, like
+  any operator key. The task command line does not carry a tunable: Task bridges only the
+  keys declared by hand in `operator_keys.py`. Given there
+  (`sh scripts/tools/run-task.sh airgap:deploy KEY=value`), a tunable is refused, never
+  dropped: pack, load, validate, deploy, ingest, generations, pipeline, smoke and the legacy
+  retirement refuse it in the check that refuses retired keys, before any change, and
+  `airgap:config` before it prints anything, each once, with
+  `KEY is a site tunable, which the task command line does not carry: set it in the operator file (airgap.env) or the environment`.
+- **Operator range.** It lies inside the Setting's own range and is listed beside the key in
+  the generated block of `airgap.env.example`. No value in it switches a guard off or means
+  "no limit"; where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
+  request deadline), the key has no spelling for it and unset keeps it.
+- **What validate and deploy print.** With any tunable set, one line
+  `Site tunables set: KEY=value, ...`. An entry's class is `operational` (a timeout, retry
+  count or switch a site sets for its own infrastructure) or `measured` (a limit or planning
+  size whose default was chosen by measurement). With a measured key away from its default a
+  second line follows:
+  `Measured site tunables away from their default: KEY, ... (not the configuration the release was evaluated with)`.
+  With none set, nothing is printed. A set key is listed whether or not the current
+  configuration reads it (a research-mode key while the mode is off, for one).
+- **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, then run
+  `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
+  `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
+  (`--check` fails when any of them drifts; the generated regions are never edited by hand),
+  and `.venv/bin/python scripts/extension_surface.py --write`. `tests/test_tunables_registry.py`
+  proves every entry from the registry, so a tunable adds no test, template line or shell
+  function of its own; a Setting listed there as not yet keyed loses its row when it gets an
+  entry.
+
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by
 `scripts/airgap/ingest.sh` and rendered into the ingest Job args (`INGEST_RETIRE_DOCS` accepts comma- or newline-separated

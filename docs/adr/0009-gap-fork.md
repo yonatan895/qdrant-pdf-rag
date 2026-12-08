@@ -93,11 +93,34 @@ exists here. "Site record" items cannot be verified from this tree.
 | F8 | Owner-document updates. **Partly:** `docs/deploy.md`, `docs/task-runner.md`, `docs/live-stack.md`, `docs/licensing.md` and `docs/install_and_ops.md` carry gap content; the remaining Consequences entries are not confirmed updated here. | Those files contain the gap sections. |
 | F9 | Namespace isolation: the manifests in `deploy/workspace/` and `scripts/devkit/isolation_proof.py` exist. **Partly:** the live proof at a site is not recorded here. | The directory and script exist. |
 | F11 | GitLab CI iteration: `.gitlab-ci.yml` shards the unit job (`parallel: 4`), marks every job `interruptible` with automatic cancellation of redundant pipelines, sets the `gate` and `wip` runner tags, and selects lanes on branch pipelines through `scripts/gitlab_lanes.py`; `tests/test_ci_gitlab_parity.py` pins the pipeline shape. **Enforced by test.** Running it on a real site runner is not recorded here. | `grep -n 'F11\|interruptible\|parallel:' .gitlab-ci.yml` finds the markers; the pipeline-shape cases in `tests/test_ci_gitlab_parity.py` and `scripts/gitlab_lanes.py` cover them. |
-| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change are deferred until the first gap release that replaces a layer and are required before that release is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
+| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change exist as the `kind-gap-rehearsal` lane (`scripts/ci/gap_rehearsal.sh`), non-gating until its first green run on `main`; a green run of it on the commit the release is cut from is required before a gap release that replaces a layer is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
 
 A gap release can carry a `src/` or image-bound `scripts/` change through
 layer replacement (increment 2). The maintainer raised F6 in priority on
 2026-11-13.
+
+## Delivery decisions of 2026-12-08
+
+The maintainer decided on 2026-12-08:
+
+1. A release is a signed commit on a named runtime image, and upstream and
+   gap releases use one path.
+2. Upstream CI assembles its app images with `scripts/gap/image_layers.py`.
+3. The agent and ingest roles share one app image.
+4. The signature moves to one statement file.
+5. One release may change image bytes with no source change so that the app
+   images get smaller: the wheels are mounted for the install step and the
+   image holds no copy of them. A repeatable runtime build is not part of
+   this decision.
+6. The rehearsal rule in §5 below.
+7. The release driver is not made a permanent part.
+8. ADR-0016 and a separate deployer stay off the delivery path.
+9. The dev kit becomes a runtime image under the same statement.
+10. No hot-loaded prompts or rule data, and no signed evidence channel.
+
+Sections 1, 5 and 8 below describe what is in code. Each is amended in the
+change that implements the decision, and until then the accepted text is the
+rule.
 
 ## 1. One-way flow and release trust
 
@@ -601,7 +624,13 @@ stays, and it is the gate. The procedure, commands and refusals are in the
    Keep the previous release's tarball and workspace, and the base bundle of
    each kept gap release, until the new one has passed its go-live checks.
 
-An upstream release may take the same rehearse-then-promote path. Later
+An upstream release may take the same rehearse-then-promote path.
+Amendment 2026-12-08 (maintainer's decision): an upstream release takes that
+path when its runtime (base image pin, lock files, Containerfile, wheels or
+BM25 weights) differs from the installed release's or when it needs a
+re-embed. Other upstream releases may go straight to the production release.
+Until the release statement names the runtime, the release note states which
+case applies. Later
 upstream imports merge into a fork `main` that contains gap releases. Their
 gap patches stay ledgered. While the installed release is a gap release, an
 upstream release is promoted only if each ledgered patch is contained in it
@@ -610,6 +639,9 @@ mechanical check lands, which it must before the first such import).
 
 D9: a mechanical rehearsal-before-promotion check is deferred; the release
 record shows the rehearsal, and a signed promotion attestation may follow.
+Amendment 2026-12-08 (maintainer's decision): no release driver and no
+separate deployer is added to this path to supply that check; it comes with
+the deployment record of the delivery decisions above.
 D11: this section's wording follows the decided path: no pipeline job builds
 or signs, and signing happens outside the bastion. D12: increment 1 (trust
 path, allow-list, classify, pack and verify, signing and rehearsal support)
@@ -1000,6 +1032,9 @@ The names the gap builds on are a **public API**, limited to this list:
   dev pod leak a production rotation.
 - **An in-memory-only GitLab credential** (the first D-4 proposal). Rejected for a scoped
   project access token Secret (§2).
+- Amendment 2026-12-08 (maintainer's decision): prompts and rule data loaded
+  outside a release, and a signed channel for evidence leaving the gap, were
+  considered and not adopted; a prompt or rule change is a release.
 
 ## Consequences
 
@@ -1044,7 +1079,7 @@ The names the gap builds on are a **public API**, limited to this list:
 | F3 | Done: `tests/test_hygiene.py` fails on GitHub Actions when `gap/` or `.gitlab/` exists | No |
 | F4 | Done: `scripts/gap_codeowners.py`, its equality test and the GitLab hygiene check (§6) | No |
 | F5 | The dev kit (§8): the image, kit key and factory build; the kit pack, install and Windows path (with `prepare_python.py --kit`); the pin, the `agent_doctor` refusal, the `.gitlab-ci.yml` default and the owner docs (with `scripts/gap/ci_status.py`) | `agent_doctor.py` and `prepare_python.py`: yes. `devkit_key.py` is not a unit-evidence input: both import it only to word the refusal, with a fixed fallback. The factory workflow is separate from `e2e.yml` and not an acceptance producer: no |
-| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard | Pack and taskfiles: yes |
+| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | Pack and taskfiles: yes |
 | F7 | Done: `scripts/gap/import_release.sh` from §4, with its throwaway-repo tests. §4 links to it | No |
 | F8 | The owner-document updates listed under Consequences | No |
 | F9 | Isolation of the production and CI namespaces (§2): the manifests, the proof script and a Kind lane with a negative control, before the fresh install, including the runner registrations and their configuration | Lane taskfile: yes. Manifests and proof: no |
