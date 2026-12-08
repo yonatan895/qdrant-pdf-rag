@@ -507,6 +507,28 @@ def test_validate_live_matching_checkout_passes_manifest_section(tree):
     assert "verified against packed MANIFEST" in r.stdout
 
 
+@pytest.mark.parametrize(("manifest", "shown"), [
+    (f"sha: {IMAGE_SHA}\n", None),
+    (f"sha: {IMAGE_SHA} x\n", ""),
+    (f"sha:  {IMAGE_SHA}\n", ""),
+    (f"sha: {IMAGE_SHA}\nnote\n", ""),
+    (f"sha: {IMAGE_SHA}\nnote: a\x0cjunk\n", ""),
+    ("sha: " + "c" * 40 + "\n", "c" * 40),
+], ids=["as-written", "sha-then-a-word", "sha-two-spaces", "line-without-separator", "value-form-feed-then-text",
+        "another-commit"])
+def test_validate_preview_reads_the_packed_sha_through_the_release_reader(tree, manifest, shown):
+    """The dry-run compares IMAGE_SHA with the packed sha: a MANIFEST the reader refuses names none."""
+    (tree / "dist").mkdir(exist_ok=True)
+    (tree / "dist" / "MANIFEST.txt").write_text(manifest)
+    r = _run(tree)
+    if shown is None:
+        assert r.returncode == 0, r.stderr
+        assert f"    Verified matching MANIFEST at dist/MANIFEST.txt ({IMAGE_SHA})\n" in r.stdout
+    else:
+        assert r.returncode == 1
+        assert r.stderr.endswith(f"FAIL: IMAGE_SHA={IMAGE_SHA} does not match packed MANIFEST sha ({shown})\n")
+
+
 # The connected opt-out: accepted only with CI_REHEARSAL=1.
 _OPT_OUT = {"AIRGAP_UNVERIFIED_CHECKOUT": "1", "CI_REHEARSAL": "1"}
 
@@ -574,7 +596,8 @@ def _guard_run(tree, manifest_rel, extra_env=None):
 def _guard_tree(tree, *, commit=False):
     """A tree that runs the real common.sh guard against dist/MANIFEST.txt."""
     (tree / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "scripts" / "airgap" / "common.sh", tree / "scripts" / "airgap" / "common.sh")
+    for name in ("common.sh", "release_facts.py"):  # the guard asks the release reader
+        shutil.copy(REPO / "scripts" / "airgap" / name, tree / "scripts" / "airgap" / name)
     (tree / "dist").mkdir(exist_ok=True)
     write_signed_manifest(tree / "dist", f"sha: {IMAGE_SHA}\n")
     if commit:
@@ -620,7 +643,8 @@ def test_checkout_guard_refuses_release_evidence_without_manifest(tree):
     not downgrade to the connected notice. Without evidence the notice needs the opt-out,
     which never waives evidence."""
     (tree / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "scripts" / "airgap" / "common.sh", tree / "scripts" / "airgap" / "common.sh")
+    for name in ("common.sh", "release_facts.py"):  # the guard asks the release reader
+        shutil.copy(REPO / "scripts" / "airgap" / name, tree / "scripts" / "airgap" / name)
     (tree / "dist").mkdir(exist_ok=True)
     dev = _guard_run(tree, "dist/MANIFEST.txt", _OPT_OUT)
     assert dev.returncode == 0 and "not release-verified" in dev.stderr
@@ -643,7 +667,8 @@ def _make_approved(root):
     """A real git checkout whose HEAD equals the packed MANIFEST sha, with
     tracked executable and chart content and a signed MANIFEST in dist/."""
     (root / "scripts" / "airgap").mkdir(parents=True)
-    shutil.copy(REPO / "scripts" / "airgap" / "common.sh", root / "scripts" / "airgap" / "common.sh")
+    for name in ("common.sh", "release_facts.py"):  # the guard asks the release reader
+        shutil.copy(REPO / "scripts" / "airgap" / name, root / "scripts" / "airgap" / name)
     (root / "charts").mkdir()
     (root / "charts" / "values.yaml").write_text("replicas: 1\n")
     (root / "Taskfile.yml").write_text("version: '3'\n")
@@ -768,6 +793,98 @@ def _signing_key():
     from tests import helpers_airgap
 
     return helpers_airgap._MANIFEST_KEY
+
+
+_NO_SHA = "FAIL: packed MANIFEST names no sha — cannot establish the release; use the signed bundle's MANIFEST.txt\n"
+_NOT_ITS_ENTRY = ("FAIL: packed MANIFEST does not match its signed checksum entry (edited, or not listed exactly "
+                  "once) — rerun bootstrap.sh from the signed bundle\n")
+_ORIGIN_REFUSED = ("FAIL: packed MANIFEST declares its release origin more than once or with an unknown value — "
+                   "exactly one line, origin: upstream or origin: gap, is accepted; use the signed bundle's "
+                   "MANIFEST.txt\n")
+
+
+def _sign_approved(approved, manifest, listed="{digest}  MANIFEST.txt\n"):
+    """Write the MANIFEST and a checksum list in the given form, signed by the release key."""
+    from tests.helpers_airgap import sha256_bytes, sign_sums
+
+    dist = approved / "dist"
+    (dist / "MANIFEST.txt").write_bytes(manifest.encode())
+    digest = sha256_bytes(manifest.encode())
+    (dist / "SHA256SUMS").write_bytes(listed.format(digest=digest, DIGEST=digest.upper()).encode())
+    sign_sums(dist, _signing_key())
+
+
+@pytest.mark.parametrize(("manifest", "line"), [
+    ("sha: {head} x\norigin: upstream\n", _NO_SHA),
+    ("sha:  {head}\norigin: upstream\n", _NO_SHA),
+    ("sha: {head}\norigin: upstream\nnote\n", _ORIGIN_REFUSED),
+    ("sha: {head}\norigin: upstream\norigin:x: y\n", _ORIGIN_REFUSED),
+    ("sha: {head}\norigin: upstream\nnote: a\rjunk\n", _ORIGIN_REFUSED),
+    ("sha: {head}\norigin: upstream\nnote: a\N{LINE SEPARATOR}sha: " + "f" * 40 + "\n", _ORIGIN_REFUSED),
+], ids=["sha-then-a-word", "sha-two-spaces", "line-without-separator", "origin-second-colon-line",
+        "value-carriage-return-then-text", "value-line-separator-then-sha-line"])
+def test_checkout_guard_refuses_a_signed_manifest_the_release_reader_refuses(approved, manifest, line):
+    """The chain holds and HEAD is the named commit, but the release reader refuses the file:
+    the guard prints the line it already has for that fact, and the intact MANIFEST passes next."""
+    head = _git(approved, "rev-parse", "HEAD")
+    _sign_approved(approved, manifest.format(head=head))
+    r = _approved_run(approved)
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", line)
+    _sign_approved(approved, f"sha: {head}\norigin: upstream\n")
+    ok = _approved_run(approved)
+    assert (ok.returncode, ok.stdout, ok.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize(("listed", "accepted"), [
+    ("{digest}  MANIFEST.txt\n", True),
+    # Only the MANIFEST.txt entry decides the chain; the member list is load's to judge.
+    ("# checksums\n\n" + "0" * 64 + " *repo.bundle\n{digest}  MANIFEST.txt\n", True),
+    ("{digest} MANIFEST.txt\n", False),
+    ("{digest}\tMANIFEST.txt\n", False),
+    ("{digest}  MANIFEST.txt x\n", False),
+    ("{digest}  MANIFEST.txt\r\n", False),
+    ("{DIGEST}  MANIFEST.txt\n", False),
+    ("{digest} *MANIFEST.txt\n", False),
+    ("{digest}  MANIFEST.txt\n" + "0" * 64 + " MANIFEST.txt\n", False),
+    ("{digest}  MANIFEST.txt\n" + "0" * 64 + "  repo.bundle\x0c\n", False),
+    ("{digest}  MANIFEST.txt\n\x00\n", False),
+], ids=["as-written", "other-lines-in-another-form", "one-space", "tab", "third-field", "carriage-return",
+        "upper-case-hex", "binary-marker", "second-entry-in-another-form", "form-feed-in-another-line",
+        "nul-line"])
+def test_checkout_guard_judges_the_form_of_the_manifest_checksum_entry(approved, listed, accepted):
+    head = _git(approved, "rev-parse", "HEAD")
+    _sign_approved(approved, f"sha: {head}\norigin: upstream\n", listed)
+    r = _approved_run(approved)
+    assert (r.returncode, r.stdout, r.stderr) == ((0, "", "") if accepted else (1, "", _NOT_ITS_ENTRY))
+
+
+@pytest.mark.parametrize("manifest", [f"sha: {IMAGE_SHA}\n", "date: 1\n", f"sha: {IMAGE_SHA} x\n"],
+                         ids=["sha-named", "no-sha", "sha-the-reader-refuses"])
+def test_an_empty_image_sha_never_matches_the_packed_manifest_sha(tree, manifest):
+    """deploy, ingest and generations require IMAGE_SHA before they compare it with the packed
+    sha. The comparison itself refuses an empty or unset one too, whatever the MANIFEST names,
+    and the named sha passes next."""
+    import subprocess
+
+    _guard_tree(tree)
+    (tree / "dist" / "MANIFEST.txt").write_text(manifest)
+    probe = tree / "scripts" / "airgap" / "probe-sha.sh"
+    probe.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nMANIFEST=dist/MANIFEST.txt\n'
+                     'case "$PROBE_SHA" in unset) unset IMAGE_SHA ;; *) IMAGE_SHA=$PROBE_SHA ;; esac\n'
+                     "check_manifest_sha\n")
+
+    def compare(image_sha):
+        return subprocess.run(["sh", str(probe)], capture_output=True, text=True, cwd=tree, check=False,
+                              env={"PATH": system_path(), "PROBE_SHA": image_sha})
+
+    named = IMAGE_SHA if manifest == f"sha: {IMAGE_SHA}\n" else ""
+    for empty in ("", "unset"):
+        r = compare(empty)
+        assert (r.returncode, r.stdout, r.stderr) == (1, "", (
+            f"FAIL: IMAGE_SHA= does not match the packed MANIFEST sha ({named}) — wrong SHA for this "
+            "sneakernet bundle\n"))
+    ok = compare(IMAGE_SHA)
+    assert (ok.returncode, ok.stdout) == ((0, "") if named else (1, ""))
 
 
 def test_checkout_guard_trusted_pub_pins_the_key(approved):
@@ -959,10 +1076,14 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
     stray = _guard_run(ws, "dist/MANIFEST.txt", _OPT_OUT)
     assert stray.returncode == 0, stray.stderr
     assert "not release-verified" in stray.stderr
-    (bundle / "SHA256SUMS").write_text(f"{'0' * 64}  MANIFEST.txt\n")
-    r = _guard_run(ws, "dist/MANIFEST.txt")
-    assert r.returncode != 0
-    assert "bundle evidence" in r.stderr
+    # Naming MANIFEST.txt is evidence in whatever form the line has; evidence is never waived.
+    for entry in (f"{'0' * 64}  MANIFEST.txt\n", "x MANIFEST.txt\n", f"{'0' * 64}\tMANIFEST.txt x\n",
+                  f"{'0' * 64}\x0cMANIFEST.txt\n"):
+        (bundle / "SHA256SUMS").write_bytes(entry.encode())
+        for extra in (None, _OPT_OUT):
+            r = _guard_run(ws, "dist/MANIFEST.txt", extra)
+            assert r.returncode != 0, entry
+            assert "bundle evidence" in r.stderr, entry
 
 
 def test_checkout_guard_verified_release_passes_and_so_does_the_next_run(approved):

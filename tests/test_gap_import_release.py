@@ -30,7 +30,8 @@ from tests.helpers_airgap import (
 from tests.helpers_task_artifact import copy_task_tools, task_manifest, task_members
 
 SCRIPT = "scripts/gap/import_release.sh"
-SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/collection-policy.env")
+SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/release_facts.py",
+           "scripts/airgap/collection-policy.env")
 TOOLS = ("git", "openssl", "sha256sum", "tar", "awk", "sed", "sh")
 PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in TOOLS),
                                       "/usr/bin", "/bin"]))
@@ -436,6 +437,17 @@ REFUSALS = {
                  "ask for a correctly signed bundle",
     "corrupt-member": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
                       "tarball again or ask for a new bundle",
+    "list-member-twice": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+                         "tarball again or ask for a new bundle",
+    "list-one-space": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+                      "tarball again or ask for a new bundle",
+    "manifest-sha-two-spaces": "STOP: MANIFEST sha is not {sha}; check SHA against the tarball name and rerun",
+    "manifest-line-without-separator": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
+                                       "upstream; FAIL line above); do not import it: only signed upstream "
+                                       "releases are imported",
+    "manifest-value-carriage-return": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
+                                      "upstream; FAIL line above); do not import it: only signed upstream "
+                                      "releases are imported",
     "no-anchor": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key received out of "
                  "band (there is no trust on first use); ask the gap maintainer for it, then rerun",
     "missing-anchor-file": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key "
@@ -471,6 +483,28 @@ REFUSALS = {
 }
 
 
+def _signed_change(world, case):
+    """A change the release key signs, so the signature and every checksum hold and only the
+    release reader refuses the bundle."""
+    def change(stage):
+        manifest, listed = stage / "MANIFEST.txt", stage / "SHA256SUMS"
+        if case == "manifest-sha-two-spaces":
+            manifest.write_text(manifest.read_text().replace("sha: ", "sha:  ", 1))
+        elif case == "manifest-line-without-separator":
+            manifest.write_text(manifest.read_text() + "note\n")
+        elif case == "manifest-value-carriage-return":
+            manifest.write_bytes(manifest.read_bytes() + b"note: a\rjunk\n")
+        entries = [f"{sha256_bytes((stage / name).read_bytes())}  {name}\n"
+                   for name in (entry.split()[1] for entry in listed.read_text().splitlines())]
+        if case == "list-member-twice":
+            entries.append(entries[0])
+        elif case == "list-one-space":
+            entries[0] = entries[0].replace("  ", " ")
+        listed.write_text("".join(entries))
+        sign_sums(stage, world.key)
+    return change
+
+
 @pytest.mark.parametrize("case", sorted(REFUSALS))
 def test_refusals_change_nothing(world, case, tmp_path):
     extra: dict[str, str | None] = {}
@@ -490,6 +524,9 @@ def test_refusals_change_nothing(world, case, tmp_path):
     elif case == "corrupt-member":
         sha = world.release({"README.md": "two\n"}, "Release 2",
                             tamper=lambda stage: (stage / "sbom.json").write_bytes(b"{}\n"))
+    elif case in ("list-member-twice", "list-one-space", "manifest-sha-two-spaces",
+                  "manifest-line-without-separator", "manifest-value-carriage-return"):
+        sha = world.release({"README.md": "two\n"}, "Release 2", tamper=_signed_change(world, case))
     elif case in ("no-anchor", "missing-anchor-file"):
         sha = world.release({"README.md": "two\n"}, "Release 2")
         extra["SNEAKERNET_TRUSTED_PUB"] = None if case == "no-anchor" else str(world.root / "trust" / "absent.pub")
@@ -563,6 +600,37 @@ def test_refusals_change_nothing(world, case, tmp_path):
         assert world.refs(world.fork) == fork_refs
         assert world.git(world.fork, "status", "--porcelain") == status
     assert world.refs(world.bare) == bare_refs
+
+
+NO_PYTHON = ("STOP: python3 is required by the release reader and this host has none on PATH; nothing was "
+             "changed: install python3, then rerun")
+
+
+def test_a_host_without_python3_is_told_so_before_anything_changes_and_imports_once_it_has_one(world, tmp_path):
+    """Step 1 asks the release reader, which needs python3. Without one a valid release stops at
+    the input check with that cause and no line about the bundle; the same command imports it
+    once python3 is on PATH."""
+    world.create_fork(world.r1)
+    sha = world.release({"README.md": "two\n"}, "Release 2")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    names = {tool.name: tool for directory in reversed(PATH.split(os.pathsep)) for tool in Path(directory).iterdir()}
+    for name, tool in names.items():
+        if not name.startswith("python"):
+            (tools / name).symlink_to(tool)
+    assert shutil.which("python3", path=str(tools)) is None
+    assert all(shutil.which(tool, path=str(tools)) for tool in TOOLS)
+    fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
+    status = world.git(world.fork, "status", "--porcelain")
+
+    result = world.run(sha, extra={"PATH": str(tools)})
+
+    assert_one_stop(result, NO_PYTHON)
+    assert "FAIL" not in result.stdout and "not found" not in result.stdout
+    assert (world.refs(world.fork), world.refs(world.bare)) == (fork_refs, bare_refs)
+    assert world.git(world.fork, "status", "--porcelain") == status
+    assert not (world.releases / sha).exists()
+    assert_ready(world, world.run(sha), sha)
 
 
 # -- members the signature does not cover ---------------------------------------

@@ -684,6 +684,25 @@ def test_chart_identity_failure_then_fix_passes_on_next_run(tree):
     assert "upgrade" in _helm_log(tree)
 
 
+@pytest.mark.parametrize(("packed", "message"), [
+    (lambda right: right + " x", "does not match the packed MANIFEST chart_sha256"),
+    (lambda right: right + "\nchart_sha256: " + right, "has no chart_sha256"),
+], ids=["checksum-then-a-word", "named-twice"])
+def test_chart_identity_is_the_whole_value_of_a_fact_named_once(tree, packed, message):
+    """The packed chart checksum is read through the release reader: more text after the checksum
+    is part of the value, and a key named twice is no fact. The chart as packed deploys next."""
+    right = sha256_bytes(_chart(tree).read_bytes())
+    _manifest(tree, packed(right))
+    refused = _run(tree)
+    assert refused.returncode != 0 and message in refused.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _manifest(tree, right)
+    _write_pods(tree, _load_all(tree))
+    result = _run(tree)
+    assert result.returncode == 0, result.stderr
+    assert "verified against packed MANIFEST" in result.stdout
+
+
 def test_dry_run_with_manifest_is_noticed_not_verified(tree):
     _manifest(tree, "0" * 64)
     result = _run(tree, ("AIRGAP_DRYRUN", "1"))

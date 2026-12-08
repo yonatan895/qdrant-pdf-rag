@@ -792,6 +792,23 @@ checksums **after**.
   construction) — the ref line carries the requested pin, the digest line
   carries the bundled bytes that load re-verifies. Confusing the two is the
   classic digest-mismatch false alarm.
+- **One reader.** `scripts/airgap/release_facts.py` reads the two formats for every stage.
+  `MANIFEST.txt` holds `key: value` lines: a line ends at a newline, and a fact is a key that
+  occurs once. `SHA256SUMS` holds `<64 lowercase hex><two spaces><member name>` lines, each
+  member once. A control character (U+0000 to U+001F, U+007F to U+009F), U+2028 or U+2029 in a
+  MANIFEST line that is not blank, or anywhere in `SHA256SUMS`, refuses the file: another
+  reader of the same bytes would end a line or a field there, or drop the character.
+  Validate, load, deploy, ingest, the checkout guard and the release import ask the reader
+  through `release_fact` in `common.sh` (it needs `python3`; the import says so when the host
+  has none), and `scripts/gap/release.py` imports it; each prints its own fixed line, and a
+  reader failure is a refusal, never a second parser. Readers left: `bootstrap.sh`, which runs
+  before a checkout exists (`tests/test_airgap_release_facts.py` gives it and the reader the
+  same files and requires the same verdict); `task_check_manifest` in
+  `scripts/tools/task-artifact.sh`, which bootstrap and load source to compare the six
+  `task_*` lines with the approved pin and whose bytes are a dev kit key input;
+  `scripts/release_archive.py`, which runs on the connected side only, checks a whole signed
+  bundle before it stores or after it fetches one and hands no fact to a stage; and the
+  packed-bundle checks of `.github/workflows/e2e.yml`. `pack.sh` writes both files.
 - <a id="bundle-image-format"></a>**Image format.** Image members are
   `oci-archive` tars under the unchanged member names (`qdrant-image.tar`,
   `app-<role>-<SHA>.tar`, ...), and the signed MANIFEST declares

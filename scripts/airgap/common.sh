@@ -410,21 +410,34 @@ find_manifest() {
     fi
 }
 
+# The one reader of MANIFEST.txt and SHA256SUMS (release_facts.py lists the
+# questions; docs/deploy.md §4). Prints the answer. Status 3: the fact or entry
+# is absent; any other failure: the file is refused. It prints no message and a
+# caller never reads the file another way: each prints its own fixed line.
+release_fact() {
+    python3 -I "$REPO_ROOT/scripts/airgap/release_facts.py" "$@"
+}
+
 # IMAGE_SHA must equal the packed MANIFEST sha (deploy/ingest/generations; silent
-# on success, skipped without $MANIFEST or in dry-run). validate.sh and load.sh keep their own variants.
+# on success, skipped without $MANIFEST or in dry-run). An empty IMAGE_SHA never
+# matches, whatever the MANIFEST names. validate.sh and load.sh keep their own variants.
 check_manifest_sha() {
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-        packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
-        [ "$IMAGE_SHA" = "$packed_sha" ] || \
-            die "IMAGE_SHA=$IMAGE_SHA does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
+        packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
+        { [ -n "${IMAGE_SHA:-}" ] && [ "$IMAGE_SHA" = "$packed_sha" ]; } || \
+            die "IMAGE_SHA=${IMAGE_SHA:-} does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
     fi
 }
 
 # Bundle evidence next to a missing MANIFEST: dist/SHA256SUMS alone, or
-# ../SHA256SUMS only when it lists MANIFEST.txt. Evidence only makes the guard refuse.
+# ../SHA256SUMS only when it lists MANIFEST.txt (a refused entry is still
+# evidence). Evidence only makes the guard refuse.
 has_bundle_evidence() {
     [ -f dist/SHA256SUMS ] && return 0
-    [ -f ../SHA256SUMS ] && awk '$2 == "MANIFEST.txt" { f=1 } END { exit !f }' ../SHA256SUMS
+    [ -f ../SHA256SUMS ] || return 1
+    _hbe_rc=0
+    release_fact checksum ../SHA256SUMS MANIFEST.txt >/dev/null || _hbe_rc=$?
+    [ "$_hbe_rc" -ne 3 ]
 }
 
 # Release trust anchors as <origin>:<variable>. Only the anchor for the origin
@@ -447,13 +460,14 @@ release_anchor_var() {
 # byte for byte. Status 1: none (or no MANIFEST); 2: repeated, malformed, unknown.
 manifest_origin() {
     [ -f "$1" ] || return 1
-    _mo_line=$(awk '/^origin:/ { n++; v = $0 } END { if (n == 0) exit 1; if (n > 1) exit 2; print v }' "$1") || return $?
-    case "$_mo_line" in
-        "origin: upstream") echo upstream ;;
-        "origin: gap") echo gap ;;
-        *) unset _mo_line; return 2 ;;
+    _mo_rc=0
+    release_fact origin "$1" || _mo_rc=$?
+    case "$_mo_rc" in
+        0) ;;
+        3) unset _mo_rc; return 1 ;;
+        *) unset _mo_rc; return 2 ;;
     esac
-    unset _mo_line
+    unset _mo_rc
 }
 
 _physical_path() {
@@ -524,30 +538,7 @@ verify_release_anchor() {
 # $1 = MANIFEST, $2 = verified origin. gap: gap_base, gap_issue, gap_tag and
 # gap_tree each exactly once and valid; upstream: none. Fixed messages.
 check_manifest_gap_fields() {
-    awk -v origin="$2" '
-        /^gap_(base|issue|tag|tree):/ {
-            k = substr($0, 1, index($0, ":") - 1)
-            c[k]++
-            if (substr($0, length(k) + 1, 2) != ": ") bad = 1
-            v[k] = substr($0, length(k) + 3)
-        }
-        END {
-            if (origin == "upstream") {
-                if (c["gap_base"] || c["gap_issue"] || c["gap_tag"] || c["gap_tree"]) exit 1
-                exit 0
-            }
-            if (origin == "gap") {
-                if (bad) exit 1
-                if (c["gap_base"] != 1 || c["gap_issue"] != 1 || c["gap_tag"] != 1 || c["gap_tree"] != 1) exit 1
-                if (length(v["gap_base"]) != 40 || v["gap_base"] !~ /^[0-9a-f]+$/) exit 1
-                if (length(v["gap_tree"]) != 40 || v["gap_tree"] !~ /^[0-9a-f]+$/) exit 1
-                if (v["gap_issue"] !~ /^GL#[0-9]+$/) exit 1
-                if (v["gap_tag"] !~ /^[A-Za-z0-9._\/-]+$/) exit 1
-                exit 0
-            }
-            exit 0
-        }
-    ' "$1" || {
+    release_fact gap-fields "$1" "$2" >/dev/null || {
         if [ "$2" = upstream ]; then
             die "packed MANIFEST declares origin: upstream but carries gap release metadata (gap_base/gap_issue/gap_tag/gap_tree) — do not trust this bundle"
         fi
@@ -583,7 +574,7 @@ check_manifest_chain() {
             die "packed MANIFEST is not backed by a signed bundle (SHA256SUMS, SHA256SUMS.sig and sneakernet-signing.pub must sit next to it) — rerun bootstrap.sh from the signed bundle; an unsigned MANIFEST never establishes a release"
     done
     command -v openssl >/dev/null 2>&1 || die "openssl is required to verify the bundle signature"
-    _chain_want=$(awk '$2 == "MANIFEST.txt" { n++; h=$1 } END { if (n == 1) print h }' "$_chain_dir/SHA256SUMS")
+    _chain_want=$(release_fact checksum "$_chain_dir/SHA256SUMS" MANIFEST.txt) || _chain_want=""
     _chain_have=$(sha256sum "$1" | awk '{print $1}')
     { [ -n "$_chain_want" ] && [ "$_chain_want" = "$_chain_have" ]; } || \
         die "packed MANIFEST does not match its signed checksum entry (edited, or not listed exactly once) — rerun bootstrap.sh from the signed bundle"
@@ -645,7 +636,7 @@ check_checkout_sha() {
     fi
     check_manifest_chain "$MANIFEST" "$_checkout_mode"
     # Grafts rewrite parents only, never a tree, so they cannot hide a change.
-    packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
+    packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
     [ -n "$packed_sha" ] || \
         die "packed MANIFEST names no sha — cannot establish the release; use the signed bundle's MANIFEST.txt"
     checkout_sha=$(_guard_git rev-parse HEAD 2>/dev/null) || checkout_sha=""
@@ -1319,7 +1310,7 @@ require_oauth_pin() {
         *) die "images.txt oauth-proxy pin ($_oauth_src) does not match the chart's images.oauthProxy repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "oauth_proxy" {print $2}' "$MANIFEST")
+        _packed_ref=$(release_fact fact "$MANIFEST" oauth_proxy) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "packed MANIFEST has no oauth_proxy entry: the bundle was packed without the oauth-proxy image; record the pin and repack before AGENT_ROUTE=true"
         [ "$_packed_ref" = "$(pin_from_images_txt oauth-proxy)" ] || die "packed MANIFEST oauth_proxy pin differs from images.txt: wrong bundle for this checkout"
     fi
@@ -1346,7 +1337,7 @@ require_openwebui_pin() {
         *) die "OPENWEBUI_ENABLED=true needs the images.txt Open WebUI pin ($_owui_src) to match the chart's images.openwebui repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "openwebui" {print $2}' "$MANIFEST")
+        _packed_ref=$(release_fact fact "$MANIFEST" openwebui) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "OPENWEBUI_ENABLED=true needs an openwebui entry in the packed MANIFEST: the bundle was packed without the Open WebUI image; record the pin and repack"
         [ "$_packed_ref" = "$(pin_from_images_txt qdrant-pdf-rag-openwebui)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui pin to equal images.txt: wrong bundle for this checkout"
     fi
@@ -1361,7 +1352,7 @@ require_openwebui_pin() {
         *) die "OPENWEBUI_ENABLED=true needs the images.txt allow-list proxy pin ($_proxy_src) to match the chart's images.openwebuiProxy repository/tag ($_proxy_repo:$_proxy_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_proxy=$(awk -F': ' '$1 == "openwebui_proxy" {print $2}' "$MANIFEST")
+        _packed_proxy=$(release_fact fact "$MANIFEST" openwebui_proxy) || _packed_proxy=""
         [ -n "$_packed_proxy" ] || die "OPENWEBUI_ENABLED=true needs an openwebui_proxy entry in the packed MANIFEST: the bundle was packed without the allow-list proxy image; repack"
         [ "$_packed_proxy" = "$(pin_from_images_txt nginx-unprivileged)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui_proxy pin to equal images.txt: wrong bundle for this checkout"
     fi
