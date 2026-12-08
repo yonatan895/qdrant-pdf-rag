@@ -1291,10 +1291,6 @@ def test_the_ledger_states_searches_in_call_order_among_the_reads():
                                    (_hit("n1"),))
     assert only.text(supplied={"n1"}) == (
         f"Live reads for this answer:\n1. {_SEARCH_DONE.format(1, 1, 1)}")
-    # The same order as closed kinds (a stream's progress): no target, count or outcome.
-    assert ledger.call_kinds() == ("read", "search", "read", "search")
-    assert only.call_kinds() == ("search",)
-    assert answer_tools.ToolLedger((), "model_done", 1).call_kinds() == ()
 
 
 def test_a_search_line_counts_its_own_new_hits_that_are_in_the_answer_prompt():

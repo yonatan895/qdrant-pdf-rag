@@ -3090,8 +3090,10 @@ def _record_in_stream_error(owner: _RequestSpan, exc: AppError) -> None:
 
 class _StepFrames:
     """The live progress of one streaming chat turn (ADR-0017 D6): a frame when a step starts
-    and a frame when it ends, at that moment, with one number per step. At most one step is
-    open; a step that starts ends the one before it. `emit` None (frames off) only counts."""
+    and, unless it ends the turn, a frame when it ends, with one number per step. The answer
+    call has its start only, and a step that fails the turn has no end frame: the error frame
+    follows its start. No frame is written after the fact. At most one step is open; a step
+    that starts ends the one before it. `emit` None (frames off) only counts."""
 
     def __init__(self, emit: Callable[[str], None] | None, chat_id: str, model: str) -> None:
         self._emit = emit

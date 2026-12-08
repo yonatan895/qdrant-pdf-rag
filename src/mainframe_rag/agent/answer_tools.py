@@ -24,6 +24,7 @@ from opentelemetry.trace import SpanKind
 
 from mainframe_rag.agent.answer import is_model_timeout
 from mainframe_rag.agent.answer_research import (
+    StepNotes,
     _planning_prompt_fits_sync,
     normalize_query,
     screen_followup_query,
@@ -262,14 +263,6 @@ class ToolLedger:
             for obs in self.observations
         ]
 
-    def call_kinds(self) -> tuple[Literal["read", "search"], ...]:
-        """Each call of the request as a closed kind, in the order made (a stream's progress,
-        ADR-0017 D6): a source read or a manuals search, and nothing of either."""
-        return tuple(
-            "search" if isinstance(call, ManualsSearch) else "read"
-            for call in _in_call_order(self.observations, self.searches)
-        )
-
     def summary(self) -> dict[str, str | int]:
         return {
             "stop_reason": self.stop_reason,
@@ -460,23 +453,10 @@ async def run_tool_research(
     added: list[SearchHit] = []
     search_timings: dict[str, int] = {}
     steps = 0
-    open_step: str | None = None
-
-    def _started(kind: str) -> None:
-        nonlocal open_step
-        open_step = kind
-        if on_step is not None:
-            on_step(kind, "started")
-
-    def _ended() -> None:
-        nonlocal open_step
-        if open_step is not None:
-            kind, open_step = open_step, None
-            if on_step is not None:
-                on_step(kind, "done")
+    notes = StepNotes(on_step)
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
-        _ended()
+        notes.ended()
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings,
@@ -551,7 +531,7 @@ async def run_tool_research(
             context=root_ctx,
             attributes={"rag.tool_step": step, "rag.tool_step_action": "none"},
         ) as step_span:
-            _started("planning")
+            notes.started("planning")
             try:
                 async with asyncio.timeout(remaining) as plan_timeout:
                     reply = await deps.llm.chat(
@@ -571,7 +551,7 @@ async def run_tool_research(
                     return _finish("plan_timeout")
                 log.warning("tool research planning call failed (%s)", error_type(exc))
                 return _finish("plan_error")
-            _ended()
+            notes.ended()
 
             action = parse_action(reply.content if isinstance(reply.content, str) else "")
             step_span.set_attribute("rag.tool_step_action", action.kind)
@@ -608,7 +588,7 @@ async def run_tool_research(
 
             if source == "manuals":
                 searched_keys.add(normalize_query(target))
-                _started("search")
+                notes.started("search")
                 # Once started, a search is not abandoned by the stage budget: its hits are
                 # kept and the next check ends the loop. The answer reserve does cut the wait:
                 # the search is then stated as not finished and adds nothing. A failure,
@@ -637,7 +617,7 @@ async def run_tool_research(
                         len(observations), "complete", len(found.hits), len(new_hits)
                     )
                 searches.append(made)
-                _ended()
+                notes.ended()
                 step_span.set_attributes({
                     "rag.tool_step_source": source,
                     "rag.tool_step_outcome": made.outcome,
@@ -655,13 +635,13 @@ async def run_tool_research(
             # reserve does cut the wait: the ledger then records the call as `unavailable`
             # (its worker thread may still finish and write its own audit line).
             bound = read_bound(settings, deadline_left)
-            _started("read")
+            notes.started("read")
             try:
                 async with asyncio.timeout(bound):
                     observation = await read(tool, target, step, bound)
             except TimeoutError:
                 observation = cut_short_read(target)
-            _ended()
+            notes.ended()
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}
