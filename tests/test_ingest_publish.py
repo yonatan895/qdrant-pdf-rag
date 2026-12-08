@@ -5618,4 +5618,6 @@ def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire
     assert marker not in printed.out + printed.err
     assert marker not in caplog.text
     written = [f for f in tmp_path.rglob("*") if f.is_file() and corpus not in f.parents]
-    assert written and not [f.name for f in written if marker.encode() in f.read_bytes()]
+    assert [f.name for f in written if TEXT_DOC.encode() in f.read_bytes()], "the scan reads what the runs wrote"
+    assert not [f.name for f in written if marker.encode() in f.read_bytes()]
+    assert caplog.records, "the log was captured"

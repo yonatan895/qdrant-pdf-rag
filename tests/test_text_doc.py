@@ -1222,6 +1222,12 @@ _ABSENT = [
     pytest.param("md", _unified_text([f"# {HDR_TITLE}", RLM + _LINES[0], *_LINES[1:]]), id="direction-mark-first"),
     pytest.param("md", _unified_text(area="x" * 513), id="value-over-the-bound"),
     pytest.param("md", _unified_text(source="y" * 513), id="source-over-the-bound"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, "Classification: internal"]),
+                 id="unknown-line-under-the-field-lines"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, _field_lines(status="superseded")[1]]),
+                 id="field-line-repeated-under-the-field-lines"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, HDR_BODY[1]]), id="english-lines-out-of-order"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, HDR_BODY[0]]), id="english-title-twice"),
     pytest.param("txt", _unified_text(), id="plain-text-file"),
 ]
 
@@ -1239,6 +1245,21 @@ def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_pa
     assert read_text_document(path).parsed.header_fields == ()
     monkeypatch.setattr(text_doc, "header_fields", lambda lines: ())
     assert _payloads(path) == payloads
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param(["", "## Preparation", "", "Body text."], id="no-english-or-carried-lines"),
+        pytest.param([], id="the-block-ends-the-file"),
+        pytest.param(["English summary: x", "Footer: page", "Property title: y", "Header: z", "", "Body."],
+                     id="optional-lines-in-the-tool-order"),
+    ],
+)
+def test_the_lines_under_the_field_lines_are_optional(tmp_path, tail):
+    text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail]) + "\n"
+    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
+    assert dict(parsed.header_fields) == _expected_fields()
 
 
 def test_a_character_removed_before_structure_does_not_hide_the_block(tmp_path):

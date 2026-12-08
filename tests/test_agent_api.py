@@ -4574,9 +4574,10 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
         scope = {f"A#{n}": {"message_ids": ["IEA500I"], "sha256": "c" * 64, **(header if with_fields else {})}
                  for n in range(3)}
         corpus = Corpus().add([("A", [(3, 3)] * 3)], scope=scope)
-        points = [models.ScoredPoint(id=cid, version=1, score=1.0 - n / 10, payload=dict(p))
-                  for n, (cid, p) in enumerate(corpus.payloads.items())]
-        assert all(set(header) <= set(p.payload) for p in points) is with_fields
+        # Retrieval finds the middle chunk; its neighbours come from the stored payloads.
+        middle = corpus.ids["A#1"]
+        points = [models.ScoredPoint(id=middle, version=1, score=1.0, payload=dict(corpus.payloads[middle]))]
+        assert (set(header) <= set(points[0].payload)) is with_fields
         retrieval = QdrantFake(points, points)
 
         async def search(_qdrant, _embedder, collection, query, **kwargs):
@@ -4599,7 +4600,8 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
         return out
 
     without, with_fields = served(False), served(True)
-    assert without["cites"] and without["/v1/answer"]["supplied_evidence"]
+    assert without["cites"] and len(without["/v1/answer"]["supplied_evidence"]) == 3, "the neighbours were read"
+    assert caplog.records, "the log was captured"
     assert with_fields == without
     assert marker not in repr(with_fields)
     assert marker not in caplog.text
