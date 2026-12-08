@@ -60,12 +60,29 @@ WORKFLOWS = {'ci.yml': GITHUB, **{name: yaml.safe_load((ROOT / '.github/workflow
 NOT_RUN = {'ha', 'packaging'}
 # Job keys a service entry may carry: the GitLab 17.0 audit in docs/deploy.md lists no other.
 SERVICE_KEYS = {'name', 'alias'}
-# Job services by alias, and the repository each comes from. A service is named by the tag
-# scripts/airgap/load.sh pushes for the images.txt pin (docs/deploy.md, image roles): the pin itself
-# is a manifest list that load never pushes, so a digest reference would not resolve at a site.
+# Job services by alias, and the repository each comes from. A service is named by the images.txt
+# pin of its image, in digest form under the CI registry path: the site mirrors that digest by a
+# registry-to-registry copy, so a tag is never enough (docs/deploy.md, image roles).
 SERVICE_REPOSITORIES = {'qdrant': 'qdrant/qdrant', 'openobserve': 'openobserve/openobserve'}
 SERVICE_JOBS = {'sim': {'qdrant'}, 'gate-l1': {'qdrant'}, 'load': {'qdrant'},
                 'agent-probes': {'qdrant', 'openobserve'}}
+
+
+def image_pins(images_text=None):
+    """images.txt, the one owner of each image's digest: repository path -> pinned digest."""
+    images_text = (ROOT / 'images.txt').read_text() if images_text is None else images_text
+    return {line.split()[0].split('/', 1)[1].rsplit(':', 1)[0]: line.split()[1]
+            for line in images_text.splitlines() if line.strip() and not line.startswith('#')}
+
+
+IMAGE_PINS = image_pins()
+
+
+def service_reference(repository, pins=None):
+    """The only name a job may give the service image of `repository`."""
+    return '${CI_APPROVED_REGISTRY}/' + repository + '@' + (IMAGE_PINS if pins is None else pins)[repository]
+
+
 # The jobs whose pytest a project variable could narrow, and the step each refuses it before.
 # The condition is the one scripts/unit_evidence.py requires of GitHub's unit producer.
 AMBIENT_REFUSAL = 'if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then'
@@ -246,16 +263,6 @@ def image_references(doc):
         for index, service in enumerate(job.get('services', [])):
             refs[f'{name} service {index}'] = service if isinstance(service, str) else service['name']
     return refs
-
-
-def loaded_images(load_text=None, images_text=None):
-    """The `path:tag` references scripts/airgap/load.sh pushes whose name images.txt pins."""
-    load_text = (ROOT / 'scripts/airgap/load.sh').read_text() if load_text is None else load_text
-    images_text = (ROOT / 'images.txt').read_text() if images_text is None else images_text
-    pushed = set(re.findall(r'(?m)^\s*load \S+ "\$INTERNAL_REGISTRY/([\w./-]+:[\w.-]+)" \w+$', load_text))
-    pinned = {line.split()[0].split('/', 1)[1] for line in images_text.splitlines()
-              if line.strip() and not line.startswith('#')}
-    return pushed & pinned
 
 
 def selection_of(command):
@@ -560,10 +567,9 @@ def hash_opt_in_violations(doc):
     return found
 
 
-def service_violations(doc):
-    """Every job service is an image, by the tag, that the load procedure pushes for an images.txt pin."""
+def service_violations(doc, pins=None):
+    """Every job service is the images.txt pin of its image, in digest form under the CI registry path."""
     found = []
-    loaded = loaded_images()
     for name, job in jobs(doc).items():
         aliases = []
         for service in job.get('services', []):
@@ -571,11 +577,10 @@ def service_violations(doc):
             if not isinstance(service, dict) or set(service) != SERVICE_KEYS:
                 found.append(f'{name}: a service may carry only {sorted(SERVICE_KEYS)} (GitLab 17.0 audit)')
                 continue
-            registry, _, reference = str(service['name']).partition('/')
-            if registry != '${CI_APPROVED_REGISTRY}' or reference not in loaded \
-                    or reference.rsplit(':', 1)[0] != SERVICE_REPOSITORIES.get(service['alias']):
-                found.append(f'{name}: service {service["alias"]} is not the image and tag '
-                             'scripts/airgap/load.sh pushes for its images.txt pin')
+            repository = SERVICE_REPOSITORIES.get(service['alias'])
+            if repository is None or service['name'] != service_reference(repository, pins):
+                found.append(f'{name}: service {service["alias"]} is not the images.txt pin of its image in '
+                             'digest form under CI_APPROVED_REGISTRY (a tag is never enough)')
         if sorted(map(str, aliases)) != sorted(SERVICE_JOBS.get(name, ())):
             found.append(f'{name}: its services must be exactly {sorted(SERVICE_JOBS.get(name, ()))}')
     return found
@@ -926,10 +931,10 @@ def set_unit_line(doc, line):
     doc['test']['script'][doc['test']['script'].index(UNIT_LINE)] = line
 
 
-# The images.txt pin of each service repository: a manifest list, which scripts/airgap/load.sh never pushes.
-IMAGE_PINS = {line.split()[0].split('/', 1)[1].rsplit(':', 1)[0]: line.split()[1]
-              for line in (ROOT / 'images.txt').read_text().splitlines()
-              if line.strip() and not line.startswith('#')}
+# The tags scripts/airgap/load.sh pushes for the two service images: true names of the runtime
+# images, never of a job service.
+QDRANT_TAG = '${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged'
+OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'
 NEGATIVE_CONTROLS = {
     'allow_failure on unit lane': lambda d: d['test'].update(allow_failure=True),
     'allow_failure on the child trigger': lambda d: d['lanes'].update(allow_failure=True),
@@ -956,15 +961,21 @@ NEGATIVE_CONTROLS = {
     'ruff scope shrunk': lambda d: d['lint']['script'].__setitem__(0, 'ruff check src tests'),
     'sim narrowed beyond docker-only': lambda d: extend(d['sim'], 'python -m pytest ',
                                                          ' --ignore=tests/test_mcp_sim.py'),
-    'sim service not the tag load.sh pushes': lambda d: d['sim']['services'][0].update(
+    'sim service by latest': lambda d: d['sim']['services'][0].update(
         name='${CI_APPROVED_REGISTRY}/qdrant/qdrant:latest'),
-    'sim service by the images.txt digest, which load.sh never pushes': lambda d: d['sim']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant@' + IMAGE_PINS['qdrant/qdrant']),
-    'gate-l1 service is another image load.sh pushes': lambda d: d['gate-l1']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'),
+    'sim service by the tag the load pushes': lambda d: d['sim']['services'][0].update(name=QDRANT_TAG),
+    'sim service by tag and digest': lambda d: d['sim']['services'][0].update(
+        name=QDRANT_TAG + '@' + IMAGE_PINS['qdrant/qdrant']),
+    'sim service by a digest images.txt does not pin': lambda d: d['sim']['services'][0].update(
+        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:' + '0' * 64),
+    'gate-l1 service by the tag the load pushes': lambda d: d['gate-l1']['services'][0].update(name=QDRANT_TAG),
+    'gate-l1 service is the pin of another image': lambda d: d['gate-l1']['services'][0].update(
+        name=service_reference('openobserve/openobserve')),
+    'gate-l1 service under the pin of another image': lambda d: d['gate-l1']['services'][0].update(
+        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant@' + IMAGE_PINS['openobserve/openobserve']),
     'gate-l1 service removed': lambda d: d['gate-l1'].pop('services'),
     'sim with a second, unreviewed service': lambda d: d['sim']['services'].append(
-        {'name': '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2', 'alias': 'openobserve'}),
+        {'name': service_reference('openobserve/openobserve'), 'alias': 'openobserve'}),
     'retry on the load job': lambda d: d['load'].update(retry=2),
     'retry on the agent-probes job, on failures only': lambda d: d['agent-probes'].update(
         retry={'max': 1, 'when': 'script_failure'}),
@@ -1095,8 +1106,7 @@ NEGATIVE_CONTROLS = {
     'load tier knob lowered in the script': lambda d: d['load']['script'].insert(
         0, 'export LOAD_STREAMS=1'),
     'load without the Qdrant service address': lambda d: d['load']['variables'].pop('QDRANT_SIM_URL'),
-    'load service not the tag load.sh pushes': lambda d: d['load']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant:latest'),
+    'load service by the tag the load pushes': lambda d: d['load']['services'][0].update(name=QDRANT_TAG),
     'load opts into hash mode for the job': lambda d: d['load']['variables'].update(ALLOW_HASH_MODE='true'),
     'load outside the kit environment': lambda d: d['load'].update(extends='.gate-pipeline'),
     'load tools not from the kit': lambda d: d['load']['script'].remove(KIT_TOOLS),
@@ -1116,19 +1126,20 @@ NEGATIVE_CONTROLS = {
     'agent-probes doctor on the unit profile': lambda d: replace(
         d['agent-probes'], 'python scripts/agent_doctor.py', 'python scripts/agent_doctor.py --python "$(command -v python)"'),
     'agent-probes without the OpenObserve service': lambda d: d['agent-probes']['services'].pop(),
-    'agent-probes OpenObserve by the images.txt digest, which load.sh never pushes': lambda d: d['agent-probes'][
-        'services'][1].update(name='${CI_APPROVED_REGISTRY}/openobserve/openobserve@'
-                              + IMAGE_PINS['openobserve/openobserve']),
-    'agent-probes OpenObserve by a tag load.sh does not push': lambda d: d['agent-probes']['services'][1].update(
-        name='${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.3'),
+    'agent-probes OpenObserve by the tag the load pushes': lambda d: d['agent-probes']['services'][1].update(
+        name=OPENOBSERVE_TAG),
+    'agent-probes OpenObserve by tag and digest': lambda d: d['agent-probes']['services'][1].update(
+        name=OPENOBSERVE_TAG + '@' + IMAGE_PINS['openobserve/openobserve']),
     'agent-probes OpenObserve by latest': lambda d: d['agent-probes']['services'][1].update(
         name='${CI_APPROVED_REGISTRY}/openobserve/openobserve:latest'),
-    'agent-probes OpenObserve from a path load.sh does not push': lambda d: d['agent-probes']['services'][1].update(
-        name='${CI_APPROVED_REGISTRY}/library/openobserve:v1.1.2'),
-    'agent-probes OpenObserve is another image load.sh pushes': lambda d: d['agent-probes']['services'][1].update(
-        name='${CI_APPROVED_REGISTRY}/otel/opentelemetry-collector-contrib:0.160.0'),
+    'agent-probes OpenObserve by a digest images.txt does not pin': lambda d: d['agent-probes']['services'][
+        1].update(name='${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:' + '0' * 64),
+    'agent-probes OpenObserve from another repository path': lambda d: d['agent-probes']['services'][1].update(
+        name='${CI_APPROVED_REGISTRY}/library/openobserve@' + IMAGE_PINS['openobserve/openobserve']),
+    'agent-probes OpenObserve is the pin of another image': lambda d: d['agent-probes']['services'][1].update(
+        name=service_reference('otel/opentelemetry-collector-contrib')),
     'agent-probes OpenObserve outside the approved registry': lambda d: d['agent-probes']['services'][1].update(
-        name='openobserve/openobserve:v1.1.2'),
+        name='openobserve/openobserve@' + IMAGE_PINS['openobserve/openobserve']),
     'agent-probes gate without the collection comparison': lambda d: replace(
         d['agent-probes'], 'python scripts/check_junit_clean.py',
         'python scripts/check_junit_clean.py --witnesses=agent_probes agent-probes-junit.xml'),
@@ -1146,8 +1157,8 @@ NEGATIVE_CONTROLS = {
         'agent-probes-junit.xml'),
     'agent-probes OpenObserve from the GitLab registry': lambda d: d['agent-probes']['services'][1].update(
         name=d['agent-probes']['services'][1]['name'].replace('CI_APPROVED_REGISTRY', 'CI_REGISTRY')),
-    'agent-probes Qdrant service not the tag load.sh pushes': lambda d: d['agent-probes']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant:latest'),
+    'agent-probes Qdrant service by the tag the load pushes': lambda d: d['agent-probes']['services'][0].update(
+        name=QDRANT_TAG),
     'agent-probes not pointed at the OpenObserve service': lambda d: d['agent-probes']['variables'].pop(
         'OPENOBSERVE_PROBE_URL'),
     'agent-probes not pointed at the Qdrant service': lambda d: d['agent-probes']['variables'].pop('QDRANT_SIM_URL'),
@@ -1555,11 +1566,13 @@ def test_a_partial_run_names_the_tests_it_left_out(tmp_path):
 
 
 @pytest.mark.parametrize('ambient', [{}, {'PYTEST_ADDOPTS': '-k search --junitxml=report.xml'},
-                                     {'PYTEST_PLUGINS': 'no_such_plugin_module'}])
+                                     {'PYTEST_PLUGINS': 'no_such_plugin_module'},
+                                     {'FORCE_COLOR': '1', 'PY_COLORS': '1'}])
 def test_the_gate_collection_takes_no_ambient_option_and_never_rewrites_the_report(tmp_path, ambient):
     # In the load job PYTEST_ADDOPTS still names the report when the gate runs: a collection that
     # inherited it would replace the report with an empty one, and one narrowed by it would agree
-    # with a narrowed run.
+    # with a narrowed run. Forced colour (a project, group or runner variable) would colour the
+    # lines the gate parses: the collection asks for none, so a whole report still passes.
     whole, narrowed = junit_report(WHOLE_RUN['load']), junit_report(WHOLE_RUN['load'][:1])
     proc = gate(tmp_path, whole, '--selection=-m integration tests/test_load_tier.py', **ambient)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -2145,8 +2158,11 @@ def test_job_and_service_images_come_only_from_the_operator_set_registry():
     services = {k: v for k, v in references.items() if 'service' in k}
     assert set(services) == {'sim service 0', 'gate-l1 service 0', 'load service 0', 'agent-probes service 0',
                              'agent-probes service 1'}
-    assert services.pop('agent-probes service 1') == '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'
-    assert set(services.values()) == {'${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged'}
+    openobserve = services.pop('agent-probes service 1')
+    assert re.fullmatch(r'\$\{CI_APPROVED_REGISTRY\}/openobserve/openobserve@sha256:[0-9a-f]{64}', openobserve)
+    assert openobserve.rsplit('@', 1)[1] in (ROOT / 'images.txt').read_text()
+    for ref in services.values():
+        assert ref.startswith('${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:')
     text = (ROOT / '.gitlab-ci.yml').read_text()
     code = '\n'.join(l for l in text.splitlines() if not l.lstrip().startswith('#'))
     assert 'CI_REGISTRY' not in code
@@ -2154,36 +2170,49 @@ def test_job_and_service_images_come_only_from_the_operator_set_registry():
     assert not re.search(r'https?://(?!qdrant:6333|openobserve:5080)|\.(internal|local|corp)\b|glpat-', text)
 
 
-def test_every_job_service_is_an_image_and_tag_the_load_procedure_pushes():
-    # A site has, after the documented load, exactly what load.sh pushes: one platform image per
-    # tag, and load refuses a registry image that is not a single-image manifest. The images.txt
-    # pins are manifest lists (images.txt says so for OpenObserve; for Qdrant the release MANIFEST
-    # records a qdrant_digest that differs from the pin, docs/deploy.md#bundle-image-format), so
-    # no job may name a service by an images.txt digest. Only the load side is asserted here.
-    load = (ROOT / 'scripts/airgap/load.sh').read_text()
+def test_every_job_service_is_the_images_txt_pin_in_digest_form():
+    # The image-role contract (docs/deploy.md): a job service is the images.txt manifest digest of
+    # its image, which the site mirrors registry to registry into the CI path. The load procedure
+    # pushes one platform image per tag and never that digest, so a tag names the runtime image
+    # and is refused as a service reference.
     images = (ROOT / 'images.txt').read_text()
-    assert 'is not a single-image manifest' in load
-    pushed = loaded_images()
-    assert {'qdrant/qdrant:v1.19.2-unprivileged', 'openobserve/openobserve:v1.1.2'} <= pushed
-    # A second reading of load.sh, from the destinations its dry run prints.
-    dry = set(re.findall(r'\[dryrun\] skopeo copy \S+ docker://\$INTERNAL_REGISTRY/([\w./-]+:[\w.-]+)"', load))
-    assert pushed <= dry
-    named = {ref.split('/', 1)[1] for label, ref in image_references(GITLAB).items() if 'service' in label}
-    assert named == {'qdrant/qdrant:v1.19.2-unprivileged', 'openobserve/openobserve:v1.1.2'} and named <= pushed
+    expected = {}
+    # A second reading of images.txt, by its lines, independent of image_pins.
+    for repository, tag in (('qdrant/qdrant', 'v1.19.2-unprivileged'), ('openobserve/openobserve', 'v1.1.2')):
+        (digest,) = re.findall(rf'(?m)^docker\.io/{re.escape(repository)}:{re.escape(tag)}\s+(sha256:[0-9a-f]{{64}})$',
+                               images)
+        expected[repository] = '${CI_APPROVED_REGISTRY}/' + repository + '@' + digest
+        assert service_reference(repository) == expected[repository]
+    named = {label: ref for label, ref in image_references(GITLAB).items() if 'service' in label}
+    assert named == {**{f'{job} service 0': expected['qdrant/qdrant'] for job in SERVICE_JOBS},
+                     'agent-probes service 1': expected['openobserve/openobserve']}
     assert service_violations(GITLAB) == []
-    # A tag load.sh would push for a pin images.txt does not hold is not a service image either.
-    assert 'openobserve/openobserve:v1.1.2' not in loaded_images(images_text=images.replace(
-        'openobserve/openobserve:v1.1.2', 'openobserve/openobserve:v1.1.3'))
-    assert 'openobserve/openobserve:v1.1.2' not in loaded_images(load_text=load.replace(
-        'openobserve/openobserve:v1.1.2"', 'openobserve/openobserve:v1.1.3"'))
-    # The owner document names the same two references, their readers and the site step.
+    # images.txt owns the digest: when a pin moves, every reference to the old one is refused.
+    stale = 'sha256:' + 'f' * 64
+    moved = image_pins(images.replace(IMAGE_PINS['openobserve/openobserve'], stale))
+    assert [v.split(':')[0] for v in service_violations(GITLAB, moved)] == ['agent-probes']
+    moved = image_pins(images.replace(IMAGE_PINS['qdrant/qdrant'], stale))
+    assert sorted(v.split(':')[0] for v in service_violations(GITLAB, moved)) == sorted(SERVICE_JOBS)
+    # The load procedure pushes both images by tag, one platform image each, never by a digest.
+    load = (ROOT / 'scripts/airgap/load.sh').read_text()
+    assert 'is not a single-image manifest' in load
+    for repository in expected:
+        assert re.search(rf'(?m)^\s*load \S+ "\$INTERNAL_REGISTRY/{re.escape(repository)}:[\w.-]+" \w+$', load)
+        assert f'{repository}@' not in load
+    # The owner document names both images in that form, their readers and the mirror step.
     deploy = (ROOT / 'docs/deploy.md').read_text()
     row = next(line for line in deploy.splitlines() if line.startswith('| CI job services |'))
-    for reference in sorted(named):
-        assert f'`{reference}`' in row
+    for repository in expected:
+        assert f'`{repository}@sha256:<images.txt digest>`' in row
     for job in SERVICE_JOBS:
         assert f'`{job}`' in row, job
-    assert 'allowed_services' in deploy and 'pull-only robot' in deploy
+    assert 'so a tag is never enough' in row and 'registry-to-registry copy that preserves the digest' in row
+    step = ' '.join(deploy[deploy.index(row) + len(row):].split('\n\n')[1].split())
+    assert 'The load procedure does not put these digests in the registry; the CI services come from the mirror ' \
+           'step.' in step
+    for phrase in ('For each of the two images', '`skopeo inspect` against the `images.txt` digest',
+                   'CI pull-only robot', '`allowed_services`'):
+        assert phrase in step, phrase
 
 
 def test_documented_quay_roles_match_the_image_paths_load_sh_pushes():

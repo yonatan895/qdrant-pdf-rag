@@ -39,13 +39,15 @@ def junit_key(nodeid: str) -> tuple[str, str]:
 
 
 def collected(selection: str) -> Counter[tuple[str, str]]:
-    """What `selection` collects, read from a fresh pytest that inherits no ambient option."""
+    """What `selection` collects, read from a fresh pytest that inherits no ambient option.
+
+    Its output is parsed, so it is never coloured, whatever FORCE_COLOR or PY_COLORS say."""
     if not shlex.split(selection):
         raise ValueError('no selection')
     env = {key: value for key, value in os.environ.items() if key not in AMBIENT}
     proc = subprocess.run(
         [sys.executable, '-m', 'pytest', '-o', 'addopts=', '-p', 'no:cacheprovider', '--collect-only', '-q',
-         '--disable-warnings', *shlex.split(selection)],
+         '--disable-warnings', '--color=no', *shlex.split(selection)],
         cwd=ROOT, env=env, capture_output=True, text=True, check=False)
     listed = proc.stdout.split('\n\n', 1)[0].splitlines()
     total = re.search(r'(?m)^(\d+)(?:/\d+)? tests? collected\b', proc.stdout)

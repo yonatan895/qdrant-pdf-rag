@@ -505,11 +505,12 @@ After `IMPORT READY`:
      rework or retire". A rework is a new gap patch. A note that the release
      made the patch's change to a path is a comment only.
    - **Job services (proposed, pending the maintainer).** When the release
-     adds or changes a job service image (`$R/release-notes.diff` says so),
-     do its site step in [deploy](../deploy.md#quay-image-roles) before the
-     push: the image and tag `load.sh` pushed is under the CI registry
-     path, the CI pull-only robot can read it, and the runner's
-     `allowed_services` covers it.
+     adds or changes a job service image (a `services` reference in
+     `.gitlab-ci.yml` differs from the previous release's), do its mirror
+     step in [deploy](../deploy.md#quay-image-roles) before the push: its
+     `images.txt` digest is under the CI registry path by a
+     registry-to-registry copy that preserves it, the CI pull-only robot can
+     read it, and the runner's `allowed_services` covers it.
 2. Push the branch with the command the script printed
    (`git -C "$FORK" push origin "import/$SHA"`).
    **Proposed, pending the maintainer:** let the branch pipeline of that

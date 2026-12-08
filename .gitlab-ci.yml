@@ -6,10 +6,8 @@
 # Intentional differences from GitHub: 4 unit shards (not 8), lane selection for
 # branch pipelines, the `gate`/`wip` runner tags, the dev kit image with Task and
 # Helm used in place, no Docker-driven sim tests, Qdrant and OpenObserve as job
-# services where GitHub starts containers (named by the tag scripts/airgap/load.sh
-# pushes, never by a digest: docs/deploy.md#quay-image-roles), no retry, and
-# hygiene on markdown-only changes. Each timeout is at most GitHub's scaled by the
-# parallelism GitLab lacks.
+# services where GitHub starts containers, no retry, and hygiene on markdown-only
+# changes. Each timeout is at most GitHub's scaled by the parallelism GitLab lacks.
 # Job scripts run under bash (errexit, pipefail) and the kit's sh is bash in POSIX
 # mode, where GitHub's is dash; the parity test runs the steps under both.
 #
@@ -216,14 +214,14 @@ hazards:
     when: always
     paths: [dist/critical-hazards/]
 
-# Qdrant runs as a job service, the image and tag load.sh pushes; the excluded Docker-driven
-# tests need a local Docker daemon this runner does not provide.
+# The Qdrant digest runs as a mirrored service; the excluded Docker-driven tests need a
+# local Docker daemon this runner does not provide.
 sim:
   timeout: 40m
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
       alias: qdrant
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
@@ -250,7 +248,7 @@ gate-l1:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
       alias: qdrant
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
@@ -287,7 +285,7 @@ load:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
       alias: qdrant
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
@@ -324,9 +322,9 @@ agent-probes:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
       alias: qdrant
-    - name: ${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2
+    - name: ${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
       alias: openobserve
   variables:
     ALLOW_HASH_MODE: "true"
