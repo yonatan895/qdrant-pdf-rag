@@ -1427,6 +1427,11 @@ WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 omission). Errors log error types server-side only. **Never query text,
 prompts, evidence, responses, headers, exception bodies, or secrets, and no
 document identifiers on spans** — the JSON-log rule is unchanged by tracing.
+At start the agent logs one `settings_away_from_default` line: every Setting
+that differs from its default, by environment name (`Settings.away_from_default`).
+A number, a boolean and a word of a closed choice are shown as `NAME=value`; any
+other Setting (a text, a URL, a path, a secret) is named without its value. A pod
+with no variable of its own logs an empty list.
 `configure_logging` also takes over uvicorn's `uvicorn`, `uvicorn.error` and
 `uvicorn.access` loggers, so the agent, the feedback service and
 both MCP HTTP transports (`python -m mainframe_rag.mcp` and

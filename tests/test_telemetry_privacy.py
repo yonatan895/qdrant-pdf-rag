@@ -1023,3 +1023,32 @@ def test_the_start_up_list_reads_the_pods_own_variables(monkeypatch):
     assert type(plain)(_env_file=None).away_from_default() == [
         "QDRANT_API_KEY", "EMBED_TIMEOUT_S=45.5", "LLM_BASE_URL", "ANSWER_HIT_LIMIT=24",
         "CHAT_STREAM_PROGRESS_ENABLED=true", "LLM_TOKEN_COUNT_SOURCE=estimate"]
+
+
+def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_text(
+    monkeypatch, servable_representation_gate,
+):
+    """The start-up line through the real lifespan and the JSON formatter: a secret and a
+    model name the pod was given are named, a number is shown, and no log line of the start
+    carries their text."""
+    lines: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            lines.append(JsonFormatter().format(record))
+
+    keep = Keep()
+    logging.getLogger("agent").addHandler(keep)  # configure_logging replaces the root's handlers
+    try:
+        with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "", "QDRANT_API_KEY": CANARY_HEADER,
+            "LLM_MODEL_REASONING": CANARY_DOC, "ANSWER_HIT_LIMIT": "24",
+        }):
+            held = app_mod.settings.away_from_default()
+    finally:
+        logging.getLogger("agent").removeHandler(keep)
+    started = [json.loads(line) for line in lines if "settings_away_from_default" in line]
+    assert len(started) == 1 and started[0]["settings"] == held
+    assert {"QDRANT_API_KEY", "LLM_MODEL_REASONING", "ANSWER_HIT_LIMIT=24"} <= set(held)
+    blob = "\n".join(lines)
+    assert lines and not any(canary in blob for canary in CANARIES)
