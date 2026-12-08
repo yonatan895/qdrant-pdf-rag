@@ -204,7 +204,7 @@ fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
 # The Splunk gateway is waited for after the docs platform: it serves only once its start-up backend check
 # passes (startup probe 300 s) and may restart on a first enable until the site config is right.
-if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs splunk_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout=330s; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-splunk-gateway --tail=20 2>/dev/null || true
@@ -213,7 +213,7 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
     verify_running_images splunk_gateway
 fi
 # The GitLab gateway likewise: it serves only once its start-up token scope check passes.
-if [ "$GITLAB_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-gitlab-gateway --timeout=330s; then
         echo "==> Diagnostic: GitLab gateway start-up (the gitlab_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-gitlab-gateway --tail=20 2>/dev/null || true
@@ -223,7 +223,7 @@ if [ "$GITLAB_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
 fi
 # The z/OS bridge connects per call, never at start: not Ready is a pod or config
 # fault (a refused setting exits 2 with a fixed line).
-if [ "$ZOS_READ_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=180s; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-mcp-ftp --tail=20 2>/dev/null || true
