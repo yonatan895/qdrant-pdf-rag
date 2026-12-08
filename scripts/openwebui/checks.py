@@ -738,7 +738,8 @@ def check_restored(later: list[str], after: list[str]) -> Verdict:
 
 RATING_ACTION = "mainframe_rag_rating"  # provision_pipe.py ACTION_ID (with ratings on)
 TEAM_TOOL_ID = "server:mcp:splunk"  # the chart's TOOL_SERVER_CONNECTIONS entry (info.id splunk)
-TEAM_MODEL_PREFIX = "team."  # OPENAI_API_CONFIGS prefix_id
+TEAM_MODEL_PREFIX = "team."  # OPENAI_API_CONFIGS prefix_id with one gateway on; several render team-<gateway>.
+TOOL_SERVER_PREFIX = "server:mcp:"  # every chart tool-server entry (TOOL_SERVER_CONNECTIONS, type mcp)
 
 
 def check_gateway_start(log_text: str, ready: bool, templates: int) -> Verdict:
@@ -781,18 +782,29 @@ def check_team_model_admin_only(team_user_models: list[dict], admin_models: list
               team_user_sees=team_model in _ids(team_user_models))
 
 
+def _builtin_tools_on(model: dict) -> bool:
+    """Whether a browser turn of this model carries Open WebUI's built-in tools: v0.13.4 reads the row's
+    `meta.capabilities.builtin_tools` and an absent key is on (utils/middleware.py). Off is `false` only."""
+    capabilities = ((model.get("info") or {}).get("meta") or {}).get("capabilities") or {}
+    return capabilities.get("builtin_tools", True) is not False
+
+
 def check_team_model_row(status: int, row: dict | None, group_id: str) -> Verdict:
     """The admin step (docs/deploy.md step 9) as stored: an override row of the connection model itself
-    (no base model), the Splunk tool, native function calling, read for the team group only."""
+    (no base model), the Splunk tool, native function calling, Open WebUI's built-in tools off, read
+    for the team group only."""
     row = row or {}
     grants = sorted((g.get("principal_type"), g.get("principal_id"), g.get("permission"))
                     for g in row.get("access_grants") or [])
+    builtin_tools = _builtin_tools_on({"info": row})
     ok = (bool(group_id) and status == 200 and row.get("base_model_id") is None
           and _tool_ids({"info": row}) == [TEAM_TOOL_ID]
           and (row.get("params") or {}).get("function_calling") == "native"
+          and not builtin_tools
           and grants == [("group", group_id, "read")])
     return _v("team-model-row", ok, status=status, base_model=row.get("base_model_id"), tools=_tool_ids({"info": row}),
-              function_calling=(row.get("params") or {}).get("function_calling"), grants=len(grants))
+              function_calling=(row.get("params") or {}).get("function_calling"), builtin_tools=builtin_tools,
+              grants=len(grants))
 
 
 def check_t4_models(team_user_models: list[dict], docs_user_models: list[dict], team_model: str,
@@ -807,6 +819,30 @@ def check_t4_models(team_user_models: list[dict], docs_user_models: list[dict], 
           and _tool_ids(team_entry) == [TEAM_TOOL_ID] and not docs_with_tools)
     return _v("t4-models", ok, team_user_models=team_ids, docs_user_models=docs_ids,
               team_model_tools=_tool_ids(team_entry), docs_models_with_tools=docs_with_tools)
+
+
+def check_team_models_one_tool_set(admin_models: list[dict], team_models: list[str]) -> Verdict:
+    """One Team model per tool set (ADR-0010 TD1, ADR-0011 D4; docs/deploy.md step 9) in an admin's
+    /api/models, which lists every model: each expected Team model is there, and no model at all
+    carries more than one tool server. This reads what the admin step stored, the tools a chat
+    starts with; v0.13.4 takes a chat's tool ids from the request, so it is not a lock."""
+    several = sorted(str(m.get("id")) for m in admin_models
+                     if len({t for t in _tool_ids(m) if str(t).startswith(TOOL_SERVER_PREFIX)}) > 1)
+    missing = sorted(set(team_models) - set(_ids(admin_models)))
+    return _v("team-model-one-tool-set", bool(team_models) and not missing and not several,
+              models_with_several_tool_servers=several, team_models_missing=missing)
+
+
+def check_team_models_builtin_tools_off(admin_models: list[dict], team_models: list[str]) -> Verdict:
+    """Open WebUI's built-in tools are off on every Team model (docs/deploy.md step 9) in an admin's
+    /api/models: each expected Team model is there with `capabilities.builtin_tools` false. On, which
+    is the default, a browser turn also carries Open WebUI's own tools, the readers of the user's
+    other chats among them. This reads the applied row; no lane turn is a browser turn."""
+    listed = {str(m.get("id")): m for m in admin_models}
+    missing = sorted(set(team_models) - set(listed))
+    on = sorted(m for m in set(team_models) & set(listed) if _builtin_tools_on(listed[m]))
+    return _v("team-model-builtin-tools-off", bool(team_models) and not missing and not on,
+              team_models_with_builtin_tools=on, team_models_missing=missing)
 
 
 def check_t4_tools(team_status: int, team_tools: list[dict], docs_status: int, docs_tools: list[dict]) -> Verdict:

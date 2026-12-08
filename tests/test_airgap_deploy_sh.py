@@ -3559,6 +3559,8 @@ SPLUNK_OBJECTS = [
 
 
 def _splunk_env(tree, *, auth=None, **env):
+    """An enabled bearer-mode Splunk gateway with every sign-in and admin role approved (the
+    bearer-mode guard's first form; the fixture sets no team group)."""
     root = tree[0]
     config = root / "site-splunk-gateway.json"
     doc = {"gateway": "splunk", "backend": {
@@ -3574,7 +3576,8 @@ def _splunk_env(tree, *, auth=None, **env):
         "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_CA_FILE": str(ca),
         "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
         "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1",
-        "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER), **env,
+        "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER),
+        "SPLUNK_GATEWAY_APPROVED_ROLES": "staff,docs-admins", **env,
     }
     return tuple(selected.items())
 
@@ -3783,6 +3786,120 @@ def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree,
         assert f"pod {name}-0 container {container} runs {other}, expected {agent}" in r.stderr
 
 
+# The Splunk gateway's bearer-mode guard (ADR-0015 D7: the deployment guards of ADR-0014 D4 applied
+# to this gateway): the GitLab gateway's rule and message family, with this gateway's own list.
+_SPLUNK_GUARD_B = ("SPLUNK_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
+                   "listed in SPLUNK_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
+                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0015 D7, ADR-0014 D4 guard (b)); role names are not "
+                   "shown. Approve the roles after the premise review, or keep SPLUNK_GATEWAY_ENABLED=false")
+SPLUNK_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+# People outside the team sign in, and an admin role is not a team role.
+_SPLUNK_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_SPLUNK_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+_MUTATING_VERBS = ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
+                   "annotate", "label", "scale", "rollout", "set")
+
+
+def _assert_nothing_changed(tree):
+    log = _helm_log(tree).split()
+    for verb in _MUTATING_VERBS:
+        assert verb not in log, verb
+    for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml"):
+        assert not (tree[0] / "dist" / name).exists(), name
+
+
+@pytest.mark.parametrize("env", [
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    _SPLUNK_WIDER_SIGN_IN,
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": "staff"},
+    {"OPENWEBUI_OIDC_ALLOWED_ROLES": "staff,zq-contractors"},
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins"},
+], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-sign-in-role",
+        "approved-for-the-gitlab-gateway-only"])
+def test_splunk_bearer_mode_without_approved_roles_or_the_team_group_fails_before_any_mutation(tree, env):
+    """In bearer mode people outside the team must not reach the tool: refused before the release
+    changes, naming the key an operator adds and no role."""
+    r = _splunk_deploy(tree, **env)
+    assert r.returncode != 0
+    assert _SPLUNK_GUARD_B in r.stderr
+    for role in ("staff", "docs-admins", "zq-"):
+        assert role not in r.stderr
+    _assert_nothing_changed(tree)
+
+
+@pytest.mark.parametrize("env", [
+    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
+    {**_SPLUNK_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+     "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
+        "sign-in-role-approved-admin-role-not", "second-admin-role-not-approved",
+        "approved-for-the-gitlab-gateway-only"])
+def test_splunk_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
+        tree, env):
+    """With the team group set, an Open WebUI admin still reaches the tool without a grant:
+    refused before the release changes, showing no role and no group id."""
+    r = _splunk_deploy(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **env)
+    assert r.returncode != 0
+    assert _SPLUNK_GUARD_B in r.stderr
+    for shown in ("staff", "docs-admins", "zq-", SPLUNK_TEAM_GROUP, SPLUNK_TEAM_GROUP[:8]):
+        assert shown not in r.stderr
+    _assert_nothing_changed(tree)
+
+
+def test_a_splunk_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
+    """Lifecycle: after an accepted deploy, the refused one leaves the release and its files
+    alone, and the next ordinary deploy with the admin role approved upgrades again."""
+    chosen = {"TEAM_TOOLS_GROUP_ID": SPLUNK_TEAM_GROUP}
+    first = _splunk_deploy(tree, **chosen, **_SPLUNK_TEAM_ADMINS, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert first.returncode == 0, first.stderr
+    upgrades = _helm_log(tree).split().count("upgrade")
+    assert upgrades
+    files = {name: (tree[0] / "dist" / name).read_bytes()
+             for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml")}
+    refused = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert refused.returncode != 0 and _SPLUNK_GUARD_B in refused.stderr
+    assert _helm_log(tree).split().count("upgrade") == upgrades
+    for name, content in files.items():
+        assert (tree[0] / "dist" / name).read_bytes() == content, name
+    again = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-it-admins")
+    assert again.returncode == 0, again.stderr
+    assert _helm_log(tree).split().count("upgrade") > upgrades
+
+
+def test_splunk_bearer_mode_deploys_under_each_form_of_the_guard(tree):
+    """Second form: the team group is the only grant and every admin role is approved, whoever
+    signs in. First form: only approved team roles sign in, and without a group the tool server
+    stays admin-only."""
+    def tool_server_grants():
+        docs = [d for d in yaml.safe_load_all((tree[0] / "dist" / "agent-rendered.yaml").read_text()) if d]
+        (owui,) = [d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-openwebui")]
+        env = {e["name"]: e for c in owui["spec"]["template"]["spec"]["containers"] if c["name"] == "openwebui"
+               for e in c["env"]}
+        return {c["info"]["id"]: c["config"]["access_grants"]
+                for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
+
+    group = _splunk_deploy(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **_SPLUNK_TEAM_ADMINS,
+                           SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert group.returncode == 0, group.stderr
+    assert tool_server_grants() == {"splunk": [
+        {"principal_type": "group", "principal_id": SPLUNK_TEAM_GROUP, "permission": "read"}]}
+    roles = _splunk_deploy(tree, SPLUNK_GATEWAY_APPROVED_ROLES="docs-admins,staff")
+    assert roles.returncode == 0, roles.stderr
+    assert tool_server_grants() == {"splunk": []}
+
+
+def test_splunk_oidc_mode_deploys_without_approved_roles_or_a_group(tree):
+    r = _splunk_deploy(tree, auth={"allowed_groups": ["splunk-users"]}, SPLUNK_GATEWAY_AUTH_MODE="oidc",
+                       SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="",
+                       SPLUNK_GATEWAY_APPROVED_ROLES="", **_SPLUNK_WIDER_SIGN_IN)
+    assert r.returncode == 0, r.stderr
+    assert "oidc mode" in r.stdout
+
+
 
 # ------------------------------------------- GitLab gateway (ADR-0014)
 
@@ -3800,7 +3917,9 @@ GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
 def _gitlab_env(tree, *, auth=None, splunk=False, **env):
     """An enabled bearer-mode GitLab gateway granted to the team group with the admin role
     approved (ADR-0014 D4 guard (b), second form; the fake cluster answers every bearer-secret
-    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too."""
+    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too. That gateway keeps
+    its own approved list: unless `env` sets it, the list holds every role the test signs in or
+    administers with, so the GitLab gateway's rule is the one that answers."""
     root = tree[0]
     config = root / "site-gitlab-gateway.json"
     doc = {"gateway": "gitlab", "backend": {
@@ -3821,6 +3940,11 @@ def _gitlab_env(tree, *, auth=None, splunk=False, **env):
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
         "GITLAB_GATEWAY_APPROVED_ROLES": "docs-admins", **env,
     })
+    if splunk and "SPLUNK_GATEWAY_APPROVED_ROLES" not in env:
+        in_use = [role for key, stock in (("OPENWEBUI_OIDC_ALLOWED_ROLES", "staff"),
+                                          ("OPENWEBUI_OIDC_ADMIN_ROLES", "docs-admins"))
+                  for role in env.get(key, stock).split(",") if role]
+        selected["SPLUNK_GATEWAY_APPROVED_ROLES"] = ",".join(dict.fromkeys(in_use))
     return tuple(selected.items())
 
 
@@ -3871,6 +3995,53 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     for name in ("deploy/rag-splunk-gateway", "deploy/rag-gitlab-gateway"):
         assert log.index(name) > log.index("upgrade"), name
     _assert_bearer_never_shown(tree, r)
+
+
+TEAM_MODELS_NOTICE = (
+    "==> Notice: both team gateways are on, so each tool set has its own Team model: "
+    "team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with "
+    "its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see "
+    "model rows, so this line prints every time")
+
+
+def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_one_fixed_line(tree):
+    """Deploy cannot see Open WebUI's model rows, so with both gateways on it names the admin step at
+    every deploy: one fixed line, before any cluster change, whose two ids are the chart's own."""
+    r = _gitlab_deploy(tree, splunk=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
+    assert [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line] == [TEAM_MODELS_NOTICE]
+    assert r.stdout.index("==> GitLab gateway on:") < r.stdout.index(TEAM_MODELS_NOTICE) < r.stdout.index(
+        "==> z/OS reads ")
+    # The ids are the rendered connection entries' prefixes over the reasoning model, nothing else.
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    value = re.search(r"- name: OPENAI_API_CONFIGS\n\s+value: (.+)\n", rendered)
+    assert value, "no OPENAI_API_CONFIGS in the render"
+    configs = json.loads(json.loads(value.group(1)))
+    assert sorted(c["prefix_id"] for c in configs.values()) == ["team-gitlab", "team-splunk"]
+    reasoning = dict(_gitlab_env(tree, splunk=True))["LLM_MODEL_REASONING"]
+    assert reasoning not in TEAM_MODELS_NOTICE
+    for config in configs.values():
+        assert config["model_ids"] == [reasoning]
+        assert f"{config['prefix_id']}.<LLM_MODEL_REASONING>" in TEAM_MODELS_NOTICE
+    assert re.findall(r"team[a-z-]*\.<[A-Z_]+>", TEAM_MODELS_NOTICE) == [
+        "team-splunk.<LLM_MODEL_REASONING>", "team-gitlab.<LLM_MODEL_REASONING>"]
+    # The next ordinary deploy prints it again: nothing records that the step was done.
+    again = _gitlab_deploy(tree, splunk=True)
+    assert again.returncode == 0, again.stderr
+    assert again.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
+
+
+@pytest.mark.parametrize("gateways", ["none", "splunk", "gitlab"])
+def test_one_team_gateway_or_none_prints_no_team_models_line(tree, gateways):
+    """With one gateway the Team model id is the single `team.<model>` as before, and the deploy's
+    output keeps its lines: the both-gateways line is for both gateways only."""
+    r = {"none": lambda: _owui_deploy(tree), "splunk": lambda: _splunk_deploy(tree),
+         "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
+    assert r.returncode == 0, r.stderr
+    assert "both team gateways" not in r.stdout + r.stderr
+    assert "team-splunk." not in r.stdout + r.stderr and "team-gitlab." not in r.stdout + r.stderr
+    assert not [line for line in r.stdout.splitlines() if line.startswith("==> Notice:") and "Team model" in line]
 
 
 def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):

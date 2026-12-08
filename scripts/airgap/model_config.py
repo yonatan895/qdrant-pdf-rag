@@ -456,7 +456,7 @@ SPLUNK_AUTH_MODES = ("oidc", "bearer")
 # LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
 SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
 SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
-# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk on the same Team model.
+# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk with its own Team model.
 GITLAB_GATEWAY_CA_PATH = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
 GITLAB_TOKEN_EXCHANGE_SECRET_ENV = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
 GITLAB_AUTH_MODES = ("oidc", "bearer")
@@ -573,20 +573,49 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
-# ADR-0014 D4 guard (b), repeated by the chart (mainframe-rag.gitlabGatewayEnabled): in bearer mode
-# the gateway knows no user, so who signs in to Open WebUI, who administers it, and the team group's
-# grant are the only controls on who reaches the tools. The diagnostic names keys, never roles or
-# the group id.
-_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
-                   "must be listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in "
-                   "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
-                   "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
-                   "review, or keep GITLAB_GATEWAY_ENABLED=false")
+# ADR-0014 D4 guard (b), which ADR-0015 D7 applies to the Splunk gateway; repeated by the chart
+# (mainframe-rag.teamBearerGuard). In bearer mode a gateway knows no user, so who signs in to Open
+# WebUI, who administers it, and the team group's grant are the only controls on who reaches its
+# tools. One rule and one message family for every team gateway; each gateway has its own approved
+# list, because each list records another premise (ADR-0014 E4, ADR-0015 E1). The diagnostic names
+# keys, never roles or the group id.
+def _bearer_guard_message(gateway: str, decision: str) -> str:
+    return (f"{gateway}_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
+            f"must be listed in {gateway}_GATEWAY_APPROVED_ROLES, and every role in "
+            "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
+            f"({decision}); role names are not shown. Approve the roles after the premise "
+            f"review, or keep {gateway}_GATEWAY_ENABLED=false")
+
+
+_GITLAB_GUARD_B = _bearer_guard_message("GITLAB", "ADR-0014 D4 guard (b)")
+_SPLUNK_GUARD_B = _bearer_guard_message("SPLUNK", "ADR-0015 D7, ADR-0014 D4 guard (b)")
+
+
+def _approved_roles(key: str, values: Mapping[str, str]) -> list[str]:
+    """A gateway's approved team roles, first spelling kept once; the shape is checked whenever set."""
+    raw_roles = values.get(key, "")
+    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
+        raise ValueError(f"{key} must be a comma-separated list of role names")
+    return list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+
+
+def _require_bearer_guard(values: Mapping[str, str], approved: list[str], refusal: str) -> None:
+    """Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
+    tool server and the Team model whatever is granted. Form 2 is the team group's grant
+    (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
+    the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
+    sign-in role is approved too, and no role at all establishes nothing."""
+    team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
+    role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
+        "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+    team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
+    if (not team_group and not team_only) or any(role not in approved for role in team_only):
+        raise ValueError(refusal)
 
 
 def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
     """The chart's `teamTools.gitlab` values, or None while the GitLab gateway is off. The same rules as
-    the Splunk gateway's below, plus the bearer-mode guard (b) refusal; the Team model inputs are shared."""
+    the Splunk gateway's below, the bearer-mode guard (b) refusal included; the Team model inputs are shared."""
     enabled = parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False)
     mode = values.get("GITLAB_GATEWAY_AUTH_MODE", "") or "oidc"
     if mode not in GITLAB_AUTH_MODES:
@@ -599,27 +628,14 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     idp_cidrs = _cidr_list("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("GITLAB_GATEWAY_IDP_EGRESS_PORT", values.get("GITLAB_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "GITLAB_GATEWAY")
-    raw_roles = values.get("GITLAB_GATEWAY_APPROVED_ROLES", "")
-    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
-        raise ValueError("GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names")
-    approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+    approved = _approved_roles("GITLAB_GATEWAY_APPROVED_ROLES", values)
     if not enabled:
         return None
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
-    # Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
-    # tool server and the Team model whatever is granted. Form 2 is the team group's grant
-    # (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
-    # the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
-    # sign-in role is approved too, and no role at all establishes nothing.
     if mode == "bearer":
-        team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
-        role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
-            "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
-        team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
-        if (not team_group and not team_only) or any(role not in approved for role in team_only):
-            raise ValueError(_GITLAB_GUARD_B)
+        _require_bearer_guard(values, approved, _GITLAB_GUARD_B)
     config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
@@ -678,6 +694,7 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     idp_cidrs = _cidr_list("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", values.get("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("SPLUNK_GATEWAY_IDP_EGRESS_PORT", values.get("SPLUNK_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "SPLUNK_GATEWAY")
+    approved = _approved_roles("SPLUNK_GATEWAY_APPROVED_ROLES", values)
     if not enabled:
         gitlab = _gitlab_gateway(values, model_cidrs)
         if gitlab is None:
@@ -686,6 +703,8 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
+    if mode == "bearer":
+        _require_bearer_guard(values, approved, _SPLUNK_GUARD_B)
     config_file = values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("SPLUNK_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
@@ -721,6 +740,8 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "splunkEgress": {"cidrs": splunk_cidrs, "port": splunk_port},
             "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
             "resources": resources,
+            # Written only when set, so a site that names no approved role writes what it did.
+            **({"approvedRoles": approved} if approved else {}),
         },
         **({"gitlab": gitlab} if gitlab is not None else {}),
     }

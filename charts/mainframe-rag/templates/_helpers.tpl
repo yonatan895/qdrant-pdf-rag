@@ -229,6 +229,43 @@ lists the enabled ones as JSON specs that the shared templates range over.
 */}}
 {{- define "mainframe-rag.splunkGatewayConfigPath" -}}/etc/mainframe-rag/splunk-gateway{{- end -}}
 
+{{/*
+The bearer-mode guard of a team gateway: ADR-0014 D4 guard (b), which ADR-0015 D7
+applies to the Splunk gateway. In bearer mode the gateway knows no user. Every admin
+role is an approved team role in both forms, because an Open WebUI admin reaches a tool
+server and the Team model whatever is granted. Either the tool servers are granted to
+the team group (teamTools.groupId), or every sign-in role is an approved team role too
+(the z/OS role guard's rule); without the group, no role at all establishes nothing.
+One rule and one message for every gateway; each gateway has its own approvedRoles,
+because each list records another premise (ADR-0014 E4, ADR-0015 E1).
+Arguments: root (the chart context), gateway (the teamTools key), decision (the record
+the refusal cites). Renders nothing.
+*/}}
+{{- define "mainframe-rag.teamBearerGuard" -}}
+{{- $t := .root.Values.teamTools | default dict -}}
+{{- $s := index $t .gateway | default dict -}}
+{{- $guardB := printf "teamTools.%s.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.%s.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (%s); role names are not shown. Approve the roles after the premise review, or leave the gateway off (%s_GATEWAY_ENABLED=false in airgap.env)" .gateway .gateway .decision (upper .gateway) -}}
+{{- $approved := $s.approvedRoles | default list -}}
+{{- $oidc := .root.Values.openwebui.oidc | default dict -}}
+{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
+{{- if not $t.groupId -}}
+{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
+{{- end -}}
+{{- $checked := 0 -}}
+{{- range $raw := $teamOnly -}}
+{{- $role := trim $raw -}}
+{{- if $role -}}
+{{- $checked = add $checked 1 -}}
+{{- if not (has $role $approved) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $t.groupId) (not $checked) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "mainframe-rag.splunkGatewayEnabled" -}}
 {{- $t := .Values.teamTools | default dict -}}
 {{- $s := $t.splunk | default dict -}}
@@ -239,6 +276,9 @@ lists the enabled ones as JSON specs that the shared templates range over.
 {{- $mode := $s.authMode | default "" -}}
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.splunk.authMode must be oidc or bearer" -}}
+{{- end -}}
+{{- if eq $mode "bearer" -}}
+{{- include "mainframe-rag.teamBearerGuard" (dict "root" . "gateway" "splunk" "decision" "ADR-0015 D7, ADR-0014 D4 guard (b)") -}}
 {{- end -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}
@@ -312,32 +352,8 @@ true
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
 {{- end -}}
-{{- /* ADR-0014 D4 guard (b): in bearer mode the gateway knows no user. Every admin role
-is an approved team role in both forms, because an Open WebUI admin reaches a tool
-server and the Team model whatever is granted. Either the tool servers are granted to
-the team group (teamTools.groupId), or every sign-in role is an approved team role too
-(the z/OS role guard's rule); without the group, no role at all establishes nothing. */ -}}
 {{- if eq $mode "bearer" -}}
-{{- $guardB := "teamTools.gitlab.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)" -}}
-{{- $approved := $s.approvedRoles | default list -}}
-{{- $oidc := .Values.openwebui.oidc | default dict -}}
-{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
-{{- if not $t.groupId -}}
-{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
-{{- end -}}
-{{- $checked := 0 -}}
-{{- range $raw := $teamOnly -}}
-{{- $role := trim $raw -}}
-{{- if $role -}}
-{{- $checked = add $checked 1 -}}
-{{- if not (has $role $approved) -}}
-{{- fail $guardB -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- if and (not $t.groupId) (not $checked) -}}
-{{- fail $guardB -}}
-{{- end -}}
+{{- include "mainframe-rag.teamBearerGuard" (dict "root" . "gateway" "gitlab" "decision" "ADR-0014 D4 guard (b)") -}}
 {{- end -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}

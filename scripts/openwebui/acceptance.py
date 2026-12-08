@@ -479,6 +479,11 @@ class Acceptance:
         self.add(self.team_model_row(team_model, group_id))
         self.add(checks.check_t4_models(self.models("team-user"), self.models("docs-user"), team_model,
                                         sorted(m for m, _name in client.DOCS_MODELS)))
+        # One Team model per tool set, over every model the admin lists (one gateway here, so one model),
+        # and Open WebUI's built-in tools off on it.
+        admin_models = self.models(client.ADMIN)
+        self.add(checks.check_team_models_one_tool_set(admin_models, [team_model]))
+        self.add(checks.check_team_models_builtin_tools_off(admin_models, [team_model]))
         team_status, team_tools = self.s.api("team-user", "GET", "/api/v1/tools/")
         docs_status, docs_tools = self.s.api("docs-user", "GET", "/api/v1/tools/")
         self.add(checks.check_t4_tools(team_status, team_tools if isinstance(team_tools, list) else [],
@@ -514,7 +519,7 @@ class Acceptance:
         status, _created = self.s.api(client.ADMIN, "POST", "/api/v1/models/create", {
             "id": team_model, "base_model_id": None, "name": "Team \N{EN DASH} Splunk",
             "meta": {"description": "Team model with the Splunk tool (Kind acceptance)",
-                     "toolIds": [checks.TEAM_TOOL_ID]},
+                     "toolIds": [checks.TEAM_TOOL_ID], "capabilities": {"builtin_tools": False}},
             "params": {"function_calling": "native"},
             "access_grants": [{"principal_type": "group", "principal_id": group_id, "permission": "read"}]})
         if status != 200:

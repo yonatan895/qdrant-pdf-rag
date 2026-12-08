@@ -2354,6 +2354,10 @@ def _splunk_validate(tree, **env):
         "SPLUNK_GATEWAY_CA_FILE": str(ca), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
         "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
         "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        # Bearer mode is accepted with every sign-in and admin role approved (the bearer-mode
+        # guard's first form; the fixture sets no team group).
+        "SPLUNK_GATEWAY_APPROVED_ROLES": ",".join([OWUI_OPERATOR_ENV["OPENWEBUI_OIDC_ALLOWED_ROLES"],
+                                                   OWUI_OPERATOR_ENV["OPENWEBUI_OIDC_ADMIN_ROLES"]]),
         "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
     }
     return _run(tree, selected)
@@ -2447,6 +2451,87 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
     r = _live(tree, SPLUNK_GATEWAY_SECRET="splunk-gw")
     assert r.returncode == 0, r.stderr
     assert "Splunk gateway Secret" not in r.stdout
+
+
+# The Splunk gateway's bearer-mode guard (ADR-0015 D7: the deployment guards of ADR-0014 D4 applied
+# to this gateway): the GitLab gateway's rule and message family, with this gateway's own list.
+_SPLUNK_GUARD_B = ("SPLUNK_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
+                   "listed in SPLUNK_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
+                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0015 D7, ADR-0014 D4 guard (b)); role names are not "
+                   "shown. Approve the roles after the premise review, or keep SPLUNK_GATEWAY_ENABLED=false")
+SPLUNK_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+# People outside the team sign in, and an admin role is not a team role.
+_SPLUNK_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_SPLUNK_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+
+
+@pytest.mark.parametrize("env", [
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    _SPLUNK_WIDER_SIGN_IN,
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": "staff"},
+    {"OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins",
+     "ZOS_READ_APPROVED_ROLES": "staff,docs-admins"},
+], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role", "approved-elsewhere-only"])
+def test_validate_refuses_splunk_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
+    """In bearer mode people outside the team must not reach the tool: the refusal names the key
+    an operator adds, and no role."""
+    r = _splunk_validate(tree, **env)
+    assert r.returncode != 0
+    assert _SPLUNK_GUARD_B in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
+    for role in ("staff", "docs-admins", "zq-"):
+        assert role not in r.stderr
+
+
+@pytest.mark.parametrize("env", [
+    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
+    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "ZQ-TEAM-LEADS"},
+    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team"},
+    {**_SPLUNK_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+     "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
+        "sign-in-role-approved-admin-role-not", "case", "prefix", "second-admin-role-not-approved",
+        "approved-for-the-gitlab-gateway-only"])
+def test_validate_refuses_splunk_bearer_mode_with_the_team_group_while_an_admin_role_is_not_approved(tree, env):
+    """With the team group set, an Open WebUI admin still reaches the tool without a grant: the
+    refusal comes in the first step, before any tool or cluster check, and shows no role or group."""
+    r = _splunk_validate(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **env)
+    assert r.returncode != 0
+    assert _SPLUNK_GUARD_B in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
+    for shown in ("staff", "docs-admins", "zq-", "ZQ-", SPLUNK_TEAM_GROUP, SPLUNK_TEAM_GROUP[:8]):
+        assert shown not in r.stderr
+
+
+def test_validate_accepts_splunk_bearer_mode_under_each_form_of_the_guard(tree):
+    group = _splunk_validate(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **_SPLUNK_TEAM_ADMINS,
+                             SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert group.returncode == 0, group.stderr
+    roles = _splunk_validate(tree, SPLUNK_GATEWAY_APPROVED_ROLES="docs-admins,staff")
+    assert roles.returncode == 0, roles.stderr
+    assert "TEAM_TOOLS_GROUP_ID unset: admins only" in roles.stdout
+
+
+def test_validate_splunk_oidc_mode_and_gateway_off_need_no_approved_roles_or_group(tree):
+    import json
+
+    off = _splunk_validate(tree, SPLUNK_GATEWAY_ENABLED="false", SPLUNK_GATEWAY_APPROVED_ROLES="",
+                           **_SPLUNK_WIDER_SIGN_IN)
+    assert off.returncode == 0, off.stderr
+    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in off.stdout
+    config = tree / "site-splunk-gateway-oidc.json"
+    config.write_text(json.dumps({"gateway": "splunk", "auth": {"allowed_groups": ["splunk-users"]}, "backend": {
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+    oidc = _splunk_validate(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
+                            SPLUNK_GATEWAY_CONFIG_FILE=str(config), SPLUNK_GATEWAY_APPROVED_ROLES="",
+                            **_SPLUNK_WIDER_SIGN_IN)
+    assert oidc.returncode == 0, oidc.stderr
+    assert "oidc mode" in oidc.stdout
 
 
 
