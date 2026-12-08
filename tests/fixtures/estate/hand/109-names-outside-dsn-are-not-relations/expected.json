@@ -1,0 +1,113 @@
+{
+ "title": "Names that stand in PARM, SUBSYS, PATH, LIKE, DCB, VOL=REF, a comment statement or a comment field give no relation: only the PGM= programs and the DSN= data sets are rows, and the SUBSYS and PATH DDs are their own kinds",
+ "reference": "Chapter 16 (EXEC statement), PARM parameter; Chapter 12 (DD statement), SUBSYS parameter; Chapter 12 (DD statement), PATH parameter; Chapter 10 (Comment statement), Location in the JCL; Chapter 3 (Format of statements), JCL statement fields",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    0,
+    "RVPGM91"
+   ],
+   [
+    "RV.JCLLIB(NONAMES)",
+    "STEP2",
+    1,
+    "RVPGM92"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    "INPUT",
+    0,
+    "RV.REAL.INPUT",
+    "SHR",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    "MODEL",
+    0,
+    "RV.REAL.NEW",
+    "(NEW,CATLG)",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    "MQ",
+    "subsys"
+   ],
+   [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    "HFS",
+    "path"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "NONAMES",
+    "NONAMES"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    "MODEL",
+    0,
+    "RV.REAL.NEW",
+    "(NEW,CATLG)",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "NONAMES",
+     5
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "NONAMES",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "RV.JCLLIB(NONAMES)",
+    "STEP1",
+    0,
+    "RVPGM91"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "NONAMES",
+     3
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,121 @@
+{
+ "title": "JES selection forms: the JES2 abbreviation P= is the selection JOBPARM PROCLIB=, a PROC= on a continuation record of //*MAIN is a selection, and a job with two distinct selections is unresolved naming the first even when both are declared",
+ "reference": "Chapter 30 (JES2 control statements), Description; Chapter 31 (JES3 control statements), Description; Chapter 3 (Format of statements), JES3 control statement fields",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(JESABBR)",
+    "STEP1.PS1",
+    0,
+    "RVPGM70"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(JESABBR)",
+    "STEP1",
+    "RVPRC07",
+    "RV.PROC07.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(JESCONT)",
+    "STEP1",
+    "RVPRC08",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=08",
+    ""
+   ],
+   [
+    "RV.JCLLIB(JESTWO)",
+    "STEP1",
+    "RVPRC07",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC07",
+    ""
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(JESABBR)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.SEL07.INPUT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "JESABBR",
+    "JESABBR"
+   ],
+   [
+    "RV.JCLLIB",
+    "JESCONT",
+    "JESCONT"
+   ],
+   [
+    "RV.JCLLIB",
+    "JESTWO",
+    "JESTWO"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.PROCLIB",
+    "RVPRC08",
+    "PS1",
+    "INPUT",
+    0,
+    "RV.SEL08.INPUT",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.PROCLIB",
+    "RVPRC08",
+    "PS1",
+    "RVPGM80"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.PROCLIB",
+    "RVPRC08",
+    "not_reached"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESABBR)",
+    "STEP1",
+    "RVPRC07",
+    "RV.PROC07.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESABBR",
+     3
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "JESABBR",
+     2
+    ]
+   ]
+  }
+ ]
+}

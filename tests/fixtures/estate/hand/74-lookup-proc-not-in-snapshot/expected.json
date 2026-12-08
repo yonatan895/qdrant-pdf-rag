@@ -71,6 +71,21 @@
     "HRN1",
     "HPRC76"
    ]
+  ],
+  "member_program": [
+   [
+    "HAND.PROCLIB",
+    "HPRC75",
+    "PA",
+    "HPGM12"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HPRC75",
+    "not_reached"
+   ]
   ]
  },
  "evidence": [

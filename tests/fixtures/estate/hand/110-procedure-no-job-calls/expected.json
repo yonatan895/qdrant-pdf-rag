@@ -1,0 +1,146 @@
+{
+ "title": "A procedure that no exported job calls (a started-task style procedure) is not expanded, but its EXEC PGM= and its DSN DDs are member rows as coded, a DSN holding a symbol is unresolved as not expanded, and the member is listed as not reached",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (cataloged procedures); Chapter 25 (PROC statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(USEJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM01"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(USEJOB)",
+    "STEP1",
+    "USEDPRC",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(USEJOB)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.USED.INPUT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "USEJOB",
+    "USEJOB"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "STEPLIB",
+    0,
+    "RV.STC.LOADLIB",
+    "SHR"
+   ],
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "STEPLIB",
+    1,
+    "RV.STC.LOADLIB2",
+    "SHR"
+   ],
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "CONFIG",
+    0,
+    "UNRESOLVED:not_expanded:RV.STC.&LVL..CONFIG",
+    "SHR"
+   ],
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "LOG",
+    0,
+    "RV.STC.LOG",
+    "MOD"
+   ],
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "CKPT",
+    0,
+    "RV.STC.CKPT",
+    ""
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "RVSTC01"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.PROCLIB",
+    "STCPROC",
+    "not_reached"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "member_program",
+   "row": [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "RVSTC01"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "STCPROC",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "member_dd",
+   "row": [
+    "RV.PROCLIB",
+    "STCPROC",
+    "STC",
+    "CKPT",
+    0,
+    "RV.STC.CKPT",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "STCPROC",
+     7
+    ]
+   ]
+  }
+ ]
+}

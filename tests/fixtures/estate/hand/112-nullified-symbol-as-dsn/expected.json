@@ -1,0 +1,202 @@
+{
+ "title": "A DSN built from a nullified symbol is not a data set name: DSN=&DS with PROC DS= gives an empty value and DSN=RV.NULL.&PART with SET PART= ends in a period, both unresolved as not a data set name, while a call that gives DS a value resolves",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (defining and nullifying JCL symbols); Chapter 12 (DD statement), DSNAME parameter (syntax notes)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM12"
+   ],
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP2.PS1",
+    1,
+    "RVPGM12"
+   ],
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP3",
+    2,
+    "RVPGM13"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP1",
+    "NULLDS",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP2",
+    "NULLDS",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "UNRESOLVED:not_a_data_set_name:",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP2.PS1",
+    "INPUT",
+    0,
+    "RV.NULL.GIVEN",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP3",
+    "OUTPUT",
+    0,
+    "UNRESOLVED:not_a_data_set_name:RV.NULL.",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP2",
+    "DS",
+    "RV.NULL.GIVEN"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "NULLJOB",
+    "NULLJOB"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "UNRESOLVED:not_a_data_set_name:",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "NULLDS",
+     3
+    ],
+    [
+     "disp",
+     "RV.PROCLIB",
+     "NULLDS",
+     3
+    ],
+    [
+     "symbol",
+     "RV.PROCLIB",
+     "NULLDS",
+     1
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "NULLJOB",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP2.PS1",
+    "INPUT",
+    0,
+    "RV.NULL.GIVEN",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "NULLDS",
+     3
+    ],
+    [
+     "disp",
+     "RV.PROCLIB",
+     "NULLDS",
+     3
+    ],
+    [
+     "symbol",
+     "RV.JCLLIB",
+     "NULLJOB",
+     4
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "NULLJOB",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(NULLJOB)",
+    "STEP3",
+    "OUTPUT",
+    0,
+    "UNRESOLVED:not_a_data_set_name:RV.NULL.",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "NULLJOB",
+     6
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "NULLJOB",
+     6
+    ],
+    [
+     "symbol",
+     "RV.JCLLIB",
+     "NULLJOB",
+     2
+    ]
+   ]
+  }
+ ]
+}

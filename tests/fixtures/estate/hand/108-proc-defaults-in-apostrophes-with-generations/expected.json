@@ -1,0 +1,339 @@
+{
+ "title": "PROC defaults coded in apostrophes lose the apostrophes: a whole name with a relative generation and a bare generation suffix substitute into the DSN, and values coded on the EXEC replace them for that call only",
+ "reference": "Chapter 25 (PROC statement), Description; Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (coding symbols in apostrophes); Chapter 12 (DD statement), DSNAME parameter",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM81"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2.PS1",
+    1,
+    "RVPGM81"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1",
+    "GENPRC",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2",
+    "GENPRC",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1.PS1",
+    "OLDGEN",
+    0,
+    "RV.GDG.HIST(-1)",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1.PS1",
+    "NEWGEN",
+    0,
+    "RV.GDG.BASE(+1)",
+    "(NEW,CATLG,DELETE)",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1.PS1",
+    "CURGEN",
+    0,
+    "RV.GDG.CURR(0)",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2.PS1",
+    "OLDGEN",
+    0,
+    "RV.GDG.HIST(-2)",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2.PS1",
+    "NEWGEN",
+    0,
+    "RV.GDG.BASE(+2)",
+    "(NEW,CATLG,DELETE)",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2.PS1",
+    "CURGEN",
+    0,
+    "RV.GDG.CURR(0)",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2",
+    "GEN",
+    "(+2)"
+   ],
+   [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2",
+    "HIST",
+    "RV.GDG.HIST(-2)"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "GENJOB",
+    "GENJOB"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": [],
+  "symbol_def": [
+   [
+    "RV.PROCLIB",
+    "GENPRC",
+    "BASE",
+    "PROC",
+    "RV.GDG.BASE"
+   ],
+   [
+    "RV.PROCLIB",
+    "GENPRC",
+    "GEN",
+    "PROC",
+    "(+1)"
+   ],
+   [
+    "RV.PROCLIB",
+    "GENPRC",
+    "HIST",
+    "PROC",
+    "RV.GDG.HIST(-1)"
+   ],
+   [
+    "RV.JCLLIB",
+    "GENJOB",
+    "GEN",
+    "EXEC",
+    "(+2)"
+   ],
+   [
+    "RV.JCLLIB",
+    "GENJOB",
+    "HIST",
+    "EXEC",
+    "RV.GDG.HIST(-2)"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1.PS1",
+    "OLDGEN",
+    0,
+    "RV.GDG.HIST(-1)",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "GENPRC",
+     5
+    ],
+    [
+     "disp",
+     "RV.PROCLIB",
+     "GENPRC",
+     5
+    ],
+    [
+     "symbol",
+     "RV.PROCLIB",
+     "GENPRC",
+     3
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "GENJOB",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(GENJOB)",
+    "STEP1.PS1",
+    "NEWGEN",
+    0,
+    "RV.GDG.BASE(+1)",
+    "(NEW,CATLG,DELETE)",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "GENPRC",
+     6
+    ],
+    [
+     "disp",
+     "RV.PROCLIB",
+     "GENPRC",
+     6
+    ],
+    [
+     "symbol",
+     "RV.PROCLIB",
+     "GENPRC",
+     1
+    ],
+    [
+     "symbol",
+     "RV.PROCLIB",
+     "GENPRC",
+     2
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "GENJOB",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2.PS1",
+    "OLDGEN",
+    0,
+    "RV.GDG.HIST(-2)",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "GENPRC",
+     5
+    ],
+    [
+     "disp",
+     "RV.PROCLIB",
+     "GENPRC",
+     5
+    ],
+    [
+     "symbol",
+     "RV.JCLLIB",
+     "GENJOB",
+     3
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "GENJOB",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2.PS1",
+    "NEWGEN",
+    0,
+    "RV.GDG.BASE(+2)",
+    "(NEW,CATLG,DELETE)",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "GENPRC",
+     6
+    ],
+    [
+     "disp",
+     "RV.PROCLIB",
+     "GENPRC",
+     6
+    ],
+    [
+     "symbol",
+     "RV.JCLLIB",
+     "GENJOB",
+     3
+    ],
+    [
+     "symbol",
+     "RV.PROCLIB",
+     "GENPRC",
+     1
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "GENJOB",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "RV.JCLLIB(GENJOB)",
+    "STEP2",
+    "GEN",
+    "(+2)"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "GENJOB",
+     3
+    ]
+   ]
+  }
+ ]
+}

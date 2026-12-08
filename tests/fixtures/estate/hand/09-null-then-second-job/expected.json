@@ -1,10 +1,42 @@
 {
- "title": "A JOB statement after a null statement starts another job: the member holds two jobs, so it is flagged and not expanded, and the records between the null statement and that JOB statement give nothing",
+ "title": "A JOB statement after a null statement starts another job: the member holds two jobs, flagged as a multi-job member and each expanded on its own (#1 and #2), and the records between the null statement and that JOB statement give nothing",
  "reference": "Chapter 22 (Null Statement), Location in the JCL; Chapter 21 (JOB statement), Description",
  "rows": {
-  "program_run": [],
+  "program_run": [
+   [
+    "HAND.JCLLIB(C09)#1",
+    "HRN1",
+    0,
+    "HPGM09"
+   ],
+   [
+    "HAND.JCLLIB(C09)#2",
+    "HRN1",
+    0,
+    "HPGM9R"
+   ]
+  ],
   "proc_use": [],
-  "dd": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C09)#1",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C09.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C09)#2",
+    "HRN1",
+    "INC",
+    0,
+    "HAND.C09.NOROW",
+    "SHR",
+    "job"
+   ]
+  ],
   "dd_other": [],
   "include_use": [],
   "proc_override": [],
@@ -27,7 +59,22 @@
     "C09"
    ]
   ],
-  "job_step": []
+  "job_step": [
+   [
+    "HAND.JCLLIB(C09)#1",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM09"
+   ],
+   [
+    "HAND.JCLLIB(C09)#2",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM9R"
+   ]
+  ]
  },
  "evidence": [
   {
@@ -59,6 +106,128 @@
      "HAND.JCLLIB",
      "C09",
      7
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C09)#1",
+    "HRN1",
+    0,
+    "HPGM09"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C09",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C09)#2",
+    "HRN1",
+    0,
+    "HPGM9R"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C09",
+     8
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C09)#1",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C09.A",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C09",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C09",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C09)#2",
+    "HRN1",
+    "INC",
+    0,
+    "HAND.C09.NOROW",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C09",
+     9
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C09",
+     9
+    ]
+   ]
+  },
+  {
+   "type": "job_step",
+   "row": [
+    "HAND.JCLLIB(C09)#1",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM09"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C09",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "job_step",
+   "row": [
+    "HAND.JCLLIB(C09)#2",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM9R"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C09",
+     8
     ]
    ]
   }

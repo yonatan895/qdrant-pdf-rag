@@ -39,6 +39,21 @@
     "PROC",
     "HPRC71"
    ]
+  ],
+  "member_program": [
+   [
+    "HAND.PROCLIB",
+    "HPRC71",
+    "PA",
+    "HPGM06"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HPRC71",
+    "not_reached"
+   ]
   ]
  },
  "evidence": [

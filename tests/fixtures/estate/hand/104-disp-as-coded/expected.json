@@ -1,0 +1,226 @@
+{
+ "title": "The disp field is the DISP operand exactly as coded, with its dispositions: (MOD,DELETE,DELETE), (NEW,CATLG,DELETE) on a continuation record, (,PASS), OLD, SHARE and (SHR) stay as written, and a DD with no DISP has an empty disp",
+ "reference": "Chapter 12 (DD statement), DISP parameter; Chapter 12 (DD statement), DISP parameter (subparameter definition)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP1",
+    0,
+    "IEFBR14"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    1,
+    "RVPGM52"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP1",
+    "DELMOD",
+    0,
+    "RV.DISP.MODDEL",
+    "(MOD,DELETE,DELETE)",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP1",
+    "NEWCAT",
+    0,
+    "RV.DISP.NEWCAT",
+    "(NEW,CATLG,DELETE)",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "PASSED",
+    0,
+    "RV.DISP.PASSED",
+    "(,PASS)",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "OLDONE",
+    0,
+    "RV.DISP.OLDONE",
+    "OLD",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "SHARED",
+    0,
+    "RV.DISP.SHARED",
+    "SHARE",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "NOCODE",
+    0,
+    "RV.DISP.NOCODE",
+    "",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "SHRPAR",
+    0,
+    "RV.DISP.SHRPAR",
+    "(SHR)",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "DISPFRM",
+    "DISPFRM"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP1",
+    "DELMOD",
+    0,
+    "RV.DISP.MODDEL",
+    "(MOD,DELETE,DELETE)",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "DISPFRM",
+     3
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "DISPFRM",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP1",
+    "NEWCAT",
+    0,
+    "RV.DISP.NEWCAT",
+    "(NEW,CATLG,DELETE)",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "DISPFRM",
+     5
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "DISPFRM",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "PASSED",
+    0,
+    "RV.DISP.PASSED",
+    "(,PASS)",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "DISPFRM",
+     8
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "DISPFRM",
+     8
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "SHARED",
+    0,
+    "RV.DISP.SHARED",
+    "SHARE",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "DISPFRM",
+     10
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "DISPFRM",
+     10
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(DISPFRM)",
+    "STEP2",
+    "NOCODE",
+    0,
+    "RV.DISP.NOCODE",
+    "",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "DISPFRM",
+     11
+    ]
+   ]
+  }
+ ]
+}

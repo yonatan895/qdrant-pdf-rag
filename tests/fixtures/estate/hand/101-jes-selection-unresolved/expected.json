@@ -1,0 +1,200 @@
+{
+ "title": "A job that selects its procedure library with /*JOBPARM PROCLIB= or //*MAIN PROC= and has no declared concatenation for it gets an unresolved lookup naming the selection instead of the declared-order hit, so the procedure is not expanded and its statements stay member rows; a JCLLIB hit in such a job is unaffected",
+ "reference": "Chapter 30 (JES2 control statements), Description; Chapter 31 (JES3 control statements), Description; Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(JESSEL4)",
+    "STEP1.PS1",
+    0,
+    "RVPGM41"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(JESSEL2)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(JESSEL3)",
+    "STEP1",
+    "RVPRC03",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=03",
+    ""
+   ],
+   [
+    "RV.JCLLIB(JESSEL4)",
+    "STEP1",
+    "RVPRC04",
+    "RV.ALT.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(JESSEL4)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC04.INPUT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "JESSEL2",
+    "JESSEL2"
+   ],
+   [
+    "RV.JCLLIB",
+    "JESSEL3",
+    "JESSEL3"
+   ],
+   [
+    "RV.JCLLIB",
+    "JESSEL4",
+    "JESSEL4"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.PROCLIB",
+    "RVPRC02",
+    "PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVPRC03",
+    "PS1",
+    "OUTPUT",
+    0,
+    "RV.PRC03.OUTPUT",
+    "OLD"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.PROCLIB",
+    "RVPRC02",
+    "PS1",
+    "RVPGM21"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVPRC03",
+    "PS1",
+    "RVPGM31"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.PROCLIB",
+    "RVPRC02",
+    "not_reached"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVPRC03",
+    "not_reached"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESSEL2)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESSEL2",
+     3
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "JESSEL2",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESSEL3)",
+    "STEP1",
+    "RVPRC03",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=03",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESSEL3",
+     3
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "JESSEL3",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESSEL4)",
+    "STEP1",
+    "RVPRC04",
+    "RV.ALT.PROCLIB",
+    "jcllib"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESSEL4",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "member_program",
+   "row": [
+    "RV.PROCLIB",
+    "RVPRC02",
+    "PS1",
+    "RVPGM21"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "RVPRC02",
+     2
+    ]
+   ]
+  }
+ ]
+}

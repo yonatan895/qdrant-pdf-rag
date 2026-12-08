@@ -31,7 +31,22 @@
     "C70"
    ]
   ],
-  "jcllib": []
+  "jcllib": [],
+  "member_program": [
+   [
+    "HAND.PROCLIB",
+    "HPRC70",
+    "PA",
+    "HPGM03"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HPRC70",
+    "not_reached"
+   ]
+  ]
  },
  "evidence": [
   {

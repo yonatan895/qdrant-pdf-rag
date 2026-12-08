@@ -1,5 +1,5 @@
 {
- "title": "A jobs-library member whose first statement is not a JOB statement is not expanded and gives no rows, and a procs-library member that starts with a JOB statement is neither a job nor a job_card row",
+ "title": "A jobs-library member whose first statement is not a JOB statement is not expanded and gives no derived rows, only not-expanded member rows, and a procs-library member that starts with a JOB statement is neither a job nor a job_card row: it is a member no job reached",
  "reference": "Chapter 21 (JOB statement), Location in the JCL; Chapter 3 (Format of statements), JCL statement fields",
  "rows": {
   "program_run": [
@@ -41,6 +41,52 @@
     "HRN1",
     "PGM",
     "HPGM68"
+   ]
+  ],
+  "member_program": [
+   [
+    "HAND.JCLLIB",
+    "C96N",
+    "HRN1",
+    "HPGM9H"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC96J",
+    "HRN1",
+    "HPGM9L"
+   ]
+  ],
+  "member_dd": [
+   [
+    "HAND.JCLLIB",
+    "C96N",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C96N.NOROW",
+    "SHR"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC96J",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C96P.NOROW",
+    "SHR"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.JCLLIB",
+    "C96N",
+    "no_job_statement"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC96J",
+    "not_reached"
    ]
   ]
  },

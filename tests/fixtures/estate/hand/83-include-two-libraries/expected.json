@@ -40,6 +40,24 @@
     "C85",
     "C85"
    ]
+  ],
+  "member_dd": [
+   [
+    "HAND.PROCLIB",
+    "HINC85",
+    "",
+    "INA",
+    0,
+    "HAND.C85.SHARED",
+    "SHR"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HINC85",
+    "not_reached"
+   ]
   ]
  },
  "evidence": [

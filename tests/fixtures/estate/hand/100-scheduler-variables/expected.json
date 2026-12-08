@@ -1,0 +1,150 @@
+{
+ "title": "Scheduler-variable records are read as the member text says: a %% record before the JOB statement does not stop the job, %% records after a step are data that get a generated SYSIN DD *, and a %% variable in a DSN is not a data set name",
+ "reference": "Chapter 21 (JOB statement), Location in the JCL; Chapter 12 (DD statement), * Parameter (omitted data delimiters); Chapter 12 (DD statement), DSNAME parameter (syntax notes)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP1",
+    0,
+    "RVPGM01"
+   ],
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP2",
+    1,
+    "RVPGM02"
+   ],
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP3",
+    2,
+    "RVPGM03"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP1",
+    "INPUT",
+    0,
+    "UNRESOLVED:not_a_data_set_name:RV.PAY.D%%ODATE",
+    "SHR",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP1",
+    "MASTER",
+    0,
+    "RV.PAY.MASTER",
+    "OLD",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP2",
+    "WEEKLY",
+    0,
+    "RV.PAY.WEEKLY",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP1",
+    "SYSIN",
+    "instream"
+   ],
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP2",
+    "SYSIN",
+    "instream"
+   ],
+   [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP3",
+    "REPORT",
+    "sysout"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "SCHVAR1",
+    "SCHVAR1"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "job_card",
+   "row": [
+    "RV.JCLLIB",
+    "SCHVAR1",
+    "SCHVAR1"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "SCHVAR1",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP1",
+    0,
+    "RVPGM01"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "SCHVAR1",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(SCHVAR1)",
+    "STEP1",
+    "INPUT",
+    0,
+    "UNRESOLVED:not_a_data_set_name:RV.PAY.D%%ODATE",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "SCHVAR1",
+     4
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "SCHVAR1",
+     4
+    ]
+   ]
+  }
+ ]
+}

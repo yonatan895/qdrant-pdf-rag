@@ -67,6 +67,24 @@
     "C84B",
     "C84B"
    ]
+  ],
+  "member_dd": [
+   [
+    "HAND.PROCLIB",
+    "HINC84X",
+    "",
+    "INX",
+    0,
+    "HAND.C84.X",
+    "SHR"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HINC84X",
+    "not_reached"
+   ]
   ]
  },
  "evidence": [

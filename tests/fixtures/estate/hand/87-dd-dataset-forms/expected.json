@@ -1,5 +1,5 @@
 {
- "title": "Data set name forms on a DD: in apostrophes, DSNAME=, temporary with a member, relative generations, member, and DISP forms (omitted and (,CATLG) mean NEW, (MOD,KEEP) is MOD, keyword order does not matter)",
+ "title": "Data set name forms on a DD: in apostrophes, DSNAME=, temporary with a member, relative generations, member, and DISP forms (the DISP operand is kept as coded, an omitted DISP is empty, keyword order does not matter)",
  "reference": "Chapter 12 (DD statement), DSNAME parameter; Chapter 12 (DD statement), DISP parameter",
  "rows": {
   "program_run": [
@@ -36,7 +36,7 @@
     "DC",
     0,
     "&&HTEMP(HMEM01)",
-    "NEW",
+    "(NEW,PASS)",
     "job"
    ],
    [
@@ -45,7 +45,7 @@
     "DE",
     0,
     "HAND.C88.GDG(+1)",
-    "NEW",
+    "(,CATLG)",
     "job"
    ],
    [
@@ -63,7 +63,7 @@
     "DG",
     0,
     "HAND.C88.NODISP",
-    "NEW",
+    "",
     "job"
    ],
    [
@@ -72,7 +72,7 @@
     "DH",
     0,
     "HAND.C88.MOD",
-    "MOD",
+    "(MOD,KEEP)",
     "job"
    ],
    [
@@ -81,7 +81,7 @@
     "DI",
     0,
     "HAND.C88.ORDER",
-    "OLD",
+    "(OLD,DELETE)",
     "job"
    ],
    [
@@ -99,7 +99,7 @@
     "DL",
     0,
     "&&HTEMP2",
-    "NEW",
+    "(,PASS)",
     "job"
    ]
   ],
@@ -150,7 +150,7 @@
     "DC",
     0,
     "&&HTEMP(HMEM01)",
-    "NEW",
+    "(NEW,PASS)",
     "job"
    ],
    "items": [
@@ -176,7 +176,7 @@
     "DG",
     0,
     "HAND.C88.NODISP",
-    "NEW",
+    "",
     "job"
    ],
    "items": [
@@ -196,7 +196,7 @@
     "DI",
     0,
     "HAND.C88.ORDER",
-    "OLD",
+    "(OLD,DELETE)",
     "job"
    ],
    "items": [

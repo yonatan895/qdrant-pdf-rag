@@ -1,0 +1,180 @@
+{
+ "title": "A jobs-library member with no JOB statement (a fragment) is not expanded but its programs and DSN DDs are member rows as coded, and the statements before the first JOB statement of a member that holds a job are member rows while the job after them is expanded",
+ "reference": "Chapter 21 (JOB statement), Location in the JCL; Chapter 4 (Syntax of parameters), Backward references",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(PREJOB)",
+    "STEP1",
+    0,
+    "RVPRE02"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(PREJOB)",
+    "STEP1",
+    "INPUT",
+    0,
+    "RV.PREJOB.INPUT",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "PREJOB",
+    "PREJOB"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "STEPA",
+    "INPUT",
+    0,
+    "RV.FRAG.INPUT",
+    "SHR"
+   ],
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "STEPA",
+    "OUTPUT",
+    0,
+    "RV.FRAG.OUTPUT",
+    "(NEW,CATLG,DELETE)"
+   ],
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "",
+    "INPUT2",
+    0,
+    "UNRESOLVED:referback",
+    "SHR"
+   ],
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "",
+    "WORK",
+    0,
+    "&&FRGTMP",
+    "(NEW,DELETE)"
+   ],
+   [
+    "RV.JCLLIB",
+    "PREJOB",
+    "PRE",
+    "PREDD",
+    0,
+    "RV.PRE.INPUT",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "STEPA",
+    "RVFRG01"
+   ],
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "",
+    "RVFRG02"
+   ],
+   [
+    "RV.JCLLIB",
+    "PREJOB",
+    "PRE",
+    "RVPRE01"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "no_job_statement"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "member_program",
+   "row": [
+    "RV.JCLLIB",
+    "FRGMNT",
+    "",
+    "RVFRG02"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "FRGMNT",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "member_program",
+   "row": [
+    "RV.JCLLIB",
+    "PREJOB",
+    "PRE",
+    "RVPRE01"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "PREJOB",
+     1
+    ]
+   ]
+  },
+  {
+   "type": "job_card",
+   "row": [
+    "RV.JCLLIB",
+    "PREJOB",
+    "PREJOB"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "PREJOB",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "RV.JCLLIB(PREJOB)",
+    "STEP1",
+    0,
+    "RVPRE02"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "PREJOB",
+     4
+    ]
+   ]
+  }
+ ]
+}

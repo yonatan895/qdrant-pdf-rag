@@ -47,7 +47,7 @@
     "HOUB",
     0,
     "HAND.C62.PROC.OUT",
-    "NEW",
+    "(NEW,CATLG)",
     "proc"
    ],
    [
@@ -159,7 +159,7 @@
     "HOUB",
     0,
     "HAND.C62.PROC.OUT",
-    "NEW",
+    "(NEW,CATLG)",
     "proc"
    ],
    "items": [

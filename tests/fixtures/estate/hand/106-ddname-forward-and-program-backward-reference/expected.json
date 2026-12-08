@@ -1,0 +1,149 @@
+{
+ "title": "A DD coded DDNAME= is a ddname reference and the later DD it names keeps its own row under its own name; PGM=*.step.dd leaves the program unresolved and the job_step target as written",
+ "reference": "Chapter 12 (DD statement), DDNAME parameter; Chapter 16 (EXEC statement), PGM parameter; Chapter 4 (Syntax of parameters), Backward references",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(FWDREF)",
+    "LINK",
+    0,
+    "RVLKED"
+   ],
+   [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    1,
+    "UNRESOLVED:referback_program"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(FWDREF)",
+    "LINK",
+    "SYSLMOD",
+    0,
+    "&&GOSET(RVGO)",
+    "(NEW,PASS)",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    "OUTPUT",
+    0,
+    "RV.FWD.OUTPUT",
+    "OLD",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    "LATER",
+    0,
+    "RV.FWD.LATER",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    "INPUT",
+    "ddname_ref"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "FWDREF",
+    "FWDREF"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": [],
+  "job_step": [
+   [
+    "RV.JCLLIB(FWDREF)",
+    0,
+    "LINK",
+    "PGM",
+    "RVLKED"
+   ],
+   [
+    "RV.JCLLIB(FWDREF)",
+    1,
+    "GO",
+    "PGM",
+    "*.LINK.SYSLMOD"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    1,
+    "UNRESOLVED:referback_program"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "FWDREF",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    "INPUT",
+    "ddname_ref"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "FWDREF",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(FWDREF)",
+    "GO",
+    "LATER",
+    0,
+    "RV.FWD.LATER",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "FWDREF",
+     8
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "FWDREF",
+     8
+    ]
+   ]
+  }
+ ]
+}

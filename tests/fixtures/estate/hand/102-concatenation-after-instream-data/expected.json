@@ -1,0 +1,134 @@
+{
+ "title": "Unnamed DD statements after in-stream data continue the concatenation of the named DD * before them, whether the data ended with /* or with the next // record: the data set DDs take index 1 and up under that ddname",
+ "reference": "Chapter 12 (DD statement), * Parameter (relationship to other control statements); Chapter 12 (DD statement), * Parameter (omitted data delimiters); Chapter 12 (DD statement), Description (references to concatenated data sets)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    0,
+    "RVPGM51"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSUT1",
+    1,
+    "RV.CONC.SECOND",
+    "SHR",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSUT1",
+    2,
+    "RV.CONC.THIRD",
+    "SHR",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSIN",
+    1,
+    "RV.CONC.CTLTWO",
+    "SHR",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSUT2",
+    0,
+    "RV.CONC.OUT",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSUT1",
+    "instream"
+   ],
+   [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSIN",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "CONCINS",
+    "CONCINS"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSUT1",
+    1,
+    "RV.CONC.SECOND",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "CONCINS",
+     6
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "CONCINS",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(CONCINS)",
+    "STEP1",
+    "SYSIN",
+    1,
+    "RV.CONC.CTLTWO",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "CONCINS",
+     10
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "CONCINS",
+     10
+    ]
+   ]
+  }
+ ]
+}

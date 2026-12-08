@@ -1,10 +1,50 @@
 {
- "title": "A second JOB statement starts a second job without a null statement: the member gives two job_card rows and the multi-job flag, and no derived rows",
+ "title": "A second JOB statement starts a second job without a null statement: the member gives two job_card rows and the multi-job flag, and each job is expanded on its own (ids #1 and #2, step and program numbering restarting per job)",
  "reference": "Chapter 21 (JOB statement), Description; Chapter 21 (JOB statement), Location in the JCL",
  "rows": {
-  "program_run": [],
-  "proc_use": [],
-  "dd": [],
+  "program_run": [
+   [
+    "HAND.JCLLIB(C96)#1",
+    "HRN1",
+    0,
+    "HPGM64"
+   ],
+   [
+    "HAND.JCLLIB(C96)#2",
+    "HRN1.PA",
+    0,
+    "HPGM65"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C96)#2",
+    "HRN1",
+    "HPRC96",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C96)#1",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C96.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C96)#2",
+    "HRN1.PA",
+    "DB",
+    0,
+    "HAND.C96.B",
+    "SHR",
+    "added"
+   ]
+  ],
   "dd_other": [],
   "include_use": [],
   "proc_override": [],
@@ -27,7 +67,22 @@
     "C96"
    ]
   ],
-  "job_step": []
+  "job_step": [
+   [
+    "HAND.JCLLIB(C96)#1",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM64"
+   ],
+   [
+    "HAND.JCLLIB(C96)#2",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC96"
+   ]
+  ]
  },
  "evidence": [
   {

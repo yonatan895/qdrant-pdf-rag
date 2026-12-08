@@ -1,0 +1,199 @@
+{
+ "title": "When the manifest declares the concatenation of a job's JES procedure-library selection, that list replaces the declared default order for that job only: it is walked in its own order, a procedure only in the default order is not found, and a job without a selection still uses the default order",
+ "reference": "Chapter 30 (JES2 control statements), Description; Chapter 31 (JES3 control statements), Description; Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP1.PS1",
+    0,
+    "RVPGM55"
+   ],
+   [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP2.PS1",
+    1,
+    "RVPGM60"
+   ],
+   [
+    "RV.JCLLIB(JESDCL3)",
+    "STEP1.PS1",
+    0,
+    "RVPGM55"
+   ],
+   [
+    "RV.JCLLIB(JESCTL)",
+    "STEP1.PS1",
+    0,
+    "RVPGM50"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP1",
+    "RVPRC05",
+    "RV.PROC05.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP2",
+    "RVPRC06",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(JESDCL3)",
+    "STEP1",
+    "RVPRC05",
+    "RV.PROC05.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(JESDCL3)",
+    "STEP2",
+    "RVPRC06",
+    "UNRESOLVED:proc_not_in_snapshot",
+    ""
+   ],
+   [
+    "RV.JCLLIB(JESCTL)",
+    "STEP1",
+    "RVPRC05",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.SEL05.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP2.PS1",
+    "INPUT",
+    0,
+    "RV.DFLT6.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(JESDCL3)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.SEL05.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(JESCTL)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.DFLT.INPUT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "JESDCL2",
+    "JESDCL2"
+   ],
+   [
+    "RV.JCLLIB",
+    "JESDCL3",
+    "JESDCL3"
+   ],
+   [
+    "RV.JCLLIB",
+    "JESCTL",
+    "JESCTL"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESDCL2)",
+    "STEP1",
+    "RVPRC05",
+    "RV.PROC05.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESDCL2",
+     3
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "JESDCL2",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESDCL3)",
+    "STEP1",
+    "RVPRC05",
+    "RV.PROC05.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESDCL3",
+     3
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "JESDCL3",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(JESCTL)",
+    "STEP1",
+    "RVPRC05",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "JESCTL",
+     2
+    ]
+   ]
+  }
+ ]
+}

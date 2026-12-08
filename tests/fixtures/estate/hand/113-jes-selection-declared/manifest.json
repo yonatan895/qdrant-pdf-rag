@@ -1,0 +1,31 @@
+{
+  "libraries": {
+    "RV.JCLLIB": {
+      "role": "jobs",
+      "exported": "2026-12-08"
+    },
+    "RV.PROCLIB": {
+      "role": "procs",
+      "exported": "2026-12-08"
+    },
+    "RV.PROC05.PROCLIB": {
+      "role": "procs",
+      "exported": "2026-12-08"
+    }
+  },
+  "default_order": [
+    "RV.PROCLIB"
+  ],
+  "jes_proclib_selections": {
+    "JOBPARM PROCLIB=PROC05": [
+      "RV.PROC05.PROCLIB",
+      "RV.PROCLIB"
+    ],
+    "MAIN PROC=05": [
+      "RV.PROC05.PROCLIB"
+    ]
+  },
+  "system_symbols": [
+    "SYSUID"
+  ]
+}

@@ -44,7 +44,7 @@
     "HWRK",
     0,
     "UNRESOLVED:symbol_undefined:NOBODY",
-    "NEW",
+    "(NEW,DELETE)",
     "proc"
    ]
   ],
@@ -118,7 +118,42 @@
     "NOBODY"
    ]
   ],
-  "jcllib": []
+  "jcllib": [],
+  "member_dd": [
+   [
+    "HAND.PROCLIB",
+    "HPRC99",
+    "PA",
+    "HLBS",
+    0,
+    "HAND.C99.SHARED.ONE",
+    "SHR"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC99",
+    "PA",
+    "HLBS",
+    1,
+    "HAND.C99.SHARED.TWO",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "HAND.PROCLIB",
+    "HPRC99",
+    "PA",
+    "HPGM76"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HPRC99",
+    "not_reached"
+   ]
+  ]
  },
  "evidence": [
   {
@@ -293,7 +328,7 @@
     "HWRK",
     0,
     "UNRESOLVED:symbol_undefined:NOBODY",
-    "NEW",
+    "(NEW,DELETE)",
     "proc"
    ],
    "items": [

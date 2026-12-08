@@ -68,6 +68,21 @@
     1,
     "HAND.PROCLIB"
    ]
+  ],
+  "member_program": [
+   [
+    "HAND.PROCLIB",
+    "HPRC77",
+    "PA",
+    "HPGM16"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "HAND.PROCLIB",
+    "HPRC77",
+    "not_reached"
+   ]
   ]
  },
  "evidence": [

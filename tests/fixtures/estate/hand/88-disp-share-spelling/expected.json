@@ -1,5 +1,5 @@
 {
- "title": "SHARE is an accepted spelling of the status subparameter SHR: the row shows SHR",
+ "title": "SHARE is an accepted spelling of the status subparameter SHR: the row shows the DISP operand as coded (SHARE is not rewritten to SHR)",
  "reference": "Chapter 12 (DD statement), DISP parameter (subparameter definition)",
  "rows": {
   "program_run": [
@@ -18,7 +18,7 @@
     "DA",
     0,
     "HAND.C89.A",
-    "SHR",
+    "SHARE",
     "job"
    ],
    [
@@ -27,7 +27,7 @@
     "DB",
     0,
     "HAND.C89.B",
-    "SHR",
+    "(SHARE,KEEP)",
     "job"
    ]
   ],
@@ -52,7 +52,7 @@
     "DA",
     0,
     "HAND.C89.A",
-    "SHR",
+    "SHARE",
     "job"
    ],
    "items": [

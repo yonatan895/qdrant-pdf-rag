@@ -1,0 +1,145 @@
+{
+ "title": "The same member name in two job libraries gives two jobs told apart by library, and the same procedure name in two procedure libraries gives each job the copy its own lookup reaches (declared order for one, JCLLIB for the other)",
+ "reference": "Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 21 (JOB statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(DUPJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM71"
+   ],
+   [
+    "RV.ALT.JCLLIB(DUPJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM72"
+   ],
+   [
+    "RV.ALT.JCLLIB(DUPJOB)",
+    "EXTRA",
+    1,
+    "RVPGM73"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(DUPJOB)",
+    "STEP1",
+    "DUPPRC",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.ALT.JCLLIB(DUPJOB)",
+    "STEP1",
+    "DUPPRC",
+    "RV.ALT.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(DUPJOB)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.DUP.MAIN",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.ALT.JCLLIB(DUPJOB)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.DUP.ALT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "DUPJOB",
+    "DUPJOB"
+   ],
+   [
+    "RV.ALT.JCLLIB",
+    "DUPJOB",
+    "DUPJOB"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "RV.JCLLIB(DUPJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM71"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "DUPPRC",
+     2
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "DUPJOB",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "RV.ALT.JCLLIB(DUPJOB)",
+    "STEP1.PS1",
+    0,
+    "RVPGM72"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.ALT.PROCLIB",
+     "DUPPRC",
+     2
+    ],
+    [
+     "call",
+     "RV.ALT.JCLLIB",
+     "DUPJOB",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "job_card",
+   "row": [
+    "RV.ALT.JCLLIB",
+    "DUPJOB",
+    "DUPJOB"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.ALT.JCLLIB",
+     "DUPJOB",
+     1
+    ]
+   ]
+  }
+ ]
+}

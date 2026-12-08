@@ -1,0 +1,114 @@
+{
+ "title": "Utility and TSO commands inside in-stream data name data sets and programs, but they are data: only the two program steps and their SYSOUT and in-stream DDs give rows",
+ "reference": "Chapter 12 (DD statement), * Parameter; Chapter 14 (Delimiter statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(UTILCMD)",
+    "DEFINE",
+    0,
+    "IDCAMS"
+   ],
+   [
+    "RV.JCLLIB(UTILCMD)",
+    "TSOBATCH",
+    1,
+    "IKJEFT01"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [],
+  "dd_other": [
+   [
+    "RV.JCLLIB(UTILCMD)",
+    "DEFINE",
+    "SYSPRINT",
+    "sysout"
+   ],
+   [
+    "RV.JCLLIB(UTILCMD)",
+    "DEFINE",
+    "SYSIN",
+    "instream"
+   ],
+   [
+    "RV.JCLLIB(UTILCMD)",
+    "TSOBATCH",
+    "SYSTSPRT",
+    "sysout"
+   ],
+   [
+    "RV.JCLLIB(UTILCMD)",
+    "TSOBATCH",
+    "SYSTSIN",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "UTILCMD",
+    "UTILCMD"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_not_expanded": []
+ },
+ "evidence": [
+  {
+   "type": "dd_other",
+   "row": [
+    "RV.JCLLIB(UTILCMD)",
+    "DEFINE",
+    "SYSIN",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "UTILCMD",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "RV.JCLLIB(UTILCMD)",
+    "TSOBATCH",
+    "SYSTSIN",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "UTILCMD",
+     12
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "RV.JCLLIB(UTILCMD)",
+    "TSOBATCH",
+    1,
+    "IKJEFT01"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "UTILCMD",
+     10
+    ]
+   ]
+  }
+ ]
+}

@@ -36,7 +36,7 @@
     "DC",
     0,
     "HAND.C21.GDG(+1)",
-    "NEW",
+    "(NEW,CATLG)",
     "job"
    ],
    [
@@ -166,7 +166,7 @@
     "DC",
     0,
     "HAND.C21.GDG(+1)",
-    "NEW",
+    "(NEW,CATLG)",
     "job"
    ],
    "items": [
