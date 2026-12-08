@@ -858,10 +858,10 @@ def test_the_mode_deadline_is_read_from_its_environment_key(monkeypatch):
 
 # --- the model-written manuals search (ADR-0017 D2, D3; ADR-0013 D2, D3) --------------------
 
-# A search as the answer's ledger states it (found, new, in the answer prompt) and as a later
-# planning prompt states it (found, added).
+# A search as the answer's ledger states it (found, added, in the answer prompt) and as a
+# later planning prompt states it (found, added): one word for the hits appended.
 _SEARCH_DONE = ("Follow-up search of the manuals, outcome: complete "
-                "(excerpts found: {}, new: {}, in the answer: {}).")
+                "(excerpts found: {}, added: {}, in the answer: {}).")
 _SEARCH_PLANNED = "Follow-up search of the manuals, outcome: complete (excerpts found: {}, added: {})."
 _SEARCH_CUT = ("Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
                "search did not finish in the time allowed.")
@@ -1584,7 +1584,7 @@ def test_the_ledger_states_searches_in_call_order_among_the_reads():
 
 def test_a_search_line_counts_its_own_new_hits_that_are_in_the_answer_prompt():
     """ADR-0017 D7: the count is of the chunk ids packing supplied, per search, so a line can
-    read "new: 3, in the answer: 0" and never claims an excerpt the prompt does not hold."""
+    read "added: 3, in the answer: 0" and never claims an excerpt the prompt does not hold."""
     searches = (answer_tools.ManualsSearch(0, "complete", hits=5, new_hits=3),
                 answer_tools.ManualsSearch(0, "complete", hits=2, new_hits=1))
     added = (_hit("n1"), _hit("n2"), _hit("n3"), _hit("m1"))

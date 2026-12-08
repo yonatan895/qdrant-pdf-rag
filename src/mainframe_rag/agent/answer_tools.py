@@ -178,7 +178,8 @@ class ManualsSearch:
     def ledger_line(self, in_answer: int | None = None) -> str:
         """The fixed line stating this search: counts only. The answer's ledger gives
         `in_answer`, how many of the excerpts this search added are in the answer prompt
-        (ADR-0017 D7); a planning prompt is built before packing and states what was added."""
+        (ADR-0017 D7); a planning prompt is built before packing and states what was added.
+        Both say "added" for the same number: the hits appended, after the packed cap."""
         if self.outcome != "complete":
             return (
                 "Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
@@ -191,7 +192,7 @@ class ManualsSearch:
             )
         return (
             "Follow-up search of the manuals, outcome: complete "
-            f"(excerpts found: {self.hits}, new: {self.new_hits}, in the answer: {in_answer})."
+            f"(excerpts found: {self.hits}, added: {self.new_hits}, in the answer: {in_answer})."
         )
 
 

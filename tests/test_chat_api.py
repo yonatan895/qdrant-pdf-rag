@@ -2538,11 +2538,11 @@ def _search_ask(query: str, **extra) -> str:
     return json.dumps({"tool": "manuals_search", "args": {"query": query, **extra}})
 
 
-def _search_line(index: int, found: int, new: int, packed: int) -> str:
-    """A search as the answer's ledger states it: `packed` of its new excerpts are in the
-    answer prompt."""
+def _search_line(index: int, found: int, added: int, packed: int) -> str:
+    """A search as the answer's ledger states it: `packed` of the excerpts it added are in
+    the answer prompt."""
     return (f"{index}. Follow-up search of the manuals, outcome: complete "
-            f"(excerpts found: {found}, new: {new}, in the answer: {packed}).")
+            f"(excerpts found: {found}, added: {added}, in the answer: {packed}).")
 
 
 def _plan_search_line(index: int, found: int, added: int) -> str:

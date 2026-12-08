@@ -2895,7 +2895,7 @@ CEILING_TURNS: dict[str, tuple[Any, ...]] = {
         ("manuals_search",), {"tool_research_max_searches": 1}, [_FOLLOW_UP_ASK % 1],
         ["planning", "search"],
         ("Live reads for this answer:\n1. Follow-up search of the manuals, outcome: complete "
-         "(excerpts found: 2, new: 1, in the answer: 1).\nThe investigation ended early: the "
+         "(excerpts found: 2, added: 1, in the answer: 1).\nThe investigation ended early: the "
          "limit on follow-up searches of the manuals was reached.")),
     # The one permitted read was made and the read is the only tool listed.
     "source_call_limit": (
