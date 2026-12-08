@@ -1,7 +1,7 @@
 """Gap release driver (scripts/gap/release_driver.py, docs/runbooks/gap-release.md).
 
 Step order, the two stops, resume, the state-file cases, the inputs a recorded step counts for,
-pass-through of each step's own refusal and the gate table. Pack, assemble, verify, bootstrap and rehearse-check are the real ones on a
+where a promotion may go, pass-through of each step's own refusal and the gate table. Pack, assemble, verify, bootstrap and rehearse-check are the real ones on a
 throwaway fork and base bundle; the pipeline of a bootstrapped workspace is a stand-in stage that
 runs the real checkout guard and gap stage guard of common.sh against a fake kubectl.
 """
@@ -671,6 +671,22 @@ def test_a_recorded_rehearse_check_counts_only_for_the_target_and_settings_it_ch
     changed("--kube-context does not match", kube_context="another/context")
     runs = checked_then_the_pipeline_failed()
     changed("rehearsal refused", env={"NAMESPACE": OTHER_NS})  # a target key exported in the shell
+    # A failed rehearsal left objects in its namespace. The same command from the same shell goes on
+    # to the pipeline, as by hand. From a shell that exports a kubeconfig or a Helm context the
+    # recorded check no longer stands: it runs again, and its own line says what to do.
+    for exported in ({"HELM_KUBECONTEXT": CTX}, {"KUBECONFIG": str(world.root / "context")}):
+        runs = checked_then_the_pipeline_failed()
+        left = world.in_use(REH_NS)
+        retried = world.drive(env={"FAKE_STAGE_EXIT": "7"})
+        assert retried.returncode == 7 and check not in retried.stdout and len(world.stage_runs()) == runs + 1
+        again = world.drive(env=exported)
+        assert again.returncode == 1 and check in again.stdout and len(world.stage_runs()) == runs + 1
+        assert again.stderr.count("\n") == 1 and again.stderr.startswith(
+            f"STOP: rehearsal refused: target namespace {REH_NS} is not empty ("), again.stderr
+        assert again.stderr.endswith("run the rehearsal teardown procedure first\n")
+        left.unlink()  # the teardown
+        assert world.drive(env={**exported, "FAKE_STAGE_EXIT": "7"}).returncode == 7
+        assert world.statuses()["rehearse-check"] == "done" and len(world.stage_runs()) == runs + 2
     # The check compares the two MANIFESTs (fixed-tag images): another installed one, another check.
     runs = checked_then_the_pipeline_failed()
     head = _git(world.installed, "rev-parse", "HEAD").stdout.strip()
@@ -721,9 +737,6 @@ def test_a_completed_rehearsal_and_promotion_count_only_for_the_target_they_ran_
     assert (idle.returncode, _last(idle)) == (0, rd.STOP_PROMOTE) and "==> gap release step" not in idle.stdout
     assert _statuses(idle) == _only(("verify", "rehearsal-bootstrap", "gateway-probe"))
 
-    # The promotion workspace's own settings are the person's, as by hand: a registry spelled
-    # otherwise than the typed one is no refusal after a deploy that completed.
-    world.settings(world.promote_ws, LIVE_NS, LIVE_REG + "/")
     promoted = world.drive("--promote", identity)
     assert _last(promoted) == f"PROMOTED {world.sha} {identity}", promoted.stdout + promoted.stderr
     runs, good = len(world.stage_runs()), world.state_path().read_bytes()
@@ -881,6 +894,163 @@ def test_a_recorded_step_is_checked_again_by_what_its_files_contain(world: World
     assert resumed.stdout.count("==> gap release step") == 2  # verify and rehearse-check
 
 
+def test_a_promotion_goes_only_where_the_typed_production_values_point(world: World):
+    identity = world.to_promote_stop()
+    settings = world.promote_ws / "airgap.env"
+    live, third = settings.read_text(encoding="utf-8"), "mfr-third"
+    assert f"NAMESPACE='{LIVE_NS}'\n" in live and f"INTERNAL_REGISTRY='{LIVE_REG}'\n" in live
+    namespace, registry = ("NAMESPACE", "--prod-namespace"), ("INTERNAL_REGISTRY", "--prod-registry")
+
+    def held(line: str, named: tuple[str, str], text: str = live, env: dict[str, str] | None = None) -> None:
+        settings.write_text(text, encoding="utf-8")
+        good, runs = world.state_path().read_bytes(), len(world.stage_runs())
+        for _ in range(2):  # a refusal leaves nothing that a rerun could take up
+            _refused(world.drive("--promote", identity, env=env), line.format(key=named[0], option=named[1]))
+        assert world.state_path().read_bytes() == good and len(world.stage_runs()) == runs
+        assert not (world.promote_ws / rd.PROMOTION_MARKER).exists()
+
+    def moved() -> None:
+        # Another namespace or registry than the typed one, in the workspace's settings or exported
+        # in the shell (the stage takes a non-empty export over the file): by hand each of these
+        # deploys there. The driver refuses before verify, the stage or any record.
+        held(rd.REFUSE_PROMOTE_TARGET, namespace, env={"NAMESPACE": third})
+        held(rd.REFUSE_PROMOTE_TARGET, registry, env={"INTERNAL_REGISTRY": "reg.example/third"})
+        held(rd.REFUSE_PROMOTE_TARGET, namespace, live.replace(LIVE_NS, third))
+        held(rd.REFUSE_PROMOTE_TARGET, namespace, live + f"NAMESPACE={third}\n")  # the last assignment counts
+        for spelled in (LIVE_REG + "/", LIVE_REG.upper(), "reg.example/third"):
+            held(rd.REFUSE_PROMOTE_TARGET, registry, live.replace(LIVE_REG, spelled))
+        # Not set is not the stage's default namespace, and never the typed one.
+        held(rd.REFUSE_PROMOTE_TARGET, namespace, live.replace(f"NAMESPACE='{LIVE_NS}'\n", ""))
+        held(rd.REFUSE_PROMOTE_TARGET, registry, live.replace(f"INTERNAL_REGISTRY='{LIVE_REG}'\n", ""))
+        held(rd.REFUSE_PROMOTE_TARGET, namespace, env={"NAMESPACE": LIVE_NS + " "})
+
+    moved()
+    # Settings the stage would read otherwise than their text shows, or from another file.
+    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live.replace(f"NAMESPACE='{LIVE_NS}'", f"NS='{LIVE_NS}'\nNAMESPACE=\"$NS\""))
+    held(rd.REFUSE_PROMOTE_SETTINGS, registry, live + "INTERNAL_REGISTRY+=/x\n")
+    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live.replace("\n", "\r\n"))
+    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live + ". ./site.env\n")
+    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live + "STORAGE_CLASS=block#don't\nNAMESPACE=x\nPULL_SECRET=p#won't\n")
+    elsewhere = world.root / "site.env"
+    elsewhere.write_text(live, encoding="utf-8")
+    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, env={"AIRGAP_ENV": str(elsewhere)})
+
+    # The same after a promotion that started and failed: its record changes nothing.
+    settings.write_text(live, encoding="utf-8")
+    assert world.drive("--promote", identity, env={"FAKE_STAGE_EXIT": "9"}).returncode == 9
+    assert world.statuses()["promote-pipeline"] == "failed"
+    moved()
+    # Without the flag nothing would deploy, so nothing is compared: the stop stands.
+    settings.write_text(live.replace(LIVE_NS, third), encoding="utf-8")
+    idle = world.drive()
+    assert (idle.returncode, _last(idle)) == (0, rd.STOP_PROMOTE) and "==> gap release step" not in idle.stdout
+
+    # The typed values, as the stage resolves them: an export beats the file, an empty one does not.
+    promoted = world.drive("--promote", identity, env={"NAMESPACE": LIVE_NS, "INTERNAL_REGISTRY": ""})
+    assert _last(promoted) == f"PROMOTED {world.sha} {identity}", promoted.stdout + promoted.stderr
+    record = (world.promote_ws / rd.PROMOTION_MARKER).read_text(encoding="utf-8").splitlines()
+    assert record[-2:] == [f"namespace: {LIVE_NS}", f"internal_registry: {LIVE_REG}"]
+    # After PROMOTED nothing deploys, and the settings are not read again.
+    done = world.drive("--promote", identity)
+    assert (done.returncode, _last(done)) == (0, f"PROMOTED {world.sha} {identity}")
+    assert "==> gap release step" not in done.stdout
+
+
+def test_what_the_promotion_record_needs_is_checked_before_the_deploy(world: World):
+    identity = world.to_promote_stop()
+    stage, marker = world.promote_ws / rd.STAGE_SOURCE, world.promote_ws / rd.PROMOTION_MARKER
+    source = stage.read_text(encoding="utf-8")
+
+    def held() -> None:
+        good, runs = world.state_path().read_bytes(), len(world.stage_runs())
+        _refused(world.drive("--promote", identity), rd.REFUSE_PROMOTE_RECORD)
+        assert world.state_path().read_bytes() == good and len(world.stage_runs()) == runs
+
+    # A later release whose stage writes the record in another form or place than the installed
+    # driver reads: refused before the deploy, where it used to be found after it.
+    for later in (source.replace(r"\nworkspace: %s\n", r"\npath: %s\n"),
+                  source.replace(r"gap_promotion: 1\n", r"gap_promotion: 2\n"),
+                  source.replace(r"release_identity: %s\nworkspace: %s\n", r"workspace: %s\nrelease_identity: %s\n"),
+                  source.replace(f"={rd.PROMOTION_MARKER} ", "=dist/promotion.txt "), ""):
+        assert later != source
+        stage.write_text(later, encoding="utf-8")
+        held()
+    stage.unlink()
+    held()
+    stage.write_text(source, encoding="utf-8")
+    # A directory where the record goes: the stage would deploy, warn and exit 0.
+    marker.mkdir()
+    held()
+    marker.rmdir()
+    assert not marker.exists()
+
+    # Only the deploy shows whether the record was written: that stays in the postcondition
+    # (the stand-in step above), and a promotion that wrote it is recorded.
+    promoted = world.drive("--promote", identity)
+    assert _last(promoted) == f"PROMOTED {world.sha} {identity}", promoted.stdout + promoted.stderr
+    assert marker.read_text(encoding="utf-8").splitlines()[:3] == [
+        "gap_promotion: 1", f"release_identity: {identity}", f"workspace: {world.promote_ws}"]
+
+
+def test_a_setting_is_read_for_a_promotion_only_where_sh_reads_the_same(tmp_path: Path):
+    settings = tmp_path / "airgap.env"
+    assert rd.plain_setting(settings, "NAMESPACE") == "" and rd.plain_setting(tmp_path, "NAMESPACE") is None
+
+    def sourced(key: str = "NAMESPACE") -> tuple[int, str]:
+        """What the stage's own way of loading the file (sh, set -eu) leaves in key."""
+        proc = subprocess.run(["sh", "-euc", f'. "$1"; printf %s "${{{key}-}}"', "sh", str(settings)], cwd=tmp_path,
+                              env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True,
+                              check=False, timeout=60)
+        return proc.returncode, proc.stdout
+
+    plain = {
+        "": "", "STORAGE_CLASS=block\n": "", "NAMESPACE=\n": "", "NAMESPACE=''\n": "",
+        "NAMESPACE=prod\n": "prod", "NAMESPACE='prod'\n": "prod", 'NAMESPACE="prod"\n': "prod", "NAMESPACE=prod": "prod",
+        "export NAMESPACE=prod\n": "prod", "\t NAMESPACE=prod\n": "prod", "NAMESPACE=pr\\od\n": "prod",
+        "NAMESPACE=other\nNAMESPACE=prod\n": "prod", "NAMESPACE=prod\nNAMESPACE=\n": "",
+        "PULL_SECRET='x y' NAMESPACE=prod\n": "prod", "NAMESPACE=prod;STORAGE_CLASS=block\n": "prod",
+        "NAMESPACE=prod; export STORAGE_CLASS=block;\n": "prod", "NAMESPACE=prod # a note\n": "prod",
+        "STORAGE_CLASS=block # NAMESPACE=old\nNAMESPACE=prod\n": "prod",
+        "# NAMESPACE=other\nNAMESPACE=prod\n": "prod", "# don't\nNAMESPACE=prod\n  # it's\n": "prod",
+        "# a comment that ends in a backslash \\\nNAMESPACE=prod\n": "prod",
+        "OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\\docs-admins'\nNAMESPACE=prod\n": "prod",
+        'CORPUS="$HOME/corpus"\nNAMESPACE=prod\n': "prod",
+        "INTERNAL_REGISTRY=reg.example:5000/mfr-1\nNAMESPACE=prod\n": "prod",
+    }
+    # Texts a looser reading takes as NAMESPACE=prod and sh does not: sh keeps a "#" inside a
+    # word and a carriage return, joins a continued line, reads on through an open quote, and
+    # leaves nothing behind from a subshell, a background command or a command's own prefix.
+    misread = (
+        "NAMESPACE=prod#x\n", "NAMESPACE=prod\r\n", "STORAGE_CLASS=block#don't\nNAMESPACE=prod\nPULL_SECRET=p#won't\n",
+        "PULL_SECRET='\nNAMESPACE=prod\n'\n", "STORAGE_CLASS=block\\\nNAMESPACE=prod\n",
+        'PULL_SECRET="$(echo " NAMESPACE=prod X=")"\n',
+        "NAMESPACE=prod &\n", "NAMESPACE=prod | true\n", "(NAMESPACE=prod)\n", "NAMESPACE=prod true\n",
+        "NAMESPACE=prod; unset NAMESPACE\n", "NAMESPACE=prod\nNAMESPACE=$HOME\n",
+    )
+    # Texts whose reading is not the file's own, or that sh would not load.
+    unclear = (
+        "NAMESPACE+=prod\n", "NAMESPACE=pr\nNAMESPACE+=od\n", "NAMESPACE=`echo prod`\n", "NAMESPACE=~\n",
+        "NAMESPACE='pr od'\n", "NAMESPACE=a{b,c}\n", '"NAMESPACE"=prod\n', 'NAME"SPACE"=prod\n', "N\\AMESPACE=prod\n",
+        "NAMESPACE=prod export\n", "export\nNAMESPACE=prod\n", "export NAMESPACE\n", ";NAMESPACE=prod\n",
+        "NAMESPACE=prod;;\n", ". ./other.env\nNAMESPACE=prod\n", "if true; then NAMESPACE=prod; fi\n",
+        "{ NAMESPACE=prod; }\n", "readonly NAMESPACE=prod\n", "NAMESPACE=prod\\\n", "NAMESPACE='unterminated\n",
+        "NAMESPACE=prod\x00\n", 'PULL_SECRET="${HOME:-" NAMESPACE=prod X="}"\n',
+    )
+    for text in (*plain, *misread, *unclear):
+        settings.write_bytes(text.encode("utf-8"))
+        read = rd.plain_setting(settings, "NAMESPACE")
+        assert read == plain.get(text), repr(text)
+        if read is not None:
+            assert sourced() == (0, read), repr(text)
+        if text in misread:
+            assert sourced()[1] != "prod", repr(text)
+    settings.write_text("NAMESPACE=prod\nINTERNAL_REGISTRY='reg.example:5000/mfr-1'\n", encoding="utf-8")
+    assert rd.plain_setting(settings, "INTERNAL_REGISTRY") == sourced("INTERNAL_REGISTRY")[1] == "reg.example:5000/mfr-1"
+    # The settings a new workspace starts from read as plain: its values are compared, not refused.
+    example = REPO / "airgap.env.example"
+    assert rd.plain_setting(example, "NAMESPACE") == "mainframe-rag" and rd.plain_setting(example, "INTERNAL_REGISTRY")
+
+
 def test_an_interrupt_or_a_closed_output_ends_with_one_fixed_line_and_records_no_step_as_done(world: World):
     # The reader of the output is gone before the first step: one line, and nothing was started.
     read_end, write_end = os.pipe()
@@ -978,8 +1148,9 @@ def test_the_completion_lines_the_driver_reads_are_the_ones_the_steps_print():
     resolved = {"namespace": "{reh.namespace}", "registry": "{reh.registry}", "context": "{reh.context}"}
     assert f'print(f"{rd.READY_TARGET.format(**resolved)}' in joined
     assert f'print(f"{rd.STAGE_TARGET.format(**resolved, prod_namespace="{live.namespace}")}")' in joined
-    common = (REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8")
+    common = (REPO / rd.STAGE_SOURCE).read_text(encoding="utf-8")
     assert f"_GAP_PROMOTION_MARKER={rd.PROMOTION_MARKER} " in common and "release_identity: %s" in common
+    assert rd.RECORD_FORM in common  # what the driver looks for in a bundle's stage before a promotion
     # The promotion record's fields, as the declared deploy writes them.
     written = next(line for line in common.splitlines() if "printf 'gap_promotion: 1" in line)
     fields = written.split("'")[1].split("\\n")

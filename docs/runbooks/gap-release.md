@@ -441,14 +441,21 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   rehearsal pipeline and the bootstrap of the promotion workspace in
   `--promote-dir`: run the go-live checks, empty the rehearsal namespace,
   merge the record, obtain the sign-off, and put the live settings in the
-  promotion workspace's `airgap.env`. Promotion runs only when the command
+  promotion workspace's `airgap.env` (a promotion run first holds them to
+  the typed values: "Where a promotion goes" below). Promotion runs only when the command
   line also carries `--promote <release identity from the record>`; the
   stages check that identity as in step 8, and the state file alone never
   promotes. The run ends with `PROMOTED <sha> <identity>`; after that, a
   `--promote` value that is not that identity is refused (exit 1).
 - **Sessions.** Log out before the first run (pack refuses a cluster or
   registry session). Log in to the rehearsal cluster before the run that
-  follows the signature, and to the live cluster before the promotion run.
+  follows the signature, and to the live cluster before the promotion run:
+  the command line names no production context, so the driver does not
+  compare the cluster a promotion goes to. Retry a failed rehearsal from the
+  shell it was checked in: from one that exports another `KUBECONFIG` or
+  `HELM_KUBECONTEXT` (a terminal with its own kubeconfig), `rehearse-check`
+  runs again and refuses until the rehearsal is torn down, as its own line
+  says.
 - **Resume.** Rerun the same command line.
   `<work-dir>/release-driver.state.json` records a step once its command
   exited 0 and left what its step above states: the `VERIFIED` and
@@ -487,10 +494,35 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   every pipeline, so a failed rehearsal must be torn down before it is rerun.
   Once the rehearsal pipeline is recorded the rehearsal workspace's settings
   are no longer compared (nothing runs there again); the typed values still
-  are. The promotion workspace's `NAMESPACE` and `INTERNAL_REGISTRY` are
-  yours to set, as by hand: the driver does not compare them with the typed
-  live values (it could only after the deploy), and the promotion record
-  holds later stages to them (step 8).
+  are.
+- **Where a promotion goes.** A run with `--promote` first reads
+  `NAMESPACE` and `INTERNAL_REGISTRY` of the promotion workspace as its
+  stages will resolve them (a non-empty value exported in the shell,
+  otherwise the workspace's `airgap.env`) and goes on only when they are
+  exactly `--prod-namespace` and `--prod-registry`, spelled as typed.
+  Otherwise it refuses with one `STOP:` line that names the setting and the
+  option (never a value), before `verify` or any stage runs and with
+  nothing recorded. This is stricter than step 8 by hand, which deploys
+  wherever the workspace points: what you typed is where the release goes.
+  A `NAMESPACE` that is not set is refused, not defaulted. The two settings
+  must be readable from the file's own text, or the run is refused as well
+  (the line then names the file, whichever line of it is the cause):
+  every line a comment or assignments only (after an optional `export`),
+  the two keys assigned with `=` to a plain value (letters, digits and
+  `. _ : / -`, quoted or not), and no line with a `$(`, a `${`, a
+  backtick, a `#` inside a word, a backslash at its end, a carriage
+  return or a quote left open; no exported `AIRGAP_ENV`. Make the
+  file plain lines, unset `AIRGAP_ENV`, and rerun.
+  The same check reads the bundle's own `scripts/airgap/common.sh` in the
+  promotion workspace for the form of the promotion record
+  (`dist/gap-promotion.txt`: `gap_promotion`, `release_identity`,
+  `workspace`) and refuses when the stage would write another form (a
+  release that changes the record is promoted by hand, step 8) or a
+  directory sits where the record goes (remove it). What only the deploy
+  can show is checked
+  after it and, when it fails, follows a deploy that completed: that the
+  record was written, that it names this identity and this workspace, and
+  the pipeline's closing line.
 - **Settings.** After the rehearsal bootstrap, `rehearse-check` refuses
   until the rehearsal workspace's `airgap.env` holds the rehearsal settings:
   fill it and rerun. The two directories must be absent or empty before their

@@ -7,9 +7,10 @@ rehearse-check, the bundle's bootstrap.sh and the airgap pipeline of a bootstrap
 and returns a failing command's exit code as it is, so every refusal is the step's own. It
 holds no authority: it never signs and takes no key, credential or bypass. It stops with exit 0
 and one fixed line where a person acts: the signature, and the promotion, which runs only when
-this invocation carries the release identity. A recorded step counts only for the inputs it was
-done with (Driver.inputs): a step that only reads runs again when they changed, a recorded step
-that wrote is refused. Standard library only (runs under python3 -I).
+this invocation carries the release identity, and only where the typed production values point
+(Driver._check_promotion). A recorded step counts only for the inputs it was done with
+(Driver.inputs): a step that only reads runs again when they changed, a recorded step that wrote
+is refused. Standard library only (runs under python3 -I).
 """
 from __future__ import annotations
 
@@ -65,6 +66,13 @@ REFUSE_POSTCONDITION = _REFUSED + "{step} exited 0 but its postcondition does no
 REFUSE_EARLY_PROMOTE = _REFUSED + "--promote was given before the rehearsal completed; nothing was run"
 REFUSE_PROMOTED_IDENTITY = _REFUSED + ("--promote does not name the release identity that was promoted; "
                                        "nothing was run")
+# Before a promotion starts anything (Driver._check_promotion). {key} is a setting's name and {option}
+# the option that states it: never a value.
+REFUSE_PROMOTE_TARGET = _REFUSED + "{key} of the promotion workspace is not what {option} names; nothing was run"
+REFUSE_PROMOTE_SETTINGS = _REFUSED + ("{key} cannot be compared with {option}: the promotion workspace's airgap.env "
+                                      "is not plain assignments, or AIRGAP_ENV is exported; nothing was run")
+REFUSE_PROMOTE_RECORD = _REFUSED + ("the bundle's stage would not write the promotion record this driver reads "
+                                    "(another form, or a directory at its path); nothing was run")
 REFUSE_BUSY = _REFUSED + "another run holds this release workspace; nothing was run"
 REFUSE_DIRS = _REFUSED + ("--rehearsal-dir and --promote-dir must be two directories of their own, absent or "
                           "empty before their bootstrap; nothing was run")
@@ -93,16 +101,29 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 DEFAULT_WORKSPACE = "qdrant-pdf-rag"  # bootstrap.sh's own default for AIRGAP_WORKSPACE
 PROMOTION_MARKER = "dist/gap-promotion.txt"  # written by the declared promotion deploy (common.sh)
 # What that record names of this release (runbook step 8): the bundle and the workspace. Its
-# namespace and registry lines are the promotion workspace's own settings, which nothing ties to
-# the typed values and which could only be compared after the deploy: the stages hold later runs
-# to them, the driver does not.
+# namespace and registry lines are the promotion workspace's settings, which the driver holds to
+# the typed production values before the deploy (PROMOTE_TARGET) and does not read again after it:
+# a refusal then would follow a deploy that completed.
 MARKER_LINES: tuple[str, ...] = ("gap_promotion: 1", "release_identity: {identity}", "workspace: {workspace}")
+# The bundle's own stage source, read (never started) in the promotion workspace before the deploy
+# for the form in which it writes that record: a release that writes another form is refused
+# before it deploys, not after.
+STAGE_SOURCE = "scripts/airgap/common.sh"
+RECORD_FORM = "printf '" + "".join(line.format(identity="%s", workspace="%s") + "\\n" for line in MARKER_LINES)
+# Where a promotion goes, and the option that states it (rehearse-check holds the installed
+# release to the same two options).
+PROMOTE_TARGET: tuple[tuple[str, str], ...] = (("NAMESPACE", "--prod-namespace"),
+                                               ("INTERNAL_REGISTRY", "--prod-registry"))
 # The operator settings that decide where a workspace deploys (release.py resolves the same ones).
 # Names and plain values: of a settings file only these assignments enter a digest.
 TARGET_KEYS: tuple[str, ...] = ("NAMESPACE", "INTERNAL_REGISTRY", "QDRANT_RELEASE", "KC", "KUBECONFIG",
                                 "HELM_KUBECONTEXT")
 _TARGET_ASSIGNMENT = re.compile(rf"(?:{'|'.join(TARGET_KEYS)})\+?=")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+# plain_setting: what a value may consist of, and what a line may not hold (a carriage return or
+# NUL, a command or parameter substitution, a continuation, a "#" inside a word).
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9._:/-]*")
+_NOT_PLAIN = re.compile(r"[\r\x00`]|\$[({]|\\$|\S#")
 
 
 @dataclass(frozen=True)
@@ -282,6 +303,63 @@ def target_settings(path: Path) -> list[str] | None:
         return None
     assignments = [token for token in tokens if _TARGET_ASSIGNMENT.match(token)]
     return None if any("$" in token or "`" in token for token in assignments) else assignments
+
+
+def plain_setting(path: Path, key: str) -> str | None:
+    """The value sh leaves in `key` after sourcing the settings file at `path`, when the file's own
+    text decides it beyond doubt; "" when the file does not set it, or is absent; None otherwise.
+
+    A promotion is held to this reading, so it is narrower than target_settings (whose doubt only
+    costs a rerun): where shlex and sh could read a file differently the answer is None. Every
+    line is a comment or stands on its own: assignments only, after an optional leading
+    `export`, separated by blanks or ";", with every quote closed on its line and none of
+    _NOT_PLAIN (sh keeps a "#" inside a word and a carriage return, joins a line that ends in a
+    backslash, and reads quotes inside a substitution on their own). `key` itself is assigned
+    with "=" under its unquoted name, to a value of _PLAIN_VALUE characters; the last one counts.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8")  # as written: no newline translation
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError):
+        return None
+    value = ""
+    for line in text.split("\n"):
+        if line.lstrip(" \t").startswith("#"):
+            continue
+        if _NOT_PLAIN.search(line):
+            return None
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            return None
+        commands: list[list[str]] = [[]]
+        for token in tokens:
+            if token == ";":
+                commands.append([])
+            else:
+                commands[-1].append(token)
+        for index, command in enumerate(commands):
+            words = command[1:] if command[:1] == ["export"] else command
+            if not words:
+                if command or index < len(commands) - 1:
+                    return None  # a bare export, or nothing before a ";"
+                continue
+            if not all(_ASSIGNMENT.match(word) for word in words):
+                return None
+            for word in words:
+                name, _, assigned = word.partition("=")
+                if name == key + "+" or (name == key and not _PLAIN_VALUE.fullmatch(assigned)):
+                    return None
+                if name == key:
+                    value = assigned
+        # The name itself is written without a quote or a backslash, or sh reads no assignment there.
+        code = re.split(r"(?:^|[ \t])#", line, maxsplit=1)[0]
+        if sum(token.partition("=")[0] == key for token in tokens) != len(re.findall(rf"(?:^|[ \t;]){key}=", code)):
+            return None
+    return value
 
 
 def _read_kv(path: Path) -> dict[str, str]:
@@ -494,6 +572,36 @@ class Driver:
         return all(line.format(identity=self.state.release_identity, workspace=os.path.realpath(workspace))
                    in written for line in MARKER_LINES)
 
+    def _check_promotion(self) -> None:
+        """Before a promotion starts anything, verify included: what can be known of it without it.
+
+        Where it goes. NAMESPACE and INTERNAL_REGISTRY as the stage will resolve them (common.sh: a
+        non-empty value exported in this shell, else the workspace's settings file) are exactly the
+        typed production values; one that is not set is not defaulted. A file the stage would
+        read otherwise than its text shows, and another file chosen with AIRGAP_ENV, are refused
+        as unreadable. The cluster is not compared: no production context is typed, so the live
+        login stays the person's.
+
+        What it leaves. The bundle's own stage writes the promotion record in the form the
+        postcondition reads (MARKER_LINES), and no directory sits where the record goes (the
+        stage would only warn). That the record was written, with this identity and this
+        workspace, and the pipeline's closing line are known only after the deploy and stay there.
+        """
+        workspace = self.workspace("promote-bootstrap")
+        elsewhere = bool(self.env.get("AIRGAP_ENV"))
+        for key, option in PROMOTE_TARGET:
+            value = self.env.get(key) or (None if elsewhere else plain_setting(workspace / "airgap.env", key))
+            if value is None:
+                raise DriverRefusal(REFUSE_PROMOTE_SETTINGS.format(key=key, option=option))
+            if value != getattr(self.args, option[2:].replace("-", "_")):
+                raise DriverRefusal(REFUSE_PROMOTE_TARGET.format(key=key, option=option))
+        try:
+            stage = (workspace / STAGE_SOURCE).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            stage = ""
+        if RECORD_FORM not in stage or PROMOTION_MARKER not in stage or (workspace / PROMOTION_MARKER).is_dir():
+            raise DriverRefusal(REFUSE_PROMOTE_RECORD)
+
     def _recheck(self) -> None:
         """A recorded step counts only while the workspace still shows what it left."""
         holds: dict[str, Callable[[], bool]] = {
@@ -690,6 +798,8 @@ class Driver:
             raise DriverRefusal(REFUSE_EARLY_PROMOTE)
         if self.args.promote and state.done("promote-pipeline") and self.args.promote != state.release_identity:
             raise DriverRefusal(REFUSE_PROMOTED_IDENTITY)
+        if self.args.promote and not state.done("promote-pipeline"):
+            self._check_promotion()
 
         try:
             return self._steps()
