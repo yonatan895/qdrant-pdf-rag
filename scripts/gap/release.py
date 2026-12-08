@@ -26,6 +26,7 @@ from typing import IO
 
 try:
     from scripts.airgap import image_manifest as oci
+    from scripts.airgap import release_facts
     from scripts.gap import allowlist, image_layers, sign_vault
 except ModuleNotFoundError:
     _GAP_DIR = Path(__file__).resolve().parent
@@ -35,21 +36,20 @@ except ModuleNotFoundError:
     import allowlist as _local_allowlist
     import image_layers as _local_image_layers
     import image_manifest as _local_oci
+    import release_facts as _local_release_facts
     import sign_vault as _local_sign_vault
 
     allowlist = _local_allowlist
     image_layers = _local_image_layers
     oci = _local_oci
+    release_facts = _local_release_facts
     sign_vault = _local_sign_vault
 
-# Extension-surface gap manifest fields (ADR-0009 §5 and §9).
+# Extension-surface gap manifest fields (ADR-0009 §5 and §9). The surface check reads this
+# literal; the release reader (scripts/airgap/release_facts.py) holds the same names.
 GAP_MANIFEST_FIELDS: tuple[str, ...] = ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 
-OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
-    "oauth-proxy-image.tar",
-    "openwebui-image.tar",
-    "openwebui-proxy-image.tar",
-)
+OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = release_facts.OPTIONAL_IMAGE_MEMBERS
 
 # Third-party images loaded under fixed registry tags (load.sh); a rehearsal on a
 # shared registry path must not change what a restarted live pod pulls.
@@ -67,6 +67,13 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _TAG_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
 _GAP_ISSUE = re.compile(r"^GL#[0-9]+$")
+# This tool's fixed text for each refusal of the release reader (scripts/airgap/release_facts.py).
+_GAP_VALUE_REFUSALS = {
+    "gap_base": "MANIFEST.txt gap_base is not a 40-hex commit SHA",
+    "gap_tree": "MANIFEST.txt gap_tree is not a 40-hex tree ID",
+    "gap_issue": "MANIFEST.txt gap_issue must match GL#<digits>",
+    "gap_tag": "MANIFEST.txt gap_tag has invalid characters",
+}
 # The ledger line rule on bytes (import_release.sh step 3 applies it under LC_ALL=C).
 _LEDGER_HEADING_BYTES = re.compile(rb"## (GL#[0-9]+) ([0-9a-f]{40})")
 _LEDGER_HEADING_LIKE = re.compile(rb"[^0-9A-Za-z#]*#")
@@ -338,89 +345,58 @@ def check_pack_session(session_dir: Path, env: Mapping[str, str] | None = None) 
             )
 
 
+def _release_text(path: Path) -> str:
+    """A release file's text with every line end as written (read_text would turn CRLF into LF)."""
+    return path.read_bytes().decode("utf-8")
+
+
 def _expected_members(sha: str, optional_images: Sequence[str]) -> list[str]:
-    members = [
-        "bootstrap.sh",
-        "repo.bundle",
-        "reference-docs.tar.gz",
-        "task_linux_amd64.tar.gz",
-        "task-pin.txt",
-        "task-LICENSE",
-        "qdrant-image.tar",
-        "openobserve-image.tar",
-        "otelcol-image.tar",
-        f"app-ingest-{sha}.tar",
-        f"app-agent-{sha}.tar",
-    ]
-    for opt in OPTIONAL_IMAGE_MEMBERS:
-        if opt in optional_images:
-            members.append(opt)
-    members.extend([
-        "MANIFEST.txt",
-        "PACKING_RECORD.txt",
-        "sbom.json",
-        "THIRD-PARTY-NOTICES.txt",
-        "sneakernet-signing.pub",
-    ])
-    return members
+    return release_facts.member_names(sha, optional_images)
 
 
 def parse_manifest(text: str) -> tuple[dict[str, str], dict[str, int]]:
-    """Parse key: value MANIFEST lines and count occurrences per key."""
-    values: dict[str, str] = {}
-    counts: dict[str, int] = {}
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        if ": " not in line:
-            raise ReleaseStop("MANIFEST.txt contains a malformed line")
-        key, value = line.split(": ", 1)
-        counts[key] = counts.get(key, 0) + 1
-        values[key] = value
-    return values, counts
+    """The last value and the line count of every MANIFEST key, as the release reader parses it."""
+    try:
+        return release_facts.parse_manifest(text)
+    except release_facts.Refused:
+        raise ReleaseStop("MANIFEST.txt contains a malformed line") from None
 
 
 def check_manifest_gap_consistency(manifest_text: str, expected_origin: str) -> dict[str, str]:
-    values, counts = parse_manifest(manifest_text)
-    if counts.get("origin", 0) != 1 or values.get("origin") != expected_origin:
+    """The MANIFEST's values, after the release reader accepts its origin and gap fields."""
+    values = parse_manifest(manifest_text)[0]
+    try:
+        declared = release_facts.origin(manifest_text)
+    except release_facts.Refused:
+        declared = ""
+    if declared != expected_origin:
         raise ReleaseStop(f"MANIFEST.txt must declare exactly one origin: {expected_origin}")
-    if expected_origin == "upstream":
-        for field in GAP_MANIFEST_FIELDS:
-            if counts.get(field, 0) != 0:
-                raise ReleaseStop(
-                    "MANIFEST.txt declares origin: upstream but carries gap release metadata (gap_base/gap_issue/gap_tag/gap_tree)"
-                )
-    elif expected_origin == "gap":
-        for field in GAP_MANIFEST_FIELDS:
-            if counts.get(field, 0) != 1:
-                raise ReleaseStop(
-                    f"MANIFEST.txt declares origin: gap but is missing or duplicates {field}"
-                )
-        if not _HEX40.fullmatch(values["gap_base"]):
-            raise ReleaseStop("MANIFEST.txt gap_base is not a 40-hex commit SHA")
-        if not _HEX40.fullmatch(values["gap_tree"]):
-            raise ReleaseStop("MANIFEST.txt gap_tree is not a 40-hex tree ID")
-        if not _GAP_ISSUE.fullmatch(values["gap_issue"]):
-            raise ReleaseStop("MANIFEST.txt gap_issue must match GL#<digits>")
-        if not _TAG_NAME.fullmatch(values["gap_tag"]):
-            raise ReleaseStop("MANIFEST.txt gap_tag has invalid characters")
-    else:
-        raise ReleaseStop("unknown expected release origin")
+    try:
+        release_facts.gap_fields(manifest_text, expected_origin)
+    except release_facts.Refused as refusal:
+        if refusal.reason == "gap-on-upstream":
+            raise ReleaseStop(
+                "MANIFEST.txt declares origin: upstream but carries gap release metadata (gap_base/gap_issue/gap_tag/gap_tree)"
+            ) from None
+        if refusal.reason == "gap-count":
+            raise ReleaseStop(
+                f"MANIFEST.txt declares origin: gap but is missing or duplicates {refusal.detail}"
+            ) from None
+        if refusal.reason == "gap-value":
+            raise ReleaseStop(_GAP_VALUE_REFUSALS[refusal.detail]) from None
+        raise ReleaseStop("unknown expected release origin") from None
     return values
 
 
 def parse_sha256sums(text: str) -> dict[str, str]:
-    sums: dict[str, str] = {}
-    for line in text.splitlines():
-        if not line:
-            raise ReleaseStop("SHA256SUMS contains a blank line")
-        parts = line.split("  ")
-        if len(parts) != 2 or not _HEX64.fullmatch(parts[0]) or not _PLAIN_NAME.fullmatch(parts[1]):
-            raise ReleaseStop("SHA256SUMS contains a malformed line")
-        if parts[1] in sums:
-            raise ReleaseStop(f"SHA256SUMS lists {parts[1]} more than once")
-        sums[parts[1]] = parts[0]
-    return sums
+    try:
+        return release_facts.parse_sums(text)
+    except release_facts.Refused as refusal:
+        if refusal.reason == "sums-blank":
+            raise ReleaseStop("SHA256SUMS contains a blank line") from None
+        if refusal.reason == "sums-repeated":
+            raise ReleaseStop(f"SHA256SUMS lists {refusal.detail} more than once") from None
+        raise ReleaseStop("SHA256SUMS contains a malformed line") from None
 
 
 def inspect_and_unpack_tarball(tarball: Path, dest: Path) -> list[str]:
@@ -591,22 +567,24 @@ def _verify_bundle_dir_common(
         raise ReleaseStop(str(exc)) from None
 
     # 2. Parse SHA256SUMS and enforce exact inventory match (no extra or missing files).
-    sums = parse_sha256sums((bundle_dir / "SHA256SUMS").read_text(encoding="utf-8"))
+    sums = parse_sha256sums(_release_text(bundle_dir / "SHA256SUMS"))
     if "MANIFEST.txt" not in sums:
         raise ReleaseStop("SHA256SUMS does not list MANIFEST.txt")
     if _sha256_file(bundle_dir / "MANIFEST.txt") != sums["MANIFEST.txt"]:
         raise ReleaseStop("MANIFEST.txt does not match its signed SHA256SUMS entry")
 
-    manifest_text = (bundle_dir / "MANIFEST.txt").read_text(encoding="utf-8")
+    manifest_text = _release_text(bundle_dir / "MANIFEST.txt")
     manifest = check_manifest_gap_consistency(manifest_text, expected_origin)
-    sha = manifest.get("sha", "")
-    if not _HEX40.fullmatch(sha):
-        raise ReleaseStop("MANIFEST.txt sha is not a 40-hex commit SHA")
+    try:
+        sha = release_facts.fact(manifest_text, "sha")
+    except release_facts.Refused:
+        raise ReleaseStop("MANIFEST.txt sha is not a 40-hex commit SHA") from None
 
-    optional_present = tuple(opt for opt in OPTIONAL_IMAGE_MEMBERS if opt in sums)
+    try:
+        optional_present = release_facts.optional_members(sums, sha)
+    except release_facts.Refused:
+        raise ReleaseStop("SHA256SUMS member set does not equal the required bundle inventory") from None
     expected = _expected_members(sha, optional_present)
-    if set(sums) != set(expected):
-        raise ReleaseStop("SHA256SUMS member set does not equal the required bundle inventory")
     if set(inventory) != set(expected) | {"SHA256SUMS", "SHA256SUMS.sig"}:
         raise ReleaseStop("bundle holds an unlisted member or is missing a required member")
 
@@ -886,17 +864,18 @@ def render_gap_manifest(
     }
     out_lines: list[str] = []
     seen: set[str] = set()
-    for line in base_manifest_text.splitlines():
-        if ": " not in line:
-            continue
-        key, _val = line.split(": ", 1)
+    try:
+        base_pairs = release_facts.manifest_pairs(base_manifest_text)
+    except release_facts.Refused:
+        raise ReleaseStop("MANIFEST.txt contains a malformed line") from None
+    for key, value in base_pairs:
         if key in GAP_MANIFEST_FIELDS:
             raise ReleaseStop("base MANIFEST unexpectedly contains gap metadata")
         if key in replacements:
             out_lines.append(f"{key}: {replacements[key]}")
             seen.add(key)
         else:
-            out_lines.append(line)
+            out_lines.append(f"{key}: {value}")
     for key, val in replacements.items():
         if key not in seen:
             out_lines.append(f"{key}: {val}")
@@ -1271,9 +1250,11 @@ def _pack_into(
     base_ingest = base.directory / f"app-ingest-{base.sha}.tar"
     agent_digest, agent_cfg_digest, _ = verify_oci_archive_consistency(base_agent)
     ingest_digest, ingest_cfg_digest, _ = verify_oci_archive_consistency(base_ingest)
-    if agent_digest != base.manifest.get("agent_digest") or agent_cfg_digest != base.manifest.get("agent_config_digest"):
+    packed_agent = release_facts.image(base.manifest_text, "agent")
+    packed_ingest = release_facts.image(base.manifest_text, "ingest")
+    if agent_digest != packed_agent.digest or agent_cfg_digest != packed_agent.config_digest:
         raise ReleaseStop("base app-agent archive digest differs from base MANIFEST")
-    if ingest_digest != base.manifest.get("ingest_digest") or ingest_cfg_digest != base.manifest.get("ingest_config_digest"):
+    if ingest_digest != packed_ingest.digest or ingest_cfg_digest != packed_ingest.config_digest:
         raise ReleaseStop("base app-ingest archive digest differs from base MANIFEST")
 
     # 8b. Plan the app images: self-check the base layers, then replace the
@@ -1486,7 +1467,7 @@ def cmd_assemble(
     _write_once_bytes(out_dir, "SHA256SUMS.sig", sig_bytes, mode=0o644)
     _atomic_write_bytes(signed_marker, (release_identity + "\n").encode("utf-8"), mode=0o644)
 
-    sums = parse_sha256sums(sums_path.read_text(encoding="utf-8"))
+    sums = parse_sha256sums(_release_text(sums_path))
     optional_present = tuple(opt for opt in OPTIONAL_IMAGE_MEMBERS if opt in sums)
     tar_members = [*_expected_members(sha, optional_present), "SHA256SUMS", "SHA256SUMS.sig"]
 
@@ -1848,10 +1829,20 @@ def _object_names(data: object, kind: str) -> list[str]:
 
 
 def _read_manifest_map(path: Path, role: str) -> dict[str, str]:
+    """The fixed-tag image digests a MANIFEST names; one it names twice is not readable."""
     try:
-        return parse_manifest(path.read_text(encoding="utf-8"))[0]
+        text = _release_text(path)
     except (OSError, UnicodeDecodeError) as exc:
         raise ReleaseStop(f"rehearsal refused: the {role} MANIFEST is unreadable") from exc
+    parse_manifest(text)
+    digests: dict[str, str] = {}
+    for key in FIXED_TAG_IMAGE_KEYS:
+        try:
+            digests[key] = release_facts.fact(text, key)
+        except release_facts.Refused as refusal:
+            if refusal.reason != release_facts.ABSENT:
+                raise ReleaseStop(f"rehearsal refused: the {role} MANIFEST is unreadable") from None
+    return digests
 
 
 def judge_rehearsal_target(

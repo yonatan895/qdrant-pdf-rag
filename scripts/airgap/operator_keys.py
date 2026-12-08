@@ -826,6 +826,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="teamTools.splunk.secretName",
     ),
     OperatorKey(
+        "SPLUNK_GATEWAY_APPROVED_ROLES", _SEC_TEAM, "str", "",
+        "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
+        "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
+        _EX_MAP, helm_path="teamTools.splunk.approvedRoles",
+    ),
+    OperatorKey(
         "SPLUNK_GATEWAY_CONFIG_FILE", _SEC_TEAM, "path", "",
         "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
         _EX_MAP, helm_path="teamTools.splunk.config",
@@ -1082,6 +1088,21 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_PIPE_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
+        "Operator-created Secret with data key pipe-secret (the tool-research entry's own secret; required with a tool listed), read by the agent and Open WebUI.",
+        _EX_MAP, helm_path="toolResearch.pipeSecret.secretName",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_AUDIT_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
+        "Operator-created Secret holding the docs Pipe's audit-tag key for the entry: required with a tool listed while z/OS reads are off; with them on, empty or the z/OS read's.",
+        _EX_MAP, helm_path="toolResearch.auditKey.secretName",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_AUDIT_SECRET_KEY", _SEC_TOOL_RESEARCH, "str", "audit-key",
+        "Data key of the audit-tag key in TOOL_RESEARCH_AUDIT_SECRET (at least 32 random bytes).",
+        _EX_MAP, helm_path="toolResearch.auditKey.key",
     ),
 
     # --- Prod agent extras ---

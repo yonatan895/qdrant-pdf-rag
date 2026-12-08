@@ -9,13 +9,18 @@ it, with their definitions unchanged. Standard library only: it runs before
 any install.
 
 Fail closed: an unreadable manifest is an error (the job fails); an unknown
-lane name, or a change to a GitLab-only pipeline input below, selects every
-lane. Lanes with no GitLab job are reported, never silently counted as run.
+lane name, a change to a GitLab-only pipeline input below, or an unreadable
+agent-probes selector selects every lane. Lanes with no GitLab job are
+reported, never silently counted as run.
+
+LANE_JOBS and NOT_RUN_LANES are the gate-row map: every classifier lane names
+the GitLab job that produces it or is NOT RUN (ADR-0009 section 6).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -32,12 +37,37 @@ LANE_JOBS = {
     'hazards': 'hazards',
     'simulation': 'sim',
     'gate_l1': 'gate-l1',
+    # GitHub's gate-l1 job produces both lanes; one run of scripts/gate_l1.py covers them.
+    'eval_retrieval': 'gate-l1',
+    'load': 'load',
+    'agent_probes': 'agent-probes',
 }
+# Lanes no GitLab job can produce (Docker-driven peers; image build and Kind deploy).
+NOT_RUN_LANES = ('ha', 'packaging')
 # Hygiene also refuses committed binaries: every child pipeline runs it.
 ALWAYS = ('hygiene',)
 # GitLab-only inputs: they change how the GitLab lanes run, so a change selects every lane.
 PIPELINE_INPUTS = frozenset({'.gitlab-ci.yml', 'scripts/gitlab_lanes.py', 'scripts/check_junit_clean.py'})
 CHILD_RULE = {'if': '$CI_PIPELINE_SOURCE == "parent_pipeline"'}
+# GitHub's agent-probes selector runs its job for the classifier lane or a change to its own
+# inputs. That path set has one owner, the workflow's select step: it is read, never copied.
+PROBE_SELECTOR = '.github/workflows/agent-probes.yml'
+PROBE_INPUTS = re.compile(r'\bown_inputs = \{([^{}]*)\}')
+PROBE_PATH = re.compile(r"'([^'\s]+)'")
+
+
+def probe_inputs(root: Path = ROOT) -> frozenset[str] | None:
+    """The paths that select agent-probes besides its lane; None when the selector cannot be read."""
+    try:
+        found = PROBE_INPUTS.findall((root / PROBE_SELECTOR).read_text(encoding='utf-8'))
+    except (OSError, UnicodeError):
+        return None
+    if len(found) != 1:
+        return None
+    paths = PROBE_PATH.findall(found[0])
+    if not paths or PROBE_PATH.sub('', found[0]).replace(',', '').strip():
+        return None  # an entry this reader does not understand is never dropped silently
+    return frozenset(paths)
 
 
 def selected_jobs(manifest: dict) -> tuple[list[str], list[str], str]:
@@ -55,8 +85,13 @@ def selected_jobs(manifest: dict) -> tuple[list[str], list[str], str]:
     touched = sorted(PIPELINE_INPUTS.intersection(paths))
     if touched:
         return every, no_job, 'pipeline input changed: ' + ', '.join(touched)
-    jobs = sorted(set(ALWAYS) | {LANE_JOBS[lane] for lane in lanes if lane in LANE_JOBS})
-    return jobs, no_job, 'classifier profile ' + str(manifest.get('profile', 'unknown'))
+    probe = probe_inputs()
+    if probe is None:
+        return every, no_job, 'agent-probes selector unreadable: ' + PROBE_SELECTOR
+    jobs = set(ALWAYS) | {LANE_JOBS[lane] for lane in lanes if lane in LANE_JOBS}
+    if probe.intersection(paths):
+        jobs.add(LANE_JOBS['agent_probes'])
+    return sorted(jobs), no_job, 'classifier profile ' + str(manifest.get('profile', 'unknown'))
 
 
 def child_config(jobs: list[str]) -> dict:

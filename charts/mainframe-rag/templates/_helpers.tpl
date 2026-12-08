@@ -229,6 +229,43 @@ lists the enabled ones as JSON specs that the shared templates range over.
 */}}
 {{- define "mainframe-rag.splunkGatewayConfigPath" -}}/etc/mainframe-rag/splunk-gateway{{- end -}}
 
+{{/*
+The bearer-mode guard of a team gateway: ADR-0014 D4 guard (b), which ADR-0015 D7
+applies to the Splunk gateway. In bearer mode the gateway knows no user. Every admin
+role is an approved team role in both forms, because an Open WebUI admin reaches a tool
+server and the Team model whatever is granted. Either the tool servers are granted to
+the team group (teamTools.groupId), or every sign-in role is an approved team role too
+(the z/OS role guard's rule); without the group, no role at all establishes nothing.
+One rule and one message for every gateway; each gateway has its own approvedRoles,
+because each list records another premise (ADR-0014 E4, ADR-0015 E1).
+Arguments: root (the chart context), gateway (the teamTools key), decision (the record
+the refusal cites). Renders nothing.
+*/}}
+{{- define "mainframe-rag.teamBearerGuard" -}}
+{{- $t := .root.Values.teamTools | default dict -}}
+{{- $s := index $t .gateway | default dict -}}
+{{- $guardB := printf "teamTools.%s.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.%s.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (%s); role names are not shown. Approve the roles after the premise review, or leave the gateway off (%s_GATEWAY_ENABLED=false in airgap.env)" .gateway .gateway .decision (upper .gateway) -}}
+{{- $approved := $s.approvedRoles | default list -}}
+{{- $oidc := .root.Values.openwebui.oidc | default dict -}}
+{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
+{{- if not $t.groupId -}}
+{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
+{{- end -}}
+{{- $checked := 0 -}}
+{{- range $raw := $teamOnly -}}
+{{- $role := trim $raw -}}
+{{- if $role -}}
+{{- $checked = add $checked 1 -}}
+{{- if not (has $role $approved) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $t.groupId) (not $checked) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "mainframe-rag.splunkGatewayEnabled" -}}
 {{- $t := .Values.teamTools | default dict -}}
 {{- $s := $t.splunk | default dict -}}
@@ -239,6 +276,9 @@ lists the enabled ones as JSON specs that the shared templates range over.
 {{- $mode := $s.authMode | default "" -}}
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.splunk.authMode must be oidc or bearer" -}}
+{{- end -}}
+{{- if eq $mode "bearer" -}}
+{{- include "mainframe-rag.teamBearerGuard" (dict "root" . "gateway" "splunk" "decision" "ADR-0015 D7, ADR-0014 D4 guard (b)") -}}
 {{- end -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}
@@ -312,32 +352,8 @@ true
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
 {{- end -}}
-{{- /* ADR-0014 D4 guard (b): in bearer mode the gateway knows no user. Every admin role
-is an approved team role in both forms, because an Open WebUI admin reaches a tool
-server and the Team model whatever is granted. Either the tool servers are granted to
-the team group (teamTools.groupId), or every sign-in role is an approved team role too
-(the z/OS role guard's rule); without the group, no role at all establishes nothing. */ -}}
 {{- if eq $mode "bearer" -}}
-{{- $guardB := "teamTools.gitlab.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)" -}}
-{{- $approved := $s.approvedRoles | default list -}}
-{{- $oidc := .Values.openwebui.oidc | default dict -}}
-{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
-{{- if not $t.groupId -}}
-{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
-{{- end -}}
-{{- $checked := 0 -}}
-{{- range $raw := $teamOnly -}}
-{{- $role := trim $raw -}}
-{{- if $role -}}
-{{- $checked = add $checked 1 -}}
-{{- if not (has $role $approved) -}}
-{{- fail $guardB -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- if and (not $t.groupId) (not $checked) -}}
-{{- fail $guardB -}}
-{{- end -}}
+{{- include "mainframe-rag.teamBearerGuard" (dict "root" . "gateway" "gitlab" "decision" "ADR-0014 D4 guard (b)") -}}
 {{- end -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}
@@ -579,10 +595,14 @@ true
 {{- end -}}
 
 {{/*
-The one owner of the chart's tool-research render refusals (ADR-0017 D10); messages name
-keys, never values. A tool switch is refused without the mode switch and without its render
-guards (D4). dataset_read's guards (approved roles, closed caller paths, the Pipe secret and
-audit tag) are the z/OS read's, so this helper asks that owner instead of repeating them.
+The one owner of the chart's tool-research render refusals (ADR-0017 D4, D10); messages name
+keys, never values. A tool switch is refused without the mode switch, without the entry's own
+Secret and without its source's render guards. dataset_read's guards (approved roles, closed
+caller paths, the read's own Secrets) are the z/OS read's, so this helper asks that owner
+instead of repeating them, and they are all a read in the mode needs beyond the mode's own
+secret; the manuals search is the agent's own retrieval and has none. The entry's audit tag
+is keyed by the z/OS read's key while that read is on, so a user has one tag, and by the
+entry's own key otherwise.
 */}}
 {{- define "mainframe-rag.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
@@ -599,11 +619,30 @@ audit tag) are the z/OS read's, so this helper asks that owner instead of repeat
 {{- if and (has "dataset_read" $tools) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
 {{- fail "toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
-{{- /* Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
-       request only with the docs Pipe's secret and audit tag, and accepts those only while
-       its z/OS read switch is on. */ -}}
-{{- if and $tools (not (include "mainframe-rag.zosReadEnabled" .)) -}}
-{{- fail "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear TOOL_RESEARCH_TOOLS" -}}
+{{- if and $t.enabled $tools -}}
+{{- $z := .Values.zosRead | default dict -}}
+{{- $zosAudit := $z.auditKey | default dict -}}
+{{- $pipe := toString (($t.pipeSecret | default dict).secretName | default "") -}}
+{{- $audit := $t.auditKey | default dict -}}
+{{- $auditName := toString ($audit.secretName | default "") -}}
+{{- if not $pipe -}}
+{{- fail "toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName: the agent answers a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it (TOOL_RESEARCH_PIPE_SECRET in airgap.env), or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if has $pipe (compact (list $auditName (toString ($z.secretName | default "")) (toString (($z.bridgeToken | default dict).secretName | default "")) (toString (($z.pipeSecret | default dict).secretName | default "")) (toString ($zosAudit.secretName | default "")))) -}}
+{{- fail "toolResearch.pipeSecret.secretName must differ from every zosRead Secret and from toolResearch.auditKey.secretName: the entry's secret has its own Secret, rotation and readers" -}}
+{{- end -}}
+{{- if include "mainframe-rag.zosReadEnabled" . -}}
+{{- if and $auditName (or (ne $auditName (toString ($zosAudit.secretName | default ""))) (ne (toString ($audit.key | default "")) (toString ($zosAudit.key | default "")))) -}}
+{{- fail "toolResearch.auditKey must be empty or name the Secret and key of zosRead.auditKey while zosRead.enabled=true: a user has one audit tag on every audit line (ADR-0017 D4). Clear TOOL_RESEARCH_AUDIT_SECRET, or set it and TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's" -}}
+{{- end -}}
+{{- else if .Values.openwebui.enabled -}}
+{{- if not $auditName -}}
+{{- fail "toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false: the docs Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret and set it (TOOL_RESEARCH_AUDIT_SECRET in airgap.env), or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if not $audit.key -}}
+{{- fail "toolResearch.auditKey.key must not be empty" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if $t.enabled -}}
 true

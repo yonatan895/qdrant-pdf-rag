@@ -111,6 +111,37 @@ def _witness_base_name(name: Any) -> Any:
     return name
 
 
+# Tests a lane's report must hold by name, whatever its counts say: JUnit classname, then base names.
+# One owner for both CIs: acceptance below and the offline GitLab gate (scripts/check_junit_clean.py).
+LANE_WITNESSES: dict[str, tuple[str, tuple[str, ...]]] = {
+    'agent_probes': ('tests.live_agent_probes', (
+        'test_live_agent_contract_and_fresh_trace',
+        'test_live_agent_fixed_overlong_envelope',
+        'test_live_agent_stream_final_matches_buffered',
+        # A live answer made only of citations is refused.
+        'test_live_citation_only_generation_is_not_accepted',
+        'test_live_agent_disconnect_closes_upstream_then_next_request',
+    )),
+}
+
+
+def require_witnesses(lane: str, junit: bytes) -> None:
+    """Refuse a JUnit report that lacks, or repeats, a named witness of `lane`.
+
+    Counts cannot stand in for named witnesses. Group by base name; several records
+    for one witness pass only as distinct parametrized cases, never exact duplicates."""
+    classname, names = LANE_WITNESSES[lane]
+    groups: dict[tuple[Any, Any], list[Any]] = {}
+    for case in ET.fromstring(junit).iter('testcase'):
+        key = (case.get('classname'), _witness_base_name(case.get('name')))
+        groups.setdefault(key, []).append(case.get('name'))
+    for name in names:
+        members = groups.get((classname, name), [])
+        require(bool(members))
+        require(len(set(members)) == len(members))
+        require(len(members) == 1 or all(member != name for member in members))
+
+
 # zipfile caps inflated output per read only for deflate; other methods inflate a whole chunk at once.
 _BOUNDED_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _READ_CHUNK = 1024 * 1024
@@ -286,26 +317,8 @@ def normalize_native(
             require('tests.xml' not in files)
         else:
             require(junit_bytes(files['tests.xml']) == counts)
-            if producer.lane == 'agent_probes':
-                # Counts cannot stand in for named witnesses. Group by base name; several records
-                # for one witness pass only as distinct parametrized cases, never exact duplicates.
-                groups: dict[tuple[Any, Any], list[Any]] = {}
-                for case in ET.fromstring(files['tests.xml']).iter('testcase'):
-                    key = (case.get('classname'), _witness_base_name(case.get('name')))
-                    groups.setdefault(key, []).append(case.get('name'))
-                for name in (
-                    'test_live_agent_contract_and_fresh_trace',
-                    'test_live_agent_fixed_overlong_envelope',
-                    'test_live_agent_stream_final_matches_buffered',
-                    # A live answer made only of citations is refused.
-                    'test_live_citation_only_generation_is_not_accepted',
-                    'test_live_agent_disconnect_closes_upstream_then_next_request',
-                ):
-                    members = groups.get(('tests.live_agent_probes', name), [])
-                    require(bool(members))
-                    require(len(set(members)) == len(members))
-                    require(len(members) == 1 or all(member != name for member in members))
-
+            if producer.lane in LANE_WITNESSES:
+                require_witnesses(producer.lane, files['tests.xml'])
     else:
         require(counts is None and 'tests.xml' not in files)
     unit_coverage = None

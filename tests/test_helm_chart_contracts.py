@@ -1388,7 +1388,7 @@ OWUI_ENV_NAMES = {
     "JWT_EXPIRES_IN", "OAUTH_ADMIN_ROLES", "OAUTH_ALLOWED_ROLES", "OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET",
     "OAUTH_EMAIL_CLAIM", "OAUTH_GROUP_CLAIM", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL", "OAUTH_ROLES_CLAIM",
     "OAUTH_SCOPES", "OAUTH_USERNAME_CLAIM", "OFFLINE_MODE", "OLLAMA_BASE_URL", "OPENID_PROVIDER_URL",
-    "OPENID_REDIRECT_URI", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
+    "OPENID_REDIRECT_URI", "ORT_DISABLE_TELEMETRY", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
     "RAG_RERANKING_MODEL_AUTO_UPDATE", "RAG_RERANKING_MODEL_TRUST_REMOTE_CODE", "SCARF_NO_ANALYTICS",
     "SESSION_EXPIRES_IN",
     "TASK_MODEL", "USER_PERMISSIONS_CHAT_CALL", "USER_PERMISSIONS_CHAT_FILE_UPLOAD",
@@ -1604,6 +1604,8 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     plain = {k: v["value"] for k, v in env.items() if "value" in v}
     for key, value in {
         "OFFLINE_MODE": "true", "ENABLE_PERSISTENT_CONFIG": "false", "UVICORN_WORKERS": "1",
+        # onnxruntime's usage-telemetry opt-out, whether or not the image's copy loads.
+        "ORT_DISABLE_TELEMETRY": "1",
         "ENABLE_OPENAI_API": "false", "ENABLE_OLLAMA_API": "false",
         # Without an explicit loopback base URL v0.13.4 probes
         # host.docker.internal:11434/12434 on first start.
@@ -2982,6 +2984,7 @@ SPLUNK_KEYS = {
 }
 SPLUNK_CA = "-----BEGIN CERTIFICATE-----\nU1BMVU5LLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
 SPLUNK_GROUP = "0b6f3c1e-1d2a-4c5b-9e8f-112233445566"
+SPLUNK_ADMIN_ROLES = ["docs-admins", "docs-owners"]  # OWUI_ON's admin roles
 SPLUNK_MOUNT = "/etc/mainframe-rag/splunk-gateway"
 
 
@@ -3011,6 +3014,8 @@ def _splunk_config(mode: str = "bearer", **backend) -> str:
 
 
 def _splunk_values(mode: str = "bearer", splunk: dict | None = None, **top) -> dict:
+    """The Splunk gateway on and granted to the team group; in bearer mode every admin role is
+    approved (the bearer-mode guard's second form), in oidc mode no list is set."""
     values = json.loads(json.dumps(OWUI_ON))
     values["models"] = {"reasoning": {"baseUrl": "https://litellm.example.invalid/v1", "model": "reasoning-test"}}
     values["gateway"] = {"apiKeySecretName": "gw-keys"}
@@ -3022,6 +3027,7 @@ def _splunk_values(mode: str = "bearer", splunk: dict | None = None, **top) -> d
             "config": _splunk_config(mode), "caBundle": SPLUNK_CA,
             "splunkEgress": {"cidrs": ["203.0.113.10/32"], "port": 8089},
             "idpEgress": {"cidrs": ["192.0.2.64/26"], "port": 443},
+            **({"approvedRoles": list(SPLUNK_ADMIN_ROLES)} if mode == "bearer" else {}),
             **(splunk or {}),
         },
     }
@@ -3056,7 +3062,8 @@ def test_team_tools_off_by_default_change_nothing(owui_chart):
     assert env["ENABLE_OPENAI_API"]["value"] == "false"
     assert env["ENABLE_TOOL_SERVERS"]["value"] == "false"
     assert env["ENABLE_TOOLS"]["value"] == "false"
-    for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"):
+    for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS",
+                 "MFR_TEAM_MODEL_KEY"):
         assert name not in env
     assert not any("splunk" in name for _, name in default)
     # The gateway's inputs alone, while it is off, render nothing either.
@@ -3204,6 +3211,8 @@ def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
 def test_tool_server_without_a_group_is_admin_only(owui_chart):
     values = _splunk_values()
     values["teamTools"]["groupId"] = ""
+    # Bearer mode without the team group: every sign-in role is approved too (the guard's first form).
+    values["teamTools"]["splunk"]["approvedRoles"] = ["staff", *SPLUNK_ADMIN_ROLES]
     docs = run_new_template(values, chart=owui_chart)
     env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     (conn,) = json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])
@@ -3356,6 +3365,9 @@ def test_splunk_gateway_oidc_config_needs_auth_and_the_fixed_exchange_variable(o
     ("teamTools.splunk.splunkEgress.port", 0),
     ("teamTools.splunk.splunkEgress.cidrs", ["splunk.example.test"]),
     ("teamTools.splunk.secretName", "Bad_Name"),
+    ("teamTools.splunk.approvedRoles", "docs-admins"),
+    ("teamTools.splunk.approvedRoles", ["docs-admins ", "docs-owners"]),
+    ("teamTools.splunk.approvedRoles", ["docs-admins", "docs-owners", "docs-admins"]),
 ])
 def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
     values = set_path(_splunk_values(), path, bad)
@@ -3363,8 +3375,8 @@ def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
     assert r.returncode != 0
 
 
-# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, on
-# the same Team model registration. Synthetic inputs only.
+# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, each
+# with its own Team model registration. Synthetic inputs only.
 
 GITLAB_KEYS = {
     ("ConfigMap", "rag-gitlab-gateway"), ("Deployment", "rag-gitlab-gateway"),
@@ -3516,9 +3528,25 @@ def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_c
     assert not purge & {"MFR_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
 
 
-def test_both_gateways_share_one_team_model_and_keep_their_own_objects(owui_chart):
+@pytest.mark.parametrize("values", [_splunk_values, _gitlab_values], ids=["splunk", "gitlab"])
+@pytest.mark.parametrize("mode", ["bearer", "oidc"])
+def test_one_gateway_keeps_the_one_team_connection(owui_chart, values, mode):
+    """One gateway on: the single connection entry, model id prefix and direct Secret reference
+    stay as they were; the per-gateway entries are for several gateways only."""
+    env = env_map(run_new_template(values(mode), chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
+    assert "MFR_TEAM_MODEL_KEY" not in env
+    assert env["OPENAI_API_BASE_URLS"] == {"name": "OPENAI_API_BASE_URLS", "value": "https://litellm.example.invalid/v1"}
+    assert env["OPENAI_API_KEYS"] == {"name": "OPENAI_API_KEYS", "valueFrom": {
+        "secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}}
+    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
+        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
+
+
+def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_chart):
     """Splunk and GitLab together: each gateway's objects are those it renders alone, Open WebUI
-    lists both tool servers (Splunk first) under one grant, and reaches both gateways."""
+    lists both tool servers (Splunk first) under one grant, and reaches both gateways. Each tool
+    set gets its own Team model id (ADR-0010 TD1, ADR-0011 D4): one connection entry per gateway
+    to the same LiteLLM endpoint, with the same own key and the reasoning model only."""
     both = _gitlab(owui_chart, splunk=True)
     splunk_alone = _splunk(owui_chart)
     gitlab_alone = _gitlab(owui_chart)
@@ -3533,6 +3561,22 @@ def test_both_gateways_share_one_team_model_and_keep_their_own_objects(owui_char
     assert order.count("OPENAI_API_KEYS") == 1 and order.count("TOOL_SERVER_CONNECTIONS") == 1
     for name in ("MFR_SPLUNK_GATEWAY_KEY", "MFR_GITLAB_GATEWAY_KEY"):
         assert order.index(name) < order.index("TOOL_SERVER_CONNECTIONS")
+    # v0.13.4 pairs keys with URLs by position and gives a missing key the empty string, so the
+    # own key is one Secret reference, defined first, and repeated by kubelet expansion.
+    assert env["MFR_TEAM_MODEL_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
+    assert order.index("MFR_TEAM_MODEL_KEY") < order.index("OPENAI_API_KEYS")
+    assert "valueFrom" not in env["OPENAI_API_KEYS"]
+    own_key = "sk-own-" + "k" * 32
+    urls = env["OPENAI_API_BASE_URLS"]["value"].split(";")
+    api_keys = _expand_k8s_env(env["OPENAI_API_KEYS"]["value"], {"MFR_TEAM_MODEL_KEY": own_key}).split(";")
+    configs = json.loads(env["OPENAI_API_CONFIGS"]["value"])
+    assert urls == ["https://litellm.example.invalid/v1"] * 2 and api_keys == [own_key] * 2
+    assert configs == {
+        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-splunk"},
+        "1": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-gitlab"}}
+    assert own_key not in json.dumps(both["Deployment", "rag-openwebui"])
+    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
+    assert not purge & {"MFR_TEAM_MODEL_KEY", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"}
     keys = {"MFR_SPLUNK_GATEWAY_KEY": "s" * 40, "MFR_GITLAB_GATEWAY_KEY": "g" * 40}
     conns = json.loads(_expand_k8s_env(env["TOOL_SERVER_CONNECTIONS"]["value"], keys))
     assert [(c["info"]["id"], c["url"], c["key"]) for c in conns] == [
@@ -3715,7 +3759,9 @@ GITLAB_TEAM_ROLES = ["staff", "docs-admins", "docs-owners"]  # OWUI_ON's sign-in
 
 def _gitlab_guard_values(mode="bearer", *, group="", approved=None, allowed=None, admins=None, splunk=False) -> dict:
     """The GitLab gateway on with no team group unless `group` and no approved role unless
-    `approved`; `allowed`/`admins` replace Open WebUI's sign-in and admin role lists."""
+    `approved`; `allowed`/`admins` replace Open WebUI's sign-in and admin role lists. With
+    `splunk`, the Splunk gateway beside it approves, in its own list, every role in use, so the
+    GitLab gateway's rule is the one that answers."""
     values = _gitlab_values(mode, splunk=splunk)
     values["teamTools"]["groupId"] = group
     del values["teamTools"]["gitlab"]["approvedRoles"]
@@ -3724,6 +3770,10 @@ def _gitlab_guard_values(mode="bearer", *, group="", approved=None, allowed=None
     for key, roles in (("allowedRoles", allowed), ("adminRoles", admins)):
         if roles is not None:
             values["openwebui"]["oidc"][key] = roles
+    if splunk:
+        oidc = values["openwebui"]["oidc"]
+        in_use = [role for key in ("allowedRoles", "adminRoles") for role in oidc[key].split(",") if role]
+        values["teamTools"]["splunk"]["approvedRoles"] = list(dict.fromkeys(in_use))
     return values
 
 
@@ -3834,15 +3884,20 @@ def test_gitlab_bearer_mode_with_the_team_group_and_every_admin_role_approved_re
     assert _tool_server_grants(run_new_template(both, chart=owui_chart)) == {"splunk": grant, "gitlab": grant}
 
 
-def test_the_splunk_gateway_alone_renders_as_before_with_admin_roles_outside_the_team(owui_chart):
-    """The admin-role rule is the GitLab gateway's: a bearer-mode Splunk gateway granted to the
-    team group still renders with an admin role outside the team, and renders the same bytes
-    with the GitLab block present but off."""
+def test_the_splunk_gateway_alone_is_refused_with_admin_roles_outside_the_team(owui_chart):
+    """The admin-role rule is every bearer-mode gateway's: a Splunk gateway granted to the team
+    group never renders with an admin role that is not approved for it. With that role approved
+    it renders, and renders the same bytes with the GitLab block present but off."""
     splunk = _splunk_values()
     splunk["openwebui"]["oidc"].update({"allowedRoles": "all-employees", "adminRoles": "it-admins"})
+    refused = _splunk_render(owui_chart, splunk)
+    assert refused.returncode != 0 and SPLUNK_GUARD_B in refused.stderr
+    assert "rag-splunk-gateway" not in refused.stdout
+    splunk["teamTools"]["splunk"]["approvedRoles"] = ["it-admins"]
     plain = _splunk_render(owui_chart, splunk)
     assert plain.returncode == 0, plain.stderr
     off = _gitlab_guard_values(group=SPLUNK_GROUP, allowed="all-employees", admins="it-admins", splunk=True)
+    off["teamTools"]["splunk"]["approvedRoles"] = ["it-admins"]
     off["teamTools"]["gitlab"]["enabled"] = False
     assert _splunk_render(owui_chart, off).stdout == plain.stdout
 
@@ -3870,6 +3925,184 @@ def test_gitlab_oidc_mode_and_gateway_off_render_without_approved_roles_or_a_gro
     r = _splunk_render(owui_chart, off)
     assert r.returncode == 0, r.stderr
     assert r.stdout == _splunk_render(owui_chart, bare).stdout
+
+
+# The Splunk gateway's bearer-mode guard at render (ADR-0015 D7: the deployment guards of ADR-0014
+# D4 applied to this gateway). The rule and the message family are the GitLab gateway's above; the
+# approved list is this gateway's own, because it records another premise (ADR-0015 E1).
+SPLUNK_GUARD_B = ("teamTools.splunk.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles "
+                  "must be listed in teamTools.splunk.approvedRoles, and every role in "
+                  "openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (ADR-0015 D7, "
+                  "ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, "
+                  "or leave the gateway off (SPLUNK_GATEWAY_ENABLED=false in airgap.env)")
+
+
+def _splunk_guard_values(mode="bearer", *, group="", approved=None, allowed=None, admins=None) -> dict:
+    """The Splunk gateway on with no team group unless `group` and no approved role unless
+    `approved`; `allowed`/`admins` replace Open WebUI's sign-in and admin role lists."""
+    values = _splunk_values(mode)
+    values["teamTools"]["groupId"] = group
+    values["teamTools"]["splunk"].pop("approvedRoles", None)
+    if approved is not None:
+        values["teamTools"]["splunk"]["approvedRoles"] = approved
+    for key, roles in (("allowedRoles", allowed), ("adminRoles", admins)):
+        if roles is not None:
+            values["openwebui"]["oidc"][key] = roles
+    return values
+
+
+@pytest.mark.parametrize("allowed,admins,approved", [
+    ("all-employees", "it-admins", None),
+    (None, None, None),
+    (None, None, []),
+    (None, None, ["staff"]),
+    (None, None, ["docs-admins", "docs-owners"]),
+    ("staff,contractors", None, GITLAB_TEAM_ROLES),
+    (None, "docs-admins,docs-owners,site-admins", GITLAB_TEAM_ROLES),
+    (None, None, ["STAFF", "docs-admins", "docs-owners"]),
+], ids=["wider-sign-in", "nothing-approved", "empty-list", "admin-roles-not-approved", "sign-in-role-not-approved",
+        "extra-sign-in-role", "extra-admin-role", "case"])
+def test_splunk_bearer_mode_without_approved_roles_or_the_team_group_is_refused(owui_chart, allowed, admins, approved):
+    r = _splunk_render(owui_chart, _splunk_guard_values(approved=approved, allowed=allowed, admins=admins))
+    assert r.returncode != 0
+    assert SPLUNK_GUARD_B in r.stderr
+    assert "rag-splunk-gateway" not in r.stdout
+    for name in ("all-employees", "it-admins", "contractors", "site-admins", "staff", "docs-admins", "docs-owners"):
+        assert name not in r.stderr
+
+
+def test_splunk_bearer_mode_with_no_sign_in_role_never_renders(owui_chart):
+    """An empty role list is not 'every role approved': no render, whichever check answers first,
+    without the team group and with it (no admin role at all, or no role at all)."""
+    for group, allowed in (("", ""), (SPLUNK_GROUP, None), (SPLUNK_GROUP, "")):
+        values = _splunk_guard_values(group=group, approved=GITLAB_TEAM_ROLES, allowed=allowed, admins="")
+        r = _splunk_render(owui_chart, values)
+        assert r.returncode != 0, (group, allowed)
+        assert "rag-splunk-gateway" not in r.stdout
+
+
+@pytest.mark.parametrize("group,allowed,admins", [("", None, None), (SPLUNK_GROUP, "zq-all-employees", "zq-team-leads")],
+                         ids=["no-group", "team-group"])
+def test_splunk_bearer_mode_does_not_take_another_approval(owui_chart, group, allowed, admins):
+    """Approval for the GitLab gateway or for z/OS reads rests on another premise (ADR-0014 E4,
+    ADR-0012 E3): neither list approves a role for the Splunk gateway, with the GitLab gateway
+    off or on beside it."""
+    in_use = GITLAB_TEAM_ROLES if not group else ["zq-all-employees", "zq-team-leads"]
+    values = _splunk_guard_values(group=group, allowed=allowed, admins=admins)
+    values["zosRead"] = {"approvedRoles": in_use}
+    values["teamTools"]["gitlab"] = {"enabled": False, "approvedRoles": in_use}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and SPLUNK_GUARD_B in r.stderr
+    beside = _gitlab_guard_values(group=group, approved=in_use, allowed=allowed, admins=admins, splunk=True)
+    del beside["teamTools"]["splunk"]["approvedRoles"]
+    r = _splunk_render(owui_chart, beside)
+    assert r.returncode != 0 and SPLUNK_GUARD_B in r.stderr and GITLAB_GUARD_B not in r.stderr
+
+
+# The team group is set: an Open WebUI admin still reaches the tool server and the Team model
+# without a grant, so an admin role that is not an approved team role never renders. The match
+# is the exact name, as Open WebUI compares role names.
+@pytest.mark.parametrize("allowed,admins,approved", [
+    ("zq-all-employees", "zq-it-admins", None),
+    (None, None, None),
+    ("zq-all-employees", "zq-team-leads", []),
+    ("zq-all-employees", "zq-it-admins", ["zq-all-employees"]),
+    ("zq-all-employees", "zq-team-leads", ["ZQ-TEAM-LEADS"]),
+    ("zq-all-employees", "ZQ-TEAM-LEADS", ["zq-team-leads"]),
+    ("zq-all-employees", "zq-team", ["zq-team-leads"]),
+    ("zq-all-employees", "zq-team-leads", ["zq-team"]),
+    ("zq-all-employees", "zq-team-leads,zq-it-admins", ["zq-team-leads"]),
+    ("zq-all-employees", "zq-it-admins,zq-team-leads", ["zq-team-leads"]),
+    (None, None, ["docs-admins"]),
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved", "empty-list",
+        "sign-in-role-approved-admin-role-not", "approved-in-another-case", "admin-role-in-another-case",
+        "admin-role-is-a-prefix-of-the-approved", "approved-is-a-prefix-of-the-admin-role",
+        "second-admin-role-not-approved", "first-admin-role-not-approved", "one-of-the-stock-admin-roles"])
+def test_splunk_bearer_mode_with_the_team_group_is_refused_while_an_admin_role_is_not_approved(
+        owui_chart, allowed, admins, approved):
+    values = _splunk_guard_values(group=SPLUNK_GROUP, approved=approved, allowed=allowed, admins=admins)
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert SPLUNK_GUARD_B in r.stderr
+    assert "rag-splunk-gateway" not in r.stdout
+    for shown in ("zq-", "ZQ-", "staff", "docs-admins", "docs-owners", SPLUNK_GROUP, SPLUNK_GROUP[:8]):
+        assert shown not in r.stderr
+
+
+@pytest.mark.parametrize("approved", [["zq-team-leads "], [""], ["zq-team-leads,zq-team-owners"], "zq-team-leads",
+                                      ["zq-team-leads", "zq-team-leads"]],
+                         ids=["trailing-space", "empty-item", "comma-list-in-one-item", "string", "duplicate"])
+def test_splunk_bearer_mode_with_the_team_group_refuses_a_malformed_approved_list(owui_chart, approved):
+    values = _splunk_guard_values(group=SPLUNK_GROUP, approved=approved, allowed="zq-all-employees",
+                                  admins="zq-team-leads,zq-team-owners")
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert "rag-splunk-gateway" not in r.stdout
+
+
+def test_splunk_bearer_mode_with_the_team_group_and_every_admin_role_approved_renders_whoever_signs_in(owui_chart):
+    """Second form: the sign-in role is wider than the team and unapproved; the only grant on the
+    tool server is the team group, never everyone, and the approved list renders nowhere."""
+    grant = [{"principal_type": "group", "principal_id": SPLUNK_GROUP, "permission": "read"}]
+    values = _splunk_guard_values(group=SPLUNK_GROUP, allowed="zq-all-employees", admins="zq-team-leads,zq-team-owners",
+                                  approved=["zq-team-owners", "extra-approved", "zq-team-leads"])
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode == 0, r.stderr
+    assert "extra-approved" not in r.stdout
+    assert _tool_server_grants(run_new_template(values, chart=owui_chart)) == {"splunk": grant}
+    # The list decides only whether the chart renders: another accepted list renders the same bytes.
+    values["teamTools"]["splunk"]["approvedRoles"] = ["zq-team-leads", "zq-team-owners"]
+    assert _splunk_render(owui_chart, values).stdout == r.stdout
+
+
+def test_splunk_bearer_mode_with_every_role_approved_renders_without_a_group(owui_chart):
+    """First form: only approved team roles sign in; the tool server is then admin-only, and the
+    approved list itself renders nowhere."""
+    values = _splunk_guard_values(approved=["docs-owners", "extra-approved", "staff", "docs-admins"])
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode == 0, r.stderr
+    assert "extra-approved" not in r.stdout
+    assert _tool_server_grants(run_new_template(values, chart=owui_chart)) == {"splunk": []}
+
+
+def test_splunk_oidc_mode_and_gateway_off_render_without_approved_roles_or_a_group(owui_chart):
+    """The guard belongs to bearer mode: in oidc mode the gateway verifies each user itself, and
+    the render does not depend on the list. A gateway that is off renders nothing, whatever its
+    inputs say."""
+    oidc = _splunk_guard_values("oidc", allowed="all-employees", admins="it-admins")
+    assert "approvedRoles" not in oidc["teamTools"]["splunk"]
+    plain = _splunk_render(owui_chart, oidc)
+    assert plain.returncode == 0, plain.stderr
+    assert _tool_server_grants(run_new_template(oidc, chart=owui_chart)) == {"splunk": []}
+    oidc["teamTools"]["splunk"]["approvedRoles"] = ["nobody"]
+    assert _splunk_render(owui_chart, oidc).stdout == plain.stdout
+    off = _splunk_guard_values(approved=["nobody"], allowed="all-employees", admins="it-admins")
+    off["teamTools"]["splunk"]["enabled"] = False
+    bare = {key: val for key, val in off.items() if key != "teamTools"}
+    r = _splunk_render(owui_chart, off)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == _splunk_render(owui_chart, bare).stdout
+
+
+@pytest.mark.parametrize("group", ["", SPLUNK_GROUP], ids=["no-group", "team-group"])
+def test_each_bearer_mode_gateway_needs_its_own_approved_list(owui_chart, group):
+    """Both gateways on in bearer mode: a role approved for one is not approved for the other.
+    The Splunk gateway's refusal answers first when both would refuse, as in the mapper."""
+    roles = ["zq-all-employees", "zq-team-leads"] if not group else ["zq-team-leads"]
+    for splunk, gitlab, message in ((None, None, SPLUNK_GUARD_B), (None, roles, SPLUNK_GUARD_B),
+                                    (roles, None, GITLAB_GUARD_B), (roles, roles, None)):
+        values = _gitlab_guard_values(group=group, approved=gitlab, allowed="zq-all-employees", admins="zq-team-leads",
+                                      splunk=True)
+        del values["teamTools"]["splunk"]["approvedRoles"]
+        if splunk is not None:
+            values["teamTools"]["splunk"]["approvedRoles"] = splunk
+        r = _splunk_render(owui_chart, values)
+        if message is None:
+            assert r.returncode == 0, r.stderr
+            continue
+        assert r.returncode != 0, (splunk, gitlab)
+        assert message in r.stderr and "zq-" not in r.stderr
+        assert (GITLAB_GUARD_B if message is SPLUNK_GUARD_B else SPLUNK_GUARD_B) not in r.stderr
 
 
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
@@ -4395,16 +4628,41 @@ TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
-TOOLS_NEED_ZOS_READS = (
-    "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request "
-    "only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so "
-    "the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear "
+TOOLS_NEED_SECRET = (
+    "toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName: the agent answers a "
+    "tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key "
+    "pipe-secret) and set it (TOOL_RESEARCH_PIPE_SECRET in airgap.env), or clear TOOL_RESEARCH_TOOLS")
+TOOLS_SECRET_REUSED = (
+    "toolResearch.pipeSecret.secretName must differ from every zosRead Secret and from "
+    "toolResearch.auditKey.secretName: the entry's secret has its own Secret, rotation and readers")
+TOOLS_NEED_AUDIT = (
+    "toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false: the "
+    "docs Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call "
+    "without its key. Create the Secret and set it (TOOL_RESEARCH_AUDIT_SECRET in airgap.env), or clear "
     "TOOL_RESEARCH_TOOLS")
+TOOLS_ONE_AUDIT_KEY = (
+    "toolResearch.auditKey must be empty or name the Secret and key of zosRead.auditKey while "
+    "zosRead.enabled=true: a user has one audit tag on every audit line (ADR-0017 D4). Clear "
+    "TOOL_RESEARCH_AUDIT_SECRET, or set it and TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
+TOOLS_PIPE_REF = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
 
 
 def _tools_values(tools: dict | None = None, zos: dict | None = None, **top) -> dict:
-    """z/OS reads on (the mode's prerequisite) with the mode on and its one tool listed."""
-    return _zos_values(zos, toolResearch={"enabled": True, "tools": ["dataset_read"], **(tools or {})}, **top)
+    """z/OS reads on with the mode on, its z/OS tool listed and the entry's own Secret named."""
+    return _zos_values(zos, toolResearch={"enabled": True, "tools": ["dataset_read"],
+                                          "pipeSecret": {"secretName": "rag-tools-pipe"}, **(tools or {})}, **top)
+
+
+def _tools_alone_values(tools: dict | None = None, **top) -> dict:
+    """z/OS reads off and no z/OS value at all: the mode on with the manuals search listed, the
+    entry's own Secret and its own audit-key Secret."""
+    values = json.loads(json.dumps(OWUI_ON))
+    values["toolResearch"] = {"enabled": True, "tools": ["manuals_search"],
+                              "pipeSecret": {"secretName": "rag-tools-pipe"},
+                              "auditKey": {"secretName": "rag-tools-audit"}, **(tools or {})}
+    for key, val in top.items():
+        values[key] = merge_values(values[key], val) if isinstance(values.get(key), dict) else val
+    return values
 
 
 def _tools_fail(chart, values: dict) -> str:
@@ -4417,11 +4675,16 @@ def test_tool_research_off_by_default_changes_nothing(zos_chart):
     """No key, an explicit off and an empty tool list render the same bytes, with z/OS reads
     off and on, and no agent or Open WebUI variable names the mode."""
     with open(CHART / "values.yaml", encoding="utf-8") as f:
-        assert yaml.safe_load(f)["toolResearch"] == {"enabled": False, "tools": []}
+        assert yaml.safe_load(f)["toolResearch"] == {
+            "enabled": False, "tools": [], "pipeSecret": {"secretName": ""},
+            "auditKey": {"secretName": "", "key": "audit-key"}}
+    named = {"pipeSecret": {"secretName": "rag-tools-pipe"}, "auditKey": {"secretName": "rag-tools-audit"}}
     for inputs in (json.loads(json.dumps(OWUI_ON)), _zos_values()):
         absent = _helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart)
         assert absent.returncode == 0, absent.stderr
-        for block in ({"enabled": False}, {"enabled": False, "tools": []}, {"tools": []}, {}):
+        # Off is off: the Secret references alone, with the mode off, render nothing either.
+        for block in ({"enabled": False}, {"enabled": False, "tools": []}, {"tools": []}, {}, named,
+                      {"enabled": False, **named}):
             explicit = _helm_template_with_values(
                 merge_values(base_values(), {**inputs, "toolResearch": block}), chart=zos_chart)
             assert explicit.returncode == 0, explicit.stderr
@@ -4444,17 +4707,22 @@ def test_tool_research_on_sets_the_agent_and_the_pipe_switch_together(zos_chart,
     agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
     assert {n: e for n, e in agent.items() if n not in agent_off} == {
         "TOOL_RESEARCH_ENABLED": {"name": "TOOL_RESEARCH_ENABLED", "value": "true"},
-        "TOOL_RESEARCH_TOOLS": {"name": "TOOL_RESEARCH_TOOLS", "value": "dataset_read"}}
+        "TOOL_RESEARCH_TOOLS": {"name": "TOOL_RESEARCH_TOOLS", "value": "dataset_read"},
+        "TOOL_RESEARCH_ENTRY_SECRET": {"name": "TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF}}
     assert {n: e for n, e in agent.items() if n in agent_off} == agent_off
     owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
     owui_off = env_map(off["Deployment", "rag-openwebui"], "openwebui")
+    # The entry's own secret, by reference only, in both pods. With z/OS reads on the audit
+    # tag is the read's, so the entry gets no key of its own.
     assert {n: e for n, e in owui.items() if n not in owui_off} == {
-        TOOLS_OWUI_ENV: {"name": TOOLS_OWUI_ENV, "value": "true"}}
+        TOOLS_OWUI_ENV: {"name": TOOLS_OWUI_ENV, "value": "true"},
+        "RAG_TOOL_RESEARCH_ENTRY_SECRET": {"name": "RAG_TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF}}
     assert {n: e for n, e in owui.items() if n in owui_off} == owui_off
     assert owui["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.standard"
-    # The Pipe's secret and audit key are the z/OS read's, by reference only.
+    # The z/OS read keeps its own secret and key, unchanged and never the entry's.
     assert owui["RAG_ZOS_AUDIT_TAG"]["value"] == "true"
     assert owui["RAG_ZOS_PIPE_SECRET"]["valueFrom"] == agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"]
+    assert agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] != agent["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
     # No tier construct and no deadline value ride on the switch.
     assert "TOOL_RESEARCH_DEADLINE_S" not in agent and "CHAT_STREAM_PROGRESS_ENABLED" not in agent
     for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "ZOWE_MCP_ENABLED", "REQUEST_DEADLINE_S"):
@@ -4463,6 +4731,65 @@ def test_tool_research_on_sets_the_agent_and_the_pipe_switch_together(zos_chart,
     settings = Settings(_env_file=None)
     assert settings.tool_research_enabled is True
     assert settings.tool_research_tool_names() == ("dataset_read",)
+    assert "tool_research_entry_secret" in Settings.model_fields  # the variable the pod gets
+
+
+def test_tool_research_with_the_manuals_search_alone_renders_without_zos_reads(owui_chart, monkeypatch):
+    """ADR-0017 D4: the manuals search reads nothing live, so the mode renders with z/OS
+    reads off: no bridge, no z/OS variable in either pod. The agent gets the mode, the list
+    and the entry's secret; the Pipe gets the entry switch, the same secret and the entry's
+    own audit key; and the agent's own start-up rules accept the pod."""
+    from mainframe_rag.agent.answer_tools import start_catalogue
+    from mainframe_rag.config import Settings
+
+    on, off = run_new_template(_tools_alone_values(), chart=owui_chart), _owui(owui_chart)
+    assert set(on) == set(off) and not {key for key in on if "mcp-ftp" in key[1]}
+    assert {key for key in off if on[key] != off[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
+    agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
+    assert {n: e for n, e in agent.items() if n not in agent_off} == {
+        "TOOL_RESEARCH_ENABLED": {"name": "TOOL_RESEARCH_ENABLED", "value": "true"},
+        "TOOL_RESEARCH_TOOLS": {"name": "TOOL_RESEARCH_TOOLS", "value": "manuals_search"},
+        "TOOL_RESEARCH_ENTRY_SECRET": {"name": "TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF}}
+    assert {n: e for n, e in agent.items() if n in agent_off} == agent_off
+    owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    owui_off = env_map(off["Deployment", "rag-openwebui"], "openwebui")
+    assert {n: e for n, e in owui.items() if n not in owui_off} == {
+        TOOLS_OWUI_ENV: {"name": TOOLS_OWUI_ENV, "value": "true"},
+        "RAG_TOOL_RESEARCH_ENTRY_SECRET": {"name": "RAG_TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF},
+        "RAG_TOOL_RESEARCH_AUDIT_KEY": {"name": "RAG_TOOL_RESEARCH_AUDIT_KEY", "valueFrom": {
+            "secretKeyRef": {"name": "rag-tools-audit", "key": "audit-key"}}}}
+    assert {n: e for n, e in owui.items() if n in owui_off} == owui_off
+    assert not [n for n in (*agent, *owui) if n.startswith(("ZOWE_", "RAG_ZOS_"))]
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "REQUEST_DEADLINE_S"):
+        monkeypatch.setenv(name, agent[name]["value"])
+    settings = Settings(_env_file=None)
+    assert settings.zowe_mcp_enabled is False
+    assert start_catalogue(settings, None) == ("manuals_search",)
+    # Its own audit-key data key, and Open WebUI off (a caller that holds the Secret): the
+    # agent's variables alone, and no audit key is asked for.
+    keyed = run_new_template(_tools_alone_values({"auditKey": {"secretName": "rag-tools-audit", "key": "k2"}}),
+                             chart=owui_chart)
+    assert env_map(keyed["Deployment", "rag-openwebui"], "openwebui")["RAG_TOOL_RESEARCH_AUDIT_KEY"][
+        "valueFrom"] == {"secretKeyRef": {"name": "rag-tools-audit", "key": "k2"}}
+    headless = run_new_template(
+        _tools_alone_values({"auditKey": {"secretName": ""}}, openwebui={"enabled": False}), chart=owui_chart)
+    assert not {key for key in headless if key[1].startswith("rag-openwebui")}
+    assert env_map(headless["Deployment", "rag-agent"])["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"] == TOOLS_PIPE_REF
+
+
+@pytest.mark.parametrize("top", [
+    {"networkPolicy": {"enabled": False}}, {"networkPolicy": {"allowedNamespaces": ["tools"]}},
+    {"metrics": {"enabled": True}},
+])
+def test_the_manuals_search_alone_takes_no_guard_of_the_zos_read(owui_chart, top):
+    """The approved-roles and caller-path guards belong to the z/OS source (ADR-0012 D3). The
+    manuals search returns what every signed-in user may read, and a caller that bypasses
+    the Pipe has no secret, so the mode alone closes no path and changes no policy."""
+    on = run_new_template(_tools_alone_values(**top), chart=owui_chart)
+    off = _owui(owui_chart, top)
+    assert {key for key in off if on[key] != off[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
 
 
 def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos_chart, owui_chart):
@@ -4505,16 +4832,30 @@ def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos
     pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
                           "toolResearch": {"enabled": True, "tools": ["dataset_read"]}},
                  TOOLS_NEEDS_ZOS, id="z/OS tool on a chart with no z/OS block"),
-    pytest.param(lambda: _tools_values({"tools": ["manuals_search"]}, zos={"enabled": False}),
-                 TOOLS_NEED_ZOS_READS, id="the manuals search alone with z/OS reads off"),
-    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
-                          "toolResearch": {"enabled": True, "tools": ["manuals_search"]}},
-                 TOOLS_NEED_ZOS_READS, id="the manuals search alone on a chart with no z/OS block"),
-    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)), "openwebui": {"enabled": False},
-                          "toolResearch": {"enabled": True, "tools": ["manuals_search"]}},
-                 TOOLS_NEED_ZOS_READS, id="the manuals search alone with Open WebUI off too"),
     pytest.param(lambda: _tools_values({"tools": ["manuals_search", "dataset_read"]}, zos={"enabled": False}),
                  TOOLS_NEEDS_ZOS, id="both tools with z/OS reads off"),
+    pytest.param(lambda: _tools_alone_values({"tools": ["manuals_search", "dataset_read"]}),
+                 TOOLS_NEEDS_ZOS, id="both tools on a chart with no z/OS block"),
+    pytest.param(lambda: _tools_values({"pipeSecret": {"secretName": ""}}), TOOLS_NEED_SECRET,
+                 id="the z/OS tool with z/OS reads on and no entry Secret"),
+    pytest.param(lambda: _zos_values(toolResearch={"enabled": True, "tools": ["dataset_read"]}),
+                 TOOLS_NEED_SECRET, id="the z/OS tool with z/OS reads on and no entry Secret block"),
+    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": ""}}), TOOLS_NEED_SECRET,
+                 id="the manuals search alone and no entry Secret"),
+    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": ""}}, openwebui={"enabled": False}),
+                 TOOLS_NEED_SECRET, id="no entry Secret with Open WebUI off too"),
+    *[pytest.param(lambda name=name: _tools_values({"pipeSecret": {"secretName": name}}), TOOLS_SECRET_REUSED,
+                   id=f"the entry Secret is {name}") for name in ("zos-read", "zos-bridge", "zos-pipe", "zos-audit")],
+    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": "rag-tools-audit"}}),
+                 TOOLS_SECRET_REUSED, id="the entry Secret is the entry's audit Secret"),
+    pytest.param(lambda: _tools_alone_values({"auditKey": {"secretName": ""}}), TOOLS_NEED_AUDIT,
+                 id="the manuals search alone and no audit Secret"),
+    pytest.param(lambda: _tools_alone_values({"auditKey": {"secretName": "rag-tools-audit", "key": ""}}),
+                 "toolResearch.auditKey.key must not be empty", id="an empty audit data key"),
+    pytest.param(lambda: _tools_values({"auditKey": {"secretName": "rag-tools-audit"}}), TOOLS_ONE_AUDIT_KEY,
+                 id="a second audit Secret with z/OS reads on"),
+    pytest.param(lambda: _tools_values({"auditKey": {"secretName": "zos-audit", "key": "other-key"}}),
+                 TOOLS_ONE_AUDIT_KEY, id="another data key of the read's audit Secret"),
 ])
 def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     """ADR-0017 D10: a tool switch without the mode switch or without its render guards (D4)
@@ -4522,8 +4863,20 @@ def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     name or other value is echoed."""
     stderr = _tools_fail(zos_chart, values())
     assert want in stderr
-    for value in ("splunk_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit"):
+    for value in ("splunk_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit", "zos-read",
+                  "zos-bridge", "rag-tools-pipe", "rag-tools-audit", "other-key"):
         assert value not in stderr.split("execution error")[-1]
+
+
+def test_tool_research_with_zos_reads_on_takes_the_reads_audit_key_named_again_or_not(zos_chart):
+    """One audit key per deployment: with z/OS reads on the entry's tag is the read's, so the
+    entry's audit Secret may stay empty, or name the read's Secret and key again (a site that
+    ran the mode first keeps its key when it turns z/OS reads on). Both render the same."""
+    plain = run_new_template(_tools_values(), chart=zos_chart)
+    again = run_new_template(_tools_values({"auditKey": {"secretName": "zos-audit", "key": "audit-key"}}),
+                             chart=zos_chart)
+    assert again == plain
+    assert "RAG_TOOL_RESEARCH_AUDIT_KEY" not in env_map(plain["Deployment", "rag-openwebui"], "openwebui")
 
 
 @pytest.mark.parametrize(("top", "zos", "want"), [
@@ -4616,6 +4969,9 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
     {"enabled": "true"}, {"enabled": 1}, {"tools": "dataset_read"}, {"tools": [1]},
     {"tools": ["dataset_read", "dataset_read"]}, {"tools": ["Dataset Read"]}, {"tools": [""]},
     {"tiers": []}, {"enabled": True, "deadlineSeconds": 400},
+    {"pipeSecret": "rag-tools-pipe"}, {"pipeSecret": {"secretName": "Bad_Name"}},
+    {"pipeSecret": {"secretName": "rag-tools-pipe", "value": "x" * 40}}, {"pipeSecret": {"key": "pipe-secret"}},
+    {"auditKey": {"secretName": "rag-tools-audit", "key": "bad key"}}, {"auditKey": {"value": "x" * 40}},
 ])
 def test_tool_research_schema_refuses_invalid_selection(zos_chart, block):
     r = _helm_template_with_values(merge_values(base_values(), _zos_values(toolResearch=block)), chart=zos_chart)
@@ -4627,4 +4983,10 @@ def test_tool_research_switch_renders_with_the_shipped_pipe():
     pipe = (CHART / "files" / "openwebui" / "docs_pipe.py").read_text(encoding="utf-8")
     assert f'TOOL_RESEARCH_ENV = "{TOOLS_OWUI_ENV}"' in pipe
     docs = run_new_template(_tools_values())
-    assert env_map(docs["Deployment", "rag-openwebui"], "openwebui")[TOOLS_OWUI_ENV]["value"] == "true"
+    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    assert owui[TOOLS_OWUI_ENV]["value"] == "true"
+    # The entry's secret and, with z/OS reads off, its audit key, under the names the Pipe reads.
+    alone = env_map(run_new_template(_tools_alone_values())["Deployment", "rag-openwebui"], "openwebui")
+    for constant, name, rendered in (("TOOL_RESEARCH_SECRET_ENV", "RAG_TOOL_RESEARCH_ENTRY_SECRET", owui),
+                                     ("TOOL_RESEARCH_AUDIT_KEY_ENV", "RAG_TOOL_RESEARCH_AUDIT_KEY", alone)):
+        assert f'{constant} = "{name}"' in pipe and "secretKeyRef" in rendered[name]["valueFrom"]

@@ -553,6 +553,12 @@
               "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
               "description": "Operator-created Secret with splunk-mcp-token (and bearer-secret, token-exchange-client-secret); never key material."
             },
+            "approvedRoles": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[^,\\s]+$" },
+              "description": "Bearer mode: Open WebUI sign-in and admin roles approved as team roles (ADR-0015 D7, ADR-0014 D4 guard (b))."
+            },
             "config": { "type": "string", "description": "The site's gateway configuration JSON (no secrets)." },
             "caBundle": { "type": "string", "description": "PEM certificates of the CA behind the Splunk management port." },
             "splunkEgress": {
@@ -733,6 +739,23 @@
           "uniqueItems": true,
           "description": "One name per tool switched on; the chart refuses a name outside its catalogue.",
           "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        },
+        "pipeSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Operator-created Secret holding the tool-research entry's own secret (key pipe-secret), referenced by the agent and Open WebUI (ADR-0017 D4); never its value, never a zosRead Secret.",
+          "properties": {
+            "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+          }
+        },
+        "auditKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The tool-research entry's audit-tag key while zosRead is off (ADR-0017 D4): an operator-created Secret, never its value.",
+          "properties": {
+            "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" },
+            "key": { "type": "string", "maxLength": 253, "pattern": "^$|^[-._a-zA-Z0-9]+$" }
+          }
         }
       }
     },
