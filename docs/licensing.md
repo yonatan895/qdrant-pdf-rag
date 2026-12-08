@@ -321,7 +321,11 @@ decision or option B. Not a legal approval.
 
 The scope covers the ingest Job and tools an operator runs offline from a shell
 (`tools/text_to_pdf.py`, `eval/page_image_arm.py`); the basis is unmodified,
-internal use, not offered to users over a network. A serving process
+internal use, not offered to users over a network. `tools/text_check.py` is
+such a tool too: it opens no PDF, and loads PyMuPDF only because the
+text-document reader shares `ingest/ibm_pdf.py`'s document record and
+sanitiser. Its `stored` check is run by an operator as its own process (in the
+agent pod, for the read-only key), never by the serving process. A serving process
 that imports PyMuPDF, or a network-reachable renderer, is outside this scope and
 needs a new decision (`decision.scope` in the inventory).
 

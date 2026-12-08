@@ -1202,8 +1202,10 @@ python3 -m mainframe_rag.tools.text_check plan /work/docs/md/*.md
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. Exit 0 only when every file is
-`ok`. A refused file in the corpus fails the whole run and nothing is
-published; after removing or renaming it, the failed build's recorded inputs
+`ok`. The two size limits are read from the environment the check runs in,
+not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
+`INGEST_MAX_TEXT_LINE_CHARS` first when they are set. A refused file in the
+corpus fails the whole run and nothing is published; after removing or renaming it, the failed build's recorded inputs
 no longer match, so remove that build's `publish-<alias>.json` as
 [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
 run again.
