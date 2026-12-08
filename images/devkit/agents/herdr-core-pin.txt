@@ -28,7 +28,10 @@
 # podman exec is the container's. So an explicit start in the launch path is needed
 # and is not enough. Moving past 0.1.22 needs a launch path where every start ends
 # with the container's environment; `hc server restart --fresh` from the container
-# repairs a core for new terminals and keeps running programs.
+# repairs a core for new terminals and keeps running programs. The contract a newer
+# core has to pass is in tests/opencode_follower_contracts.py: a worker's terminal
+# holds the container's settings at container start and after a viewer row restarted
+# the core.
 #
 # The kit build downloads the archive from origin on the connected side only and
 # verifies every digest before it installs anything

@@ -323,9 +323,12 @@ commands into the controller's TUI or shell. The controller therefore runs in it
   ([controller profile](#controller-profile)). Read uncommitted files under `/work` directly. Never add a worker path to
   `safe.directory`.
 - **Driving the workers.** The workers' core runs in `mfr-agents` as the kit uid: the container's
-  main program keeps it running with the container's environment (`hc server start` when `hc
-  server status` gets no answer) under `umask 002`, so its sockets are group-writable and the
-  controller's group 0 connects through the read-only mount. In the controller,
+  main program keeps it running with the container's environment under `umask 002` (each pass runs
+  `hc server status`, which on the pinned core starts one with its caller's environment when none
+  answers, then `hc server start` if that failed), so its sockets are group-writable and the
+  controller's group 0 connects through the read-only mount.
+  `tests/opencode_follower_contracts.py` (host-run) reads those settings inside a worker's terminal
+  under that line, at container start and after a viewer row restarted the core. In the controller,
   `mfr-agent-workers hc <args>` runs hc against that core (`ls`, `read`, `send`, `kill`,
   `attach`), without the variables of the controller's own core; `start` hands the tasks over
   with `hc file write` and runs in `mfr-agents`; `collect` runs in the controller. With the

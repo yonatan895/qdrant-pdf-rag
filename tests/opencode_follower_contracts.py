@@ -21,9 +21,11 @@ import hashlib
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 
 import pytest
+from scripts.devkit import agents_vm as vm
 
 from tests import helpers_devkit_kit as kit
 from tests import helpers_opencode_sandbox as oc
@@ -332,6 +334,90 @@ def test_hc_runs_the_launch_line_with_its_labels_and_reports_the_exit(binary, hc
                            "mfr-opencode", "run", "--mfr-config", "/work/briefs/w-1.json", "--mfr-worker", "w-1",
                            "Start now"], got["argv"]
     assert _ledger(sb)[-1]["outcome"] == "succeeded"
+
+
+# What the workers' container is started with (scripts/devkit/_agents_vm/containers.py run_args) and what the
+# command creating a terminal holds instead: hc run passes no caller environment, so a worker's terminal has
+# the core's, and the core has to have the container's whoever started it.
+CONTAINER = {"MFR_LLM_BASE_URL": "http://container.invalid/v1", "MFR_LLM_MODEL": "container-model",
+             "KUBECONFIG": "/dev/null"}
+CALLER = {"MFR_LLM_BASE_URL": "http://caller.invalid/v1", "MFR_LLM_MODEL": "caller-model",
+          "KUBECONFIG": "/work/caller-kubeconfig"}
+# Stands in for a connect key (ssh, the forced command, then podman exec -i mfr-agents hc connect): hc connect
+# against the workers' core with the environment the container was started with, whatever hc appends.
+VIA = """#!/bin/sh
+echo call >> /work/via-calls
+exec env -i PATH=/opt/hc:/usr/bin:/bin HOME=/work/home XDG_RUNTIME_DIR=/work/home/run \\
+    HC_SOCKET=/work/hc/hc.sock @CONTAINER@ hc connect
+"""
+CORE_ENV_SCRIPT = r"""
+mkdir -p /work/home/run /work/hc /work/viewer/run && chmod 700 /work/home/run /work/viewer/run
+: > /work/via-calls
+terminal() {  # as mfr-agent-workers start creates a worker's terminal; its program writes down what it was given
+  env @CALLER@ hc run --bg --json --name "$1" --cwd /work/repo --no-parent --label herdr.space=mfr \
+      --label "herdr.tab=$1" -- sh -c "env > /work/env-$1.tmp && mv /work/env-$1.tmp /work/env-$1.txt; sleep 60" \
+      > /dev/null || exit 91
+  i=0; while [ $i -lt 100 ] && [ ! -e "/work/env-$1.txt" ]; do sleep 0.1; i=$((i+1)); done
+}
+core_up() {  # by its socket: an hc call here would start a core itself
+  i=0; while [ $i -lt 200 ] && [ ! -S /work/hc/hc.sock ]; do sleep 0.1; i=$((i+1)); done
+  [ -S /work/hc/hc.sock ] && sleep 2
+}
+viewer() { HOME=/work/viewer XDG_RUNTIME_DIR=/work/viewer/run HC_SOCKET=/work/viewer/run/hc.sock hc "$@"; }
+# The container's main program brings the core up; then a worker's terminal.
+@KEEPER@ &
+keeper=$!
+core_up || exit 90
+terminal w-start
+# A viewer row connects. The core stops while the main program is between two passes; the row reconnects.
+kill $keeper
+viewer server start > /dev/null || exit 92
+viewer machine add --name workers --via /work/via.sh > /dev/null 2>&1 || exit 93
+i=0; while [ $i -lt 60 ] && ! viewer machine ls --json | grep -q '"state": *"connected"'; do sleep 0.5; i=$((i+1)); done
+[ $i -lt 60 ] || exit 94
+calls=$(wc -l < /work/via-calls)
+hc server stop > /dev/null || exit 95
+i=0; while [ $i -lt 300 ] && [ "$(wc -l < /work/via-calls)" -le "$calls" ]; do sleep 0.1; i=$((i+1)); done
+[ $i -lt 300 ] || exit 96
+core_up || exit 97
+# The main program's next pass; then a worker's terminal.
+@KEEPER@ &
+sleep 3
+terminal w-back
+hc server stop > /dev/null
+viewer server stop > /dev/null
+"""
+
+
+def test_a_workers_terminal_has_the_containers_settings_at_start_and_after_a_viewer_row_restarts_the_core(
+        binary, hc_binary, tmp_path):
+    """The launch path of the workers' core under the pinned hc: the kit's own main program line (keeper, as
+    agents_vm.py start passes it) brings the core up, and a terminal created as mfr-agent-workers start
+    creates one holds the model settings and KUBECONFIG the container was started with, not the caller's and
+    not a login shell's. The same holds once the core stopped with a viewer row connected and the row's
+    hc connect was the first to reach the socket again, ahead of the main program's next pass. A core that
+    gives terminals another environment when a command starts it on demand fails here; the other hc tests
+    start their core themselves and cannot see it."""
+    sb = oc.Sandbox(tmp_path / "sb", binary, binds=[(hc_binary, "/opt/hc/hc")],
+                    env={**CONTAINER, "HC_SOCKET": "/work/hc/hc.sock", "XDG_RUNTIME_DIR": "/work/home/run",
+                         "PATH": "/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin"})
+
+    def assignments(values: dict[str, str]) -> str:
+        return " ".join(f"{key}={shlex.quote(value)}" for key, value in values.items())
+
+    (sb.work / "via.sh").write_text(VIA.replace("@CONTAINER@", assignments(CONTAINER)), encoding="utf-8")
+    (sb.work / "via.sh").chmod(0o755)
+    script = CORE_ENV_SCRIPT.replace("@KEEPER@", shlex.join(vm.keeper("002"))).replace("@CALLER@", assignments(CALLER))
+    result = sb.run(script, timeout=180)
+    assert result.rc == 0, result.output
+
+    def given(name: str) -> dict[str, str | None]:
+        lines = (sb.work / f"env-{name}.txt").read_text(encoding="utf-8").splitlines()
+        held = dict(line.split("=", 1) for line in lines if "=" in line)
+        return {key: held.get(key) for key in CONTAINER}
+
+    assert {"at container start": given("w-start"), "after a viewer row restarted the core": given("w-back")} == {
+        "at container start": CONTAINER, "after a viewer row restarted the core": CONTAINER}
 
 
 QUEUE_SCRIPT = r"""
