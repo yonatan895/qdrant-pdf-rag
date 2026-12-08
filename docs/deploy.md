@@ -180,7 +180,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
   caps (`CHAT_MAX_TURNS` 1..50, `CHAT_MAX_PRIOR_TURN_CHARS` 200..5000)
   and the retrieval depth (`ANSWER_HIT_LIMIT` 1..32, `RETRIEVE_MAX_CHUNKS_PER_DOC`
-  1..10), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
+  1..10), the [packed-excerpt cap](#research-packed-cap) of research mode and tool
+  research (`RESEARCH_MAX_PACKED_EXCERPTS` 1..64), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
@@ -2612,6 +2613,55 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
 
+<a id="research-packed-cap"></a>
+**Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
+optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (chart
+`models.reasoning.researchMaxPackedExcerpts`, an integer from 1 to 64), sets the agent's
+`research_max_packed_excerpts`: the most retrieved excerpts a turn holds once research mode's
+follow-up searches, or tool research's manuals searches, have added theirs. Both modes read
+the one Setting, whichever switch is on ([agent contract](agent.md#research-mode)). The
+agent's default is 24, set from a measurement on the stand-in model; the key exists so a site
+can try another value on its own model without a new image. Unset (the default) renders no
+variable, so the agent keeps 24 and manifests, release values and script output are unchanged.
+- **What the number does.** The first search's excerpts are never dropped or reordered, so a
+  turn holds at most the larger of the cap and the first search's own count. A value at or
+  below that count adds nothing. With `ANSWER_HIT_LIMIT` (16 by default) at or above the cap,
+  a first search that returns its full count leaves a follow-up search, and a listed
+  `manuals_search`, nothing to add: the turn then answers from the first search alone. Keep
+  the cap above `ANSWER_HIT_LIMIT` for the follow-up searches to matter (24 beside 16 leaves
+  them 8). Neighbour-expansion excerpts are not counted, and the prompt budget still trims
+  from the tail.
+- **Refused by validate, deploy and the chart render**, before any change: anything but
+  decimal digits, and a number outside 1 to 64, with the fixed text
+  `RESEARCH_MAX_PACKED_EXCERPTS must be an integer from 1 to 64`, which shows no value. The
+  range is the agent's own, so every value the scripts accept is the number the agent starts
+  with. They are stricter than the agent's parser about spelling: `24.0`, `+24`, `1_0` or a
+  value with blanks is refused here, as for every other integer key. An empty value is unset.
+- **Trying a value at a site.** With research mode on, set for example
+  `RESEARCH_MAX_PACKED_EXCERPTS=32` in `airgap.env`, run `airgap:validate` (the summary gains
+  a "Research excerpts" line with the number) and `airgap:deploy`, which rolls the agent out.
+  `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep RESEARCH_MAX_PACKED_EXCERPTS`
+  shows the value the pod runs with. Ask the same questions before and after.
+- **What to watch.**
+  - *How many excerpts the searches added.* A tool-research answer states it per search: its
+    ledger line ends `(excerpts found: F, new: N, in the answer: A)`, and `A` below `N` means
+    the prompt budget trimmed some. A research-mode answer shows only "Research mode: N
+    searches"; its trace has `rag.research_new_hits` per round and
+    `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
+  - *Prompt size against the model window.* Each excerpt is at most 4,000 characters, so the
+    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64) before
+    neighbour expansion adds its own. What does not fit `LLM_MAX_MODEL_LEN` is trimmed from
+    the tail, later searches first: the response's `evidence_omitted` counts it, and in the
+    trace `rag.hits` minus `rag.evidence` is the same number. A cap whose added excerpts are
+    mostly trimmed buys nothing.
+  - *Time.* A larger prompt takes the model longer to read; the request deadline is unchanged.
+- **Going back.** Remove the line and re-run `airgap:deploy`. The variable is no longer
+  rendered and the agent starts with 24 again; nothing else changes.
+- **Tool research.** The key bounds tool research only through `manuals_search`, and the
+  start-up rule [below](#owui-tool-research) decides whether that tool can be switched on at
+  a site. Where validate refuses it, the site observes the key through research mode alone,
+  and the ledger's "in the answer" count is out of reach there.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
@@ -3926,7 +3976,9 @@ inputs `ANSWER_HIT_LIMIT` (hits per answer, chat and console
 retrieval; `/v1/search` keeps its caller's limit) and
 `RETRIEVE_MAX_CHUNKS_PER_DOC` (chunks kept per manual, `/v1/search` included)
 map to `models.reasoning.answerHitLimit` and `retrieveMaxChunksPerDoc`; unset
-renders neither, so the pod keeps the defaults, 16 and 5 since the [default changes](#default-changes-1274) (8 and 3 before). `ANSWER_CODING_MODE_ENABLED`
+renders neither, so the pod keeps the defaults, 16 and 5 since the [default changes](#default-changes-1274) (8 and 3 before). `RESEARCH_MAX_PACKED_EXCERPTS`
+maps to `models.reasoning.researchMaxPackedExcerpts` the same way; unset renders
+nothing and the pod keeps its default, 24 ([packed-excerpt cap](#research-packed-cap)). `ANSWER_CODING_MODE_ENABLED`
 maps to `models.reasoning.codingModeEnabled` and renders only when set;
 unset keeps the pod's on default, and `ANSWER_CODING_MODE_ENABLED=false` in
 `airgap.env` is the one-line per-site revert of the coding prompts and the

@@ -28,6 +28,9 @@ REASONING_INTEGER_FIELDS = {
     # Retrieval depth: hits per answer, chunks kept per manual.
     "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 32),
     "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 10),
+    # Retrieved excerpts a research-mode or tool-research turn may hold once its
+    # follow-up searches have added theirs (ADR-0013 D4).
+    "RESEARCH_MAX_PACKED_EXCERPTS": ("researchMaxPackedExcerpts", 1, 64),
     # Tokens priced per pasted image, then pasted-image limits (only the agent
     # hop reads them): config.Settings bounds.
     "LLM_IMAGE_TOKEN_RESERVE": ("imageTokenReserve", 256, 65536),

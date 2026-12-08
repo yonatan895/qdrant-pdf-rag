@@ -2874,6 +2874,78 @@ def test_tool_research_neighbours_from_expansion_take_no_room_from_the_searches(
         "stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
 
 
+def _cap_hit(name: str, index: int) -> SearchHit:
+    """A short excerpt that opens with its own name."""
+    label = f"{name}{index:02d}"
+    return agent_hit(text=f"{label} names the reason code {index}.", page_label=f"{index + 1}-1",
+                     chunk_id=label.lower())
+
+
+@pytest.mark.parametrize("mode", ["research_mode", "tool_research"])
+@pytest.mark.parametrize("cap", [
+    28,  # above the default 24, which would stop at 24
+    18,  # below the default, above the first round
+    16,  # at ANSWER_HIT_LIMIT: a full first round leaves a follow-up search no room
+    8,   # below the first round: no first-round excerpt is dropped and none is added
+])
+def test_the_operator_packed_cap_bounds_the_excerpts_either_mode_puts_in_the_answer_prompt(
+    searching, monkeypatch, mode, cap,
+):
+    """ADR-0013 D4, ADR-0017 D2: RESEARCH_MAX_PACKED_EXCERPTS, read as the agent pod reads
+    it, is the one Setting both modes obey. A turn through the handler holds
+    max(first-round excerpts, cap) retrieved excerpts in the answer prompt, first round first
+    and whole; at or below a full first round a follow-up search adds nothing."""
+    from mainframe_rag.agent import answer_research
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("RESEARCH_MAX_PACKED_EXCERPTS", str(cap))
+    from_pod = Settings(_env_file=None).research_max_packed_excerpts
+    assert from_pod == cap != Settings.model_fields["research_max_packed_excerpts"].default
+    monkeypatch.setattr(app_mod.settings, "research_max_packed_excerpts", from_pod)
+    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
+    full = app_mod.settings.answer_hit_limit
+    assert full == 16
+    _ask(searching, "What is IEA500I?", True)
+    first_query = searching.mock_search.calls[-1]["query"]
+    first = [_cap_hit("FIRSTROUND", index) for index in range(full)]
+    found = [_cap_hit("FOLLOWUP", index) for index in range(full)]
+    searching.mock_search.by_query[first_query] = first
+    searching.mock_search.by_query[_FOLLOWUP] = found
+    research_plans: list = []
+    answer = searching.fake_llm.chat
+
+    def chat(messages, **kwargs):
+        if messages[0].content == answer_research.PLAN_SYSTEM_PROMPT:
+            research_plans.append(messages)
+            reply = json.dumps({"query": _FOLLOWUP}) if len(research_plans) == 1 else '{"done": true}'
+            return ChatResult(content=reply, finish_reason="stop")
+        return answer(messages, **kwargs)
+
+    monkeypatch.setattr(searching.fake_llm, "chat", chat)
+    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
+    before = len(searching.mock_search.calls)
+    text, final = _ask(searching, "What is IEA500I?", True, **{mode: True})
+    prompt = _final_prompt(searching, True)[-1].content
+    in_prompt = [hit.chunk_id for hit in [*first, *found] if hit.text.split()[0] in prompt]
+    added = max(0, cap - full)
+    assert len(in_prompt) == max(full, cap)
+    assert in_prompt == [hit.chunk_id for hit in [*first, *found[:added]]]
+    assert [hit["chunk_id"] for hit in final["hits"]] == in_prompt
+    # The follow-up search is made only while the cap leaves it room.
+    assert [call["query"] for call in searching.mock_search.calls[before:]] == [
+        first_query, *([_FOLLOWUP] if added else [])]
+    if mode == "research_mode":
+        assert final["research_searches"] == (2 if added else 1)
+        assert len(research_plans) == (1 if added else 0) and not searching.plans
+    else:
+        assert final["tool_research"]["searches"] == (1 if added else 0)
+        assert final["tool_research"]["stop_reason"] == ("model_done" if added else "packed_cap")
+        assert not research_plans
+        if added:
+            assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, full, added, added)}\n")
+
+
 def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first_round_one(
     searching, caplog,
 ):

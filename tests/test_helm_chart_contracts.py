@@ -518,6 +518,9 @@ def test_chart_preserves_positive_operator_dimension_and_worker_range():
     ("chatImagesEnabled", False, "CHAT_IMAGES_ENABLED"),
     ("researchModeEnabled", True, "RESEARCH_MODE_ENABLED"),
     ("researchModeEnabled", False, "RESEARCH_MODE_ENABLED"),
+    ("researchMaxPackedExcerpts", 1, "RESEARCH_MAX_PACKED_EXCERPTS"),
+    ("researchMaxPackedExcerpts", 32, "RESEARCH_MAX_PACKED_EXCERPTS"),
+    ("researchMaxPackedExcerpts", 64, "RESEARCH_MAX_PACKED_EXCERPTS"),
     ("imageTokenReserve", 8192, "LLM_IMAGE_TOKEN_RESERVE"),
     ("answerSelectEnabled", False, "ANSWER_SELECT_ENABLED"),
     ("answerSelectEnabled", True, "ANSWER_SELECT_ENABLED"),
@@ -592,6 +595,28 @@ def test_research_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(mon
     assert settings.request_deadline_s == 270
 
 
+@pytest.mark.parametrize("value", [1, 20, 32, 64])
+def test_packed_cap_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch, value):
+    """ADR-0013 D4's packed cap as a chart value: unset renders no variable, so the agent
+    keeps its own default; a set value is the Setting the agent starts with, whether or not
+    research mode is on (tool research reads the same Setting), and no other object gets it."""
+    from mainframe_rag.config import Settings
+
+    default = env_map(run_new_template({})["Deployment", "rag-agent"])
+    assert "RESEARCH_MAX_PACKED_EXCERPTS" not in default
+    assert Settings(_env_file=None).research_max_packed_excerpts == 24
+    for mode in ({}, {"researchModeEnabled": True}):
+        rendered = run_new_template({"models": {"reasoning": {"researchMaxPackedExcerpts": value, **mode}}})
+        pod = env_map(rendered["Deployment", "rag-agent"])
+        assert pod["RESEARCH_MAX_PACKED_EXCERPTS"] == {"name": "RESEARCH_MAX_PACKED_EXCERPTS", "value": str(value)}
+        monkeypatch.setenv("RESEARCH_MAX_PACKED_EXCERPTS", pod["RESEARCH_MAX_PACKED_EXCERPTS"]["value"])
+        assert Settings(_env_file=None).research_max_packed_excerpts == value
+        monkeypatch.delenv("RESEARCH_MAX_PACKED_EXCERPTS")
+    whole = _helm_template_with_values(set_path(base_values(), "models.reasoning.researchMaxPackedExcerpts", value))
+    assert whole.returncode == 0, whole.stderr
+    assert whole.stdout.count("RESEARCH_MAX_PACKED_EXCERPTS") == 1  # the agent container only
+
+
 @pytest.mark.parametrize("field,environment,setting", [
     ("answerSelectEnabled", "ANSWER_SELECT_ENABLED", "answer_select_enabled"),
     ("answerExpandEnabled", "ANSWER_EXPAND_ENABLED", "answer_expand_enabled"),
@@ -615,7 +640,8 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert not {"CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS", "CHAT_FOLLOWUP_ANCHOR_ENABLED",
                 "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "LLM_IMAGE_TOKEN_RESERVE",
-                "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS"} & set(default)
+                "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS",
+                "RESEARCH_MAX_PACKED_EXCERPTS"} & set(default)
     schema = json.loads((CHART / "values.schema.json").read_text())
     reasoning = schema["properties"]["models"]["properties"]["reasoning"]["properties"]
     # The retrieval depth inputs follow the same rule.
@@ -626,7 +652,8 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
                            ("imageTokenReserve", "llm_image_token_reserve"),
                            ("chatImageMaxBytes", "chat_image_max_bytes"),
                            ("chatImageMaxCount", "chat_image_max_count"),
-                           ("chatImageMaxPixels", "chat_image_max_pixels")):
+                           ("chatImageMaxPixels", "chat_image_max_pixels"),
+                           ("researchMaxPackedExcerpts", "research_max_packed_excerpts")):
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
         assert (reasoning[field]["minimum"], reasoning[field]["maximum"]) == (bounds["Ge"].ge, bounds["Le"].le)
 
@@ -770,6 +797,9 @@ def test_token_count_source_reaches_the_pod_as_settings_accept_it():
     ("models.reasoning.answerHitLimit", 0), ("models.reasoning.answerHitLimit", 33),
     ("models.reasoning.answerHitLimit", "16"),
     ("models.reasoning.retrieveMaxChunksPerDoc", 0), ("models.reasoning.retrieveMaxChunksPerDoc", 11),
+    ("models.reasoning.researchMaxPackedExcerpts", 0), ("models.reasoning.researchMaxPackedExcerpts", 65),
+    ("models.reasoning.researchMaxPackedExcerpts", "24"), ("models.reasoning.researchMaxPackedExcerpts", 24.5),
+    ("models.reasoning.researchMaxPackedExcerpts", None),  # never a variable the agent cannot parse
     ("models.reasoning.imageTokenReserve", 255), ("models.reasoning.imageTokenReserve", 65537),
     ("models.reasoning.imageTokenReserve", "6144"),
     ("models.reasoning.answerSelectEnabled", "false"), ("models.reasoning.answerExpandEnabled", "true"),

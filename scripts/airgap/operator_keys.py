@@ -614,6 +614,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         chart_env=("RESEARCH_MODE_ENABLED", "RAG_RESEARCH_MODE"),
     ),
     OperatorKey(
+        "RESEARCH_MAX_PACKED_EXCERPTS", _SEC_CHAT, "int", 24,
+        "Retrieved excerpts a research-mode or tool-research turn holds after its follow-up searches (1..64).",
+        _EX_CHART, helm_path="models.reasoning.researchMaxPackedExcerpts",
+        chart_env=("RESEARCH_MAX_PACKED_EXCERPTS",), min_value=1, max_value=64,
+    ),
+    OperatorKey(
         "LLM_IMAGE_TOKEN_RESERVE", _SEC_CHAT, "int", 6144,
         "Prompt tokens reserved per pasted chat image (256..65536).",
         _EX_CHART, helm_path="models.reasoning.imageTokenReserve",

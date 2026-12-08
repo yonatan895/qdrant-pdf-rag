@@ -2795,6 +2795,64 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     assert "Tool research:" not in r.stdout
 
 
+# --- The packed-excerpt cap of research mode and tool research (ADR-0013 D4) ---
+
+_PACKED_CAP_REFUSAL = "RESEARCH_MAX_PACKED_EXCERPTS must be an integer from 1 to 64"
+_PACKED_CAP_LINE = "    Research excerpts: follow-up searches fill a turn up to {} retrieved excerpts"
+
+
+def test_validate_reports_the_packed_cap_only_when_it_is_set(tree):
+    """Unset or empty, the summary has no new line and nothing names the key; set, it states
+    the number the agent will start with, whichever mode is on."""
+    for unset in (_run(tree, {}), _run(tree, {"RESEARCH_MAX_PACKED_EXCERPTS": ""}),
+                  _run(tree, {"RESEARCH_MODE_ENABLED": "true"})):
+        assert unset.returncode == 0, unset.stderr
+        assert "esearch excerpts" not in unset.stdout + unset.stderr
+        assert "RESEARCH_MAX_PACKED_EXCERPTS" not in unset.stdout + unset.stderr
+    for raw, shown, extra in (("32", "32", {}), ("1", "1", {"RESEARCH_MODE_ENABLED": "true"}),
+                              ("64", "64", {"TOOL_RESEARCH_ENABLED": "true"}), ("0024", "24", {})):
+        r = _run(tree, {"RESEARCH_MAX_PACKED_EXCERPTS": raw, **extra})
+        assert r.returncode == 0, r.stderr
+        line = (_PACKED_CAP_LINE.format(shown) + f" (RESEARCH_MAX_PACKED_EXCERPTS={shown}), "
+                "research mode and tool research alike")
+        assert r.stdout.count(line + "\n") == 1, r.stdout
+        assert r.stdout.count("RESEARCH_MAX_PACKED_EXCERPTS") == 1
+
+
+@pytest.mark.parametrize("source", ["environment", "file"])
+def test_validate_reads_the_packed_cap_from_airgap_env_and_the_environment_wins(tree, source):
+    env_file = tree / "airgap.env"
+    env_file.write_text("RESEARCH_MAX_PACKED_EXCERPTS=40  # site trial\n")
+    extra = {"RESEARCH_MAX_PACKED_EXCERPTS": "12"} if source == "environment" else {}
+    r = _run(tree, {"AIRGAP_ENV": str(env_file), **extra})
+    assert r.returncode == 0, r.stderr
+    assert _PACKED_CAP_LINE.format("12" if source == "environment" else "40") in r.stdout
+
+
+@pytest.mark.parametrize("raw", [
+    "0", "65", "100", "-1", "24.0", "+24", " 24", "24 ", " ", "1_0", "2e1", "twenty",
+    "ZqSecretShaped0123456789abcdefABCDEF", "24; $(id)",
+])
+@pytest.mark.parametrize("source", ["environment", "file"])
+def test_validate_refuses_a_packed_cap_outside_the_agents_range_and_shows_it_nowhere(tree, raw, source):
+    """One fixed text that names the key and the range. The refused value, which may be a
+    pasted secret, is in no output, and the summary line is not printed."""
+    if source == "file":
+        env_file = tree / "airgap.env"
+        env_file.write_text("RESEARCH_MAX_PACKED_EXCERPTS='" + raw + "'\n")
+        r = _run(tree, {"AIRGAP_ENV": str(env_file)})
+    else:
+        r = _run(tree, {"RESEARCH_MAX_PACKED_EXCERPTS": raw})
+    assert r.returncode != 0
+    assert f"FAIL: {_PACKED_CAP_REFUSAL}\n" in r.stderr
+    shown = (r.stdout + r.stderr).replace(_PACKED_CAP_REFUSAL, "")
+    # Outside the refusal nothing names the key, so no line pairs it with a value.
+    assert "esearch excerpts" not in shown and "RESEARCH_MAX_PACKED_EXCERPTS" not in shown
+    assert "ZqSecretShaped" not in shown and "$(id)" not in shown and "twenty" not in shown
+    # The next ordinary validate after the refusal passes.
+    assert _run(tree, {"RESEARCH_MAX_PACKED_EXCERPTS": "24"}).returncode == 0
+
+
 @pytest.mark.parametrize(("env", "needed"), [
     ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "120"}, 267),
     ({"REQUEST_DEADLINE_S": "0"}, 267),

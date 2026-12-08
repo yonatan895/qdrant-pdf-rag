@@ -131,6 +131,7 @@
             "splModeEnabled": { "type": "boolean" },
             "chatImagesEnabled": { "type": "boolean" },
             "researchModeEnabled": { "type": "boolean" },
+            "researchMaxPackedExcerpts": { "type": "integer", "minimum": 1, "maximum": 64 },
             "imageTokenReserve": { "type": "integer", "minimum": 256, "maximum": 65536 },
             "chatImageMaxBytes": { "type": "integer", "minimum": 1024, "maximum": 20971520 },
             "chatImageMaxCount": { "type": "integer", "minimum": 1, "maximum": 8 },

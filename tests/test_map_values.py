@@ -62,7 +62,7 @@ MAPPER_KEYS = [
     "LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT", "LLM_TOKEN_COUNT_SOURCE", "CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS",
     "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "ANSWER_CODING_MODE_ENABLED", "CHAT_IMAGES_ENABLED",
     "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES",
-    "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED",
+    "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED", "RESEARCH_MAX_PACKED_EXCERPTS",
     "REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S",
     "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES",
     "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_MODEL", "RERANK_ENDPOINT_ORDER",
@@ -875,14 +875,15 @@ def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
     selected = {"ANSWER_HIT_LIMIT": "16", "RETRIEVE_MAX_CHUNKS_PER_DOC": "5",
                 "LLM_IMAGE_TOKEN_RESERVE": "8192", "ANSWER_SELECT_ENABLED": "false",
                 "ANSWER_EXPAND_ENABLED": "false", "CHAT_IMAGE_MAX_BYTES": "2097152",
-                "CHAT_IMAGE_MAX_COUNT": "2", "CHAT_IMAGE_MAX_PIXELS": "1048576"}
+                "CHAT_IMAGE_MAX_COUNT": "2", "CHAT_IMAGE_MAX_PIXELS": "1048576",
+                "RESEARCH_MAX_PACKED_EXCERPTS": "32"}
     for name, value in selected.items():
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     reasoning = load_values(output)["models"]["reasoning"]
     assert (reasoning["answerHitLimit"], reasoning["retrieveMaxChunksPerDoc"],
-            reasoning["imageTokenReserve"]) == (16, 5, 8192)
+            reasoning["imageTokenReserve"], reasoning["researchMaxPackedExcerpts"]) == (16, 5, 8192, 32)
     assert (reasoning["answerSelectEnabled"], reasoning["answerExpandEnabled"],
             reasoning["chatImageMaxBytes"], reasoning["chatImageMaxCount"],
             reasoning["chatImageMaxPixels"]) == (False, False, 2097152, 2, 1048576)
@@ -900,10 +901,83 @@ def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
                           ("LLM_IMAGE_TOKEN_RESERVE", "llm_image_token_reserve"),
                           ("CHAT_IMAGE_MAX_BYTES", "chat_image_max_bytes"),
                           ("CHAT_IMAGE_MAX_COUNT", "chat_image_max_count"),
-                          ("CHAT_IMAGE_MAX_PIXELS", "chat_image_max_pixels")):
+                          ("CHAT_IMAGE_MAX_PIXELS", "chat_image_max_pixels"),
+                          ("RESEARCH_MAX_PACKED_EXCERPTS", "research_max_packed_excerpts")):
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
         _field, low, high = model_config.REASONING_INTEGER_FIELDS[name]
         assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
+
+
+_PACKED_CAP_KEY = "RESEARCH_MAX_PACKED_EXCERPTS"
+_PACKED_CAP_REFUSAL = "RESEARCH_MAX_PACKED_EXCERPTS must be an integer from 1 to 64"
+# (the operator's text, what the bastion's rule passes to the chart, what the agent's own
+# Settings read from that text as a pod variable); None is a refusal. One table for both.
+_PACKED_CAP_VALUES = [
+    # Whole decimal numbers: both sides agree, at each bound and one past it.
+    ("1", 1, 1), ("2", 2, 2), ("24", 24, 24), ("63", 63, 63), ("64", 64, 64),
+    ("0024", 24, 24), ("0", None, None), ("65", None, None), ("00", None, None),
+    ("100", None, None), ("9" * 40, None, None),
+    # Not a whole number in any reading.
+    ("-1", None, None), ("2e1", None, None), ("0x18", None, None), ("twenty", None, None),
+    ("true", None, None), (" ", None, None), ("24,5", None, None), ("24.5", None, None),
+    # Spellings the agent's parser would read as a number: the bastion refuses them, so
+    # none reaches a pod.
+    ("24.0", None, 24), ("+24", None, 24), (" 24", None, 24), ("24 ", None, 24), ("1_0", None, 10),
+]
+
+
+def _agent_packed_cap(monkeypatch, raw: str) -> int | None:
+    from pydantic import ValidationError
+
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv(_PACKED_CAP_KEY, raw)
+    try:
+        return Settings(_env_file=None).research_max_packed_excerpts
+    except ValidationError:
+        return None
+
+
+@pytest.mark.parametrize("raw,operator,agent", _PACKED_CAP_VALUES, ids=lambda v: repr(v)[:14])
+def test_packed_cap_is_accepted_by_the_bastion_only_as_the_number_the_agent_reads(
+    monkeypatch, raw, operator, agent,
+):
+    """The bastion's rule and the agent's Settings, one table. Whatever the bastion accepts,
+    the agent starts with and reads as the same number, from the operator's text and from
+    the canonical number the chart renders; every whole number is accepted or refused by
+    both. The refusal is one fixed text that names the key and the range and shows no value."""
+    from scripts.airgap import model_config
+
+    try:
+        got = model_config.reasoning_overrides({_PACKED_CAP_KEY: raw}).get("researchMaxPackedExcerpts")
+    except ValueError as exc:
+        assert str(exc) == _PACKED_CAP_REFUSAL
+        got = None
+    assert got == operator
+    assert _agent_packed_cap(monkeypatch, raw) == agent
+    if operator is not None:
+        assert agent == operator == _agent_packed_cap(monkeypatch, str(operator))
+    if raw.isascii() and raw.isdigit():
+        assert operator == agent
+
+
+def test_packed_cap_unset_or_empty_writes_no_value_and_the_agent_keeps_its_default(monkeypatch, mapper_env):
+    """Empty is unset on the bastion: no chart value, so no pod variable, and the agent's
+    default applies. The agent itself refuses an empty variable, which is never rendered."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    for raw in (None, ""):
+        if raw is None:
+            monkeypatch.delenv(_PACKED_CAP_KEY, raising=False)
+        else:
+            monkeypatch.setenv(_PACKED_CAP_KEY, raw)
+        assert "researchMaxPackedExcerpts" not in mapped(mapper_env)["models"]["reasoning"]
+    assert "researchMaxPackedExcerpts" not in model_config.reasoning_overrides({})
+    assert _agent_packed_cap(monkeypatch, "") is None
+    monkeypatch.delenv(_PACKED_CAP_KEY)
+    assert Settings(_env_file=None).research_max_packed_excerpts == 24
 
 
 @pytest.mark.parametrize("stream,simple_reserve,complex_effort,efforts", [
@@ -956,6 +1030,8 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("CHAT_MAX_PRIOR_TURN_CHARS", "4000.0"), ("CHAT_MAX_TURNS", "0"), ("CHAT_MAX_TURNS", "51"),
     ("ANSWER_HIT_LIMIT", "0"), ("ANSWER_HIT_LIMIT", "33"), ("ANSWER_HIT_LIMIT", "16.0"),
     ("RETRIEVE_MAX_CHUNKS_PER_DOC", "0"), ("RETRIEVE_MAX_CHUNKS_PER_DOC", "11"),
+    ("RESEARCH_MAX_PACKED_EXCERPTS", "0"), ("RESEARCH_MAX_PACKED_EXCERPTS", "65"),
+    ("RESEARCH_MAX_PACKED_EXCERPTS", "24.0"), ("RESEARCH_MAX_PACKED_EXCERPTS", "unsupported-private-value"),
     ("LLM_IMAGE_TOKEN_RESERVE", "255"), ("LLM_IMAGE_TOKEN_RESERVE", "65537"),
     ("LLM_IMAGE_TOKEN_RESERVE", "6144.0"),
     ("CHAT_FOLLOWUP_ANCHOR_ENABLED", "unsupported-private-value"),
@@ -1173,7 +1249,7 @@ def test_empty_model_budget_inputs_preserve_application_defaults(monkeypatch, ma
                  "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "ANSWER_CODING_MODE_ENABLED",
                  "CHAT_IMAGES_ENABLED", "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED",
                  "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT",
-                 "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED"):
+                 "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED", "RESEARCH_MAX_PACKED_EXCERPTS"):
         monkeypatch.setenv(name, "")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr

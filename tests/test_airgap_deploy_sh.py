@@ -365,14 +365,14 @@ _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS"
                            "LLM_IMAGE_TOKEN_RESERVE": "8192",
                            "ANSWER_SELECT_ENABLED": "false", "ANSWER_EXPAND_ENABLED": "false",
                            "CHAT_IMAGE_MAX_BYTES": "2097152", "CHAT_IMAGE_MAX_COUNT": "2",
-                           "CHAT_IMAGE_MAX_PIXELS": "1048576"}
+                           "CHAT_IMAGE_MAX_PIXELS": "1048576", "RESEARCH_MAX_PACKED_EXCERPTS": "32"}
 _CHAT_FOLLOWUP_ALTERNATE = {"CHAT_MAX_PRIOR_TURN_CHARS": "200", "CHAT_MAX_TURNS": "1",
                             "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false",
                             "ANSWER_HIT_LIMIT": "1", "RETRIEVE_MAX_CHUNKS_PER_DOC": "1",
                             "LLM_IMAGE_TOKEN_RESERVE": "256",
                             "ANSWER_SELECT_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "true",
                             "CHAT_IMAGE_MAX_BYTES": "1024", "CHAT_IMAGE_MAX_COUNT": "8",
-                            "CHAT_IMAGE_MAX_PIXELS": "4096"}
+                            "CHAT_IMAGE_MAX_PIXELS": "4096", "RESEARCH_MAX_PACKED_EXCERPTS": "1"}
 
 
 @pytest.mark.parametrize("source", ["file", "environment"])
@@ -400,9 +400,13 @@ def test_chat_followup_inputs_operator_precedence_reaches_rendered_pod(tree, sou
                         answer_expand_enabled=pod["ANSWER_EXPAND_ENABLED"],
                         chat_image_max_bytes=pod["CHAT_IMAGE_MAX_BYTES"],
                         chat_image_max_count=pod["CHAT_IMAGE_MAX_COUNT"],
-                        chat_image_max_pixels=pod["CHAT_IMAGE_MAX_PIXELS"])
+                        chat_image_max_pixels=pod["CHAT_IMAGE_MAX_PIXELS"],
+                        research_max_packed_excerpts=pod["RESEARCH_MAX_PACKED_EXCERPTS"])
     assert (settings.answer_select_enabled, settings.answer_expand_enabled, settings.chat_image_max_bytes,
-            settings.chat_image_max_count, settings.chat_image_max_pixels) == (False, False, 2097152, 2, 1048576)
+            settings.chat_image_max_count, settings.chat_image_max_pixels,
+            settings.research_max_packed_excerpts) == (False, False, 2097152, 2, 1048576, 32)
+    assert result.stdout.count("==> Research excerpts follow-up searches fill a turn up to 32 retrieved excerpts "
+                               "(RESEARCH_MAX_PACKED_EXCERPTS=32), research mode and tool research alike\n") == 1
 
 
 def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
@@ -412,6 +416,44 @@ def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert not set(_CHAT_FOLLOWUP_SELECTED) & set(pod)
+
+
+def test_unset_packed_cap_keeps_the_deploy_silent_and_removing_it_goes_back(tree):
+    """Unset or empty: no summary line, no release value, no pod variable. A deploy with the
+    key and the next ordinary deploy without it: the variable is rendered, then gone."""
+    root, _log = tree
+    for unset in (_run(tree), _run(tree, ("RESEARCH_MAX_PACKED_EXCERPTS", "")),
+                  _run(tree, ("RESEARCH_MODE_ENABLED", "true"))):
+        assert unset.returncode == 0, unset.stderr
+        assert "esearch excerpts" not in unset.stdout + unset.stderr
+        assert "RESEARCH_MAX_PACKED_EXCERPTS" not in unset.stdout + unset.stderr
+        assert "RESEARCH_MAX_PACKED_EXCERPTS" not in (root / "dist/agent-rendered.yaml").read_text()
+        assert "researchMaxPackedExcerpts" not in (root / "dist/mainframe-rag-release-values.yaml").read_text()
+    tried = _run(tree, ("RESEARCH_MAX_PACKED_EXCERPTS", "40"))
+    assert tried.returncode == 0, tried.stderr
+    assert rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")["RESEARCH_MAX_PACKED_EXCERPTS"] == "40"
+    values = yaml.safe_load((root / "dist/mainframe-rag-release-values.yaml").read_text())
+    assert values["models"]["reasoning"]["researchMaxPackedExcerpts"] == 40
+    back = _run(tree)
+    assert back.returncode == 0, back.stderr
+    assert "RESEARCH_MAX_PACKED_EXCERPTS" not in (root / "dist/agent-rendered.yaml").read_text()
+    assert "esearch excerpts" not in back.stdout
+
+
+@pytest.mark.parametrize("raw", ["0", "65", "24.0", " 24", "twenty", "ZqSecretShaped0123456789abcdefABCDEF", "24; $(id)"])
+def test_refused_packed_cap_stops_the_deploy_before_helm_and_is_shown_nowhere(tree, raw):
+    root, _log = tree
+    result = _run(tree, ("RESEARCH_MAX_PACKED_EXCERPTS", raw))
+    assert result.returncode != 0
+    refusal = "RESEARCH_MAX_PACKED_EXCERPTS must be an integer from 1 to 64"
+    assert refusal in result.stderr
+    shown = (result.stdout + result.stderr + _helm_log(tree)).replace(refusal, "")
+    assert "esearch excerpts" not in shown and "RESEARCH_MAX_PACKED_EXCERPTS" not in shown
+    assert "ZqSecretShaped" not in shown and "$(id)" not in shown and "twenty" not in shown
+    assert "upgrade" not in _helm_log(tree)
+    assert not (root / "dist/agent-rendered.yaml").exists()
+    # The next ordinary deploy after the refusal is accepted.
+    assert _run(tree).returncode == 0
 
 
 @pytest.mark.parametrize("source", ["file", "environment"])

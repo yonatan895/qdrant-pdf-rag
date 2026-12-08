@@ -80,9 +80,10 @@ KC=${KC:-$(kc)}
 # the release values, the render and the inventories the steps below use.
 preflight_cluster_inputs dist
 preflight_render dist
-# Printed only here: map_values.py (preflight_render) has accepted the tool selection, so a
-# value it refuses is shown nowhere.
+# Printed only here: map_values.py (preflight_render) has accepted the tool selection and
+# the packed-excerpt cap, so a value it refuses is shown nowhere.
 [ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "==> Tool research $(describe_tool_research)"
+[ -z "${RESEARCH_MAX_PACKED_EXCERPTS:-}" ] || echo "==> Research excerpts $(describe_research_packed_cap)"
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml dist/agent-route.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/mainframe-rag/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
