@@ -347,10 +347,19 @@ What an operator does:
   fields change; the published corpus serves until the new generation cuts
   over.
 - **Look for `.md` files under the corpus root before that run.** Each one is
-  now a document: a read-me or note there fails the run, and a Markdown source
-  kept beside the PDF converted from it is refused (`text_pdf_same_stem`).
-  Move them out, or set `INGEST_TEXT_MD_ENABLED=false` to keep ingesting PDFs
+  now a document. A note whose name can be a doc id (two or more parts, such
+  as `meeting-notes.md`) is ingested and citable; only a name that cannot be
+  a doc id (one part such as `README.md`, a blank or a Hebrew letter in the
+  name) is refused and fails the run. Move out every `.md` that is not a
+  document, or set `INGEST_TEXT_MD_ENABLED=false` to keep ingesting PDFs
   only.
+- **A Markdown source beside the PDF converted from it** (same stem) stops the
+  run before anything is written (`text_pdf_same_stem`, naming both files).
+  Keep one: move the `.md` out of the corpus to keep the PDF as it is (the
+  simple choice for the upgrade run). To store the text instead, remove the
+  `.pdf` and retire its doc id with the `.md` also out of the corpus, then
+  place the `.md` again in the next run
+  ([adding documents](install_and_ops.md#adding-documents)).
 - `airgap:config -- show` gains four rows under the site tunables heading.
 
 Nothing is removed from the extension surface. The text-to-PDF converter is

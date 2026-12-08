@@ -194,16 +194,18 @@ A Markdown (`.md`) or plain-text (`.txt`) file in the corpus is read by
 is rendered and none is extracted: `run_ingest.parse_walked` and the parse
 worker send a file to this reader by its suffix alone
 (`walk.is_text_document`), before the PDF library is touched (PyMuPDF opens
-a text file as a one-page document, so a missed dispatch would not fail).
+a text file as a document of its own, laid out on as many pages as its lines
+fill, so a missed dispatch would not fail).
 
 What is stored is the file's text in the order it was written (logical order,
-in any script). The reader changes four things and nothing else:
+in any script). The reader changes five things and nothing else:
 
 1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
    terminal escape sequences, C0 controls except tab and line ends, DEL, the
    bidirectional embedding, override and isolate controls (U+202A-202E,
-   U+2066-2069), zero-width characters (U+200B-200D) and the byte-order mark
-   are removed; ligatures U+FB00-FB06 are spelled out. The direction marks
+   U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
+   (a leading byte-order mark and the same character anywhere else in the
+   text) are removed; ligatures U+FB00-FB06 are spelled out. The direction marks
    U+200E, U+200F and U+061C are kept, as are combining marks, Hebrew points,
    no-break spaces and every other character.
 2. **Line ends**: CR LF, CR, NEL, LS and PS each become one LF.
@@ -212,7 +214,12 @@ in any script). The reader changes four things and nothing else:
    `#`). The words are also the title or an element of the heading path, and
    the chunker finds a section on a shared page by the line that opens with
    them.
-4. **Pages**: a Markdown file starts a new page at each heading of level 1
+4. **Escapes** (Markdown only, outside front matter and fenced code blocks;
+   `text_doc.markdown_lines`): one backslash that keeps a line from being read
+   as structure is removed, so a line of the unified Markdown form (the Word
+   migration tool's output) is stored as its author wrote it. The rule is the
+   exact inverse of that tool's writer and is defined below ("Escapes").
+5. **Pages**: a Markdown file starts a new page at each heading of level 1
    to 3, unless the page so far holds only headings and blank lines (a
    heading with no text of its own shares the page of the next one). A
    plain-text file is one page.
@@ -229,20 +236,74 @@ Structure:
 
 - **Document id** is the file stem, always. No form number is read from the
   text, so a procedure that names an IBM manual is not filed as that manual.
-- **Title** is the first level-1 heading when no other heading precedes it,
-  else the document id. **Outline**: every other heading of level 1 to 3, at
+- **Title** is the first level-1 heading outside front matter when no other
+  heading precedes it, else the document id. No front-matter key is read (a
+  `title:` key is text). **Outline**: every other heading of level 1 to 3, at
   its own level. Level 4 and deeper, underlined (setext) headings, list
   markers, emphasis, links, tables and thematic breaks are text and are
   stored as written. No heading is read inside a fenced code block
-  (three or more backticks or tildes); an indented line is text.
+  (three or more backticks or tildes); an indented line is text. Any other
+  line of the form `# words` is a level-1 heading, a comment line included:
+  outside front matter and fences, `# comment` becomes the title or an
+  outline entry, and the sections after it are filed under it.
+- **Front matter** is recognised only when the file's first line is `---`
+  and a later line is `---` or `...` (trailing blanks allowed); the lines
+  from the first to that closing line are text, stored as written, and none is
+  a heading or an escape. A first line `---` that nothing closes is an
+  ordinary line, and a document whose first and a later line are both `---`
+  is read as front matter up to that later line.
 - **Plain text** has no structure: its title and its one heading are the
   document id, and every chunk cites page 1.
 - **Product, version and vendor** come from the run's labels, then the corpus
   layout (§1); never from the text.
 - **Page label** is empty: a text document has no printed folio. Its
   citations read `<doc id> <title>, <heading path>, p. PDF n`, where n is
-  the reader's page (4. above), not a page of a PDF. The citation string is
+  the reader's page (5. above), not a page of a PDF. The citation string is
   `retrieve.query.format_citation`'s, unchanged.
+
+Escapes. The Word migration tool writes a unified Markdown form; it puts one
+backslash before a mark that would otherwise make a line structure, and the
+reader removes exactly those backslashes, so the stored line is the author's
+line (`text_doc.markdown_lines`; the contract tests hold the tool's own escaped
+lines, Hebrew and mixed-direction lines among them):
+
+| The tool writes | Stored | Rule |
+|---|---|---|
+| `\# note`, `\#5`, `\#######` | `# note`, `#5`, `#######` | line start |
+| `\> quote`, `\>>> READY` | `> quote`, `>>> READY` | line start |
+| `` \```jcl ``, `\~~~ end` | `` ```jcl ``, `~~~ end` | line start |
+| three spaces, then any of these (a sub-item) | the three spaces and the line without the backslash | line start |
+| `\\# x` (the author typed `\# x`) | `\# x` | line start |
+| `## C \#` | the heading `C #` | heading end |
+
+Vertical bars, kept out of the table above: a paragraph the tool writes as
+`\| text \| more` is stored as `| text \| more` (line start only), and a
+table row the tool writes as `| REXX | say a \|\| b |` is stored as
+`| REXX | say a || b |` (table row).
+
+- **Line start:** after at most three spaces, a run of backslashes directly
+  before `#`, `>`, `|`, three backticks or three tildes loses one backslash.
+  The line is read before the backslash goes: `\# note` is not a heading and
+  an escaped fence opens nothing. A backslash before any other character is
+  text (`\\server\share`, `\*`, `\-`).
+- **Table row:** a line whose first mark is an unescaped `|`. Every `\|` in
+  it is `|`, the tool's form of a bar in a cell's own text; the stored row
+  then does not mark where cells meet when a cell holds a bar.
+- **Heading end:** in a heading of level 1 to 3, a backslash directly before a
+  final run of `#` after a blank makes the run part of the words instead of
+  the closing marks.
+- Nowhere else: a backslash in the middle of any other line, in front matter,
+  inside a fenced code block and in a `.txt` file is text.
+
+The tool's side of the contract: it escapes every line, sub-item and unwrapped
+table cell whose text, after any leading backslashes, starts with one of the
+line-start marks (one backslash more than the author typed), every bar in a
+table cell, and the final `#` run of a heading whose words end in a blank and
+`#`. A line the tool did not escape that way is read by these rules as well.
+A Markdown file written by hand follows the same rules: a backslash typed
+before one of those marks at a line start, before a bar in a table row or
+before a heading's final `#` run is removed, as a Markdown viewer hides it
+(`\# x` typed by hand is stored as `# x`).
 
 Rules of the PDF path that are **not** applied, and why:
 
@@ -291,7 +352,8 @@ The run's `start` log line and its trace attribute keep their names (`pdfs`,
 
 Contract tests: `tests/test_text_doc.py` (structure, every code point of the
 Basic Multilingual Plane against the declared set, Hebrew and mixed lines code
-point for code point, generated documents through the chunker, each refusal,
+point for code point, the unified form's escapes and front matter, generated
+documents through the chunker, each refusal,
 the citation round trip, the checks of `tools/text_check.py`) and
 `tests/test_ingest_publish.py` (publication, replacement, retirement and the
 planning refusals of §9).
@@ -978,7 +1040,10 @@ thread pool.
   document and a PDF anywhere in the walk share a file stem, whatever id the
   PDF resolves to (a PDF converted from the same source is the same document,
   and ingesting both would store it twice: keep one, and retire the other's
-  id if it was published); and `TextSameBytesError` (code `text_same_bytes`)
+  id if it was published; a published PDF whose id is the stem is retired
+  with the text file out of the walk, which is placed again in a later run,
+  because a walked id cannot be retired and the PDF's revision would be
+  residue); and `TextSameBytesError` (code `text_same_bytes`)
   when a text document holds the same bytes as a walked file with another
   stem (each stem would be a document id, but equal bytes under equal labels
   are one source revision with one set of chunk ids, so the duplicate rule

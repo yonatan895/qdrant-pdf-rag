@@ -28,7 +28,7 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
     }
 
 
-RULES_VERSION_PIN = "f1afedce54b413ed"
+RULES_VERSION_PIN = "d3a7c857305ef6ed"
 
 
 def test_rules_version_changes_only_deliberately() -> None:

@@ -5,16 +5,20 @@ This is an extraction-rules module (`rules_version._RULE_MODULES`): what a text 
 stores is decided here, and only here. Bounds and name refusals are not rules and live in
 `run_ingest`.
 
-What is stored is the file's text in the order it was written. The reader changes four
+What is stored is the file's text in the order it was written. The reader changes five
 things and nothing else:
 
 - characters the PDF path also removes at extraction (`ibm_pdf.sanitize_page_text`:
   terminal escape sequences, C0 controls and DEL, the bidirectional embedding, override
-  and isolate controls, zero-width characters and the byte-order mark; U+FB00-FB06
-  ligatures are spelled out). The directional marks U+200E, U+200F and U+061C stay;
+  and isolate controls, zero-width characters and every U+FEFF, wherever it stands;
+  U+FB00-FB06 ligatures are spelled out). The directional marks U+200E, U+200F and
+  U+061C stay;
 - every line end (CR LF, CR, NEL, LS, PS) is one LF;
 - in Markdown, an ATX heading line of level 1 to 3 is stored as its words without the
   `#` marks, because those words are also the title or an element of the heading path;
+- in Markdown, outside a fenced code block and front matter, one backslash that escapes a
+  mark the line would otherwise be read by is removed (`markdown_lines`), so a line the
+  unified Markdown form escaped is stored as its author wrote it;
 - a page is a run of lines: a Markdown file starts a new page at each heading of level 1
   to 3 unless the page so far holds nothing but headings; a plain-text file is one page.
 
@@ -55,6 +59,22 @@ _HEADING_RE = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
 # A code fence opens with three or more backticks or tildes; it closes on a line holding
 # only a run of the same character at least as long. No heading is read inside one.
 _FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# The escapes of the unified Markdown form, the exact inverse of its writer: at most three
+# spaces, then a run of backslashes directly before a mark that would otherwise make the line
+# structure or change how it is read (a number sign, a greater-than sign, a vertical bar,
+# three backticks, three tildes). The run loses one backslash; the spaces, the rest of the
+# run and the mark stay. A backslash before anything else is text (a share path).
+_LINE_ESCAPE_RE = re.compile(r"( {0,3})\\(?=\\*(?:[#>|]|```|~~~))")
+# A table row starts with a vertical bar that is not escaped. In a row, a vertical bar that is
+# part of a cell's text is written with one backslash before it; the backslash goes.
+_TABLE_ROW_RE = re.compile(r" {0,3}\|")
+# A heading whose words end in a run of number signs that is the author's text writes one
+# backslash before the run, so the run is not read as the closing marks; the backslash goes.
+_HEADING_END_ESCAPE_RE = re.compile(r"(?:(?<=[ \t])|^)\\(#+)$")
+# Front matter: the first line is three hyphens and a later line, three hyphens or three
+# dots, closes it. Its lines are stored as written and none is a heading or an escape.
+_FRONT_MATTER_OPEN = ("---",)
+_FRONT_MATTER_CLOSE = ("---", "...")
 
 
 class TextDocumentNotUtf8(ValueError):
@@ -82,14 +102,60 @@ def _heading(line: str) -> tuple[int, str] | None:
     # A heading without a letter or digit names nothing (the chunker skips an empty title).
     if level > BOOKMARK_MAX_LEVEL or not any(ch.isalnum() for ch in _metadata_line(words)):
         return None
-    return level, words
+    return level, _HEADING_END_ESCAPE_RE.sub(r"\1", words)
+
+
+def _unescaped(line: str) -> str:
+    """A Markdown line outside a fence, front matter and headings, as stored."""
+    if _TABLE_ROW_RE.match(line):
+        return line.replace("\\|", "|")
+    escape = _LINE_ESCAPE_RE.match(line)
+    return line if escape is None else escape.group(1) + line[escape.end():]
+
+
+def _front_matter_end(lines: list[str]) -> int:
+    """The number of leading lines that are front matter: 0 unless the first line opens it
+    and a later line closes it."""
+    if not lines or lines[0].rstrip(" \t") not in _FRONT_MATTER_OPEN:
+        return 0
+    for number, line in enumerate(lines[1:], 2):
+        if line.rstrip(" \t") in _FRONT_MATTER_CLOSE:
+            return number
+    return 0
+
+
+def markdown_lines(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
+    """Each line of a Markdown file as it is stored, with (level, words) when it is a
+    heading of level 1 to 3. Front matter and fenced lines are stored as written; a heading
+    is stored as its words; any other line loses the one escape backslash `_unescaped`
+    names. The reader and `tools/text_check` both take a line's stored form from here."""
+    front = _front_matter_end(lines)
+    out: list[tuple[str, tuple[int, str] | None]] = [(line, None) for line in lines[:front]]
+    fence: str | None = None
+    for line in lines[front:]:
+        if fence is not None:
+            out.append((line, None))
+            stripped = line.strip()
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = None
+            continue
+        opened = _FENCE_RE.match(line)
+        # A backtick fence's opening line holds no other backtick (that is inline code).
+        if opened is not None and not (opened.group(1)[0] == "`" and "`" in line[opened.end():]):
+            fence = opened.group(1)
+            out.append((line, None))
+            continue
+        heading = _heading(line)
+        out.append((heading[1], heading) if heading is not None else (_unescaped(line), None))
+    return out
 
 
 def _markdown_pages(lines: list[str]) -> tuple[str | None, list[list[str]], list[tuple[int, str, int]]]:
     """Title, pages and outline of a Markdown file.
 
     The first level-1 heading is the title when no other heading precedes it; it is not an
-    outline entry. Every other heading of level 1 to 3 is an outline entry at its own
+    outline entry. Front matter is never a heading, so a comment line in it is never the
+    title; no front-matter key is read. Every other heading of level 1 to 3 is an outline entry at its own
     level and starts a new page, unless the page so far holds only heading lines and
     blank lines: a heading with no text of its own shares the page of the next one, so
     the chunker files that page under the deeper or later heading, as it does for a PDF.
@@ -99,22 +165,7 @@ def _markdown_pages(lines: list[str]) -> tuple[str | None, list[list[str]], list
     toc: list[tuple[int, str, int]] = []
     only_headings = True
     seen_heading = False
-    fence: str | None = None
-    for line in lines:
-        if fence is not None:
-            pages[-1].append(line)
-            stripped = line.strip()
-            if stripped.startswith(fence) and not stripped.strip(fence[0]):
-                fence = None
-            continue
-        opened = _FENCE_RE.match(line)
-        # A backtick fence's opening line holds no other backtick (that is inline code).
-        if opened is not None and not (opened.group(1)[0] == "`" and "`" in line[opened.end():]):
-            fence = opened.group(1)
-            pages[-1].append(line)
-            only_headings = False
-            continue
-        heading = _heading(line)
+    for line, heading in markdown_lines(lines):
         if heading is None:
             pages[-1].append(line)
             only_headings = only_headings and not line.strip()

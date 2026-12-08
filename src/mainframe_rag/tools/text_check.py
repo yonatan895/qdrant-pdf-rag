@@ -23,11 +23,13 @@ document's stored points by document id and answers three questions:
 - is the stored revision this file (the stored sha256 is the file's);
 - are the stored chunks what this release's rules make of the file (chunk ids and chunk
   text, recomputed here with the stored vendor, product and version labels);
-- is every source line in the stored chunks. This one does not go through the reader: it
-  takes the file's own lines and looks for each, blanks aside, inside one stored chunk, or
+- is every source line in the stored chunks. This one does not go through the chunker: it
+  takes the file's own lines, each in the form the reader stores it (text_doc.markdown_lines
+  for Markdown), and looks for each, blanks aside, inside one stored chunk, or
   across the end of one chunk and the start of another where the chunker cut a long
   paragraph by length. A line the reader changes by its declared rules (docs/ingest.md
-  section 2) is counted apart and looked for in its stored form; a line longer than a
+  section 2: removed characters, heading marks, an escape backslash) is counted apart and
+  looked for in its stored form; a line longer than a
   chunk is counted, not searched.
 
 With --questions (one question per line) stored also counts, on the lexical leg only, how
@@ -54,7 +56,7 @@ from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, make_chunks
 from mainframe_rag.ingest.ibm_pdf import sanitize_page_text
 from mainframe_rag.ingest.identity import parsed_source_rev
 from mainframe_rag.ingest.rules_version import extraction_rules_version
-from mainframe_rag.ingest.text_doc import TextDocumentNotUtf8, _heading, text_document
+from mainframe_rag.ingest.text_doc import TextDocumentNotUtf8, markdown_lines, text_document
 from mainframe_rag.ingest.walk import MARKDOWN_SUFFIX, is_text_document
 
 PAYLOAD_KEYS = ["doc_id", "text", "sha256", "source_rev", "rules_v", "vendor", "product", "version"]
@@ -92,7 +94,11 @@ def source_line_counts(raw: bytes, markdown: bool, stored_texts: Iterable[str]) 
         ("source_lines", "source_lines_stored", "source_lines_stored_in_declared_form",
          "source_lines_not_stored", "source_lines_longer_than_a_chunk",
          "right_to_left_lines", "right_to_left_lines_stored"), 0)
-    for line in raw.decode("utf-8").removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}").splitlines():
+    lines = raw.decode("utf-8").removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}").splitlines()
+    sanitized = [sanitize_page_text(line) for line in lines]
+    # The reader's stored form of each line: a heading's words, a line without its escape.
+    forms = [form for form, _ in markdown_lines(sanitized)] if markdown else sanitized
+    for line, declared in zip(lines, forms, strict=True):
         if not line.strip():
             continue
         counts["source_lines"] += 1
@@ -101,10 +107,6 @@ def source_line_counts(raw: bytes, markdown: bool, stored_texts: Iterable[str]) 
         if len(line) > SECTION_MAX_CHARS:
             counts["source_lines_longer_than_a_chunk"] += 1
             continue
-        declared = sanitize_page_text(line)
-        heading = _heading(declared) if markdown else None
-        if heading is not None:
-            declared = heading[1]
         as_written = declared == line
         wanted = _visible(declared)
         if not wanted:  # a line of removed characters only: nothing is left to store

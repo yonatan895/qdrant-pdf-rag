@@ -452,14 +452,17 @@ class TextPdfSameStemError(RuntimeError):
         self.pairs = pairs
         lines = [
             (
-                f"{TEXT_PDF_SAME_STEM_CODE}: a text document and a PDF share a file stem "
-                "(refusing before any delete/upsert):"
+                f"{TEXT_PDF_SAME_STEM_CODE}: a text document (.md or .txt) and a PDF (.pdf) share "
+                "a file stem (refusing before any delete/upsert):"
             )
         ]
         lines.extend(f"  {text_rel} and {pdf_rel}." for text_rel, pdf_rel in pairs)
         lines.append(
-            "The stem is the text document's id. Keep one of the two in the corpus: remove "
-            "the text file, or remove the PDF and retire its document id in the same run."
+            "The stem is the text document's id, and a PDF converted from that text is the same "
+            "document. Keep one of the two in the corpus: move the .md or .txt file out of the "
+            "corpus to keep the PDF. To keep the text document, remove the .pdf and retire the "
+            "PDF's document id in that run; when that id is the stem, the text file stays out of "
+            "the corpus for that run and is placed again in a later one."
         )
         super().__init__("\n".join(lines))
 

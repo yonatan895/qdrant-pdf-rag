@@ -202,6 +202,105 @@ def test_identity_and_labels_never_come_from_the_text(tmp_path):
     assert parsed_source_rev(placed.parsed) == f"unknown|procedures|2026|{placed.parsed.sha256}"
     assert prescan_doc_ids([str(layout / "SITE-ZOS-NOTES.md")]) == {str(layout / "SITE-ZOS-NOTES.md"): "SITE-ZOS-NOTES"}
 
+# ------------------------------------------ the unified form's escapes ---
+
+# (line the unified Markdown form writes, the author's line). The writer
+# (tools/docx_unify/unified.py) puts one backslash before a body line, a sub-item line (after
+# its three-space indent) or an unwrapped table cell that starts with a number sign, three
+# backticks, three tildes, a greater-than sign or a vertical bar, and before every vertical
+# bar inside a table cell. These are its lines, written out by hand.
+ESCAPED_LINES = [
+    ("\\# הערה: הרץ את WKBKUP01 רק בלילה", "# הערה: הרץ את WKBKUP01 רק בלילה"),
+    ("\\#5 בתור ההדפסה של PRT01", "#5 בתור ההדפסה של PRT01"),
+    ("\\####### not a heading", "####### not a heading"),
+    ("\\> ציטוט מתוך PROD.JCLLIB(BKUP) (RC=0)", "> ציטוט מתוך PROD.JCLLIB(BKUP) (RC=0)"),
+    (f"\\> הקלד {RLM}D A,L{RLM} ולחץ Enter [לאישור]", f"> הקלד {RLM}D A,L{RLM} ולחץ Enter [לאישור]"),
+    ("\\>>> READY", ">>> READY"),
+    ("\\| שלב 1 | not a table \\| as written", "| שלב 1 | not a table \\| as written"),
+    ("\\```jcl", "```jcl"),
+    ("\\~~~ סוף הרשימה", "~~~ סוף הרשימה"),
+    ("   \\# תת-סעיף: SYS1.PARMLIB(IEASYS00)", "   # תת-סעיף: SYS1.PARMLIB(IEASYS00)"),
+    ("   \\> sub-item quote", "   > sub-item quote"),
+    # The writer does not write these yet (docs/ingest.md section 2 names the change): a line
+    # whose leading backslashes come before a mark. Nor the heading "## שפת C \\#" in _unified.
+    ("\\\\# a backslash the author typed first", "\\# a backslash the author typed first"),
+    ("\\\\\\> two backslashes the author typed first", "\\\\> two backslashes the author typed first"),
+]
+ESCAPED_ROWS = [
+    ("| קוד | משמעות |", "| קוד | משמעות |"),
+    ("| REXX | say a \\|\\| b |", "| REXX | say a || b |"),
+    ("| נתיב | a\\\\|b |", "| נתיב | a\\|b |"),
+]
+# Backslashes that escape nothing the writer escapes: stored as written.
+NOT_ESCAPES = ["a \\# b in the middle", "\\*not an escape*", "\\- not an escape", "\\\\server\\share"]
+
+
+def _unified(body: list[str]) -> str:
+    return "\n\n".join(["# נוהל החלפת קלטות", "## שלב 1: הכנה", *body, "## שלב 2: גיבוי PROD.DB", "סוף", "## שפת C \\#", "x"]) + "\n"
+
+
+def test_each_escape_the_unified_form_writes_is_removed_and_the_author_line_is_stored(tmp_path):
+    body = [w for w, _ in ESCAPED_LINES] + ["\n".join(w for w, _ in ESCAPED_ROWS)] + NOT_ESCAPES
+    path = _write(tmp_path, "SITE-KALTOT-1.md", _unified(body))
+    text = read_text_document(path)
+    page_lines = "\n".join(text.page_texts).split("\n")
+    for written, author in [*ESCAPED_LINES, *ESCAPED_ROWS, *((line, line) for line in NOT_ESCAPES)]:
+        assert page_lines.count(author) == 1, author
+        assert written == author or written not in page_lines
+    # Real structure is still structure: the title, both sections (the escaped fence opened
+    # nothing), a heading whose words end in a number sign, the table rows' bars.
+    assert text.parsed.title == "נוהל החלפת קלטות"
+    assert text.parsed.toc == ((2, "שלב 1: הכנה", 1), (2, "שלב 2: גיבוי PROD.DB", 2), (2, "שפת C #", 3))
+    chunks = make_chunks(text.parsed, list(text.page_texts), None)
+    stored = "\n".join(c.text for c in chunks).split("\n")
+    for _, author in [*ESCAPED_LINES, *ESCAPED_ROWS]:
+        assert stored.count(author.lstrip(" ")) == 1, author  # a paragraph loses its indent only
+    assert [c.heading_path for c in chunks] == ["שלב 1: הכנה", "שלב 2: גיבוי PROD.DB", "שפת C #"]
+
+
+def test_no_escape_is_removed_inside_a_fence_or_from_plain_text(tmp_path):
+    fenced = "# T\n\n" + "```\n" + "\n".join(w for w, _ in ESCAPED_LINES) + "\n```\n"
+    text = read_text_document(_write(tmp_path, "SITE-FENCE-1.md", fenced))
+    assert [w for w, _ in ESCAPED_LINES] == text.page_texts[0].split("\n")[3:-1]
+    plain = "\n".join(w for w, _ in [*ESCAPED_LINES, *ESCAPED_ROWS])
+    assert read_text_document(_write(tmp_path, "SITE-PLAIN-1.txt", plain)).page_texts == (plain,)
+
+
+def test_the_site_check_finds_an_unescaped_line_in_its_stored_form(tmp_path, monkeypatch):
+    from mainframe_rag.tools import text_check
+
+    _worker_settings(monkeypatch)
+    body = [w for w, _ in ESCAPED_LINES] + ["\n".join(w for w, _ in ESCAPED_ROWS)]
+    path = _write(tmp_path, "SITE-KALTOT-1.md", _unified(body))
+    receipt = text_check.check_stored(path.read_bytes(), path, _stored_points(path, tmp_path))
+    changed = sum(1 for w, a in [*ESCAPED_LINES, *ESCAPED_ROWS] if w != a)
+    assert (receipt["result"], receipt["source_lines_not_stored"]) == ("pass", 0)
+    assert receipt["source_lines_stored_in_declared_form"] == changed + 4  # and the 4 headings
+
+
+# ------------------------------------------------------------ front matter ---
+
+
+@pytest.mark.parametrize(
+    ("source", "title", "toc"),
+    [
+        ("---\n# owner: comment, not a heading\nowner: ops\n---\n\n# כותרת המסמך\n\n## A\n\nbody\n",
+         "כותרת המסמך", ((2, "A", 2),)),
+        ("---\n# a comment\nreviewed: 2026-12-01\n---\n\nbody\n\n## A\n\nmore\n", "SITE-FM-1", ((2, "A", 2),)),
+        ("---\ntitle: From The Key\n---\n\nbody\n", "SITE-FM-1", ()),
+        ("# Real title\n\nbody\n", "Real title", ()),
+        ("---\n# Not front matter\n\nbody\n", "Not front matter", ()),
+    ],
+    ids=["comments-then-h1", "comments-no-title-key-no-h1", "title-key-not-read", "absent", "not-closed"],
+)
+def test_a_comment_in_front_matter_is_never_the_title(tmp_path, source, title, toc):
+    """The title is the first level-1 heading outside front matter when no heading precedes
+    it, else the document id; no front-matter key is read. Front matter is stored as written."""
+    text = read_text_document(_write(tmp_path, "SITE-FM-1.md", source))
+    assert (text.parsed.title, text.parsed.toc) == (title, toc)
+    if source.count("---\n") == 2:
+        assert text.page_texts[0].startswith(source.split("\n---\n", 1)[0] + "\n---")
+
 
 # --------------------------------------------------------------- exactness ---
 

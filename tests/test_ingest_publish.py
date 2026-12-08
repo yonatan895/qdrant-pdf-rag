@@ -5240,7 +5240,7 @@ def _text_doc(directory: Path, stem: str, lines: tuple[str, ...], suffix: str = 
 
 
 def _pdf_library_sees_only_pdfs(monkeypatch) -> None:
-    """PyMuPDF opens a text file as a one-page document, so a text document sent down the
+    """PyMuPDF opens a text file as a document of its own, so a text document sent down the
     PDF path would still publish: every file handed to the library must be a PDF."""
     import pymupdf
 
@@ -5331,11 +5331,14 @@ def test_a_text_document_and_a_pdf_with_one_stem_are_refused_before_any_write(tm
     pdf = _build_doc_with_id(pdf_dir, TEXT_DOC, DOC_A)
     pdf_rel = pdf.relative_to(corpus).as_posix()
     message = (
-        "text_pdf_same_stem: a text document and a PDF share a file stem "
+        "text_pdf_same_stem: a text document (.md or .txt) and a PDF (.pdf) share a file stem "
         "(refusing before any delete/upsert):\n"
         f"  {TEXT_DOC}.md and {pdf_rel}.\n"
-        "The stem is the text document's id. Keep one of the two in the corpus: remove "
-        "the text file, or remove the PDF and retire its document id in the same run."
+        "The stem is the text document's id, and a PDF converted from that text is the same "
+        "document. Keep one of the two in the corpus: move the .md or .txt file out of the "
+        "corpus to keep the PDF. To keep the text document, remove the .pdf and retire the "
+        "PDF's document id in that run; when that id is the stem, the text file stays out of "
+        "the corpus for that run and is placed again in a later one."
     )
     for extra in ((), ("--dry-run",), ("--reingest",)):
         with pytest.raises(TextPdfSameStemError) as refused:
@@ -5353,6 +5356,52 @@ def test_a_text_document_and_a_pdf_with_one_stem_are_refused_before_any_write(tm
         _run_main(monkeypatch, corpus, progress)
     assert fake.aliases[ALIAS] == live
     assert [(p.id, dict(p.payload or {})) for p in fake.collections[live]] == points
+
+
+def test_a_markdown_source_beside_its_published_pdf_is_refused_and_either_remedy_runs(tmp_path, monkeypatch):
+    """The upgrade case: a PDF converted from a Markdown file and published under the file
+    stem, with the source placed beside it. Each remedy the refusal names is followed by an
+    ordinary run that publishes, and by a steady run after it. Keeping the text document
+    under the PDF's id takes two runs: the id is retired with both files out of the corpus,
+    then the text file is placed again."""
+    import hashlib
+
+    from scripts.make_synthetic_pdf import build_plain
+
+    from mainframe_rag.ingest.run_ingest import TextPdfSameStemError
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    pdf = build_plain(corpus / f"{TEXT_DOC}.pdf")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a PDF without a form number is published under its stem"
+    other_points = _doc_points(fake, fake.aliases[ALIAS], DOC_A)
+    pdf_points = _doc_points(fake, fake.aliases[ALIAS], TEXT_DOC)
+    outside = tmp_path / "sources"
+    outside.mkdir()
+
+    source = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    with pytest.raises(TextPdfSameStemError):
+        _run_main(monkeypatch, corpus, progress)
+    source.rename(outside / source.name)  # keep the PDF
+    live = fake.aliases[ALIAS]
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live and _doc_points(fake, live, TEXT_DOC) == pdf_points
+
+    pdf.unlink()  # keep the text document: retire the id with both files out, then place it
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    assert _live_doc_ids(fake) == {DOC_A}
+    (outside / source.name).rename(source)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+    assert set(_TEXT_LINES_1) <= _stored_lines(fake, TEXT_DOC)
+    text_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert {p["payload"]["sha256"] for p in _doc_points(fake, live, TEXT_DOC)} == {text_sha}
+    assert _doc_points(fake, live, DOC_A) == other_points
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live
 
 
 def test_two_text_documents_claiming_one_id_follow_the_revision_rules(tmp_path, monkeypatch):
@@ -5398,7 +5447,8 @@ def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, m
     """Off: a PDF corpus with text files beside it runs as a PDF corpus. The default takes
     Markdown only, and a Markdown file whose name cannot be a document id is that file's
     error: the run fails and the live generation stays; the operator moves or renames the
-    file and abandons the refused build, as after any file's error."""
+    file and abandons the refused build, as after any file's error. A note whose name can
+    be a document id is not refused: it is published and citable like any document."""
     from mainframe_rag.ingest.inventory import load_inventory
     from mainframe_rag.ingest.publish import publish_state_path
 
@@ -5432,6 +5482,15 @@ def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, m
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
     assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+
+    notes = corpus / "meeting-notes.md"
+    notes.write_text("# Notes\n\nNOTE-BODY-TOKEN\n", encoding="utf-8")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC, "meeting-notes"}
+    assert "NOTE-BODY-TOKEN" in _stored_lines(fake, "meeting-notes")
+    notes.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", "meeting-notes") == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
 
     monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")
     assert _run_main(monkeypatch, corpus, progress) == 0

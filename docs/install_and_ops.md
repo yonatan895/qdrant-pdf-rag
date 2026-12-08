@@ -1168,19 +1168,41 @@ enters this way once it is saved or converted to Markdown.
   section's number in the file, not a printed page. Deeper headings and
   underlined headings are ordinary text. A heading named like a manual's
   front or back matter (Contents, Index, Notices, Copyright, Trademarks,
-  Figures, Tables, Summary of changes) is refused: reword it.
+  Figures, Tables, Summary of changes) is refused: reword it. Front matter
+  between a first line `---` and a closing `---` is stored as text, and a
+  `#` comment in it is not a heading; any other `# comment` line is a
+  heading.
+- **Backslashes.** A backslash at a line start before `#`, `>`, `|`, three
+  backticks or three tildes, before `|` in a table row, or before a heading's
+  closing `#` marks is removed: it is the Markdown escape the Word migration
+  tool writes, and the stored line is the author's. In a hand-written file
+  that backslash is lost the same way ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
+  "Escapes").
 - **Plain text** (`.txt`) has no headings: the title and heading are the doc
   id and every citation says page 1. Use it for listings; prefer Markdown
   for anything with sections.
-- **Every `.md` under the corpus root is a document.** A `README.md` or a
-  note left in a corpus folder fails the run. Move such files out, or set
-  `INGEST_TEXT_MD_ENABLED=false` to ingest PDFs only. `.txt` files are not
+- **Every `.md` under the corpus root is a document.** A note whose name
+  can be a doc id (two or more parts: `meeting-notes.md`,
+  `README-FIRST.md`, `release-notes.md`) is ingested and becomes a citable
+  document: its text reaches answers and citations, credentials included. Only
+  a name that cannot be a doc id is refused, and that refusal fails the run:
+  one part (`README.md`, `notes.md`), a character other than ASCII letters,
+  digits, `-`, `_` and `.` (a blank, a Hebrew letter), more than 100
+  characters, or an IBM form number. Move every `.md` that is not a
+  document out of the corpus, or set `INGEST_TEXT_MD_ENABLED=false` to
+  ingest PDFs only. `.txt` files are not
   walked unless `INGEST_TEXT_TXT_ENABLED=true`. Switching either off while
   such documents are published is a removal: retire them (4. below).
 - **One document, one file.** A text file and a PDF with the same stem are
-  refused (`text_pdf_same_stem`): a PDF converted earlier from the same
-  Markdown stays as it is, so keep the source outside the corpus, or remove
-  the PDF, retire its doc id and place the Markdown under a new name. Two
+  refused before anything is written (`text_pdf_same_stem`, naming both
+  files): a PDF converted earlier from the same Markdown is the same document.
+  Keep one. To keep the PDF as it is, move the `.md` (or `.txt`) out of the
+  corpus. To store the text instead, remove the `.pdf` and retire the PDF's
+  doc id in that run. A converted PDF's doc id is its stem, the text
+  document's id too, so the text file stays out of the corpus for that run
+  (an id still walked cannot be retired, and an id whose file changes from the
+  PDF to the text file in one run leaves the PDF's chunks as residue) and is
+  placed again in the next run. Two
   text files with the same bytes under different names are refused
   (`text_same_bytes`): keep one.
 - **Limits.** UTF-8 only (re-save UTF-16 or a legacy code page as UTF-8);
@@ -1239,8 +1261,11 @@ command and the settings reach Qdrant with the read-only key, `stored FILE
 how many of the questions' search terms occur in the document's chunks
 (`query_terms_in_document` of `query_terms`,
 `questions_with_no_term_in_document`). A Hebrew question shares no term with
-an English-only document and the reverse, so that leg finds a Hebrew
-procedure by Hebrew words and by identifiers. It makes no model call and
+an English-only document and the reverse. On that leg a Hebrew word matches
+only the same spelling: a word with a prefix letter (`ה`, `ב`, `ל`, `ו`)
+is another term than the bare word, and a word with vowel points is cut at
+each point into pieces that share no term with the unpointed word.
+Identifiers inside Hebrew lines match as written. It makes no model call and
 says nothing about the dense leg; whether a question in one language finds a
 document in the other there is the embedding model's property and is
 measured with the evaluation tools ([eval.md](eval.md)).
@@ -1254,7 +1279,11 @@ re-run of [4.6's upgrade note](#46-verification--smoke-testing) and
 (`INGEST_REINGEST=true` for that run): it parses and embeds every document
 into a new generation and cuts the alias over when it is complete; the
 published corpus keeps serving until then. Size the ingest window and the
-embedding endpoint for the whole corpus, once.
+embedding endpoint for the whole corpus, once. Before that run, list the
+`.md` files under the corpus root (`find /work/corpus -name '*.md'`): move
+out every one that is not a document, and for each Markdown source kept
+beside the PDF converted from it, keep one of the two as above, or the run
+stops at `text_pdf_same_stem`.
 
 **3. Place and ingest.** Copy the PDFs and text documents into their layout
 folders on the corpus volume, the same way as manuals, then run the ordinary
