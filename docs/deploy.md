@@ -2907,9 +2907,10 @@ a test IdP and the docs Pipe.
 ## Team tools: Splunk gateway (ADR-0015)
 
 The [Splunk gateway](team-tools.md#splunk-gateway) is a read-only team tool
-offered only through a Team model on the Open WebUI instance
+offered by default through its own Team model on the Open WebUI instance
 ([ADR-0010](adr/0010-team-tools-on-open-webui.md) TD1; the Docs models stay
-tool-free). It is **off by default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
+tool-free; [a default, not a lock](#team-models-both-gateways)). It is **off by
+default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
 (strict boolean, `teamTools.splunk.enabled`). With it off, none of the objects
 or settings below render, and every other object is byte-identical to a render
 without them.
@@ -3146,10 +3147,30 @@ is the site procedure for the service-account role.
    - tools: Splunk (`server:mcp:splunk`) and no other tool server, because each tool
      set has its own Team model (ADR-0010 TD1, ADR-0011 D4);
    - Advanced Params, Function Calling: Native (TD8);
+   - Features: Builtin Tools off (stored as `capabilities.builtin_tools: false`; the
+     labels are those of v0.13.4's English interface, a source reading);
    - access: the team group only.
 
    Do not build a separate custom model on top of it: that would need a read grant
    on the base model, which lets team users chat with the bare model id.
+
+   <a id="team-model-builtin-tools"></a>
+   Builtin Tools off keeps a Team model's chats to its gateway's tools. With the
+   switch on, which is Open WebUI's default, v0.13.4 adds its own tools to every
+   browser turn of a native-mode model (`utils/tools.py`, `get_builtin_tools`; a
+   source reading, and no lane runs a browser turn). With this chart's settings they
+   are: `search_chats` and `view_chat`, which read the titles, questions and answers
+   of the user's other chats, the other Team model's included (not the raw tool
+   output); `search_users` (names and e-mail addresses of this instance's users); the
+   knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
+   chat's own row; the calendar tools, which create, change and delete the user's Open
+   WebUI calendar events (the chart does not turn the calendar off); and, for an admin,
+   skill and automation tools. Turned off, the gateway's tools are unaffected (they come
+   from the chat's tool ids, not from this switch), and a Team model no longer knows the
+   current time unless the user gives it; Splunk time ranges are relative to now, so the
+   templates do not need it. It is an admin step because no environment setting does it
+   for Team models only: `DEFAULT_MODEL_METADATA` applies to every model, the Docs
+   entries included, and a stored row's own value wins over it.
 
    Native function calling is the model's default, not a lock (accepted by the
    maintainer, 2026-11-25): in v0.13.4 a request's `params.function_calling` wins over
@@ -3181,8 +3202,11 @@ is the site procedure for the service-account role.
      a tool for the Pipe): what that chat does is a site check.
 
    Any other result means a grant is wrong: fix the group id (step 6) or the
-   model's access, and check again. The Kind `openwebui` lane runs the same checks
+   model's access, and check again. Then, signed in as an admin, whose `/api/models`
+   lists every model, check that the Team model's `info.meta.capabilities.builtin_tools`
+   is `false`. The Kind `openwebui` lane runs the same checks
    with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
+   The lane's checks never run at a site: there, these listings are the check.
    ADR-0014 D4 guard (b) in bearer mode: either every value of
    `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is a team role, or
    the Team model and the tool-server entry are granted to the team group only
@@ -3209,8 +3233,9 @@ is the site procedure for the service-account role.
 
 The [GitLab gateway](team-tools.md#gitlab-gateway) reads the site GitLab's REST v4 API
 with one read-only team token ([ADR-0014](adr/0014-gitlab-team-token-gateway.md) E4). It is
-offered the way the [Splunk gateway](#splunk-gateway-deploy) is: only through its own Team
-model on Open WebUI, never the Docs models. It is **off by default**:
+offered the way the [Splunk gateway](#splunk-gateway-deploy) is: by default through its own
+Team model on Open WebUI, and no Docs model has a tool attached
+([a default, not a lock](#team-models-both-gateways)). It is **off by default**:
 `GITLAB_GATEWAY_ENABLED` in `airgap.env` (strict boolean, `teamTools.gitlab.enabled`).
 With it off, none of the objects or settings below render, and every other object is
 byte-identical to a render without them. Either gateway can be on alone, or both.
@@ -3242,9 +3267,9 @@ for this gateway:
 
 <a id="team-models-both-gateways"></a>
 **Both gateways on: one Team model per tool set.** Each tool set has its own Team model
-(ADR-0010 TD1), and no model carries both tool servers. ADR-0011 D4 gives the reason: tool
-output is untrusted, and text injected through one tool's output can steer only the tools
-attached to that model.
+(ADR-0010 TD1), and step 9 attaches one tool server to each. ADR-0011 D4 gives the reason
+for separate models: tool output is untrusted. A new chat with a Team model then starts
+with that model's tools only, which is a default and not a lock (below).
 - *What renders.* Open WebUI lists two tool servers, Splunk first, and one connection
   entry per gateway instead of the single one. Both entries go to the same LiteLLM
   endpoint (`OPENAI_API_BASE_URLS` names it twice) with the same own key
@@ -3259,30 +3284,43 @@ attached to that model.
   v0.13.4, `routers/openai.py`, pinned by the chart's tests; not yet exercised live.)*
 - *Grants.* Both tool-server entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and
   step 9 grants each Team model to that same group only, so the two models have the same
-  users. ADR-0015 E1 (Splunk) and ADR-0014 E4 (GitLab) must therefore hold for the same
-  group: every member of it can read the Splunk indexes and the allowlisted GitLab
+  users, and each of them holds both grants. ADR-0015 E1 (Splunk) and ADR-0014 E4
+  (GitLab) must therefore hold for the same group: every member of it can read the Splunk indexes and the allowlisted GitLab
   projects with their own accounts. In bearer mode each gateway's guard (b) is its own
-  (the caller mode of each section). A user who holds both grants still gets the two tool
-  sets in separate chats by default: a chat with the Splunk Team model starts with the
-  Splunk tools only, a chat with the GitLab Team model with the GitLab tools only.
-- *A default, not a lock.* A Team model's tool set is what its chats start with. In
-  v0.13.4 the browser chooses a chat's tool ids, the server takes them from the request,
-  and tools are listed by grant, not by model (`Chat.svelte`, `utils/middleware.py`; a
-  source reading). A user who holds both grants can therefore bring the two tool sets
-  into one chat in three ways: by adding the other tool server in the chat's tool menu;
-  by selecting both Team models for one chat, which then starts with both tool sets (the
-  chart does not set `USER_PERMISSIONS_CHAT_MULTIPLE_MODELS`, on by default); or by
-  continuing, with the other Team model, a chat that already holds one tool's output.
-  The allow-list proxy cannot see request bodies, so nothing refuses these. Text
-  injected through one tool's output can then steer the other tool set in that chat,
-  within what each gateway allows. Tell team members to keep each tool set in its own
-  chat, with one Team model.
+  (the caller mode of each section).
+- *A default, not a lock (accepted by the maintainer, 2026-12-08).*
+  Two Team models separate the tool sets by default: a new chat with one Team model starts
+  with that model's tools only. The server enforces only the grant on each tool server, and
+  every team user holds both grants, so a team user can bring the two sets together. They
+  meet in one chat in four ways: the chat's tool menu (ticking the other tool server); both
+  Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
+  the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
+  one, in a chat whose history holds the other tool's output (the tools are swapped, the
+  stored output is replayed to the new model). Nothing refuses these, and text injected
+  through one tool's output can then steer the other tool set, within what its gateway
+  allows. This is accepted because both tool sets are read-only, bounded by their gateways,
+  and return only what that user may already read (ADR-0015 E1 and ADR-0014 E4, which the
+  site attests for the team group). A lock is to be revisited before any tool that writes.
+- *Why nothing refuses them.* In v0.13.4 the browser chooses a chat's tool ids, the server
+  takes them from the request and checks each tool server's grant, and tools are listed by
+  grant, not by model (`Chat.svelte`, `utils/middleware.py`; a source reading). The chart
+  does not set `USER_PERMISSIONS_CHAT_MULTIPLE_MODELS` (on by default), and the allow-list
+  proxy does not inspect request bodies. With Builtin Tools off
+  ([step 9](#team-model-builtin-tools)) a Team model does not itself read the user's other
+  chats. Tell team members to keep each tool set in its own chat, with one Team model;
+  that is advice, and nothing enforces it.
 - *Going from one gateway to two, or back.* The model ids change at that deploy, so
-  repeat step 9 for the new ids. A row stored under an id that is no longer a connection
+  repeat step 9 for the new ids. With both gateways on, `airgap:deploy` prints one fixed
+  line that names the two ids and this section; it prints at every such deploy, because
+  deploy does not see model rows. A row stored under an id that is no longer a connection
   model stays in the database and v0.13.4 does not list it (`utils/models.py` applies an
   override row only to a connection model of the same id); it is applied again, tools and
   grant as stored, when that id returns, so check it then. A chat stored under an old id
-  no longer finds its model: continue in a new chat.
+  no longer finds its model: it opens on the user's default model (the pinned default is
+  a Docs entry) and keeps its stored tool output, which is replayed to whichever Team
+  model the user picks next (the fourth way above). A chat on the earlier single Team
+  model with both tool servers holds both tools' output. Tell team members to start new
+  chats.
 
 **Refused combinations.** As for Splunk, both layers refuse before any cluster change with
 fixed messages that name keys, never values:
@@ -3446,15 +3484,18 @@ validate, deploy and render enforce both:
      `team-splunk.<LLM_MODEL_REASONING>` is "Team – Splunk" with the tool Splunk
      (`server:mcp:splunk`) only, and `team-gitlab.<LLM_MODEL_REASONING>` is
      "Team – GitLab" with the tool GitLab (`server:mcp:gitlab`) only. Each has native
-     function calling and access for the team group only.
+     function calling, Builtin Tools off and access for the team group only.
 
    Verify who sees the tools as in Splunk's step 9. The team user lists each Team model,
    and its `info.meta.toolIds` is exactly that model's one tool server
    (`["server:mcp:splunk"]` or `["server:mcp:gitlab"]`). The non-team user lists no
    Team model and no tool server. Signed in as an admin, whose `/api/models` lists every
-   model, check that no entry lists both tool servers. The Kind
-   `openwebui` lane's `team-model-one-tool-set` check fails a listing in which any model
-   carries more than one tool server
+   model, check that no entry lists both tool servers and that each Team model's
+   `info.meta.capabilities.builtin_tools` is `false`. At a site this look is the whole
+   check, and nothing refuses an admin who attaches both tool servers to one model. The
+   Kind `openwebui` lane's `team-model-one-tool-set` and `team-model-builtin-tools-off`
+   checks run in the lane only, on the lane's own one-gateway row: they fail a listing in
+   which any model carries more than one tool server, or a Team model has Builtin Tools on
    ([team tools](openwebui-dev.md#team-tools-lane)).
    ADR-0014 D4 guard (b) in bearer mode (caller mode above): validate, deploy and the
    chart have already refused an admin role that is not approved, and a configuration

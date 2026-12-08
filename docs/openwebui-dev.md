@@ -91,14 +91,18 @@ Open WebUI, the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
 `openwebui.oidc.caBundle`), and a shared `gateway.apiKeySecretKey` (`api-key`, not a LiteLLM key)
 beside Open WebUI's own `openwebui-llm-api-key`. The lane's default-deny egress policy excludes the
 gateway pod as it excludes Open WebUI. Step 9's admin step is done through the admin API here.
+These checks run in this lane only, never at a site; a site admin reads the same `/api/models`
+listing by hand ([step 9](deploy.md#gitlab-gateway-deploy)). The two Team-model checks are shown
+failing by `tests/test_openwebui_acceptance.py`, not in the lane, which stores a correct row.
 
 | Check | Executed as |
 |---|---|
 | gateway start | the gateway's `splunk_gateway_start` line says `ok`, `bearer`, two templates, and the pod is Ready |
 | sign-in again | both users sign in after the re-render (the IdP CA only inside the complete bundle) |
-| admin-only, then the row | the connection model `team.mock-reasoning` is listed for the admin, not the team user; the override row stores the tool, `function_calling: native`, no base model and one read grant for the team group |
+| admin-only, then the row | the connection model `team.mock-reasoning` is listed for the admin, not the team user; the override row stores the tool, `function_calling: native`, `capabilities.builtin_tools: false`, no base model and one read grant for the team group |
 | T4 models and tools | the team user lists the Docs models and the Team model with `server:mcp:splunk`; the docs user lists the Docs models only; no Docs model has a tool; `/api/v1/tools/` lists the tool server for the team user only |
 | one Team model per tool set | in the admin's `/api/models`, which lists every model, the Team model is there and no model carries more than one tool server (`team-model-one-tool-set`; ADR-0010 TD1, ADR-0011 D4). It reads the stored row, the tools a chat starts with. The lane runs one gateway, so one Team model; the two connection entries of a render with both gateways are pinned by the chart tests and not run here |
+| built-in tools off | in the same listing the Team model has `info.meta.capabilities.builtin_tools: false` (`team-model-builtin-tools-off`; an absent key is on, Open WebUI's default). It reads the applied row: the lane's Team chat sends no session id, so no lane turn is a browser turn and none shows which tools such a turn carries |
 | MCP handshake | `/api/v1/tools/id/server:mcp:splunk/specs` from inside the pod (Open WebUI's own `connect_mcp_server`): the two templates for the team user, 404 for the docs user |
 | tool call | Open WebUI's `MCPClient` in its container, url and expanded key from its own `TOOL_SERVER_CONNECTIONS`: rows, framed as untrusted, redacted |
 | Team model chat | the team user's completion answers (the own key, the CA bundle and the model egress rule reach LiteLLM; with `model_ids` set, the listing above never asks LiteLLM); the docs user's is refused (v0.13.4: 400 "Model not found") |
