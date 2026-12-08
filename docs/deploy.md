@@ -2718,7 +2718,7 @@ release value or script output changes.
   and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
   (no request deadline), the refusal asks for a request deadline above 0, which is all the
   agent then needs.
-  This rule is pending the maintainer's approval (ADR-0017 D2).
+  The rule is ADR-0017 D2's, decided 2026-12-08.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has

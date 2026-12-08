@@ -680,7 +680,11 @@ strict stream-end rule above is the upstream reasoning wire and the
   before the first retrieval, a follow-up's
   condensation call, an image read, a research-mode stage and a
   tool-research stage. Those refusals stay ordinary HTTP errors: what the
-  agent decides alone is refused before the headers. Everything
+  agent decides alone is refused before the headers. The hash embedder
+  (dev and CI only) makes no bound check of its own, so in hash mode a
+  streaming follow-up whose anchor is over the bound is refused while the
+  buffered request is served; with the remote embedder both refuse alike.
+  Everything
   after them runs inside the stream (owner: `app._chat_stream`), which
   changes three things; `/v1/answer`, `/v1/search`, buffered chat and
   `/ui/chat*` are unchanged by a byte. There is no request field and no
