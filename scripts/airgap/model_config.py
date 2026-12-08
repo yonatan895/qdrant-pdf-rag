@@ -17,6 +17,13 @@ from collections.abc import Mapping
 from fractions import Fraction
 from urllib.parse import urlsplit
 
+try:
+    from scripts.airgap import tunables
+except ModuleNotFoundError:
+    # Run as a file (python3 -I): the sibling, searched after the standard library.
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import tunables  # type: ignore[no-redef]
+
 REASONING_INTEGER_FIELDS = {
     "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 262144),
     "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 16384),
@@ -968,16 +975,14 @@ TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
 
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
 # these scripts run on the bastion without the agent package (`python3 -I`), so they cannot
-# ask it. Keyed by the agent's Setting names and holding its defaults; the chart renders none
-# of them into the agent pod, so they are the numbers the agent starts with. No tool timeout
-# is among them: the agent's rule counts none (at run time it cuts a call still running when
-# the answer's reserved time begins). Tests drive this rule and the agent's Settings with one
-# table and pin the defaults.
-TOOL_RESEARCH_AGENT_DEFAULTS: dict[str, float] = {
-    "tool_research_stage_budget_s": 20.0,
-    "tool_research_answer_reserve_s": 232.0,
-    "tool_research_deadline_s": 0.0,
-}
+# ask it. Its numbers, by the agent's Setting names, are site tunables: `tunables.effective`
+# gives each as the agent pod will hold it, the operator's value when the key is set and the
+# agent's default otherwise (the registry holds the defaults, and its tests check them
+# against the agent's Settings). No tool timeout is among them: the agent's rule counts none
+# (at run time it cuts a call still running when the answer's reserved time begins). Tests
+# drive this rule and the agent's Settings with one table.
+TOOL_RESEARCH_RULE_SETTINGS = (
+    "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s")
 # The chart's requestDeadlineSeconds, which the agent gets while REQUEST_DEADLINE_S is unset.
 REQUEST_DEADLINE_DEFAULT_S = 270
 
@@ -991,10 +996,11 @@ def lenient_bool(raw: str) -> bool:
 def _tool_research_numbers(settings: Mapping[str, float]) -> dict[str, float]:
     """The agent's defaults with `settings` in place of some, by Setting name; a name that
     is not a number of the rule is a programming error."""
-    unknown = sorted(set(settings) - set(TOOL_RESEARCH_AGENT_DEFAULTS))
+    unknown = sorted(set(settings) - set(TOOL_RESEARCH_RULE_SETTINGS))
     if unknown:
         raise TypeError(f"not a number of the tool-research start-up rule: {', '.join(unknown)}")
-    return {**TOOL_RESEARCH_AGENT_DEFAULTS, **settings}
+    defaults = tunables.effective({})
+    return {**{name: float(defaults[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}, **settings}
 
 
 def tool_research_needed_s(**settings: float) -> float:
@@ -1046,11 +1052,21 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
     # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
-    if not tool_research_starts(deadline):
-        own = TOOL_RESEARCH_AGENT_DEFAULTS
-        stage, reserve = own["tool_research_stage_budget_s"], own["tool_research_answer_reserve_s"]
+    # The rule's own numbers as the pod will hold them; a set key outside its range is
+    # refused here with its fixed message.
+    held = tunables.effective(values)
+    rule = {name: float(held[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}
+    if not tool_research_starts(deadline, **rule):
+        stage, reserve = rule["tool_research_stage_budget_s"], rule["tool_research_answer_reserve_s"]
+        needed = tool_research_needed_s(**rule)
+        if deadline > 0 and rule["tool_research_deadline_s"] > 0:
+            raise ValueError(
+                f"TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_DEADLINE_S above {needed:g}: the agent refuses "
+                f"to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
+                "strictly below the mode's own deadline (ADR-0017 D2, D6). Set TOOL_RESEARCH_DEADLINE_S, or set "
+                "TOOL_RESEARCH_ENABLED=false")
         raise ValueError(
-            f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {tool_research_needed_s():g}: the agent "
+            f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
             f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
             f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
@@ -1408,6 +1424,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args == ["--retired-keys"]:
             require_no_retired_keys(os.environ)
+            # Every stage makes this call first, so a site tunable named on the task
+            # command line is refused here too, before the stage does anything.
+            tunables.refuse_task_variables(os.environ.get(tunables.TASK_VARIABLES_ENV, ""))
             return 0
         if args == ["--qdrant-sizing"]:
             require_no_retired_keys(os.environ)
@@ -1421,6 +1440,8 @@ def main(argv: list[str] | None = None) -> int:
         team_tools_config(os.environ)
         zos_read_config(os.environ)
         tool_research_config(os.environ)
+        # Site tunables (tunables.py): each set key against its own range.
+        tunables.overrides(os.environ)
         validate_model_config(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

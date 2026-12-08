@@ -1149,6 +1149,7 @@ async def lifespan(_app: FastAPI):
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
     configure_logging(settings.log_level)
+    log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):
         raise RuntimeError(f"EMBED_MODE={settings.embed_mode!r} is not one of hash|vllm")

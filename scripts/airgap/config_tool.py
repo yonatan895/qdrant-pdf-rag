@@ -16,12 +16,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 try:
-    from scripts.airgap import model_config, operator_keys
+    from scripts.airgap import model_config, operator_keys, tunables
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
+    import tunables  # type: ignore[no-redef]
 
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
@@ -308,6 +309,14 @@ def check_config(
         raw = values.get(entry.name, "")
         if raw == "":
             continue
+        tunable = tunables.BY_NAME.get(entry.name)
+        if tunable is not None:
+            # A site tunable has one parsing rule and one message, its own.
+            try:
+                tunable.parse(raw)
+            except ValueError as exc:
+                _add_unique(errors, str(exc))
+            continue
         if entry.key_type == "bool":
             try:
                 model_config.parse_strict_bool(entry.name, raw, False)
@@ -542,6 +551,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     env_file = Path(args.env_file) if args.env_file else None
+    try:
+        # Like every stage: a site tunable named on the task command line never arrived.
+        tunables.refuse_task_variables(os.environ.get(tunables.TASK_VARIABLES_ENV, ""))
+    except ValueError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
 
     if args.command == "show":
         cli_keys = set(args.cli_keys.split()) if args.cli_keys is not None else None

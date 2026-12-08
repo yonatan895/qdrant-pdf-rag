@@ -3308,24 +3308,26 @@ def test_the_mappers_start_up_rule_is_the_agents(tools, overrides, deadline, sta
         agent_starts = False
         assert "REQUEST_DEADLINE_S" in str(exc) or "TOOL_RESEARCH_DEADLINE_S" in str(exc)
     assert agent_starts is starts
-    rule = {name: value for name, value in overrides.items() if name in model_config.TOOL_RESEARCH_AGENT_DEFAULTS}
+    rule = {name: value for name, value in overrides.items() if name in model_config.TOOL_RESEARCH_RULE_SETTINGS}
     assert set(overrides) - set(rule) <= _TOOL_TIMEOUT_SETTINGS
     assert model_config.tool_research_starts(deadline, **rule) is starts
 
 
 def test_the_mappers_start_up_numbers_are_the_agents_defaults():
-    """The mapper's numbers are the agent's Settings defaults, by Setting name, and the request
-    deadline it assumes for an unset key is the chart's. It holds no tool timeout: the rule
-    has none."""
-    from scripts.airgap import model_config
+    """The mapper's numbers are site tunables, read by Setting name with the agent's Settings
+    defaults while no key is set, and the request deadline it assumes for an unset key is the
+    chart's. It holds no tool timeout: the rule has none, and no copy of a default."""
+    from scripts.airgap import model_config, tunables
 
     from mainframe_rag.config import Settings
 
-    assert set(model_config.TOOL_RESEARCH_AGENT_DEFAULTS) == {
+    assert set(model_config.TOOL_RESEARCH_RULE_SETTINGS) == {
         "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s"}
-    assert not set(model_config.TOOL_RESEARCH_AGENT_DEFAULTS) & _TOOL_TIMEOUT_SETTINGS
-    for name, value in model_config.TOOL_RESEARCH_AGENT_DEFAULTS.items():
-        assert Settings.model_fields[name].default == value, name
+    assert not set(model_config.TOOL_RESEARCH_RULE_SETTINGS) & _TOOL_TIMEOUT_SETTINGS
+    for name in model_config.TOOL_RESEARCH_RULE_SETTINGS:
+        assert name.upper() in tunables.BY_NAME, name
+        assert tunables.effective({})[name] == Settings.model_fields[name].default, name
+    assert not hasattr(model_config, "TOOL_RESEARCH_AGENT_DEFAULTS")
     assert CHART_VALUES["requestDeadlineSeconds"] == model_config.REQUEST_DEADLINE_DEFAULT_S
     assert model_config.tool_research_needed_s() == 252
     assert model_config.tool_research_needed_s(tool_research_stage_budget_s=5.0) == 237
@@ -3400,7 +3402,8 @@ def test_a_selection_the_agent_would_not_start_with_is_refused_and_writes_nothin
     rendered = tmp_path / "wanted-values.yaml"
     rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
     agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
-    # None of the other numbers of the rule reaches the pod, so the agent uses its defaults.
+    # None of the other numbers of the rule is set here, so none reaches the pod and the agent
+    # uses its defaults.
     for name in ("TOOL_RESEARCH_STAGE_BUDGET_S", "TOOL_RESEARCH_ANSWER_RESERVE_S", "TOOL_RESEARCH_DEADLINE_S",
                  "ZOWE_MCP_TIMEOUT_S", "EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S", "RERANK_TIMEOUT_S"):
         assert name not in agent, name
@@ -3426,3 +3429,84 @@ def test_a_selection_the_agent_would_not_start_with_is_refused_and_writes_nothin
         assert _tools_start_up(*sums) in r.stderr
         for value in ("zos-pipe", "zos-audit", "zos-read", "zos-bridge"):
             assert value not in r.stderr
+
+
+def _mode_deadline_start_up(needed, stage, reserve) -> str:
+    return (f"TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_DEADLINE_S above {needed}: the agent refuses to start "
+            f"unless its stage budget ({stage} s) plus its answer reserve ({reserve} s) is strictly below the "
+            "mode's own deadline (ADR-0017 D2, D6). Set TOOL_RESEARCH_DEADLINE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false")
+
+
+# The rule's numbers as site tunables in the operator's environment; REQUEST_DEADLINE_S (None
+# leaves the chart default 270); the seconds the agent then needs (the sum, the stage budget,
+# the answer reserve); whether it starts; the refusal's sentence when it does not.
+_KEYED_START_UP = [
+    ({"TOOL_RESEARCH_ANSWER_RESERVE_S": "249"}, None, (269, 20, 249), True, None),
+    ({"TOOL_RESEARCH_ANSWER_RESERVE_S": "250"}, None, (270, 20, 250), False, _tools_start_up),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "37.5"}, None, (269.5, 37.5, 232), True, None),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "38"}, None, (270, 38, 232), False, _tools_start_up),
+    # Lower numbers start at a deadline the defaults refuse (252 needs more than 240).
+    ({"TOOL_RESEARCH_ANSWER_RESERVE_S": "200"}, "240", (220, 20, 200), True, None),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "5", "TOOL_RESEARCH_ANSWER_RESERVE_S": "100"}, "106", (105, 5, 100), True, None),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "5", "TOOL_RESEARCH_ANSWER_RESERVE_S": "100"}, "105", (105, 5, 100), False,
+     _tools_start_up),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "178"}, "299", (298, 120, 178), True,
+     None),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "179"}, "299", (299, 120, 179), False,
+     _tools_start_up),
+    # The mode's own deadline, when set, is the one compared; the request deadline must still be set.
+    ({"TOOL_RESEARCH_DEADLINE_S": "253"}, "100", (252, 20, 232), True, None),
+    ({"TOOL_RESEARCH_DEADLINE_S": "252"}, "299", (252, 20, 232), False, _mode_deadline_start_up),
+    ({"TOOL_RESEARCH_DEADLINE_S": "299", "TOOL_RESEARCH_ANSWER_RESERVE_S": "278"}, None, (298, 20, 278), True, None),
+    ({"TOOL_RESEARCH_DEADLINE_S": "299", "TOOL_RESEARCH_ANSWER_RESERVE_S": "279"}, None, (299, 20, 279), False,
+     _mode_deadline_start_up),
+    ({"TOOL_RESEARCH_DEADLINE_S": "253"}, "0", (252, 20, 232), False, _tools_start_up),
+]
+
+
+@pytest.mark.parametrize("keys,deadline,sums,starts,sentence", _KEYED_START_UP,
+                         ids=[str(i) for i in range(len(_KEYED_START_UP))])
+def test_the_start_up_rule_reads_the_keyed_numbers_the_agent_pod_will_hold(
+        monkeypatch, mapper_env, tmp_path, keys, deadline, sums, starts, sentence):
+    """Operator keys -> release values -> chart -> the agent pod's own variables -> Settings,
+    with the rule's numbers set as site tunables: the mapper reads the values the pod will
+    hold, accepts exactly when the agent would start with them, and its refusal shows the
+    seconds in effect and writes no values."""
+    from pydantic import ValidationError
+
+    _zos_env(monkeypatch, tmp_path, REQUEST_DEADLINE_S=deadline, **keys)
+    wanted = {**mapped(mapper_env), "toolResearch": {"enabled": True, "tools": ["manuals_search"]}}
+    rendered = tmp_path / "wanted-values.yaml"
+    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
+    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
+    assert {name: agent[name] for name in keys} == keys  # the pod holds the operator's numbers
+
+    def pod_settings(pod_env, **override):
+        """Settings from the pod's variables alone: the operator's own environment is not the pod's."""
+        with monkeypatch.context() as scoped:
+            for name in (*keys, "REQUEST_DEADLINE_S"):
+                scoped.delenv(name, raising=False)
+            return _agent_settings(scoped, pod_env, **override)
+
+    try:
+        pod_settings(agent)
+        agent_starts = True
+    except ValidationError as exc:
+        agent_starts = False
+        assert "REQUEST_DEADLINE_S" in str(exc) or "TOOL_RESEARCH_DEADLINE_S" in str(exc)
+    assert agent_starts is starts
+    relaxed = pod_settings({name: value for name, value in agent.items() if name != "TOOL_RESEARCH_DEADLINE_S"},
+                           REQUEST_DEADLINE_S="3600")
+    assert (relaxed.tool_research_stage_budget_s, relaxed.tool_research_answer_reserve_s) == sums[1:]
+    assert relaxed.tool_research_stage_budget_s + relaxed.tool_research_answer_reserve_s == sums[0]
+
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "manuals_search")
+    r, out = mapper_env()
+    if starts:
+        assert r.returncode == 0, r.stderr
+        assert load_values(out) == wanted
+    else:
+        assert r.returncode != 0 and not out.exists()
+        assert r.stderr == f"FAIL: {sentence(*sums)}\n"

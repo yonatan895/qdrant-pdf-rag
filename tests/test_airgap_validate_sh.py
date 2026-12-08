@@ -2867,3 +2867,27 @@ def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, to
     r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode == 0, r.stderr
     assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout
+
+
+def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
+    """One block from the registry (scripts/airgap/tunables.py): the set keys as KEY=value,
+    then the measured ones away from their default. A refused value is printed nowhere."""
+    from scripts.airgap import tunables
+
+    chosen = {}
+    for klass in tunables.CLASSES:
+        entry = next(item for item in tunables.TUNABLES if item.klass == klass and item.kind == "int")
+        chosen[entry.name] = str(entry.minimum if entry.default != entry.minimum else entry.maximum)
+    block = tunables.describe(chosen)
+    assert len(block) == 2
+    plain = _run(tree)
+    assert plain.returncode == 0, plain.stderr
+    assert "tunables" not in (plain.stdout + plain.stderr).lower()
+    r = _run(tree, chosen)
+    assert r.returncode == 0, r.stderr
+    shown = "".join(f"    {line}\n" for line in block)
+    assert r.stdout.count(shown) == 1 and len(r.stdout.splitlines()) == len(plain.stdout.splitlines()) + 2
+    entry = tunables.BY_NAME[next(iter(chosen))]
+    bad = _run(tree, {**chosen, entry.name: "zz-supplied-zz"})
+    assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
+    assert "zz-supplied-zz" not in bad.stdout + bad.stderr and "ite tunables" not in bad.stdout

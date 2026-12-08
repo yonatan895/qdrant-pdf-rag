@@ -62,12 +62,16 @@ done
 
 # A finite set of runner options keeps path/global/remote/parallel overrides
 # out of controlled calls. Everything after -- belongs to the selected owner.
+# The names of the NAME=value arguments are kept for the owner (below).
+variable_names=
 for arg do
     case "$arg" in
         --) break;;
         --list|-l|--list-all|-a|--json|-j|--no-status|--nested|--summary|--help|-h|--version|--exit-code|-x|--dry|-n|--silent|-s|--color=false|--color=true) ;;
         -*|TASK_*=*|CLI_*=*|ROOT_DIR=*|TASKFILE_DIR=*|TASKFILE=*)
             fail "unsupported runner override; fix: drop it and pass task arguments after --, e.g. sh scripts/tools/run-task.sh qa:unit -- tests/test_agent_doctor.py -q (allowed runner options: docs/task-runner.md#scope)";;
+        [A-Za-z_]*=*)
+            case "${arg%%=*}" in *[!A-Za-z0-9_]*) ;; *) variable_names="$variable_names ${arg%%=*}";; esac;;
     esac
 done
 
@@ -79,6 +83,11 @@ for key in $(env | sed -n 's/^\(TASK_[A-Za-z0-9_]*\)=.*/\1/p'); do
     case "$key" in TASK_BIN|TASK_CONTRACTS_REQUIRE_RUNNER) continue;; esac
     unset "$key"
 done
+# Task drops a variable no task declares. The owner of a task learns which
+# names this command line gave, never a value, so it can refuse one it does
+# not carry instead of running without it. An inherited list is replaced.
+RUN_TASK_VARIABLE_NAMES=${variable_names# }
+export RUN_TASK_VARIABLE_NAMES
 # TASK_EXE may have been inherited and removed above; use the fixed path.
 PATH="$ROOT/.tools/bin:$PATH"
 export PATH
