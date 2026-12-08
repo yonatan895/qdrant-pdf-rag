@@ -7,13 +7,16 @@ tests/test_airgap_release_facts.py holds it to this module's verdicts. Standard 
 shell stages run it as `python3 -I` through release_fact in common.sh.
 
 A line ends at a newline and nowhere else, and a value is every character after the first ": ".
+No line holds a character at which another reader would end a line or a field (_NOT_IN_A_LINE).
 
-MANIFEST.txt  `key: value` lines. A line of only blanks is skipped; any other line without ": "
-              refuses the file. A fact is a key that occurs exactly once; `sha` is 40 lowercase hex.
+MANIFEST.txt  `key: value` lines. A line of only blanks is skipped; any other line without ": ",
+              or with one of those characters, refuses the file. A fact is a key that occurs
+              exactly once; `sha` is 40 lowercase hex.
               Every line that begins `origin:` or a gap field's name and a colon counts as a line of
               that name, so one with no space after that colon refuses the origin or the gap fields.
 SHA256SUMS    `<64 lowercase hex><two spaces><name>` lines, a name of letters, digits, ".", "_" and
-              "-", each name once. No blank line, comment, binary marker or other form.
+              "-", each name once. No blank line, comment, binary marker or other form, and none of
+              those characters anywhere in the list.
 
 Command line (prints the answer, one value per line; no text on a refusal, each stage prints its own):
   fact MANIFEST KEY | origin MANIFEST | gap-fields MANIFEST ORIGIN | checksum SHA256SUMS NAME | names SHA256SUMS
@@ -57,6 +60,14 @@ _MEMBERS_AFTER_OPTIONAL: tuple[str, ...] = (
 )
 
 _BLANKS = " \t\n\r\x0b\x0c"
+# What no line of either file may hold: a control character (U+0000 to U+001F, U+007F to U+009F),
+# U+2028 or U+2029. These are the places where str.splitlines() ends a line other than the newline
+# (CR, VT, FF, FS, GS, RS, NEL, U+2028, U+2029), the tab awk splits fields at, the NUL a shell
+# variable drops, and the other control characters, so no reader of the same bytes can see a line,
+# a field or a value this module does not. A space stays a value character: only `sha` and a
+# checksum line were ever split at one, and each has a full form of its own. bootstrap.sh states
+# the same set on bytes.
+_NOT_IN_A_LINE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _GAP_FIELD_FORMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("gap_base", _HEX40),
@@ -92,7 +103,7 @@ def manifest_pairs(text: str) -> list[tuple[str, str]]:
         if not line.strip(_BLANKS):
             continue
         key, separator, value = line.partition(": ")
-        if not separator:
+        if not separator or _NOT_IN_A_LINE.search(line):
             raise Refused("manifest-line")
         pairs.append((key, value))
     return pairs
@@ -196,8 +207,10 @@ def parse_sums(text: str) -> dict[str, str]:
 
 
 def checksum(text: str, name: str) -> str:
-    """The checksum entry of one name, whatever else the list holds: the name is the second
-    blank-separated word of exactly one line, and that line has the one accepted form."""
+    """The checksum entry of one name, whatever other form a line of the list has: the name is the
+    second blank-separated word of exactly one line, and that line has the one accepted form."""
+    if _NOT_IN_A_LINE.search(text):
+        raise Refused("sums-entry", name)
     entries = [line for line in _sums_lines(text) if _FIELD_GAP.split(line.strip(" \t"))[1:2] == [name]]
     if not entries:
         raise Refused(ABSENT, name)
@@ -226,8 +239,9 @@ def main(argv: Sequence[str]) -> int:
     try:
         command, path, *rest = argv
         with open(path, "rb") as handle:
-            # latin-1 maps every byte to one character and back, so no byte is judged or lost.
-            text = handle.read().decode("latin-1")
+            # UTF-8, as release.py reads the files, so every stage judges the same characters. A
+            # byte that is not UTF-8 is kept as it is and written back unchanged.
+            text = handle.read().decode("utf-8", "surrogateescape")
         if command == "fact" and len(rest) == 1:
             answer = [fact(text, rest[0])]
         elif command == "origin" and not rest:
@@ -244,7 +258,7 @@ def main(argv: Sequence[str]) -> int:
         return 3 if refusal.reason == ABSENT else 2
     except (OSError, ValueError):
         return 2
-    sys.stdout.buffer.write("".join(f"{line}\n" for line in answer).encode("latin-1"))
+    sys.stdout.buffer.write("".join(f"{line}\n" for line in answer).encode("utf-8", "surrogateescape"))
     return 0
 
 

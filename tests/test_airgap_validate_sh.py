@@ -511,8 +511,10 @@ def test_validate_live_matching_checkout_passes_manifest_section(tree):
     (f"sha: {IMAGE_SHA} x\n", ""),
     (f"sha:  {IMAGE_SHA}\n", ""),
     (f"sha: {IMAGE_SHA}\nnote\n", ""),
+    (f"sha: {IMAGE_SHA}\nnote: a\x0cjunk\n", ""),
     ("sha: " + "c" * 40 + "\n", "c" * 40),
-], ids=["as-written", "sha-then-a-word", "sha-two-spaces", "line-without-separator", "another-commit"])
+], ids=["as-written", "sha-then-a-word", "sha-two-spaces", "line-without-separator", "value-form-feed-then-text",
+        "another-commit"])
 def test_validate_preview_reads_the_packed_sha_through_the_release_reader(tree, manifest, shown):
     """The dry-run compares IMAGE_SHA with the packed sha: a MANIFEST the reader refuses names none."""
     (tree / "dist").mkdir(exist_ok=True)
@@ -816,7 +818,10 @@ def _sign_approved(approved, manifest, listed="{digest}  MANIFEST.txt\n"):
     ("sha:  {head}\norigin: upstream\n", _NO_SHA),
     ("sha: {head}\norigin: upstream\nnote\n", _ORIGIN_REFUSED),
     ("sha: {head}\norigin: upstream\norigin:x: y\n", _ORIGIN_REFUSED),
-], ids=["sha-then-a-word", "sha-two-spaces", "line-without-separator", "origin-second-colon-line"])
+    ("sha: {head}\norigin: upstream\nnote: a\rjunk\n", _ORIGIN_REFUSED),
+    ("sha: {head}\norigin: upstream\nnote: a\N{LINE SEPARATOR}sha: " + "f" * 40 + "\n", _ORIGIN_REFUSED),
+], ids=["sha-then-a-word", "sha-two-spaces", "line-without-separator", "origin-second-colon-line",
+        "value-carriage-return-then-text", "value-line-separator-then-sha-line"])
 def test_checkout_guard_refuses_a_signed_manifest_the_release_reader_refuses(approved, manifest, line):
     """The chain holds and HEAD is the named commit, but the release reader refuses the file:
     the guard prints the line it already has for that fact, and the intact MANIFEST passes next."""
@@ -840,8 +845,11 @@ def test_checkout_guard_refuses_a_signed_manifest_the_release_reader_refuses(app
     ("{DIGEST}  MANIFEST.txt\n", False),
     ("{digest} *MANIFEST.txt\n", False),
     ("{digest}  MANIFEST.txt\n" + "0" * 64 + " MANIFEST.txt\n", False),
+    ("{digest}  MANIFEST.txt\n" + "0" * 64 + "  repo.bundle\x0c\n", False),
+    ("{digest}  MANIFEST.txt\n\x00\n", False),
 ], ids=["as-written", "other-lines-in-another-form", "one-space", "tab", "third-field", "carriage-return",
-        "upper-case-hex", "binary-marker", "second-entry-in-another-form"])
+        "upper-case-hex", "binary-marker", "second-entry-in-another-form", "form-feed-in-another-line",
+        "nul-line"])
 def test_checkout_guard_judges_the_form_of_the_manifest_checksum_entry(approved, listed, accepted):
     head = _git(approved, "rev-parse", "HEAD")
     _sign_approved(approved, f"sha: {head}\norigin: upstream\n", listed)
@@ -1039,7 +1047,8 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
     assert stray.returncode == 0, stray.stderr
     assert "not release-verified" in stray.stderr
     # Naming MANIFEST.txt is evidence in whatever form the line has; evidence is never waived.
-    for entry in (f"{'0' * 64}  MANIFEST.txt\n", "x MANIFEST.txt\n", f"{'0' * 64}\tMANIFEST.txt x\n"):
+    for entry in (f"{'0' * 64}  MANIFEST.txt\n", "x MANIFEST.txt\n", f"{'0' * 64}\tMANIFEST.txt x\n",
+                  f"{'0' * 64}\x0cMANIFEST.txt\n"):
         (bundle / "SHA256SUMS").write_bytes(entry.encode())
         for extra in (None, _OPT_OUT):
             r = _guard_run(ws, "dist/MANIFEST.txt", extra)

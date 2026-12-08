@@ -445,6 +445,9 @@ REFUSALS = {
     "manifest-line-without-separator": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
                                        "upstream; FAIL line above); do not import it: only signed upstream "
                                        "releases are imported",
+    "manifest-value-carriage-return": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
+                                      "upstream; FAIL line above); do not import it: only signed upstream "
+                                      "releases are imported",
     "no-anchor": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key received out of "
                  "band (there is no trust on first use); ask the gap maintainer for it, then rerun",
     "missing-anchor-file": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key "
@@ -489,6 +492,8 @@ def _signed_change(world, case):
             manifest.write_text(manifest.read_text().replace("sha: ", "sha:  ", 1))
         elif case == "manifest-line-without-separator":
             manifest.write_text(manifest.read_text() + "note\n")
+        elif case == "manifest-value-carriage-return":
+            manifest.write_bytes(manifest.read_bytes() + b"note: a\rjunk\n")
         entries = [f"{sha256_bytes((stage / name).read_bytes())}  {name}\n"
                    for name in (entry.split()[1] for entry in listed.read_text().splitlines())]
         if case == "list-member-twice":
@@ -520,7 +525,7 @@ def test_refusals_change_nothing(world, case, tmp_path):
         sha = world.release({"README.md": "two\n"}, "Release 2",
                             tamper=lambda stage: (stage / "sbom.json").write_bytes(b"{}\n"))
     elif case in ("list-member-twice", "list-one-space", "manifest-sha-two-spaces",
-                  "manifest-line-without-separator"):
+                  "manifest-line-without-separator", "manifest-value-carriage-return"):
         sha = world.release({"README.md": "two\n"}, "Release 2", tamper=_signed_change(world, case))
     elif case in ("no-anchor", "missing-anchor-file"):
         sha = world.release({"README.md": "two\n"}, "Release 2")

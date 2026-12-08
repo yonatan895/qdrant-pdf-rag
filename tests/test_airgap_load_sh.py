@@ -356,8 +356,10 @@ def test_load_refuses_a_signed_checksum_list_the_release_reader_refuses(load_tre
      _FORMAT_REFUSED),
     (lambda text: text.replace("image_format: oci-archive\n", "image_format: oci-archive: x\n"), _FORMAT_REFUSED),
     (lambda text: text + "note\n", _ORIGIN_REFUSED),
+    (lambda text: text + "note: a\rjunk\n", _ORIGIN_REFUSED),
+    (lambda text: text + "note: a\x00b\n", _ORIGIN_REFUSED),
 ], ids=["sha-then-a-word", "sha-two-spaces", "sha-twice", "image-format-twice", "value-then-a-second-separator",
-        "line-without-separator"])
+        "line-without-separator", "value-carriage-return-then-text", "value-nul"])
 def test_load_refuses_a_signed_manifest_the_release_reader_refuses(load_tree, change, line):
     """The signature and every checksum hold; the fact load asks first is refused, so load prints
     the line it already has for that fact and pushes nothing."""
@@ -367,7 +369,7 @@ def test_load_refuses_a_signed_manifest_the_release_reader_refuses(load_tree, ch
     manifest = dist / "MANIFEST.txt"
     changed = change(manifest.read_text())
     assert changed != manifest.read_text()
-    manifest.write_text(changed)
+    manifest.write_bytes(changed.encode())  # as written: no newline translation
     listed = dist / "SHA256SUMS"
     listed.write_text("".join(f"{_sha256((dist / entry.split()[1]).read_bytes())}  {entry.split()[1]}\n"
                               for entry in listed.read_text().splitlines()))

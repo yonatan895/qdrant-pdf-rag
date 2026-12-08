@@ -702,6 +702,15 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
         release.cmd_verify(bundle=d_sha, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
     assert str(second_sha.value) == "STOP: MANIFEST.txt sha is not a 40-hex commit SHA"
 
+    # A signed MANIFEST value with a carriage return and more text is a malformed line again.
+    d_cr = _clone_out("tamper-value-carriage-return")
+    with (d_cr / "MANIFEST.txt").open("ab") as handle:
+        handle.write(b"note: a\rjunk\n")
+    _resign_dir(d_cr)
+    with pytest.raises(release.ReleaseStop) as value_cr:
+        release.cmd_verify(bundle=d_cr, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
+    assert str(value_cr.value) == "STOP: MANIFEST.txt contains a malformed line"
+
     d_crlf = _clone_out("tamper-crlf-list")
     (d_crlf / "SHA256SUMS").write_bytes((d_crlf / "SHA256SUMS").read_bytes().replace(b"\n", b"\r\n"))
     _sign_external_vault_style(d_crlf / "SHA256SUMS", keypairs["gap_priv"], d_crlf / "SHA256SUMS.sig")
@@ -1232,7 +1241,8 @@ def test_rehearse_check_refuses_a_shared_registry_when_a_fixed_tag_changes(
 
 def test_rehearse_check_reads_the_fixed_tag_digests_as_the_release_reader_does(sites: RehearsalSites):
     """A digest a MANIFEST names twice is no fact for any stage, so the rehearsal check does not
-    pick one of the two lines (the last one used to win), and carriage returns are not dropped."""
+    pick one of the two lines (the last one used to win), and a MANIFEST with a carriage return or
+    form feed inside a line is refused as malformed."""
     sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=LIVE_REG)
     shared = {"rehearsal_registry": LIVE_REG}
     assert sites.run(**shared).returncode == 0
@@ -1242,8 +1252,10 @@ def test_rehearse_check_reads_the_fixed_tag_digests_as_the_release_reader_does(s
     sites.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\nqdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
     _refused(sites.run(**shared), "STOP: rehearsal refused: the installed MANIFEST is unreadable")
     sites.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    sites.candidate.write_bytes(f"qdrant_digest: {_DIGEST_A}\r\n".encode())
-    _refused(sites.run(**shared), "fixed-tag third-party image")
+    for text in (f"qdrant_digest: {_DIGEST_A}\r\n", f"qdrant_digest: {_DIGEST_A}\nnote: a\rjunk\n",
+                 f"qdrant_digest: {_DIGEST_A}\nnote: a\x0cjunk\n"):
+        sites.candidate.write_bytes(text.encode())
+        _refused(sites.run(**shared), "STOP: MANIFEST.txt contains a malformed line")
     sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
     assert sites.run(**shared).returncode == 0
 
@@ -1391,7 +1403,16 @@ def test_release_tool_prints_its_own_lines_for_what_the_release_reader_refuses()
     for text, origin, line in [
         (upstream + "note\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
         (upstream + "\x1c\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
-        (upstream.replace("\n", "\r\n"), "upstream", one_origin + "upstream"),
+        (upstream.replace("\n", "\r\n"), "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        # A value that holds a character at which another reader ends a line, then more text.
+        (upstream + "note: a\rjunk\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "note: a\x0cjunk\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "note: a\rsha: " + "f" * 40 + "\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "note: a\N{LINE SEPARATOR}sha: " + "f" * 40 + "\n", "upstream",
+         "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "note: a\x0corigin: gap\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "note: a\x00b\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "note: a\tb\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
         (upstream + "origin: upstream\n", "upstream", one_origin + "upstream"),
         (upstream + "origin:x: y\n", "upstream", one_origin + "upstream"),
         (upstream, "gap", one_origin + "gap"),

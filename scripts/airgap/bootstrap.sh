@@ -24,9 +24,11 @@ openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SH
 # This script reads MANIFEST.txt and SHA256SUMS itself (no checkout exists yet);
 # every other stage asks scripts/airgap/release_facts.py, and a differential
 # test requires the same verdict here: a line ends at a newline, every
-# non-blank MANIFEST line is `key: value`, and a checksum line is 64 lowercase
-# hex, two spaces and one member name.
-LC_ALL=C awk '$0 !~ /^[ \t\r\v\f]*$/ && !index($0, ": ") { bad=1 } END { exit bad }' MANIFEST.txt \
+# non-blank MANIFEST line is `key: value` and holds no control character
+# (bytes 00 to 1F and 7F, and the UTF-8 bytes of U+0080 to U+009F, U+2028 and
+# U+2029), and a checksum line is 64 lowercase hex, two spaces and one member
+# name.
+LC_ALL=C awk '$0 !~ /^[ \t\r\v\f]*$/ && (!index($0, ": ") || $0 ~ /[\000-\037\177]|\302[\200-\237]|\342\200[\250\251]/) { bad=1 } END { exit bad }' MANIFEST.txt \
     || { echo "FAIL: MANIFEST must name a full commit SHA." >&2; exit 1; }
 PACKED_SHA=$(sed -n 's/^sha: //p' MANIFEST.txt)
 [ "${#PACKED_SHA}" -eq 40 ] || { echo "FAIL: MANIFEST must name a full commit SHA." >&2; exit 1; }
