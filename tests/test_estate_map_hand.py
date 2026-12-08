@@ -9,6 +9,7 @@ read them. Every row type a case lists is compared exactly, in both directions.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +20,16 @@ from mainframe_rag.tools.estate_map.relations import build_snapshot
 CASES = sorted(path for path in (Path(__file__).parent / "fixtures" / "estate" / "hand").iterdir() if path.is_dir())
 
 
-def differences(case: Path) -> list[str]:
-    """What the parser reads differently from the case's expectation; empty when they agree."""
+def differences(case: Path, scratch: Path) -> list[str]:
+    """What the parser reads differently from the case's expectation; empty when they agree.
+    A case may declare an exported library that holds no member; git keeps no empty folder,
+    so the case is copied and the folder made."""
     expected: dict[str, Any] = json.loads((case / "expected.json").read_text(encoding="utf-8"))
-    snapshot = build_snapshot(case / "manifest.json", case)
+    src = scratch / case.name
+    shutil.copytree(case, src)
+    for library in json.loads((case / "manifest.json").read_text(encoding="utf-8"))["libraries"]:
+        (src / library).mkdir(exist_ok=True)
+    snapshot = build_snapshot(src / "manifest.json", src)
     found: list[str] = []
     for kind, wanted in sorted(expected["rows"].items()):
         want = {tuple(row) for row in wanted}
@@ -60,5 +67,5 @@ def test_there_are_at_least_ninety_cases_and_each_names_its_chapter():
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
-def test_hand_written_case(case):
-    assert differences(case) == []
+def test_hand_written_case(case, tmp_path):
+    assert differences(case, tmp_path) == []

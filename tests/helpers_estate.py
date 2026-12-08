@@ -466,7 +466,7 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
                             "origin": origin, "where": where, "base": None})
             return {"name": d["name"], "kind": d["kind"], "rows": out}
 
-        def emit(path: str, eff: list[Model], calls: Supply, prefix: str) -> None:
+        def emit(path: str, eff: list[Model], calls: Supply, prefix: str, uncoded: str = "NEW") -> None:
             for e in eff:
                 if e["kind"] != "ds":
                     rows["dd_other"].add((jid, path, e["name"], e["kind"]))
@@ -490,7 +490,7 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
                         items.add(("disp", ("disp", id(r["disp_item"]))))
                     if r["base"] is not None:
                         items.add(("overrides", ("dd", id(r["base"]))))
-                    row = (jid, path, e["name"], n, text, r["disp"] or "NEW", r["origin"])
+                    row = (jid, path, e["name"], n, text, r["disp"] or uncoded, r["origin"])
                     add("dd", row, items)
                     if n == 0:
                         table.setdefault((path, e["name"]), (text, evidence[("dd", row)]))
@@ -552,7 +552,7 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
             if not proc:
                 for target, od in st["ddover"]:
                     placed = resolve_dd(od, "caller", env, NONE)
-                    emit(f"{path}.{target}" if target else path, [placed], inner_calls, prefix)
+                    emit(f"{path}.{target}" if target else path, [placed], inner_calls, prefix, lib)
                 return
             names = [p["name"] for p in proc["steps"]]
             per_step: dict[int, list[tuple[Model, Env, Supply]]] = defaultdict(list)

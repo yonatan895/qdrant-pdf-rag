@@ -136,7 +136,9 @@ def test_a_null_statement_ends_the_job(tmp_path):
 def test_in_stream_data_ends_at_its_delimiter_and_holds_no_statements(tmp_path):
     """Chapter 12 (DD statement), * parameter, DATA parameter and DLM parameter; Chapter 14
     (Delimiter statement): DD * data ends at /* or at the next // record; DD DATA data may
-    hold // records and ends at /*; with DLM only the named delimiter ends it."""
+    hold // records and ends at /*, or only at the delimiter DLM names. For DD * with DLM the
+    reference gives JES2 and JES3 different answers for a // record in the data, so such a
+    record is reported with its line and not decided."""
     job = HEAD + (
         "//S1       EXEC PGM=RPGM1\n"
         "//SYSIN    DD *\n"
@@ -146,19 +148,22 @@ def test_in_stream_data_ends_at_its_delimiter_and_holds_no_statements(tmp_path):
         "//FAKES    EXEC PGM=NOTREAL\n"
         "//FAKEDD   DD DSN=R.FAKE.B,DISP=SHR\n"
         "/*\n"
-        "//DLM1     DD *,DLM=ZZ\n"
+        "//DLM1     DD DATA,DLM=ZZ\n"
         "//FAKEDD2  DD DSN=R.FAKE.C,DISP=SHR\n"
         "/*\n"
         "ZZ\n"
+        "//DLM2     DD *,DLM=YY\n"
+        "//MAYBE    DD DSN=R.FAKE.D,DISP=SHR\n"
+        "YY\n"
         "//LAST     DD DSN=R.DATA.LAST,DISP=OLD\n")
     s = snap(tmp_path, job)
     assert rows(s, "program_run") == [("S1", 0, "RPGM1")]
     assert data_sets(s) == [("S1", "AFTER", 0, "R.DATA.AFTER", "SHR", "job"),
                             ("S1", "LAST", 0, "R.DATA.LAST", "OLD", "job")]
     assert rows(s, "dd_other") == [("S1", "DATA1", "instream"), ("S1", "DLM1", "instream"),
-                                   ("S1", "SYSIN", "instream")]
-    assert s.not_parsed == []
-    assert s.counts["in_stream_records"] == 5
+                                   ("S1", "DLM2", "instream"), ("S1", "SYSIN", "instream")]
+    assert [(member, line) for _, member, line, _ in s.not_parsed] == [("J1", 15)]
+    assert s.counts["in_stream_records"] == 6
 
 
 def test_comment_and_jes_control_statements_give_no_rows(tmp_path):
@@ -419,12 +424,17 @@ def test_a_procedure_no_searched_library_holds_is_unresolved(tmp_path):
     procedure library; when no searched library of the snapshot holds it the call says so."""
     job = HEAD + (
         "//S1       EXEC RPGONE,Q=1\n"
-        "//P1.IN    DD DSN=R.DATA.CALLER,DISP=SHR\n")
+        "//P1.IN    DD DSN=R.DATA.CALLER,DISP=SHR\n"
+        "//P1.OUT   DD DSN=R.DATA.NODISP\n")
     s = snap(tmp_path, job)
-    assert rows(s, "proc_use") == [("S1", "RPGONE", unresolved("proc_not_in_snapshot"), "")]
+    missing = unresolved("proc_not_in_snapshot")
+    assert rows(s, "proc_use") == [("S1", "RPGONE", missing, "")]
     assert rows(s, "program_run") == []
     assert rows(s, "proc_override") == [("S1", "Q", "1")]
-    assert data_sets(s) == [("S1.P1", "IN", 0, "R.DATA.CALLER", "SHR", "caller")]
+    # A DISP the caller does not code is the unread procedure's, or NEW for a DD it adds:
+    # the members do not say which, so it is not NEW.
+    assert data_sets(s) == [("S1.P1", "IN", 0, "R.DATA.CALLER", "SHR", "caller"),
+                            ("S1.P1", "OUT", 0, "R.DATA.NODISP", missing, "caller")]
 
 
 def test_a_cataloged_procedure_needs_no_proc_statement(tmp_path):

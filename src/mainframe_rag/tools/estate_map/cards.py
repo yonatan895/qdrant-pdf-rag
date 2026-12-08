@@ -43,6 +43,7 @@ class Statement:
     operands: tuple[Operand, ...]
     in_stream: bool = False  # DD * or DD DATA: its data records were skipped
     after_null: bool = False  # a JOB statement found after a null statement
+    generated: str = ""  # a SYSIN DD * the system generates for data with no DD: the data's first word
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +194,11 @@ class _Reader:
                 body = self.card(following)[2:]
                 more = body.lstrip(" ")
                 start_column = 3 + len(body) - len(more)
-                if not more or not CONTINUATION_FIRST_COLUMN <= start_column <= CONTINUATION_LAST_COLUMN:
+                if not more:
+                    # A null statement after a continued record is a blank comments field: the
+                    # statement has no more parameters.
+                    return field[:-1], lines[:-1], following
+                if not CONTINUATION_FIRST_COLUMN <= start_column <= CONTINUATION_LAST_COLUMN:
                     # The misplaced record belongs to the statement it fails to continue.
                     self.broken_at = following
                     return None
@@ -228,6 +233,9 @@ class _Reader:
                 if record.startswith(delimiter):
                     self.index += 1
                     return
+                if slashes_end and record.startswith("//") and not self.is_comment(self.index):
+                    # JES2 ends DD * data here, JES3 reads on to the delimiter: not decided here.
+                    self.not_parsed.append(NotParsed(self.index + 1, "// record in DD * data that has a DLM"))
             elif record.startswith(_DEFAULT_DELIMITER):
                 self.index += 1
                 return
@@ -292,9 +300,14 @@ class _Reader:
                 self.skip_data(first, (Operand("DLM", coded.group(1), first + 1),) if coded else (), False)
                 continue
             if not record.startswith("//") or self.is_comment(first):
-                if record.strip() and not record.startswith(("//", "/*")):
-                    self.in_stream_records += 1
                 self.index += 1
+                if record.strip() and not record.startswith(("//", "/*")):
+                    # Data with no DD statement before it: the system generates //SYSIN DD *.
+                    self.in_stream_records += 1
+                    word = record.split()[0][:LAST_PARAMETER_COLUMN]
+                    self.statements.append(Statement(first + 1, "SYSIN", "DD", (Operand(None, "*", first + 1),),
+                                                     in_stream=True, generated=word))
+                    self.skip_data(first, (), True)
                 continue
             if not self.card(first)[2:].strip():
                 self.index += 1

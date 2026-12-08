@@ -53,7 +53,8 @@ KNOWN_OPERATIONS = IGNORED_OPERATIONS | {
 }
 DD_KINDS = {"SYSOUT": "sysout", "DDNAME": "ddname_ref", "PATH": "path", "SUBSYS": "subsys"}
 
-_SYMBOL_RE = re.compile(r"&&|&([A-Z0-9#@$]{1,8})(\.?)")
+# A name of more than eight characters after an ampersand is not a symbol.
+_SYMBOL_RE = re.compile(r"&&|&([A-Z0-9#@$]{1,8})(?![A-Z0-9#@$])(\.?)")
 _LONE_AMPERSAND_RE = re.compile(r"(?<!&)&(?!&)")
 _MEMBER_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$]{0,7}")
 _LIBRARY_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7}){0,21}")
@@ -248,6 +249,7 @@ class _Row:
     location: tuple[Ref, ...]
     origin: str
     overrides: Ref | None = None
+    scope: str | None = None  # coded on a calling step: the step path prefix its references start from
 
     coded: bool = False  # some parameter was coded, even one this slice does not read
 
@@ -306,6 +308,17 @@ class _Call:
     cond_all: str | None = None
     cond_step: dict[str, str] = field(default_factory=dict)
     depth: int = 0
+    # Rows of the caller that refer back to a DD the procedure had not reached yet.
+    deferred: list[tuple[str, str, int, _Row, tuple[Ref, ...]]] = field(default_factory=list)
+
+
+def _referred(hit: tuple[Value, tuple[Ref, ...]] | None) -> Value:
+    """The value a backward reference takes: the name of the DD it found, on the evidence of
+    what established that name (not its DISP)."""
+    if hit is None:
+        return Value(UNRESOLVED + "referback")
+    return Value(hit[0].text, tuple(ref._replace(role="target") if ref.role == "statement" else ref
+                                    for ref in hit[1] if ref.role not in ("disp", "overrides")))
 
 
 def _normal_if(expression: str) -> str:
@@ -546,19 +559,21 @@ class Estate:
 
     def dd_row(self, located: _Located, env: Env, origin: str, calls: tuple[Ref, ...]) -> _Row:
         statement, lib, member = located.statement, located.library, located.member
-        record = Ref("overrides", lib, member, statement.line, statement.name.rpartition(".")[2] or "DD")
+        record = Ref("overrides", lib, member, statement.line,
+                     statement.generated or statement.name.rpartition(".")[2] or "DD")
         row = _Row(None, None, False, None, Ref("statement", *record[1:]), record, None,
                    (*located.includes, *calls), origin, coded=bool(statement.operands))
         if statement.in_stream:
             row.kind = "instream"
             return row
-        dummy = False
+        dummy = sysout = False
         for operand in statement.operands:
             key = operand.key
             if key is None:
                 dummy = dummy or operand.value == "DUMMY"
             elif key in DD_KINDS:
                 row.kind = row.kind or DD_KINDS[key]
+                sysout = sysout or DD_KINDS[key] == "sysout"
             elif key in ("DSN", "DSNAME") and operand.value:
                 raw = operand.value
                 text = unquote(raw)
@@ -578,7 +593,12 @@ class Estate:
             elif key == "DISP":
                 status = sublist(operand.value)[0] or "NEW"
                 row.disp = self.substitute(status, env)
+                if row.disp.text == "SHARE":
+                    row.disp = Value("SHR", row.disp.refs)
                 row.disp_ref = Ref("disp", lib, member, operand.line, "DISP=")
+        if sysout:
+            # A DSNAME on a sysout DD only names the data set the system creates for it.
+            row.kind, row.dsn, row.back_reference = "sysout", None, False
         if dummy:
             row.kind = "dummy"
         return row
@@ -606,29 +626,27 @@ class Estate:
             local: dict[str, tuple[Value, tuple[Ref, ...]]] = {}
             for dd in step.dds:
                 for index, row in enumerate(dd.rows):
-                    base = (row.statement, *((row.disp_ref,) if row.disp_ref else ()),
-                            *((row.overrides,) if row.overrides else ()), *row.location, *step.refs[1:])
+                    chain = (*((row.overrides,) if row.overrides else ()), *row.location, *step.refs[1:])
                     if row.kind != "ds" or row.dsn is None:
-                        snap.add("dd_other", (job.id, step.path, dd.name, row.kind or "no_dsn"), base)
+                        snap.add("dd_other", (job.id, step.path, dd.name, row.kind or "no_dsn"),
+                                 (row.statement, *chain))
                         continue
+                    base = (row.statement, *((row.disp_ref,) if row.disp_ref else ()), *chain)
                     value = row.dsn
                     if row.back_reference:
                         parts = value.text[2:].split(".")
+                        prefix = call.prefix if row.scope is None else row.scope
                         hit = (local.get(parts[0]) if len(parts) == 1
-                               else job.table.get((call.prefix + ".".join(parts[:-1]), parts[-1])))
-                        if hit is None:
-                            value = Value(UNRESOLVED + "referback")
-                        else:
-                            # What established the name of the DD referred to, not its DISP.
-                            value = Value(hit[0].text, tuple(
-                                r._replace(role="target") if r.role == "statement" else r
-                                for r in hit[1] if r.role not in ("disp", "overrides")))
-                    disp = row.disp or Value("NEW")
-                    evidence = _unique((*base, *value.refs, *disp.refs))
-                    snap.add("dd", (job.id, step.path, dd.name, index, value.text, disp.text, row.origin), evidence)
+                               else job.table.get((prefix + ".".join(parts[:-1]), parts[-1])))
+                        if hit is None and row.scope is not None and len(parts) > 1:
+                            # Every DD of the procedure comes before the DDs coded on the calling
+                            # step, so this may name a later step of the procedure.
+                            call.deferred.append((step.path, dd.name, index, row, base))
+                            continue
+                        value = _referred(hit)
+                    evidence = self.dd(job, step.path, dd.name, index, row, value, base)
                     if index == 0:
                         local.setdefault(dd.name, (value, evidence))
-                        job.table.setdefault((step.path, dd.name), (value, evidence))
 
         def apply_overrides(step: _Step) -> None:
             for over in call.overrides:
@@ -675,10 +693,8 @@ class Estate:
             for symbol, value in returned.items():
                 if symbol in step.caller_sets:
                     continue
-                before = env.get(symbol)
-                if before is None or before.text != value.text:
-                    # The reference does not settle whether a SET inside a procedure outlives it.
-                    env[symbol] = Value(f"{UNRESOLVED}symbol_set_in_procedure:{symbol}", value.refs)
+                # A SET inside a procedure holds after it, on the evidence of the EXEC that brought it in.
+                env[symbol] = Value(value.text, _unique((*value.refs, Ref("call", *step.refs[0][1:]))))
                 assigned_here[symbol] = env[symbol]
 
         flow = self.flow(job, statements, library, member, (), env, call.calls, where,
@@ -698,6 +714,8 @@ class Estate:
                 continue
             if op == "PROC":
                 if top and statement.name:
+                    # An in-stream procedure counts for the EXEC statements after it only.
+                    close_step()
                     body = [statement]
                     collecting[0] = body
                     job.in_stream.setdefault(statement.name, body)
@@ -737,12 +755,14 @@ class Estate:
                     snap.not_parsed.append((lib, mem, statement.line, "EXEC without a program or procedure"))
                     continue
                 first = statement.operands[0]
-                name = statement.name or f"*{execs}"
+                # Characters before a period in the name field are not part of the step name.
+                coded_name = statement.name.rpartition(".")[2]
+                name = coded_name or f"*{execs}"
                 path = call.prefix + name
                 line, token = _token(first)
                 refs = (Ref("statement", lib, mem, line, token), *located.includes, *call.calls)
                 if top:
-                    snap.add("job_step", (job.id, job.ordinal, statement.name, "PGM" if first.key == "PGM" else "PROC",
+                    snap.add("job_step", (job.id, job.ordinal, coded_name, "PGM" if first.key == "PGM" else "PROC",
                                           first.value), refs)
                     job.ordinal += 1
                 if first.key == "PGM":
@@ -755,7 +775,7 @@ class Estate:
                     cond = next((o.value for o in statement.operands[1:] if o.key == "COND"), "")
                     if call.cond_all is not None:
                         cond = call.cond_all
-                    cond = call.cond_step.get(statement.name, cond)
+                    cond = call.cond_step.get(coded_name, cond)
                     if cond or if_stack:
                         snap.add("cond_ctx", (job.id, path, cond, " / ".join(if_stack)), refs)
                     current[0] = _Step(name, path, False, execs == 1, located, refs)
@@ -765,6 +785,9 @@ class Estate:
                 else:
                     snap.not_parsed.append((lib, mem, statement.line, "EXEC without a program or procedure"))
             elif op == "DD":
+                if statement.name.count(".") > 1:
+                    snap.not_parsed.append((lib, mem, statement.line, "DD name with more than one period"))
+                    continue
                 step = current[0]
                 if step is None:
                     if job_level is None:
@@ -780,6 +803,7 @@ class Estate:
                         step.dds.append(_DD(statement.name.rpartition(".")[2], [row]))
                 else:
                     row = self.dd_row(located, env, "added", call.calls)
+                    row.scope = call.prefix
                     if statement.name == "" and step.dds:
                         step.dds[-1].rows.append(row)
                     else:
@@ -827,6 +851,7 @@ class Estate:
                     defaults[default.key] = self.assigned(default, step.env, ref)
             new.update(defaults)
         given: set[str] = set()
+        declared = {operand.key for operand in body[0].operands if operand.key} if body and body[0].op == "PROC" else set()
         cond_all: str | None = None
         cond_step: dict[str, str] = {}
         for over in statement.operands[1:]:
@@ -856,22 +881,54 @@ class Estate:
                 for row in dd.rows:
                     row.origin = "caller"
                 placed.dds.append(dd)
-                self.emit_unplaced(job, placed)
+                self.emit_unplaced(job, placed, found)
             return {}
         if call.depth >= MAX_NESTING:
             snap.not_parsed.append((located.library, located.member, statement.line, "procedures nested deeper than 15"))
             return {}
+        # Overriding DD statements follow the order of the procedure's steps; one that names a
+        # step before a step already named is not applied.
+        order: dict[str, int] = {}
+        for inside in body:
+            if inside.op == "EXEC":
+                order.setdefault(inside.name.rpartition(".")[2], len(order))
+        reached = 0
+        for dd in step.dds:
+            position = order.get(dd.target, -1) if dd.target else 0
+            if 0 <= position < reached:
+                first = dd.rows[0].record
+                snap.not_parsed.append((first.library, first.member, first.line,
+                                        "overriding DD names a procedure step before one already named"))
+                dd.applied = True
+            reached = max(reached, position)
         inner = _Call(step.path + ".", step.if_context, step.dds, called, cond_all, cond_step, call.depth + 1)
         assigned = self.stream(job, body[1:] if body[0].op == "PROC" else body, body_library, body_member, new, inner)
+        for late_path, ddname, index, row, chain in inner.deferred:
+            parts = (row.dsn.text if row.dsn else "")[2:].split(".")
+            hit = job.table.get(((row.scope or "") + ".".join(parts[:-1]), parts[-1]))
+            self.dd(job, late_path, ddname, index, row, _referred(hit), chain)
         for dd in step.dds:
             if not dd.applied:
                 snap.add("override_orphan", (job.id, step.path, f"{dd.target or ''}.{dd.name}"),
                          _unique((dd.rows[0].statement, *dd.rows[0].location, *called)))
-        return assigned
+        # A symbol the calling EXEC or the PROC statement assigned is local to the procedure.
+        return {symbol: value for symbol, value in assigned.items() if symbol not in given and symbol not in declared}
 
-    def emit_unplaced(self, job: _Job, step: _Step) -> None:
+    def dd(self, job: _Job, path: str, name: str, index: int, row: _Row, value: Value,
+           base: tuple[Ref, ...]) -> tuple[Ref, ...]:
+        """Add one data set row; the first of a DD is what later backward references find."""
+        disp = row.disp or Value("NEW")
+        evidence = _unique((*base, *value.refs, *disp.refs))
+        self.snapshot.add("dd", (job.id, path, name, index, value.text, disp.text, row.origin), evidence)
+        if index == 0:
+            job.table.setdefault((path, name), (value, evidence))
+        return evidence
+
+    def emit_unplaced(self, job: _Job, step: _Step, reason: str) -> None:
         """DD statements coded for a procedure that is not in the snapshot: their data sets are
-        still what the job names, so they are rows, with origin "caller"."""
+        still what the job names, so they are rows, with origin "caller". A DISP the caller did
+        not code is the procedure's if the DD overrides one of its statements, so it is as
+        unresolved as the procedure is, for the same reason."""
         snap = self.snapshot
         for dd in step.dds:
             for index, row in enumerate(dd.rows):
@@ -880,7 +937,7 @@ class Estate:
                     snap.add("dd_other", (job.id, step.path, dd.name, row.kind or "no_dsn"), base)
                     continue
                 value = Value(UNRESOLVED + "referback") if row.back_reference else row.dsn
-                disp = row.disp or Value("NEW")
+                disp = row.disp or Value(reason)
                 snap.add("dd", (job.id, step.path, dd.name, index, value.text, disp.text, row.origin),
                          _unique((*base, *value.refs, *disp.refs)))
 
