@@ -51,6 +51,56 @@ works. Run the gateway probe before ingesting when using the
 modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
 console/answer checks in the operator runbook to verify the user experience.
 
+<a id="prove"></a>
+**After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
+release that was applied is the release that is serving. It runs from the verified checkout
+(the [executing-checkout guard](#4-signing-and-provenance) first), needs nothing beyond
+`airgap.env`, writes nothing to the cluster or the registry and uses no writer credential.
+Five checks run in this order and the first failure stops the run:
+
+| Check | What must hold | Owner |
+|---|---|---|
+| a. registry images | every role the release renders, and the ingest image, has the signed config digest at its registry tag | `image_identity.sh`, as deploy |
+| b. running images | every current replica of every enabled workload reports those digests | `check_pod_images.py`, as deploy |
+| c. served code | every entry at and under `/app/src` and `/app/scripts` in the agent pod equals the signed commit | `code_tree.py` |
+| d. gateway probe | `probe_gateway.py` from the agent pod, with `GATEWAY_PROBE_MAX_TOKENS` | as the pipeline |
+| e. smoke | `smoke.sh` unchanged, and it must have searched | `smoke.sh` |
+
+- **Served code (c).** `code_tree.py` is sent on stdin into the agent container and lists each
+  entry as path, kind (`dir`, `file`, `link`, `other`), owner-execute bit and the sha256 of its
+  bytes: no times, no owners, nothing followed. The bastion compares that listing with the
+  commit's git objects after the code layers' own file selection
+  (`scripts/gap/image_layers.py`, by the commit's `.dockerignore`), read with replace refs
+  ignored. One changed byte, one extra entry (bytecode included), one missing entry or a
+  changed execute bit fails, with counts only. The check sees the code layers, not the
+  runtime layers or the configuration: the image id of checks a and b covers those. One
+  agent pod is read, the one the client picks for `deploy/rag-agent`: the current replicas
+  share one pod template and a read-only root filesystem, so they hold the same files. While
+  a pod of the previous revision is still terminating the client may pick that one, so
+  check c speaks for the current revision once those pods are gone. The ingest role runs as a
+  Job, so no ingest pod exists at this point: its image is covered by check a only, and the
+  output says `ingest: image id only`. The reference is the layer tool's model of the
+  image, so a commit that tool refuses to model (an image path over 100 bytes or not plain
+  ASCII, a link or submodule under `src/` or `scripts/`, a `.dockerignore` form it does
+  not read) fails this check as unreadable, never as equal.
+- **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
+  short and a smoke that skipped its search (nothing ingested yet) each end the run non-zero.
+- **Output.** On success: `PROVED <commit> <release identity> code=<tree hash>`, then the
+  receipt lines to copy out: commit, release identity and origin, the registry manifest
+  digest of each role, the count of workloads bound, the code tree hash and file count, and
+  the seconds of each check. They hold hashes, counts and durations only. The tree hash is
+  the sha256 of the lines `path<TAB>kind<TAB>exec<TAB>sha256<LF>` sorted by path. On any
+  failure the last line is `NOT PROVED: stopped at <check>`, after that check's own message.
+  `AIRGAP_DRYRUN=1` prints what would run, reads nothing and proves nothing.
+- **Not proved here**, because each needs a person or a value from before the deploy: that
+  no unexpected workload exists (the list of expected workloads is the chart render's), the
+  Open WebUI pod identity before and after, sign-in, a saved chat, a rating and the eval
+  session.
+
+Evidence: `tests/test_airgap_prove_sh.py` runs the real listing program over a stand-in
+tree behind a stand-in client and registry. In a running pod, check c is evidence only
+where a cluster lane or a site has run `prove.sh`.
+
 Production transfer additionally requires [the manual release gate](release-verification.md)
 and its [completed evidence record](release-record.md). The existing scripts
 do not enforce that record; their success banner is pipeline acceptance only.
@@ -793,7 +843,7 @@ checksums **after**.
   archive's image config before any push. Deploy and ingest repeat the registry
   read-back and render by digest (see the image identity section below).
 - Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
-  deploy, ingest, validate and `retire_legacy.sh`, before any cluster or
+  deploy, ingest, validate, `prove.sh` and `retire_legacy.sh`, before any cluster or
   Qdrant contact). Outside dry-run the checkout must be a
   verified signed release (ADR-0009 §1): a packed MANIFEST must be
   reachable, and:
@@ -2028,6 +2078,9 @@ Implemented, as one chain bound to the signed MANIFEST:
 5. Dry-run and runs without a reachable packed MANIFEST (connected
    development) keep tag-only references and print a notice; they are not
    release-verified.
+6. `prove.sh` repeats steps 2 and 4 after the deploy, read-only, for every enabled
+   role and the ingest image, and refuses to run them without a packed MANIFEST
+   ([prove](#prove)).
 
 Not covered: signature/provenance of images beyond the signed MANIFEST, and any
 registry-side tag immutability (a platform control).

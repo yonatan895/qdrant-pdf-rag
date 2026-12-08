@@ -1159,6 +1159,11 @@ instruction: without the retirement the publication refuses
 ### 4.6 Verification & Smoke Testing
 
 ```bash
+# After a deploy of a signed release, with a corpus ingested: one read-only
+# command for the image digests, the served code, the gateway probe and the
+# smoke (deploy.md#prove). Its last line is the verdict.
+sh scripts/airgap/prove.sh
+
 # Run in-cluster smoke search
 sh scripts/tools/run-task.sh airgap:smoke
 
@@ -1209,7 +1214,7 @@ beyond the namespace record the platform team's evidence and owner instead.
 | Check | Required evidence |
 |---|---|
 | SCC and identities | Every product pod, completed ingest Job and console OAuth container has `openshift.io/scc` exactly `restricted-v2`; namespace UID/group ranges, admitted security contexts and actual process IDs match; no `anyuid` grant. A denied pod or unwritable volume blocks go-live. |
-| Images | Each running container's `imageID`, including OAuth, matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). |
+| Images | Each running container's `imageID`, including OAuth, matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). `prove.sh` checks a and b are that evidence for every enabled role, and its receipt lists the digests ([prove](deploy.md#prove)). |
 | OAuth Route | A fresh unauthenticated `GET /ui` may show the provider chooser (403); `/oauth/start` redirects to OpenShift OAuth; login returns to `/ui`; a fresh session still requires authentication. No direct public API, Jaeger or Qdrant Route. |
 | Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The Route is `reencrypt`, targets OAuth 8443 and trusts the Service CA; the serving Secret matches its service identity. |
 | Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; the Route login still works (router to 8443) and a UWM scrape of `/metrics` succeeds when metrics are on. Record that the router and monitoring namespaces carry the `network.openshift.io/policy-group` labels (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
@@ -1713,9 +1718,7 @@ MANIFEST sha`) before any change.
 sh scripts/tools/run-task.sh airgap:validate   # go/no-go line below
 sh scripts/tools/run-task.sh airgap:load
 sh scripts/tools/run-task.sh airgap:deploy
-$KC -n "$NS" exec deploy/rag-agent -- python3 /app/scripts/probe_gateway.py \
-    --max-tokens "${GATEWAY_PROBE_MAX_TOKENS:-16}"   # as airgap:pipeline runs it
-sh scripts/tools/run-task.sh airgap:smoke
+sh scripts/airgap/prove.sh   # ends "PROVED ..." and the receipt, or "NOT PROVED: stopped at <check>"
 ```
 
 - **Go/no-go:** `airgap:validate` must exit 0 and print `==> Stored layout:
@@ -1723,6 +1726,14 @@ sh scripts/tools/run-task.sh airgap:smoke
   the upgrade; validate changed nothing. The line proves the alias and its
   build binding only. That B's representation equals A's rests on the release
   notes, and the agent checks it again at startup, after deploy.
+- **After the deploy:** `prove.sh` is the one command for the registry and
+  running digests, the served code, the gateway probe (as `airgap:pipeline`
+  runs it) and the smoke ([deploy.md](deploy.md#prove)). It reads only
+  `airgap.env` and changes nothing. Go on its last line: `PROVED <commit>
+  <release identity> code=<tree hash>` is followed by the receipt lines to
+  copy out; `NOT PROVED: stopped at <check>` follows that check's own message.
+  Still a person's checks: no unexpected workload, the Open WebUI pod identity
+  (record it before the deploy), sign-in, a saved chat and a rating.
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe
@@ -1826,13 +1837,15 @@ WebUI cannot start on B's database.
 
 ```sh
 python3 scripts/verify_placement.py --production --peer-url ...   # 6/3/2, three peers
-sh scripts/tools/run-task.sh airgap:smoke
+sh scripts/airgap/prove.sh   # from the workspace of the release now serving
 ```
 
-Then exact reads on every peer (not only the verifier verdict), the documented
-user-experience checks, and record downtime, the bundle SHA, registry
-digests (`==> registry image verified` lines) and snapshot checksums in the
-approved venue.
+A release whose checkout has no `prove.sh` runs `sh scripts/tools/run-task.sh
+airgap:smoke` instead. Then exact reads on every peer (not only the verifier
+verdict), the documented user-experience checks, and record downtime, the
+`PROVED` line with its receipt (commit, release identity, registry digests,
+code tree hash, seconds; without `prove.sh`: the bundle SHA and the `==>
+registry image verified` lines) and snapshot checksums in the approved venue.
 
 **Qdrant version upgrade.** Follow
 [qdrant-version-upgrade](../.agents/skills/qdrant-version-upgrade/SKILL.md):
