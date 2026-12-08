@@ -6,6 +6,8 @@ import asyncio
 
 import httpx2
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -878,6 +880,33 @@ async def test_first_round_hits_never_dropped_and_packed_cap_enforced():
     )
     assert [h.chunk_id for h in out2.hits] == ["f0", "f1", "n0"]
     assert len(llm2.calls) == 2  # packed cap reached -> no round 2 planning call
+
+
+@settings(max_examples=500, derandomize=True, database=None, deadline=None)
+@given(cap=st.integers(1, 64), first=st.integers(0, 200), added=st.integers(0, 200))
+@example(cap=24, first=16, added=0)
+@example(cap=24, first=16, added=8)
+@example(cap=24, first=24, added=0)
+@example(cap=24, first=30, added=0)
+@example(cap=1, first=1, added=0)
+def test_the_packed_room_is_the_one_rule_both_stages_wrote_out(cap: int, first: int, added: int):
+    """ADR-0013 D4 as one function. Its expected values are the two expressions the stages
+    held before it had an owner: the stop check (`held >= packed cap`) and the room a search
+    is given (`packed cap - held`), with the cap raised to a first round that exceeds it."""
+    packed_cap = max(first, cap)
+    held = first + added
+    room = answer_research.packed_room(cap, first, added)
+    assert (room <= 0) == (held >= packed_cap)  # the stop check
+    assert room >= 0
+    if held <= packed_cap:  # every count a stage can reach: it never appends past the room
+        assert room == packed_cap - held
+    # What a search may append is the same under the old loop bound and the new one.
+    for found in (0, 1, room, room + 1, 64):
+        assert min(found, max(0, packed_cap - held)) == min(found, room)
+    # A first-round hit is never dropped, and neighbours are not an argument at all.
+    assert answer_research.packed_room(cap, first, 0) == max(0, cap - first)
+    if room:
+        assert answer_research.packed_room(cap, first, added + room) == 0
 
 
 @pytest.mark.anyio

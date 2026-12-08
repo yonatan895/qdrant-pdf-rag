@@ -88,6 +88,10 @@ class _Timeline:
 
         class _Handler(logging.Handler):
             def emit(self, record):
+                # The start-up line naming the changed Settings is pinned by its owner,
+                # tests/test_telemetry_privacy.py; this timeline is the request's.
+                if "settings_away_from_default" in record.getMessage():
+                    return
                 timeline.events.append(f"LOG {record.levelname} {_norm(record.getMessage())}")
 
         self._logger = logging.getLogger("agent")

@@ -221,9 +221,9 @@ def _answer_final(resp) -> dict:
 
 
 def _chat_final(resp) -> dict:
-    from tests.helpers_agent_local import chat_frames
+    from tests.helpers_agent_local import answer_frames
 
-    return next(choice for frame in chat_frames(resp.text)
+    return next(choice for frame in answer_frames(resp.text)
                 for choice in frame["choices"] if "hits" in choice)
 
 
@@ -650,6 +650,23 @@ def test_livez_makes_no_upstream_call_but_healthz_does(client, monkeypatch):
     assert evaluated == ["evaluate_healthz"]
     assert "http.get" in touched
     assert client.get("/livez").json() == {"status": "alive"}
+
+
+def test_openapi_document_is_served_with_the_version_a_gap_rehearsal_marks(client):
+    """The Kind gap rehearsal proves a replaced src/ layer runs by reading info.version of
+    GET /openapi.json from the running agent: the route answers without a credential, and its
+    version is the one line of the agent module that lane changes."""
+    from pathlib import Path
+
+    from tests.helpers_gap_images import rehearsal_checks
+
+    checks = rehearsal_checks()
+    _, base, _ = checks.apply_marker(Path(app_mod.__file__).read_text(encoding="utf-8"), "0123456789ab")
+
+    resp = client.get("/openapi.json")
+
+    assert resp.status_code == 200
+    assert checks.openapi_version(resp.json()) == base == app_mod.app.version
 
 
 def test_healthz_representation_drift_degrades(client, monkeypatch):
@@ -1347,6 +1364,9 @@ def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path
     for p in parsed:
         if isinstance(p, dict) and "code" in p and p.get("type") == "error":
             assert p["message"] == "stream failed"
+        if isinstance(p, dict) and isinstance(p.get("error"), dict):
+            # A chat stream has started: what would be a 500 is its `internal` error frame.
+            assert p["error"]["code"] != "internal"
 
 
 def test_error_shape_is_structured(client, monkeypatch):
@@ -3179,9 +3199,9 @@ def test_shortened_message_is_reported_as_a_count_on_every_response(client, monk
         reported = next(e[1] for e in _parse_sse_events(resp.text) if e[0] == "final")[
             "message_omitted_chars"]
     else:
-        frames = [json.loads(line[5:]) for line in resp.text.splitlines()
-                  if line.startswith("data:") and line[5:].strip() != "[DONE]"]
-        reported = frames[-1]["choices"][0]["message_omitted_chars"]
+        from tests.helpers_agent_local import answer_frames
+
+        reported = answer_frames(resp.text)[-1]["choices"][0]["message_omitted_chars"]
     stated = re.search(r"\[\.\.\. (\d+) characters of the pasted message omitted",
                        seen[-1][-1].content)
     assert stated and reported == int(stated.group(1)) > 0

@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
+from mainframe_rag.agent.sse import (
+    format_openai_chunk,
+    format_openai_done,
+    format_openai_error,
+    format_openai_progress,
+)
 from mainframe_rag.eval.follow_up import DEFAULT_FOLLOW_UP, FOLLOW_UPS
 
 HEALTH = {"status": "ok", "qdrant": True, "embed": True,
@@ -313,6 +318,41 @@ def test_chat_zero_hits_stream_is_the_zero_hits_path(site_eval):
     assert status == 0 and row["verdict"] == "pass" and row["path"] == "zero_hits"
 
 
+def _progress(step: int, kind: str, state: str) -> str:
+    return format_openai_progress("abc", "m", step, kind, state)
+
+
+def test_chat_stream_with_comment_lines_and_progress_frames_is_the_row_of_the_stream_without(
+    site_eval,
+):
+    """A good chat stream that carries keepalive comments and progress frames before its
+    answer (a tool-research turn, or any turn with progress switched on) is judged as the same
+    stream without them: same verdict, counts and export row."""
+    import httpx2
+
+    plain = chat_stream("IEA500I reports a rejected command.")
+    lead = (": keepalive\n\n" + _progress(1, "search", "started") + ": keepalive\n\n"
+            + _progress(1, "search", "done") + _progress(2, "answering", "started")).encode()
+
+    def run(body):
+        def respond(request):
+            if request.url.path == "/healthz":
+                return httpx2.Response(200, json=HEALTH)
+            if request.url.path == "/v1/search":
+                return httpx2.Response(200, json={"hits": []})
+            return _sse(body)
+
+        status, report, export, _ = site_eval(respond, [_entry()], ["--endpoint", "chat", "--stream"])
+        row = {k: v for k, v in report["results"][0].items() if not k.endswith("_ms")}
+        return status, row, [
+            {k: v for k, v in r.items() if not k.endswith("_ms")}
+            for r in json.loads(export)["rows"]]
+
+    expected = run(plain)
+    assert expected[0] == 0 and expected[1]["verdict"] == "pass"
+    assert run(lead + plain) == expected
+
+
 @pytest.mark.parametrize(("body", "failure"), [
     (chat_stream("partial", citations=(), finish=None, done=False).decode()
      + format_openai_error() + format_openai_done(), "stream error (upstream_error)"),
@@ -324,9 +364,21 @@ def test_chat_zero_hits_stream_is_the_zero_hits_path(site_eval):
     ("data: {not json\n\n", "malformed answer stream"),
     ('data: {"choices": []}\n\n', "malformed answer stream"),
     (chat_stream("x", supplied=[{"index": "one"}]).decode(), "malformed answer stream"),
+    (": keepalive\n\n" + _progress(1, "search", "started") + _progress(1, "search", "done")
+     + _progress(2, "planning", "started") + ": keepalive\n\n"
+     + format_openai_error("deadline_exceeded", "x") + format_openai_done(),
+     "stream error (deadline_exceeded)"),
+    (_progress(1, "search", "started").replace('"step": 1', '"step": 0') + chat_stream("x").decode(),
+     "malformed answer stream"),
+    (_progress(1, "search", "started").replace('"started"', '"failed"') + chat_stream("x").decode(),
+     "malformed answer stream"),
+    (chat_stream("x", done=False).decode() + _progress(1, "search", "done") + format_openai_done(),
+     "malformed answer stream"),
 ], ids=["stream-error-upstream", "stream-error-model-timeout", "stream-error-unknown-code",
         "finish-without-done", "done-without-finish", "malformed-json", "empty-choices",
-        "malformed-supplied-evidence"])
+        "malformed-supplied-evidence", "stream-error-after-progress-keeps-its-code",
+        "progress-step-outside-vocabulary", "progress-state-outside-vocabulary",
+        "progress-after-the-final-chunk"])
 def test_chat_stream_failures_are_error_rows_and_the_next_case_runs(site_eval, body, failure):
     import httpx2
 

@@ -83,6 +83,7 @@ preflight_render dist
 # Printed only here: map_values.py (preflight_render) has accepted the tool selection, so a
 # value it refuses is shown nowhere.
 [ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "==> Tool research $(describe_tool_research)"
+describe_tunables "==> "
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml dist/agent-route.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/mainframe-rag/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml

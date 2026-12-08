@@ -181,6 +181,9 @@ spec:
             - name: SSL_CERT_FILE
               value: /etc/gateway-ca/ca-bundle.crt
             {{- end }}
+            {{- with include "mainframe-rag.tunablesEnv" (dict "pod" "ingest" "ctx" $) }}
+            {{- trim . | nindent 12 }}
+            {{- end }}
           resources:
             {{- toYaml .Values.ingest.resources | nindent 12 }}
           volumeMounts:

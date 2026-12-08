@@ -27,7 +27,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 
 import anyio
@@ -79,11 +79,11 @@ from mainframe_rag.agent.answer_core import (
     SearchPlan,
     execute_answer_core,
     execute_answer_core_stream,
+    local_search_queries,
     plan_search,
     retrieve_for_answer,
 )
 from mainframe_rag.agent.answer_tools import (
-    ToolLedger,
     read_bound,
     run_tool_research,
     start_catalogue,
@@ -170,7 +170,7 @@ from mainframe_rag.config import (
 from mainframe_rag.feedback.client import FeedbackClient
 from mainframe_rag.feedback.store import AnswerRecord
 from mainframe_rag.feedback.store import Endpoint as FeedbackEndpoint
-from mainframe_rag.ingest.bounds import EmbedInputTooLarge
+from mainframe_rag.ingest.bounds import EmbedInputTooLarge, require_embed_inputs_within
 from mainframe_rag.ingest.embed import build_embedder
 from mainframe_rag.ingest.representation import require_attested_revision
 from mainframe_rag.ingest.rules_version import extraction_rules_version
@@ -186,7 +186,7 @@ from mainframe_rag.ports import (
     ZoweMCP,
     maybe_await,
 )
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import SearchHit, embedded_texts
 from mainframe_rag.retrieve.query import async_search as retrieve_search
 from mainframe_rag.retrieve.rerank import build_reranker, probe_reranker
 from mainframe_rag.tracing import (
@@ -231,7 +231,7 @@ tracer: trace.Tracer = trace.get_tracer("mainframe-rag.agent")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.agent")
 
 
-def _span_error(span: trace.Span, exc: Exception) -> None:
+def _span_error(span: trace.Span, exc: BaseException) -> None:
     """Record the failure type on the active span; never record_exception, whose
     message/stack text can carry query text, URLs or paths."""
     span.add_event("exception", {"exception.type": error_type(exc)})
@@ -256,10 +256,14 @@ class _RequestSpan:
         self.deadline_scope: asyncio.Timeout | None = None
         self.deadline_terminal = False
         self.terminal_delivery_until: float | None = None
-        # Keepalive window of an opted-in stream: it closes at the first answer token, the
+        # Keepalive window of a stream-first chat turn: it closes at the first answer token, the
         # final or error frames, or a producer deadline.
         self.answer_started = False
         self.stream_terminal = False
+        # A stream-first chat turn whose response has started and whose answer has not begun
+        # (`answer_begins`): until it has, a client that leaves is recorded as one that left
+        # before the headers.
+        self.before_answer = False
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -295,11 +299,16 @@ class _RequestSpan:
             finally:
                 self.span.end()
 
+    def answer_begins(self) -> None:
+        """The answer core is about to call the model (or to send the fixed text of a turn
+        with no excerpts): a client that leaves from here on leaves an answer."""
+        self.before_answer = False
+
     def abort(self):
         if getattr(self.request.state, "red_recorded", False):
             return
         request_id = getattr(self.request.state, "request_id", "unknown")
-        if self.streaming:
+        if self.streaming and not self.before_answer:
             _record_stream_abort(
                 self.request,
                 request_id,
@@ -314,14 +323,14 @@ class _RequestSpan:
             log.warning(json_log(request_id, self.endpoint, outcome="client_disconnect"))
             _record_endpoint(self.request, self.endpoint, "client_disconnect", self.started)
 
-    def stream(self, source, *, query_class="unknown", hits=None, progress=False, **kwargs):
-        """The SSE response. `progress` (an opted-in chat stream) adds the keepalive; without it
-        the response is today's, byte for byte."""
+    def stream(self, source, *, query_class="unknown", hits=None, keepalive=False, **kwargs):
+        """The SSE response. `keepalive` (a stream-first chat turn) adds the keepalive; without it
+        (the /v1/answer and console streams) the response carries only its source's frames."""
         response = _RequestStreamingResponse(_SpanStream(source, self), **kwargs)
         self.query_class = query_class
         self.hits = hits
         self.streaming = True
-        response.keepalive = progress
+        response.keepalive = keepalive
         return response
 
 
@@ -366,9 +375,9 @@ class _SpanStream:
 
 
 class _KeepaliveSend:
-    """An opted-in stream's ASGI send, serialized with an idle ticker: after KEEPALIVE_INTERVAL_S
-    without a body send it sends one KEEPALIVE_FRAME, from the headers until the first answer
-    token, the terminal frames, a producer deadline or the closing body. Comments go through the
+    """A stream-first chat turn's ASGI send, serialized with an idle ticker: after
+    KEEPALIVE_INTERVAL_S without a body send it sends one KEEPALIVE_FRAME, from the headers until
+    the first answer token, the terminal frames, a producer deadline or the closing body. Comments go through the
     same bounded send, so they never extend the deadline, and never add an event or content."""
 
     _BODY = KEEPALIVE_FRAME.encode()
@@ -418,6 +427,12 @@ class _KeepaliveSend:
                 self._last = loop.time()
 
 
+def _being_cancelled() -> bool:
+    """True when the running task has a cancellation requested that it has not yet met."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 async def _stop_ticker(ticker: asyncio.Task) -> None:
     """Cancel the keepalive ticker and wait (bounded, shielded) until it has ended."""
     ticker.cancel()
@@ -425,8 +440,30 @@ async def _stop_ticker(ticker: asyncio.Task) -> None:
         await asyncio.wait({ticker})
 
 
+def _retrieve_exception(work: asyncio.Task) -> None:
+    if not work.cancelled():
+        work.exception()
+
+
+async def _stop_work(work: asyncio.Task) -> None:
+    """Cancel a turn's work before the answer, once, and wait (bounded, shielded) for it to
+    end: a cancelled leg starts no further step. Work that takes longer than the wait to unwind
+    is left to end on its own, after the request: its exception is retrieved whenever it ends,
+    so asyncio never logs it, and a retrieval failure it meets by then is not recorded
+    (`_retrieval_failed`)."""
+    if work.done():
+        return _retrieve_exception(work)
+    if work.cancelling():
+        return None  # stopped before, and waited for once
+    work.cancel()
+    work.add_done_callback(_retrieve_exception)
+    with anyio.move_on_after(1.0, shield=True):
+        await asyncio.wait({work})
+    return None
+
+
 class _RequestStreamingResponse(StreamingResponse):
-    # Set by _RequestSpan.stream for an opted-in stream only.
+    # Set by _RequestSpan.stream for a stream-first chat turn only.
     keepalive = False
 
     async def stream_response(self, send):
@@ -867,12 +904,14 @@ def _zos_read_tag(request: Request) -> str | None:
 async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *,
     step: int | None = None, timeout_s: float | None = None,
+    on_step: Callable[[str, str], None] | None = None,
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012; never the console): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
     Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
-    as `unavailable`; at zero or less no read is made."""
+    as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
+    read of a named dataset starts and when it ends, and nothing when no read is made."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:
@@ -880,6 +919,9 @@ async def _attach_zos_observation(
     if getattr(request.state, "feedback_suppressed", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     if core_input.hits and (timeout_s is None or timeout_s > 0):
+        say = on_step if docs_question_target(question) is not None else None
+        if say is not None:
+            say("read", "started")
         with use_span(owner.span, end_on_exit=False):
             # An ordinary turn makes the call exactly as before tool research existed.
             observe = observe_docs_question if step is None and timeout_s is None else partial(
@@ -896,39 +938,28 @@ async def _attach_zos_observation(
                         observation = await reading
                 except TimeoutError:
                     observation = None if target is None else cut_short_read(target)
+        if say is not None:
+            say("read", "done")
         if observation is not None:
             request.state.feedback_suppressed = True
             core_input.zos = observation
 
 
-def _stage_progress(ledger: ToolLedger, *, step0: bool) -> tuple[str, ...]:
-    """What a finished tool-research stage did, as progress kinds in the order it ran (ADR-0017
-    D6): the deterministic read when one was made, then `planning` for each planning call,
-    followed by the `read` or `search` it asked for. The loop goes on only after a call, so
-    its n-th call belongs to its n-th planning call and at most the last planning call made
-    none. Kinds only: no name, query, argument or outcome."""
-    calls = ledger.call_kinds()
-    asked = calls[1:] if step0 else calls
-    kinds: list[str] = list(calls[:1]) if step0 else []
-    for step in range(ledger.steps):
-        kinds.append("planning")
-        kinds.extend(asked[step : step + 1])
-    return tuple(kinds)
-
-
 async def _attach_tool_research(
-    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
-) -> tuple[str, ...]:
-    """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0:
-    the loop's reads join the turn's ledger, the hits of its manuals searches join the turn's
-    evidence after the first-round hits, and a turn that made any source call stays out of
-    the feedback store. Every count and check is the stage's own. Returns the stage's
-    progress kinds (`_stage_progress`) for the stream that follows."""
+    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps,
+    on_step: Callable[[str, str], None] | None = None,
+) -> None:
+    """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
+    inside the response stream: the loop's reads join the turn's ledger, the hits of its
+    manuals searches join the turn's evidence after the first-round hits, and a turn that made
+    any source call stays out of the feedback store. Every count and check is the stage's own;
+    `on_step` is told each planning call, read and search as it starts and as it ends. No wait
+    in the stage outlasts the answer reserve. Cancelling it (the client left, or the turn
+    failed) cancels the call in flight and starts no further step."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:  # unreachable past require_tool_research; a read is never untagged
-        return ()
-    step0 = core_input.zos is not None
+        return
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
         if tool != "dataset_read":
@@ -970,6 +1001,7 @@ async def _attach_tool_research(
         deps=deps,
         parent_span=owner.span,
         deadline_left=owner.remaining,
+        on_step=on_step,
     )
     core_input.tool_ledger = ledger
     core_input.zos = None
@@ -982,51 +1014,6 @@ async def _attach_tool_research(
         core_input.timings = timings
     if ledger.observations:
         request.state.feedback_suppressed = True
-    return _stage_progress(ledger, step0=step0)
-
-
-async def _client_gone(request: Request) -> None:
-    """Return once the client has disconnected. Only for a request whose body is fully
-    read and whose response has not started: nothing else may be receiving."""
-    while (await request.receive())["type"] != "http.disconnect":
-        pass
-
-
-async def _tool_research_stage(
-    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
-) -> tuple[str, ...]:
-    """Step 0 and the loop of an opted-in turn (ADR-0017), which run before the response
-    starts. No wait in it outlasts the answer reserve: step 0 is skipped when no time is left
-    before it, and bounded by it otherwise. A client disconnect cancels the planning call or
-    read in flight, starts no further step, and ends the request as `client_disconnect`.
-    Returns the progress kinds of what it did, which the stream sends once it opens."""
-
-    async def stage() -> tuple[str, ...]:
-        await _attach_zos_observation(
-            owner, core_input, core_input.query,
-            step=0, timeout_s=read_bound(settings, owner.remaining),
-        )
-        return await _attach_tool_research(owner, core_input, deps)
-
-    work = asyncio.ensure_future(stage())
-    gone = asyncio.ensure_future(_client_gone(owner.request))
-    try:
-        await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
-        disconnected = gone.done() and gone.exception() is None
-        if not disconnected:
-            await asyncio.wait({work})  # a watcher that failed does not end the stage
-    finally:
-        for task in (work, gone):
-            if not task.done():
-                task.cancel()
-        await asyncio.wait({work, gone})
-        for task in (work, gone):
-            if not task.cancelled():
-                task.exception()  # retrieved here, so asyncio never logs its text
-    if disconnected:
-        owner.abort()
-        raise AppError(422, "invalid_request", "request body failed validation")
-    return work.result()
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
@@ -1162,6 +1149,7 @@ async def lifespan(_app: FastAPI):
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
     configure_logging(settings.log_level)
+    log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):
         raise RuntimeError(f"EMBED_MODE={settings.embed_mode!r} is not one of hash|vllm")
@@ -2317,7 +2305,11 @@ def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> 
 
 def _retrieval_failed(owner: _RequestSpan, endpoint: str, action: str, exc: Exception) -> AppError:
     """Terminal observation for a failed retrieval leg; returns the same "retrieval failed" error
-    on every endpoint, for the caller to raise from `exc`."""
+    on every endpoint, for the caller to raise from `exc`. A leg that fails after its request
+    has ended (stream work that outlasted `_stop_work`) records nothing: the request has its
+    record, and its span is closed."""
+    if owner.ended:
+        return AppError(502, "upstream_error", "retrieval failed")
     refused = _embed_input_refusal(owner, endpoint, exc)
     if refused is not None:
         return refused
@@ -2496,14 +2488,12 @@ async def _stream_answer_core(
     token_frame: Callable[[str], str],
     final_frames: Callable[[AnswerCoreOutput], Iterator[str]],
     error_frames: Callable[[str, str], Iterable[str]],
-    opening_frames: Iterable[str] = (),
-) -> AsyncIterator[str]:
-    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames
-    (`opening_frames`: an opted-in chat's progress). Closed before a final or error frame, the
-    turn is recorded as generation_incomplete."""
-    for frame in opening_frames:
-        yield frame
-    core_events = execute_answer_core_stream(core_input, deps, parent_span=owner.span)
+) -> AsyncGenerator[str]:
+    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
+    Closed before a final or error frame, the turn is recorded as generation_incomplete."""
+    core_events = execute_answer_core_stream(
+        core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins
+    )
     bounded = _deadline_iter(owner, core_events)
     try:
         async for item in bounded:
@@ -2912,10 +2902,35 @@ async def prepare_chat_core(
     research_mode: bool = False,
     tool_research: bool = False,
 ) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
-    """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike.
+    """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike:
+    the local checks (`_prepare_chat_local`), then the work that waits on the model, the
+    embedder or Qdrant (`_prepare_chat_remote`). A streaming /v1/chat* turn runs the first
+    before its response starts and the second inside the stream."""
+    local = await _prepare_chat_local(owner, messages, splunk_context)
+    core_input = await _prepare_chat_remote(
+        owner, local, messages, splunk_context=splunk_context, product=product, version=version,
+        temperature=temperature, reasoning_effort=reasoning_effort, images=images,
+        research_mode=research_mode, tool_research=tool_research,
+    )
+    return core_input, local.deps, local.llm_model
 
-    `images` (/v1/chat*) are each read once after the serving gate and join what retrieval
-    searches. A retrieval-leg failure is recorded here (`owner.endpoint`) and raised as AppError."""
+
+@dataclass(frozen=True)
+class _ChatLocal:
+    """What a chat turn's local checks decided: the validated turn, the deps bound to the
+    serving generation, and the model the response reports."""
+
+    turn: PreparedChatTurn
+    deps: AnswerCoreDeps
+    llm_model: str
+
+
+async def _prepare_chat_local(
+    owner: _RequestSpan, messages: list[ChatMessage], splunk_context: str | None
+) -> _ChatLocal:
+    """What the agent decides alone about a chat turn, each an ordinary HTTP error: the turn's
+    validation, the configured reasoning model, the serving gate. Nothing here waits on the
+    model, the embedder or the z/OS bridge."""
     request_id = owner.request.state.request_id
     turn = prepare_chat_request(request_id, messages, splunk_context)
     _require_reasoning_model(request_id, owner.endpoint)
@@ -2924,6 +2939,54 @@ async def prepare_chat_core(
 
     rsc = resources()
     deps = await serving_deps(rsc)
+    return _ChatLocal(turn, deps, llm_model)
+
+
+def _require_embed_legs(
+    owner: _RequestSpan, local: _ChatLocal, splunk_context: str | None
+) -> None:
+    """A streaming chat turn's embed-bound refusal that needs no model call, before the
+    headers: each text the first retrieval will embed that is already known (the follow-up's
+    anchor and every acronym-expanded form; not a condensed query, not an image turn's), checked
+    as the embedder checks its leg, with the 422, record and log line of the buffered route."""
+    prefix = settings.dense_query_prefix
+    source = AnswerCoreInput(
+        query=local.turn.query, messages=local.turn.messages, splunk_context=splunk_context,
+        is_chat=True,
+    )
+    for query in local_search_queries(source, local.deps.settings):
+        texts = [f"{prefix}{text}" for text in embedded_texts(local.deps.settings, query)]
+        try:
+            require_embed_inputs_within(texts, settings.embed_max_input_chars)
+        except EmbedInputTooLarge as exc:
+            raise _retrieval_failed(
+                owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc
+            ) from exc
+
+
+async def _prepare_chat_remote(
+    owner: _RequestSpan,
+    local: _ChatLocal,
+    messages: list[ChatMessage],
+    *,
+    splunk_context: str | None,
+    product: str | None,
+    version: str | None,
+    temperature: float | None = None,
+    reasoning_effort: ReasoningEffort | None = None,
+    images: tuple[TurnImage, ...] = (),
+    research_mode: bool = False,
+    tool_research: bool = False,
+    on_step: Callable[[str, str], None] | None = None,
+) -> AnswerCoreInput:
+    """The rest of a chat turn up to the answer core: every wait on the model, the embedder or
+    Qdrant before the answer.
+
+    `images` (/v1/chat*) are each read once and join what retrieval searches. A retrieval-leg
+    failure is recorded here (`owner.endpoint`) and raised as AppError. `on_step` (a stream) is
+    told when the search starts, and each planning call and follow-up search of research
+    mode's stage as it starts and ends; the caller states the end of the last open step."""
+    turn, deps = local.turn, local.deps
 
     turn_images = (
         await _read_turn_images(owner, deps, images, turn.query) if images else None
@@ -2959,10 +3022,14 @@ async def prepare_chat_core(
                 messages=[*turn.history, ChatMessage(role="user", content=searched)],
             )
 
+    if on_step is not None:
+        on_step("search", "started")
     try:
         with use_span(owner.span, end_on_exit=False):
             plan = await plan_search(search_input, deps, parent_span=owner.span)
-            found = await retrieve_for_answer(plan, search_input, deps, owner.span)
+            found = await retrieve_for_answer(
+                plan, search_input, deps, owner.span, on_step=on_step
+            )
     except Exception as exc:
         raise _retrieval_failed(owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc) from exc
 
@@ -2976,7 +3043,7 @@ async def prepare_chat_core(
         core_input.searched_texts = tuple(
             text for text in (plan.anchor, plan.query) if text is not None
         )
-    return core_input, deps, llm_model
+    return core_input
 
 
 async def _read_turn_images(
@@ -3012,6 +3079,209 @@ async def _read_turn_images(
     raise failure
 
 
+def _record_in_stream_error(owner: _RequestSpan, exc: AppError) -> None:
+    """What `_request_span` and `app_error_handler` do for an AppError raised before the
+    headers, for one raised inside a stream: the span status (5xx only), the one log line and
+    the RED outcome by code, each only when the failing leg has not recorded itself."""
+    request = owner.request
+    if getattr(request.state, "red_recorded", False):
+        return
+    if exc.status >= 500:
+        _span_error(owner.span, exc)
+    log.warning(
+        json_log(request.state.request_id, owner.endpoint, error=error_type(exc), code=exc.code)
+    )
+    _record_handler_error(request, exc.code)
+
+
+class _StepFrames:
+    """The live progress of one streaming chat turn (ADR-0017 D6): a frame when a step starts
+    and, unless it ends the turn, a frame when it ends, with one number per step. The answer
+    call has its start only, and a step that fails the turn has no end frame: the error frame
+    follows its start. No frame is written after the fact. At most one step is open; a step
+    that starts ends the one before it. `emit` None (frames off) only counts."""
+
+    def __init__(self, emit: Callable[[str], None] | None, chat_id: str, model: str) -> None:
+        self._emit = emit
+        self._chat_id = chat_id
+        self._model = model
+        self._number = 0
+        self._open: str | None = None
+
+    def __call__(self, kind: str, state: str) -> None:
+        self.close()
+        if state == "started":
+            self._number += 1
+            self._open = kind
+            self._frame(kind, state)
+
+    def close(self) -> None:
+        """State the open step, if any, as ended."""
+        if self._open is not None:
+            kind, self._open = self._open, None
+            self._frame(kind, "done")
+
+    def _frame(self, kind: str, state: str) -> None:
+        if self._emit is not None:
+            self._emit(format_openai_progress(self._chat_id, self._model, self._number, kind, state))
+
+
+# Queued after a turn's last progress frame: its work before the answer has ended.
+_WORK_ENDED = object()
+
+
+def _chat_stream_first(req, owner: _RequestSpan, effort, local: _ChatLocal, *, tool_research: bool):
+    """The response of a streaming chat turn, started once the request is validated and
+    admitted: everything that waits on the model, the embedder, Qdrant or the z/OS bridge runs
+    inside it (`_chat_stream`), under the keepalive."""
+    frames: asyncio.Queue = asyncio.Queue()
+    # Progress frames: a tool-research turn by its mode alone; any other turn while the
+    # stream-progress switch is on. The keepalive is every streaming chat turn's.
+    stated = tool_research or settings.chat_stream_progress_enabled
+    steps = _StepFrames(
+        frames.put_nowait if stated else None,
+        f"chatcmpl-{owner.request.state.request_id}", local.llm_model,
+    )
+    owner.before_answer = True
+    return owner.stream(
+        _chat_stream(req, owner, effort, local, steps, frames, tool_research=tool_research),
+        keepalive=True,
+        media_type="text/event-stream",
+    )
+
+
+async def _chat_stream(
+    req, owner: _RequestSpan, effort, local: _ChatLocal, steps: _StepFrames,
+    frames: asyncio.Queue, *, tool_research: bool,
+) -> AsyncIterator[str]:
+    """One streaming chat turn after its headers. The work before the answer (image reads,
+    condensation, the first retrieval, a stage, a z/OS read) runs as one task while this
+    generator forwards its progress frames, within the request deadline. A failure of that
+    work ends the stream with the one error frame carrying the code and message its HTTP
+    error has, then [DONE], and the turn is recorded as the HTTP error is; a leg that raises a
+    cancellation nobody asked for is the fixed `internal` failure. The work is cancelled
+    before that frame and has ended by then, unless it takes longer to unwind than
+    `_stop_work` waits: it is then left behind and records nothing. Closing the stream (the
+    client left) cancels the work the same way. Then the answer core streams as on every
+    route; the turn is an answer from where the core calls the model
+    (`_RequestSpan.answer_begins`), and until then a client that leaves left before one."""
+    request = owner.request
+    request_id = request.state.request_id
+    chat_id = f"chatcmpl-{request_id}"
+    llm_model, deps = local.llm_model, local.deps
+
+    async def before_answer() -> AnswerCoreInput:
+        try:
+            core_input = await _prepare_chat_remote(
+                owner, local, req.messages, splunk_context=req.splunk_context,
+                product=req.product, version=req.version, temperature=req.temperature,
+                reasoning_effort=effort, images=req.images,
+                research_mode=bool(req.research_mode), tool_research=tool_research,
+                on_step=steps,
+            )
+            steps.close()
+            owner.query_class = core_input.query_kind or "unknown"
+            owner.hits = len(core_input.hits or [])
+            if tool_research:
+                # Step 0 is skipped when no time is left before the answer reserve, and
+                # bounded by it otherwise.
+                await _attach_zos_observation(
+                    owner, core_input, core_input.query,
+                    step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
+                )
+                await _attach_tool_research(owner, core_input, deps, on_step=steps)
+                # A manuals search of the stage may have added hits and retrieval time.
+                owner.hits = len(core_input.hits or [])
+            else:
+                await _attach_zos_observation(
+                    owner, core_input, core_input.query, on_step=steps
+                )
+            return core_input
+        finally:
+            frames.put_nowait(_WORK_ENDED)
+
+    work = asyncio.ensure_future(before_answer())
+    failure: AppError | None = None
+    core_input: AnswerCoreInput
+    try:
+        while True:
+            budget = owner.remaining()
+            try:
+                if budget is None:
+                    item = await frames.get()
+                else:
+                    async with asyncio.timeout(budget) as scope:
+                        item = await frames.get()
+            except TimeoutError:
+                if budget is None or not scope.expired():
+                    raise
+                # The work ends first: no step may start after the terminal frame, and the
+                # frame's delivery window opens only once it is ready to be sent.
+                await _stop_work(work)
+                # A leg that failed while it was being stopped is the turn's failure, as it
+                # was the HTTP error's: one failure in the frame and in the record.
+                failed = work.exception() if work.done() and not work.cancelled() else None
+                failure = failed if isinstance(failed, AppError) else _deadline_error(owner)
+                owner.deadline_failed()
+                break
+            if item is _WORK_ENDED:
+                break
+            yield item
+        if failure is None:
+            try:
+                core_input = work.result()
+            except AppError as exc:
+                failure = exc
+            except (Exception, asyncio.CancelledError) as exc:
+                # A cancellation here is a leg's own: only `_stop_work` cancels the work, and a
+                # client that left cancels this generator at a wait, not at a finished task.
+                if isinstance(exc, asyncio.CancelledError) and _being_cancelled():
+                    raise
+                # The fixed-text boundary of the stream. As before the headers: the trace stays in the server log, the span is marked,
+                # the outcome is `internal`, and the client gets the fixed envelope's text.
+                _span_error(owner.span, exc)
+                log.error(json_log(request_id, "unhandled", error=error_type(exc)), exc_info=exc)
+                _record_handler_error(request, "internal")
+                failure = AppError(500, "internal", "internal error")
+    finally:
+        await _stop_work(work)
+    if failure is not None:
+        owner.stream_terminal = True
+        _record_in_stream_error(owner, failure)
+        yield format_openai_error(failure.code, failure.message)
+        yield format_openai_done()
+        return
+
+    steps("answering", "started")
+    while not frames.empty():
+        item = frames.get_nowait()
+        if item is not _WORK_ENDED:
+            yield item
+    kind, timings = core_input.query_kind or "unknown", core_input.timings or {}
+    images = core_input.images
+    answer = _stream_answer_core(
+        core_input,
+        deps,
+        owner,
+        endpoint="chat",
+        action="chat_stream",
+        kind=kind,
+        hit_count=len(core_input.hits or []),
+        token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
+        final_frames=lambda output: _chat_final_frames(
+            owner, chat_id, kind, timings, llm_model, output, images
+        ),
+        error_frames=lambda code, message: (
+            format_openai_error(code, message), format_openai_done()
+        ),
+    )
+    try:
+        async for frame in answer:
+            yield frame
+    finally:
+        await answer.aclose()
+
+
 async def _chat_response(req, response, owner):
     root_span = owner.span
     request_id = owner.request.state.request_id
@@ -3024,8 +3294,19 @@ async def _chat_response(req, response, owner):
     if tool_research and settings.tool_research_deadline_s > 0:
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
         owner.rebound(settings.tool_research_deadline_s)
-    core_input, deps, llm_model = await prepare_chat_core(
+    local = await _prepare_chat_local(owner, req.messages, req.splunk_context)
+    if req.stream:
+        if not req.images:
+            _require_embed_legs(owner, local, req.splunk_context)
+        # The response starts here, before anything that waits on the model, the embedder,
+        # Qdrant or the z/OS bridge (ADR-0017 D6): that work runs inside the stream.
+        return _chat_stream_first(req, owner, effort, local, tool_research=tool_research)
+    # A buffered answer is one JSON document with a real status (never a tool-research turn:
+    # `tool_research_stream_only`).
+    deps, llm_model = local.deps, local.llm_model
+    core_input = await _prepare_chat_remote(
         owner,
+        local,
         req.messages,
         splunk_context=req.splunk_context,
         product=req.product,
@@ -3034,67 +3315,27 @@ async def _chat_response(req, response, owner):
         reasoning_effort=effort,
         images=req.images,
         research_mode=bool(req.research_mode),
-        tool_research=tool_research,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
-    is_stream = req.stream
     images = core_input.images
-    stage_progress = ()
-    if tool_research:
-        stage_progress = await _tool_research_stage(owner, core_input, deps)
-        # A manuals search of the stage may have added hits and retrieval time.
-        hits, timings = core_input.hits, core_input.timings
-    else:
-        await _attach_zos_observation(owner, core_input, core_input.query)
+    await _attach_zos_observation(owner, core_input, core_input.query)
 
-    if not is_stream:
-        if any(not math.isfinite(h.score) for h in hits):
-            # Strict JSON: a NaN/Infinity score would 500 in the encoder.
-            raise AppError(502, "upstream_error", "retrieval failed")
-        output = await _execute_core_or_raise(
-            core_input, deps, owner, "chat", "chat_answer", kind, len(hits)
-        )
+    if any(not math.isfinite(h.score) for h in hits):
+        # Strict JSON: a NaN/Infinity score would 500 in the encoder.
+        raise AppError(502, "upstream_error", "retrieval failed")
+    output = await _execute_core_or_raise(
+        core_input, deps, owner, "chat", "chat_answer", kind, len(hits)
+    )
 
-        _alert_finish_reason_non_stop(request_id, output.finish_reason)
+    _alert_finish_reason_non_stop(request_id, output.finish_reason)
 
-        if not output.hits:
-            _record_no_hits(owner, "chat", kind, output)
-            with use_span(root_span, end_on_exit=False):
-                root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
-                log.info(json_log(request_id, "chat", query_kind=kind, hits=0))
-            _record_feedback(owner.request, "chat", output, _with_image_fields(
-                _output_log_fields(output, kind, timings, started, stream=False), images))
-            return _chat_json(images, ChatCompletionsResponse(
-                id=f"chatcmpl-{request_id}",
-                created=int(time.time()),
-                model=llm_model,
-                choices=[
-                    ChatCompletionChoice(
-                        index=0,
-                        message=ChatMessageResponse(role="assistant", content=output.answer),
-                        finish_reason="stop",
-                    )
-                ],
-                usage=TokenUsage(),
-                hits=[],
-                **_answer_metadata(output),
-            ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
-
-        content = output.answer
-        # parse_answer moves script fences into `script`; buffered chat clients read only content,
-        # so the script returns as one language-tagged fence. Streams keep raw deltas.
-        if output.script is not None:
-            content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
-        if output.citations:
-            content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
-
+    if not output.hits:
+        _record_no_hits(owner, "chat", kind, output)
         with use_span(root_span, end_on_exit=False):
-            fields = _with_image_fields(
-                _output_log_fields(output, kind, timings, started, stream=False), images)
-            log.info(json_log(request_id, "chat", **fields))
-            _record_feedback(owner.request, "chat", output, fields)
-        _record_answered(owner, "chat", kind, output, llm_model)
-
+            root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
+            log.info(json_log(request_id, "chat", query_kind=kind, hits=0))
+        _record_feedback(owner.request, "chat", output, _with_image_fields(
+            _output_log_fields(output, kind, timings, started, stream=False), images))
         return _chat_json(images, ChatCompletionsResponse(
             id=f"chatcmpl-{request_id}",
             created=int(time.time()),
@@ -3102,54 +3343,44 @@ async def _chat_response(req, response, owner):
             choices=[
                 ChatCompletionChoice(
                     index=0,
-                    message=ChatMessageResponse(role="assistant", content=content),
-                    finish_reason=output.finish_reason,
+                    message=ChatMessageResponse(role="assistant", content=output.answer),
+                    finish_reason="stop",
                 )
             ],
-            usage=output.usage,
-            hits=output.hits,
+            usage=TokenUsage(),
+            hits=[],
             **_answer_metadata(output),
         ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
-    chat_id = f"chatcmpl-{request_id}"
-    # The opted-in operations: a tool-research stream, by its mode alone (ADR-0017 D6, "on mode
-    # requests only"), and a research-mode stream while the switch is on. Their stages ran
-    # before the headers, so each step is stated as done; the answer call is next.
-    if tool_research:
-        steps = ("search", *stage_progress, "answering")
-    elif settings.chat_stream_progress_enabled and req.research_mode is True:
-        steps = ("search", "planning", "answering")
-    else:
-        steps = ()
-    progress = bool(steps)
-    opening = tuple(
-        format_openai_progress(
-            chat_id, llm_model, number, step, "started" if step == "answering" else "done"
-        )
-        for number, step in enumerate(steps, start=1)
-    )
-    return owner.stream(
-        _stream_answer_core(
-            core_input,
-            deps,
-            owner,
-            opening_frames=opening,
-            endpoint="chat",
-            action="chat_stream",
-            kind=kind,
-            hit_count=len(hits),
-            token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
-            final_frames=lambda output: _chat_final_frames(
-                owner, chat_id, kind, timings, llm_model, output, images
-            ),
-            error_frames=lambda code, message: (
-                format_openai_error(code, message), format_openai_done()
-            ),
-        ),
-        query_class=kind,
-        hits=len(hits),
-        progress=progress,
-        media_type="text/event-stream",
-    )
+    content = output.answer
+    # parse_answer moves script fences into `script`; buffered chat clients read only content,
+    # so the script returns as one language-tagged fence. Streams keep raw deltas.
+    if output.script is not None:
+        content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
+    if output.citations:
+        content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
+
+    with use_span(root_span, end_on_exit=False):
+        fields = _with_image_fields(
+            _output_log_fields(output, kind, timings, started, stream=False), images)
+        log.info(json_log(request_id, "chat", **fields))
+        _record_feedback(owner.request, "chat", output, fields)
+    _record_answered(owner, "chat", kind, output, llm_model)
+
+    return _chat_json(images, ChatCompletionsResponse(
+        id=f"chatcmpl-{request_id}",
+        created=int(time.time()),
+        model=llm_model,
+        choices=[
+            ChatCompletionChoice(
+                index=0,
+                message=ChatMessageResponse(role="assistant", content=content),
+                finish_reason=output.finish_reason,
+            )
+        ],
+        usage=output.usage,
+        hits=output.hits,
+        **_answer_metadata(output),
+    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
 

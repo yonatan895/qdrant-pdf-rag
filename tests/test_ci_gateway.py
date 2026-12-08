@@ -811,6 +811,67 @@ def test_rerank_rehearsal_step_runs_only_in_its_lane_behind_the_egress_gate():
     assert names.index(steps[0]["name"]) > names.index("Close the network boundary (block public egress, prove it)")
 
 
+def test_gap_rehearsal_is_one_non_gating_lane_whose_steps_no_other_lane_runs():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/e2e.yml").read_text())
+    job = workflow["jobs"]["kind-live-rehearsal"]
+    assert job["strategy"]["matrix"]["lane"].count("gap-rehearsal") == 1
+    # Only that lane may fail without failing the workflow, until a green run is recorded.
+    assert job["continue-on-error"] == "${{ matrix.lane == 'gap-rehearsal' }}"
+
+    def of_lane(step):
+        text = json.dumps(step)
+        return any(mark in text for mark in ("gap_rehearsal.sh", "gap-rehearsal", "gap-factory-inputs", "gap-python"))
+
+    steps = [s for s in job["steps"] if of_lane(s)]
+    assert [s.get("if") for s in steps] == ["matrix.lane == 'gap-rehearsal'"] * 7 + [
+        "always() && matrix.lane == 'gap-rehearsal'"]
+    python, wheelhouse, bm25, base_images, prepare, rehearse, differential, evidence = steps
+    names = [s.get("name") for s in job["steps"]]
+    boundary = names.index("Close the network boundary (block public egress, prove it)")
+    pipeline = names.index("airgap-pipeline LIVE (deploy, ingest, smoke; registry pre-loaded)")
+    order = [job["steps"].index(s) for s in steps]
+    # What the factory build fetches arrives before the boundary; the release steps follow the
+    # installed release's own pipeline.
+    assert order == sorted(order) and order[3] < boundary < pipeline < order[4]
+    assert base_images["run"].count("docker pull") == 1 and "images/Containerfile.$role" in base_images["run"]
+    for role in ("agent", "ingest"):
+        froms = [line.split()[1] for line in (ROOT / f"images/Containerfile.{role}").read_text().splitlines()
+                 if line.startswith("FROM ")]
+        assert len(froms) == 1 and "@sha256:" in froms[0], role
+
+    # The release steps run behind the boundary; the factory build is no operator step and
+    # reaches the docker daemon, which the gate cannot see, so it is not passed off as gated.
+    gate = "sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}"
+    assert (prepare["shell"], rehearse["shell"]) == (gate, gate) and "shell" not in differential
+    lane = "sh gapbox/qdrant-pdf-rag/scripts/ci/gap_rehearsal.sh"
+    state = '"$RUNNER_TEMP/gap-rehearsal"'
+    assert " ".join(prepare["run"].replace("\\\n", " ").split()).endswith(
+        f'{lane} prepare gapbox/qdrant-pdf-rag "gapbox/qdrant-pdf-rag-${{SHA}}.tar" {state}')
+    assert " ".join(rehearse["run"].replace("\\\n", " ").split()).endswith(
+        f'{lane} rehearse gapbox/qdrant-pdf-rag {state} "${{NS}}-gap"')
+    assert " ".join(differential["run"].replace("\\\n", " ").split()).endswith(
+        f'{lane} differential {state} gap-factory-inputs "$GAP_PYTHON"')
+    # No step declares the rehearsal for the script: the script declares it after its control.
+    for step in steps:
+        assert "GAP_REHEARSAL_" not in json.dumps(step) and "GAP_PROMOTE_IDENTITY" not in json.dumps(step)
+
+    # The build inputs are the images job's, and its interpreter stays off the other steps' PATH.
+    images = workflow["jobs"]["images"]["steps"]
+    factory_python = next(s for s in images if "setup-python" in s.get("uses", ""))
+    assert (python["uses"], python["with"]["python-version"]) == (
+        factory_python["uses"], factory_python["with"]["python-version"])
+    assert python["with"]["update-environment"] is False and python["id"] == "gap-python"
+    assert differential["env"] == {"GAP_PYTHON": "${{ steps.gap-python.outputs.python-path }}"}
+    for step, kind in ((wheelhouse, "wheelhouse"), (bm25, "bm25-weights")):
+        source = next(s for s in images if s.get("with", {}).get("path") == f"bundles/{kind}")
+        assert (step["uses"], step["with"]["name"]) == (source["uses"], source["with"]["name"])
+        assert step["with"]["path"] == f"gap-factory-inputs/{kind}"
+
+    # Only the evidence directory is retained: the key and the Secret copies are elsewhere.
+    assert evidence["run"].split("\n")[1].strip() == (
+        'cp -r "$RUNNER_TEMP/gap-rehearsal/evidence/." diagnostics/gap-rehearsal/ 2>/dev/null || true')
+
+
 def test_test_gateway_serves_the_rerank_stand_in_on_both_wire_legs():
     documents = list(yaml.safe_load_all((ROOT / "scripts/ci/test-gateway.yaml").read_text()))
     config = yaml.safe_load(next(d for d in documents if d["kind"] == "ConfigMap")["data"]["config.yaml"])

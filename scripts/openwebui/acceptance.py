@@ -54,6 +54,7 @@ ZOS_CHAT = os.path.join(HERE, "zos_chat.py")
 ZOS_CLIENT = "pod/zos-read-client"
 # kind-zos.yaml's read-only mount of Secret rag-zos-pipe in the client pod (the Pipe's secret).
 ZOS_PIPE_SECRET_FILE = "/etc/mainframe-rag/zos-pipe/pipe-secret"
+STREAM_PROBE = os.path.join(HERE, "stream_probe.py")
 # Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
 ZOS_AUTH_CODE = (
     "import json, os, urllib.error, urllib.request\n"
@@ -801,10 +802,102 @@ class Acceptance:
         return checks.overall(self.verdicts)
 
 
+    # -------------------------------------------------------------- stream-first turns, paced
+    def stream_probe(self, mode: str, question: str, tag: str = "") -> dict:
+        """One stream_probe.py turn in the client pod, straight to the agent as the docs Pipe
+        calls it: the timeline of the stream on the client's side of the socket. The kubectl
+        wait covers the agent's deadline, which ends a turn that hangs with its own frame."""
+        args = json.dumps({"question": question, "mode": mode, "tag": tag, "secret_file": ZOS_PIPE_SECRET_FILE})
+        proc = kc("exec", "-i", ZOS_CLIENT, "--", "python3", "-", args, stdin=read_bytes(STREAM_PROBE), timeout=360)
+        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("STREAM_PROBE "):
+                try:
+                    return json.loads(line.removeprefix("STREAM_PROBE "))
+                except ValueError:
+                    break
+        return {"error": f"no result line (rc {proc.returncode})"}
+
+    def tool_research_on(self) -> checks.Verdict:
+        agents = current_pods("rag-agent", "app=rag-agent")
+        return checks.check_tool_research_on(
+            json.loads(kc_out("get", "deploy", "rag-agent", "-o", "json")),
+            json.loads(kc_out("get", "deploy", "rag-openwebui", "-o", "json")),
+            [checks.catalogue_line(logs_of(pod)) for pod in agents],
+            [m.get("id") for m in self.models("docs-user")])
+
+    def paced_tools(self) -> bool:
+        """After acceptance.sh operator tools-prepare, the operator keys and airgap:deploy (tool
+        research on as docs/deploy.md tells a site, the bridge in mock mode): the slow model
+        again, for a tool-research turn through Open WebUI and straight to the agent, and for
+        an ordinary and a research-mode turn straight to the agent, all at once, so the phase
+        takes one answer's time. Then the turn whose model-written search the stand-in fails,
+        both ways."""
+        state = mock_health()
+        deadline_s = agent_deadline_s()
+        config, planner = checks.check_paced_config(state, deadline_s), checks.check_paced_planner(state, deadline_s)
+        self.add(config)
+        self.add(planner)
+        if not (config.ok and planner.ok):
+            return False
+        ttft_s, stream_s, plan_s = config.detail["ttft_s"], config.detail["stream_s"], planner.detail["plan_s"]
+        if not self.s.login("docs-user").get("signed_in"):
+            raise RuntimeError("docs-user sign-in failed")
+        switched = self.tool_research_on()
+        self.add(switched)
+        if not switched.ok:
+            return False
+        model = client.TOOL_RESEARCH_MODEL[0]
+        marker, fault = state["paced_marker"], state["paced_fault_marker"]
+        plain = f"{QUESTION} {marker}"
+        reading = f"{QUESTION[:-1]} and compare it with {ZOS_TARGET}. {marker}"
+        good_tag, failed_tag = secrets.token_hex(32), secrets.token_hex(32)
+        watched: dict = {}
+        runs = {
+            "agent-ordinary": lambda: self.stream_probe("ordinary", plain),
+            "agent-research": lambda: self.stream_probe("research", plain),
+            "agent-tool": lambda: self.stream_probe("tool", reading, good_tag),
+            "owui-tool": lambda: self.s.chat("docs-user", model, reading, watch=watched,
+                                             session_id="paced-" + secrets.token_hex(8)),
+        }
+        with ThreadPoolExecutor(len(runs)) as pool:
+            futures = {name: pool.submit(run) for name, run in runs.items()}
+        turns: dict[str, dict] = {}
+        for name, future in futures.items():
+            try:
+                turns[name] = future.result()
+            except Exception as exc:  # noqa: BLE001 - the class only, never the text
+                self.add(checks.Verdict(f"paced-{name}", False, {"error": type(exc).__name__}))
+        # The stage's end is the corpus's: the direct turn's final frame says which steps it took.
+        tool_kinds = checks.tool_turn_steps(turns.get("agent-tool", {}))
+        for name, mode, kinds in (("agent-ordinary", "ordinary", None), ("agent-research", "research", None),
+                                  ("agent-tool", "tool", tool_kinds)):
+            if name in turns:
+                turn = turns[name]
+                self.add(checks.check_stream_start(name, turn))
+                self.add(checks.check_stream_silence(name, turn, ttft_s))
+                self.add(checks.check_stream_steps(name, turn, kinds, plan_s if mode != "ordinary" and kinds else 0.0))
+                self.add(checks.check_stream_answer(name, turn, stream_s, mode))
+                if mode == "tool":
+                    self.add(checks.check_stream_calls(name, turn))
+        if "owui-tool" in turns:
+            either = (tool_kinds, *(k for k in checks.TOOL_STEPS_BY_STOP.values() if k != tool_kinds))
+            self.add(checks.check_owui_steps(turns["owui-tool"], watched.get("polls"), either, ttft_s, stream_s))
+        # After the answers: a failed turn among them would free a slot early and prove less.
+        failing = f"{reading} {fault}"
+        self.add(checks.check_stream_failed("agent-tool", self.stream_probe("tool", failing, failed_tag)))
+        watched = {}
+        failed = self.s.chat("docs-user", model, failing, watch=watched, session_id="paced-" + secrets.token_hex(8))
+        self.add(checks.check_owui_failed(failed, watched.get("polls"), watched.get("content_sha256")))
+        logs = "\n".join(logs_of(pod) for pod in current_pods("rag-agent", "app=rag-agent"))
+        self.add(checks.check_search_audit(logs, good_tag, failed_tag))
+        return checks.overall(self.verdicts)
+
+
 def main(argv: list[str]) -> int:
     run = Acceptance(argv[0])
     phases = {"checks": run.run, "first-pass": run.first_pass, "record": run.record,
               "rollback-off": run.rollback_off, "rollback-on": run.rollback_on, "paced": run.paced,
+              "paced-tools": run.paced_tools,
               "copy-later": run.copy_later, "restored": run.restored,
               "team-tools": run.team_tools, "zos-read": run.zos_read}
     phase = argv[1] if len(argv) > 1 else "checks"

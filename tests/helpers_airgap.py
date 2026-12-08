@@ -103,7 +103,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     if "common.sh" in scripts:
         # resolve_observability evaluates the values mapper's decisions;
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
-        scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py"]
+        scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py", "tunables.py"]
     if "pack.sh" in scripts:
         scripts = [*scripts, "reference_docs.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):
@@ -383,6 +383,40 @@ def write_signed_manifest(dist: Path, content: str, *, origin: str | None = "ups
     (dist / "SHA256SUMS").write_text(f"{sha256_bytes(content.encode())}  MANIFEST.txt\n")
     (dist / "sneakernet-signing.pub").unlink(missing_ok=True)
     sign_sums(dist, key)
+
+
+
+def operator_lane_tool_env(state: Path, base: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """(airgap.env text, the site-env values) of the Open WebUI operator lane as its closing
+    tool-research step leaves the file: the example, BASE (the lane's edited keys), the
+    lane's model lines from the workflow, then what `acceptance.sh operator site-env` and
+    `tools-env` print with the lane's state directory STATE. The lane's `prepare` writes
+    the IdP CA the site lines name; here it is any certificate that loads. The gateway CA
+    ConfigMap line is left out: the stub clusters hold none, and the lane's earlier deploys
+    read the real one."""
+    lane = {"KIND_NAME": "gapbox", "APP_NS": base["NAMESPACE"], "OWUI_STATE": str(state),
+            "KUBECTL": str(state / "no-kubectl")}
+    printed = [
+        subprocess.run(["sh", str(REPO / "scripts/openwebui/acceptance.sh"), "operator", name], check=True,
+                       capture_output=True, text=True, env={**os.environ, **lane}).stdout
+        for name in ("site-env", "tools-env")
+    ]
+    workflow = (REPO / ".github/workflows/e2e.yml").read_text()
+    models = re.search(r"\n +else\n +cat >> airgap\.env <<'EOF'\n(.*?)\n +EOF\n", workflow, re.DOTALL)
+    assert models, "the lane's model lines moved"
+    site = dict(line.split("=", 1) for line in printed[0].splitlines())
+    ca_file = Path(site["OPENWEBUI_IDP_CA_FILE"])
+    assert ca_file == state / "pki" / "ca.crt"
+    ca_file.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lane-idp-ca",
+                    "-keyout", str(state / "pki" / "ca.key"), "-out", str(ca_file)], check=True, capture_output=True)
+    text = (
+        (REPO / "airgap.env.example").read_text()
+        + "".join(f"{key}={value}\n" for key, value in base.items())
+        + "".join(line.strip() + "\n" for line in models.group(1).splitlines() if "GATEWAY_CA_CONFIGMAP" not in line)
+        + "".join(printed)
+    )
+    return text, site
 
 
 def connected_checkout(env: dict, explicit=()) -> dict:

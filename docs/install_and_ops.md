@@ -30,7 +30,7 @@ Mainframe RAG is a citation-first retrieval-augmented generation engine designed
 ```
 
 ### Key Operational Rules
-- **Air-Gap Image Factory:** The air-gap environment never builds images. Connected `main` builds container images with baked wheelhouses and BM25 weights, tagging them with the full 40-character Git SHA.
+- **Air-Gap Image Factory:** The air-gap environment never builds images. Connected `main` builds container images with the locked wheels installed and BM25 weights baked in, tagging them with the full 40-character Git SHA.
 - **Data Storage:** Qdrant persistent volumes **must** use RWO block storage (NFS-looking `STORAGE_CLASS` values are refused; the snapshot storage class falls back to it but is refused separately when NFS-looking).
 - **Inference Separation:** The platform team owns the model servers and gateway. Agent and ingest consume its authenticated HTTP endpoints; this product does not deploy that tier.
 
@@ -846,7 +846,7 @@ contract (details: `docs/deploy.md`).
 > **Connected-host follow-up before an air-gap cut:** a `requirements.lock.txt`
 > bump (e.g. the `jinja2` + `python-multipart` pins the console needs) requires
 > `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25` plus a connected image rebuild/push and a
-> fresh pack — air-gap images install only from the baked wheelhouse.
+> fresh pack — air-gap images install only from that wheelhouse, at build time.
 
 ### 4.4.3 Answer-feedback service (optional, default off, ADR-0005)
 
@@ -951,8 +951,8 @@ tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, which needs
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals, and
-`manuals_search`, which the agent's start-up rule leaves no room for at the
-shipped numbers. Validate and deploy refuse a tool without the mode, a name
+`manuals_search`, the agent's own search of the manuals, which needs z/OS
+reads on as well. Validate and deploy refuse a tool without the mode, a name
 outside the catalogue, any tool without z/OS reads (the Pipe's secret and audit
 tag are the z/OS read's), and a selection the
 agent would not start with. Unset, nothing changes. The
