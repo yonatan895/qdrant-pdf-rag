@@ -678,6 +678,15 @@ def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], 
     )
 
 
+def embedded_texts(settings: Settings | None, query: str) -> list[str]:
+    """The texts one search of `query` hands its embedder, in order (`async_search`'s
+    `eff_legs`, pinned equal by test): each split path, or the query itself, acronym-expanded.
+    No model call."""
+    sub_queries, split_mode = _split_paths_for(settings, query)
+    paths = [query] if split_mode == "single" else sub_queries
+    return [_effective_query(settings, path) for path in paths]
+
+
 def _prefetch_limit_for(settings: Settings | None, rerank_active: bool) -> int:
     return settings.rerank_candidates if (settings and rerank_active) else PREFETCH_LIMIT
 

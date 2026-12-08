@@ -953,9 +953,11 @@ def supplied_evidence_max_chars(hit_limit: int) -> int:
 
 
 def _projection_hit_count(settings: Settings, offered: int) -> int:
-    """`answer_hit_limit`, or with expansion/research mode the larger count offered to packing,
-    so appended hits the prompt carried are not clipped from the response."""
-    if settings.answer_expand_enabled or settings.research_mode_enabled:
+    """`answer_hit_limit`, or the larger count offered to packing while a stage that appends
+    hits is on (neighbour expansion, research mode, tool research: one rule for the three), so
+    appended hits the prompt carried are not clipped from the response."""
+    if (settings.answer_expand_enabled or settings.research_mode_enabled
+            or settings.tool_research_enabled):
         return max(settings.answer_hit_limit, offered)
     return settings.answer_hit_limit
 

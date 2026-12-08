@@ -951,8 +951,8 @@ tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, which needs
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals, and
-`manuals_search`, which the agent's start-up rule leaves no room for at the
-shipped numbers. Validate and deploy refuse a tool without the mode, a name
+`manuals_search`, the agent's own search of the manuals, which needs z/OS
+reads on as well. Validate and deploy refuse a tool without the mode, a name
 outside the catalogue, any tool without z/OS reads (the Pipe's secret and audit
 tag are the z/OS read's), and a selection the
 agent would not start with. Unset, nothing changes. The

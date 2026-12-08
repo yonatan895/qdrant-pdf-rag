@@ -18,6 +18,7 @@ from tests.helpers_airgap import (
     copy_chart,
     install_rendering_helm,
     make_bin_tree,
+    operator_lane_tool_env,
     retired_keys_listed,
     run_sh,
     symlink_tools,
@@ -2771,6 +2772,35 @@ def test_validate_reports_tool_research_only_while_on(tree):
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
 
 
+def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states_both_tools(tree, tmp_path_factory):
+    """The Open WebUI operator lane's airgap.env as its closing step leaves it, read from the
+    file: validate accepts it and its summary has the line the lane then looks for in the
+    validate log (the workflow's own pattern), with both tools."""
+    _openwebui_tree(tree)
+    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp"}
+    stub = ZOS_KUBECTL
+    for fixture, lane in names.items():
+        stub = stub.replace(f"get secret {fixture}", f"get secret {lane}")
+    write_stub(tree / "bin" / "kubectl", stub)
+    text, _site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
+        "INTERNAL_REGISTRY": "reg.internal:5000", "NAMESPACE": "mainframe-rag", "STORAGE_CLASS": "standard",
+        "IMAGE_SHA": IMAGE_SHA, "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci",
+        "DENSE_DIM": "1024", "CORPUS_PVC": "corpus"})
+    for line in (f"ZOS_READ_SECRET={names['zos-read']}", f"ZOS_BRIDGE_TOKEN_SECRET={names['zos-bridge']}",
+                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}"):
+        assert f"\n{line}\n" in text, line
+    env_file = tree / "lane-airgap.env"
+    env_file.write_text(text)
+    r = _run(tree, {"AIRGAP_ENV": str(env_file), "OPENWEBUI_ENABLED": None, "EMBED_MODEL": None, "DENSE_DIM": None,
+                    "EMBED_MODEL_REVISION": None, "EMBED_BASE_URL": None,
+                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode())})
+    assert r.returncode == 0, r.stderr
+    assert "z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
+    workflow = (REPO / ".github/workflows/e2e.yml").read_text()
+    looked_for = re.search(r"grep -qE '([^']+)' \"\$OWUI_STATE/logs/validate-tools\.log\"", workflow)
+    assert looked_for and re.search(looked_for.group(1), r.stdout), "the lane's pattern is validate's summary line"
+
+
 @pytest.mark.parametrize(("env", "message"), [
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
@@ -2795,28 +2825,101 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     assert "Tool research:" not in r.stdout
 
 
-@pytest.mark.parametrize(("env", "needed"), [
-    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "120"}, 267),
-    ({"REQUEST_DEADLINE_S": "0"}, 267),
-    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+_TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
+                   "its stage budget (20 s) plus its answer reserve (232 s) is strictly below the request deadline "
+                   "(ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+                   "TOOL_RESEARCH_ENABLED=false")
+
+
+@pytest.mark.parametrize("env", [
+    {"REQUEST_DEADLINE_S": "240"}, {"REQUEST_DEADLINE_S": "252"}, {"REQUEST_DEADLINE_S": "120"},
+    {"REQUEST_DEADLINE_S": "0"},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+    {"REQUEST_DEADLINE_S": "240", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"},
+    {"REQUEST_DEADLINE_S": "0", "TOOL_RESEARCH_TOOLS": "manuals_search", "RERANK_ENABLED": "true"},
 ])
-def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env, needed):
-    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget,
-    the largest listed tool timeout and its answer reserve fit strictly below the request
-    deadline. validate says so, naming the keys, instead of a rollout that never completes."""
+def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env):
+    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget
+    and its answer reserve fit strictly below the request deadline, whatever tools are listed.
+    validate says so, naming the keys, instead of a rollout that never completes."""
     r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode != 0
-    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert _TOOLS_START_UP in r.stderr
     assert "Tool research:" not in r.stdout
     for secret in (ZOS_GOOD_TOKEN, ZOS_GOOD_PIPE, "zos-pipe", "zos-audit"):
         assert secret not in r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("env", [
-    {}, {"REQUEST_DEADLINE_S": "268"}, {"REQUEST_DEADLINE_S": "299"},
-    {"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""},
+@pytest.mark.parametrize(("env", "tools"), [
+    ({}, "dataset_read"), ({"REQUEST_DEADLINE_S": "268"}, "dataset_read"),
+    ({"REQUEST_DEADLINE_S": "299"}, "dataset_read"), ({"REQUEST_DEADLINE_S": "267"}, "dataset_read"),
+    ({"REQUEST_DEADLINE_S": "253"}, "dataset_read"),
+    ({"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""}, "none"),
+    # The manuals search starts at the same deadlines, alone or beside the read.
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search"}, "manuals_search"),
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "253"}, "manuals_search"),
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "299", "RERANK_ENABLED": "true"},
+     "manuals_search"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, "dataset_read,manuals_search"),
 ])
-def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env):
+def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, tools):
     r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode == 0, r.stderr
-    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools " in r.stdout
+    assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout
+
+
+@pytest.mark.parametrize(("env", "needed", "stage", "overrun"), [
+    ({"REQUEST_DEADLINE_S": "120"}, 120, 30, 90),
+    ({"REQUEST_DEADLINE_S": "0"}, 120, 30, 90),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "150"}, 210, 120, 90),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "210"}, 210, 120, 90),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "215", "RERANK_ENABLED": "true"}, 215, 120, 95),
+])
+def test_validate_refuses_a_research_stage_budget_the_agent_would_not_start_with(tree, env, needed, stage, overrun):
+    """ADR-0013 D4: with research mode on the agent refuses to start unless its stage budget
+    plus the timeouts of one search is strictly below the request deadline. validate says so
+    with the seconds in effect, instead of a rollout whose pods exit at start-up."""
+    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})
+    assert r.returncode != 0
+    assert (f"FAIL: RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start "
+            f"unless its research stage budget ({stage} s) plus the timeouts of one search ({overrun} s) is strictly "
+            "below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set "
+            "REQUEST_DEADLINE_S, or set RESEARCH_MODE_ENABLED=false\n") in r.stderr
+    assert "ite tunables" not in r.stdout
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"REQUEST_DEADLINE_S": "121"}, {"RESEARCH_STAGE_BUDGET_S": "120"},
+    {"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "211"},
+    {"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "216", "RERANK_ENABLED": "true"},
+    # Off, the agent starts whatever the numbers are, and so does validate.
+    {"RESEARCH_MODE_ENABLED": "false", "RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "100"},
+])
+def test_validate_accepts_a_research_stage_budget_the_agent_starts_with(tree, env):
+    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})
+    assert r.returncode == 0, r.stderr
+
+
+def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
+    """One block from the registry (scripts/airgap/tunables.py): the set keys as KEY=value,
+    then the measured ones away from their default. A refused value is printed nowhere."""
+    from scripts.airgap import tunables
+
+    chosen = {}
+    for klass in tunables.CLASSES:
+        entry = next(item for item in tunables.TUNABLES if item.klass == klass and item.kind == "int")
+        chosen[entry.name] = str(entry.minimum if entry.default != entry.minimum else entry.maximum)
+    block = tunables.describe(chosen)
+    assert len(block) == 2
+    plain = _run(tree)
+    assert plain.returncode == 0, plain.stderr
+    assert "tunables" not in (plain.stdout + plain.stderr).lower()
+    r = _run(tree, chosen)
+    assert r.returncode == 0, r.stderr
+    shown = "".join(f"    {line}\n" for line in block)
+    assert r.stdout.count(shown) == 1 and len(r.stdout.splitlines()) == len(plain.stdout.splitlines()) + 2
+    entry = tunables.BY_NAME[next(iter(chosen))]
+    bad = _run(tree, {**chosen, entry.name: "zz-supplied-zz"})
+    assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
+    assert "zz-supplied-zz" not in bad.stdout + bad.stderr and "ite tunables" not in bad.stdout

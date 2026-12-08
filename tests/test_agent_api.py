@@ -221,9 +221,9 @@ def _answer_final(resp) -> dict:
 
 
 def _chat_final(resp) -> dict:
-    from tests.helpers_agent_local import chat_frames
+    from tests.helpers_agent_local import answer_frames
 
-    return next(choice for frame in chat_frames(resp.text)
+    return next(choice for frame in answer_frames(resp.text)
                 for choice in frame["choices"] if "hits" in choice)
 
 
@@ -1364,6 +1364,9 @@ def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path
     for p in parsed:
         if isinstance(p, dict) and "code" in p and p.get("type") == "error":
             assert p["message"] == "stream failed"
+        if isinstance(p, dict) and isinstance(p.get("error"), dict):
+            # A chat stream has started: what would be a 500 is its `internal` error frame.
+            assert p["error"]["code"] != "internal"
 
 
 def test_error_shape_is_structured(client, monkeypatch):
@@ -3196,9 +3199,9 @@ def test_shortened_message_is_reported_as_a_count_on_every_response(client, monk
         reported = next(e[1] for e in _parse_sse_events(resp.text) if e[0] == "final")[
             "message_omitted_chars"]
     else:
-        frames = [json.loads(line[5:]) for line in resp.text.splitlines()
-                  if line.startswith("data:") and line[5:].strip() != "[DONE]"]
-        reported = frames[-1]["choices"][0]["message_omitted_chars"]
+        from tests.helpers_agent_local import answer_frames
+
+        reported = answer_frames(resp.text)[-1]["choices"][0]["message_omitted_chars"]
     stated = re.search(r"\[\.\.\. (\d+) characters of the pasted message omitted",
                        seen[-1][-1].content)
     assert stated and reported == int(stated.group(1)) > 0

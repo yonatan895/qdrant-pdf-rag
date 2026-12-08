@@ -29,6 +29,7 @@ from tests.helpers_airgap import (
     install_rendering_helm,
     installed_workspace,
     make_bin_tree,
+    operator_lane_tool_env,
     release_anchor,
     release_identity,
     release_key,
@@ -4070,6 +4071,56 @@ def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
         assert value not in text and ZOS_PIPE_SECRET not in text
 
 
+def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_switches(tree, tmp_path_factory):
+    """The Open WebUI operator lane's airgap.env as its last step leaves it (the example, the
+    lane's model lines from the workflow, `acceptance.sh operator site-env`, then
+    `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
+    passes every guard of z/OS reads and tool research at the chart's request deadline and
+    renders the bridge with the lane's member, both tools and research mode. The agent's
+    own start-up rules accept the environment the pod is given."""
+    from mainframe_rag.config import Settings
+
+    root, _log = tree
+    text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
+        "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns", "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
+        "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci", "DENSE_DIM": "1024",
+        "CORPUS_PVC": "corpus"})
+    env_file = root / "airgap.env"
+    env_file.write_text(text)
+    set_openwebui_pin(root, GOOD_PIN)
+    env = {
+        "PATH": system_path(root / "bin"), "HELM_LOG": str(root / "helm-args.log"),
+        "SKOPEO_REGISTRY": str(root / "registry"), "PODS_FILE": str(root / "pods.json"),
+        "SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "AIRGAP_ENV": str(env_file),
+        "SERVICE_CA": SERVICE_CA, "OWUI_EXEC_STDIN": str(root / "exec-stdin.txt"),
+        "OWUI_ROUTE_LIVE_FILE": _write_json(tree, "owui-route.json", _owui_route(host=site["OPENWEBUI_HOST"])),
+        "OWUI_ADMIN_KEY_B64": b64(OWUI_ADMIN_KEY),
+        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
+    }
+    connected_checkout(env)
+    r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
+    assert r.returncode == 0, r.stderr
+    assert "==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
+    rendered = (root / "dist" / "agent-rendered.yaml").read_text()
+    for _api, kind, name in ZOS_OBJECTS:
+        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
+    agent = rendered_env(rendered, "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read,manuals_search")
+    assert agent["RESEARCH_MODE_ENABLED"] == "true" and agent["REQUEST_DEADLINE_S"] == "270"
+    assert "LANEZOS.NOTES(OPSNOTE)" in rendered and "docs Pipe installed" in r.stdout
+    _assert_token_never_shown(tree, r)
+    # The pod's environment through the agent's own Settings: every literal value as rendered,
+    # a stand-in for each Secret reference. Both modes together start at the chart's deadline.
+    given = {name.lower(): value if isinstance(value, str) else "S" * 44 for name, value in agent.items()}
+    settings = Settings(_env_file=None, **{name: value for name, value in given.items() if name in Settings.model_fields})
+    assert settings.tool_research_enabled and settings.research_mode_enabled and settings.zowe_mcp_enabled
+    assert settings.tool_research_tool_names() == ("dataset_read", "manuals_search")
+    assert settings.request_deadline_s == 270 and settings.tool_research_deadline_s == 0
+    with pytest.raises(ValueError, match="strictly below REQUEST_DEADLINE_S"):
+        Settings(_env_file=None, **{**{n: v for n, v in given.items() if n in Settings.model_fields},
+                                    "request_deadline_s": "252"})
+
+
 def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
     r = _owui_deploy(tree)
     assert r.returncode == 0, r.stderr
@@ -4504,24 +4555,111 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
                           "lists its tool-research entry only with a listed tool that its source registers") == 1
 
 
-@pytest.mark.parametrize(("env", "needed"), [
-    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "0"}, 267),
-    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+@pytest.mark.parametrize("env", [
+    {"REQUEST_DEADLINE_S": "240"}, {"REQUEST_DEADLINE_S": "252"}, {"REQUEST_DEADLINE_S": "0"},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+    {"REQUEST_DEADLINE_S": "240", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"},
 ])
-def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env, needed):
-    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget,
-    the largest listed tool timeout and its answer reserve fit strictly below the request
-    deadline. The deploy stops before the release, so no rollout waits for a pod that exits
-    and no Open WebUI pod gets the entry switch while the serving agent refuses the mode."""
+def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env):
+    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget
+    and its answer reserve fit strictly below the request deadline, whatever tools are listed.
+    The deploy stops before the release, so no rollout waits for a pod that exits and no Open
+    WebUI pod gets the entry switch while the serving agent refuses the mode."""
     r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode != 0
-    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
+            "its stage budget (20 s) plus its answer reserve (232 s) is strictly below the request deadline "
+            "(ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false") in r.stderr
     assert "upgrade" not in _helm_log(tree)
     assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
     _assert_token_never_shown(tree, r)
     # The next deploy inside the bound is accepted and both pods get the switch.
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="268")
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="253")
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
-    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "268"
+    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "253"
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+@pytest.mark.parametrize(("tools", "deadline"), [
+    ("manuals_search", None), ("manuals_search", "299"), ("dataset_read,manuals_search", None),
+    ("manuals_search,dataset_read", "253"),
+])
+def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree, tools, deadline):
+    """The manuals search is switched on with the two keys, alone or beside the read, at the
+    chart's request deadline or one the operator sets below the route timeout: the agent gets
+    the list and the deadline it starts with, and the Open WebUI pod gets the entry switch."""
+    env = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": tools}
+    if deadline is not None:
+        env["REQUEST_DEADLINE_S"] = deadline
+    r = _zos_deploy(tree, **env)
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; the docs Pipe "
+                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+    agent = _deployment_env(tree, "rag-agent", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
+    assert agent["REQUEST_DEADLINE_S"] == (deadline or "270")
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+def _two_site_tunables() -> tuple[dict[str, str], list[str], object]:
+    """(an operational and a measured tunable set away from their defaults, the block the
+    scripts print for them, the operational entry), from the registry."""
+    from scripts.airgap import tunables
+
+    chosen = {}
+    for klass in tunables.CLASSES:
+        entry = next(item for item in tunables.TUNABLES if item.klass == klass and item.kind == "int")
+        chosen[entry.name] = str(entry.minimum if entry.default != entry.minimum else entry.maximum)
+    block = tunables.describe(chosen)
+    assert len(block) == 2
+    return chosen, block, next(tunables.BY_NAME[name] for name in chosen)
+
+
+def test_deploy_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
+    """One block from the registry (scripts/airgap/tunables.py), printed only after the
+    mapper has accepted every value: the set keys, then the measured ones away from their
+    default. A refused value stops before any change and is printed nowhere."""
+    chosen, block, entry = _two_site_tunables()
+    bad = _run(tree, *{**chosen, entry.name: "zz-supplied-zz"}.items())
+    assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
+    assert "zz-supplied-zz" not in bad.stdout + bad.stderr and "ite tunables" not in bad.stdout
+    assert "upgrade" not in _helm_log(tree)
+    plain = _run(tree)
+    assert plain.returncode == 0, plain.stderr
+    assert "tunables" not in (plain.stdout + plain.stderr).lower()
+    assert "tunables" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    r = _run(tree, *chosen.items())
+    assert r.returncode == 0, r.stderr
+    shown = "".join(f"==> {line}\n" for line in block)
+    assert r.stdout.count(shown) == 1 and r.stdout.replace(shown, "") == plain.stdout
+    agent = rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent")
+    assert {name: agent[name] for name in chosen} == chosen
+    # The next ordinary deploy without the keys renders none of them.
+    off = _run(tree)
+    assert off.returncode == 0 and off.stdout == plain.stdout
+    assert not set(chosen) & set(rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent"))
+
+
+def test_a_research_stage_budget_the_agent_would_not_start_with_fails_before_any_mutation(tree):
+    """ADR-0013 D4: with research mode on the agent refuses to start unless its stage budget
+    plus the timeouts of one search is strictly below the request deadline. The deploy stops
+    before the release, so no rollout waits for a pod that exits; the next deploy inside the
+    bound is accepted and the pod gets the three values."""
+    keys = {"RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "120"}
+    r = _run(tree, *keys.items(), ("REQUEST_DEADLINE_S", "210"))
+    assert r.returncode != 0
+    assert ("FAIL: RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above 210: the agent refuses to start unless "
+            "its research stage budget (120 s) plus the timeouts of one search (90 s) is strictly below the request "
+            "deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+            "RESEARCH_MODE_ENABLED=false\n") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    r = _run(tree, *keys.items(), ("REQUEST_DEADLINE_S", "211"))
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    agent = rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent")
+    assert {name: agent[name] for name in (*keys, "REQUEST_DEADLINE_S")} == {**keys, "REQUEST_DEADLINE_S": "211"}

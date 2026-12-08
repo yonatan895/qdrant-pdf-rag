@@ -9,6 +9,12 @@ Owns the canonical key metadata for every operator key and generates/checks:
 - `TASK_OP_KEYS` and `TASK_<KEY>` bridge lines in `taskfiles/airgap.yml`
 - key coverage and section headers in `airgap.env.example`
 - key coverage in `tests/fixtures/extension-surface.json`
+
+This file stays the one registry of operator keys; scripts/airgap/tunables.py is where a
+new tunable is declared, and each declaration becomes an entry of this one registry
+(OPERATOR_KEYS below). `--write` rewrites what a tunable entry generates: the key list in
+common.sh, the airgap.env.example block and the chart schema subtree. The Task bridge
+does not carry tunables, so `--write` never touches taskfiles/.
 """
 
 from __future__ import annotations
@@ -23,11 +29,13 @@ from typing import Literal
 
 try:
     from scripts.airgap import model_config as _model_config
+    from scripts.airgap import tunables as _tunables
     from scripts.airgap.model_config import RETIRED_KEYS
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
     import model_config as _model_config  # type: ignore[no-redef]
+    import tunables as _tunables  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
 
 # The preflight bounds tables (model_config) that must carry the registry range.
@@ -47,6 +55,7 @@ VALID_SURFACES: frozenset[str] = frozenset({
     "mapper",          # scripts/airgap/map_values.py (with helm_path)
     "chart_env",       # charts/mainframe-rag/templates/*.yaml (with chart_env var names)
     "qdrant_helm",     # charts/qdrant-*.tgz --set-string in deploy.sh / model_config.py --qdrant-sizing
+    "tunable",         # scripts/airgap/tunables.py: refusal, chart values, schema and pod env from the entry
 })
 
 # Plaintext gateway keys refused in airgap.env.
@@ -158,6 +167,7 @@ SECTIONS: tuple[str, ...] = (
     _SEC_CLI,
     _SEC_PACK,
     _SEC_SMOKE,
+    _tunables.SECTION,
 )
 
 OPERATOR_KEYS: tuple[OperatorKey, ...] = (
@@ -1274,7 +1284,22 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
 )
 
+# Each tunable declared in scripts/airgap/tunables.py is an entry of this registry, built
+# from its declaration alone. It is set in the operator file or the environment; the Task
+# bridge does not carry it. A default outside the operator range is shown as unset.
+OPERATOR_KEYS += tuple(
+    OperatorKey(
+        tunable.name, _tunables.SECTION, tunable.kind,  # type: ignore[arg-type]
+        None if tunable.unset_means else tunable.default, tunable.description,
+        frozenset({"shell_snapshot", "example", "preflight", "tunable"}),
+        min_value=tunable.minimum, max_value=tunable.maximum, allowed_values=tunable.choices,
+    )
+    for tunable in _tunables.TUNABLES
+)
+
 OPERATOR_KEYS_BY_NAME: dict[str, OperatorKey] = {entry.name: entry for entry in OPERATOR_KEYS}
+if len(OPERATOR_KEYS_BY_NAME) != len(OPERATOR_KEYS):
+    raise RuntimeError("an operator key is declared twice (operator_keys.py and tunables.py hold one list)")
 
 
 def operator_env_keys() -> tuple[str, ...]:
@@ -1386,6 +1411,7 @@ def check_sync(root: Path) -> list[str]:
             extra = sorted(have_ext - want_example)
             findings.append(
                 f"tests/fixtures/extension-surface.json: airgap_env_keys mismatch (missing={missing}, extra={extra})"
+                " (run scripts/extension_surface.py --write)"
             )
         have_ret = set(ext.get("current", {}).get("retired_env_keys", []))
         want_ret = set(retired_key_names())
@@ -1426,7 +1452,32 @@ def check_sync(root: Path) -> list[str]:
                     f" ({key.helm_path}, {key.min_value}..{key.max_value})"
                 )
 
+    # 6. Tunables: the example block and the chart schema subtree are generated.
+    # Both generators, in the order to run them: the fixture is read from what --write gives.
+    regenerate = " (run operator_keys.py --write, then scripts/extension_surface.py --write)"
+    if _tunables.example_block() not in example_text:
+        findings.append("airgap.env.example: the site tunables block differs from scripts/airgap/tunables.py"
+                        + regenerate)
+    if schema_path.is_file() and schema.get("properties", {}).get("tunables") != _tunables.schema():
+        findings.append("values.schema.json: the tunables subtree differs from scripts/airgap/tunables.py"
+                        + regenerate)
     return findings
+
+
+def write_generated(root: Path) -> None:
+    """Rewrite every generated region a tunable entry owns. The Task bridge is not one."""
+    def replace(path: Path, pattern: str, text: str) -> None:
+        old = path.read_text(encoding="utf-8")
+        new, count = re.subn(pattern, lambda _match: text, old, count=1, flags=re.MULTILINE | re.DOTALL)
+        if count != 1:
+            raise SystemExit(f"FAIL: {path.relative_to(root)}: generated region not found")
+        if new != old:
+            path.write_text(new, encoding="utf-8")
+
+    replace(root / "scripts" / "airgap" / "common.sh", r'^OPERATOR_ENV_KEYS="[^"]+"', render_operator_env_keys_line())
+    replace(root / "airgap.env.example",
+            re.escape(_tunables.EXAMPLE_BEGIN) + r".*?" + re.escape(_tunables.EXAMPLE_END), _tunables.example_block())
+    replace(root / "charts" / "mainframe-rag" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1435,6 +1486,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--operator-env-keys", action="store_true", help="Print canonical common.sh OPERATOR_ENV_KEYS line.")
     group.add_argument("--taskfile-bridge", action="store_true", help="Print canonical taskfiles/airgap.yml operator_env block.")
     group.add_argument("--check", action="store_true", help="Verify all surfaces match the registry.")
+    group.add_argument("--write", action="store_true",
+                       help="Rewrite the regions generated from scripts/airgap/tunables.py (not the Task bridge).")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="Repository root.")
     args = parser.parse_args(argv)
 
@@ -1443,6 +1496,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.taskfile_bridge:
         print(render_taskfile_bridge())
+        return 0
+    if args.write:
+        write_generated(args.root)
         return 0
     if args.check:
         findings = check_sync(args.root)
