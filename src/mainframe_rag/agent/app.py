@@ -2941,13 +2941,18 @@ async def _prepare_chat_local(
     return _ChatLocal(turn, deps, llm_model)
 
 
-def _require_embed_legs(owner: _RequestSpan, local: _ChatLocal) -> None:
+def _require_embed_legs(
+    owner: _RequestSpan, local: _ChatLocal, splunk_context: str | None
+) -> None:
     """A streaming chat turn's embed-bound refusal that needs no model call, before the
     headers: each text the first retrieval will embed that is already known (the follow-up's
     anchor and every acronym-expanded form; not a condensed query, not an image turn's), checked
     as the embedder checks its leg, with the 422, record and log line of the buffered route."""
     prefix = settings.dense_query_prefix
-    source = AnswerCoreInput(query=local.turn.query, messages=local.turn.messages, is_chat=True)
+    source = AnswerCoreInput(
+        query=local.turn.query, messages=local.turn.messages, splunk_context=splunk_context,
+        is_chat=True,
+    )
     for query in local_search_queries(source, local.deps.settings):
         texts = [f"{prefix}{text}" for text in embedded_texts(local.deps.settings, query)]
         try:
@@ -3212,7 +3217,10 @@ async def _chat_stream(
                 # The work ends first: no step may start after the terminal frame, and the
                 # frame's delivery window opens only once it is ready to be sent.
                 await _stop_work(work)
-                failure = _deadline_error(owner)
+                # A leg that failed while it was being stopped is the turn's failure, as it
+                # was the HTTP error's: one failure in the frame and in the record.
+                failed = work.exception() if work.done() and not work.cancelled() else None
+                failure = failed if isinstance(failed, AppError) else _deadline_error(owner)
                 owner.deadline_failed()
                 break
             if item is _WORK_ENDED:
@@ -3288,7 +3296,7 @@ async def _chat_response(req, response, owner):
     local = await _prepare_chat_local(owner, req.messages, req.splunk_context)
     if req.stream:
         if not req.images:
-            _require_embed_legs(owner, local)
+            _require_embed_legs(owner, local, req.splunk_context)
         # The response starts here, before anything that waits on the model, the embedder,
         # Qdrant or the z/OS bridge (ADR-0017 D6): that work runs inside the stream.
         return _chat_stream_first(req, owner, effort, local, tool_research=tool_research)

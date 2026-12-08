@@ -404,6 +404,16 @@ def test_dense_search_params_are_sent_by_the_async_core(embedder):
      ["How is the SMF buffer flushed SMF (System Management Facility)"]),
     ("compare the spool of JES2 versus JES3 handling", False,
      ["the spool of JES2 handling", "the spool of JES3 handling"]),
+    ("compare the SMF buffer of JES2 versus JES3 handling", True,
+     ["the SMF buffer of JES2 handling SMF (System Management Facility) JES2 (Job Entry Subsystem 2)",
+      "the SMF buffer of JES3 handling SMF (System Management Facility) JES3 (Job Entry Subsystem 3)"]),
+    # An identifier query is embedded too, whole: the identifier only filters and ranks.
+    ("IEF403I", True, ["IEF403I"]),
+    ("SA22-7592-05 IEF403I LPALST00", False, ["SA22-7592-05 IEF403I LPALST00"]),
+    ("compare IEF403I versus IEF404I", False, ["compare IEF403I versus IEF404I"]),
+    # A query that names an identifier is not expanded.
+    ("What does abend S0C4 mean in the SMF exit", True,
+     ["What does abend S0C4 mean in the SMF exit"]),
 ])
 def test_embedded_texts_are_what_a_search_hands_its_embedder(embedder, query, acronyms, expected):
     """`embedded_texts` names, without a model call, the texts a search of the query embeds:

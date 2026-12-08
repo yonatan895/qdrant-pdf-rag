@@ -28,6 +28,7 @@ from tests.test_agent_api import FakeLLM, _hit
 
 OVERLOADED = {"code": "overloaded", "message": "the service is at capacity; retry later"}
 DEADLINE = {"code": "deadline_exceeded", "message": "request deadline exceeded"}
+RETRIEVAL_FAILED = {"code": "upstream_error", "message": "retrieval failed"}
 INVALID = {"code": "invalid_request", "message": "request body failed validation"}
 
 
@@ -3155,6 +3156,43 @@ def test_a_leg_that_raises_a_cancellation_nobody_asked_for_is_the_internal_failu
     _run(main)
 
 
+@pytest.mark.parametrize("tool", [False, True])
+def test_a_leg_that_fails_while_the_deadline_stops_it_is_the_turns_one_failure(env, caplog, tool):
+    """The deadline passes during the first retrieval; the search, once cancelled, fails
+    within the time the request waits for it. The buffered request is that failure (the leg's
+    502, not a 504). The stream carries the same code and message in its frame and leaves the
+    same record: one failure, never a deadline frame over a retrieval record."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.3")
+
+    async def main():
+        search = _PhasedSearch(at=1, then="stall", unwind_s=0.2)
+        async with _serving(env, search, _ScriptLLM()):
+            take = _accounting(env, caplog)
+            headers = _tools_on(env, progress_switch=False) if tool else {}
+            body = _tool_body() if tool else _chat_body()
+            if not tool:
+                buffered = await _Call(body[0], {**body[1], "stream": False}).start().done()
+                assert (buffered.status, buffered.json()) == (502, RETRIEVAL_FAILED)
+                expected = take()
+                assert [r[1] for r in expected["red"]] == ["upstream_error"]
+                assert [level for level, _ in expected["logs"]] == ["ERROR"]
+                search.calls = search.cancelled = 0
+                search.unwound.clear()
+            call = await _TimedCall(*body, headers=headers).start().done()
+            assert search.cancelled == 1 and search.unwound.is_set()
+            assert [f["error"] for f in _error_frames(call)] == [RETRIEVAL_FAILED]
+            left = take()
+            assert [r[1] for r in left["red"]] == ["upstream_error"]
+            assert [(level, '"chat_retrieval"' in line) for level, line in left["logs"]] == [
+                ("ERROR", True)]
+            if not tool:
+                assert left == expected
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
 @pytest.mark.parametrize("ends, at", [("deadline", 1), ("disconnect", 2)])
 def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env, caplog, ends, at):
     """A search that, once cancelled, takes longer to unwind than the request waits for it and
@@ -3287,5 +3325,78 @@ def test_embed_bound_refusal_that_needs_no_model_call_stays_an_http_error_on_a_s
             env.setattr(bound, "embed_max_input_chars", 0)
             fine = await _TimedCall("/v1/chat", {"messages": messages, "stream": True}).start().done()
             assert _chat_text(_chat_frames(fine.body))[1] == "stop"
+
+    _run(main)
+
+
+_PROSE = ("What is the meaning of the initialization phase "
+          + "and the phase that follows it " * 3).strip()
+
+
+@pytest.mark.parametrize("messages, acronyms, room, refused", [
+    # A follow-up is anchored on the previous user message: that text is a search leg.
+    ([_PROSE, "and what does it mean then"], False, 40, True),
+    ([_PROSE, "and what does it mean then"], False, len(_PROSE), False),
+    # No anchor leg: the active message names an identifier, or repeats the previous one.
+    ([_PROSE, "What does IEF403I mean then"], False, 40, False),
+    (["and what does it mean then", "and what does it mean then"], False, 40, False),
+    # The acronym-expanded text is what is embedded: one character decides.
+    (["How is the SMF buffer flushed"], True, 61, True),
+    (["How is the SMF buffer flushed"], True, 62, False),
+    (["How is the SMF buffer flushed"], False, 29, False),
+    # A split query embeds its paths, never the whole text expanded.
+    (["compare the SMF buffer of JES2 versus JES3 handling"], True, 93, False),
+    (["compare the SMF buffer of JES2 versus JES3 handling"], True, 92, True),
+    # A text that names an identifier is embedded as it is.
+    (["What does abend S0C4 mean in the SMF exit"], True, 41, False),
+])
+def test_streamed_chat_turn_is_refused_for_the_embed_bound_exactly_when_the_buffered_one_is(
+    env, messages, acronyms, room, refused,
+):
+    """The embed-input bound is `room` characters after the dense prefix. Each leg runs the
+    real search against a canned store with the remote embedder's own bound check in place of
+    its POST, so the buffered request says what the search refuses. The same turn sent as a
+    stream is refused before its headers in exactly those cases, and served in the others."""
+    from mainframe_rag.ingest.bounds import require_embed_inputs_within
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve.query import async_search
+    from tests.conftest import FakeEmbedder, FakeQdrant, _point
+
+    class _Bounded(FakeEmbedder):
+        def dense_query(self, queries):
+            bound = app_mod.settings
+            require_embed_inputs_within(
+                [bound.dense_query_prefix + q for q in queries], bound.embed_max_input_chars)
+            return super().dense_query(queries)
+
+    class _RealLegs(InstantSearch):
+        async def __call__(self, *args, **kwargs):
+            found = await super().__call__(*args, **kwargs)
+            store = AsyncReaderAdapter(FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")]))
+            await async_search(store, _Bounded(), "c", kwargs.get("query", args[3:4] and args[3]),
+                               settings=app_mod.settings)
+            return found
+
+    turns = []
+    for index, text in enumerate(messages):
+        if index:
+            turns.append({"role": "assistant", "content": "It is the start."})
+        turns.append({"role": "user", "content": text})
+
+    async def main():
+        async with _serving(env, _RealLegs()):
+            bound = app_mod.settings
+            env.setattr(bound, "acronym_expansion_enabled", acronyms)
+            env.setattr(bound, "embed_max_input_chars", len(bound.dense_query_prefix) + room)
+            buffered = await _Call("/v1/chat", {"messages": turns}).start().done()
+            assert buffered.status == (422 if refused else 200), buffered.body
+            streamed = await _TimedCall("/v1/chat", {"messages": turns, "stream": True}).start().done()
+            assert streamed.status == buffered.status
+            if refused:
+                assert streamed.json() == buffered.json() == INVALID
+            else:
+                frames = _chat_frames(streamed.body)
+                assert not [f for f in frames if "error" in f] and _chat_text(frames)[1] == "stop"
+            assert app_mod.admission.active == 0
 
     _run(main)

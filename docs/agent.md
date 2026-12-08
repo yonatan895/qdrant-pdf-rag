@@ -742,7 +742,10 @@ strict stream-end rule above is the upstream reasoning wire and the
   the prompt is built left before it. `/v1/answer` and the console stream
   are answers from their first byte, as before.
   The work before the answer is cancelled once and waited for once, up to
-  1 s. Work that takes longer to unwind is left to end on its own: its
+  1 s. A leg that fails within that wait when the deadline stopped it is the
+  turn's one failure, in the frame and in the record, as it is the buffered
+  request's HTTP error (its `upstream_error`, not `deadline_exceeded`).
+  Work that takes longer to unwind is left to end on its own: its
   exception is retrieved, and a failure it meets after its request ended
   adds nothing to that request: no log line for the failure, no write to
   the ended span and no RED record.
