@@ -113,8 +113,10 @@ only, never a target, argument, search query or planning text), `llm.chat`
 | Failure | Trace | Metric |
 |---|---|---|
 | Framework validation 422 (e.g. empty query: `AnswerRequest.min_length=1` rejects before the handler runs) | none — no span exists | `rag_requests_total{outcome="invalid_request"}` |
-| In-handler 4xx | root ends UNSET (no ERROR tag) | same counter, handler-specific outcome |
-| 5xx | root status ERROR (`otel.status_code="ERROR"`) | same counter, server outcome |
+| In-handler 4xx, or the same refusal as the error frame of a started stream (HTTP 200) | root ends UNSET (no ERROR tag) | same counter, handler-specific outcome |
+| 5xx, or a failed stream (HTTP 200) | root status ERROR (`otel.status_code="ERROR"`) | same counter, server outcome |
+
+A streaming chat turn that fails after its headers is HTTP 200 on the wire and in the access log. Its failure is the error frame, a non-`ok` `outcome` on `rag_requests_total`, the root span's ERROR status and the same handler log line the HTTP error wrote (the retrieval line with `error`, the endpoint's line with `outcome: deadline_exceeded` or with `code`, or `unhandled`). Alert on `outcome != "ok"` or on those lines, never on the HTTP status of a streaming chat turn.
 
 Consequence: failed-request investigation starts at the metric
 (`outcome!="ok"`), then pivots to traces only when a trace exists.

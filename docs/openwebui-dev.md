@@ -194,8 +194,11 @@ proxy images come from the bundle through `airgap:load`. It follows the
   | Agent to gateway | 300 s per read (`answer_timeout_s`) | `config.py:236`, `agent/answer.py:1812` |
   | Gateway (pinned LiteLLM) | 6000 s (`REQUEST_TIMEOUT` default); the site's gateway is the platform's | image `litellm/constants.py:444,452` |
 
-  The agent sends nothing between its headers and the first token, so every hop above it sees the
-  model's whole first-token silence (the API path for a saved chat sees the whole answer). Real
+  On a `/v1/chat*` stream the agent's headers leave before its first retrieval, and until the
+  first answer token it writes a `: keepalive` comment after every 15 s without a frame
+  ([stream first](agent.md#3-streaming-sse)), so the Pipe's read is never silent for the model's
+  first-token wait. The Pipe passes no comment on: every hop above it still sees that whole
+  silence (the API path for a saved chat sees the whole answer). Real
   models' timing is measured in the [release gate](release-verification.md#openwebui-pass), not here.
 Evidence: `diagnostics/openwebui/` (`checks.json`, `first-pass.json`, `paced.json`,
 `rollback-*.json`, and the operator's deploy logs).
