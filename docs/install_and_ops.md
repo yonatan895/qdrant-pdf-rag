@@ -1355,7 +1355,13 @@ what was unaccounted or counted twice by element kind) and the label check
 (`labels_checked`, `labels_mismatched`). Counts and line numbers only, never
 text. Words are compared as written, whitespace-separated with their
 punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
-`RC=0`) is a changed word; a run of punctuation alone is not compared. The
+`RC=0`) is a changed word; a run of punctuation alone is not compared. On a
+body, sub-step or unwrapped-cell line, render puts one backslash before a
+leading `#`, three backticks, `~~~`, `>` or `|`, and before a leading
+backslash that one of those or another backslash follows; on a table row it
+writes every `|` in a cell as `\|`. The check, and the ingest text reader,
+undo exactly that: one leading backslash before one of those marks or a
+backslash, and `\|` on table rows only, so the author's line comes back. The
 label check reads each list label of a paragraph or a top-level table cell as
 the Markdown prints it (the words the word check aligns with the source's
 label; a label inside a nested table or on the title line is not read back) back against its level text, with

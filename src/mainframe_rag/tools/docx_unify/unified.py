@@ -199,7 +199,11 @@ def _images(images: list[str | None]) -> str:
 
 
 def _escaped(text: str) -> str:
-    return "\\" + text if text.startswith(_ESCAPE_START) else text
+    """One backslash before a line-leading Markdown mark, and before a backslash that leads one of
+    those marks or another backslash, so _unescape is its exact inverse."""
+    if text.startswith(_ESCAPE_START) or (text.startswith("\\") and text[1:].startswith((*_ESCAPE_START, "\\"))):
+        return "\\" + text
+    return text
 
 
 def title_of(doc: dict[str, Any], roles: dict[int, Role], doc_id: str) -> tuple[str, str]:
@@ -357,11 +361,14 @@ def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tu
 
 
 def _unescape(line: str) -> str:
-    """Undo render's Markdown escapes: a backslash before a line-leading mark, an escaped pipe."""
+    """Undo render's Markdown escapes, exactly: on a table row every escaped pipe; on any other
+    line one leading backslash when a line-leading mark or another backslash follows it."""
     stripped = line.lstrip(" ")
-    if stripped.startswith("\\") and stripped[1:].startswith(_ESCAPE_START):
+    if stripped.startswith("| "):
+        return line.replace("\\|", "|")
+    if stripped.startswith("\\") and stripped[1:].startswith((*_ESCAPE_START, "\\")):
         line = line[: len(line) - len(stripped)] + stripped[1:]
-    return line.replace("\\|", "|")
+    return line
 
 
 def document_words(markdown: str) -> tuple[str, list[tuple[str, int]], list[int], str | None]:

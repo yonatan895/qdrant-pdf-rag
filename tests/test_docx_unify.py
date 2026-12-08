@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mainframe_rag.tools.docx_unify import extract as ex
 from mainframe_rag.tools.docx_unify import unified
@@ -618,6 +620,62 @@ def test_markdown_escapes_and_markers_are_not_words(tmp_path: Path) -> None:
     run = _render(tmp_path, body, media=1, rels=[("rIdimg1", REL + "image", "media/image1.png")])
     assert run["codes"] == [0, 0, 0, 0]
     assert "\\# not a heading" in run["markdown"] and "a\\|b" in run["markdown"]
+
+
+
+# ---- the line-start escape and its exact inverse (the ingest text reader applies the same rule)
+_FENCE, _TILDES, _BS, _HE = chr(96) * 3, "~~~", "\\", "שלב"
+_ROUND_TRIP = [  # (author's line, the Markdown line render writes for it)
+    ("# not a heading", "\\# not a heading"),
+    (_FENCE + " not a fence", "\\" + _FENCE + " not a fence"),
+    (_TILDES + " not a fence", "\\" + _TILDES + " not a fence"),
+    ("> not a quote", "\\> not a quote"),
+    ("| not a table", "\\| not a table"),
+    (_BS + "# the author's backslash", _BS * 2 + "# the author's backslash"),
+    (_BS + _FENCE + " the author's backslash", _BS * 2 + _FENCE + " the author's backslash"),
+    (_BS + _TILDES + " the author's backslash", _BS * 2 + _TILDES + " the author's backslash"),
+    (_BS + "> the author's backslash", _BS * 2 + "> the author's backslash"),
+    (_BS + "| the author's backslash", _BS * 2 + "| the author's backslash"),
+    (_BS * 2 + " two backslashes", _BS * 3 + " two backslashes"),
+    (_BS + " one backslash then a space", _BS + " one backslash then a space"),
+    (_BS + "x one backslash then a letter", _BS + "x one backslash then a letter"),
+    ("# " + _HE + " 1 " + _HE, "\\# " + _HE + " 1 " + _HE),
+    (_BS + "> " + _HE + " HX107 STOP " + _HE, _BS * 2 + "> " + _HE + " HX107 STOP " + _HE),
+    (_BS * 2 + _HE + " RC=0 " + _HE, _BS * 3 + _HE + " RC=0 " + _HE),
+    (chr(0x200F) + "# " + _HE, chr(0x200F) + "# " + _HE),
+]
+
+
+def test_every_line_start_escape_round_trips_through_render_and_check(tmp_path: Path) -> None:
+    from xml.sax.saxutils import escape
+
+    body = "".join(p(r(escape(author))) for author, _ in _ROUND_TRIP)
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    md = run["markdown"].split("\n")
+    assert [x["text"] for x in run["doc"]["lines"]] == [author for author, _ in _ROUND_TRIP]
+    for author, rendered in _ROUND_TRIP:
+        assert md.count(rendered) == 1, rendered
+        assert unified._unescape(rendered) == author
+        assert unified._unescape("   " + rendered) == "   " + author  # a sub-step line's indent
+
+
+def test_a_table_row_unescapes_only_its_pipes(tmp_path: Path) -> None:
+    body = table([[p(r("Field")), p(r("Value"))], [p(r(_BS + "| a|b")), p(r(_BS * 2 + "#"))]])
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    row = next(x for x in run["markdown"].split("\n") if "a\\|b" in x)
+    assert unified._unescape(row) == "| " + _BS + "| a|b | " + _BS * 2 + "# |"
+
+
+@settings(max_examples=500, deadline=None, derandomize=True)
+@given(st.text(alphabet=["#", chr(96), "~", ">", "|", _BS, " ", "a", "1", "ש", chr(0x200F)], max_size=12))
+def test_render_then_the_inverse_returns_every_generated_line(line: str) -> None:
+    line = line.lstrip()  # extract never gives a line that starts with white space
+    rendered = unified._escaped(line)
+    assert rendered in (line, _BS + line)
+    assert unified._unescape(rendered) == line
+    assert unified._unescape("   " + rendered) == ("   " + line if line else "   ")
 
 
 # ---- keeping corrected roles never moves a correction to another copy of its text
