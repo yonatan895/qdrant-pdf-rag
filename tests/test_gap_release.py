@@ -692,6 +692,23 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
     with pytest.raises(release.ReleaseStop, match="verification failed"):
         release.cmd_verify(bundle=d_up, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
+    # What the release reader refuses reaches this tool's own lines: a second sha line
+    # (the last one used to win) and a list with carriage returns.
+    d_sha = _clone_out("tamper-second-sha")
+    with (d_sha / "MANIFEST.txt").open("a", encoding="utf-8") as handle:
+        handle.write(f"sha: {merge_sha}\n")
+    _resign_dir(d_sha)
+    with pytest.raises(release.ReleaseStop) as second_sha:
+        release.cmd_verify(bundle=d_sha, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
+    assert str(second_sha.value) == "STOP: MANIFEST.txt sha is not a 40-hex commit SHA"
+
+    d_crlf = _clone_out("tamper-crlf-list")
+    (d_crlf / "SHA256SUMS").write_bytes((d_crlf / "SHA256SUMS").read_bytes().replace(b"\n", b"\r\n"))
+    _sign_external_vault_style(d_crlf / "SHA256SUMS", keypairs["gap_priv"], d_crlf / "SHA256SUMS.sig")
+    with pytest.raises(release.ReleaseStop) as crlf_list:
+        release.cmd_verify(bundle=d_crlf, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
+    assert str(crlf_list.value) == "STOP: SHA256SUMS contains a malformed line"
+
     d_ref = _clone_out("tamper-refdocs")
     (d_ref / "reference-docs.tar.gz").write_bytes(b"tampered-docs")
     _resign_dir(d_ref)
@@ -935,7 +952,8 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
     of the release scripts whose HEAD equals the signed dist/MANIFEST.txt sha."""
     from tests.helpers_airgap import write_signed_manifest
 
-    for rel in ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py", "scripts/gap/release.sh",
+    for rel in ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py",
+                "scripts/airgap/release_facts.py", "scripts/gap/release.sh",
                 "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                 "scripts/gap/image_layers.py"):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1317,6 +1335,60 @@ def _tag_src_change(remote: Path, tag: str = "gap-src-1", issue: str = "GL#60") 
     sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
     _git(remote, "tag", "-a", tag, "-m", f"Gap-Release: {issue}", sha)
     return sha
+
+
+def _stop(call, *args) -> str:
+    with pytest.raises(release.ReleaseStop) as stop:
+        call(*args)
+    return str(stop.value)
+
+
+def test_release_tool_prints_its_own_lines_for_what_the_release_reader_refuses():
+    """release.py reads MANIFEST.txt and SHA256SUMS through the release reader; each refusal
+    keeps the line this tool printed before, and the strictest reading applies."""
+    entry = "ab" * 32 + "  repo.bundle\n"
+    assert release.parse_sha256sums(entry + "cd" * 32 + "  sbom.json\n") == {"repo.bundle": "ab" * 32, "sbom.json": "cd" * 32}
+    malformed = "STOP: SHA256SUMS contains a malformed line"
+    for text, line in [
+        (entry.replace("\n", "\r\n"), malformed),
+        (entry.replace("  ", " "), malformed),
+        (entry.replace("  ", "\t"), malformed),
+        (entry.replace("  ", " *"), malformed),
+        (entry.replace("\n", " x\n"), malformed),
+        (entry.upper().replace("REPO.BUNDLE", "repo.bundle"), malformed),
+        ("# checksums\n" + entry, malformed),
+        (entry + "\n", "STOP: SHA256SUMS contains a blank line"),
+        (entry + entry, "STOP: SHA256SUMS lists repo.bundle more than once"),
+    ]:
+        assert _stop(release.parse_sha256sums, text) == line, text
+
+    sha = "a" * 40
+    upstream = f"sha: {sha}\norigin: upstream\n"
+    gap = f"sha: {sha}\norigin: gap\ngap_base: {sha}\ngap_issue: GL#1\ngap_tag: gap-release-1\ngap_tree: {sha}\n"
+    assert release.check_manifest_gap_consistency(upstream + "date: 1\ndate: 2\n", "upstream") == {
+        "sha": sha, "origin": "upstream", "date": "2"}
+    assert release.check_manifest_gap_consistency(gap, "gap")["gap_tag"] == "gap-release-1"
+    one_origin = "STOP: MANIFEST.txt must declare exactly one origin: "
+    carries = "STOP: MANIFEST.txt declares origin: upstream but carries gap release metadata (gap_base/gap_issue/gap_tag/gap_tree)"
+    for text, origin, line in [
+        (upstream + "note\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream + "\x1c\n", "upstream", "STOP: MANIFEST.txt contains a malformed line"),
+        (upstream.replace("\n", "\r\n"), "upstream", one_origin + "upstream"),
+        (upstream + "origin: upstream\n", "upstream", one_origin + "upstream"),
+        (upstream + "origin:x: y\n", "upstream", one_origin + "upstream"),
+        (upstream, "gap", one_origin + "gap"),
+        (gap, "upstream", one_origin + "upstream"),
+        (upstream + "gap_tag: gap-release-1\n", "upstream", carries),
+        (upstream + "gap_base:x: y\n", "upstream", carries),
+        (gap.replace("gap_issue: GL#1\n", ""), "gap", "STOP: MANIFEST.txt declares origin: gap but is missing or duplicates gap_issue"),
+        (gap + "gap_tag: gap-release-1\n", "gap", "STOP: MANIFEST.txt declares origin: gap but is missing or duplicates gap_tag"),
+        (gap + "gap_tree:x: y\n", "gap", "STOP: MANIFEST.txt declares origin: gap but is missing or duplicates gap_tree"),
+        (gap.replace(f"gap_base: {sha}", "gap_base: main"), "gap", "STOP: MANIFEST.txt gap_base is not a 40-hex commit SHA"),
+        (gap.replace(f"gap_tree: {sha}", f"gap_tree: {sha}0"), "gap", "STOP: MANIFEST.txt gap_tree is not a 40-hex tree ID"),
+        (gap.replace("GL#1", "#1"), "gap", "STOP: MANIFEST.txt gap_issue must match GL#<digits>"),
+        (gap.replace("gap-release-1", "gap release"), "gap", "STOP: MANIFEST.txt gap_tag has invalid characters"),
+    ]:
+        assert _stop(release.check_manifest_gap_consistency, text, origin) == line, text
 
 
 def _resign(bundle_dir: Path, sha: str, gap_priv: Path) -> None:

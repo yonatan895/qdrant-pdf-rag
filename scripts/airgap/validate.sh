@@ -100,7 +100,7 @@ echo "    client: $(command -v "$KC") ($KC)"
 echo "==> 3. Validating sneakernet package manifest"
 MANIFEST=$(find_manifest)
 if [ -n "$MANIFEST" ]; then
-    packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
+    packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
     [ "$IMAGE_SHA" = "$packed_sha" ] || \
         die "IMAGE_SHA=$IMAGE_SHA does not match packed MANIFEST sha ($packed_sha)"
     echo "    Verified matching MANIFEST at $MANIFEST ($packed_sha)"

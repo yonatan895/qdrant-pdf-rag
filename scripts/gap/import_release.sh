@@ -246,20 +246,27 @@ main() {
     if ! AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 \
             sh -c '. "$1" && cd "$2" && check_manifest_chain MANIFEST.txt verified upstream' \
             "$SELF" "$COMMON" "$UNPACKED"; then
-        if ! grep -qx 'origin: upstream' "$UNPACKED/MANIFEST.txt"; then
+        if [ "$(AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 sh -c '. "$1" && cd "$2" && manifest_origin MANIFEST.txt' "$SELF" "$COMMON" "$UNPACKED")" != upstream ]; then
             stop "the bundle is not an upstream release (its MANIFEST origin is not upstream; FAIL line above); do not import it: only signed upstream releases are imported"
         fi
         stop "the bundle is not signed by SNEAKERNET_TRUSTED_PUB (FAIL line above); do not import it: ask for a correctly signed bundle"
     fi
-    if [ -n "$(awk 'NR == FNR { listed[$2] = 1; next }
-                    !($0 in listed) && $0 != "SHA256SUMS" && $0 != "SHA256SUMS.sig"' \
-                    "$UNPACKED/SHA256SUMS" "$WORK/members")" ]; then
-        stop "the tarball holds a member that the signed SHA256SUMS does not list; do not import it: ask for a new bundle"
-    fi
+    # The signed list, read once by the release reader (release_fact, common.sh).
+    NL='
+'
+    LISTED=$(AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 sh -c '. "$1" && cd "$2" && release_fact names SHA256SUMS' "$SELF" "$COMMON" "$UNPACKED") \
+        || stop "a bundle member does not match the signed SHA256SUMS; do not import it: copy the tarball again or ask for a new bundle"
+    while IFS= read -r member; do
+        case "$member" in SHA256SUMS|SHA256SUMS.sig) continue ;; esac
+        case "$NL$LISTED$NL" in
+            *"$NL$member$NL"*) ;;
+            *) stop "the tarball holds a member that the signed SHA256SUMS does not list; do not import it: ask for a new bundle" ;;
+        esac
+    done < "$WORK/members"
     (cd "$UNPACKED" && tar -xf "$BUNDLE") || stop "cannot unpack $BUNDLE; copy the tarball again and rerun"
     (cd "$UNPACKED" && sha256sum --quiet -c SHA256SUMS) \
         || stop "a bundle member does not match the signed SHA256SUMS; do not import it: copy the tarball again or ask for a new bundle"
-    if [ "$(sed -n 's/^sha: *//p' "$UNPACKED/MANIFEST.txt")" != "$SHA" ]; then
+    if [ "$(AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 sh -c '. "$1" && cd "$2" && release_fact fact MANIFEST.txt sha' "$SELF" "$COMMON" "$UNPACKED")" != "$SHA" ]; then
         stop "MANIFEST sha is not $SHA; check SHA against the tarball name and rerun"
     fi
     if [ "$(git bundle list-heads "$UNPACKED/repo.bundle" HEAD | awk '{print $1}')" != "$SHA" ]; then

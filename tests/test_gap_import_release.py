@@ -30,7 +30,8 @@ from tests.helpers_airgap import (
 from tests.helpers_task_artifact import copy_task_tools, task_manifest, task_members
 
 SCRIPT = "scripts/gap/import_release.sh"
-SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/collection-policy.env")
+SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/release_facts.py",
+           "scripts/airgap/collection-policy.env")
 TOOLS = ("git", "openssl", "sha256sum", "tar", "awk", "sed", "sh")
 PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in TOOLS),
                                       "/usr/bin", "/bin"]))
@@ -436,6 +437,14 @@ REFUSALS = {
                  "ask for a correctly signed bundle",
     "corrupt-member": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
                       "tarball again or ask for a new bundle",
+    "list-member-twice": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+                         "tarball again or ask for a new bundle",
+    "list-one-space": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+                      "tarball again or ask for a new bundle",
+    "manifest-sha-two-spaces": "STOP: MANIFEST sha is not {sha}; check SHA against the tarball name and rerun",
+    "manifest-line-without-separator": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
+                                       "upstream; FAIL line above); do not import it: only signed upstream "
+                                       "releases are imported",
     "no-anchor": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key received out of "
                  "band (there is no trust on first use); ask the gap maintainer for it, then rerun",
     "missing-anchor-file": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key "
@@ -471,6 +480,26 @@ REFUSALS = {
 }
 
 
+def _signed_change(world, case):
+    """A change the release key signs, so the signature and every checksum hold and only the
+    release reader refuses the bundle."""
+    def change(stage):
+        manifest, listed = stage / "MANIFEST.txt", stage / "SHA256SUMS"
+        if case == "manifest-sha-two-spaces":
+            manifest.write_text(manifest.read_text().replace("sha: ", "sha:  ", 1))
+        elif case == "manifest-line-without-separator":
+            manifest.write_text(manifest.read_text() + "note\n")
+        entries = [f"{sha256_bytes((stage / name).read_bytes())}  {name}\n"
+                   for name in (entry.split()[1] for entry in listed.read_text().splitlines())]
+        if case == "list-member-twice":
+            entries.append(entries[0])
+        elif case == "list-one-space":
+            entries[0] = entries[0].replace("  ", " ")
+        listed.write_text("".join(entries))
+        sign_sums(stage, world.key)
+    return change
+
+
 @pytest.mark.parametrize("case", sorted(REFUSALS))
 def test_refusals_change_nothing(world, case, tmp_path):
     extra: dict[str, str | None] = {}
@@ -490,6 +519,9 @@ def test_refusals_change_nothing(world, case, tmp_path):
     elif case == "corrupt-member":
         sha = world.release({"README.md": "two\n"}, "Release 2",
                             tamper=lambda stage: (stage / "sbom.json").write_bytes(b"{}\n"))
+    elif case in ("list-member-twice", "list-one-space", "manifest-sha-two-spaces",
+                  "manifest-line-without-separator"):
+        sha = world.release({"README.md": "two\n"}, "Release 2", tamper=_signed_change(world, case))
     elif case in ("no-anchor", "missing-anchor-file"):
         sha = world.release({"README.md": "two\n"}, "Release 2")
         extra["SNEAKERNET_TRUSTED_PUB"] = None if case == "no-anchor" else str(world.root / "trust" / "absent.pub")

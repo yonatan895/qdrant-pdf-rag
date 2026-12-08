@@ -689,6 +689,14 @@ checksums **after**.
   construction) — the ref line carries the requested pin, the digest line
   carries the bundled bytes that load re-verifies. Confusing the two is the
   classic digest-mismatch false alarm.
+- **One reader.** `scripts/airgap/release_facts.py` owns the two formats. `MANIFEST.txt`
+  holds `key: value` lines: a line ends at a newline, and a fact is a key that occurs once.
+  `SHA256SUMS` holds `<64 lowercase hex><two spaces><member name>` lines, each member once.
+  Validate, load, deploy, ingest, the checkout guard and the release import ask it through
+  `release_fact` in `common.sh`, and `scripts/gap/release.py` imports it; each prints its own
+  fixed line, and a reader failure is a refusal, never a second parser. `bootstrap.sh` alone
+  keeps its own reading, because it runs before a checkout exists;
+  `tests/test_airgap_release_facts.py` gives both the same files and requires the same verdict.
 - <a id="bundle-image-format"></a>**Image format.** Image members are
   `oci-archive` tars under the unchanged member names (`qdrant-image.tar`,
   `app-<role>-<SHA>.tar`, ...), and the signed MANIFEST declares

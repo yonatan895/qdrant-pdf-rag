@@ -72,7 +72,7 @@ verify_registry_role() {
     _vr_role=$1
     _vr_ref=$(image_role_ref "$_vr_role")
     _vr_upper=$(printf '%s' "$_vr_role" | tr 'a-z' 'A-Z')
-    _vr_expected=$(awk -F': ' -v k="${_vr_role}_config_digest" '$1 == k {print $2}' "$MANIFEST")
+    _vr_expected=$(release_fact fact "$MANIFEST" "${_vr_role}_config_digest") || _vr_expected=""
     [ -n "$_vr_expected" ] || die "packed MANIFEST has no ${_vr_role}_config_digest — repack the bundle with this release's pack.sh; the registry image cannot be verified"
     _vr_tmp=$(mktemp) || die "cannot create a temporary file"
     # shellcheck disable=SC2046
