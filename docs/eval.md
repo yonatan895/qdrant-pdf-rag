@@ -1418,8 +1418,10 @@ generated questions are as built and await his decision.
   It ends with one terminal record: `ran`, `failed` or `skipped`, with one of
   `complete`, `window_closed`, `call_ceiling`, `endpoint_pressure`,
   `model_unreachable`, `corpus_not_servable`, `corpus_changed`, `gold_too_small`,
-  `config_mismatch`, `agent_not_started`, `idle_no_arm`, `identity_changed`,
-  `interrupted`, `rehearsed`. The process exits 0 for `ran` and for an idle night
+  `config_mismatch`, `agent_not_started`, `idle_no_arm`, `interrupted`,
+  `rehearsed`. A comparison closes `complete`, or void as `identity_changed`,
+  `corpus_changed` or `gold_too_small`; `config_mismatch` and `agent_not_started`
+  leave it open. The process exits 0 for `ran` and for an idle night
   (`idle_no_arm`), and 3 otherwise; a second process refused by the ledger lock exits 3
   and writes nothing. A unit already on file is never asked again; a second run of a
   finished night changes nothing; a night left without a terminal record is marked
@@ -1428,7 +1430,7 @@ generated questions are as built and await his decision.
   numbers, identifiers, digests and closed words, built from an allow-list. A unit holds
   only: night, comparison, row id, run, settings digest, structural verdict, gold passage
   packed, gold passage cited, refused, finish reason, verification state, token counts,
-  seconds, error code. Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
+  seconds, error code, calls counted. Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
   privacy rule. No answer, excerpt or prompt text is stored anywhere. The page (stdout)
   and the receipt (the termination message) are renderings of the ledger, labelled
   `generated, unreviewed`.
