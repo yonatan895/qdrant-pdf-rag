@@ -132,10 +132,11 @@
        the grant on each tool server, and a user who holds both grants can
        combine the tool sets (the chat's tool menu, two models selected, a
        prefilled link, or changing the model in a chat whose history holds
-       the other tool's output). Accepted because every team tool is
-       read-only, bounded by its gateway, and returns only what that user may
-       already read (E1, E4). A lock is to be revisited before any tool that
-       writes.)*
+       the other tool's output). Text injected through one tool's output
+       therefore steers only that model's tools unless the user brings
+       another tool set into the chat. Accepted because every team tool is
+       read-only and returns only what that user may already read (E1, E4).
+       A lock is to be revisited before any tool that writes.)*
      - Agents testing product tools with a real user's token. They use mock
        or dev backends.
 

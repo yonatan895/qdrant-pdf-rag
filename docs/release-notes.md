@@ -327,6 +327,8 @@ What an operator may notice:
   The chart's 270 s (the key unset) passes with every stage budget
   ([research mode](deploy.md#owui-research-mode)).
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-08 ADR-0011 Both team gateways on: one Team model per tool set
 
 With `SPLUNK_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_ENABLED=true` together,
@@ -337,7 +339,9 @@ model's tools only. With both gateways on, the chart now renders one
 LiteLLM connection entry per gateway (the same endpoint and the same
 `openwebui-llm-api-key`), and the model ids are
 `team-splunk.<LLM_MODEL_REASONING>` and `team-gitlab.<LLM_MODEL_REASONING>`.
-No `airgap.env` key or chart value is added. With one gateway or none, every
+A site that runs the Splunk gateway in bearer mode: its next validate or deploy also
+needs the new key of the Splunk section below (`SPLUNK_GATEWAY_APPROVED_ROLES`).
+No `airgap.env` key or chart value is added by this change. With one gateway or none, every
 render and script output is unchanged and `team.<LLM_MODEL_REASONING>` stays.
 
 A site that runs both gateways, at its next `airgap:deploy`:
@@ -372,7 +376,7 @@ A site that runs both gateways, at its next `airgap:deploy`:
 Two Team models separate the tool sets by default: a new chat with one Team model starts
 with that model's tools only. The server enforces only the grant on each tool server, and
 every team user holds both grants, so a team user can bring the two sets together. They
-meet in one chat in four ways: the chat's tool menu (ticking the other tool server); both
+meet in one chat in at least four ways: the chat's tool menu (ticking the other tool server); both
 Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
 the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
 one, in a chat whose history holds the other tool's output (the tools are swapped, the

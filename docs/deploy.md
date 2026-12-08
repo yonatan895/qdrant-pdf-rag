@@ -3300,7 +3300,8 @@ is the site procedure for the service-account role.
    from the chat's tool ids, not from this switch), and a Team model no longer knows the
    current time unless the user gives it; Splunk time ranges are relative to now, so the
    templates do not need it. A file attached to a Team chat no longer reaches the model
-   (only an admin can attach one: upload is off for users). It is an admin step because no environment setting does it
+   (read for files that are not images; only an admin can attach one: upload is off for
+   users). It is an admin step because no environment setting does it
    for Team models only: `DEFAULT_MODEL_METADATA` applies to every model, the Docs
    entries included, and a stored row's own value wins over it.
 
@@ -3425,7 +3426,7 @@ with that model's tools only, which is a default and not a lock (below).
   Two Team models separate the tool sets by default: a new chat with one Team model starts
   with that model's tools only. The server enforces only the grant on each tool server, and
   every team user holds both grants, so a team user can bring the two sets together. They
-  meet in one chat in four ways: the chat's tool menu (ticking the other tool server); both
+  meet in one chat in at least four ways: the chat's tool menu (ticking the other tool server); both
   Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
   the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
   one, in a chat whose history holds the other tool's output (the tools are swapped, the
