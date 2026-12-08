@@ -1177,8 +1177,10 @@ def test_both_users_must_sign_in_again_after_the_team_render():
     assert not checks.check_relogin({}).ok
 
 
-def _model(mid, tools=None):
-    return {"id": mid, "info": {"meta": {"toolIds": tools}} if tools is not None else {}}
+def _model(mid, tools=None, capabilities=None):
+    meta = {**({"toolIds": tools} if tools is not None else {}),
+            **({"capabilities": capabilities} if capabilities is not None else {})}
+    return {"id": mid, "info": {"meta": meta} if meta else {}}
 
 
 def test_the_connection_model_is_listed_for_admins_only_before_the_grant():
@@ -1189,7 +1191,8 @@ def test_the_connection_model_is_listed_for_admins_only_before_the_grant():
 
 
 def _row(**over):
-    row = {"id": TEAM_MODEL, "base_model_id": None, "meta": {"toolIds": ["server:mcp:splunk"]},
+    row = {"id": TEAM_MODEL, "base_model_id": None,
+           "meta": {"toolIds": ["server:mcp:splunk"], "capabilities": {"builtin_tools": False}},
            "params": {"function_calling": "native"},
            "access_grants": [{"principal_type": "group", "principal_id": TEAM_GROUP_ID, "permission": "read"}]}
     return {**row, **over}
@@ -1197,6 +1200,13 @@ def _row(**over):
 
 def test_the_team_model_row_is_an_override_with_the_tool_native_calls_and_the_group_only():
     assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).ok
+    # Open WebUI's built-in tools are on unless the row says false: an absent key, true and null all fail.
+    tool = {"toolIds": ["server:mcp:splunk"]}
+    for capabilities in ({}, {"builtin_tools": True}, {"builtin_tools": None}, {"vision": False}):
+        on = checks.check_team_model_row(200, _row(meta={**tool, "capabilities": capabilities}), TEAM_GROUP_ID)
+        assert not on.ok and on.as_json()["builtin_tools"] is True, capabilities
+    assert not checks.check_team_model_row(200, _row(meta=tool), TEAM_GROUP_ID).ok
+    assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).as_json()["builtin_tools"] is False
     assert not checks.check_team_model_row(403, _row(), TEAM_GROUP_ID).ok
     assert not checks.check_team_model_row(200, _row(base_model_id="mock-reasoning"), TEAM_GROUP_ID).ok
     assert not checks.check_team_model_row(200, _row(params={"function_calling": "legacy"}), TEAM_GROUP_ID).ok
@@ -1254,6 +1264,92 @@ def test_no_model_carries_more_than_one_tool_server():
     # The same tool server twice, or a tool that is not a tool server, is still one tool set.
     assert checks.check_team_models_one_tool_set(
         [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:splunk", "workspace-tool"])], [TEAM_MODEL]).ok
+
+
+def test_every_team_model_has_open_webuis_builtin_tools_off():
+    """docs/deploy.md step 9: a Team model whose built-in tools are on (Open WebUI's default, so an
+    absent key too) fails with a fixed line that names Team model ids only."""
+    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
+    off = {"vision": False, "builtin_tools": False}  # as listed: the chart's default metadata is merged in
+    docs = [_model(m) for m in DOCS]  # Docs models keep the default and are not this check's subject
+    one = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk"], off)]
+    assert checks.check_team_models_builtin_tools_off(one, [TEAM_MODEL]).as_json() == {
+        "check": "team-model-builtin-tools-off", "ok": True, "team_models_with_builtin_tools": [],
+        "team_models_missing": []}
+    each = [*docs, _model(splunk, ["server:mcp:splunk"], off), _model(gitlab, ["server:mcp:gitlab"], off)]
+    assert checks.check_team_models_builtin_tools_off(each, [splunk, gitlab]).ok
+    for capabilities in (None, {}, {"vision": False}, {"builtin_tools": True}, {"builtin_tools": None}):
+        listing = [*docs, _model(splunk, ["server:mcp:splunk"], capabilities),
+                   _model(gitlab, ["server:mcp:gitlab"], off)]
+        on = checks.check_team_models_builtin_tools_off(listing, [splunk, gitlab])
+        assert json.dumps(on.as_json(), sort_keys=True) == (
+            '{"check": "team-model-builtin-tools-off", "ok": false, "team_models_missing": [], '
+            '"team_models_with_builtin_tools": ["team-splunk.mock-reasoning"]}'), capabilities
+    # A listing without an expected Team model, or with none expected, proves nothing.
+    assert checks.check_team_models_builtin_tools_off(docs, [TEAM_MODEL]).as_json() == {
+        "check": "team-model-builtin-tools-off", "ok": False, "team_models_with_builtin_tools": [],
+        "team_models_missing": [TEAM_MODEL]}
+    assert not checks.check_team_models_builtin_tools_off(one, []).ok
+    assert not checks.check_team_models_builtin_tools_off([], [TEAM_MODEL]).ok
+
+
+def test_the_row_the_lane_stores_passes_the_lanes_own_team_model_checks(monkeypatch, tmp_path):
+    """acceptance.py does step 9 through the admin API: the row it posts is the one team-model-row
+    accepts, and listed as stored it passes both Team-model checks."""
+    monkeypatch.setenv("KIND_NAME", "lane")
+    monkeypatch.setenv("APP_NS", "rag-kind-x")
+    monkeypatch.setattr(sys, "path", list(sys.path))  # acceptance.py prepends its own directory
+    monkeypatch.setitem(sys.modules, "checks", checks)
+    monkeypatch.setitem(sys.modules, "client", client)
+    monkeypatch.setitem(sys.modules, "owui_acceptance", None)  # restored after the load below
+    acceptance = _load("acceptance")
+    stored: dict = {}
+
+    class Session:
+        def api(self, user, method, path, body=None):
+            assert user == client.ADMIN
+            if (method, path) == ("POST", "/api/v1/models/create"):
+                stored.update(body)
+                return 200, body
+            assert (method, path) == ("GET", f"/api/v1/models/model?id={TEAM_MODEL}")
+            return 200, stored
+
+    lane = acceptance.Acceptance(str(tmp_path))
+    lane._session = Session()
+    assert lane.team_model_row(TEAM_MODEL, TEAM_GROUP_ID).as_json() == {
+        "check": "team-model-row", "ok": True, "status": 200, "base_model": None, "tools": ["server:mcp:splunk"],
+        "function_calling": "native", "builtin_tools": False, "grants": 1}
+    assert stored["meta"]["capabilities"] == {"builtin_tools": False}
+    listed = [{"id": TEAM_MODEL, "info": stored}]
+    assert checks.check_team_models_one_tool_set(listed, [TEAM_MODEL]).ok
+    assert checks.check_team_models_builtin_tools_off(listed, [TEAM_MODEL]).ok
+
+
+def test_the_team_model_checks_fail_the_one_model_arrangement_and_pass_the_two_model_one():
+    """A site that followed the earlier instruction has one Team model with both tool servers and
+    Open WebUI's defaults: both checks fail it, each with its fixed line. The arrangement of step 9
+    with both gateways on (one model per tool set, built-in tools off) passes both."""
+    docs = [_model(m) for m in DOCS]
+    earlier = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:gitlab"])]
+    several = checks.check_team_models_one_tool_set(earlier, [TEAM_MODEL])
+    assert json.dumps(several.as_json(), sort_keys=True) == (
+        '{"check": "team-model-one-tool-set", "models_with_several_tool_servers": ["team.mock-reasoning"], '
+        '"ok": false, "team_models_missing": []}')
+    builtin = checks.check_team_models_builtin_tools_off(earlier, [TEAM_MODEL])
+    assert json.dumps(builtin.as_json(), sort_keys=True) == (
+        '{"check": "team-model-builtin-tools-off", "ok": false, "team_models_missing": [], '
+        '"team_models_with_builtin_tools": ["team.mock-reasoning"]}')
+    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
+    off = {"builtin_tools": False}
+    two = [*docs, _model(splunk, ["server:mcp:splunk"], off), _model(gitlab, ["server:mcp:gitlab"], off)]
+    assert checks.check_team_models_one_tool_set(two, [splunk, gitlab]).as_json() == {
+        "check": "team-model-one-tool-set", "ok": True, "models_with_several_tool_servers": [],
+        "team_models_missing": []}
+    assert checks.check_team_models_builtin_tools_off(two, [splunk, gitlab]).as_json() == {
+        "check": "team-model-builtin-tools-off", "ok": True, "team_models_with_builtin_tools": [],
+        "team_models_missing": []}
+    # The earlier model kept beside the two new ones still fails the listing.
+    assert not checks.check_team_models_one_tool_set([*two, earlier[-1]], [splunk, gitlab]).ok
 
 
 def test_t4_the_tool_server_is_listed_for_the_team_group_only():
