@@ -2,8 +2,9 @@
 
 Read-only team tools (Splunk, GitLab, mail) reach Open WebUI through small MCP
 servers this repository owns. Each gateway is its own process
-and Deployment on the agent image, offered only through a Team model on the
-docs instance; the Docs model stays tool-free
+and Deployment on the agent image, offered only through its own Team model on the
+docs instance (one Team model per tool set, never one model with several tool
+servers: [deploy](deploy.md#team-models-both-gateways)); the Docs model stays tool-free
 ([ADR-0010](adr/0010-team-tools-on-open-webui.md)). This document owns the
 contracts every gateway shares.
 

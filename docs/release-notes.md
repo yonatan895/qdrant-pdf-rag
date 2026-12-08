@@ -276,3 +276,41 @@ gap or at the site; nothing there changes.
 - removed `task_names:local:colab:prepare`; retired by ADR-0019
 - removed `task_names:local:colab:run`; retired by ADR-0019
 - removed `task_names:local:colab:stop`; retired by ADR-0019
+
+## 2026-12-08 ADR-0011 Both team gateways on: one Team model per tool set
+
+With `SPLUNK_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_ENABLED=true` together,
+the site procedure used to put both tool servers on the one Team model
+`team.<LLM_MODEL_REASONING>`. ADR-0010 TD1 and ADR-0011 D4 require one Team
+model per tool set, so that text injected through one tool's output steers
+only the tools of that model. With both gateways on, the chart now renders one
+LiteLLM connection entry per gateway (the same endpoint and the same
+`openwebui-llm-api-key`), and the model ids are
+`team-splunk.<LLM_MODEL_REASONING>` and `team-gitlab.<LLM_MODEL_REASONING>`.
+No `airgap.env` key or chart value is added. With one gateway or none, every
+render and script output is unchanged and `team.<LLM_MODEL_REASONING>` stays.
+
+A site that runs both gateways, at its next `airgap:deploy`:
+
+1. The Team model `team.<LLM_MODEL_REASONING>` leaves the model menu: its row
+   stays in the database, not listed. Until step 2 only admins see the two
+   new connection models.
+2. In Admin > Settings > Models, edit `team-splunk.<LLM_MODEL_REASONING>` into
+   "Team – Splunk" with the tool Splunk only, and
+   `team-gitlab.<LLM_MODEL_REASONING>` into "Team – GitLab" with the tool GitLab
+   only; each with native function calling and access for the team group only
+   ([step 9](deploy.md#gitlab-gateway-deploy)).
+3. Signed in as an admin, whose `/api/models` lists every model, check that no
+   model lists both `server:mcp:splunk` and `server:mcp:gitlab`.
+4. Team members continue in new chats with the new models. Tell them to keep
+   each tool set in its own chat, with one Team model: the separation is what a
+   chat starts with, not a lock. A user who holds both grants can still bring
+   the two tool sets together by the chat's tool menu, by selecting both Team
+   models for one chat, or by continuing a chat with the other Team model
+   ([both gateways on](deploy.md#team-models-both-gateways)).
+
+A site that runs one gateway and turns on the second later gets the same change
+of model ids at that deploy, and does steps 2 to 4 then. A row stored under
+`team.<LLM_MODEL_REASONING>` is applied again, tools and grant as stored, if
+the site returns to one gateway: check that it then names one tool server.
+Nothing is removed from the extension surface.

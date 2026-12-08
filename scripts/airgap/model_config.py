@@ -449,7 +449,7 @@ SPLUNK_AUTH_MODES = ("oidc", "bearer")
 # LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
 SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
 SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
-# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk on the same Team model.
+# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk with its own Team model.
 GITLAB_GATEWAY_CA_PATH = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
 GITLAB_TOKEN_EXCHANGE_SECRET_ENV = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
 GITLAB_AUTH_MODES = ("oidc", "bearer")

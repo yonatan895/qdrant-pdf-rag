@@ -1149,8 +1149,8 @@ require_splunk_gateway_secrets() {
     fi
 }
 
-# GitLab gateway team tools (ADR-0014), default OFF, beside the Splunk gateway on
-# the same Team model; model_config.team_tools_config validates the rest before
+# GitLab gateway team tools (ADR-0014), default OFF, beside the Splunk gateway with
+# its own Team model; model_config.team_tools_config validates the rest before
 # mutation. GITLAB_GATEWAY_ENABLED=false is the rollback: the release prunes the
 # gateway's objects (none holds data).
 resolve_gitlab_gateway() {
