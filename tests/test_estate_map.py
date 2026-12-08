@@ -785,3 +785,23 @@ def test_a_jes_selection_is_stated_with_its_record_and_an_unknown_selection_key_
         manifest.write_text(json.dumps({**raw, **bad}))
         rc, printed, err = run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "o2")
         assert rc == 2 and printed == "" and err.startswith("estate_map: refused: manifest: "), bad
+
+
+def test_a_value_that_is_not_a_name_gets_no_entity_and_no_part_file(tmp_path):
+    """A scheduler variable or the empty value a nullified symbol leaves is stated in the
+    UNRESOLVED listing with its record, and never becomes a data set, a program or a part."""
+    members = {"RV.JCLLIB/NAMES": ("//NAMES    JOB (A)\n//S1       EXEC PGM=%%PGM\n//A        DD DSN=RV.PAY.D%%ODATE,DISP=SHR\n"
+                                   "//S2       EXEC RVNULL,DS=\n"),
+               "RV.PROCLIB/RVNULL": "//RVNULL   PROC DS=RV.DEFAULT\n//P1       EXEC PGM=RVNPGM\n//IN       DD DSN=&DS,DISP=SHR\n"}
+    manifest = G.write_libraries(tmp_path / "src", members, order=("RV.PROCLIB",))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    listings = tmp_path / "out" / "listings"
+    datasets = sorted(p.name for p in listings.glob("SITE-XREF-DATASETS-*/*"))
+    programs = sorted(p.name for p in listings.glob("SITE-XREF-PROGRAMS-*/*"))
+    assert datasets == [] and programs == ["RVNPGM_P0001"]
+    stated = (listings / "SITE-XREF-UNRESOLVED-20261208").iterdir()
+    texts = {p.name: p.read_text() for p in stated}
+    names = texts["NOT_A_DATA_SET_NAME_P0001"]
+    assert "NOT_A_DATA_SET_NAME RV.PAY.D%%ODATE\n      AT RV.JCLLIB(NAMES) LINE 3" in names
+    assert "DD    JOB RV.JCLLIB(NAMES) STEP S2.P1 DD IN+0\n      NOT_A_DATA_SET_NAME\n      AT RV.PROCLIB(RVNULL) LINE 3" in names
+    assert "NOT_A_MEMBER_NAME %%PGM\n      AT RV.JCLLIB(NAMES) LINE 2" in texts["NOT_A_MEMBER_NAME_P0001"]

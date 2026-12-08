@@ -787,6 +787,11 @@ def test_a_jes_procedure_library_selection_leaves_a_declared_order_hit_unresolve
     s = snap(tmp_path / "jcllib", HEAD + "/*JOBPARM PROCLIB=PROC02\n// JCLLIB ORDER=R.PROCLIB\n//S1       EXEC RSEL\n",
              {"RSEL": SELECTED}, order=())
     assert rows(s, "proc_use") == [("S1", "RSEL", "R.PROCLIB", "jcllib")]
+    # A JES2 statement that ends DD * data still selects.
+    after_data = HEAD + "//S0       EXEC PGM=RPGM0\n//IN       DD *\nDATA\n/*JOBPARM PROCLIB=PROC02\n//S1       EXEC RSEL\n"
+    s = snap(tmp_path / "data", after_data, {"RSEL": SELECTED})
+    assert rows(s, "proc_use") == [("S1", "RSEL", unresolved("jes_proclib_selection:JOBPARM PROCLIB=PROC02"), "")]
+    assert ("selection", "J1", 5) in evidence(s, "proc_use", rows(s, "proc_use")[0])
 
 
 def test_a_selection_the_site_declares_resolves_through_its_concatenation(tmp_path):

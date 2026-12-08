@@ -52,7 +52,7 @@ IGNORED_OPERATIONS = frozenset({
 })
 # A command statement ("// command") carries a system command in the input stream; it names
 # nothing this slice reads.
-COMMAND_VERBS = frozenset({"CANCEL", "DISPLAY", "MODIFY", "SEND", "START", "STOP", "VARY"})
+COMMAND_VERBS = frozenset({"MODIFY"})
 KNOWN_OPERATIONS = IGNORED_OPERATIONS | COMMAND_VERBS | {
     "DD", "ELSE", "ENDIF", "EXEC", "IF", "INCLUDE", "JCLLIB", "JOB", "PEND", "PROC", "SET", JES_SELECTION,
 }

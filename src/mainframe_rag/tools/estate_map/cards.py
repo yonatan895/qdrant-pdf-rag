@@ -248,6 +248,10 @@ class _Reader:
                     # JES2 ends DD * data here, JES3 reads on to the delimiter: not decided here.
                     self.not_parsed.append(NotParsed(self.index + 1, "// record in DD * data that has a DLM"))
             elif record.startswith(_DEFAULT_DELIMITER):
+                # A JES2 statement ends DD * data and is still a JES2 statement.
+                selection = self.jes_selection(self.index)
+                if selection is not None:
+                    self.statements.append(selection)
                 self.index += 1
                 return
             elif slashes_end and record.startswith("//"):

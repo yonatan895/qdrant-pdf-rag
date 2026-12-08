@@ -1319,9 +1319,11 @@ set is allocated, so the names need not exist):
 
 Use the site's account and class on the JOB statement. Record a receipt
 without site text: whether the scan reports a JCL error (yes or no, and the
-message id), and the number of data sets the JCL listing shows in the `HLBS`
-concatenation of step `HRN1.PA` (the convention holds when there is no error
-and the number is 3, the third being `ESTATE.CHECK.THREE`).
+message id if yes), and the data set names the JCL listing prints under
+`HLBS` in step `HRN1.PA`, in their order (these three names are this job's
+own). The convention holds when there is no error and the listing shows
+`ESTATE.CHECK.ONE`, `ESTATE.CHECK.TWO` and `ESTATE.CHECK.THREE` in that
+order; report anything else as a defect of the listing, with the receipt.
 
 **6. Convert and check.** Run the converter once per listing document, with
 the doc id and title from `documents.json`:
