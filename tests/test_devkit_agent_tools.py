@@ -50,12 +50,13 @@ ISSUE_PINS = {
         "license": "Apache-2.0",
     },
     "opencode-pin.txt": {
-        "version": "2.4.4",
-        "sha256": "c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
-        "binary-sha256": "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40",
+        "version": "2.4.6",
+        "sha256": "fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9",
+        "binary-sha256": "0ca5e1a52f4854d8c75b60bd10de1bcde087defbde90f1344e6d65dd0c242971",
         "license": "MIT",
     },
-    # The archive OpenCode 2.4.4 itself downloads when no rg is on PATH (its embedded sha256).
+    # The archive OpenCode downloaded itself, up to 2.4.4, when no rg was on PATH; from 2.4.5 it embeds
+    # ripgrep 16.0.0 instead, and the kit's rg stays first on PATH (tests/opencode_search_contracts.py).
     "rg-pin.txt": {
         "version": "15.2.0",
         "sha256": "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
@@ -94,7 +95,7 @@ def test_agent_tool_pins_are_the_issue_digests_and_their_licences_are_pinned():
         licence = (AGENTS / f"{tool}-LICENSE").read_bytes()
         assert hashlib.sha256(licence).hexdigest() == pin["license-sha256"]
     # OpenCode's archive holds no licence: the tag's LICENSE is the source, by commit.
-    assert "5b84793faccfc258d866080ae3d9bdc3586c6ae9/LICENSE" in li.read_pin(
+    assert "9f37636147b5426080bb14cac524cca7ca71f116/LICENSE" in li.read_pin(
         REPO, "images/devkit/agents/opencode-pin.txt")["license-source"]
     assert (AGENTS / "opencode-LICENSE").read_text().startswith("MIT License\n")
     assert "Apache License" in (AGENTS / "herdr-core-LICENSE").read_text()

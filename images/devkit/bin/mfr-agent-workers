@@ -64,7 +64,7 @@ worktrees share, so a worker's scratch files under .scratch/ never reach a commi
 /work/.mfr/ledger/<prefix>-<id>.jsonl (docs/agents-vm.md#follower-plugin). The two labels
 put the workers in herdr-app's view, space "mfr", one tab per worker. The managed
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
-container and on 2.4.4 in a sandbox; docs/agents-vm.md#required-settings).
+container, and on 2.4.4 and 2.4.6 in a sandbox; docs/agents-vm.md#required-settings).
 
 Standing decisions (docs/agents-vm.md#standing-decisions): MFR_DECISIONS_FILE names the
 maintainer's file, mounted read-only. start hashes its bytes, prints

@@ -189,7 +189,7 @@ those, and a plugin planted there ran in the controller. So `mfr-opencode` witho
   load), and every variable that names native code, assets or startup code for the TUI, its
   runtime or its shell: `OTUI_*` (`OTUI_ASSET_ROOT` loaded a native library from a worker's
   directory), `OPENTUI_*`, `BUN_*`, `FFF_*`, `NODE_*`, `LD_*`, `BASH_ENV`, `ENV`, `ZDOTDIR`
-  and `CLAUDE_CONFIG_DIR` (names read in the v2.4.4 binary; only `OTUI_ASSET_ROOT` and `SHELL`
+  and `CLAUDE_CONFIG_DIR` (names read in the v2.4.4 binary and still in v2.4.6's; only `OTUI_ASSET_ROOT` and `SHELL`
   were run as attacks); sets `SHELL` to `/bin/bash` (`/bin/sh` without bash), which the shell
   tool runs; and always runs the kit's `/usr/local/bin/opencode` (`MFR_OPENCODE_BIN` applies
   to `run` only, and the TUI does not inherit it);

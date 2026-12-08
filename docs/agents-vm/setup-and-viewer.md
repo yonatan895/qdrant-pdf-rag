@@ -387,7 +387,7 @@ pin until then.
   paths and `session list` in the controller (a worker-seeded session is absent; the worker
   sees it), the interactive shell's environment, the absent skills directory, and git status
   with the planted global config; the controller's TUI ran there only as the relay's
-  target. Model turns through the controller's wrapper ran on the pinned OpenCode 2.4.4 in
+  target. Model turns through the controller's wrapper ran on the pinned OpenCode 2.4.6 in
   `tests/opencode_policy_contracts.py` and `tests/opencode_advisor_contracts.py` (bwrap
   sandboxes with a stub model), not in the controller's container. The `PATH` fix (no
   directory under `/opt/app-root/src`) is a recipe test and a row of
@@ -405,7 +405,7 @@ pin until then.
   is under `/work`, so a worker can change it: `start` rewrites it each time, and a worker
   that leaves a file `start` refuses stops the next `start` until a person fixes it.
 - Setting 4 resolves only the `cd` family's operands and the shell tool's `workdir` under
-  `external_directory` (read in the v2.4.4 binary and executed): `cat`, `ls`, `find`, `rg`,
+  `external_directory` (read in the v2.4.4 binary, executed on v2.4.6): `cat`, `ls`, `find`, `rg`,
   `sed`, `rm`, `mkdir`, `touch`, Python and redirects read or write wherever the
   container lets them, including other workers' directories under the shared `/work`. Reads stay in
   the worktree only for the read tool, the `workdir` argument and `cd`.

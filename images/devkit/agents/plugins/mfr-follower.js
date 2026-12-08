@@ -32,7 +32,7 @@ const SHELL = new Set(["shell", "bash"])
 const WRITES = new Set(["write", "edit", "patch", "multiedit"])
 const SEARCHES = new Set(["grep", "glob"])
 
-// OpenCode 2.4.4's rule matcher: * any run of characters, ? one, and a trailing " *" also matches
+// OpenCode 2.4.6's rule matcher: * any run of characters, ? one, and a trailing " *" also matches
 // the bare command. A refusal's rules are evaluated last-match-wins, as OpenCode does.
 export function wildcard(text, pattern) {
   let re = pattern.replaceAll("\\", "/").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")

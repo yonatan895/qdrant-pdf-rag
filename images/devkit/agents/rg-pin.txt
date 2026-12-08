@@ -1,10 +1,12 @@
 # ripgrep pin for the dev workspace image (docs/agents-vm.md#search-tools).
 #
-# OpenCode's grep, glob and file-search tools run ripgrep: `rg` on PATH, else
-# ~/.local/share/opencode/bin/rg, else a download of this exact archive from github.com, whose
-# sha256 the pinned OpenCode 2.4.4 embeds (the same value as sha256 below; it appears in the
-# binary's bytes). Without rg on PATH those tools fail in the gap. ripgrep 16.0.0 exists; this pin
-# stays on the version OpenCode was built and tested against.
+# OpenCode's grep, glob and file-search tools run ripgrep: `rg` on PATH, else the ripgrep 16.0.0
+# executable OpenCode embeds since 2.4.5 (installed under ~/.cache/opencode/bin/ripgrep/ on first
+# use; nothing is downloaded). Up to OpenCode 2.4.4 the fallback was a download of this exact
+# archive from github.com, which failed in the gap, and that is how this version was chosen. The
+# pin stays first on PATH so that the tools, a worker's shell and the gap scripts run one known
+# rg whichever ripgrep an OpenCode release embeds (tests/opencode_search_contracts.py). Moving
+# it to 16.0.0, the release the pinned OpenCode embeds, is a pin change of its own.
 #
 # Verification performed 2026-12-04 on the connected host:
 #   gh api repos/BurntSushi/ripgrep/releases/tags/15.2.0 lists the asset with digest

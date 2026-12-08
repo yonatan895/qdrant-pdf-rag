@@ -5,29 +5,46 @@
 # v2 line. The trial rerun (issuecomment-6548130709) chose v2.2.5 over the 1.19.5
 # fallback, with five required settings (docs/agents-vm.md#required-settings).
 #
-# Pin bump to v2.4.4 on 2026-12-04, after the 2.2.5 probe set was re-run on 2.4.4
-# (docs/agents-vm.md#required-settings records which settings were re-checked).
+# Pin bump to v2.4.4 on 2026-12-04, after the 2.2.5 probe set was re-run on 2.4.4, and to
+# v2.4.6 on 2026-12-08, after the contract suites (tests/opencode_*_contracts.py) and the
+# settings probes were run on 2.4.4, 2.4.5 and 2.4.6
+# (docs/agents-vm/kit-and-settings.md#required-settings records what was re-run).
+# v2.4.6 was published on the day of this bump, so it had no time in use elsewhere. It was
+# taken over v2.4.5 because the two behave alike in every kit contract and probe that was
+# run, and only v2.4.6 has the managed policy action that turns remote access to a
+# session's server off (experimental.server.pair; the kit's configs do not set it yet).
+# v2.4.5 is the fallback (archive sha256 51a439e5…0fdff, binary sha256 2447043d…2181, the
+# same LICENSE bytes). On v2.4.6 a worker is offered one more tool than on v2.4.4,
+# opencode_session_interrupt.
 #
-# Verification performed 2026-12-04 on the connected host:
-#   gh api repos/anomalyco/opencode/releases/tags/v2.4.4 lists the asset with
-#   digest sha256:c70a43cb…c93c, equal to the downloaded archive's sha256. tar lists one
-#   member, opencode; its digest is binary-sha256 below, and it prints "opencode v2.4.4".
+# Verification performed 2026-12-08 on the connected host:
+#   gh api repos/anomalyco/opencode/releases/tags/v2.4.6 lists the asset with
+#   digest sha256:fea03236…0fa9, equal to the downloaded archive's sha256. tar lists one
+#   member, opencode; its digest is binary-sha256 below, and it prints "opencode v2.4.6"
+#   (run in a network namespace with an empty HOME).
 #   The archive holds no licence file. The licence is the repository root LICENSE at the
-#   v2.4.4 tag (commit 5b84793faccfc258d866080ae3d9bdc3586c6ae9, blob 6439474b, the same
-#   bytes as at v2.2.5), MIT, kept byte-for-byte as images/devkit/agents/opencode-LICENSE
-#   (license-sha256 below).
+#   v2.4.6 tag (commit 9f37636147b5426080bb14cac524cca7ca71f116, blob 6439474b, the same
+#   bytes as at v2.2.5 and v2.4.4), MIT, kept byte-for-byte as
+#   images/devkit/agents/opencode-LICENSE (license-sha256 below).
+#   From v2.4.5 the binary embeds a ripgrep 16.0.0 executable and installs it under
+#   ~/.cache/opencode/bin/ripgrep/ only when no rg is on PATH. The copy v2.4.6 installed
+#   (sha256 a60f4ad2…2613) is byte-identical to rg in ripgrep's own 16.0.0
+#   x86_64-unknown-linux-musl release archive (archive sha256 54268ab4…9fd0, equal to the
+#   digest GitHub lists), whose LICENSE-MIT and UNLICENSE are byte-identical to the kit's
+#   rg-LICENSE and rg-UNLICENSE. The kit's own rg (rg-pin.txt) is first on PATH and is
+#   the one that runs.
 #
 # The kit build downloads the archive from origin on the connected side only and
 # verifies every digest before it installs anything
 # (images/devkit/agents/install_agent_tools.py, run by images/Containerfile.devkit).
 
-version: 2.4.4
+version: 2.4.6
 asset: opencode-linux-x64.tar.gz
-sha256: c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
+sha256: fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9
 binary: opencode
-binary-sha256: fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40
-origin: https://github.com/anomalyco/opencode/releases/download/v2.4.4/opencode-linux-x64.tar.gz
+binary-sha256: 0ca5e1a52f4854d8c75b60bd10de1bcde087defbde90f1344e6d65dd0c242971
+origin: https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-linux-x64.tar.gz
 license: MIT
-license-source: https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/LICENSE
+license-source: https://github.com/anomalyco/opencode/blob/9f37636147b5426080bb14cac524cca7ca71f116/LICENSE
 license-sha256: 625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b
 platforms: linux-amd64 only

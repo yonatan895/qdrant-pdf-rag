@@ -1950,17 +1950,17 @@
           "license": "MIT",
           "license-sha256": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b",
           "pin": "images/devkit/agents/opencode-pin.txt",
-          "sha256": "c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
-          "version": "2.4.4"
+          "sha256": "fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9",
+          "version": "2.4.6"
         },
         "class": "permissive",
         "distributed_by_repo": true,
         "id": "kit-tool:opencode",
         "kind": "tool",
-        "license_declared": "MIT (license: line of images/devkit/agents/opencode-pin.txt; repository LICENSE at tag v2.4.4, commit 5b84793f)",
+        "license_declared": "MIT (license: line of images/devkit/agents/opencode-pin.txt; repository LICENSE at tag v2.4.6, commit 9f376361)",
         "license_spdx": "MIT",
-        "name": "OpenCode 2.4.4 (linux-x64 binary in the image, /usr/local/bin/opencode)",
-        "obligation": "MIT: keep the copyright and permission notice with copies. The release archive holds no licence file; the image carries the tag's LICENSE under /usr/share/licenses/opencode/ and the kit notices carry it (digest pinned in opencode-pin.txt). The single-file binary bundles JavaScript dependencies whose notices it does not enumerate.",
+        "name": "OpenCode 2.4.6 (linux-x64 binary in the image, /usr/local/bin/opencode)",
+        "obligation": "MIT: keep the copyright and permission notice with copies. The release archive holds no licence file; the image carries the tag's LICENSE under /usr/share/licenses/opencode/ and the kit notices carry it (digest pinned in opencode-pin.txt). The single-file binary bundles JavaScript dependencies whose notices it does not enumerate. From 2.4.5 it also embeds a ripgrep 16.0.0 executable (MIT OR Unlicense), byte-identical to rg in ripgrep's 16.0.0 x86_64-unknown-linux-musl release archive, whose LICENSE-MIT and UNLICENSE are the same bytes as the rg-LICENSE and rg-UNLICENSE the kit notices already carry for kit-tool:rg.",
         "ships_in": [
           "dev workspace image"
         ],

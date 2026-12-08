@@ -13,7 +13,7 @@ controller or a viewer goes away. The limit is `start --time-limit <seconds>`, e
 `MFR_AGENT_TIME_LIMIT_S` in the environment (set for the container by the optional site
 key `MFR_VM_WORKER_TIME_LIMIT_S`), else **3300 s**; whole seconds from 1 to 86400, and
 `start` refuses anything else before it writes a brief. At the limit the supervisor sends
-the worker SIGTERM (OpenCode v2.4.4 cancels its background jobs and exits 143), after
+the worker SIGTERM (OpenCode cancels its background jobs, read in v2.4.4, and exits 143, executed on v2.4.6), after
 10 s SIGKILLs the worker and every process below it, prints `mfr-agent-workers: worker
 stopped at its time limit of <N> s (worker rc <rc>)` and exits 124. `collect` marks that
 worker `stopped=time-limit` (exit 124 together with that line in its log); other lines
@@ -161,10 +161,10 @@ time.
 
 **No snapshots for workers.** The config `start` writes for each worker sets `"snapshot":
 false`: headless workers never undo, and each snapshot store is a git repository of the
-worktree under OpenCode's data directory. Probed on 2.4.4: a worker run that writes a file
+worktree under OpenCode's data directory. Probed on 2.4.6: a worker run that writes a file
 creates a snapshot store by default and none with the setting; the managed config does not
 override it. The controller, with its own config and data directory, keeps them. OpenCode
-2.4.4 trims its own `opencode.log` when it passes 50 MiB to its last 25 MiB at the next start
+2.4.6 trims its own `opencode.log` when it passes 50 MiB to its last 25 MiB at the next start
 (probed with a 60 MiB log), so the log needs no cap.
 
 ```sh
