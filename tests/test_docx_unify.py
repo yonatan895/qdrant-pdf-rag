@@ -565,6 +565,20 @@ def test_a_part_nothing_references_is_counted_and_flagged_not_read(tmp_path: Pat
     assert "text_not_carried" in run["report"]["needs_person_because"]
 
 
+def test_an_empty_numbered_item_takes_its_number_and_is_flagged_an_empty_bullet_is_not(tmp_path: Path) -> None:
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/></w:lvl>')
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
+
+    def item(text: str, level: int = 0) -> str:
+        return p(r(text) if text else "", f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr>')
+
+    doc = extracted(tmp_path, item("one") + item("") + item("three") + item("", 1) + item("four"), numbering=nums)
+    assert [(x["num_label"], x["text"]) for x in doc["lines"] if x["where"] == "body"] == [
+        ("1.", "one"), ("3.", "three"), ("4.", "four")]
+    assert doc["counts"]["empty_numbered_items"] == 1
+
+
 def test_a_deleted_paragraph_mark_on_a_storys_last_paragraph_keeps_its_text(tmp_path: Path) -> None:
     deleted_mark = '<w:rPr><w:del w:id="5" w:author="a"/></w:rPr>'
     cell = table([[p(r("first cell")) + p(r("last words of the cell"), deleted_mark)]])

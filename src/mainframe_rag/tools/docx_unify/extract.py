@@ -1004,6 +1004,7 @@ class Reader:
         patterns = [re.compile(p, re.IGNORECASE) for p in chrome_patterns]
         out: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
+        given: set[int] = set()  # a text element split over two carried fields belongs to the first
         parts = sorted({(k, t) for k, t in self.links if k in ("header", "footer")},
                        key=lambda kt: (kt[0] != "header", kt[1]))
         self.margin_parts = [t for _, t in parts]
@@ -1028,7 +1029,8 @@ class Reader:
                         else:
                             seen.add((where, segment))
                             line = _marginal(where, segment, None)
-                            line["_els"] = elements
+                            line["_els"] = [e for e in elements if id(e) not in given]
+                            given.update(id(e) for e in elements)
                             out.append(line)
                             self.read[where + "_lines"] += 1
                             fate = CARRIED

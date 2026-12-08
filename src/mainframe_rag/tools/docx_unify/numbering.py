@@ -203,8 +203,6 @@ class Numbering:
         for deeper in [d for d in state if d > ilvl]:
             if levels.get(deeper, {}).get("restart") != 0:
                 del state[deeper]
-        if empty:
-            self.empty_items += 1
         if lvl["fmt"] == "bullet":
             return Item("", "bullet", None, ilvl)
         if lvl["start"] is None:
@@ -215,6 +213,8 @@ class Numbering:
         assert label is not None
         if lvl["fmt"] == "none" and not any(ch.isalnum() for ch in label):
             return None
+        if empty:  # Word prints a number on it; the Markdown skips that number
+            self.empty_items += 1
         if lvl["fmt"] == "none":
             return self._unrendered("none_with_text", ilvl, "none", empty)
         self.records.append({"label": label, "template": lvl["text"], "values": values, "formats": formats,
@@ -255,4 +255,5 @@ class Numbering:
 
     def _unrendered(self, reason: str, ilvl: int, fmt: str | None, empty: bool) -> Item:
         self.unrendered[reason] += 1
+        self.empty_items += empty
         return Item("", format_name(fmt) if fmt else None, reason, ilvl)
