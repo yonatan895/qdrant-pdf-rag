@@ -2965,3 +2965,88 @@ def test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_no
     searching.mock_search.by_query.clear()
     text, _ = _ask(searching, "What is IEA500I?", True)
     assert text.startswith("Follow the recovery procedure")
+
+
+@pytest.mark.parametrize("deadline_from", ["request", "mode"])
+@pytest.mark.parametrize("slow", ["read", "search"])
+def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_answer_its_reserve(
+    searching, monkeypatch, slow, deadline_from,
+):
+    """ADR-0017 D2: start-up counts the stage budget and the answer reserve and no tool
+    timeout. With numbers it accepts on that rule alone (neither a read's 15 s nor a search's
+    90 s fits before the reserve), a read or a search that takes its whole own timeout is cut
+    when the answer's reserved time begins: the answer model is called with the whole reserve
+    left of the deadline the turn uses, the call is stated as not finished, the turn is
+    answered from the evidence held, and the next turn is served."""
+    import asyncio
+    import threading
+    import time
+
+    from mainframe_rag.agent import answer_tools
+    from mainframe_rag.config import Settings
+
+    reserve = 232.0
+    deadline = reserve + answer_tools.RESERVE_GUARD_S + 3.0
+    numbers = {
+        "tool_research_stage_budget_s": 2.0,
+        "request_deadline_s": deadline if deadline_from == "request" else 100.0,
+        "tool_research_deadline_s": 0.0 if deadline_from == "request" else deadline,
+    }
+    # The agent starts with exactly these numbers and both tools listed.
+    started = Settings(_env_file=None, tool_research_enabled=True, zowe_mcp_enabled=True,
+                       tool_research_tools="dataset_read,manuals_search", **numbers)
+    own = {"read": float(started.zowe_mcp_timeout_s), "search": started.research_search_overrun_s()}
+    assert (started.tool_research_answer_reserve_s, own) == (reserve, {"read": 15.0, "search": 90.0})
+    for name, value in numbers.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+
+    release = threading.Event()
+    call_tool = app_mod.zowe_mcp.call_tool
+
+    def whole_timeout_read(name, arguments, **kwargs):
+        release.wait(own["read"])
+        return call_tool(name, arguments, **kwargs)
+
+    async def whole_timeout_search():
+        await asyncio.sleep(own["search"])
+        return [_followup_hit()], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
+
+    monkeypatch.setattr(app_mod.zowe_mcp, "call_tool", whole_timeout_read)
+    searching.mock_search.by_query[_FOLLOWUP] = whole_timeout_search
+    searching.plan(_tool_ask("BIG.DATA.SET") if slow == "read" else _search_ask(_FOLLOWUP), '{"done": true}')
+    answered: list[float] = []
+    stream = searching.fake_llm.chat_stream
+
+    def answer_stream(*args, **kwargs):
+        answered.append(time.monotonic())
+        return stream(*args, **kwargs)
+
+    monkeypatch.setattr(searching.fake_llm, "chat_stream", answer_stream)
+    sent = time.monotonic()
+    try:
+        text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
+    finally:
+        release.set()
+    # The request clock starts no earlier than "sent", so this understates the time left.
+    assert deadline - (answered[0] - sent) >= reserve
+    assert answered[0] - sent < min(own.values())  # cut, not awaited to its own timeout
+    stated = {
+        "read": "1. z/OS read of BIG.DATA.SET not used, outcome: unavailable (timeout): the z/OS bridge "
+                "timed out.",
+        "search": "1. Follow-up search of the manuals not used, outcome: unavailable (timeout): the search "
+                  "did not finish in the time allowed.",
+    }[slow]
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n{stated}\n"
+        "The investigation ended early: the time allowed for live reads ran out.\n\nFollow the")
+    assert final["tool_research"] == {
+        "stop_reason": "stage_budget", "steps": 1, "source_calls": int(slow == "read"),
+        "searches": int(slow == "search")}
+    assert [hit["chunk_id"] for hit in final["hits"]] == ["abc123"]
+    assert final["citations"] == [_MANUAL_CITE] and len(searching.plans) == 1
+    if slow == "read":
+        assert [(o["target"], o["outcome"], o["code"]) for o in final["observations"]] == [
+            ("BIG.DATA.SET", "unavailable", "timeout")]
+    searching.mock_search.by_query.clear()
+    text, _ = _ask(searching, "What is IEA500I?", True)
+    assert text.startswith("Follow the recovery procedure")
