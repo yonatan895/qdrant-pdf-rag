@@ -2498,7 +2498,8 @@ def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expec
 
 # --- Tool-directed research (ADR-0017 D10) -----------------------------------
 # One more entry that is not an answer depth, listed only with RAG_TOOL_RESEARCH=true. Its
-# turns always carry the entry's own secret and one audit tag (ADR-0017 D4), or make no call.
+# turns always carry the mode's own secret and one audit tag, in the z/OS read's header pair
+# (ADR-0017 D4), or make no call.
 
 TOOLS_ENTRY = {"id": "tool_research", "name": "Rosetta \N{EN DASH} tool research"}
 TOOLS_MODEL = f"{FUNCTION_ID}.tool_research"
@@ -2510,7 +2511,7 @@ TOOLS_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA
 WORKING_STATUS = "Searching the documentation…"
 # The tool-research entry numbers its steps: its own first status is the first step's.
 TOOLS_WORKING_STATUS = "Step 1: Searching the documentation…"
-# The entry's own secret: an operator Secret value of the read secret's shape, never equal to it.
+# The mode's own secret: an operator Secret value of the read secret's shape, never equal to it.
 ENTRY_SECRET = "site-entry-secret_9876543210-zyxwvutsrq"
 
 
@@ -2556,8 +2557,10 @@ def test_tool_research_entry_is_listed_last_only_while_its_switch_is_exactly_tru
 @pytest.mark.parametrize("stream", [True, False])
 def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
         tools_on, chat_request, caplog, stream):
-    """The recorded request: method, URL, every header in order and the body bytes. The
-    agent's strict model accepts the body unchanged, and neither secret is shown anywhere."""
+    """The recorded request: method, URL, every header in order and the body bytes. The secret
+    header carries the mode's secret in the read secret's place, once, and the read secret is
+    not sent. The agent's strict model accepts the body unchanged, and neither secret is shown
+    anywhere."""
     caplog.set_level(logging.DEBUG)
     fake = FakeAgent()
     content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
@@ -2567,9 +2570,9 @@ def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
     recorded = _recorded_headers()
     assert request.headers.raw == [
         *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
-        (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode()),
-        (b"X-Tool-Research-Secret", ENTRY_SECRET.encode()),
+        (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
         (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
+    assert PIPE_SECRET.encode() not in [value for _, value in request.headers.raw]
     assert request.content == TOOLS_BODY
     body = json.loads(request.content)
     assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
@@ -2582,8 +2585,9 @@ def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
 @pytest.mark.parametrize("stream", [True, False])
 def test_tool_research_entry_with_zos_reads_off_sends_its_own_secret_and_one_tag(
         tools_alone, chat_request, caplog, stream):
-    """ADR-0017 D4: the entry needs nothing of the z/OS read. The recorded request carries
-    the entry's secret in its own header and the user's keyed tag, and no read secret."""
+    """ADR-0017 D4: the entry needs nothing of the z/OS read. The recorded request is the one
+    it sends with z/OS reads on, header for header: the user's tag, keyed here by the mode's
+    own key, and the mode's secret in the secret header."""
     caplog.set_level(logging.DEBUG)
     fake = FakeAgent()
     content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
@@ -2592,7 +2596,7 @@ def test_tool_research_entry_with_zos_reads_off_sends_its_own_secret_and_one_tag
     recorded = _recorded_headers()
     assert request.headers.raw == [
         *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
-        (b"X-Tool-Research-Secret", ENTRY_SECRET.encode()),
+        (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
         (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
     assert request.content == TOOLS_BODY
     shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
@@ -2600,16 +2604,38 @@ def test_tool_research_entry_with_zos_reads_off_sends_its_own_secret_and_one_tag
         assert hidden not in shown
 
 
-def test_a_user_has_one_tag_on_the_entry_and_on_every_other_entry(tools_on, monkeypatch):
+def test_a_user_has_one_tag_and_each_entry_sends_its_own_secret(tools_on, monkeypatch):
     """With z/OS reads on the tag is the read's, keyed by the read's audit key, on the
-    tool-research entry too: an entry key that differs never makes a second tag."""
+    tool-research entry too: an entry key that differs never makes a second tag. The secret
+    header carries one value per call: the mode's on the tool-research entry, the read's on
+    every other, as before the mode existed."""
     monkeypatch.setenv("RAG_TOOL_RESEARCH_AUDIT_KEY", "another-audit-key-" + "k" * 32)
-    tags = []
+    sent = []
     for model in (TOOLS_MODEL, f"{FUNCTION_ID}.standard"):
         fake = FakeAgent()
         run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
-        tags.append(fake.requests[0].headers.get_list("x-zos-audit-tag"))
-    assert tags == [[USER_TAG], [USER_TAG]]
+        headers = fake.requests[0].headers
+        sent.append((headers.get_list("x-zos-audit-tag"), headers.get_list("x-zos-pipe-secret")))
+    assert sent == [([USER_TAG], [ENTRY_SECRET]), ([USER_TAG], [PIPE_SECRET])]
+
+
+@pytest.mark.parametrize("read_secret", [None, "", "short-read-secret", PIPE_SECRET + " x"])
+def test_the_entry_does_not_need_the_reads_secret_on_the_pipe(tools_on, monkeypatch, read_secret):
+    """ADR-0017 D4, the producer's half of "revoking the z/OS Pipe secret does not stop a
+    tool-research read": with z/OS reads on and the read's secret unset or unusable on the
+    Open WebUI pod, the tool-research entry still sends the user's one tag and the mode's
+    secret, and an ordinary entry sends the tag alone (no read is then planned for it)."""
+    if read_secret is None:
+        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", read_secret)
+    sent = []
+    for model in (TOOLS_MODEL, f"{FUNCTION_ID}.standard"):
+        fake = FakeAgent()
+        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
+        headers = fake.requests[0].headers
+        sent.append((headers.get_list("x-zos-audit-tag"), headers.get_list("x-zos-pipe-secret")))
+    assert sent == [([USER_TAG], [ENTRY_SECRET]), ([USER_TAG], [])]
 
 
 @pytest.mark.parametrize("model", [
@@ -2697,9 +2723,9 @@ def test_switch_off_a_tool_research_id_sends_what_an_unknown_entry_sends(monkeyp
 @pytest.mark.parametrize("stream", [True, False])
 def test_tool_research_entry_makes_no_call_without_the_secret_and_the_tag(
         tools_on, monkeypatch, env, expected, stream):
-    """No turn asks for the mode unattributed: without a usable tag and the entry's secret
+    """No turn asks for the mode unattributed: without a usable tag and the mode's secret
     the entry answers a fixed text and the agent is never called. The read secret is not the
-    entry's: it never stands in for a missing one."""
+    mode's: with it set and the mode's missing, the secret header is not filled with it."""
     for name, value in env.items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
@@ -2740,8 +2766,8 @@ def test_tool_research_entry_with_zos_reads_off_makes_no_call_without_its_secret
 @pytest.mark.parametrize("read_secret", [None, "s" * 31])
 def test_tool_research_entry_without_a_usable_read_secret_still_asks_with_its_own(
         tools_on, monkeypatch, read_secret):
-    """The entry's call needs the entry's secret and the tag. A missing read secret removes
-    only its own header: the agent then makes no z/OS read for that turn."""
+    """The entry's call needs the mode's secret and the tag, and nothing of the read secret:
+    with that one missing or unusable the entry sends the same request."""
     if read_secret is None:
         monkeypatch.delenv("RAG_ZOS_PIPE_SECRET")
     else:
@@ -2751,7 +2777,7 @@ def test_tool_research_entry_without_a_usable_read_secret_still_asks_with_its_ow
     (request,) = fake.requests
     carried = [(n, v) for n, v in request.headers.raw if n.lower().startswith((b"x-zos", b"x-tool"))]
     assert carried == [(b"X-Zos-Audit-Tag", USER_TAG.encode()),
-                       (b"X-Tool-Research-Secret", ENTRY_SECRET.encode())]
+                       (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode())]
 
 
 def test_tool_research_entry_without_a_user_id_makes_no_call(tools_on):

@@ -527,10 +527,11 @@ def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
 
 
 _TOOL_SECRET = "telemetry-pipe-secret_0123456789-abcdefgh"
-# The secret of the tool-research entry (ADR-0017 D4), which the Pipe sends in its own header.
+# The mode's own secret (ADR-0017 D4), which the Pipe's tool-research entry sends in the
+# read's header pair; `_TOOL_SECRET` is the z/OS read's, which that entry never sends.
 _ENTRY_SECRET = "telemetry-entry-secret_9876543210-zyxwvut"
-_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32,
-                 "X-Tool-Research-Secret": _ENTRY_SECRET}
+_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
+_READ_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
 _TOOL_QUESTION = "What does LFAREA in SYS1.PARMLIB(IEASYS00) mean?"
 
 
@@ -599,7 +600,7 @@ def test_tool_research_on_leaves_the_spans_and_headers_of_an_unasking_request_un
     def run(on: bool):
         _tool_mode(monkeypatch, on)
         exporter.clear()
-        resp = c.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+        resp = c.post("/v1/chat", json=payload, headers=_READ_HEADERS)
         assert resp.status_code == 200
         volatile = {"x-request-id", "server-timing", "content-length", "traceparent"}
         headers = {k: v for k, v in resp.headers.items() if k.lower() not in volatile}
@@ -617,13 +618,12 @@ def test_tool_research_on_leaves_the_spans_and_headers_of_an_unasking_request_un
     {"tool_research": False, "stream": True},
 ])
 @pytest.mark.parametrize("headers", [
-    {}, {"X-Zos-Pipe-Secret": _TOOL_SECRET}, {"X-Zos-Audit-Tag": "ab" * 32},
-    {"X-Tool-Research-Secret": _ENTRY_SECRET},
-    # The read's secret and a tag without the entry's, and the entry's secret with a tag but
-    # without the read's while only a z/OS tool is listed: the same refusal, the same spans.
+    {}, {"X-Zos-Pipe-Secret": _ENTRY_SECRET}, {"X-Zos-Audit-Tag": "ab" * 32},
+    # The z/OS read's secret with a tag (what an ordinary entry sends), a wrong secret with a
+    # tag, and the mode's secret under another header name: the same refusal, the same spans.
     {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
-    {"X-Tool-Research-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
-    {"X-Tool-Research-Secret": _TOOL_SECRET, "X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Zos-Pipe-Secret": _ENTRY_SECRET[:-1] + "x", "X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Other-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
 ])
 def test_tool_research_refusal_spans_do_not_tell_mode_off_from_missing_credentials(
     client, monkeypatch, body, headers,
