@@ -40,7 +40,8 @@ ENTRIES = pytest.mark.parametrize("entry", tunables.TUNABLES, ids=lambda entry: 
 NAMES = {entry.name for entry in tunables.TUNABLES}
 SUPPLIED = "zz-supplied-text-zz"
 # The template whose pod each name in tunables.PODS is, and the rendered object it becomes.
-POD_TEMPLATES = {"agent": ("agent-deployment.yaml", "Deployment/rag-agent"), "ingest": ("ingest-job.yaml", "Job/ingest")}
+# The agent's env list is the shared template the Deployment (and the site-evaluation CronJob) includes.
+POD_TEMPLATES = {"agent": ("_agent-env.tpl", "Deployment/rag-agent"), "ingest": ("ingest-job.yaml", "Job/ingest")}
 # No live entry is a closed choice yet; this one keeps that type's parser, message and schema held.
 CHOICE = tunables.Tunable("SAMPLE_CHOICE", "enum", "first", ("agent",), "operational", "A sample closed choice.",
                           choices=("first", "second"))
@@ -187,7 +188,7 @@ def test_the_registry_is_well_formed():
     assert set(tunables.PODS) == set(POD_TEMPLATES)
     # The pod environment comes from the one block: no template names a key, and the block
     # is included once in each listed pod's template and in no other.
-    for path in sorted((CHART / "templates").glob("*.yaml")):
+    for path in sorted([*(CHART / "templates").glob("*.yaml"), *(CHART / "templates").glob("*.tpl")]):
         text = path.read_text(encoding="utf-8")
         assert not [name for name in NAMES if f"name: {name}\n" in text], path.name
         pods = [pod for pod, (template, _) in POD_TEMPLATES.items() if template == path.name]

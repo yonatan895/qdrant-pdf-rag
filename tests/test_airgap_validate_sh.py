@@ -221,7 +221,7 @@ def test_invalid_configuration_fails_closed(tree, extra_env, exit_code, messages
 
 
 @pytest.mark.parametrize(("template", "downgrade", "needle"), [
-    ("agent-deployment.yaml", False, "read-only-api-key"),
+    ("_agent-env.tpl", False, "read-only-api-key"),
     # Ingest owns corpus mutation, so read-only must fail too.
     ("ingest-job.yaml", True, "to api-key"),
     ("ingest-job.yaml", False, "read-only"),
@@ -233,7 +233,7 @@ def test_validate_qdrant_key_role_fails_closed(tree, template, downgrade, needle
         lines = ["key: read-only-api-key" if line.strip() == "key: api-key" else line
                  for line in text.splitlines()]
         overlay.write_text("\n".join(lines) + "\n")
-    elif template == "agent-deployment.yaml":
+    elif template == "_agent-env.tpl":
         overlay.write_text(text.replace("key: read-only-api-key", "key: api-key"))
     else:
         anchor = "key: api-key\n"

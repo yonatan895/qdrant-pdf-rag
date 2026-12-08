@@ -525,9 +525,9 @@ def test_pull_secret_bad_name_fails_closed(tree):
 def _stub_with_qdrant_key(tree, key_line):
     """Mutate the real chart's QDRANT_API_KEY data key."""
     tmp_path, _ = tree
-    stub = (tmp_path / "charts/mainframe-rag/templates/agent-deployment.yaml").read_text()
+    stub = (tmp_path / "charts/mainframe-rag/templates/_agent-env.tpl").read_text()
     assert "key: read-only-api-key" in stub
-    (tmp_path / "charts/mainframe-rag/templates/agent-deployment.yaml").write_text(
+    (tmp_path / "charts/mainframe-rag/templates/_agent-env.tpl").write_text(
         stub.replace("key: read-only-api-key", key_line)
     )
 

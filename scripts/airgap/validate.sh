@@ -129,7 +129,8 @@ resolve_qdrant_release_inputs
 
 # Serving is read-only, ingest owns mutation. Source-level gate (no cluster);
 # deploy.sh/ingest.sh re-check the rendered manifests.
-AGENT_TEMPLATE=charts/mainframe-rag/templates/agent-deployment.yaml
+# The agent container's env list (the Deployment and the site-evaluation CronJob include it).
+AGENT_TEMPLATE=charts/mainframe-rag/templates/_agent-env.tpl
 _agent_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$AGENT_TEMPLATE" || true)
 printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$' || \
     die "prod agent template must wire QDRANT_API_KEY to read-only-api-key (issue #366)"
