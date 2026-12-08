@@ -650,6 +650,9 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
     replies = ['{"tool": "dataset_read", "args": {"dataset": "SYS1.PROCLIB(CANARYMB)"}}', second_reply]
     bridge = _tool_setup(monkeypatch, app_mod.tracer, replies)
     _tool_mode(monkeypatch, True)
+    # The search is listed too, so the second planning call is made after the last permitted
+    # read (with the read alone nothing would be left to offer and the loop would end there).
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
     recorded: list[object] = []
 
     class _Capture:

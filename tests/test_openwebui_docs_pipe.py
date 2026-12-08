@@ -2890,6 +2890,20 @@ CEILING_TURNS: dict[str, tuple[Any, ...]] = {
         ("manuals_search",), {"research_max_packed_excerpts": 1}, [], [],
         ("The investigation ended early: the limit on excerpts that follow-up searches of the "
          "manuals can add was reached.")),
+    # The one permitted search was made and the search is the only tool listed.
+    "search_limit": (
+        ("manuals_search",), {"tool_research_max_searches": 1}, [_FOLLOW_UP_ASK % 1],
+        ["planning", "search"],
+        ("Live reads for this answer:\n1. Follow-up search of the manuals, outcome: complete "
+         "(excerpts found: 2, new: 1, in the answer: 1).\nThe investigation ended early: the "
+         "limit on follow-up searches of the manuals was reached.")),
+    # The one permitted read was made and the read is the only tool listed.
+    "source_call_limit": (
+        ("dataset_read",), {"tool_research_max_zos_calls": 1},
+        ['{"tool": "dataset_read", "args": {"dataset": "SYS1.DATA.N1"}}'], ["planning", "read"],
+        ("Live reads for this answer:\n1. [z/OS observation] SYS1.DATA.N1: read from z/OS, "
+         "acquired_at 2026-12-08T10:00:00Z, outcome: complete.\nThe investigation ended early: "
+         "the limit on live reads was reached.")),
 }
 STEP_STATUSES = {"search": ("Searching the documentation…", "Searched the documentation"),
                  "planning": ("Planning the next step…", "Planned the next step"),
@@ -2906,9 +2920,11 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     token and none after. An Open WebUI request that does not stream gets the same ledger,
     statuses and stop reason."""
     from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent import live_state
     from mainframe_rag.ports import ChatResult, TokenUsage
 
     catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
+    monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
     for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": PIPE_SECRET,
                         "tool_research_enabled": True, "tool_research_tools": ",".join(catalogue),
                         "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",

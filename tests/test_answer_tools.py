@@ -304,8 +304,19 @@ async def test_a_model_that_never_says_done_stops_at_the_zos_ceiling_with_no_thi
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads)
     assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 1), ("dataset_read", "SYS1.DATA.N2", 2)]
-    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 3, 3)
+    # The read is the only tool listed: at its ceiling nothing is left to offer, so no third
+    # planning call is made either.
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 2, 2)
     assert [o.target for o in ledger.observations] == ["SYS1.DATA.N1", "SYS1.DATA.N2"]
+    # With the search still on offer the third planning call is made and lists the search
+    # only; this model asks for a third read anyway and is refused under the ceiling's reason.
+    names = _names()
+    model, reads, searches = ScriptedModel(lambda: next(names)), Reads(), Searches()
+    ledger = await _run_search(model, searches, reads)
+    assert len(reads.calls) == 2 and searches.calls == []
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 3, 3)
+    third = model.calls[2]["messages"][1].content  # type: ignore[index]
+    assert "- manuals_search: " in third and "- dataset_read: " not in third
 
 
 async def test_step_zero_counts_as_the_first_zos_call():
@@ -346,9 +357,10 @@ async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
         update={"tool_research_max_zos_calls": 99}))
-    # The total source-call ceiling stops the fifth read; six planning calls is the outer bound.
+    # The total source-call ceiling leaves no fifth read to offer, so no fifth planning call
+    # is made; six planning calls is the outer bound.
     assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 4
-    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 5
+    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 4
     monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 99)
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
@@ -935,10 +947,12 @@ async def test_searches_and_source_calls_are_counted_apart(monkeypatch):
     model, searches, reads = ScriptedModel(*replies), Searches(), Reads()
     ledger = await _run_search(model, searches, reads)
     # Two searches took nothing from the z/OS ceiling, and two reads nothing from the searches.
+    # Both ceilings are then reached: nothing is left to offer, the fifth planning call is
+    # not made, and the stop is the ceiling the last call (a read) reached.
     assert (len(searches.calls), len(reads.calls)) == (2, 2)
-    assert (ledger.stop_reason, ledger.steps) == ("source_call_limit", 5)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 4, 4)
     assert ledger.summary() == {
-        "stop_reason": "source_call_limit", "steps": 5, "source_calls": 2, "searches": 2}
+        "stop_reason": "source_call_limit", "steps": 4, "source_calls": 2, "searches": 2}
     # ...nor from the total of source calls: with the z/OS ceiling lifted, four reads still fit.
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
     replies = [_search_ask("first follow-up"), _ask("SYS1.DATA.N1"), _search_ask("second follow-up"),
@@ -1115,7 +1129,7 @@ async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_r
     # One first-round hit and a cap of four: two, then one more. The cap holds back no read.
     assert [hit.chunk_id for hit in ledger.added] == ["n1", "n2", "n3"]
     assert [(s.hits, s.new_hits) for s in ledger.searches] == [(2, 2), (3, 1)]
-    assert (len(reads.calls), ledger.stop_reason, ledger.steps) == (2, "source_call_limit", 5)
+    assert (len(reads.calls), ledger.stop_reason, ledger.steps) == (2, "source_call_limit", 4)
     # A search asked for at the cap is refused with no retrieval call. When the search ceiling
     # is reached as well, the ceiling is the reason, in research mode's order.
     full = _search_settings(research_max_packed_excerpts=2)
@@ -1250,6 +1264,140 @@ async def test_with_nothing_left_to_offer_the_loop_ends_without_a_planning_call(
     assert dict(next(s for s in spans if s.name == "root").attributes) == {
         "rag.tool_research_steps": made, "rag.tool_research_calls": 0,
         "rag.tool_research_searches": made, "rag.tool_research_stop_reason": "packed_cap"}
+
+
+async def test_at_the_search_ceiling_the_search_is_not_offered_and_a_read_is_still_planned():
+    """ADR-0017 D2: the same rule at the search ceiling. After the last permitted search the
+    planning prompt lists the read only, in the bytes a catalogue without the search gives."""
+    searches, reads = Searches(), Reads()
+
+    def follow_the_list() -> str:
+        listed = _tools_section(model.calls[-1]["messages"])
+        if "- manuals_search: " in listed:
+            return _search_ask(f"follow-up query {len(searches.calls) + 1}")
+        return _ask("SYS1.DATA.N1") if not reads.calls else '{"done": true}'
+
+    model = ScriptedModel(follow_the_list)
+    ledger = await _run_search(model, searches, reads)
+    assert len(searches.calls) == answer_tools.MAX_MANUALS_SEARCHES == 2
+    assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 3)]
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 4)
+    prompts = [call["messages"] for call in model.calls]
+    assert [_tools_section(prompt) for prompt in prompts] == [
+        f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}", f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}",
+        f"Tools:\n{_READ_LINE}", f"Tools:\n{_READ_LINE}"]
+    made = "".join(f"{index}. {_SEARCH_PLANNED.format(1, 1)}\n" for index in (1, 2))
+    assert f"Reads already made (do not repeat one):\n{made}\n" in prompts[2][1].content  # type: ignore[index]
+    assert prompts[2] == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=_CATALOGUE, observations=[],
+        hits=[_hit(), *ledger.added], searches=ledger.searches)
+
+
+async def test_at_a_source_ceiling_its_tool_is_not_offered_and_a_search_is_still_planned():
+    """ADR-0017 D2: the same rule at a source's call ceiling. After the last permitted read
+    the planning prompt lists the search only, and the reads stay among the calls made."""
+    searches, reads = Searches(), Reads()
+
+    def follow_the_list() -> str:
+        listed = _tools_section(model.calls[-1]["messages"])
+        if "- dataset_read: " in listed:
+            return _ask(f"SYS1.DATA.N{len(reads.calls) + 1}")
+        return _search_ask("follow-up query 1") if not searches.calls else '{"done": true}'
+
+    model = ScriptedModel(follow_the_list)
+    ledger = await _run_search(model, searches, reads)
+    assert len(reads.calls) == answer_tools.SOURCE_CALL_CEILINGS["zos"] == 2
+    assert searches.calls == [("follow-up query 1", 3)]
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 4)
+    prompts = [call["messages"] for call in model.calls]
+    assert [_tools_section(prompt) for prompt in prompts] == [
+        f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}", f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}",
+        f"Tools:\n{_SEARCH_LINE}", f"Tools:\n{_SEARCH_LINE}"]
+    assert ("Reads already made (do not repeat one):\n1. [z/OS observation] SYS1.DATA.N1: "
+            in prompts[2][1].content)  # type: ignore[index]
+    assert "\n2. [z/OS observation] SYS1.DATA.N2: " in prompts[2][1].content  # type: ignore[index]
+    assert prompts[2] == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=("manuals_search",),
+        observations=ledger.observations, hits=[_hit()])
+    # The total of source calls is a ceiling of every source tool as well.
+    assert answer_tools.MAX_SOURCE_CALLS == 4
+
+
+@pytest.mark.parametrize(("catalogue", "lowered", "replies", "stop", "told"), [
+    (("manuals_search",), {}, [_search_ask("q1"), _search_ask("q2")], "search_limit",
+     ["planning", "search", "planning", "search"]),
+    (("manuals_search",), {"tool_research_max_searches": 1}, [_search_ask("q1")], "search_limit",
+     ["planning", "search"]),
+    (("dataset_read",), {}, [_ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2")], "source_call_limit",
+     ["planning", "read", "planning", "read"]),
+    (("dataset_read",), {"tool_research_max_zos_calls": 1}, [_ask("SYS1.DATA.N1")],
+     "source_call_limit", ["planning", "read"]),
+])
+async def test_at_the_search_or_a_source_ceiling_with_nothing_left_no_planning_call_is_made(
+    catalogue: tuple[str, ...], lowered: dict[str, object], replies: list[str], stop: str,
+    told: list[str],
+):
+    """ADR-0017 D2: the one listed tool reached its ceiling, so the loop ends where the next
+    planning call would have been made, under the ceiling's own stop reason and sentence. The
+    steps told are the steps made, each started and ended."""
+    model = ScriptedModel(*replies, AssertionError("a planning call with nothing to offer"))
+    reads, searches = Reads(), Searches()
+    said, on_step = _steps_told()
+    ledger = await _run(model, reads, settings=_search_settings(**lowered), catalogue=catalogue,
+                        searches=searches, on_step=on_step)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == (stop, len(replies), len(replies))
+    assert len(reads.calls) + len(searches.calls) == len(replies)
+    assert said == [f"{kind} {state}" for kind in told for state in ("started", "done")]
+    assert (ledger.text() or "").endswith(
+        f"\nThe investigation ended early: {answer_tools.STOP_SENTENCES[stop]}.")
+
+
+async def test_step_zero_at_a_lowered_ceiling_leaves_nothing_to_offer_before_any_planning_call():
+    step0 = _obs("SYS1.PARMLIB(IEASYS00)")
+    model = ScriptedModel(AssertionError("a planning call with nothing to offer"))
+    said, on_step = _steps_told()
+    ledger = await _run(model, Reads(), step0=step0, on_step=on_step,
+                        settings=_settings(tool_research_max_zos_calls=1))
+    assert (ledger.stop_reason, ledger.steps, model.calls, said) == ("source_call_limit", 0, [], [])
+    assert ledger.text() == (
+        "Live reads for this answer:\n"
+        f"1. [z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at {_NOW}, "
+        "outcome: complete.\n"
+        "The investigation ended early: the limit on live reads was reached.")
+
+
+@pytest.mark.parametrize(("replies", "stop"), [
+    ([_search_ask("q1"), _search_ask("q2"), _ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2")],
+     "source_call_limit"),
+    ([_ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2"), _search_ask("q1"), _search_ask("q2")],
+     "search_limit"),
+    ([_ask("SYS1.DATA.N1"), _search_ask("q1"), _ask("SYS1.DATA.N2"), _search_ask("q2")],
+     "search_limit"),
+])
+async def test_with_every_ceiling_reached_the_stop_is_the_one_the_last_call_reached(
+    replies: list[str], stop: str,
+):
+    model = ScriptedModel(*replies, AssertionError("a planning call with nothing to offer"))
+    reads, searches = Reads(), Searches()
+    ledger = await _run_search(model, searches, reads)
+    assert (len(reads.calls), len(searches.calls)) == (2, 2)
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == (stop, 4, 4)
+
+
+@pytest.mark.parametrize(("catalogue", "stop"), [
+    (("dataset_read", "manuals_search"), "source_call_limit"),
+    (("manuals_search", "dataset_read"), "packed_cap"),
+])
+async def test_with_every_ceiling_reached_before_the_loop_the_first_listed_tool_names_the_stop(
+    catalogue: tuple[str, ...], stop: str,
+):
+    """Step 0 at a lowered z/OS ceiling and a first round that fills the cap: the loop makes
+    no call, so no call names the stop and the operator's own order does."""
+    model = ScriptedModel(AssertionError("a planning call with nothing to offer"))
+    settings = _search_settings(tool_research_max_zos_calls=1, research_max_packed_excerpts=1)
+    ledger = await _run(model, Reads(), step0=_obs("SYS1.PARMLIB(IEASYS00)"), settings=settings,
+                        catalogue=catalogue, searches=Searches())
+    assert (ledger.stop_reason, ledger.steps, model.calls) == (stop, 0, [])
 
 
 @pytest.mark.parametrize("stop", ["no_new_hits", "packed_cap"])
