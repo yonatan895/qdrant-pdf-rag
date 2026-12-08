@@ -4504,24 +4504,51 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
                           "lists its tool-research entry only with a listed tool that its source registers") == 1
 
 
-@pytest.mark.parametrize(("env", "needed"), [
-    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "0"}, 267),
-    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+@pytest.mark.parametrize("env", [
+    {"REQUEST_DEADLINE_S": "240"}, {"REQUEST_DEADLINE_S": "252"}, {"REQUEST_DEADLINE_S": "0"},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+    {"REQUEST_DEADLINE_S": "240", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"},
 ])
-def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env, needed):
-    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget,
-    the largest listed tool timeout and its answer reserve fit strictly below the request
-    deadline. The deploy stops before the release, so no rollout waits for a pod that exits
-    and no Open WebUI pod gets the entry switch while the serving agent refuses the mode."""
+def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env):
+    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget
+    and its answer reserve fit strictly below the request deadline, whatever tools are listed.
+    The deploy stops before the release, so no rollout waits for a pod that exits and no Open
+    WebUI pod gets the entry switch while the serving agent refuses the mode."""
     r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode != 0
-    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
+            "its stage budget (20 s) plus its answer reserve (232 s) is strictly below the request deadline "
+            "(ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false") in r.stderr
     assert "upgrade" not in _helm_log(tree)
     assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
     _assert_token_never_shown(tree, r)
     # The next deploy inside the bound is accepted and both pods get the switch.
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="268")
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="253")
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
-    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "268"
+    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "253"
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+@pytest.mark.parametrize(("tools", "deadline"), [
+    ("manuals_search", None), ("manuals_search", "299"), ("dataset_read,manuals_search", None),
+    ("manuals_search,dataset_read", "253"),
+])
+def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree, tools, deadline):
+    """The manuals search is switched on with the two keys, alone or beside the read, at the
+    chart's request deadline or one the operator sets below the route timeout: the agent gets
+    the list and the deadline it starts with, and the Open WebUI pod gets the entry switch."""
+    env = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": tools}
+    if deadline is not None:
+        env["REQUEST_DEADLINE_S"] = deadline
+    r = _zos_deploy(tree, **env)
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; the docs Pipe "
+                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+    agent = _deployment_env(tree, "rag-agent", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
+    assert agent["REQUEST_DEADLINE_S"] == (deadline or "270")
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"

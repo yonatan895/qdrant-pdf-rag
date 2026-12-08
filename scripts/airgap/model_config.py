@@ -13,7 +13,7 @@ import os
 import re
 import ssl
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from fractions import Fraction
 from urllib.parse import urlsplit
 
@@ -969,17 +969,14 @@ TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
 # these scripts run on the bastion without the agent package (`python3 -I`), so they cannot
 # ask it. Keyed by the agent's Setting names and holding its defaults; the chart renders none
-# of them into the agent pod but RERANK_ENABLED, so they are the numbers the agent starts
-# with. Tests drive this rule and the agent's Settings with one table and pin the defaults.
-TOOL_RESEARCH_AGENT_DEFAULTS: dict[str, float | bool] = {
+# of them into the agent pod, so they are the numbers the agent starts with. No tool timeout
+# is among them: the agent's rule counts none (at run time it cuts a call still running when
+# the answer's reserved time begins). Tests drive this rule and the agent's Settings with one
+# table and pin the defaults.
+TOOL_RESEARCH_AGENT_DEFAULTS: dict[str, float] = {
     "tool_research_stage_budget_s": 20.0,
     "tool_research_answer_reserve_s": 232.0,
     "tool_research_deadline_s": 0.0,
-    "zowe_mcp_timeout_s": 15.0,
-    "embed_timeout_s": 60.0,
-    "qdrant_timeout_s": 30,
-    "rerank_timeout_s": 5.0,
-    "rerank_enabled": False,
 }
 # The chart's requestDeadlineSeconds, which the agent gets while REQUEST_DEADLINE_S is unset.
 REQUEST_DEADLINE_DEFAULT_S = 270
@@ -991,25 +988,30 @@ def lenient_bool(raw: str) -> bool:
     return raw.lower() in ("true", "1", "yes")
 
 
-def tool_research_needed_s(tools: Sequence[str], **settings: float | bool) -> float:
-    """Seconds the mode needs strictly below its deadline: the stage budget, the largest
-    timeout among the listed tools (a z/OS read's bridge timeout; for a manuals search its
-    embed and Qdrant legs, and the rerank leg while rerank is on) and the answer reserve.
-    `settings` replaces the agent's defaults, by Setting name."""
-    use = {**TOOL_RESEARCH_AGENT_DEFAULTS, **settings}
-    search = use["embed_timeout_s"] + use["qdrant_timeout_s"] + (use["rerank_timeout_s"] if use["rerank_enabled"] else 0)
-    timeouts = {"dataset_read": use["zowe_mcp_timeout_s"], "manuals_search": search}
-    largest = max((timeouts[tool] for tool in tools if tool in timeouts), default=0)
-    return float(use["tool_research_stage_budget_s"] + largest + use["tool_research_answer_reserve_s"])
+def _tool_research_numbers(settings: Mapping[str, float]) -> dict[str, float]:
+    """The agent's defaults with `settings` in place of some, by Setting name; a name that
+    is not a number of the rule is a programming error."""
+    unknown = sorted(set(settings) - set(TOOL_RESEARCH_AGENT_DEFAULTS))
+    if unknown:
+        raise TypeError(f"not a number of the tool-research start-up rule: {', '.join(unknown)}")
+    return {**TOOL_RESEARCH_AGENT_DEFAULTS, **settings}
 
 
-def tool_research_starts(tools: Sequence[str], request_deadline_s: float, **settings: float | bool) -> bool:
+def tool_research_needed_s(**settings: float) -> float:
+    """Seconds the mode needs strictly below its deadline: the stage budget and the answer
+    reserve, whatever tools are listed. `settings` replaces the agent's defaults, by Setting
+    name."""
+    use = _tool_research_numbers(settings)
+    return float(use["tool_research_stage_budget_s"] + use["tool_research_answer_reserve_s"])
+
+
+def tool_research_starts(request_deadline_s: float, **settings: float) -> bool:
     """Whether the agent starts with the mode on: the request deadline is set, and the seconds
     the mode needs are strictly below the mode's own deadline when one is set, else below the
     request deadline."""
-    own = {**TOOL_RESEARCH_AGENT_DEFAULTS, **settings}["tool_research_deadline_s"]
+    own = _tool_research_numbers(settings)["tool_research_deadline_s"]
     deadline = own if own > 0 else request_deadline_s
-    return request_deadline_s > 0 and tool_research_needed_s(tools, **settings) < deadline
+    return request_deadline_s > 0 and tool_research_needed_s(**settings) < deadline
 
 
 def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
@@ -1041,20 +1043,17 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                          "ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
     if not enabled:
         return None
-    # The deadline and the rerank switch as the agent pod will get them: the operator's key,
-    # else the chart default. `request_overrides` keeps its own refusals of a malformed key.
+    # The deadline as the agent pod will get it: the operator's key, else the chart default.
+    # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
-    rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not tool_research_starts(tools, deadline, rerank_enabled=rerank):
+    if not tool_research_starts(deadline):
         own = TOOL_RESEARCH_AGENT_DEFAULTS
-        needed = tool_research_needed_s(tools, rerank_enabled=rerank)
         stage, reserve = own["tool_research_stage_budget_s"], own["tool_research_answer_reserve_s"]
         raise ValueError(
-            f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent refuses to start "
-            f"unless its stage budget ({stage:g} s) plus the largest timeout of a tool in TOOL_RESEARCH_TOOLS "
-            f"({needed - stage - reserve:g} s) plus its answer reserve ({reserve:g} s) is strictly below the "
-            f"request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below {ROUTE_TIMEOUT_SECONDS}. "
-            "Set REQUEST_DEADLINE_S, remove a tool from TOOL_RESEARCH_TOOLS, or set TOOL_RESEARCH_ENABLED=false")
+            f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {tool_research_needed_s():g}: the agent "
+            f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
+            f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
+            f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     return {"enabled": True, "tools": tools}
 
 

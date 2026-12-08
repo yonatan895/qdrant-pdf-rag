@@ -2795,28 +2795,45 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     assert "Tool research:" not in r.stdout
 
 
-@pytest.mark.parametrize(("env", "needed"), [
-    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "120"}, 267),
-    ({"REQUEST_DEADLINE_S": "0"}, 267),
-    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+_TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
+                   "its stage budget (20 s) plus its answer reserve (232 s) is strictly below the request deadline "
+                   "(ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+                   "TOOL_RESEARCH_ENABLED=false")
+
+
+@pytest.mark.parametrize("env", [
+    {"REQUEST_DEADLINE_S": "240"}, {"REQUEST_DEADLINE_S": "252"}, {"REQUEST_DEADLINE_S": "120"},
+    {"REQUEST_DEADLINE_S": "0"},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""},
+    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+    {"REQUEST_DEADLINE_S": "240", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"},
+    {"REQUEST_DEADLINE_S": "0", "TOOL_RESEARCH_TOOLS": "manuals_search", "RERANK_ENABLED": "true"},
 ])
-def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env, needed):
-    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget,
-    the largest listed tool timeout and its answer reserve fit strictly below the request
-    deadline. validate says so, naming the keys, instead of a rollout that never completes."""
+def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env):
+    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget
+    and its answer reserve fit strictly below the request deadline, whatever tools are listed.
+    validate says so, naming the keys, instead of a rollout that never completes."""
     r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode != 0
-    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert _TOOLS_START_UP in r.stderr
     assert "Tool research:" not in r.stdout
     for secret in (ZOS_GOOD_TOKEN, ZOS_GOOD_PIPE, "zos-pipe", "zos-audit"):
         assert secret not in r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("env", [
-    {}, {"REQUEST_DEADLINE_S": "268"}, {"REQUEST_DEADLINE_S": "299"},
-    {"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""},
+@pytest.mark.parametrize(("env", "tools"), [
+    ({}, "dataset_read"), ({"REQUEST_DEADLINE_S": "268"}, "dataset_read"),
+    ({"REQUEST_DEADLINE_S": "299"}, "dataset_read"), ({"REQUEST_DEADLINE_S": "267"}, "dataset_read"),
+    ({"REQUEST_DEADLINE_S": "253"}, "dataset_read"),
+    ({"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""}, "none"),
+    # The manuals search starts at the same deadlines, alone or beside the read.
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search"}, "manuals_search"),
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "253"}, "manuals_search"),
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "299", "RERANK_ENABLED": "true"},
+     "manuals_search"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, "dataset_read,manuals_search"),
 ])
-def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env):
+def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, tools):
     r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
     assert r.returncode == 0, r.stderr
-    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools " in r.stdout
+    assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout

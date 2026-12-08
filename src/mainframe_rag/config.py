@@ -273,7 +273,8 @@ class Settings(BaseSettings):
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=2)
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=120.0, allow_inf_nan=False)
-    # Time kept for the one answer call after the stage (start-up inequality only).
+    # Time kept for the one answer call after the stage: start-up counts it, and at run
+    # time no wait of the stage runs into it (answer_tools.time_before_reserve).
     tool_research_answer_reserve_s: float = Field(
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
@@ -476,22 +477,13 @@ class Settings(BaseSettings):
         names = [name.strip() for name in self.tool_research_tools.split(",") if name.strip()]
         return tuple(dict.fromkeys(names))
 
-    def tool_research_tool_timeout_s(self) -> float:
-        """The largest timeout among the listed tools (0.0 with none listed): the bridge
-        timeout of a z/OS read, the worst case of one search for the manuals search."""
-        timeouts = [
-            float(self.zowe_mcp_timeout_s) if name == "dataset_read"
-            else self.research_search_overrun_s()
-            for name in self.tool_research_tool_names()
-            if name in ("dataset_read", "manuals_search")
-        ]
-        return max(timeouts, default=0.0)
-
     @model_validator(mode="after")
     def _tool_research_bounds(self) -> Settings:
-        """ADR-0017 D2, D10: a tool needs the mode and its source; the stage, the slowest
-        listed tool and the answer reserve must fit inside the mode's operation deadline (D6),
-        which is the request deadline while TOOL_RESEARCH_DEADLINE_S is unset."""
+        """ADR-0017 D2, D10: a tool needs the mode and its source; the stage budget and the
+        answer reserve must fit inside the mode's operation deadline (D6), which is the
+        request deadline while TOOL_RESEARCH_DEADLINE_S is unset. No tool's own timeout is
+        counted: at run time no wait of the stage outlasts the answer reserve
+        (answer_tools.time_before_reserve), so a slow call is cut and stated instead."""
         names = self.tool_research_tool_names()
         if any(name not in TOOL_RESEARCH_TOOL_NAMES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
@@ -503,23 +495,18 @@ class Settings(BaseSettings):
             raise ValueError("the dataset_read tool requires ZOWE_MCP_ENABLED")
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")
-        needed = (
-            self.tool_research_stage_budget_s
-            + self.tool_research_tool_timeout_s()
-            + self.tool_research_answer_reserve_s
-        )
+        needed = self.tool_research_stage_budget_s + self.tool_research_answer_reserve_s
         if self.tool_research_deadline_s > 0:
             if needed >= self.tool_research_deadline_s:
                 raise ValueError(
-                    "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-                    "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below "
-                    "TOOL_RESEARCH_DEADLINE_S"
+                    "TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be "
+                    "strictly below TOOL_RESEARCH_DEADLINE_S"
                 )
             return self
         if needed >= self.request_deadline_s:
             raise ValueError(
-                "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-                "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below REQUEST_DEADLINE_S"
+                "TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be "
+                "strictly below REQUEST_DEADLINE_S"
             )
         return self
 
