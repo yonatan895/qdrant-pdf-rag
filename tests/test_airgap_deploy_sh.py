@@ -861,6 +861,21 @@ def test_rendered_manifest_substituted_and_written(tree):
     assert "Gateway keys off" in r.stdout
 
 
+def test_a_deploy_with_the_site_evaluation_on_installs_its_cronjob_and_starts_no_job(tree):
+    """The deploy installs the CronJob through Helm and starts no run: no client call
+    creates a Job (a run by hand is site_eval.sh rehearse alone)."""
+    result = _run(tree, ("SITE_EVAL_ENABLED", "true"))
+    assert result.returncode == 0, result.stderr
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    # The evaluation was rendered into the release, so the proof below is not vacuous.
+    assert re.search(r"(?m)^kind: CronJob\nmetadata:\n  name: rag-site-eval$", rendered)
+    args = _helm_log(tree).splitlines()
+    assert "upgrade" in args
+    created = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "create"]
+    assert not {"job", "jobs", "job.batch", "jobs.batch"} & set(created), created
+    assert not any(arg.startswith(("--from=cronjob", "job/")) for arg in args)
+
+
 # --------------------------------------------- OpenObserve / tracing
 
 
