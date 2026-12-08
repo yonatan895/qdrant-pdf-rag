@@ -15,6 +15,10 @@
   - D3: a long job log is streamed and its end kept, not refused;
   - D3: a read-only tool for issue comments;
   - D4: bearer-mode limit defaults.
+
+  Status note 2026-12-08: D4 guard (b) gains its closing sentences, marked
+  "Amended 2026-12-08", decided 2026-12-08 by the coordinator under the
+  maintainer's delegation, on design advice.
 - **Context:**
   - ADR-0010 TD4 gives each user their own `read_api` personal access token,
     stored in Vault and read through Vault JWT auth with the user's own
@@ -107,6 +111,13 @@
        to the team group only. The second is weaker, because Open WebUI is then
        the only control in front of GitLab: an admin who makes the model
        public exposes it. It is accepted for the pilot only.
+       *(Amended 2026-12-08.)*
+       Guard (b) reads this gateway's own list, `GITLAB_GATEWAY_APPROVED_ROLES`:
+       a role is listed after E4 has been confirmed for every holder, and a role
+       approved for another source (Splunk, z/OS reads) does not count. In
+       bearer mode every Open WebUI admin role must be on the list as well, also
+       when a team group is set, because an admin passes the tool-server and
+       model access checks whatever the grants.
      *Exit:* when the identity team delivers single-audience gateway tokens, the gateway
      switches to `oidc` with no code change.
 5. **D5, deployment (later pull request).** A default-off chart Deployment

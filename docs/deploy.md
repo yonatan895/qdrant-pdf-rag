@@ -3073,6 +3073,13 @@ message that names keys and never values:
   an empty or null port or `teamTools.model.apiKeySecretKey` is refused too. The
   missing-inputs message also names the off switch. The gateway checks the rest of
   its configuration at start (exit 2, step 7).
+- Both layers, bearer mode only: a configuration that does not meet guard (b) as
+  enforced here (caller mode, below): an admin role that is not approved, or neither
+  form established. `airgap:validate`, `airgap:config check`, `map_values.py` and so
+  `airgap:deploy` refuse it before any cluster change
+  (`model_config.team_tools_config`); the chart repeats the refusal for a direct
+  `helm` render (`mainframe-rag.teamBearerGuard`). The message names the keys, never a
+  role or the group id.
 
 **Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`;
 the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
@@ -3080,8 +3087,53 @@ explicitly in `airgap.env` (step 7).
 - `bearer` (named exception B2, the pilot posture): Open WebUI presents one shared
   secret ([bearer mode](team-tools.md#service-bearer)). The gateway sees one caller,
   `service:openwebui`: its limits cover the whole instance, and per-person
-  attribution is only Open WebUI's chat history. Guard (a) is the NetworkPolicy
-  above. Guard (b) is an operator step the chart cannot check (step 9).
+  attribution is only Open WebUI's chat history. In this mode the gateway knows no
+  user, so the two guards of ADR-0014 D4, which ADR-0015 D7 applies to this gateway,
+  decide who reaches the Splunk token; validate, deploy and render enforce both.
+  - Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
+  - Guard (b): bearer mode is refused unless every admin role is an approved team role
+    and one of the guard's two forms holds. The rule is the
+    [GitLab gateway's](#gitlab-gateway-deploy); the approved list is this gateway's own.
+    - *Every admin role is a team role, in both forms.* Every value of
+      `OPENWEBUI_OIDC_ADMIN_ROLES` is listed in `SPLUNK_GATEWAY_APPROVED_ROLES`
+      (`teamTools.splunk.approvedRoles`; comma-separated, exact names). An Open WebUI
+      admin reaches a tool server and the Team model whatever is granted, so an admin
+      role held outside the team would search Splunk through the team's token.
+    - *First form: only team members sign in.* `TEAM_TOOLS_GROUP_ID` is empty, and
+      every value of `OPENWEBUI_OIDC_ALLOWED_ROLES` is listed in
+      `SPLUNK_GATEWAY_APPROVED_ROLES` as well. The tool server stays admin-only.
+    - *Second form: other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID`
+      (`teamTools.groupId`) is set, so the only grant on the tool-server entry is that
+      one group, never everyone; the sign-in roles may then be wider than the team and
+      need not be listed. A site satisfies it with steps 6 and 9: the id is the team
+      group's, and the Team model is granted to the same group only. This form is
+      weaker: Open WebUI is then the only control in front of Splunk, and an admin can
+      widen either grant. It is the pilot posture.
+
+    A site lists a role in `SPLUNK_GATEWAY_APPROVED_ROLES` after the E1 premise review
+    (ADR-0015's open site check 5) has confirmed that every holder is a team member who
+    can search the same indexes with their own account. A role approved for the GitLab
+    gateway (`GITLAB_GATEWAY_APPROVED_ROLES`) or for z/OS reads
+    (`ZOS_READ_APPROVED_ROLES`) does not count: each approval rests on another premise.
+    A site with both gateways writes its role names in both lists, because each list
+    attests a different premise.
+
+    Refused: bearer mode with an admin role that is not in
+    `SPLUNK_GATEWAY_APPROVED_ROLES` (an empty list approves nothing), whether or not
+    `TEAM_TOOLS_GROUP_ID` is set; and, with `TEAM_TOOLS_GROUP_ID` empty, a sign-in role
+    that is not in the list. What the refusal cannot see stays a site record: that the
+    listed roles are team roles, that the group id is the team group's and who is in
+    it, and the Team model's own grant, which is set in Open WebUI (step 9) and not
+    rendered. oidc mode and a gateway that is off are not subject to guard (b).
+
+    *A site that already runs this gateway in bearer mode* must add
+    `SPLUNK_GATEWAY_APPROVED_ROLES` to `airgap.env` before its next
+    `airgap:validate` or `airgap:deploy`: every `OPENWEBUI_OIDC_ADMIN_ROLES` value,
+    and every `OPENWEBUI_OIDC_ALLOWED_ROLES` value too when `TEAM_TOOLS_GROUP_ID` is
+    empty. Until then both refuse before any cluster change, with a message that names
+    the key; the running release is not touched. An admin role held outside the team
+    cannot be approved: narrow `OPENWEBUI_OIDC_ADMIN_ROLES` to team roles, or run the
+    gateway in oidc mode.
 - `oidc`: the gateway verifies each user's own token
   ([caller verification](team-tools.md#caller-verification)). It needs these
   identity inputs: single-audience gateway tokens (ADR-0010 TD6) through RFC 8693
@@ -3156,9 +3208,13 @@ is the site procedure for the service-account role.
 6. **Open WebUI group.** In Admin > Users > Groups, create the team group with the
    same name as the IdP group claim value, so that OAuth group sync fills it at each
    sign-in. Copy its id into `TEAM_TOOLS_GROUP_ID`: v0.13.4 matches grants by group
-   id, never by name. Empty leaves the tool server admin-only.
+   id, never by name. Empty leaves the tool server admin-only, which bearer mode
+   accepts only when every sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES`;
+   with the group set, bearer mode still needs every admin role there (guard (b), caller
+   mode above).
 7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`
-   (B2, the pilot; unset means `oidc`) or `oidc`, then run `sh scripts/tools/run-task.sh airgap:validate` and
+   (B2, the pilot; unset means `oidc`) or `oidc`; in bearer mode also set
+   `SPLUNK_GATEWAY_APPROVED_ROLES` (guard (b), caller mode above). Then run `sh scripts/tools/run-task.sh airgap:validate` and
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
    the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
@@ -3230,8 +3286,8 @@ is the site procedure for the service-account role.
    on the base model, which lets team users chat with the bare model id.
 
    <a id="team-model-builtin-tools"></a>
-   Builtin Tools off keeps a Team model's chats to its gateway's tools. With the
-   switch on, which is Open WebUI's default, v0.13.4 adds its own tools to every
+   Builtin Tools off removes Open WebUI's own tools from a Team model's browser turns.
+   With the switch on, which is Open WebUI's default, v0.13.4 adds its own tools to every
    browser turn of a native-mode model (`utils/tools.py`, `get_builtin_tools`; a
    source reading, and no lane runs a browser turn). With this chart's settings they
    are: `search_chats` and `view_chat`, which read the titles, questions and answers
@@ -3283,11 +3339,12 @@ is the site procedure for the service-account role.
    is `false`. The Kind `openwebui` lane runs the same checks
    with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
    The lane's checks never run at a site: there, these listings are the check.
-   ADR-0014 D4 guard (b) in bearer mode: either every value of
-   `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is a team role, or
-   the Team model and the tool-server entry are granted to the team group only
-   (`TEAM_TOOLS_GROUP_ID` and this step). The second is weaker, because an admin can
-   widen either grant; it is the pilot posture. Record which one holds.
+   Guard (b) in bearer mode (caller mode above): validate, deploy and the chart have
+   already refused an admin role that is not approved, and a configuration with
+   neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second form:
+   grant the Team model to that group only, never to everyone, and check the
+   tool-server entry as above. With the group empty, only approved team roles sign
+   in. Record which form holds.
 10. **Rollback.** Set `SPLUNK_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the gateway objects, and Open WebUI loses the connection and the tool
     server. The Team model row stays in the database but cannot answer (no
@@ -3382,8 +3439,8 @@ with that model's tools only, which is a default and not a lock (below).
   grant, not by model (`Chat.svelte`, `utils/middleware.py`; a source reading). The chart
   does not set `USER_PERMISSIONS_CHAT_MULTIPLE_MODELS` (on by default), and the allow-list
   proxy does not inspect request bodies. With Builtin Tools off
-  ([step 9](#team-model-builtin-tools)) a Team model does not itself read the user's other
-  chats. Tell team members to keep each tool set in its own chat, with one Team model;
+  ([step 9](#team-model-builtin-tools)) a Team model does not, by default, read the user's
+  other chats itself. Tell team members to keep each tool set in its own chat, with one Team model;
   that is advice, and nothing enforces it.
 - *Going from one gateway to two, or back.* The model ids change at that deploy, so
   repeat step 9 for the new ids. With both gateways on, `airgap:deploy` prints one fixed
@@ -3457,7 +3514,8 @@ validate, deploy and render enforce both:
 
   A site lists a role in `GITLAB_GATEWAY_APPROVED_ROLES` after the E4 premise review
   (step 1) has confirmed that every holder is a team member. A role approved for z/OS
-  reads (`ZOS_READ_APPROVED_ROLES`) does not count: that approval rests on another
+  reads (`ZOS_READ_APPROVED_ROLES`) or for the Splunk gateway
+  (`SPLUNK_GATEWAY_APPROVED_ROLES`) does not count: each approval rests on another
   premise.
 
   Refused: bearer mode with an admin role that is not in `GITLAB_GATEWAY_APPROVED_ROLES`
