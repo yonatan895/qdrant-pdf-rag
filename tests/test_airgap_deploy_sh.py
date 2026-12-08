@@ -4696,3 +4696,30 @@ def test_one_value_in_both_pipe_secrets_refuses_before_any_mutation(tree):
             "z/OS read's (ADR-0017 D4); neither value is shown") in r.stderr
     assert "upgrade" not in _helm_log(tree)
     _assert_token_never_shown(tree, r)
+
+
+def test_one_value_in_both_pipe_secrets_refuses_with_zos_reads_off_then_on(tree):
+    """The two secrets travel in one header, so they are compared whenever both Secrets are
+    named: with z/OS reads off one value in both stops the deploy before the release; two
+    values deploy; and the deploy that switches reads on with one value is refused then."""
+    reused = "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret zos-pipe"
+    r = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # The read's Secret not named while reads are off: nothing to compare, the deploy runs.
+    r = _tools_alone_deploy(tree, FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
+    assert r.returncode == 0, r.stderr
+    upgrades = _helm_log(tree).count("upgrade")
+    assert upgrades
+    # Reads switched on with the entry's value in the read's Secret: refused, nothing released.
+    r = _zos_deploy(tree, **_TOOLS_ON, FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert _helm_log(tree).count("upgrade") == upgrades
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # Two values with reads off and the read's Secret named: deploys.
+    r = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", FAKE_PIPE_SECRET_B64=b64(ZOS_PIPE_SECRET))
+    assert r.returncode == 0, r.stderr
+    assert _helm_log(tree).count("upgrade") > upgrades

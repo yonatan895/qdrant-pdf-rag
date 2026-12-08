@@ -2838,6 +2838,13 @@ def test_validate_reports_tool_research_only_while_on(tree):
     # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
     ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+    # A read in the mode is admitted by the mode's secret, so these deployment guards are all
+    # that stands before it: each still refuses with the read listed and the mode's Secret set.
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
+    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
 ])
 def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
     r = _zos_validate(tree, **{**_TOOLS_ON, **env})
@@ -2899,6 +2906,36 @@ def test_validate_live_refuses_one_value_in_both_pipe_secrets(tree):
     r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
     assert ZOS_GOOD_PIPE not in r.stdout + r.stderr and TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
+
+
+def test_validate_live_compares_both_pipe_secrets_with_zos_reads_off_too(tree):
+    """Both secrets travel in one header, so one value in both would let each request pass as
+    the other. The two are compared whenever both Secrets are named, so two named Secrets
+    holding one value are refused with z/OS reads off too. With the read's Secret not named
+    there is no value to compare, and the run that names it is the one that refuses."""
+    reused = "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret zos-pipe"
+    same, other = _b64(TOOLS_GOOD_ENTRY.encode()), _b64(ZOS_GOOD_PIPE.encode())
+    # z/OS reads off, the read's Secret named and holding the entry's value: refused now.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=same)
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
+    # A dry run reads no value, as for every other Secret check.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="1", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=same)
+    assert r.returncode == 0, r.stderr
+    # Two values, or a named Secret that holds nothing yet: accepted with reads off.
+    for held in (other, ""):
+        r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=held)
+        assert r.returncode == 0, r.stderr
+        assert "E_TOOL_RESEARCH_PIPE_SECRET" not in r.stderr
+    # Off then on: with the read's Secret not named while reads are off there is no value to
+    # compare, and the run that switches reads on with the same value is the one refused.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", PIPE_B64=same)
+    assert r.returncode == 0, r.stderr
+    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON, PIPE_B64=same)
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
 
 
 _TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "

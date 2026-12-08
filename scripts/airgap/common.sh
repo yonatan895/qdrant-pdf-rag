@@ -1308,9 +1308,14 @@ secret_values_equal() {
     } | python3 -I -c 'import hmac, sys; a, b = (sys.stdin.buffer.read().split(b"\n") + [b"", b""])[:2]; sys.exit(not (a and hmac.compare_digest(a, b)))'
 }
 
-# The tool-research entry's own Secret (ADR-0017 D4), before mutation: key presence,
+# The tool-research mode's own Secret (ADR-0017 D4), before mutation: key presence,
 # the shape the agent and the docs Pipe accept (>=32 of A-Z a-z 0-9 _ -), and a value
-# that is not the z/OS read's Pipe secret, so neither ever stands in for the other.
+# that is not the z/OS read's Pipe secret. Both travel in one header, so one value in
+# both would let each request pass as the other; the two are compared whenever both
+# Secrets are named, with z/OS reads on or off, so two named Secrets holding one value
+# are refused with reads off too. A z/OS Secret that is not named, or is named and does
+# not exist yet (reads off), has no value to equal: the first run with both values is
+# the one that can refuse.
 # No Secret named: nothing to read here (the mapper refuses a listed tool without one).
 require_tool_research_secrets() {
     [ "${TOOL_RESEARCH_ENABLED:-false}" = "true" ] || return 0
@@ -1326,7 +1331,7 @@ require_tool_research_secrets() {
     zos_secret_shape_ok "$TOOL_RESEARCH_PIPE_SECRET" pipe-secret ||
         die "E_TOOL_RESEARCH_PIPE_SECRET: Secret $TOOL_RESEARCH_PIPE_SECRET key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
     # One Secret named for both is the mapper's refusal, by name; here, two Secrets, one value.
-    if [ "${ZOS_READ_ENABLED:-false}" = "true" ] && [ -n "${ZOS_READ_PIPE_SECRET:-}" ] &&
+    if [ -n "${ZOS_READ_PIPE_SECRET:-}" ] &&
         [ "$TOOL_RESEARCH_PIPE_SECRET" != "$ZOS_READ_PIPE_SECRET" ] &&
         secret_values_equal "$TOOL_RESEARCH_PIPE_SECRET" pipe-secret "$ZOS_READ_PIPE_SECRET" pipe-secret; then
         die "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret $TOOL_RESEARCH_PIPE_SECRET key pipe-secret holds the value of Secret $ZOS_READ_PIPE_SECRET key pipe-secret: the tool-research entry has a secret of its own, rotated apart from the z/OS read's (ADR-0017 D4); neither value is shown"

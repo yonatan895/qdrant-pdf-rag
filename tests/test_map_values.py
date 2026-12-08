@@ -3294,6 +3294,10 @@ _TOOLS_REFUSALS = [
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
     ({"ZOS_READ_PIPE_SECRET": None}, ZOS_PIPE_SECRET_MISSING),
+    # The audit key (ADR-0012 D3(d)): with the mode's Secret set it is still required of the read.
+    ({"ZOS_READ_AUDIT_SECRET": None},
+     ("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every agent call with a "
+      "keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key")),
 ]
 
 
