@@ -1,27 +1,10 @@
 {
- "title": "A JOB statement after a null statement gives no rows: the schema convention (nothing after a null statement produces rows) is followed, so the member is one job with one job_card row and no multi-job flag, although the reference would start a second job there",
+ "title": "A JOB statement after a null statement starts another job: the member holds two jobs, so it is flagged and not expanded, and the records between the null statement and that JOB statement give nothing",
  "reference": "Chapter 22 (Null Statement), Location in the JCL; Chapter 21 (JOB statement), Description",
  "rows": {
-  "program_run": [
-   [
-    "HAND.JCLLIB(C09)",
-    "HRN1",
-    0,
-    "HPGM09"
-   ]
-  ],
+  "program_run": [],
   "proc_use": [],
-  "dd": [
-   [
-    "HAND.JCLLIB(C09)",
-    "HRN1",
-    "INA",
-    0,
-    "HAND.C09.A",
-    "SHR",
-    "job"
-   ]
-  ],
+  "dd": [],
   "dd_other": [],
   "include_use": [],
   "proc_override": [],
@@ -31,18 +14,20 @@
     "HAND.JCLLIB",
     "C09",
     "C09A"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C09",
+    "C09B"
    ]
   ],
-  "multi_job_member": [],
-  "job_step": [
+  "multi_job_member": [
    [
-    "HAND.JCLLIB(C09)",
-    0,
-    "HRN1",
-    "PGM",
-    "HPGM09"
+    "HAND.JCLLIB",
+    "C09"
    ]
-  ]
+  ],
+  "job_step": []
  },
  "evidence": [
   {
@@ -62,45 +47,18 @@
    ]
   },
   {
-   "type": "program_run",
+   "type": "job_card",
    "row": [
-    "HAND.JCLLIB(C09)",
-    "HRN1",
-    0,
-    "HPGM09"
+    "HAND.JCLLIB",
+    "C09",
+    "C09B"
    ],
    "items": [
     [
      "statement",
      "HAND.JCLLIB",
      "C09",
-     2
-    ]
-   ]
-  },
-  {
-   "type": "dd",
-   "row": [
-    "HAND.JCLLIB(C09)",
-    "HRN1",
-    "INA",
-    0,
-    "HAND.C09.A",
-    "SHR",
-    "job"
-   ],
-   "items": [
-    [
-     "statement",
-     "HAND.JCLLIB",
-     "C09",
-     3
-    ],
-    [
-     "disp",
-     "HAND.JCLLIB",
-     "C09",
-     3
+     7
     ]
    ]
   }

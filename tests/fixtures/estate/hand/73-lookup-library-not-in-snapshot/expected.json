@@ -1,5 +1,5 @@
 {
- "title": "A JCLLIB library that was not exported matters only when the walk reaches it before a hit: ahead of the holding library the procedure is unresolved (it could be shadowed), nothing is expanded and the DDs after the EXEC are orphans; behind the holding library the procedure is resolved",
+ "title": "A JCLLIB library that was not exported matters only when the walk reaches it before a hit: ahead of the holding library the procedure is unresolved (it could be shadowed) and nothing is expanded; the data sets the caller codes for it are still rows, with origin caller, at the step path the caller names",
  "reference": "Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
  "rows": {
   "program_run": [
@@ -57,23 +57,30 @@
     "HAND.C73.PROC.A",
     "SHR",
     "proc"
+   ],
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C73.JOB.B",
+    "SHR",
+    "caller"
+   ],
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C73.JOB.A",
+    "SHR",
+    "caller"
    ]
   ],
   "dd_other": [],
   "include_use": [],
   "proc_override": [],
-  "override_orphan": [
-   [
-    "HAND.JCLLIB(C73)",
-    "HRN1",
-    ".INB"
-   ],
-   [
-    "HAND.JCLLIB(C73)",
-    "HRN1",
-    "PA.INA"
-   ]
-  ],
+  "override_orphan": [],
   "job_card": [
    [
     "HAND.JCLLIB",

@@ -1,5 +1,5 @@
 {
- "title": "A procedure that no library of the walk holds, with every library exported, is unresolved as not in the snapshot; the unqualified DD after the EXEC is an orphan with nothing before the period",
+ "title": "A procedure that no library of the walk holds, with every library exported, is unresolved as not in the snapshot; the data set of the DD coded after the EXEC is still a row, with origin caller",
  "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
  "rows": {
   "program_run": [
@@ -19,7 +19,17 @@
     ""
    ]
   ],
-  "dd": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C75)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C75.JOB.A",
+    "SHR",
+    "caller"
+   ]
+  ],
   "dd_other": [],
   "include_use": [],
   "proc_override": [
@@ -30,13 +40,7 @@
     "PRD"
    ]
   ],
-  "override_orphan": [
-   [
-    "HAND.JCLLIB(C75)",
-    "HRN1",
-    ".INA"
-   ]
-  ],
+  "override_orphan": [],
   "job_card": [
    [
     "HAND.JCLLIB",

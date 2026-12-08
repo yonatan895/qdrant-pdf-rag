@@ -1,5 +1,5 @@
 {
- "title": "Reference is silent on an overriding unnamed DD beyond the number of data sets the procedure concatenates: it is reported not parsed and the procedure concatenation stays as coded",
+ "title": "Reference is silent on an overriding unnamed DD beyond the number of data sets the procedure concatenates: it is read as a data set added at the end of the concatenation, the procedure's own data sets staying as coded",
  "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (rules for modifying DD statements in concatenated data sets)",
  "rows": {
   "program_run": [
@@ -37,6 +37,15 @@
     "HAND.C54.PROC.TWO",
     "SHR",
     "proc"
+   ],
+   [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    "HLBS",
+    2,
+    "HAND.C54.JOB.THREE",
+    "SHR",
+    "added"
    ]
   ],
   "dd_other": [],
@@ -140,11 +149,5 @@
    ]
   }
  ],
- "not_parsed": [
-  [
-   "HAND.JCLLIB",
-   "C54",
-   5
-  ]
- ]
+ "not_parsed": []
 }

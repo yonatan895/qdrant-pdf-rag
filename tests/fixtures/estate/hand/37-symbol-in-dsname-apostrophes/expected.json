@@ -1,5 +1,5 @@
 {
- "title": "Reference promises substitution inside apostrophes only for AMP, PATH, SUBSYS, ACCT and PARM and is silent on what a symbol in a DSNAME in apostrophes becomes: expected unresolved (reason symbol_undefined, the closest the schema has), never the substituted name",
+ "title": "Reference promises substitution inside apostrophes only for AMP, PATH, SUBSYS, ACCT and PARM and is silent on what a symbol in a DSNAME in apostrophes becomes: the row is unresolved because the value still holds a symbol (residual_symbol), whether or not the symbol has a value",
  "reference": "Chapter 12 (DD statement), DSNAME parameter (syntax notes); Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (coding symbols in apostrophes)",
  "rows": {
   "program_run": [
@@ -17,7 +17,7 @@
     "HRN1",
     "DA",
     0,
-    "UNRESOLVED:symbol_undefined:HLQ",
+    "UNRESOLVED:residual_symbol",
     "SHR",
     "job"
    ],
@@ -83,7 +83,7 @@
     "HRN1",
     "DA",
     0,
-    "UNRESOLVED:symbol_undefined:HLQ",
+    "UNRESOLVED:residual_symbol",
     "SHR",
     "job"
    ],
