@@ -22,6 +22,9 @@
   frame, and progress frames are written at the moment a step starts or
   ends, never after the fact. Each is marked "Decided 2026-12-08" where it
   stands.
+  **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
+  is not an orchestration framework" are stated to bind the stage only. No
+  decision of this record changes.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -572,6 +575,11 @@ pinned by a test, and a change to any of them is a new decision record:
   gives every streaming chat turn (decided 2026-12-08: the response starts
   before the first retrieval, with keepalive comments, and a failure after
   the headers is an error frame).
+
+These limits bind the tool-research stage of one answer. A batch pod that the
+chart renders on a schedule or on an operator's command (the ingest Job, the
+scheduled site evaluation) is not part of the stage; it is decided in its own
+record ([ADR-0020](0020-scheduled-site-evaluation.md)).
 
 ## Guarantees and what establishes them
 

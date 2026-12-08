@@ -1370,6 +1370,73 @@ differs from A2. Classes with 10 rows or fewer (table, negative, the abstain
 rows) are read in aggregate only. The paired per-row comparison runs on the
 connected side from the exports and is not part of this tool.
 
+<a id="scheduled-evaluation-at-a-site"></a>
+### Scheduled evaluation at a site
+
+`python -m mainframe_rag.eval.site_night --root /lab` runs in the pod the chart renders
+with `SITE_EVAL_ENABLED` ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed;
+keys, the status and rehearse commands and the claim:
+[deploy](deploy.md#scheduled-site-evaluation)). It asks generated questions of the site's
+own model twice, on the same rows, at temperature 0, over streamed `/v1/answer`, without
+an operator. It runs no arm and makes no recommendation. The maintainer decided on
+2026-12-08 that the product may run scheduled evaluation at a site on its own and
+recommend key values there. The design below, its load defaults and its reader of
+generated questions are as built and await his decision.
+
+- **A comparison** is one batch of generated questions under one identity: release,
+  corpus build, reasoning model id, serving settings away from default, row count
+  (`SITE_EVAL_ROWS`). A change of any of them closes the open comparison void. Numbers
+  from two identities are never pooled.
+- **Runs.** Every row is asked twice, as run `base-1` and then run `base-2`, each in an
+  agent process the pod starts on 127.0.0.1 with the serving environment, with
+  feedback, metrics, trace export, the console, z/OS reads and tool research off. The
+  process's own start-up list of settings away from default must equal the serving list
+  with those switches applied, or the night fails as `config_mismatch`. One call at a
+  time, a pause after each, no retry; three failed calls in a row end the night as
+  `endpoint_pressure`.
+- **Questions** are generated through the functions of
+  [7.1](#71-generated-gold-candidates) in small parts until the row count is reached.
+  Each part is a new file with a manifest beside it; a part without a matching manifest
+  digest is never read. Too few usable rows after the registered number of parts ends
+  the night as `gold_too_small` and voids the comparison.
+- **The first run under a release is a rehearsal**: up to 20 passages sampled, 2
+  questions, each asked in both runs, one record `ran` / `rehearsed`. Its rows belong to
+  no comparison. Until one has passed, every run is a rehearsal, and a Job started by
+  hand only ever rehearses.
+- **Signals.** Per row and run: the answer cites the passage the question was written
+  from (a packed excerpt whose hit is one of the row's `gold_chunk_ids` and that the
+  answer cited), that passage was packed, the structural verdict, refusal. A structural
+  pass on a generated row is not correctness: an unrelated answer with one valid
+  citation passes.
+- **When every unit exists** the comparison closes once with: rows, kept and dropped
+  counts by filter, overlap bands, the rows that differ between the two runs per signal,
+  refusals, truncations, token and seconds-per-call percentiles, and the smallest
+  difference a comparison of this size could find at that flip rate. Later nights are
+  skipped as `idle_no_arm` and make no call.
+- **A night** is a Job. Its key is the Job's name, its window is the scheduled one (a late
+  start ends with it), and its call ceiling covers every pod of it, generation included.
+  It ends with one terminal record: `ran`, `failed` or `skipped`, with one of
+  `complete`, `window_closed`, `call_ceiling`, `endpoint_pressure`,
+  `model_unreachable`, `corpus_not_servable`, `corpus_changed`, `gold_too_small`,
+  `config_mismatch`, `agent_not_started`, `idle_no_arm`, `identity_changed`,
+  `interrupted`, `rehearsed`. The process exits 0 for `ran` and for an idle night
+  (`idle_no_arm`), and 3 otherwise; a second process refused by the ledger lock exits 3
+  and writes nothing. A unit already on file is never asked again; a second run of a
+  finished night changes nothing; a night left without a terminal record is marked
+  `interrupted` by the next.
+- **What it writes.** `/lab/ledger.jsonl` and `/lab/nights/<job>/units.jsonl` hold
+  numbers, identifiers, digests and closed words, built from an allow-list. A unit holds
+  only: night, comparison, row id, run, settings digest, structural verdict, gold passage
+  packed, gold passage cited, refused, finish reason, verification state, token counts,
+  seconds, error code. Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
+  privacy rule. No answer, excerpt or prompt text is stored anywhere. The page (stdout)
+  and the receipt (the termination message) are renderings of the ledger, labelled
+  `generated, unreviewed`.
+- **Limits.** Everything in 7.1 about generated rows applies: report by overlap band; one
+  question per passage favours shallow depth; the model that answers wrote the questions.
+  No result of this section is an absolute rate, an acceptance result or evidence for a
+  release default.
+
 ### Corpus coverage check
 
 A read-only check of which publicly available documents the
@@ -1892,6 +1959,13 @@ release set and writes no baseline.
   entry point exits 2 before it scores or writes). `verify_golden`, which reads
   its files itself, reports the same fixed message as a FAIL for the file,
   verifies none of its rows and exits 1.
+- **The scheduled evaluation's reader.** `eval.site_night` reads candidate rows it
+  generated itself, from its own claim, to ask them and to compare two runs on the same
+  rows ([scheduled evaluation](#scheduled-evaluation-at-a-site)). It has no `--golden`
+  input, writes no baseline, reports no pass rate as a result, and labels every output
+  `generated, unreviewed`. Every golden reader's refusal above is unchanged, and no file
+  it writes is loadable by one. This reader is as built and awaits the maintainer's
+  decision ([ADR-0020](adr/0020-scheduled-site-evaluation.md)).
 - **Reports on sets with generated rows are text-free, private and outside git.**
   When any loaded row has `source` `generated` (matched in any case and
   ignoring surrounding space, so `Generated` is the same marker),

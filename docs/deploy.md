@@ -1162,7 +1162,9 @@ cannot schedule on one node — proven).
     `--execute` needs `--plan-digest` (the dry run's `PLAN DIGEST`) and
     `--recovery-ref`, each once, also when it resumes an interrupted
     disposal; `--readers-stopped` and `--progress` are never the
-    operator's. Before anything changes it needs this release's packed
+    operator's. It refuses while the scheduled site evaluation's CronJob
+    exists or one of its pods has not ended
+    ([scheduled site evaluation](#site-eval-disposal)). Before anything changes it needs this release's packed
     MANIFEST (without one it refuses: nothing would be proven), verifies the
     ingest and agent images in the registry, and refuses unless the agent
     container of `deployment/rag-agent` is exactly
@@ -3923,6 +3925,74 @@ Render tests prove wiring under their fixtures;
 real trust/identity/model readiness still needs the application-pod gateway probe
 and release acceptance. `/healthz` plus search does not prove reasoning readiness.
 Known metadata/publication gaps and broader CI enforcement remain open.
+
+<a id="scheduled-site-evaluation"></a>
+### Scheduled site evaluation (default OFF)
+
+The chart can run the evaluation of [docs/eval.md](eval.md#scheduled-evaluation-at-a-site)
+on a schedule ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed). The
+maintainer decided on 2026-12-08 that the product may run scheduled evaluation at a site
+on its own and recommend key values there. The keys, their defaults, the commands and the records below are as built and
+await his decision. Six operator keys on the classic registry path
+(`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses a
+value outside its range with a fixed message that does not show the value. Chart values:
+`siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows}`.
+
+| Key | Type, range | Default | Meaning |
+|---|---|---|---|
+| `SITE_EVAL_ENABLED` | bool | false | renders the CronJob and its claim, both `rag-site-eval` |
+| `SITE_EVAL_START` | HH:MM | 01:30 | daily start, on the cluster's CronJob clock |
+| `SITE_EVAL_WINDOW_MINUTES` | int 30..720 | 240 | the night stops asking at the end of the scheduled window |
+| `SITE_EVAL_MAX_CALLS` | int 0..20000 | 600 | model calls per night (question generation and answers), over every pod of the night |
+| `SITE_EVAL_PAUSE_S` | number 0..60 | 2 | pause after every model call |
+| `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
+
+**The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
+`python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
+`site-eval`, with the agent Deployment's environment (one shared template), the
+`SITE_EVAL_*` entries, the read-only Qdrant key and no API token, the ingest Job's
+restricted security context and read-only root, `/tmp` as emptyDir and the agent's
+resources. A Job deadline of the window plus 15 minutes bounds it; exit 3 fails the Job
+without a second pod (`podFailurePolicy`). A Job the CronJob created is named
+`rag-site-eval-<minutes since the Unix epoch of its scheduled time>`; any other name is a
+Job started by hand, and such a Job only rehearses. The deploy starts no run.
+
+**Check (read-only).** `sh scripts/airgap/site_eval.sh status` prints the schedule, the
+claim, every kept Job's state, each pod's exit code and receipt, the cluster's reason
+for a night that got no pod, and the page from the newest pod. It needs view on the
+namespace and creates nothing. Its output is text-free. With the key off it prints one
+line and exits 0.
+
+**Switch-on.** Set `SITE_EVAL_ENABLED=true` and deploy. Then
+`sh scripts/airgap/site_eval.sh rehearse`: it creates one Job from the CronJob under a
+name that is not a scheduled one (`rag-site-eval-rehearse-<UTC time>`), prints the name
+and returns. That run only rehearses (up to 20 passages sampled, 2 questions, each asked
+in both runs). Read it with the check above: `ran` / `rehearsed`, or `failed` with its
+reason, or the cluster's reason for no pod. Rehearse again after a fix. It is the only
+command that starts a run by hand; no command starts a full night by hand.
+
+<a id="site-eval-disposal"></a>
+**Load.** One model call at a time, the pause after each, no retry; three failed calls in
+a row end the night as `endpoint_pressure`. The ceiling is counted before a call is made,
+as an upper bound: an answer counts the selection call when selection is on, the streamed
+answer and its one permitted recovery request; a sampled passage counts two generator
+calls; `LLM_STREAM` adds one possible recovery request to each buffered call. Embedding
+calls are not counted. `SITE_EVAL_MAX_CALLS=0` makes every night stop as `call_ceiling`
+without a call. The pod uses the agent's gateway key; a separate key with its own limits
+is the platform's to issue.
+
+**Disposal.** `generations.sh dispose --execute` refuses while the CronJob exists, or a
+Job or pod labelled `app=rag-site-eval` has not ended, or it cannot read them: the
+evaluation is a reader of the corpus that the agent selector does not see. Set `SITE_EVAL_ENABLED=false`, deploy, wait for a running night to
+end, dispose, then turn the key on again and deploy. Nothing runs until the next
+scheduled start.
+
+**Claim.** `rag-site-eval`, 1 Gi, RWO, mounted at `/lab`,
+`helm.sh/resource-policy: keep` like the chart's other data claims. Turning the key off
+removes the CronJob and keeps the claim; deleting the claim by hand deletes the ledger and
+the generated questions. It holds `ledger.jsonl`, `nights/<job>/units.jsonl` and the
+generated-question parts under `gold/` (mode 0600, the only files with question text). No
+answer, excerpt or prompt text is written anywhere.
 
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy
