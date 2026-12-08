@@ -7,7 +7,8 @@ mfr-agent-workers uses (mfr-opencode run --mfr-config ... --mfr-worker ...). The
 file is a single-file read-only bind, as agents_vm.py mounts it, so a save by rename on the host shows
 the old inode with no links inside. Needs unshare, bwrap and MFR_OPENCODE_BIN naming the pinned binary;
 the hc tests also need MFR_HC_BIN naming the pinned herdr-core. Otherwise it skips (not a pass). Run it
-after changing the follower plugin, the launch line, the start queue, the OpenCode pin or the herdr-core pin:
+after changing the follower plugin, the launch line, the start queue, the containers' main program line
+(keeper in scripts/devkit/_agents_vm/containers.py), the OpenCode pin or the herdr-core pin:
 
     MFR_OPENCODE_BIN=/path/to/opencode MFR_HC_BIN=/path/to/herdr-core \
         mfr-pytest -m 2000 <checkout> tests/opencode_follower_contracts.py
