@@ -111,6 +111,16 @@ def chat_frames(text: str) -> list[dict]:
     ]
 
 
+def answer_frames(text: str) -> list[dict]:
+    """The chunk frames of a chat stream that answered. Comment lines and progress frames
+    (empty `choices`, one `progress` object) carry none of the answer and are left out; a turn
+    that failed after its headers fails here, named by its error frame's code."""
+    frames = chat_frames(text)
+    failed = [frame["error"]["code"] for frame in frames if "error" in frame]
+    assert not failed, f"the stream ended in an error frame: {failed}"
+    return [frame for frame in frames if not (frame.get("choices") == [] and "progress" in frame)]
+
+
 class StreamStubLLM:
     """Streams the given items, then either ends or raises `error`; `chat`
     fails loudly because the streaming surfaces must never call it."""

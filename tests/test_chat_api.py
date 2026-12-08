@@ -12,7 +12,7 @@ from mainframe_rag.agent import app as app_mod
 from mainframe_rag.agent.answer import build_chat_messages, condense_query
 from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
 from mainframe_rag.retrieve.query import SearchHit
-from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
+from tests.helpers_agent_local import agent_client, agent_hit, answer_frames, chat_frames
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -233,7 +233,8 @@ def test_chat_completions_streaming_sse(chat_client):
     data_lines = [line[len("data: ") :] for line in lines if line.startswith("data: ") and line != "data: [DONE]"]
     assert len(data_lines) >= 2
 
-    chunks = [json.loads(line) for line in data_lines]
+    chunks = answer_frames(res.text)
+    assert len(chunks) == len(data_lines)
     for ch in chunks:
         assert ch["object"] == "chat.completion.chunk"
         assert ch["id"].startswith("chatcmpl-")
@@ -642,7 +643,7 @@ def test_chat_stream_and_answer_keep_their_bodies_for_new_fences(chat_client, mo
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "Write the program"}], "stream": True},
     )
-    frames = chat_frames(resp.text)
+    frames = answer_frames(resp.text)
     deltas = "".join(
         f["choices"][0]["delta"].get("content", "") for f in frames)
     assert deltas.count(f"```{lang}\n") == 1 and deltas.count(code) == 1
@@ -664,7 +665,7 @@ def test_chat_stream_terminal_chunk_carries_state_and_script(chat_client, monkey
     assert resp.status_code == 200
     frames = [ln for ln in resp.text.splitlines() if ln.startswith("data:")]
     assert frames[-1] == "data: [DONE]"
-    terminal = chat_frames(resp.text)[-1]
+    terminal = answer_frames(resp.text)[-1]
     choice = terminal["choices"][0]
     assert choice["finish_reason"] == "stop"
     assert choice["verification_state"] == "accepted"
@@ -878,7 +879,7 @@ def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "Show JCL"}], "stream": True},
     )
-    terminal = chat_frames(resp.text)[-1]["choices"][0]
+    terminal = answer_frames(resp.text)[-1]["choices"][0]
     assert terminal["supplied_evidence"] == body["supplied_evidence"]
     assert terminal["evidence_omitted"] == 0
 
@@ -1037,7 +1038,7 @@ def test_chat_research_mode_end_to_end_and_a_failed_followup_search_fails_the_tu
         # The count the docs Pipe shows (ADR-0013 D8 pt 7): searches made, first included.
         assert body["research_searches"] == 2
     else:
-        terminal = chat_frames(resp.text)[-1]["choices"][0]
+        terminal = answer_frames(resp.text)[-1]["choices"][0]
         assert [h["chunk_id"] for h in terminal["hits"]] == ["r1-hit", "r2-hit"]
         assert terminal["citations"] == [h1.cite, h2.cite]
         assert terminal["research_searches"] == 2
@@ -1079,7 +1080,7 @@ def test_chat_research_mode_end_to_end_and_a_failed_followup_search_fails_the_tu
 
 def _research_count(resp, stream: bool) -> object:
     """The response's `research_searches` value, or the string "absent" without the key."""
-    final = chat_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
+    final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
     return final.get("research_searches", "absent")
 
 
@@ -1258,7 +1259,7 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
         data = res.json()
         return data["choices"][0]["message"]["content"], data
     # As a chat client reads the stream: a frame with empty `choices` (progress) is no text.
-    frames = [f for f in chat_frames(res.text) if f["choices"]]
+    frames = [f for f in answer_frames(res.text) if f["choices"]]
     text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
     return text, frames[-1]["choices"][0]
 
@@ -2352,7 +2353,7 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
         res = tools.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
         assert res.status_code == 200, res.text
         assert ": keepalive" not in res.text
-        frames = [f for f in chat_frames(res.text) if f["choices"]]
+        frames = [f for f in answer_frames(res.text) if f["choices"]]
         text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
         final = frames[-1]["choices"][0]
         runs[progress] = (text, {k: v for k, v in final.items() if k not in noise}, _progress(res))
@@ -2609,7 +2610,7 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
                 for number, kind in enumerate(["search", *stated], start=1)
                 for state in ("started", "done")]
     assert _progress(res) == [*expected, f"{len(stated) + 2} answering started"]
-    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    final = [f for f in answer_frames(res.text) if f["choices"]][-1]["choices"][0]
     assert final["tool_research"]["stop_reason"] == stop
     assert final["tool_research"]["steps"] == stated.count("planning")
     wire = "".join(line for line in res.text.splitlines() if '"progress"' in line)
@@ -2657,7 +2658,7 @@ def test_tool_research_stream_without_first_round_evidence_states_no_planning(se
     assert searching.plans == []
     assert _progress(res) == ["1 search started", "1 search done", "2 answering started"]
     assert ": keepalive" not in res.text and res.text.rstrip().endswith("data: [DONE]")
-    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    final = [f for f in answer_frames(res.text) if f["choices"]][-1]["choices"][0]
     assert final["verification_state"] == "insufficient_evidence"
 
 

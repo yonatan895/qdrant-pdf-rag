@@ -229,9 +229,19 @@ def _chat_choices(text: str) -> list[dict]:
     carry none; a turn that failed after its headers is an error frame, named here by its code."""
     packets = [json.loads(line[6:]) for line in text.splitlines()
                if line.startswith("data: ") and line != "data: [DONE]"]
-    assert [packet["error"]["code"] for packet in packets if "error" in packet] == []
-    return [packet["choices"][0] for packet in packets
-            if not (packet["choices"] == [] and "progress" in packet)]
+    failed = [packet["error"]["code"] for packet in packets if "error" in packet]
+    assert not failed, f"the stream ended in an error frame: {failed}"
+    return [packet["choices"][0] for packet in packets if not _is_progress(packet)]
+
+
+def _is_progress(packet: dict) -> bool:
+    """Empty `choices` and one `progress` object inside the agent's closed vocabulary; any
+    other frame without a choice fails its reader."""
+    progress = packet.get("progress")
+    return (packet["choices"] == [] and isinstance(progress, dict)
+            and type(progress.get("step")) is int and progress["step"] >= 1
+            and progress.get("kind") in ("search", "planning", "answering", "read")
+            and progress.get("state") in ("started", "done"))
 
 
 def test_live_agent_stream_final_matches_buffered(live_agent):
