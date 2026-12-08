@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -832,8 +833,8 @@ def _field_expectation(kind: str, result: bool, position: str) -> tuple[set[str]
             flags.add("field_shown_not_carried")
         else:
             carried.add("zqshown")
-    if kind == "FORMTEXT" and result:
-        carried.add("zqresult")
+    if kind == "FORMTEXT":  # the result, else the default when the result is empty (17.16.10)
+        carried.add("zqresult" if result else "zqdefault")
     if kind == "FORMDROPDOWN":
         carried.add("zqchosen")
     if kind == "FORMCHECKBOX":
@@ -984,8 +985,12 @@ def test_every_level_counts_restarts_and_takes_its_overrides(level: int, tmp_pat
         (x, None) for x in _walk_labels(level, "1.", "2.")]
     started = (f'<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="{level}">'
                '<w:startOverride w:val="5"/></w:lvlOverride></w:num>')
-    want = ["1."] * level + ["5.", "6.", "2.", "5.", *(["1."] if level < 8 else []), "6."] if level else ["5.", "6.", "1.", "7."]
-    assert _labels(tmp_path, _nine_levels(), started, _items(_walk(level))) == [(x, None) for x in want]
+    # a restart under a start override is open between the editions: flagged from there on
+    flagged = ("", "restart_under_start_override")
+    expected = ([("1.", None)] * level + [("5.", None), ("6.", None), ("2.", None), flagged,
+                                         *([("1.", None)] if level < 8 else []), flagged]
+                if level else [(x, None) for x in ("5.", "6.", "1.", "7.")])
+    assert _labels(tmp_path, _nine_levels(), started, _items(_walk(level))) == expected
     redefined = (f'<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="{level}"><w:lvl w:ilvl="{level}">'
                  f'<w:start w:val="1"/><w:numFmt w:val="upperLetter"/><w:lvlText w:val="%{level + 1})"/></w:lvl>'
                  '</w:lvlOverride></w:num>')
@@ -996,13 +1001,6 @@ def test_every_level_counts_restarts_and_takes_its_overrides(level: int, tmp_pat
     got = _labels(tmp_path, _nine_levels(), moved, _items(_walk(level)))
     assert [g for g, lv in zip(got, _walk(level), strict=True) if lv == level] == [("", "override_level_start")] * (
         _walk(level).count(level))
-
-
-def test_a_start_override_below_the_top_level_holds_at_every_restart(tmp_path: Path) -> None:
-    levels = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
-              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>')
-    nums = '<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride></w:num>'
-    assert [x for x, _ in _labels(tmp_path, levels, nums, _items([0, 1, 1, 0, 1]))] == ["1.", "e)", "f)", "2.", "e)"]
 
 
 @pytest.mark.parametrize(("rule", "want"), [
@@ -1031,7 +1029,8 @@ def test_a_list_that_continues_another_shares_the_count_and_takes_its_own_overri
             '<w:lvlOverride w:ilvl="2"><w:startOverride w:val="7"/></w:lvlOverride></w:num>')
     got = _labels(tmp_path, _nine_levels(text="path"), nums,
                   _items([0, 1, 2, 2, 2, 1, 2, 2], [1, 1, 1, 2, 2, 2, 2, 1]))
-    assert [x for x, _ in got] == ["1.", "1.1.", "1.1.1.", "1.1.7.", "1.1.8.", "1.2.", "1.2.7.", "1.2.8."]
+    flagged = ("", "restart_under_start_override")  # list 2 restarts level 3 under its own override
+    assert got == [(x, None) for x in ("1.", "1.1.", "1.1.1.", "1.1.7.", "1.1.8.", "1.2.")] + [flagged, flagged]
 
 
 def test_a_count_mixing_a_redefined_level_with_another_list_is_flagged(tmp_path: Path) -> None:
@@ -1163,3 +1162,501 @@ def test_an_english_unified_document_converts_with_the_markdown_converter(tmp_pa
     assert text_to_pdf.main(["markdown", "--src", str(tmp_path / "md" / "SITE-F7HEBREW-02.md"),
                              "--out-dir", str(tmp_path / "pdf")]) == 2
     assert "printable Latin-1 only" in capsys.readouterr().err
+
+
+
+# ---- every line render writes reads back through the ingest text reader as its author's text
+# The reader's rule restated from its documentation (docs/ingest.md, section 2, "Text documents",
+# on the text entry into ingest), written apart from the renderer: the characters it removes before
+# it reads any structure, its line ends, front matter, fences, ATX headings of level 1 to 3 with
+# their closing run and the heading-end escape, table rows and the line-start escape.
+READER_REMOVED_AS_DOCUMENTED = ("U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, "
+                                "U+2066-2069, U+FEFF")
+READER_LINE_ENDS_AS_DOCUMENTED = "U+000A, U+000D, U+0085, U+2028, U+2029"
+
+
+def _documented_points(listed: str) -> set[int]:
+    points: set[int] = set()
+    for item in listed.split(", "):
+        first, _, last = item.removeprefix("U+").partition("-")
+        points.update(range(int(first, 16), int(last or first, 16) + 1))
+    return points
+
+
+_GONE = _documented_points(READER_REMOVED_AS_DOCUMENTED)
+_ENDS = _documented_points(READER_LINE_ENDS_AS_DOCUMENTED)
+_MARK_STARTS = ("#", ">", "|", chr(96) * 3, "~~~")
+
+
+def _reader_keeps(text: str) -> str:
+    """The text without what the reader removes: a terminal escape sequence as a whole (ESC, '[',
+    bytes 0x30-0x3F, bytes 0x20-0x2F, one final byte 0x40-0x7E), then each listed character."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("\x1b[", i):
+            j = i + 2
+            while j < len(text) and "0" <= text[j] <= "?":
+                j += 1
+            while j < len(text) and " " <= text[j] <= "/":
+                j += 1
+            if j < len(text) and "@" <= text[j] <= "~":
+                i = j + 1
+                continue
+        if ord(text[i]) not in _GONE:
+            out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _reader_lines(markdown: str) -> list[str]:
+    text = _reader_keeps(markdown)
+    lines: list[str] = []
+    current: list[str] = []
+    i = 0
+    while i < len(text):
+        if ord(text[i]) in _ENDS:
+            lines.append("".join(current))
+            current = []
+            i += 2 if text.startswith("\r\n", i) else 1
+        else:
+            current.append(text[i])
+            i += 1
+    if current:
+        lines.append("".join(current))
+    return lines
+
+
+def _atx_words(rest: str) -> str | None:
+    """The stored words of an ATX heading of level 1 to 3 that has a letter or digit, else None."""
+    level = len(rest) - len(rest.lstrip("#"))
+    after = rest[level:]
+    if not 1 <= level <= 6 or (after and after[0] not in " \t"):
+        return None
+    words = after.strip(" \t")
+    core = words.rstrip("#")
+    if core != words and (not core or core[-1] in " \t"):  # a closing run after a blank is no word
+        words = core.rstrip(" \t")
+    if level > 3 or not any(ch.isalnum() for ch in words):
+        return None
+    tail = words.rstrip("#")
+    before = tail.rstrip("\\")
+    if tail != words and before != tail and before[-1:] in (" ", "\t"):  # the heading-end escape
+        words = before + words[len(before) + 1:]
+    return words
+
+
+def _reader_reads(markdown: str) -> list[tuple[str, str]]:
+    """(stored text, how the line was read) for each line: heading, row, fence, fenced or line."""
+    lines = _reader_lines(markdown)
+    out: list[tuple[str, str]] = []
+    start = 0
+    if lines and lines[0].rstrip(" \t") == "---":
+        close = next((k for k in range(1, len(lines)) if lines[k].rstrip(" \t") in ("---", "...")), None)
+        if close is not None:
+            out += [(x, "front matter") for x in lines[: close + 1]]
+            start = close + 1
+    fence: str | None = None
+    for line in lines[start:]:
+        if fence is not None:
+            out.append((line, "fenced"))
+            body = line.strip()
+            if body and set(body) == {fence[0]} and len(body) >= len(fence):
+                fence = None
+            continue
+        spaces = len(line) - len(line.lstrip(" "))
+        rest = line[spaces:] if spaces <= 3 else None
+        if rest is None:
+            out.append((line, "line"))
+            continue
+        run = len(rest) - len(rest.lstrip(rest[:1])) if rest[:1] in (chr(96), "~") else 0
+        if run >= 3 and not (rest[0] == chr(96) and chr(96) in rest[run:]):
+            fence = rest[:run]
+            out.append((line, "fence"))
+        elif (words := _atx_words(rest)) is not None:
+            out.append((words, "heading"))
+        elif rest.startswith("|"):
+            out.append((line.replace("\\|", "|"), "row"))
+        elif rest.startswith("\\") and rest[1:].startswith((*_MARK_STARTS, "\\")):
+            out.append((line[:spaces] + rest[1:], "line"))
+        else:
+            out.append((line, "line"))
+    return out
+
+
+_LS, _PS, _NEL, _CR = chr(0x2028), chr(0x2029), chr(0x85), "\r"
+_ZW, _BOM, _RLI, _PDI, _LRE, _PDF, _DEL, _RLM = (chr(c) for c in (0x200B, 0xFEFF, 0x2067, 0x2069, 0x202A, 0x202C,
+                                                                 0x7F, 0x200F))
+_LINE_ENDS_RE = "[\n\r" + _NEL + _LS + _PS + "]"
+
+
+def _as_carried(author: str) -> str:
+    """The author's paragraph as the tool declares it carries it: blanks at either end and next to
+    a line end dropped, each line end inside the paragraph one blank, every other blank as written."""
+    return re.sub(r"[ \t\xa0]*" + _LINE_ENDS_RE + r"[ \t\xa0]*", " ", author.strip())
+
+
+_TICKS = chr(96) * 3
+_SCRIPTS = {"latin": ("Tk run JOB1 now", "then check"), "hebrew": ("שלב הפעלה מחדש", "ואז בדוק"),
+            "mixed": ("שלב RUN JOB1 עכשיו", "then בדוק RC=0")}
+_CASES = {  # name: the author's paragraph ({w} and {v}: words of the script)
+    "hash": "# {w}", "hashes": "### {w}", "hash_digit": "#5 {w}", "ticks": _TICKS + " {w}", "tildes": "~~~ {w}",
+    "quote": "> {w}", "bar": "| {w} | {v}", "backslash_hash": "\\# {w}", "backslash_ticks": "\\" + _TICKS + " {w}",
+    "backslash_bar": "\\| {w}", "two_backslashes": "\\\\srv\\share {w}", "backslash_letter": "\\x {w}",
+    "ends_hash": "{w} #", "ends_hashes": "{w} ###", "ends_backslash_hash": "{w} \\#",
+    "ends_two_backslashes_hash": "{w} \\\\#", "ends_hash_then_pdi": "{w} #" + _PDI, "ends_hash_then_zw": "{w} #" + _ZW,
+    "ends_hash_blank_zw": "{w} # " + _ZW, "ends_backslash": "{w} \\", "ends_bar": "{w} |", "mid_hash": "{w} # {v}",
+    "zw_hash": _ZW + "# {w}", "bom_ticks": _BOM + _TICKS + " {w}", "rli_hash": _RLI + "# {w}" + _PDI,
+    "lre_bar": _LRE + "| {w} | {v}" + _PDF, "del_hash": _DEL + "# {w}", "zw_blank_hash": _ZW + " # {w}",
+    "zw_backslash_hash": _ZW + "\\# {w}", "backslash_zw_hash": "\\" + _ZW + "# {w}", "rlm_hash": _RLM + "# {w}",
+    "ls_hash": "{w}" + _LS + "# {v}", "ps_ticks": "{w}" + _PS + _TICKS + " {v}", "nel_backslash": "{w}" + _NEL + "\\# {v}",
+    "cr_heading": "{w}" + _CR + "## {v}", "blank_ls_blank": "{w} " + _LS + " # {v}",
+    "blanks": "{w}   {v}", "tab": "{w}\t{v}", "nbsp": "{w}\xa0\xa0{v}", "jcl": "//STEP1    EXEC PGM=IEFBR14   {w}",
+}
+
+
+def _authors(script: str) -> list[str]:
+    w, v = _SCRIPTS[script]
+    return [case.replace("{w}", f"{w} {k}").replace("{v}", v) for k, case in enumerate(_CASES.values())]
+
+
+def _xml_text(text: str) -> str:
+    from xml.sax.saxutils import escape
+
+    return escape(text).replace("\r", "&#13;")
+
+
+def _note_ref(k: int) -> str:
+    return f'<w:r><w:footnoteReference w:id="{k}"/></w:r>'
+
+
+def _notes_part(bodies: list[str]) -> str:
+    return (XML + f"<w:footnotes {NS}>" + "".join(f'<w:footnote w:id="{k}">{b}</w:footnote>' for k, b in enumerate(bodies, 1))
+            + "</w:footnotes>")
+
+
+def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict[str, str], list[tuple[str, str]], str]:
+    """(body, parts, roles, the reads the reader must make, the part of the document they are in):
+    one document holding every case in one line kind."""
+    view = [_reader_keeps(_as_carried(a)) for a in authors]
+    para = {"text": "TEXT", "step": "STEP", "pre": "PRE", "warn": "WARN", "sub": "SUB", "step_label": "STEP_LABEL",
+            "pre_label": "PRE_LABEL", "section": "SECTION", "proc": "PROC"}
+    if kind in para:
+        body = "".join(p(r(_xml_text(a))) for a in authors)
+        scaffold = {"sub": "   ", "step_label": "#### ", "pre_label": "#### "}.get(kind, "")
+        reads = [(x.strip(" \t"), "heading") if kind in ("section", "proc") else (scaffold + x, "line") for x in view]
+        if kind == "proc":  # under a section: ### lines
+            body = p(r("Tk section")) + body
+            reads = [("Tk section", "heading"), *reads]
+        return body, {}, {"body": para[kind], "first": "SECTION" if kind == "proc" else para[kind]}, reads, "body"
+    if kind in ("note_first", "note_continued"):
+        body = "".join(p(r(f"Tk anchor {k}") + _note_ref(k)) for k in range(1, len(authors) + 1))
+        notes = [p(r(_xml_text(a))) if kind == "note_first" else p(r(f"Tk note {k}")) + p(r(_xml_text(a)))
+                 for k, a in enumerate(authors, 1)]
+        reads = []
+        for k, x in enumerate(view, 1):
+            reads.append((f"Tk anchor {k} [^{k}]", "line"))
+            reads += [(f"[^{k}]: " + x, "line")] if kind == "note_first" else [(f"[^{k}]: Tk note {k}", "line"), (x, "line")]
+        return body, {"footnotes": _notes_part(notes)}, {"body": "TEXT", "first": "TEXT"}, reads, "body"
+    if kind in ("t_data", "t_steps"):
+        body = "".join(table([[p(r("Tk head")), p(r("Tk value"))], [p(r(_xml_text(a))), p(r(f"Tk x {k}"))]])
+                       for k, a in enumerate(authors))
+        reads = [y for k, x in enumerate(view) for y in (("| Tk head | Tk value |", "row"), (f"| {x} | Tk x {k} |", "row"))]
+        return body, {}, {"body": kind.upper(), "first": kind.upper()}, reads, "body"
+    if kind in ("t_layout", "t_box"):
+        def cells(a: str, k: int) -> list[list[str]]:
+            return [[p(r(_xml_text(a))), p(r(f"Tk x {k}"))]] if kind == "t_layout" else [[p(r(_xml_text(a)))]]
+
+        body = "".join(table(cells(a, k), borders=False) for k, a in enumerate(authors))
+        reads = [y for k, x in enumerate(view)
+                 for y in ([(x, "line"), (f"Tk x {k}", "line")] if kind == "t_layout" else [(x, "line")])]
+        return body, {}, {"body": kind.upper(), "first": kind.upper()}, reads, "body"
+    assert kind == "running_head"
+    header = XML + f"<w:hdr {NS}>" + "".join(p(r(_xml_text(a))) for a in authors) + "</w:hdr>"
+    reads = [("Header: " + _reader_keeps(" ".join(seg.split())), "line")
+             for a in authors for seg in re.split(r"[\t\n]", a) if seg.split()]
+    return p(r("Tk body")), {"header": header}, {"body": "TEXT", "first": "TEXT"}, reads, "block"
+
+
+_KINDS = ("text", "step", "pre", "warn", "sub", "step_label", "pre_label", "section", "proc", "note_first",
+          "note_continued", "t_data", "t_steps", "t_layout", "t_box", "running_head")
+
+
+def _split_reads(markdown: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The reader's reads of the header block (after the title line) and of the body, blank lines
+    left out. The reader must see exactly the lines render wrote: no line end inside a line."""
+    written = markdown.rstrip("\n").split("\n")
+    reads = _reader_reads(markdown)
+    assert len(reads) == len(written), "a character inside a line ends it for the reader"
+    end = written.index("")
+    return [x for x in reads[1:end] if x[0]], [x for x in reads[end:] if x[0]]
+
+
+@pytest.mark.parametrize("script", sorted(_SCRIPTS))
+@pytest.mark.parametrize("kind", _KINDS)
+def test_every_line_kind_reads_back_as_the_authors_text(kind: str, script: str, tmp_path: Path) -> None:
+    """Render, then the reader's documented rule, gives the author's text for every case and no
+    structure the author did not write; a fence never opens. The author's text is what the tool
+    declares it carries, less the characters the reader declares it removes."""
+    body, parts, roles, want, where = _kind_case(kind, _authors(script))
+    doc = ex.extract(package(tmp_path / "in.docx", body, **parts), allow_secret_like=True)
+    first = next(x["n"] for x in doc["lines"] if x["where"] not in ("header", "footer", "footnote"))
+    role_map = {x["n"]: ("TEXT" if x["where"] in ("header", "footer", "footnote")
+                         else roles["first"] if x["n"] == first else roles["body"], "person", True) for x in doc["lines"]}
+    markdown = unified.render(doc, role_map, "SITE-TEST-01", {})
+    assert unified.word_check(markdown, "SITE-TEST-01.md", doc, role_map)["result"] == "pass"
+    block, got = _split_reads(markdown)
+    got = block if where == "block" else got
+    wrong = [(k, g, w) for k, (g, w) in enumerate(zip(got, want, strict=False)) if g != w]
+    assert not wrong and len(got) == len(want), (kind, script, wrong[:3], len(got), len(want))
+
+
+@pytest.mark.parametrize("script", sorted(_SCRIPTS))
+def test_the_title_reads_back_or_is_refused(script: str, tmp_path: Path) -> None:
+    """The title line: the author's title with its blanks collapsed (as a citation shows it), the
+    heading-end escape exact; a title holding a character the reader removes, or a control
+    character, is refused at render, never written."""
+    for k, author in enumerate(_authors(script)):
+        title = " ".join(_as_carried(author).split())
+        doc = ex.extract(package(tmp_path / f"t{k}.docx", p(r(_xml_text(author))) + p(r("Tk body"))))
+        roles = {x["n"]: ("TITLE" if x["n"] == 1 else "TEXT", "person", True) for x in doc["lines"]}
+        written, _ = unified.title_of(doc, roles, "SITE-TEST-01")
+        assert written == title, k
+        if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in title):
+            assert unified.title_problem(written) is not None, k
+            continue
+        if unified.title_problem(written) is not None:
+            continue  # refused for a citation reason the title tests cover
+        markdown = unified.render(doc, roles, "SITE-TEST-01", {})
+        assert unified.word_check(markdown, "SITE-TEST-01.md", doc, roles)["result"] == "pass", k
+        assert _reader_reads(markdown)[0] == (title, "heading"), k
+
+
+def test_the_tool_restates_the_readers_removed_characters_and_line_ends() -> None:
+    """The tool decides each escape on the text the reader keeps; its list is its own constant
+    (the tool never imports ingest) and equals the documented one."""
+    listed = {k for a, b in unified.READER_REMOVED for k in range(a, b + 1)}
+    assert listed == _GONE
+    for point in [*range(0xD800), *range(0xE000, 0x10000)]:
+        ch = chr(point)
+        assert unified.reader_view(ch + "x") == (("" if point in _GONE else ch) + "x"), hex(point)
+    assert unified.reader_view("\x1b[1;31m# x\x1b[0m") == "# x" == _reader_keeps("\x1b[1;31m# x\x1b[0m")
+    assert {ord(ch) for ch in unified.READER_LINE_ENDS} == _ENDS
+
+
+def test_blanks_inside_a_line_are_kept_and_every_changed_blank_is_counted(tmp_path: Path) -> None:
+    """Runs of blanks, tabs and no-break spaces inside a line are written as the author typed them
+    (a JCL card keeps its columns); blanks at a line's ends and next to a line end are dropped, and
+    each line end inside a paragraph is one blank: the census counts both."""
+    jcl = "//STEP1    EXEC PGM=IEFBR14,REGION=0M"
+    body = (p(r(jcl)) + p(r("Tk\xa0\xa0two\tcols   x")) + p(r("  Tk edge\t")) + p(r("Tk a" + _LS + "Tk b"))
+            + p(r("Tk c") + "<w:r><w:br/></w:r>" + r("  Tk d")))
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    assert texts(run["doc"]["lines"]) == [jcl, "Tk\xa0\xa0two\tcols   x", "Tk edge", "Tk a\nTk b", "Tk c\nTk d"]
+    md = run["markdown"].split("\n")
+    assert jcl in md and "Tk\xa0\xa0two\tcols   x" in md and "Tk a Tk b" in md and "Tk c Tk d" in md
+    blanks = run["doc"]["counts"]["census"]["changed_blanks"]
+    assert blanks == {"edge_blanks_dropped": 2, "line_ends_as_blank": 2}
+    assert run["report"]["changed_blanks"] == blanks
+
+
+def test_a_title_is_written_with_its_blanks_collapsed_and_counted(tmp_path: Path) -> None:
+    run = _render(tmp_path, p(r("Tk  night\xa0batch"), '<w:pStyle w:val="Title"/>') + p(r("Body")))
+    assert run["codes"] == [0, 0, 0, 0]
+    assert run["markdown"].startswith("# Tk night batch\n")
+    assert run["report"]["changed_blanks"]["title_blanks_collapsed"] == 1
+
+
+def test_a_heading_with_no_letter_or_digit_is_not_proposed_and_refused_at_render(tmp_path: Path, capsys) -> None:
+    """The reader reads a heading line without a letter or digit as text with its marks, so the
+    tool never writes one: propose gives it no heading role and render refuses one a person set."""
+    run = _render(tmp_path, p(r("* * *"), _HEADING) + p(r("Tk body")))
+    assert run["codes"] == [0, 0, 0, 0]
+    assert run["roles"][1][0] not in ("TITLE", "SECTION", "PROC")
+    out = tmp_path / "out"
+    roles_file = out / "in.roles.txt"
+    text = roles_file.read_text(encoding="utf-8")
+    line = next(x for x in text.splitlines() if x.startswith("1 "))
+    roles_file.write_text(text.replace(line, " ".join([*line.split(" ")[:2], "SECTION", "explicit", "person"])),
+                          encoding="utf-8")
+    err = _refused(capsys, ["render", str(out / "in.lines.json"), "--roles", str(roles_file), "--doc-id",
+                            "SITE-TEST-01", "--out-dir", str(out), "--replace"])
+    assert "line 1" in err and "no letter or digit" in err and "* *" not in err
+
+
+# ---- shown text is carried: an add-in field's result, a text form field's default
+def test_an_addin_result_is_carried_once_in_every_position(tmp_path: Path) -> None:
+    """ADDIN is not among the field definitions of ECMA-376 17.16.5; Word shows its result (where
+    reference managers keep citations and bibliographies) and hides its data: the result is carried
+    and the data counted as field codes."""
+    head = _fld("begin") + _instr(" ADDIN ZOTERO_ITEM zqdata ")
+    for position, build_body in _POSITIONS.items():
+        for tail, shown in ((_fld("separate") + r("zqcite") + _fld("end"), True), (_fld("end"), False)):
+            doc = ex.extract(package(tmp_path / f"{position}-{shown}.docx", build_body(head, tail)))
+            text = "\n".join(x["text"] for x in doc["lines"])
+            census = doc["counts"]["census"]
+            assert census["balanced"] and not census["counted_twice"], position
+            assert "zqdata" not in text, position
+            carried = shown and position not in ("unterminated", "nested_in_instruction")
+            assert text.count("zqcite") == int(carried), (position, shown)
+            assert set(census["flagged"]) == ({"unterminated_field_text"} if position == "unterminated" else set())
+
+
+def test_a_data_field_is_a_kind_the_standard_does_not_define_so_its_result_is_flagged(tmp_path: Path) -> None:
+    doc = extracted(tmp_path, p(r("zqa ") + _fld("begin") + _instr(" DATA zqsource ") + _fld("separate") + r("zqres")
+                                + _fld("end")))
+    assert texts(doc["lines"]) == ["zqa"]
+    assert doc["counts"]["census"]["flagged"] == {"unknown_field_text": 2}
+
+
+def test_a_text_form_fields_default_is_carried_when_its_result_is_empty(tmp_path: Path) -> None:
+    """ECMA-376 17.16.10: the default 'shall be displayed ... if its current run contents are
+    empty'. With a result, the result is shown and the default counted."""
+    def form(result: str | None) -> str:
+        ff = '<w:ffData><w:name w:val="F1"/><w:textInput><w:default w:val="zqdefault"/></w:textInput></w:ffData>'
+        tail = (_fld("separate") + (r(result) if result else "")) if result is not None else ""
+        return _fld("begin", ff) + _instr(" FORMTEXT ") + tail + _fld("end")
+
+    doc = extracted(tmp_path, p(r("zqa ") + form(None) + r(" zqb")) + p(r("zqc ") + form("") + r(" zqd"))
+                    + p(r("zqe ") + form("zqtyped") + r(" zqf")))
+    assert texts(doc["lines"]) == ["zqa zqdefault zqb", "zqc zqdefault zqd", "zqe zqtyped zqf"]
+    census = doc["counts"]["census"]
+    assert census["balanced"] and not census["flagged"] and not census["counted_twice"]
+    assert census["value"]["counted"] == {"form_field_default": 1}
+
+
+# ---- where the standard is open: flag and print no number
+def _list_item(text: str) -> str:
+    return p(r(text), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>')
+
+
+@pytest.mark.parametrize("story", ["header", "footer", "text box", "footnote", "comment", "two text boxes"])
+def test_a_list_used_in_more_than_one_story_prints_no_number_and_is_flagged(story: str, tmp_path: Path) -> None:
+    """ECMA-376 17.9 does not say how a count runs across stories (header, footer, note, text box,
+    comment): every item of a list used in more than one is carried with no number and flagged. A
+    conservative reading, awaiting a check in Word."""
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+    parts: dict[str, Any] = {"numbering": nums}
+    body = _list_item("zqone")
+    if story in ("header", "footer"):
+        tag = "hdr" if story == "header" else "ftr"
+        parts[story] = XML + f"<w:{tag} {NS}>" + _list_item("zqmargin") + f"</w:{tag}>"
+    elif story == "text box":
+        body += p(r("zqanchor") + textbox(_list_item("zqbox")))
+    elif story == "two text boxes":
+        body = p(r("zqanchor") + textbox(_list_item("zqbox"))) + p(r("zqother") + textbox(_list_item("zqbox2")))
+    elif story == "footnote":
+        body += p(r("zqanchor") + _note_ref(1))
+        parts["footnotes"] = _notes_part([_list_item("zqnote")])
+    else:
+        body += p(r("zqanchor") + '<w:r><w:commentReference w:id="1"/></w:r>')
+        parts["comments"] = (XML + f'<w:comments {NS}><w:comment w:id="1" w:author="x">' + _list_item("zqcomment")
+                             + "</w:comment></w:comments>")
+    if story != "two text boxes":
+        body += _list_item("zqtwo")
+    doc = extracted(tmp_path, body, **parts)
+    items = [x for x in doc["lines"] if x["num_level"] is not None and x["where"] not in ("header", "footer")]
+    assert items and all((x["num_label"], x["num_unrendered"]) == ("", "list_in_several_stories") for x in items)
+    assert doc["counts"]["unrendered_numbering"]["list_in_several_stories"] >= len(items)
+    alone = lines_of(tmp_path, _list_item("zqone") + _list_item("zqtwo"), numbering=nums)
+    assert [x["num_label"] for x in alone] == ["1.", "2."]
+
+
+def test_items_after_a_restart_under_a_start_override_print_no_number(tmp_path: Path) -> None:
+    """A start override is the level's start when the instance first starts it (both editions). On
+    a restart the editions disagree (1st ed. 2.9.28: the override; 5th ed. 17.9.26 with 17.9.10 and
+    17.9.25: the level's start), so the restarted items and the items after them are flagged. A
+    conservative reading, awaiting a check in Word."""
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>')
+    nums = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/>'
+            '</w:lvlOverride></w:num>')
+    flagged = ("", "restart_under_start_override")
+    assert _labels(tmp_path, levels, nums, _items([0, 1, 1, 0, 1, 1])) == [
+        ("1.", None), ("e)", None), ("f)", None), ("2.", None), flagged, flagged]
+    same = nums.replace('w:val="5"', 'w:val="1"')  # the override equals the start: both readings agree
+    assert [x for x, _ in _labels(tmp_path, levels, same, _items([0, 1, 1, 0, 1]))] == ["1.", "a)", "b)", "2.", "a)"]
+
+
+# ---- no document-derived string in a report, a receipt or a message
+def test_reports_receipts_and_messages_name_closed_codes_only(tmp_path: Path, capsys) -> None:
+    body = p(r("Tk body line") + "<w:zqTk71name><w:t>zqtk72</w:t></w:zqTk71name>") + p(r("Tk second line"))
+    run = _render(tmp_path, body)
+    out = tmp_path / "out"
+    roles_file = out / "in.roles.txt"
+    text = roles_file.read_text(encoding="utf-8")
+    line = next(x for x in text.splitlines() if x.startswith("2 "))
+    roles_file.write_text(text.replace(line, " ".join([*line.split(" ")[:3], "explicit", "Tk73 the rule I typed"])),
+                          encoding="utf-8")
+    capsys.readouterr()
+    assert cli(["render", str(out / "in.lines.json"), "--roles", str(roles_file), "--doc-id", "SITE-TEST-01",
+                "--out-dir", str(out), "--replace"]) == 0
+    printed = capsys.readouterr()
+    report = (out / "SITE-TEST-01.report.json").read_text(encoding="utf-8")
+    assert run["report"]["unknown_elements"] == {"w:other": 1}
+    for token in ("Tk71", "zqtk72", "Tk73"):
+        assert token not in report and token not in printed.out and token not in printed.err, token
+    assert json.loads(report)["rules"] == {"explicit: other": 1, "explicit: plain text": 1}
+    evil = package(tmp_path / "evil.docx", p(r("x")), rels=[("rIdh9", REL + "header", "zqTk75part.xml")],
+                   extra={"word/zqTk75part.xml": '<!DOCTYPE x [<!ENTITY a "b">]><x/>'})
+    err = _refused(capsys, ["extract", str(evil), "--out", str(tmp_path / "e.lines.json")])
+    assert "holds a document type declaration" in err and "Tk75" not in err
+
+
+def test_every_rule_propose_writes_has_its_own_closed_code(tmp_path: Path) -> None:
+    from mainframe_rag.tools.docx_unify import structure
+
+    for fam, k0 in (("F1styled", 0), ("F3caps", 40), ("F5typed", 80), ("F7hebrew", 140)):
+        stem = build(fam, 2, k0, tmp_path)
+        doc = ex.extract(tmp_path / f"{stem}.docx", allow_secret_like=True)
+        for role, rule, _ in structure.propose(doc, structure.load_settings(None)).values():
+            assert unified.rule_code(rule) != "other", (role, rule)
+
+
+# ---- the header block: the contract ingest stores as fields
+HEADER_BLOCK_LABELS = (("Document", "Kind", "Area"), ("Audience", "Owner", "Status"), ("Reviewed", "Review by", "Source"))
+
+
+def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None:
+    """docs/install_and_ops.md, the unified form: the title line; three field lines of 'Label:
+    value' fields joined by three blanks in a fixed order; two English lines; the optional
+    Property, Header and Footer lines; one blank line. An empty value is 'not stated', a date
+    YYYY-MM-DD; no value is escaped: one that cannot be written as it is, is refused."""
+    docx = package(tmp_path / "in.docx", p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk body")),
+                   header=XML + f"<w:hdr {NS}>" + p(r("Tk head")) + "</w:hdr>")
+    lines, roles = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
+    assert cli(["extract", str(docx), "--out", str(lines)]) == 0
+    assert cli(["propose", str(lines), "--out", str(roles)]) == 0
+    argv = ["render", str(lines), "--roles", str(roles), "--doc-id", "SITE-TEST-01", "--out-dir", str(tmp_path),
+            "--kind", "procedure", "--area", "Tk area", "--owner", "Tk owner, ops", "--status", "current",
+            "--reviewed", "2026-01-02"]
+    assert cli(argv) == 0
+    sha = json.loads(lines.read_text(encoding="utf-8"))["source"]["sha256"]
+    md = (tmp_path / "SITE-TEST-01.md").read_text(encoding="utf-8").split("\n")
+    assert md[:9] == [
+        "# Tk Backup",
+        "Document: SITE-TEST-01   Kind: procedure   Area: Tk area",
+        "Audience: not stated   Owner: Tk owner, ops   Status: current",
+        f"Reviewed: 2026-01-02   Review by: not stated   Source: in.docx, sha256 {sha}, migrated not stated",
+        "English title: not stated",
+        "English summary: not stated",
+        "Header: Tk head",
+        "",
+        "Tk body",
+    ]
+    fields: dict[str, str] = {}
+    for labels, written in zip(HEADER_BLOCK_LABELS, md[1:4], strict=True):
+        parts = written.split("   ")
+        assert [x.split(": ", 1)[0] for x in parts] == list(labels)
+        fields.update(dict(x.split(": ", 1) for x in parts))
+    name, _, rest = fields["Source"].rpartition(", sha256 ")
+    assert (name, rest) == ("in.docx", f"{sha}, migrated not stated")
+    for flag, value in (("--area", " Tk lead"), ("--area", "Tk trail "), ("--owner", "a   b"), ("--audience", "a\xa0b")):
+        assert "header field" in _refused(capsys, [*argv, "--replace", flag, value])
+    spaced = package(tmp_path / "a   b.docx", p(r("Tk body")))
+    assert cli(["extract", str(spaced), "--out", str(tmp_path / "s.lines.json")]) == 0
+    assert cli(["propose", str(tmp_path / "s.lines.json"), "--out", str(tmp_path / "s.roles.txt")]) == 0
+    err = _refused(capsys, ["render", str(tmp_path / "s.lines.json"), "--roles", str(tmp_path / "s.roles.txt"),
+                            "--doc-id", "SITE-TEST-02", "--out-dir", str(tmp_path)])
+    assert "source file name" in err
