@@ -137,7 +137,9 @@ def test_the_release_driver_needs_the_named_approver_and_reaches_no_unprotected_
     # entry into a binary outside the tree, which the derivation refuses. The driver needs no
     # closure while it imports only the standard library, runs isolated, and starts nothing from
     # the repository but release.sh, the verified bundle's bootstrap.sh and the Task entry, which
-    # are protected. A new import or command fails here until it is reviewed.
+    # are protected. A new import or command fails here until it is reviewed. The one other script
+    # it may name is the bundle's stage source, which it reads in the promotion workspace for the
+    # form of the promotion record and never starts.
     driver = 'scripts/gap/release_driver.py'
     protected = set(codeowners.protected_paths())
     assert driver in codeowners.GAP_GATES and driver in protected and (ROOT / driver).is_file()
@@ -152,8 +154,11 @@ def test_the_release_driver_needs_the_named_approver_and_reaches_no_unprotected_
     assert modules <= sys.stdlib_module_names and not modules & {'scripts', 'tests', 'src'}
     assert 'importlib' not in modules and '__import__' not in source and 'sys.path' not in source
     literals = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-    assert {text for text in literals if re.fullmatch(r'[\w./-]+\.(?:sh|py)', text)} == {
-        'release.sh', 'bootstrap.sh', 'scripts/tools/run-task.sh'}
+    named = {text for text in literals if re.fullmatch(r'[\w./-]+\.(?:sh|py)', text)}
+    started, read = {'release.sh', 'bootstrap.sh', 'scripts/tools/run-task.sh'}, 'scripts/airgap/common.sh'
+    assert started <= named <= started | {read} and read in protected
+    if read in named:
+        assert source.count('STAGE_SOURCE') == 2 and '(workspace / STAGE_SOURCE).read_text(' in source
     assert 'python3 -I scripts/gap/release_driver.py' in (ROOT / 'docs/runbooks/gap-release.md').read_text(encoding='utf-8')
 
 
