@@ -13,6 +13,7 @@ removes files. A manifest update is a dedicated PR.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -255,7 +256,13 @@ def prepare(cache: Path, manifest: Path, model: str = MODEL) -> None:
             verify_manifest(cache, manifest)
             staged_marker = stage / ".task-complete"
             staged_marker.write_text(receipt)
-            staged_marker.replace(marker)
+            try:
+                staged_marker.replace(marker)
+            except OSError as exc:
+                # The hashes are the check and the receipt a convenience: a cache that verified
+                # on entry and cannot be written keeps the receipt it has.
+                if not valid or exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                    raise
 
 
 def prepared_bm25_cache(root: Path) -> Path:

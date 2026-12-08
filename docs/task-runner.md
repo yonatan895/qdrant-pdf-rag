@@ -309,7 +309,8 @@ is refused before acquisition or destination mutation. Every preparation
 verifies selected snapshot bytes independently of its completion record.
 Valid bytes are reused when the record is missing or the manifest/recipe
 identity changes; mtime-only changes do not invalidate them. The record is
-published only after successful verification. `--verify-only` remains
+published only after successful verification; a cache that verifies but cannot
+be written keeps the record it has, and the preparation still succeeds. `--verify-only` remains
 read-only and never imports FastEmbed or acquires files. It also checks the
 optional FastEmbed metadata sidecar: malformed entries or file-size mismatches
 fail verification instead of certifying a cache the offline loader cannot use.

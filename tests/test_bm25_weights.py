@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -103,6 +104,54 @@ def test_preparation_verifies_bytes_and_refreshes_identity_without_download(prep
     bm25.prepare(cache, manifest)
     assert calls == ["Qdrant/bm25"]
     assert json.loads(marker.read_text())["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    bm25.verify_manifest(cache, manifest)
+
+
+def _set_writable(cache: Path, writable: bool) -> None:
+    for path in (cache, *cache.rglob("*")):
+        if not path.is_symlink():
+            mode = path.stat().st_mode
+            path.chmod(mode | 0o200 if writable else mode & ~0o222)
+
+
+def test_verified_read_only_cache_prepares_and_the_receipt_catches_up_when_writable(preparation):
+    """The hashes are the check and the receipt a convenience: a cache that verifies but cannot be
+    written still prepares. An unverified one still fails, and nothing is acquired either way."""
+    cache, manifest, calls = preparation
+    bm25.prepare(cache, manifest)
+    marker = cache / ".task-complete"
+    current = marker.read_text()
+    other_recipe = json.dumps({**json.loads(current), "recipe_sha256": "0" * 64}, sort_keys=True) + "\n"
+    marker.write_text(other_recipe)
+    before = _bytes(cache)
+    _set_writable(cache, False)
+    # A privileged test process writes through the mode bits; it then proves only the success.
+    enforced = not os.access(cache, os.W_OK)
+    try:
+        bm25.prepare(cache, manifest)
+        if enforced:
+            assert _bytes(cache) == before
+    finally:
+        _set_writable(cache, True)
+    bm25.prepare(cache, manifest)
+    assert marker.read_text() == current
+    assert {name: data for name, data in _bytes(cache).items() if name != ".task-complete"} == {
+        name: data for name, data in before.items() if name != ".task-complete"}
+
+    blob = next(path for path in (cache / bm25.MODEL_DIR / "blobs").iterdir() if path.stat().st_size)
+    blob.write_bytes(b"tampered")
+    marker.write_text(other_recipe)
+    _set_writable(cache, False)
+    try:
+        if enforced:
+            with pytest.raises(OSError):
+                bm25.prepare(cache, manifest)
+            assert marker.read_text() == other_recipe
+    finally:
+        _set_writable(cache, True)
+    assert calls == ["Qdrant/bm25"] * (2 if enforced else 1)
+    bm25.prepare(cache, manifest)
+    assert calls == ["Qdrant/bm25"] * (3 if enforced else 2) and marker.read_text() == current
     bm25.verify_manifest(cache, manifest)
 
 
