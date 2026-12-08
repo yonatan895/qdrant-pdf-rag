@@ -342,9 +342,9 @@ manuals search can run with z/OS reads off. New `airgap.env` keys:
   key `pipe-secret` (at least 32 characters of A-Z a-z 0-9 _ -, no newline),
   referenced by the agent and Open WebUI. Required whenever
   `TOOL_RESEARCH_TOOLS` lists a tool. Its value must not be the z/OS read's
-  Pipe secret: validate and deploy compare the two whenever both keys are
-  set, with z/OS reads on or off, and refuse one value in both
-  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`).
+  Pipe secret: on live runs with the mode on (not in a dry run), validate and
+  deploy compare the two whenever both keys are set, with z/OS reads on or
+  off, and refuse one value in both (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`).
 - `TOOL_RESEARCH_AUDIT_SECRET` and `TOOL_RESEARCH_AUDIT_SECRET_KEY` (chart
   values `toolResearch.auditKey.secretName` and `toolResearch.auditKey.key`,
   default data key `audit-key`): the audit-tag key for the mode while z/OS

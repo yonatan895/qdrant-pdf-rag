@@ -2722,7 +2722,8 @@ release value or script output changes, whatever the keys below hold.
   before any change: a missing or empty key, a `pipe-secret` value outside the shape
   (`E_TOOL_RESEARCH_PIPE_SECRET`), and the value of the z/OS read's Pipe secret
   (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`) are refused; no value is shown. The two values are
-  compared whenever both `TOOL_RESEARCH_PIPE_SECRET` and `ZOS_READ_PIPE_SECRET` are set,
+  compared on live runs with the mode on (`TOOL_RESEARCH_ENABLED=true`; not in a dry run), whenever both
+  `TOOL_RESEARCH_PIPE_SECRET` and `ZOS_READ_PIPE_SECRET` are set,
   with z/OS reads on or off, because both travel in one header: two named Secrets that hold
   one value are refused with reads off too, not only once reads are switched on. While
   `ZOS_READ_PIPE_SECRET` is unset, or names a Secret that does not exist yet, there is no
@@ -3753,6 +3754,11 @@ environment at start, so a new value takes effect only after a restart:
 2. `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui`, then wait
    for both (`oc -n <ns> rollout status deploy/rag-agent` and
    `oc -n <ns> rollout status deploy/rag-openwebui`).
+
+Run `airgap:validate` after replacing the value: with tool research on it refuses
+the [tool-research entry](#owui-tool-research)'s value here
+(`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`); the pods themselves start with one value
+in both.
 
 Between the two restarts the values differ, so no ordinary read is planned: Docs
 answers continue as with reads off, and nothing is refused or logged. The
