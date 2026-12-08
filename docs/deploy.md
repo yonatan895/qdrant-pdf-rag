@@ -3168,7 +3168,8 @@ is the site procedure for the service-account role.
    skill and automation tools. Turned off, the gateway's tools are unaffected (they come
    from the chat's tool ids, not from this switch), and a Team model no longer knows the
    current time unless the user gives it; Splunk time ranges are relative to now, so the
-   templates do not need it. It is an admin step because no environment setting does it
+   templates do not need it. A file attached to a Team chat no longer reaches the model
+   (only an admin can attach one: upload is off for users). It is an admin step because no environment setting does it
    for Team models only: `DEFAULT_MODEL_METADATA` applies to every model, the Docs
    entries included, and a stored row's own value wins over it.
 

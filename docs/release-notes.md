@@ -295,9 +295,10 @@ A site that runs both gateways, at its next `airgap:deploy`:
 1. *What disappears.* The model id `team.<LLM_MODEL_REASONING>` leaves the
    model menu for everyone: its row stays in the database, not listed and
    applied to nothing. Until step 2 only admins see the two new connection
-   models, so team members have no Team model. The deploy says so in one fixed
-   line. It prints at every deploy with both gateways on, whether or not the
-   step is done, because deploy does not see Open WebUI's model rows:
+   models, so team members have no Team model. The deploy points at the admin
+   step in one fixed line. It prints at every deploy with both gateways on,
+   whether or not the step is done, because deploy does not see Open WebUI's
+   model rows:
 
    ```text
    ==> Notice: both team gateways are on, so each tool set has its own Team model: team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see model rows, so this line prints every time
