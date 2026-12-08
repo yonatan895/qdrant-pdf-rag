@@ -61,19 +61,11 @@ refuse_nfs_storage
 resolve_qdrant_release_inputs
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 
-# Registry image identity before any cluster change, on every entry path; every image
-# the chart renders: OpenObserve with bundled tracing (ADR-0006), otelcol when also metrics on.
-DEPLOY_IMAGES="qdrant agent"
-[ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
-[ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
-[ "$AGENT_ROUTE" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES oauth_proxy"
-[ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
+# Registry image identity before any cluster change, on every entry path, for every image
+# the chart renders (select_release_images); RUNNING_IMAGES is checked after rollout.
+select_release_images
 # shellcheck disable=SC2086
 verify_registry_images $DEPLOY_IMAGES
-# The feedback pod runs the agent image: no extra registry read-back, but its
-# own StatefulSet is bound to the verified agent digest after rollout.
-RUNNING_IMAGES=$DEPLOY_IMAGES
-[ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
 
 KC=${KC:-$(kc)}
 # The read-only preflight shared with airgap:validate (preflight.sh); dist keeps

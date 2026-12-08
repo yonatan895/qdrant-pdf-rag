@@ -2647,6 +2647,8 @@ DEPLOY_ONLY_PREFLIGHT = {
                                "an undeclared stage before any client call, with nothing changed",
     "check_manifest_sha": "validate.sh compares IMAGE_SHA with the packed MANIFEST itself, in dry-run too",
     "describe_openwebui": "a report line, not a check",
+    "select_release_images": "names the roles for deploy's registry read-back and rollout check; "
+                             "it sets two variables and cannot refuse",
 }
 DEPLOY_FIRST_CHANGE = 'echo "==> Namespace: $NAMESPACE"\n'
 

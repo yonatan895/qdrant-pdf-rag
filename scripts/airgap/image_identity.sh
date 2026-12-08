@@ -92,6 +92,21 @@ verify_registry_role() {
     echo "==> registry image verified: $_vr_ref@$_vr_digest"
 }
 
+# Every image the application release renders, from the resolve_* selections: OpenObserve with
+# bundled tracing (ADR-0006), otelcol when also metrics on. Sets DEPLOY_IMAGES (registry
+# read-back) and RUNNING_IMAGES (workloads bound to those digests after rollout). The feedback
+# pod runs the agent image: no extra registry read-back, but its own StatefulSet is bound to
+# the verified agent digest.
+select_release_images() {
+    DEPLOY_IMAGES="qdrant agent"
+    [ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
+    [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
+    [ "$AGENT_ROUTE" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES oauth_proxy"
+    [ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
+    RUNNING_IMAGES=$DEPLOY_IMAGES
+    [ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
+}
+
 # $@ = roles to verify before any cluster change.
 verify_registry_images() {
     # Digests only ever come from this verification, never from the caller's environment.
