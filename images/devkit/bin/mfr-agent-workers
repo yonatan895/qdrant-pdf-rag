@@ -53,8 +53,9 @@ link to the pinned task runner (the clone's own, else the kit's on PATH), so run
 
 The brief is not the prompt. start writes it to <briefs>/<prefix>-<id>.md (<briefs> is
 `.briefs` under the worktrees directory, outside every worktree) and a small config
-beside it that loads the file as OpenCode instructions and turns off the tools a worker
-does not need. OpenCode drops old turns well before the model's limit, so a brief sent
+beside it that loads the file as OpenCode instructions. Which tools a worker is offered is
+the managed config's alone (docs/agents-vm/kit-and-settings.md#worker-tools): a config a
+worker can write, this one included, loses to it. OpenCode drops old turns well before the model's limit, so a brief sent
 as the first message is forgotten a few dozen steps in; instructions are sent every
 step. hc run passes no environment, so mfr-opencode takes the config and the worker
 name as flags and exports OPENCODE_CONFIG and MFR_WORKER itself (an `env` wrapper in front
@@ -166,8 +167,6 @@ WORKER = "mfr-opencode"
 WARM_UP = "Reply with the single word OK. Do not use any tool."
 START = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
          "If you lose track, re-read that block and continue. Start now.")
-# Tools a worker turn never needs; each one costs prompt tokens on every step (#1196).
-WORKER_TOOLS_OFF = ("execute", "question", "subagent", "task")
 # The standing-decisions file contract (docs/agents-vm.md#standing-decisions).
 DECISIONS_MAX_BYTES = 8192
 DECISIONS_MAX = 40
@@ -692,8 +691,7 @@ def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
         brief.write_text(head + "TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
         # snapshot: false: a headless worker never uses undo, and each snapshot store is a git repository
         # of the worktree under OpenCode's data directory (docs/agents-vm.md#retention-and-disk).
-        config.write_text(json.dumps({"instructions": [str(brief)], "snapshot": False,
-                                      "tools": dict.fromkeys(WORKER_TOOLS_OFF, False)}) + "\n", encoding="utf-8")
+        config.write_text(json.dumps({"instructions": [str(brief)], "snapshot": False}) + "\n", encoding="utf-8")
     except OSError:
         # The caller drops what this start claimed: a half-written brief would read as "already started".
         raise Refused("a worker brief could not be written; no worker was started") from None

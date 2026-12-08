@@ -413,8 +413,25 @@ def test_the_build_agent_restates_the_whole_profile():
     """Agent rules follow the global ones and a project or HOME config's agent.build block merges into them,
     so the managed config pins the agent workers run (mfr-opencode run --agent build) to the same profile."""
     config = json.loads((AGENTS / "opencode.json").read_text())
-    assert config["agent"]["build"] == {"permission": config["permission"]}
+    assert list(config["agent"]["build"]) == ["permission"]
+    build = config["agent"]["build"]["permission"]
+    assert {action: rule for action, rule in build.items() if action in config["permission"]} == config["permission"]
     assert "default_agent" not in config
+
+
+def test_the_build_agent_alone_withholds_the_tools_a_worker_turn_does_not_need():
+    """The worker's tool catalogue (docs/agents-vm/kit-and-settings.md#worker-tools): a managed agent-level
+    deny is the one rule no project, HOME or brief config outranks, and it leaves the controller agent's
+    catalogue whole. OpenCode reads flags from the highest config that sets them, so the managed one does;
+    opencode_policy_contracts.py proves each on the pinned binary."""
+    config = json.loads((AGENTS / "opencode.json").read_text())
+    build = config["agent"]["build"]["permission"]
+    assert {action: rule for action, rule in build.items() if action not in config["permission"]} == {
+        "execute": "deny", "question": "deny", "subagent": "deny", "task": "deny",
+        "automation_*": "deny", "opencode_*": "deny"}
+    assert config["experimental"] == {"all_flags": False}
+    assert set(_agent_permission("controller")) == {"task", "external_directory", "shell", "bash"}
+    assert "automations" not in config and "tools" not in config
 
 
 def test_the_controller_profile_gives_every_row_its_tabled_decision():

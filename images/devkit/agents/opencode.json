@@ -1,6 +1,7 @@
 {
   "autoupdate": false,
   "share": "disabled",
+  "experimental": {"all_flags": false},
   "enabled_providers": ["site-litellm"],
   "model": "site-litellm/{env:MFR_LLM_MODEL}",
   "small_model": "site-litellm/{env:MFR_LLM_MODEL}",
@@ -31,6 +32,12 @@
         "webfetch": "deny",
         "websearch": "deny",
         "lsp": "deny",
+        "execute": "deny",
+        "question": "deny",
+        "subagent": "deny",
+        "task": "deny",
+        "automation_*": "deny",
+        "opencode_*": "deny",
         "external_directory": {"*": "ask", "/work/.mfr/notes": "allow", "/work/.mfr/notes/*": "allow"},
         "doom_loop": "ask",
         "shell": {

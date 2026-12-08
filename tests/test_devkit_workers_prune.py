@@ -74,10 +74,10 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
                          for i, ticket in zip(("one", "bad"), tickets, strict=True)]
     assert "pacing max-parallel=4 stagger=20" in done.stdout.splitlines()
     assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
-    # Headless workers never undo, so their config turns OpenCode's snapshots off.
+    # Headless workers never undo, so their config turns OpenCode's snapshots off. It names no tools: what a
+    # worker is offered is the managed config's (a worker can write this file).
     assert json.loads((briefs / "w-one.json").read_text()) == {
-        "instructions": [str(briefs / "w-one.md")], "snapshot": False,
-        "tools": {"execute": False, "question": False, "subagent": False, "task": False}}
+        "instructions": [str(briefs / "w-one.md")], "snapshot": False}
     # The briefs live outside every worktree, so a worker cannot commit one.
     assert _git(worktrees / "w-one", "status", "--porcelain") == ""
     branches = _git(ctx["repo"], "worktree", "list", "--porcelain")
