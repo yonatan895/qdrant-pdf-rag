@@ -1032,3 +1032,248 @@ def test_a_title_or_heading_the_cite_cannot_carry_is_cleaned_at_serving_as_for_a
     assert "\n".join(text.page_texts) == f"{title}\n\nintro\n\n{heading}\n\nbody"
     cites = _cites(path)
     assert cites[1] == cite and all(is_citation_shaped(c) for c in cites)
+
+
+# ------------------------------------------------------ header block fields ---
+#
+# The unified form's header block, as the Word migration tool documents it (its install and
+# operations section, "The unified form"), written here from that text and never imported:
+#
+#   # <title>
+#   Document: <doc id>   Kind: <kind>   Area: <area>
+#   Audience: <who>   Owner: <named person or team>   Status: <status>
+#   Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+#
+# The values stored are those of Kind, Area, Audience, Owner, Status, Reviewed, Review by and
+# Source (docs/ingest.md section 2, "Header block fields").
+
+HDR_STEM = "SITE-HDR-GIBUY-20261208"
+HDR_TITLE = "Weekly backup of the orders database"
+SOURCE_SHA = "0123456789abcdef" * 4
+HDR_FIELDS = ("header_kind", "header_area", "header_audience", "header_owner", "header_status",
+              "header_reviewed", "header_review_by", "header_source")
+HDR_DEFAULTS = {
+    "kind": "procedure", "area": "storage", "audience": "operators", "owner": "night shift",
+    "status": "current", "reviewed": "2026-11-30", "review_by": "2027-05-30",
+    "source": f"gibuy-shvui.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08",
+}
+HDR_BODY = [
+    "English title: Weekly backup of the orders database",
+    "English summary: Stop the region, run the backup job, check the return code.",
+    "Property subject: backup",
+    "Header: Operations procedures",
+    "",
+    "## Preparation",
+    "",
+    "Check that no user is logged on to the system before the backup starts.",
+    "",
+    "## Backup steps",
+    "",
+    "1. Stop the region CICSPRD1 with CEMT P SHUT.",
+    "",
+    "2. Run the job WKBKUP01 from PROD.JCLLIB.WEEKLY and wait for it to end.",
+    "",
+    "### After the run",
+    "",
+    "Check that the return code is 0 and record the end time in the shift log.",
+]
+ZWSP = "\N{ZERO WIDTH SPACE}"
+BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
+
+
+def _field_lines(doc_id: str = HDR_STEM, **values: str) -> list[str]:
+    v = {**HDR_DEFAULTS, **values}
+    return [
+        f"Document: {doc_id}   Kind: {v['kind']}   Area: {v['area']}",
+        f"Audience: {v['audience']}   Owner: {v['owner']}   Status: {v['status']}",
+        f"Reviewed: {v['reviewed']}   Review by: {v['review_by']}   Source: {v['source']}",
+    ]
+
+
+def _expected_fields(**values: str) -> dict[str, str]:
+    v = {**HDR_DEFAULTS, **values}
+    return dict(zip(HDR_FIELDS, (v["kind"], v["area"], v["audience"], v["owner"], v["status"],
+                                 v["reviewed"], v["review_by"], v["source"]), strict=True))
+
+
+def _unified_text(head: list[str] | None = None, **values: str) -> str:
+    """A document in the tool's form; `head` replaces the title line and the field lines."""
+    lines = head if head is not None else [f"# {HDR_TITLE}", *_field_lines(**values)]
+    return "\n".join([*lines, *HDR_BODY]) + "\n"
+
+
+def _payloads(path: Path) -> list[dict]:
+    from mainframe_rag.ingest.payload import point_payload
+
+    text = read_text_document(path)
+    return [point_payload(text.parsed, c, "v") for c in make_chunks(text.parsed, list(text.page_texts), None)]
+
+
+def _header_keys(payloads: list[dict]) -> set[str]:
+    return {key for payload in payloads for key in payload if key.startswith("header_")}
+
+
+def test_a_header_block_in_the_tool_form_is_stored_on_every_chunk_as_eight_fields(tmp_path):
+    path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text())
+    payloads = _payloads(path)
+    assert len(payloads) >= 3, "several chunks, each carries the fields"
+    for payload in payloads:
+        assert {k: payload[k] for k in HDR_FIELDS} == _expected_fields()
+        assert _header_keys([payload]) == set(HDR_FIELDS)
+    # The header lines stay stored as text, as written: no line disappears from a chunk.
+    stored_lines = {line for payload in payloads for line in payload["text"].split("\n")}
+    assert set(_field_lines()) <= stored_lines
+    assert set(HDR_BODY[:4]) <= stored_lines
+
+
+# The chunk ids of `_unified_text()` and the sha256 of its chunk texts joined by NUL, as
+# the reader stored them before header fields existed (computed once on that reader). Header
+# recognition must not move a key or a stored character.
+BASE_CHUNK_IDS = [
+    "433dfc6c-0991-5cf2-8c12-8281ca5c4ccf",
+    "4b246b6b-5b62-5b7f-8e9a-9cc67156a8dc",
+    "82eb8150-fc55-56b9-9284-4093b911e7b6",
+    "57e53db5-263c-5ded-92e8-1decab413ca1",
+]
+BASE_TEXTS_SHA256 = "72a1566e840c51b387f1467b0c5de874b842b1d96347fe703be38f9dc3c8cd92"
+
+
+def test_header_fields_never_move_a_chunk_key_a_stored_character_or_the_revision(tmp_path, monkeypatch):
+    import hashlib
+
+    from mainframe_rag.ingest import text_doc
+
+    path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text())
+    text = read_text_document(path)
+    assert dict(text.parsed.header_fields) == _expected_fields()
+    chunks = make_chunks(text.parsed, list(text.page_texts), None)
+    assert [c.chunk_id for c in chunks] == BASE_CHUNK_IDS
+    assert hashlib.sha256("\0".join(c.text for c in chunks).encode("utf-8")).hexdigest() == BASE_TEXTS_SHA256
+    monkeypatch.setattr(text_doc, "header_fields", lambda lines: ())
+    unread = read_text_document(path)
+    assert unread.parsed.header_fields == ()
+    assert parsed_source_rev(unread.parsed) == parsed_source_rev(text.parsed)
+    assert unread.page_texts == text.page_texts and unread.parsed.toc == text.parsed.toc
+    assert [c.chunk_id for c in make_chunks(unread.parsed, list(unread.page_texts), None)] == BASE_CHUNK_IDS
+
+
+@pytest.mark.parametrize(
+    ("values", "stored"),
+    [
+        pytest.param({}, {}, id="latin"),
+        pytest.param({"area": "אחסון", "audience": "מפעילי לילה", "owner": "צוות תפעול מרכזי"},
+                     {}, id="hebrew"),
+        pytest.param({"area": "אחסון DASD", "owner": "צוות z/OS לילה", "audience": "מפעילים ו-SYSPROG"},
+                     {}, id="mixed-direction"),
+        pytest.param({"kind": "not stated", "area": "not stated", "audience": "not stated", "owner": "not stated",
+                      "status": "not stated", "reviewed": "not stated", "review_by": "not stated"},
+                     {}, id="not-stated-as-written"),
+        pytest.param({"area": "#ops"}, {}, id="number-sign"),
+        pytest.param({"area": "```jcl"}, {}, id="three-backticks"),
+        pytest.param({"area": "~~~ end"}, {}, id="three-tildes"),
+        pytest.param({"area": "> quote"}, {}, id="greater-than"),
+        pytest.param({"area": "| a \\| b"}, {}, id="vertical-bar"),
+        pytest.param({"area": "\\# x", "owner": "\\\\server\\share"}, {}, id="backslash"),
+        pytest.param({"owner": "ops: night shift", "audience": "a:b"}, {}, id="colon"),
+        pytest.param({"owner": "night shift  "}, {"header_owner": "night shift"}, id="trailing-blanks-trimmed"),
+        pytest.param({"owner": "  night shift"}, {"header_owner": "night shift"}, id="leading-blanks-trimmed"),
+        pytest.param({"owner": f"night{ZWSP}shift"}, {"header_owner": "nightshift"}, id="sanitised-like-any-line"),
+        pytest.param({"owner": f"{RLM}צוות{RLM} A"}, {}, id="direction-mark-kept"),
+        pytest.param({"source": "a   b.docx, sha256 x, migrated not stated"}, {}, id="source-is-the-rest-of-its-line"),
+        pytest.param({"area": "x" * 512, "source": "y" * 512}, {}, id="at-the-length-bound"),
+    ],
+)
+def test_the_tool_form_contract_literals_are_stored_as_written(tmp_path, values, stored):
+    path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text(**values))
+    expected = {**_expected_fields(**values), **stored}
+    payloads = _payloads(path)
+    assert payloads and all({k: p[k] for k in HDR_FIELDS} == expected for p in payloads)
+
+
+_LINES = _field_lines()
+_ABSENT = [
+    pytest.param("md", "\n".join([f"# {HDR_TITLE}", *HDR_BODY]) + "\n", id="no-block"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0], _LINES[2]]), id="partial-block"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0]]), id="one-line-only"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0], "Classification: internal", *_LINES[1:]]),
+                 id="unknown-line-inside"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0] + "   Team: z", *_LINES[1:]]),
+                 id="unknown-label-in-a-line"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0], _LINES[0], *_LINES[1:]]), id="duplicated-line"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[1], _LINES[0], _LINES[2]]), id="lines-out-of-order"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", f"Kind: procedure   Document: {HDR_STEM}   Area: storage",
+                                      *_LINES[1:]]), id="labels-out-of-order"),
+    pytest.param("md", _unified_text(owner=""), id="empty-value"),
+    pytest.param("md", _unified_text(owner="   "), id="blank-value"),
+    pytest.param("md", _unified_text(owner="night   shift"), id="three-blanks-inside-a-value"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "  ") for line in _LINES)]),
+                 id="two-blank-separator"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "\t") for line in _LINES)]),
+                 id="tab-separator"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.lower() for line in _LINES)]), id="lower-case-labels"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", " - ") for line in _LINES)]),
+                 id="hand-written-near-form"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", "", *_LINES]), id="blank-line-after-the-title"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", "Intro paragraph.", *_LINES]), id="text-before-the-block"),
+    pytest.param("md", _unified_text([*_LINES, f"# {HDR_TITLE}"]), id="block-before-the-title"),
+    pytest.param("md", _unified_text(list(_LINES)), id="no-title-line"),
+    pytest.param("md", _unified_text([f"## {HDR_TITLE}", *_LINES]), id="level-2-title"),
+    pytest.param("md", _unified_text(["---", "owner: x", "---", f"# {HDR_TITLE}", *_LINES]), id="front-matter-first"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", RLM + _LINES[0], *_LINES[1:]]), id="direction-mark-first"),
+    pytest.param("md", _unified_text(area="x" * 513), id="value-over-the-bound"),
+    pytest.param("md", _unified_text(source="y" * 513), id="source-over-the-bound"),
+    pytest.param("txt", _unified_text(), id="plain-text-file"),
+]
+
+
+@pytest.mark.parametrize(("suffix", "text"), _ABSENT)
+def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_path, monkeypatch, suffix, text):
+    """The fields are absent, never empty or null, and the document is read and stored exactly
+    as it is with no recognition at all."""
+    from mainframe_rag.ingest import text_doc
+
+    path = _write(tmp_path, f"{HDR_STEM}.{suffix}", text)
+    payloads = _payloads(path)
+    assert payloads, "the document is stored"
+    assert _header_keys(payloads) == set()
+    assert read_text_document(path).parsed.header_fields == ()
+    monkeypatch.setattr(text_doc, "header_fields", lambda lines: ())
+    assert _payloads(path) == payloads
+
+
+def test_a_character_removed_before_structure_does_not_hide_the_block(tmp_path):
+    """Recognition reads the lines the sanitiser leaves, as every other structure rule does: a
+    zero-width space or a byte-order mark before a line is gone before the line is read."""
+    head = [f"{BOM}# {HDR_TITLE}", ZWSP + _LINES[0], *_LINES[1:]]
+    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", _unified_text(head)))
+    assert payloads and all({k: p[k] for k in HDR_FIELDS} == _expected_fields() for p in payloads)
+
+
+def test_a_pdf_payload_never_carries_a_header_field():
+    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from mainframe_rag.ingest.payload import point_payload
+
+    parsed = ParsedDoc(path=Path("SA22-0001-00.pdf"), sha256="a" * 64, doc_id="SA22-0001-00", title="T")
+    assert parsed.header_fields == ()
+    chunks = make_chunks(parsed, ["Some body text of a manual page."], None)
+    assert chunks and not _header_keys([point_payload(parsed, c, "v") for c in chunks])
+
+
+def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys):
+    import json
+
+    from mainframe_rag.tools import text_check
+
+    marker = "MARKER-OWNER-Q7ZK"
+    _worker_settings(monkeypatch)
+    root = tmp_path / "corpus"
+    root.mkdir()
+    path = _write(root, f"{HDR_STEM}.md", _unified_text(owner=marker, area=marker + "-AREA"))
+    stored = _stored_points(path, root)
+    assert stored and all(p["header_owner"] == marker for _, p in stored)
+    receipt = text_check.check_stored(path.read_bytes(), path, stored)
+    assert receipt["result"] == "pass" and marker not in json.dumps(receipt, ensure_ascii=False)
+    assert text_check.main(["plan", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["result"] == "ok"
+    assert marker not in captured.out + captured.err

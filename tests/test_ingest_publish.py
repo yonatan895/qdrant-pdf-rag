@@ -5527,3 +5527,95 @@ def test_the_retirement_check_reads_a_walked_text_document_by_its_own_reader(tmp
     _assert_carried(fake, gen2, TEXT_DOC, gen1)
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == gen2
+
+
+
+# ------------------------------------- header block fields of a text document
+
+_HDR_FIELDS = ("header_kind", "header_area", "header_audience", "header_owner", "header_status",
+               "header_reviewed", "header_review_by", "header_source")
+_HDR_KEPT = "SITE-NOHAL-SHIKUM-2"
+
+
+def _unified_doc(stem: str, *, owner: str, status: str, reviewed: str) -> bytes:
+    """A document in the Word migration tool's unified form (its documented header block),
+    several sections long."""
+    lines = [
+        f"# {_TEXT_TITLE}",
+        f"Document: {stem}   Kind: procedure   Area: storage",
+        f"Audience: operators   Owner: {owner}   Status: {status}",
+        f"Reviewed: {reviewed}   Review by: 2027-05-30   Source: gibuy.docx, sha256 {'ab' * 32}, migrated 2026-12-08",
+        "English title: Weekly backup",
+        "English summary: Back up the orders database.",
+        "",
+    ]
+    for n, line in enumerate((*_TEXT_LINES_1, *_TEXT_LINES_2), 1):
+        lines += [f"## שלב {n}", "", line, ""]
+    return ("\n".join(lines)).encode("utf-8")
+
+
+def _hdr_expected(owner: str, status: str, reviewed: str) -> dict[str, str]:
+    return dict(zip(_HDR_FIELDS, ("procedure", "storage", "operators", owner, status, reviewed, "2027-05-30",
+                                  f"gibuy.docx, sha256 {'ab' * 32}, migrated 2026-12-08"), strict=True))
+
+
+def _live_fields(fake: PublishFake, doc_id: str) -> list[dict]:
+    return [{k: p.payload.get(k, "ABSENT") for k in _HDR_FIELDS}
+            for p in fake.alias_target_points(ALIAS) if p.payload["doc_id"] == doc_id]
+
+
+def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire_removes_it(
+    tmp_path, monkeypatch, caplog, capfd
+):
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    marker = "MARKER-HDR-OWNER-4QZ"
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    changed = corpus / f"{TEXT_DOC}.md"
+    changed.write_bytes(_unified_doc(TEXT_DOC, owner=marker, status="current", reviewed="2026-11-30"))
+    (corpus / f"{_HDR_KEPT}.md").write_bytes(_unified_doc(_HDR_KEPT, owner="day shift", status="current",
+                                                          reviewed="2026-10-01"))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_1 = fake.aliases[ALIAS]
+    first = _live_fields(fake, TEXT_DOC)
+    assert len(first) >= 3 and first == [_hdr_expected(marker, "current", "2026-11-30")] * len(first)
+    kept = _live_fields(fake, _HDR_KEPT)
+    assert len(kept) >= 3 and kept == [_hdr_expected("day shift", "current", "2026-10-01")] * len(kept)
+    kept_points = _doc_points(fake, live_1, _HDR_KEPT)
+    pdf_points = _doc_points(fake, live_1, DOC_A)
+    assert pdf_points and not [k for p in pdf_points for k in p["payload"] if k.startswith("header_")]
+
+    # The owner re-reviews the document: new status and review date, the same body.
+    changed.write_bytes(_unified_doc(TEXT_DOC, owner=marker, status="superseded", reviewed="2026-12-08"))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_2 = fake.aliases[ALIAS]
+    assert live_2 != live_1
+    second = _live_fields(fake, TEXT_DOC)
+    assert len(second) == len(first)
+    assert second == [_hdr_expected(marker, "superseded", "2026-12-08")] * len(second), "no point keeps the old values"
+    stored_lines = _stored_lines(fake, TEXT_DOC)
+    assert f"Audience: operators   Owner: {marker}   Status: superseded" in stored_lines
+    assert not [line for line in stored_lines if "Status: current" in line]
+    assert _doc_points(fake, live_2, _HDR_KEPT) == kept_points
+    assert _doc_points(fake, live_2, DOC_A) == pdf_points
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live_2, "a second run is a no-op"
+
+    changed.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    live_3 = fake.aliases[ALIAS]
+    assert _live_fields(fake, TEXT_DOC) == []
+    assert not [p for p in fake.alias_target_points(ALIAS) if p.payload.get("header_owner") == marker]
+    assert _doc_points(fake, live_3, _HDR_KEPT) == kept_points
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live_3, "the next ordinary run after the retirement is a no-op"
+
+    # No log line, printed line, inventory or state file carries a header value.
+    printed = capfd.readouterr()
+    assert marker not in printed.out + printed.err
+    assert marker not in caplog.text
+    written = [f for f in tmp_path.rglob("*") if f.is_file() and corpus not in f.parents]
+    assert written and not [f.name for f in written if marker.encode() in f.read_bytes()]

@@ -4527,3 +4527,79 @@ def test_answer_completion_usage_400_trims_and_untrimmable_422_without_cooldown(
             ]
             assert answer_logs and answer_logs[-1]["budget_verified"] is True
             assert all(upstream_secret not in line for line in stderr_lines)
+
+
+
+def _stable(value):
+    """A response body without the per-request id and the measured timings."""
+    if isinstance(value, dict):
+        return {k: _stable(v) for k, v in value.items() if k not in _UNSTABLE_KEYS}
+    if isinstance(value, list):
+        return [_stable(v) for v in value]
+    return value
+
+
+_UNSTABLE_KEYS = {"request_id", "timing_ms"}
+
+
+def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
+    monkeypatch, servable_representation_gate, caplog
+):
+    """The stored header-block fields of a text document (docs/ingest.md section 2) are inert:
+    the same stored hits with and without them give the same bytes everywhere a stored chunk
+    goes. The retrieval double hands back the whole payload whatever projection is asked for,
+    so the allowlists of the conversion are what is tested, not only the projection."""
+    import logging
+
+    from qdrant_client import models
+
+    from mainframe_rag.agent.answer_expand import IDENTITY_FIELDS
+    from mainframe_rag.agent.evidence import BuildBinding, build_evidence
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve import query as query_mod
+    from tests.fakes import EmbedderFake, QdrantFake, StoredChunksFake
+    from tests.test_answer_expand import Corpus
+    from tests.test_evidence_service import BUILD_A, LOGICAL
+
+    marker = "MARKER-HDR-7QX"
+    header = {
+        "header_kind": "procedure", "header_area": marker, "header_audience": marker, "header_owner": marker,
+        "header_status": "current", "header_reviewed": "2026-11-30", "header_review_by": "2027-05-30",
+        "header_source": f"{marker}.docx, sha256 {'a' * 64}, migrated 2026-12-08",
+    }
+    assert not {k for k in (*query_mod.RETRIEVE_PAYLOAD_FIELDS, *IDENTITY_FIELDS) if k.startswith("header_")}
+    caplog.set_level(logging.DEBUG)
+
+    def served(with_fields: bool) -> dict:
+        scope = {f"A#{n}": {"message_ids": ["IEA500I"], "sha256": "c" * 64, **(header if with_fields else {})}
+                 for n in range(3)}
+        corpus = Corpus().add([("A", [(3, 3)] * 3)], scope=scope)
+        points = [models.ScoredPoint(id=cid, version=1, score=1.0 - n / 10, payload=dict(p))
+                  for n, (cid, p) in enumerate(corpus.payloads.items())]
+        assert all(set(header) <= set(p.payload) for p in points) is with_fields
+        retrieval = QdrantFake(points, points)
+
+        async def search(_qdrant, _embedder, collection, query, **kwargs):
+            return await query_mod.async_search(
+                AsyncReaderAdapter(retrieval), EmbedderFake(), collection, query, **{**kwargs, "reranker": None})
+
+        llm = FakeLLM()
+        out: dict = {}
+        with agent_client(monkeypatch, llm=llm, search=search, env={"ANSWER_EXPAND_ENABLED": "true"}) as c:
+            monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
+            for path, body in (("/v1/search", {"query": "IEA500I"}),
+                               ("/v1/answer", {"query": "IEA500I restart the widget service"})):
+                resp = c.post(path, json=body)
+                assert resp.status_code == 200
+                out[path] = _stable(resp.json())
+            out["prompt"] = [(m.role, m.content) for m in llm.last_messages]
+        out["cites"] = [hit["cite"] for hit in out["/v1/search"]["hits"]]
+        binding = BuildBinding(BUILD_A, LOGICAL, "p", "0123456789abcdef", "c" * 12)
+        out["evidence"] = [build_evidence(binding, cid, p).reference for cid, p in corpus.payloads.items()]
+        return out
+
+    without, with_fields = served(False), served(True)
+    assert without["cites"] and without["/v1/answer"]["supplied_evidence"]
+    assert with_fields == without
+    assert marker not in repr(with_fields)
+    assert marker not in caplog.text
