@@ -1292,7 +1292,8 @@ immediate 503 (row in `docs/eval.md` section 10).
   The Setting is refused at 300 s or more (`config.TOOL_RESEARCH_DEADLINE_CEILING_S`,
   exclusive, pinned against the chart's `route.timeoutSeconds`): a value above the
   route timeout waits for the recorded paced slow-model check and its own approval.
-  Owner: `app._RequestSpan.rebound`. Environment only (`TOOL_RESEARCH_DEADLINE_S`).
+  Owner: `app._RequestSpan.rebound`. Operator key `TOOL_RESEARCH_DEADLINE_S`, a
+  [site tunable](deploy.md#site-tunables) from 1 to 299 (unset keeps the request deadline).
 - **Embed-input bound** (`embed_max_input_chars` > 0, characters of the exact
   dense text): the query path checks prefix + query before any model call;
   `VllmEmbedder.dense` re-checks every remote batch, so ingest batches,

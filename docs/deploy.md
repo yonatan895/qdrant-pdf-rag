@@ -2693,15 +2693,20 @@ release value or script output changes.
   Validate, and deploy before any change, refuse a selection outside that bound with a fixed
   message that names the keys, so the rollout is never started with it. A
   `REQUEST_DEADLINE_S` from 253 to 299 passes, the chart's 270 s (the key unset) included,
-  with `dataset_read`, `manuals_search`, both, or no tool. The stage budget and the reserve
-  have no operator key: the check uses the agent's defaults for them, as the agent pod does
-  (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this rule and the agent's own
-  with one table). This rule is pending the maintainer's approval (ADR-0017 D2).
+  with `dataset_read`, `manuals_search`, both, or no tool. Those figures are the defaults:
+  the stage budget, the reserve and the mode's own deadline are [site tunables](#site-tunables)
+  (`TOOL_RESEARCH_STAGE_BUDGET_S`, `TOOL_RESEARCH_ANSWER_RESERVE_S`,
+  `TOOL_RESEARCH_DEADLINE_S`), and the check reads each as the agent pod will hold it, the
+  operator's value when the key is set and the agent's default otherwise
+  (`tunables.effective`; tests drive this rule and the agent's own with one table). Its
+  refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
+  strictly below that deadline instead, and the refusal names that key.
+  This rule is pending the maintainer's approval (ADR-0017 D2).
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
-  `REQUEST_DEADLINE_S` less 233 s from the start of the request, the first retrieval
-  included: 37 s at 270, 66 s at 299, 20 s at 253. A read may take the bridge timeout (15 s). A
+  `REQUEST_DEADLINE_S` less 233 s (the default reserve and its 1 s guard) from the start of
+  the request, the first retrieval included: 37 s at 270, 66 s at 299, 20 s at 253. A read may take the bridge timeout (15 s). A
   search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s more with rerank on),
   longer than the investigation at any accepted deadline, so a search that slow is always
   cut. A search whose embed or Qdrant call fails or times out before that point still ends
