@@ -163,16 +163,32 @@ async def resolve_search_query(
 
     Every other turn searches its derived retrieval query, never a model call."""
     input_data = _prepare_chat_input(input_data, deps.settings)
-    if (
-        input_data.is_chat
-        and input_data.messages
-        and len(input_data.messages) > 1
-        and deps.settings.chat_condense_enabled
-    ):
+    history = _condensed_from(input_data, deps.settings)
+    if history is not None:
         ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
         with start_as_current_span(tracer, "chat.condense", kind=SpanKind.CLIENT, context=ctx):
-            return await condense_query(deps.llm, input_data.messages, deps.settings)
+            return await condense_query(deps.llm, history, deps.settings)
     return derive_retrieval_query(input_data.query, deps.settings)
+
+
+def _condensed_from(input_data: AnswerCoreInput, settings: Settings) -> list[ChatMessage] | None:
+    """The messages a follow-up's search query is condensed from, else None."""
+    messages = input_data.messages
+    if input_data.is_chat and messages and len(messages) > 1 and settings.chat_condense_enabled:
+        return messages
+    return None
+
+
+def local_search_queries(input_data: AnswerCoreInput, settings: Settings) -> list[str]:
+    """What `plan_search` will search that needs no model call to know, in leg order: the
+    derived retrieval query unless the follow-up is condensed, then the anchor."""
+    input_data = _prepare_chat_input(input_data, settings)
+    queries = (
+        [] if _condensed_from(input_data, settings) is not None
+        else [derive_retrieval_query(input_data.query, settings)]
+    )
+    anchor = _anchor_query(input_data, settings)
+    return queries if anchor is None else [*queries, anchor]
 
 
 type FollowUpMode = Literal["literal", "condensed", "anchored"]
@@ -845,8 +861,14 @@ async def execute_answer_core_stream(
     input_data: AnswerCoreInput,
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
+    *,
+    on_answer: Callable[[], None] | None = None,
 ) -> AsyncGenerator[CoreEvent]:
-    """Execute the streaming core pipeline: yields token deltas, then terminal citation/metadata record."""
+    """Execute the streaming core pipeline: yields token deltas, then terminal citation/metadata record.
+
+    `on_answer` is called once, where the answer begins: just before the model's stream call,
+    after the prompt is built and a read's notice is yielded, or before the fixed text of a
+    turn with no excerpts."""
     settings = deps.settings
     input_data = _prepare_chat_input(input_data, settings)
     _base_url, llm_model = assert_reasoning_model(settings)
@@ -864,6 +886,8 @@ async def execute_answer_core_stream(
 
     # Empty hits yield only the terminal record (/v1/answer's stream contract).
     if not hits:
+        if on_answer is not None:
+            on_answer()
         yield {"type": "final", "output": _with_notice(
             _empty_output(search_text, kind, timings, complexity), input_data.answer_notice, None
         )}
@@ -891,6 +915,8 @@ async def execute_answer_core_stream(
     finish_reason: str | None = None
     usage = TokenUsage()
 
+    if on_answer is not None:
+        on_answer()
     stream_gen = deps.llm.stream(
         prepared.messages, effort, temperature, _output_cap(settings, complexity, prepared)
     )

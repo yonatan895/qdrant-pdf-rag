@@ -952,7 +952,7 @@ def test_chat_research_mode_null_is_absent_when_switch_off(chat_client, monkeypa
 
 @pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
+def test_chat_research_mode_end_to_end_and_a_failed_followup_search_fails_the_turn(
     chat_client, monkeypatch, path, stream
 ):
     """ADR-0013 D1/D2/D5/D6/D7: follow-up search keeps scope and its hits are cited."""
