@@ -389,8 +389,8 @@ one gateway. With the switch on, Open WebUI's default, a Team model's browser
 turn also carries Open WebUI's own tools, among them readers of the user's
 other chats and tools that write the user's Open WebUI calendar and task
 list; off, the model also loses Open WebUI's clock tools, its ask-the-user
-prompt and its task list, and a file an admin attaches no longer reaches the
-model ([why](deploy.md#team-model-builtin-tools)).
+prompt and its task list, and a file an admin attaches (checked for files that
+are not images) no longer reaches the model ([why](deploy.md#team-model-builtin-tools)).
 
 A site that runs one gateway and turns on the second later gets the same change
 of model ids at that deploy, and does steps 2 to 4 then. A row stored under
