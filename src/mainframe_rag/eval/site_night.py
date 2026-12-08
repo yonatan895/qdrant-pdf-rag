@@ -905,6 +905,15 @@ def call_bounds(settings: Any) -> tuple[int, int]:
     return unit, 2 * stream
 
 
+def _service_errors() -> tuple[type[BaseException], ...]:
+    """What a store or model endpoint raises when it cannot answer; a programming error is
+    none of these and crashes the night (no record; the pod log names its class)."""
+    import httpx2
+    from qdrant_client.http.exceptions import ApiException
+
+    return (OSError, httpx2.HTTPError, ApiException, ValueError, RuntimeError)
+
+
 class SiteIdentity:
     def __init__(self, settings: Any, expected: tuple[str, ...], release: str) -> None:
         self._settings = settings
@@ -936,7 +945,7 @@ class SiteIdentity:
             raise Unreachable
         try:
             generation = self._generation()
-        except Exception:  # noqa: BLE001 — any store failure is "unreachable", never its text
+        except _service_errors():
             raise Unreachable from None
         if not generation.servable or generation.binding is None:
             return Identity(servable=False)
@@ -947,7 +956,7 @@ class SiteIdentity:
     def build(self) -> str | None:
         try:
             generation = self._generation()
-        except Exception:  # noqa: BLE001
+        except _service_errors():
             return None
         if not generation.servable or generation.binding is None:
             return None
@@ -967,10 +976,11 @@ class _CountingModel:
 class SiteGenerator:
     """gold_candidates' sampler, prompts and filters, asked in parts of one sample list."""
 
-    def __init__(self, settings: Any, per_call: int) -> None:
+    def __init__(self, settings: Any, per_call: int, client: Any = None, model: Any = None) -> None:
         self._settings = settings
         self._per_call = per_call
-        self._client: Any = None
+        self._client: Any = client
+        self._model: Any = model
         self._corpus: Any = None
         self._classes: list[str] = []
         self._samples: dict[tuple[int, int], list[Any]] = {}
@@ -982,15 +992,16 @@ class SiteGenerator:
         from mainframe_rag.eval.datasets import DatasetError
 
         settings = self._settings
-        model = _CountingModel(gc._LLMModel(HttpxLLMClient(settings),
-                                            settings.llm_reasoning_effort_simple))
+        model = _CountingModel(self._model if self._model is not None else gc._LLMModel(
+            HttpxLLMClient(settings), settings.llm_reasoning_effort_simple))
         try:
             if self._corpus is None:
-                from qdrant_client import QdrantClient
+                if self._client is None:
+                    from qdrant_client import QdrantClient
 
-                self._client = QdrantClient(url=settings.qdrant_url,
-                                            api_key=settings.qdrant_api_key,
-                                            timeout=settings.qdrant_timeout_s)
+                    self._client = QdrantClient(url=settings.qdrant_url,
+                                                api_key=settings.qdrant_api_key,
+                                                timeout=settings.qdrant_timeout_s)
                 corpus = gc.scan_corpus(self._client, collection=settings.qdrant_collection,
                                         classes=("diagnostic",))
                 self._classes = [c for c in gc.TARGET_CLASSES if any(
@@ -1011,7 +1022,7 @@ class SiteGenerator:
                 model_request=gc.describe_model_request(settings), seen=seen, want=want)
         except (gc.Refused, DatasetError):
             raise CorpusRefused from None
-        except Exception:  # noqa: BLE001 — a store failure carries no text out
+        except _service_errors():
             raise Unreachable from None
         counts = manifest["counts"]
         return GoldPart(rows=rows, manifest=manifest, calls=model.calls * self._per_call,

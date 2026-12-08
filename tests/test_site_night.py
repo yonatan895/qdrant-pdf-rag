@@ -5,6 +5,7 @@ are the module's own."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -745,3 +746,80 @@ def test_the_agent_process_starts_on_loopback_with_its_output_in_a_file(
     assert not list(tmp_path.glob("*.log"))
     captured = capfd.readouterr()
     assert "settings_away_from_default" not in captured.out + captured.err   # never the pod log
+
+
+# ---- the real seams' own code, with doubles behind them ---------------------------------------
+
+def test_the_site_generator_asks_one_slice_of_one_sample_list_per_part() -> None:
+    from types import SimpleNamespace
+
+    from tests.test_gold_candidates import ModelDouble, ReaderDouble, _grid
+
+    settings = SimpleNamespace(
+        qdrant_collection="c", llm_model_reasoning="m1", llm_reasoning_effort_simple="low",
+        llm_base_url="", model_request_args=lambda: SimpleNamespace(effort_transport="body", extra_body={}))
+    model = ModelDouble()
+    generator = sn.SiteGenerator(settings, per_call=1, client=ReaderDouble(_grid(per=6)), model=model)
+    seen: set[str] = set()
+    first = generator.part(seed=1, index=0, size=4, total=12, want=None, seen=seen)
+    second = generator.part(seed=1, index=1, size=4, total=12, want=None, seen=seen)
+    assert (first.sampled, second.sampled) == (4, 4) and first.calls == 8
+    assert not {r["id"] for r in first.rows} & {r["id"] for r in second.rows}
+    again = sn.SiteGenerator(settings, per_call=1, client=ReaderDouble(_grid(per=6)), model=ModelDouble())
+    assert [r["id"] for r in again.part(seed=1, index=0, size=4, total=12, want=None,
+                                        seen=set()).rows] == [r["id"] for r in first.rows]
+    rehearsal = sn.SiteGenerator(settings, per_call=2, client=ReaderDouble(_grid(per=6)), model=ModelDouble())
+    small = rehearsal.part(seed=0, index=0, size=20, total=20, want=2, seen=set())
+    assert len(small.rows) == 2 and small.sampled == 2 and small.calls == 8
+    assert small.manifest["counts"]["sampled"] == 2
+
+
+def test_the_site_generator_maps_a_store_failure_and_a_refusal_and_lets_a_bug_through() -> None:
+    from types import SimpleNamespace
+
+    from tests.test_gold_candidates import ModelDouble, ReaderDouble
+
+    settings = SimpleNamespace(
+        qdrant_collection="c", llm_model_reasoning="m1", llm_reasoning_effort_simple="low",
+        llm_base_url="", model_request_args=lambda: SimpleNamespace(effort_transport="body", extra_body={}))
+
+    class Down(ReaderDouble):
+        def scroll(self, *args: Any, **kwargs: Any) -> Any:
+            raise ConnectionError
+
+    class Buggy(ReaderDouble):
+        def scroll(self, *args: Any, **kwargs: Any) -> Any:
+            raise AttributeError
+
+    kwargs: dict[str, Any] = {"seed": 1, "index": 0, "size": 2, "total": 4, "want": None, "seen": set()}
+    with pytest.raises(sn.Unreachable):
+        sn.SiteGenerator(settings, 1, client=Down([]), model=ModelDouble()).part(**kwargs)
+    with pytest.raises(sn.CorpusRefused):   # an empty collection: the generator's own refusal
+        sn.SiteGenerator(settings, 1, client=ReaderDouble([]), model=ModelDouble()).part(**kwargs)
+    with pytest.raises(AttributeError):
+        sn.SiteGenerator(settings, 1, client=Buggy([]), model=ModelDouble()).part(**kwargs)
+
+
+def test_the_command_runs_a_night_prints_its_page_and_writes_its_receipt(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    world = World()
+    world.clock.at_job(job(0))
+    monkeypatch.setattr(sn, "SiteIdentity", lambda *a, **k: FakeIdentity(world))
+    monkeypatch.setattr(sn, "SiteGenerator", lambda *a, **k: FakeGenerator(world))
+    monkeypatch.setattr(sn, "SiteAgents", lambda *a, **k: FakeAgents(world))
+    monkeypatch.setattr(sn, "Night", functools.partial(sn.Night, now=world.clock.now, sleep=world.clock.sleep))
+    monkeypatch.setenv("SITE_EVAL_JOB", job(0))
+    monkeypatch.setenv("SITE_EVAL_PAUSE_S", "0")
+    root, receipt = tmp_path / "lab", tmp_path / "termination-log"
+    assert sn.main(["--root", str(root), "--termination-log", str(receipt)]) == 0
+    out = capsys.readouterr()
+    assert out.out.startswith(sn.PAGE_HEAD) and CANARY not in out.out + out.err
+    written = json.loads(receipt.read_text())
+    assert (written["night"], written["state"], written["reason"]) == (job(0), "ran", "rehearsed")
+    monkeypatch.setenv("SITE_EVAL_ROWS", "7")   # outside its range: the default, never the value
+    assert sn.plan_from_env(dict(os.environ), SimpleSettings()).rows == 200
+
+
+class SimpleSettings:
+    llm_stream = False
+    answer_select_enabled = True
