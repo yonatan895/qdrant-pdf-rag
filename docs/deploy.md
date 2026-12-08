@@ -63,8 +63,9 @@ ReplicaSets and Pods; it starts processes in the agent pods (`pods/exec`, which 
 role does not have); and it reads Secrets, for one reason: Helm keeps its record of the release
 in Secrets of the namespace. `helm get metadata` lists the release's Secrets (labels
 `owner=helm,name=mainframe-rag`) and `helm get manifest --revision` gets the deployed revision's
-by name, so the login needs `list` and `get` on Secrets. prove takes the agent Deployment out of
-that record and prints none of it. With bundled tracing and no `TRACE_QUERY_*` set, the
+by name, so the login needs `list` and `get` on Secrets. Kubernetes cannot limit a `list` grant
+to named Secrets, so this login can read every Secret of the namespace, as the login that
+deploys already can. prove takes the agent Deployment out of that record and prints none of it. With bundled tracing and no `TRACE_QUERY_*` set, the
 unchanged smoke also reads Secret `openobserve-credentials`, as `airgap:smoke` does. The
 registry is read with the credential in `SKOPEO_ARGS` (inspect only). `helm` and Python's
 `yaml` module are needed on the bastion, as for deploy.
