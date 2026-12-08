@@ -3932,8 +3932,11 @@ Known metadata/publication gaps and broader CI enforcement remain open.
 The chart can run the evaluation of [docs/eval.md](eval.md#scheduled-evaluation-at-a-site)
 on a schedule ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed). The
 maintainer decided on 2026-12-08 that the product may run scheduled evaluation at a site
-on its own and recommend key values there. The keys, their defaults, the commands and the records below are as built and
-await his decision. Six operator keys on the classic registry path
+on its own and recommend key values there, and on the same day decided the load defaults
+below: one call at a time, a 2-second pause, 600 model calls a night, a 4-hour window from
+01:30 on the cluster clock, and the night ends after three failed calls in a row, each a
+site key. The row count, the call ceiling's floor of 100, the commands and the records
+below are as built and await his decision. Six operator keys on the classic registry path
 (`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses a
 value outside its range with a fixed message that does not show the value. Chart values:
 `siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows}`.
@@ -3943,19 +3946,29 @@ value outside its range with a fixed message that does not show the value. Chart
 | `SITE_EVAL_ENABLED` | bool | false | renders the CronJob and its claim, both `rag-site-eval` |
 | `SITE_EVAL_START` | HH:MM | 01:30 | daily start, on the cluster's CronJob clock |
 | `SITE_EVAL_WINDOW_MINUTES` | int 30..720 | 240 | the night stops asking at the end of the scheduled window |
-| `SITE_EVAL_MAX_CALLS` | int 0..20000 | 600 | model calls per night (question generation and answers), over every pod of the night |
+| `SITE_EVAL_MAX_CALLS` | int 100..20000 | 600 | model calls per night (question generation and answers), over every pod of the night |
 | `SITE_EVAL_PAUSE_S` | number 0..60 | 2 | pause after every model call |
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
 `site-eval`, with the agent Deployment's environment (one shared template), the
-`SITE_EVAL_*` entries, the read-only Qdrant key and no API token, the ingest Job's
+`SITE_EVAL_*` entries and no API token, the ingest Job's
 restricted security context and read-only root, `/tmp` as emptyDir and the agent's
 resources. A Job deadline of the window plus 15 minutes bounds it; exit 3 fails the Job
 without a second pod (`podFailurePolicy`). A Job the CronJob created is named
 `rag-site-eval-<minutes since the Unix epoch of its scheduled time>`; any other name is a
-Job started by hand, and such a Job only rehearses. The deploy starts no run.
+Job started by hand, and such a Job only rehearses. A Job created by hand under a
+scheduled-form name (`kubectl create job --from=cronjob/rag-site-eval
+rag-site-eval-<minutes>`) is read as scheduled and runs a full night; only the rehearse
+command below is the supported way to start a run. The deploy starts no run.
+
+**Credentials.** Of the agent environment's Secret references the pod keeps an
+allow-list only: `QDRANT_API_KEY` (the read-only key) and, when
+`GATEWAY_API_KEY_SECRET` is set, `LLM_API_KEY`, `EMBED_API_KEY` and `RERANK_API_KEY`.
+The feedback token, the z/OS bridge token and Pipe secret, the trace-export headers and
+any reference added to the agent's list later are not rendered into it. Plain values stay:
+they are the serving settings the night compares.
 
 **Check (read-only).** `sh scripts/airgap/site_eval.sh status` prints the schedule, the
 claim, every kept Job's state, each pod's exit code and receipt, the cluster's reason
@@ -3973,13 +3986,26 @@ command that starts a run by hand; no command starts a full night by hand.
 
 <a id="site-eval-disposal"></a>
 **Load.** One model call at a time, the pause after each, no retry; three failed calls in
-a row end the night as `endpoint_pressure`. The ceiling is counted before a call is made,
-as an upper bound: an answer counts the selection call when selection is on, the streamed
-answer and its one permitted recovery request; a sampled passage counts two generator
-calls; `LLM_STREAM` adds one possible recovery request to each buffered call. Embedding
-calls are not counted. `SITE_EVAL_MAX_CALLS=0` makes every night stop as `call_ceiling`
-without a call. The pod uses the agent's gateway key; a separate key with its own limits
-is the platform's to issue.
+a row end the night as `endpoint_pressure`. Question generation and answers pass the same
+gate: the pause follows every generator call too, and the three in a row count across
+generation, both runs and the boundary between them. The ceiling is counted before a call
+is made, as an upper bound: an answer counts the selection call when selection is on, the
+streamed answer and its one permitted recovery request; a part of generated questions is
+debited at two generator calls per sampled passage before it is asked, and settled at the
+calls it made; `LLM_STREAM` adds one possible recovery request to each buffered call.
+Embedding calls are not counted. Validate refuses a ceiling below 100: the rehearsal's
+upper bound with `LLM_STREAM` and selection on is 96 calls, and a smaller ceiling could
+never pass it (as built; awaits the maintainer's decision). The window binds before the
+ceiling once a call takes more than about 22 seconds (240 minutes over 600 calls, less the
+pause). The pod uses the agent's gateway key; a separate key with its own limits is the
+platform's to issue.
+
+**How many nights a comparison takes.** At the defaults, 4 nights after the rehearsal at a
+usable-question rate of 0.5, 5 at 0.25 and 9 at 0.10 (the floor the passage budget is sized
+for: 12 answered passages per row). The receipt's `rate` is the measured rate. A night of
+an idle plan, or one waiting after two comparisons ended too small, is `idle`, exits 0 and
+spends nothing; after six waiting nights one bounded probe comparison opens
+([eval](eval.md#scheduled-evaluation-at-a-site)).
 
 **Disposal.** `generations.sh dispose --execute` refuses while the CronJob exists, or a
 Job or pod labelled `app=rag-site-eval` has not ended, or it cannot read them: the

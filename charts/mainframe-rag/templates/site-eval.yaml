@@ -4,13 +4,37 @@ only when siteEval.enabled. Off renders nothing here, so a release without the k
 is unchanged byte for byte. No Service, no Route, no API token, no writer key: the
 pod reads Qdrant with the agent's read-only key and calls the model endpoints the
 agent calls. Its environment is the agent container's own list (the shared
-"mainframe-rag.agentEnv" template), so the run measures the serving configuration
-by construction; the module switches the serving-only integrations off for the
-agent process it starts itself. Never in the ingest or generations render (those
+"mainframe-rag.agentEnv" template) with only the allowed Secret references below,
+so the run measures the serving configuration by construction and holds no
+credential it does not use; the module switches the serving-only integrations off
+for the agent process it starts itself. Never in the ingest or generations render (those
 show only ingest-job.yaml); the deploy applies the CronJob and starts no run.
 */ -}}
 {{- if .Values.siteEval.enabled }}
 {{- $start := splitList ":" .Values.siteEval.start }}
+{{- /* The pod's environment is the agent container's list, in order, with every Secret
+reference dropped unless it is one the night's own agent process calls with: the read-only
+Qdrant key and the gateway's model keys. An allow-list: a Secret reference a later change
+adds to the shared list (an integration credential, an audit key, a bearer) never reaches
+this pod until it is named here. Plain values stay: they are the serving settings the night
+compares, and the module switches the serving-only integrations off in its agent process. */}}
+{{- $allowed := dict "QDRANT_API_KEY" (printf "%s/read-only-api-key" (include "mainframe-rag.qdrantSecretName" .)) }}
+{{- with .Values.gateway.apiKeySecretName }}
+{{- range $name, $key := dict "LLM_API_KEY" "llm-api-key" "EMBED_API_KEY" "embed-api-key" "RERANK_API_KEY" "rerank-api-key" }}
+{{- $_ := set $allowed $name (printf "%s/%s" $.Values.gateway.apiKeySecretName ($.Values.gateway.apiKeySecretKey | default $key)) }}
+{{- end }}
+{{- end }}
+{{- $env := list }}
+{{- range $entry := include "mainframe-rag.agentEnv" . | fromYamlArray }}
+{{- if not (hasKey $entry "valueFrom") }}
+{{- $env = append $env $entry }}
+{{- else }}
+{{- $ref := $entry.valueFrom.secretKeyRef | default dict }}
+{{- if and $ref (eq (get $allowed $entry.name) (printf "%s/%s" ($ref.name | default "") ($ref.key | default ""))) }}
+{{- $env = append $env $entry }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* The ledger and the generated questions. Kept like the chart's other data
 claims: turning the key off removes the CronJob and keeps this claim and its
 content until an explicit oc delete pvc rag-site-eval. */}}
@@ -102,7 +126,7 @@ spec:
                 capabilities:
                   drop: [ALL]
               env:
-                {{- include "mainframe-rag.agentEnv" . | nindent 16 }}
+                {{- toYaml $env | nindent 16 }}
                 - name: SITE_EVAL_WINDOW_MINUTES
                   value: {{ .Values.siteEval.windowMinutes | int64 | toString | quote }}
                 - name: SITE_EVAL_MAX_CALLS

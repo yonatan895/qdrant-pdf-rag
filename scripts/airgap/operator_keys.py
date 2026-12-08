@@ -1110,9 +1110,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_MAX_CALLS", _SEC_SITE_EVAL, "int", 600,
-        "Model calls one night may make, summed over every pod of that night (0..20000).",
+        "Model calls one night may make, summed over every pod of that night (100..20000).",
         _EX_CHART, helm_path="siteEval.maxCalls", chart_env=("SITE_EVAL_MAX_CALLS",),
-        min_value=0, max_value=20000,
+        min_value=100, max_value=20000,
     ),
     OperatorKey(
         "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,

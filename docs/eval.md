@@ -1380,8 +1380,11 @@ keys, the status and rehearse commands and the claim:
 own model twice, on the same rows, at temperature 0, over streamed `/v1/answer`, without
 an operator. It runs no arm and makes no recommendation. The maintainer decided on
 2026-12-08 that the product may run scheduled evaluation at a site on its own and
-recommend key values there. The design below, its load defaults and its reader of
-generated questions are as built and await his decision.
+recommend key values there; that its reader may ask and score unreviewed generated
+questions for ranking only, a result being only a candidate recommendation for a site key
+he applies by hand; that he reviews the sealed check set (20 to 30 rows) at his next
+visit; and the load defaults ([deploy](deploy.md#scheduled-site-evaluation)). The rest of
+the design below is as built and awaits his decision.
 
 - **A comparison** is one batch of generated questions under one identity: release,
   corpus build, reasoning model id, serving settings away from default, row count
@@ -1391,14 +1394,25 @@ generated questions are as built and await his decision.
   agent process the pod starts on 127.0.0.1 with the serving environment, with
   feedback, metrics, trace export, the console, z/OS reads and tool research off. The
   process's own start-up list of settings away from default must equal the serving list
-  with those switches applied, or the night fails as `config_mismatch`. One call at a
-  time, a pause after each, no retry; three failed calls in a row end the night as
-  `endpoint_pressure`.
+  with those switches applied, or the night fails as `config_mismatch` (as does a
+  configuration that does not load). One derivation clears each switch and everything
+  that depends on it (its tool list, endpoint and keys), so a site with any of them on
+  still runs. One call at a time, a pause after each, no retry; three failed calls in a
+  row end the night as `endpoint_pressure`, whether they are generator calls or answers.
 - **Questions** are generated through the functions of
   [7.1](#71-generated-gold-candidates) in small parts until the row count is reached.
   Each part is a new file with a manifest beside it; a part without a matching manifest
-  digest is never read. Too few usable rows after the registered number of parts ends
-  the night as `gold_too_small` and voids the comparison.
+  digest is never read. Too few usable rows once the model has answered 12 passages per
+  planned row (or the sample order has run out) ends the night as `gold_too_small` and
+  voids the comparison; a passage whose call failed is not answered and never counts. At
+  the defaults (200 rows, 600 calls a night) a comparison takes 4 nights after the
+  rehearsal at a usable-question rate of 0.5, 5 at 0.25 and 9 at 0.10 (simulated through
+  the night's own stop rules, every passage counted at its two calls). The night's record
+  and receipt carry the measured rate (`rate`, usable rows per answered passage). After
+  two comparisons in a row end too small, nights are `idle` / `idle_gold_too_small`
+  and make no call; after six of them one probe comparison opens, closed too small again
+  if 20 answered passages keep no row, else run on as usual. Both rules are as built and
+  await the maintainer's decision.
 - **The first run under a release is a rehearsal**: up to 20 passages sampled, 2
   questions, each asked in both runs, one record `ran` / `rehearsed`. Its rows belong to
   no comparison. Until one has passed, every run is a rehearsal, and a Job started by
@@ -1412,17 +1426,18 @@ generated questions are as built and await his decision.
   counts by filter, overlap bands, the rows that differ between the two runs per signal,
   refusals, truncations, token and seconds-per-call percentiles, and the smallest
   difference a comparison of this size could find at that flip rate. Later nights are
-  skipped as `idle_no_arm` and make no call.
+  `idle` / `idle_no_arm` and make no call.
 - **A night** is a Job. Its key is the Job's name, its window is the scheduled one (a late
   start ends with it), and its call ceiling covers every pod of it, generation included.
-  It ends with one terminal record: `ran`, `failed` or `skipped`, with one of
+  It ends with one terminal record: `ran`, `failed`, `skipped` or `idle`, with one of
   `complete`, `window_closed`, `call_ceiling`, `endpoint_pressure`,
-  `model_unreachable`, `corpus_not_servable`, `corpus_changed`, `gold_too_small`,
-  `config_mismatch`, `agent_not_started`, `idle_no_arm`, `interrupted`,
+  `model_unreachable`, `model_not_listed` (the listing was read and lacks the model),
+  `corpus_not_servable`, `corpus_changed`, `gold_too_small`, `config_mismatch`,
+  `agent_not_started`, `idle_no_arm`, `idle_gold_too_small`, `interrupted`,
   `rehearsed`. A comparison closes `complete`, or void as `identity_changed`,
   `corpus_changed` or `gold_too_small`; `config_mismatch` and `agent_not_started`
-  leave it open. The process exits 0 for `ran` and for an idle night
-  (`idle_no_arm`), and 3 otherwise; a second process refused by the ledger lock exits 3
+  leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
+  `skipped`; an idle night is never counted as failed; a second process refused by the ledger lock exits 3
   and writes nothing. A unit already on file is never asked again; a second run of a
   finished night changes nothing; a night left without a terminal record is marked
   `interrupted` by the next.
@@ -1966,8 +1981,10 @@ release set and writes no baseline.
   rows ([scheduled evaluation](#scheduled-evaluation-at-a-site)). It has no `--golden`
   input, writes no baseline, reports no pass rate as a result, and labels every output
   `generated, unreviewed`. Every golden reader's refusal above is unchanged, and no file
-  it writes is loadable by one. This reader is as built and awaits the maintainer's
-  decision ([ADR-0020](adr/0020-scheduled-site-evaluation.md)).
+  it writes is loadable by one. The maintainer decided on 2026-12-08 that the nightly run
+  may ask and score such unreviewed rows through this reader, for ranking only, and that
+  its result is only a candidate recommendation for a site key he applies by hand
+  ([ADR-0020](adr/0020-scheduled-site-evaluation.md)).
 - **Reports on sets with generated rows are text-free, private and outside git.**
   When any loaded row has `source` `generated` (matched in any case and
   ignoring surrounding space, so `Generated` is the same marker),

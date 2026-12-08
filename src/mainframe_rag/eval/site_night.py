@@ -49,11 +49,15 @@ LEDGER = "ledger.jsonl"
 PAGE_HEAD = "SITE EVALUATION (text-free; nothing here was applied)"
 GOLD_LABEL = "generated, unreviewed"
 RUNS = ("base-1", "base-2")
-STATES = ("ran", "failed", "skipped")
+# ran: the night asked or generated; idle: it had nothing to do and spent nothing (its plan is
+# finished, or it waits after two comparisons too small); skipped: a condition stopped it before
+# a call (or closed its comparison); failed: a fault somebody should see.
+STATES = ("ran", "failed", "skipped", "idle")
 REASONS = (
     "complete", "window_closed", "call_ceiling", "endpoint_pressure", "model_unreachable",
-    "corpus_not_servable", "corpus_changed", "gold_too_small", "config_mismatch",
-    "agent_not_started", "idle_no_arm", "identity_changed", "interrupted", "rehearsed",
+    "model_not_listed", "corpus_not_servable", "corpus_changed", "gold_too_small",
+    "config_mismatch", "agent_not_started", "idle_no_arm", "idle_gold_too_small",
+    "identity_changed", "interrupted", "rehearsed",
 )
 # The receipt of a process that found the ledger held by another: it wrote nothing.
 LOCK_HELD = "lock_held"
@@ -64,11 +68,23 @@ TERMINATION_LOG = "/dev/termination-log"
 
 # Questions are generated in parts of this many sampled passages, so a killed pod loses little.
 PART_PASSAGES = 10
-# Passages sampled per planned row: the registered number of parts is rows x this / a part.
-SAMPLES_PER_ROW = 4
+# Answered passages per planned row a comparison may ask before it is too small: 12 lets 200
+# rows complete at a usable-question rate of 0.10 (2,400 passages, 240 expected, 200 at about
+# 2.7 standard deviations below). A passage whose call failed is not answered and not counted.
+SAMPLES_PER_ROW = 12
 REHEARSAL_PASSAGES = 20
 REHEARSAL_ROWS = 2
 PRESSURE_STOP = 3
+# After two comparisons in a row end too small, nights wait idle; after this many idle nights
+# the next night opens one probe comparison, which is closed too small again as soon as
+# PROBE_PASSAGES answered passages have kept no row (at most PROBE_PASSAGES x the passage
+# bound in calls), and otherwise runs on as an ordinary comparison.
+IDLE_NIGHTS_BEFORE_PROBE = 6
+PROBE_PASSAGES = 20
+# The smallest SITE_EVAL_MAX_CALLS that can make progress: the rehearsal's upper bound with
+# LLM_STREAM and selection on (20 passages x 4 + 4 answers x 4 = 96 counted calls), rounded.
+MIN_CALLS = 100
+MAX_CALLS = 20000
 AGENT_START_S = 300.0
 AGENT_REQUEST_TIMEOUT_S = 900.0
 
@@ -79,7 +95,11 @@ HAND_JOB = "by-hand"
 
 # The serving integrations evaluation traffic must not reach, switched off in the agent
 # process the night starts (and only there): feedback, metrics, the console, z/OS reads and
-# tool research by setting, trace export by leaving its endpoint unset.
+# tool research. Each switch is set off and every other variable of its family (a tool list,
+# an endpoint, a Secret, a key) is removed, so no setting that depends on the switch is left
+# to fail validation or to be compared. Trace export is off by removing its family. Research
+# mode stays as served: it adds model calls only to a request that asks for it, and the
+# night's requests never do.
 CHILD_SWITCHES = {
     "FEEDBACK_ENABLED": "false",
     "METRICS_ENABLED": "false",
@@ -87,7 +107,8 @@ CHILD_SWITCHES = {
     "ZOWE_MCP_ENABLED": "false",
     "TOOL_RESEARCH_ENABLED": "false",
 }
-CHILD_UNSET = ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS")
+CHILD_FAMILIES = ("FEEDBACK_", "METRICS_", "UI_", "ZOWE_MCP_", "TOOL_RESEARCH_",
+                  "OTEL_EXPORTER_OTLP_")
 
 VERDICTS = ("pass", "fail")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "abort", "other")
@@ -96,7 +117,7 @@ ERROR_CODES = (
     "malformed_response", "deadline_exceeded", "evidence_budget_exceeded", "internal",
     "invalid_request", "model_timeout", "not_configured", "overloaded",
     "prompt_budget_exceeded", "qdrant_unready", "representation_unavailable",
-    "upstream_error", "http_error", "other",
+    "upstream_error", "http_error", "model_error", "other",
 )
 SIGNALS = ("gold_cited", "gold_packed", "verdict", "refused")
 UNIT_FIELDS = (
@@ -120,6 +141,39 @@ class Unreachable(Exception):
 
 class CorpusRefused(Exception):
     """The corpus cannot give generated questions (the generator's own refusals)."""
+
+
+class ModelNotListed(Exception):
+    """The endpoint's model listing was read and does not name the reasoning model."""
+
+
+class EndpointPressure(Exception):
+    """PRESSURE_STOP model calls in a row failed, in whatever step: the night ends. Its own
+    class, so neither the generator's per-passage catch nor a service-error catch takes it."""
+
+
+class PlanError(Exception):
+    """A SITE_EVAL_* value outside its range or not a number (validate refuses it first)."""
+
+
+@dataclass
+class CallGate:
+    """The load envelope every model call of a night passes, generation and asking alike:
+    calls are made one at a time by the caller; after each one the pause, and the count of
+    failed calls in a row, which raises EndpointPressure at PRESSURE_STOP."""
+
+    pause_s: float
+    sleep: Callable[[float], None]
+    failed_in_row: int = 0
+
+    def after(self, ok: bool) -> None:
+        self.sleep(self.pause_s)
+        if ok:
+            self.failed_in_row = 0
+            return
+        self.failed_in_row += 1
+        if self.failed_in_row >= PRESSURE_STOP:
+            raise EndpointPressure
 
 
 @dataclass(frozen=True)
@@ -147,13 +201,16 @@ class Identity:
 @dataclass(frozen=True)
 class GoldPart:
     """One part's kept rows, the generator's manifest, and the model calls it made (an upper
-    bound). `model_errors` counts sampled passages whose call failed."""
+    bound). `model_errors` counts sampled passages whose call failed, `failed_calls` the
+    failed calls; `pressure` marks a part the gate stopped (nothing of it is kept)."""
 
     rows: list[dict[str, Any]]
     manifest: dict[str, Any]
     calls: int
     sampled: int
     model_errors: int
+    failed_calls: int = 0
+    pressure: bool = False
 
 
 class IdentitySource(Protocol):
@@ -162,8 +219,10 @@ class IdentitySource(Protocol):
 
 
 class Generator(Protocol):
-    def part(self, *, seed: int, index: int, size: int, total: int, want: int | None,
-             seen: set[str]) -> GoldPart: ...  # raises Unreachable or CorpusRefused
+    # Asks the passages at [start, start + size) of the comparison's sample order, every call
+    # through `gate`. Raises Unreachable or CorpusRefused.
+    def part(self, *, seed: int, start: int, size: int, want: int | None, seen: set[str],
+             gate: CallGate) -> GoldPart: ...
 
 
 class AgentProcess(Protocol):
@@ -187,8 +246,9 @@ class Plan:
     passage_calls: int = 2     # model calls one sampled passage can make, at most
 
     @property
-    def parts_max(self) -> int:
-        return math.ceil(self.rows * SAMPLES_PER_ROW / PART_PASSAGES)
+    def passage_budget(self) -> int:
+        """Answered passages a comparison may ask before it is too small."""
+        return self.rows * SAMPLES_PER_ROW
 
 
 def _digest(value: Any) -> str:
@@ -267,10 +327,10 @@ def scheduled_minute(job: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def exit_code(state: str, reason: str) -> int:
-    """0 when the night ran or idled with its plan finished; 3 when it failed or was skipped
-    for a condition somebody should see (the CronJob fails the Job on 3, with no second pod)."""
-    return EXIT_OK if state == "ran" or reason == "idle_no_arm" else EXIT_CONDITION
+def exit_code(state: str) -> int:
+    """0 when the night ran or was idle; 3 when it failed or was skipped for a condition
+    somebody should see (the CronJob fails the Job on 3, with no second pod)."""
+    return EXIT_OK if state in ("ran", "idle") else EXIT_CONDITION
 
 
 # ---- the night -----------------------------------------------------------------------------
@@ -288,6 +348,12 @@ class Night:
     spent: int = 0
     anchor: float = 0.0
     errors: Counter[str] = field(default_factory=Counter)
+    gate: CallGate = field(init=False)
+
+    def __post_init__(self) -> None:
+        # One gate for the whole night: a failed generator call and a failed answer count
+        # toward the same three in a row.
+        self.gate = CallGate(self.plan.pause_s, self.sleep)
 
     @property
     def by_hand(self) -> bool:
@@ -364,6 +430,22 @@ class Night:
         files = {n for n in numbers if self._part_path(comparison, n).exists()}
         return complete, (max(numbers) + 1 if numbers else 0), len(files - set(complete))
 
+    def _progress(self, comparison: int, parts: Sequence[int]) -> tuple[int, int, bool]:
+        """(next position in the sample order, answered passages, sample order exhausted)
+        over a comparison's complete parts. A passage whose call failed is asked (it moves the
+        position) but not answered: it never counts toward the comparison being too small."""
+        cursor = answered = 0
+        exhausted = False
+        for part in parts:
+            manifest = self._part_manifest(comparison, part) or {}
+            counts = manifest.get("counts") or {}
+            sampled = int(counts.get("sampled", 0))
+            failed = int((counts.get("dropped") or {}).get("model_error", 0))
+            cursor += sampled
+            answered += max(0, sampled - failed)
+            exhausted = exhausted or bool(manifest.get("exhausted"))
+        return cursor, answered, exhausted
+
     def _gold_rows(self, comparison: int, parts: Sequence[int]) -> list[dict[str, Any]]:
         rows: dict[str, dict[str, Any]] = {}
         for part in parts:
@@ -411,7 +493,7 @@ class Night:
         if self.errors:
             record["errors"] = dict(sorted(self.errors.items()))
         self._log(record)
-        return exit_code(state, reason)
+        return exit_code(state)
 
     def _close_comparison(self, comparison: int, state: str, reason: str, **facts: Any) -> None:
         if comparison in self._comparisons()[1]:
@@ -422,10 +504,12 @@ class Night:
 
     # -- the night --
 
-    def run(self) -> int:
+    def _begin(self) -> int | None:
+        """The records every run of a night starts with. Returns the night's exit code when it
+        is already decided (finished, or killed after closing its comparison), else None."""
         done = self._terminal(self.job)
         if done is not None:  # a second run of a finished night changes nothing
-            return exit_code(str(done.get("state")), str(done.get("reason")))
+            return exit_code(str(done.get("state")))
         records = self.records()
         ended = {r.get("night") for r in records if r.get("kind") == "night"}
         for night in sorted({str(r.get("night")) for r in records if r.get("kind") == "start"}):
@@ -448,11 +532,36 @@ class Night:
                 planned = int(closed_here.get("rows", 0)) * len(RUNS)
                 facts["units"] = f"{planned}/{planned}"
             return self._close(state, reason, **facts)
+        return None
 
+    def refuse(self, state: str, reason: str) -> int:
+        """A night that cannot start (its configuration does not load): the same start and
+        terminal records as any night, and no call."""
+        decided = self._begin()
+        if decided is not None:
+            return decided
+        return self._close(state, reason)
+
+    def _idle_since_last_close(self) -> int:
+        """Nights that waited idle after the newest comparison closed (in ledger order)."""
+        count = 0
+        for r in self.records():
+            if r.get("kind") == "comparison" and r.get("state") != "open":
+                count = 0
+            elif r.get("kind") == "night" and r.get("reason") == "idle_gold_too_small":
+                count += 1
+        return count
+
+    def run(self) -> int:
+        decided = self._begin()
+        if decided is not None:
+            return decided
         try:
             ident = self.identity.read()
         except Unreachable:
             return self._close("failed", "model_unreachable")
+        except ModelNotListed:
+            return self._close("failed", "model_not_listed")
         if not ident.servable:
             return self._close("skipped", "corpus_not_servable")
         digest = ident.digest(self.plan.rows)
@@ -469,36 +578,55 @@ class Night:
             same = [closed[c] for c in sorted(closed)
                     if opened.get(c, {}).get("identity") == digest]
             if same and same[-1].get("reason") == "complete":
-                return self._close("skipped", "idle_no_arm", comparison=same[-1]["comparison"])
+                return self._close("idle", "idle_no_arm", comparison=same[-1]["comparison"])
+            probe = False
             if len(same) >= 2 and all(c.get("reason") == "gold_too_small" for c in same[-2:]):
-                return self._close("skipped", "gold_too_small")
+                # Waiting is left without a person: after IDLE_NIGHTS_BEFORE_PROBE idle
+                # nights, one probe comparison, bounded by PROBE_PASSAGES answered passages.
+                waited = self._idle_since_last_close()
+                if waited < IDLE_NIGHTS_BEFORE_PROBE:
+                    return self._close("idle", "idle_gold_too_small", waited=waited + 1)
+                probe = True
             number = max([0, *opened, *closed]) + 1
-            self._log({"kind": "comparison", "comparison": number, "state": "open",
-                       "identity": digest, "settings": ident.settings_digest,
-                       "rows": self.plan.rows, "night": self.job})
-            current = {"comparison": number}
-        return self._compare(int(current["comparison"]), ident)
+            record: dict[str, Any] = {
+                "kind": "comparison", "comparison": number, "state": "open",
+                "identity": digest, "settings": ident.settings_digest,
+                "rows": self.plan.rows, "night": self.job}
+            if probe:
+                record["probe"] = True
+            self._log(record)
+            current = record
+        return self._compare(int(current["comparison"]), ident, probe=current.get("probe") is True)
 
-    def _compare(self, comparison: int, ident: Identity) -> int:
+    @staticmethod
+    def _gold_facts(kept: int, answered: int) -> dict[str, Any]:
+        """Kept rows, answered passages and the usable-question rate (kept per answered)."""
+        return {"kept": kept, "answered": answered,
+                "rate": round(kept / answered, 3) if answered else None}
+
+    def _compare(self, comparison: int, ident: Identity, probe: bool = False) -> int:
         plan = self.plan
         complete, fresh, _ = self._parts(comparison)
         rows = self._gold_rows(comparison, complete)
         while len(rows) < plan.rows:
-            if len(complete) >= plan.parts_max:
-                self._close_comparison(comparison, "void", "gold_too_small", kept=len(rows))
-                return self._close("skipped", "gold_too_small", comparison=comparison,
-                                   kept=len(rows))
+            cursor, answered, exhausted = self._progress(comparison, complete)
+            facts = self._gold_facts(len(rows), answered)
+            # Too small only on answered passages: a model fault never voids a comparison.
+            if (answered >= plan.passage_budget or exhausted
+                    or (probe and not rows and answered >= PROBE_PASSAGES)):
+                self._close_comparison(comparison, "void", "gold_too_small", **facts)
+                return self._close("skipped", "gold_too_small", comparison=comparison, **facts)
             grant = PART_PASSAGES * plan.passage_calls
             stop = self._stop(grant)
             if stop is not None:
-                return self._close("ran", stop, comparison=comparison, phase="gold", kept=len(rows))
-            ended = self._generate(comparison, fresh, seed=comparison, index=len(complete),
-                                   size=PART_PASSAGES, total=plan.parts_max * PART_PASSAGES,
-                                   want=None, rows=rows)
+                return self._close("ran", stop, comparison=comparison, phase="gold", **facts)
+            ended = self._generate(comparison, fresh, seed=comparison, start=cursor,
+                                   size=PART_PASSAGES, want=None, rows=rows)
             if ended is not None:
-                return self._close(*ended, comparison=comparison, phase="gold", kept=len(rows))
+                return self._close(*ended, comparison=comparison, phase="gold", **facts)
             complete, fresh, _ = self._parts(comparison)
             rows = self._gold_rows(comparison, complete)
+        facts = self._gold_facts(len(rows), self._progress(comparison, complete)[1])
         rows = rows[: plan.rows]
 
         have = self._units(comparison)
@@ -531,13 +659,14 @@ class Night:
                                    **closing_numbers(rows, have, [
                                        self._part_manifest(comparison, p) or {} for p in parts]))
         return self._close("ran", stop or "complete", comparison=comparison,
-                           units=f"{on_file}/{planned}")
+                           units=f"{on_file}/{planned}", **facts)
 
-    def _generate(self, comparison: int, part: int, *, seed: int, index: int, size: int,
-                  total: int, want: int | None, rows: Sequence[dict[str, Any]]
-                  ) -> tuple[str, str] | None:
-        """Debit, ask one part, write it under a fresh name, then its manifest. Returns the
-        (state, reason) that ends the night, or None when the part is complete."""
+    def _generate(self, comparison: int, part: int, *, seed: int, start: int, size: int,
+                  want: int | None, rows: Sequence[dict[str, Any]]) -> tuple[str, str] | None:
+        """Debit, ask one part through the gate, write it under a fresh name, then its
+        manifest. Returns the (state, reason) that ends the night, or None when the part is
+        complete. A part the gate stopped is settled at the calls made and never written: its
+        passages are asked again by a later part."""
         from mainframe_rag.eval.gold_candidates import question_key
 
         grant = size * self.plan.passage_calls
@@ -546,20 +675,20 @@ class Night:
         self.spent = self._spent()
         seen = {question_key(str(r.get("query", ""))) for r in rows}
         try:
-            got = self.generator.part(seed=seed, index=index, size=size, total=total,
-                                      want=want, seen=seen)
+            got = self.generator.part(seed=seed, start=start, size=size, want=want, seen=seen,
+                                      gate=self.gate)
         except Unreachable:
             return "failed", "model_unreachable"
         except CorpusRefused:
             self._log({"kind": "settled", "comparison": comparison, "part": part, "calls": 0})
             self.spent = self._spent()
             return "skipped", "corpus_not_servable"
-        if got.sampled and got.model_errors >= got.sampled:
-            # Every call of the part failed: nothing is kept, the passages wait for a later part.
+        if got.failed_calls:
+            self.errors["model_error"] += got.failed_calls
+        if got.pressure:
             self._log({"kind": "settled", "comparison": comparison, "part": part,
                        "calls": min(got.calls, grant)})
             self.spent = self._spent()
-            self.errors["upstream_error"] += got.model_errors
             return "ran" if comparison else "failed", "endpoint_pressure"
         data = b"".join(json.dumps(r, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
                         for r in got.rows)
@@ -568,7 +697,8 @@ class Night:
         manifest: dict[str, Any] = {key: got.manifest[key] for key in ("counts", "seed", "rules_version")
                     if key in got.manifest}
         manifest.update(rows_sha256=hashlib.sha256(data).hexdigest(),
-                        calls=min(got.calls, grant), label=GOLD_LABEL)
+                        calls=min(got.calls, grant), label=GOLD_LABEL,
+                        exhausted=want is None and got.sampled < size)
         write_gold(path.with_name(path.name + ".manifest.json"),
                    (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8"))
         self.spent = self._spent()
@@ -576,15 +706,15 @@ class Night:
 
     def _ask_run(self, comparison: int, run: str, todo: Sequence[dict[str, Any]],
                  ident: Identity) -> str | None:
-        """One agent process asks every row of one run, one call at a time. Returns the reason
-        that ends the night, or None when the run's rows are all on file."""
+        """One agent process asks every row of one run, one call at a time, each through the
+        night's gate. Returns the reason that ends the night, or None when the run's rows are
+        all on file."""
         agent = self.agents.start(run)
         if agent is None:
             return "agent_not_started"
         try:
             if tuple(agent.settings) != tuple(ident.settings):
                 return "config_mismatch"
-            pressure = 0
             for row in todo:
                 stop = self._stop(self.plan.unit_calls)
                 if stop:
@@ -592,14 +722,12 @@ class Night:
                 unit = self._unit(comparison, row, run, ident, agent.ask(row))
                 append_line(self.units_path, unit)
                 self.spent += unit["calls"]
-                self.sleep(self.plan.pause_s)
                 if unit["error"] is not None:
                     self.errors[unit["error"]] += 1
-                    pressure += 1
-                    if pressure >= PRESSURE_STOP:
-                        return "endpoint_pressure"
-                else:
-                    pressure = 0
+                try:
+                    self.gate.after(unit["error"] is None)
+                except EndpointPressure:
+                    return "endpoint_pressure"
         finally:
             agent.stop()
         return None
@@ -641,9 +769,8 @@ class Night:
             stop = self._stop(grant)
             if stop:
                 return self._close("ran", stop, phase="rehearsal")
-            ended = self._generate(0, self._parts(0)[1], seed=0, index=0,
-                                   size=REHEARSAL_PASSAGES, total=REHEARSAL_PASSAGES,
-                                   want=REHEARSAL_ROWS, rows=[])
+            ended = self._generate(0, self._parts(0)[1], seed=0, start=0,
+                                   size=REHEARSAL_PASSAGES, want=REHEARSAL_ROWS, rows=[])
             if ended is not None:
                 return self._close(*ended, phase="rehearsal")
             complete = [p for p in sorted({int(r.get("part", 0)) for r in self.records()
@@ -805,8 +932,9 @@ def receipt(root: Path) -> str:
         "v": 1, "night": last.get("night"), "state": last.get("state"),
         "reason": last.get("reason"), "comparison": last.get("comparison"),
         "units": last.get("units"), "calls": last.get("calls"), "kept": last.get("kept"),
-        "errors": last.get("errors") or {}, "nights": len(nights),
-        "failed_nights": sum(1 for n in nights if n.get("state") != "ran"),
+        "errors": last.get("errors") or {}, "rate": last.get("rate"), "nights": len(nights),
+        **{f"{state}_nights": sum(1 for n in nights if n.get("state") == state)
+           for state in STATES},
         "torn": torn,
     }
     text = json.dumps(out, sort_keys=True, ensure_ascii=True)
@@ -826,6 +954,9 @@ def page(root: Path, last: int = 14) -> str:
         lines.append(f"{r.get('night')!s:<40}{r.get('state')!s:<9}{r.get('reason')!s:<22}"
                      f"{r.get('comparison', '-')!s:<6}{r.get('units', '-')!s:<10}"
                      f"{r.get('calls', '-')!s:<7}{errors}")
+    lines.append("")
+    for state in STATES:
+        lines.append(f"nights {state}: {sum(1 for x in records if x.get('kind') == 'night' and x.get('state') == state)}")
     lines.append("")
     for c in [x for x in records if x.get("kind") == "comparison" and x.get("state") != "open"]:
         head = f"comparison {c.get('comparison')}: {c.get('state')} ({c.get('reason')})"
@@ -882,14 +1013,17 @@ def _environ(env: dict[str, str]) -> Iterator[None]:
 
 
 def child_env(base: dict[str, str]) -> dict[str, str]:
-    """The pod's environment with the serving-only integrations switched off."""
-    env = {k: v for k, v in base.items() if k not in CHILD_UNSET}
+    """The one derivation of the agent process's environment from the pod's: every variable
+    of a switched family removed, then each switch set off. The expected start-up list is
+    read from this same environment (expected_settings), so the two cannot differ."""
+    env = {k: v for k, v in base.items() if not k.startswith(CHILD_FAMILIES)}
     env.update(CHILD_SWITCHES)
     return env
 
 
 def expected_settings(env: dict[str, str]) -> tuple[str, ...]:
-    """The start-up list the agent process must report: the serving list with the switches."""
+    """The start-up list the agent process must report: the serving list with the switches.
+    Raises pydantic's ValidationError when that environment does not load."""
     from mainframe_rag.config import Settings
 
     with _environ(child_env(env)):
@@ -941,8 +1075,11 @@ class SiteIdentity:
     def read(self) -> Identity:
         from mainframe_rag.eval.gold_candidates import _endpoint_lists_model
 
-        if _endpoint_lists_model(self._settings) is not True:
+        listed = _endpoint_lists_model(self._settings)
+        if listed is None:      # the listing could not be read
             raise Unreachable
+        if listed is False:     # read, and the reasoning model id is not in it
+            raise ModelNotListed
         try:
             generation = self._generation()
         except _service_errors():
@@ -963,14 +1100,28 @@ class SiteIdentity:
         return str(generation.binding.build_id)
 
 
-class _CountingModel:
-    def __init__(self, model: Any) -> None:
+class _GatedModel:
+    """The generator's model with the night's gate: calls counted, the pause after each, a
+    failed call counted toward the three in a row (EndpointPressure leaves the part)."""
+
+    def __init__(self, model: Any, gate: CallGate) -> None:
         self._model = model
+        self._gate = gate
         self.calls = 0
+        self.failed = 0
 
     def complete(self, system: str, user: str) -> str:
+        from mainframe_rag.eval.gold_candidates import ModelCallError
+
         self.calls += 1
-        return str(self._model.complete(system, user))
+        try:
+            reply = str(self._model.complete(system, user))
+        except ModelCallError:
+            self.failed += 1
+            self._gate.after(False)
+            raise
+        self._gate.after(True)
+        return reply
 
 
 class SiteGenerator:
@@ -983,17 +1134,17 @@ class SiteGenerator:
         self._model: Any = model
         self._corpus: Any = None
         self._classes: list[str] = []
-        self._samples: dict[tuple[int, int], list[Any]] = {}
+        self._samples: dict[int, list[Any]] = {}
 
-    def part(self, *, seed: int, index: int, size: int, total: int, want: int | None,
-             seen: set[str]) -> GoldPart:
+    def part(self, *, seed: int, start: int, size: int, want: int | None, seen: set[str],
+             gate: CallGate) -> GoldPart:
         from mainframe_rag.agent.answer import HttpxLLMClient
         from mainframe_rag.eval import gold_candidates as gc
         from mainframe_rag.eval.datasets import DatasetError
 
         settings = self._settings
-        model = _CountingModel(self._model if self._model is not None else gc._LLMModel(
-            HttpxLLMClient(settings), settings.llm_reasoning_effort_simple))
+        model = _GatedModel(self._model if self._model is not None else gc._LLMModel(
+            HttpxLLMClient(settings), settings.llm_reasoning_effort_simple), gate)
         try:
             if self._corpus is None:
                 if self._client is None:
@@ -1010,16 +1161,21 @@ class SiteGenerator:
                     corpus.alias, corpus.physical, corpus.identities, corpus.rules_version,
                     Counter(c for p in corpus.identities
                             for c in gc.eligible_classes(p, self._classes)))
-            key = (seed, total)
-            if key not in self._samples:
-                self._samples[key] = gc.stratified_sample(
-                    self._corpus.identities, count=total, classes=self._classes, seed=seed)
-            chosen = self._samples[key][index * size:(index + 1) * size]
+            if seed not in self._samples:
+                # The whole eligible corpus in the sampler's order: the order is the same
+                # prefix for any count, so a part is a slice of it at its position.
+                self._samples[seed] = gc.stratified_sample(
+                    self._corpus.identities, count=len(self._corpus.identities),
+                    classes=self._classes, seed=seed)
+            chosen = self._samples[seed][start:start + size]
             rows, manifest = gc.ask_samples(
                 self._client, model, self._corpus, chosen,
                 collection=settings.qdrant_collection, count=len(chosen) or 1,
                 classes=self._classes, seed=seed, model_label=str(settings.llm_model_reasoning),
                 model_request=gc.describe_model_request(settings), seen=seen, want=want)
+        except EndpointPressure:
+            return GoldPart(rows=[], manifest={}, calls=model.calls * self._per_call, sampled=0,
+                            model_errors=0, failed_calls=model.failed, pressure=True)
         except (gc.Refused, DatasetError):
             raise CorpusRefused from None
         except _service_errors():
@@ -1027,7 +1183,8 @@ class SiteGenerator:
         counts = manifest["counts"]
         return GoldPart(rows=rows, manifest=manifest, calls=model.calls * self._per_call,
                         sampled=int(counts["sampled"]),
-                        model_errors=int(counts["dropped"].get("model_error", 0)))
+                        model_errors=int(counts["dropped"].get("model_error", 0)),
+                        failed_calls=model.failed)
 
 
 def answer_fields(row: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
@@ -1188,21 +1345,35 @@ class SiteAgents:
 
 # ---- command line ----------------------------------------------------------------------------
 
-def _bounded(env: dict[str, str], name: str, low: float, high: float, default: float) -> float:
-    raw = env.get(name, "")
+_INT_RE = re.compile(r"[0-9]{1,6}")
+
+
+def _bounded(env: dict[str, str], name: str, low: float, high: float, default: float,
+             integer: bool = True) -> float:
+    """An unset or empty key is its default; any other value outside the key's form or range
+    raises PlanError (validate refuses it first: such a value was set by hand). The chart
+    renders an integer key as digits and a number as Helm prints it (which may use an
+    exponent)."""
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    if integer and not _INT_RE.fullmatch(raw):
+        raise PlanError
     try:
-        value = float(raw) if raw.strip() else default
+        value = float(raw)
     except ValueError:
-        value = default
-    return value if low <= value <= high and math.isfinite(value) else default
+        raise PlanError from None
+    if not math.isfinite(value) or not low <= value <= high:
+        raise PlanError
+    return value
 
 
 def plan_from_env(env: dict[str, str], settings: Any) -> Plan:
     unit, passage = call_bounds(settings)
     return Plan(rows=int(_bounded(env, "SITE_EVAL_ROWS", 48, 400, 200)),
                 window_minutes=int(_bounded(env, "SITE_EVAL_WINDOW_MINUTES", 30, 720, 240)),
-                max_calls=int(_bounded(env, "SITE_EVAL_MAX_CALLS", 0, 20000, 600)),
-                pause_s=_bounded(env, "SITE_EVAL_PAUSE_S", 0, 60, 2),
+                max_calls=int(_bounded(env, "SITE_EVAL_MAX_CALLS", MIN_CALLS, MAX_CALLS, 600)),
+                pause_s=_bounded(env, "SITE_EVAL_PAUSE_S", 0, 60, 2, integer=False),
                 unit_calls=unit, passage_calls=passage)
 
 
@@ -1230,27 +1401,43 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-def _main(root: Path, termination_log: Path) -> int:
-    env = dict(os.environ)
+class _NoSeam:
+    """The seams of a night that ends before any is used (its configuration did not load)."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError("a refused night uses no seam")
+
+
+def _main(root: Path, termination_log: Path, env: dict[str, str] | None = None) -> int:
+    env = dict(os.environ) if env is None else env
     with ledger_lock(root) as held:
         if not held:
             print("site evaluation: another process holds the ledger; nothing was written")
             write_receipt(termination_log, json.dumps(
                 {"v": 1, "state": LOCK_HELD, "night": job_name(env)}, sort_keys=True))
             return EXIT_CONDITION
+        from pydantic import ValidationError
+
         from mainframe_rag.config import Settings
 
-        expected = expected_settings(env)
-        with _environ(child_env(env)):
-            settings = Settings()
-        plan = plan_from_env(env, settings)
-        night = Night(
-            root=root, job=job_name(env), plan=plan,
-            identity=SiteIdentity(settings, expected, env.get("IMAGE_SHA", "")),
-            generator=SiteGenerator(settings, plan.passage_calls // 2),
-            agents=SiteAgents(env, Path(tempfile.gettempdir())),
-        )
-        code = night.run()
+        try:
+            expected = expected_settings(env)
+            with _environ(child_env(env)):
+                settings = Settings()
+            plan = plan_from_env(env, settings)
+        except (ValidationError, PlanError):
+            # The configuration does not load: a terminal record and a receipt, never the
+            # validation text (it can quote a value).
+            code = Night(root=root, job=job_name(env), plan=Plan(), identity=_NoSeam(),
+                         generator=_NoSeam(), agents=_NoSeam()).refuse("failed", "config_mismatch")
+        else:
+            night = Night(
+                root=root, job=job_name(env), plan=plan,
+                identity=SiteIdentity(settings, expected, env.get("IMAGE_SHA", "")),
+                generator=SiteGenerator(settings, plan.passage_calls // 2),
+                agents=SiteAgents(env, Path(tempfile.gettempdir())),
+            )
+            code = night.run()
         print(page(root), end="")
         write_receipt(termination_log, receipt(root))
         return code

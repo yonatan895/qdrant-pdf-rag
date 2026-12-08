@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -58,6 +59,10 @@ class World:
     servable: bool = True
     kept_rate: float = 0.6
     gold_all_errors: bool = False
+    gen_fail: set[int] = field(default_factory=set)   # generator call numbers that fail
+    gen_calls: int = 0
+    corpus: int = 100_000                             # passages in the sample order
+    unlisted: bool = False
     agent_dead: bool = False
     wrong_settings: bool = False
     error_asks: set[int] = field(default_factory=set)
@@ -74,6 +79,8 @@ class FakeIdentity:
     def read(self) -> sn.Identity:
         if self.w.model_down:
             raise sn.Unreachable
+        if self.w.unlisted:
+            raise sn.ModelNotListed
         if not self.w.servable:
             return sn.Identity(servable=False)
         return sn.Identity(servable=True, release=self.w.release, build=self.w.build,
@@ -87,31 +94,50 @@ class FakeGenerator:
     def __init__(self, world: World) -> None:
         self.w = world
 
-    def part(self, *, seed: int, index: int, size: int, total: int, want: int | None,
-             seen: set[str]) -> sn.GoldPart:
+    def _call(self, gate: sn.CallGate) -> bool:
+        """One generator call through the night's gate, as the real generator's model makes it."""
+        self.w.gen_calls += 1
+        self.w.real_calls += 1
+        self.w.clock.t += 6
+        ok = not self.w.gold_all_errors and self.w.gen_calls not in self.w.gen_fail
+        gate.after(ok)
+        return ok
+
+    def part(self, *, seed: int, start: int, size: int, want: int | None, seen: set[str],
+             gate: sn.CallGate) -> sn.GoldPart:
         if self.w.model_down:
             raise sn.Unreachable
         rows: list[dict[str, Any]] = []
-        asked = 0
-        for i in range(index * size, min((index + 1) * size, total)):
-            if want is not None and len(rows) >= want:
-                break
-            asked += 1
-            self.w.real_calls += 2
-            self.w.clock.t += 12
-            if self.w.gold_all_errors or _u("keep", seed, i) >= self.w.kept_rate:
-                continue
-            rows.append({"id": "GEN-" + hashlib.sha256(f"{seed}-{i}".encode()).hexdigest()[:12],
-                         "query": f"question {i} {CANARY}", "query_class": "diagnostic",
-                         "expected_behavior": "answer", "expected_doc_ids": ["DOC"],
-                         "gold_chunk_ids": [f"chunk-{seed}-{i}"], "status": "candidate",
-                         "source": "generated", "lexical_overlap": round(_u("ov", i), 3)})
-        dropped = {"model_error": asked} if self.w.gold_all_errors else {
-            "not_answerable": asked - len(rows)}
+        asked = failed = calls = 0
+        try:
+            for i in range(start, min(start + size, self.w.corpus)):
+                if want is not None and len(rows) >= want:
+                    break
+                asked += 1
+                calls += 1
+                if not self._call(gate):
+                    failed += 1
+                    continue
+                calls += 1
+                if not self._call(gate):
+                    failed += 1
+                    continue
+                if _u("keep", seed, i) >= self.w.kept_rate:
+                    continue
+                rows.append({
+                    "id": "GEN-" + hashlib.sha256(f"{seed}-{i}".encode()).hexdigest()[:12],
+                    "query": f"question {i} {CANARY}", "query_class": "diagnostic",
+                    "expected_behavior": "answer", "expected_doc_ids": ["DOC"],
+                    "gold_chunk_ids": [f"chunk-{seed}-{i}"], "status": "candidate",
+                    "source": "generated", "lexical_overlap": round(_u("ov", i), 3)})
+        except sn.EndpointPressure:
+            return sn.GoldPart(rows=[], manifest={}, calls=calls, sampled=0, model_errors=0,
+                               failed_calls=failed, pressure=True)
+        dropped = {"model_error": failed, "not_answerable": asked - failed - len(rows)}
         manifest = {"seed": seed, "rules_version": "v1", "counts": {
             "sampled": asked, "kept": len(rows), "dropped": dropped}}
-        return sn.GoldPart(rows=rows, manifest=manifest, calls=2 * asked, sampled=asked,
-                           model_errors=asked if self.w.gold_all_errors else 0)
+        return sn.GoldPart(rows=rows, manifest=manifest, calls=calls, sampled=asked,
+                           model_errors=failed, failed_calls=failed)
 
 
 class FakeAgent:
@@ -157,9 +183,10 @@ class FakeAgents:
         return FakeAgent(self.w, run)
 
 
-PART_S = sn.PART_PASSAGES * 12  # the fake clock's seconds for one generated part
 PLAN = sn.Plan(rows=48, window_minutes=240, max_calls=5000, pause_s=1.0, unit_calls=3,
                passage_calls=2)
+# The fake clock's seconds for one generated part: two calls of 6 s per passage, a pause each.
+PART_S = sn.PART_PASSAGES * 2 * (6 + PLAN.pause_s)
 
 
 def night(root: Path, world: World, name: str, plan: sn.Plan = PLAN) -> sn.Night:
@@ -213,7 +240,7 @@ def test_first_night_rehearses_then_a_comparison_completes_then_nights_idle(tmp_
     # Later nights spend nothing and exit 0.
     calls = world.real_calls
     assert run(tmp_path, world, job(2)) == 0
-    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("skipped", "idle_no_arm")
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("idle", "idle_no_arm")
     assert world.real_calls == calls
 
 
@@ -320,6 +347,99 @@ def test_model_calls_of_one_night_over_every_pod_stay_within_the_ceiling_plus_on
         assert world.real_calls <= plan.max_calls + plan.unit_calls, at
 
 
+def _arm_kill_mode(monkeypatch: pytest.MonkeyPatch, at: int, mode: str) -> list[int]:
+    """Kill at the at-th write: before it lands, torn (half its bytes written), or after it."""
+    count = [0]
+    real_append, real_gold = sn.append_line, sn.write_gold
+
+    def append(path: Path, record: dict[str, Any]) -> None:
+        count[0] += 1
+        if count[0] != at:
+            return real_append(path, record)
+        if mode == "torn":
+            line = json.dumps(record, sort_keys=True).encode()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "ab") as fh:
+                fh.write(line[: len(line) // 2])
+        elif mode == "after":
+            real_append(path, record)
+        raise Kill
+
+    def gold(path: Path, data: bytes) -> None:
+        count[0] += 1
+        if count[0] != at:
+            return real_gold(path, data)
+        if mode == "torn":
+            real_gold(path, data[: len(data) // 2])
+        elif mode == "after":
+            real_gold(path, data)
+        raise Kill
+
+    monkeypatch.setattr(sn, "append_line", append)
+    monkeypatch.setattr(sn, "write_gold", gold)
+    return count
+
+
+def _void_scenario(kind: str, root: Path) -> tuple[World, str, sn.Plan]:
+    """A seeded claim and the night that closes its comparison void for `kind`."""
+    world = World()
+    rehearsed(root, world)
+    if kind == "gold_too_small":
+        world.kept_rate = 0.05
+        assert run(root, world, job(1)) == 3
+        return world, job(2), PLAN               # the second void: the wait starts after it
+    if kind == "corpus_changed":
+        world.asks, world.build_changes_at = 0, 10
+        return world, job(1), PLAN
+    plan = sn.Plan(**{**PLAN.__dict__, "max_calls": 200})
+    run(root, world, job(1), plan)              # the comparison stays open: ceiling
+    world.release = "r2"                        # identity_changed, then the new release's rehearsal
+    return world, job(2), PLAN
+
+
+def _one_terminal_per_night_and_no_duplicate_unit(root: Path) -> None:
+    ended = [n["night"] for n in nights(root)]
+    assert len(ended) == len(set(ended)), ended
+    for path in (root / "nights").glob("*/units.jsonl"):
+        keys = [(u["row"], u["run"], u["comparison"]) for u in sn.read_lines(path)[0]]
+        assert len(keys) == len(set(keys)), path
+
+
+@pytest.mark.parametrize("kind", ["gold_too_small", "corpus_changed", "identity_changed"])
+@pytest.mark.parametrize("mode", ["before", "torn", "after"])
+def test_a_kill_at_the_last_writes_of_a_void_close_then_the_same_night_closes_the_same(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str) -> None:
+    seed = tmp_path / "seed"
+    world, name, plan = _void_scenario(kind, seed)
+    world_state = dict(world.__dict__)
+    clean = tmp_path / "clean"
+    shutil.copytree(seed, clean)
+    counter = _arm_kill_mode(monkeypatch, 10**9, "before")
+    expected_code = run(clean, World(**{**world_state, "clock": Clock()}), name, plan)
+    monkeypatch.undo()
+    writes, expected = counter[0], _closing(clean)
+    expected_last = {k: last(clean)[k] for k in ("state", "reason")}
+    for at in range(max(1, writes - 6), writes + 1):
+        root = tmp_path / f"{mode}{at}"
+        shutil.copytree(seed, root)
+        w = World(**{**world_state, "clock": Clock()})
+        _arm_kill_mode(monkeypatch, at, mode)
+        with pytest.raises(Kill):
+            run(root, w, name, plan)
+        monkeypatch.undo()
+        w.asks = 0
+        assert run(root, w, name, plan) == expected_code, at
+        _one_terminal_per_night_and_no_duplicate_unit(root)
+        first = [c for c in _closing(root) if c["comparison"] == expected[0]["comparison"]]
+        assert [c["state"] for c in first] == ["void"], at          # closed once
+        if kind == "corpus_changed" and first[0]["reason"] == "identity_changed":
+            # Killed before the close landed: the replacement pod reads the new build first,
+            # so the same comparison closes void as a changed identity, and a new one runs.
+            continue
+        assert _closing(root) == expected, at
+        assert {k: last(root)[k] for k in ("state", "reason")} == expected_last, at
+
+
 # ---- each closed reason, then an ordinary night -----------------------------------------------
 
 def _until_complete(root: Path, world: World, start_day: int, limit: int = 4) -> None:
@@ -332,6 +452,7 @@ def _until_complete(root: Path, world: World, start_day: int, limit: int = 4) ->
 
 @pytest.mark.parametrize(("fault", "expected", "code"), [
     ("model_down", ("failed", "model_unreachable"), 3),
+    ("unlisted", ("failed", "model_not_listed"), 3),
     ("not_servable", ("skipped", "corpus_not_servable"), 3),
     ("agent_dead", ("failed", "agent_not_started"), 3),
     ("wrong_settings", ("failed", "config_mismatch"), 3),
@@ -348,6 +469,8 @@ def test_each_stop_reason_is_followed_by_an_ordinary_night(tmp_path: Path, fault
     plan = PLAN
     if fault == "model_down":
         world.model_down = True
+    elif fault == "unlisted":
+        world.unlisted = True
     elif fault == "not_servable":
         world.servable = False
     elif fault == "agent_dead":
@@ -371,6 +494,7 @@ def test_each_stop_reason_is_followed_by_an_ordinary_night(tmp_path: Path, fault
     if fault == "corpus_changed":
         assert comparisons(tmp_path)[-1]["reason"] == "corpus_changed"
     world.model_down = world.agent_dead = world.wrong_settings = world.gold_all_errors = False
+    world.unlisted = False
     world.servable, world.error_asks, world.build_changes_at = True, set(), None
     _until_complete(tmp_path, world, 2)
 
@@ -388,20 +512,111 @@ def test_a_failed_call_is_a_unit_never_asked_again(tmp_path: Path) -> None:
     assert comparisons(tmp_path)[-1]["errors"]["base-1"] == 1
 
 
-def test_gold_too_small_voids_twice_then_nights_spend_nothing_until_the_identity_changes(
+def _days(root: Path, world: World, days: range, plan: sn.Plan = PLAN) -> list[tuple[int, str, str]]:
+    out = []
+    for day in days:
+        code = run(root, world, job(day), plan)
+        out.append((code, last(root)["state"], last(root)["reason"]))
+    return out
+
+
+def test_gold_too_small_twice_then_nights_wait_idle_and_spend_nothing_until_a_probe(
         tmp_path: Path) -> None:
     world = World()
     rehearsed(tmp_path, world)
-    world.kept_rate = 0.05
-    for day in (1, 2):
-        assert run(tmp_path, world, job(day)) == 3
-        assert last(tmp_path)["reason"] == "gold_too_small"
-    assert [c["reason"] for c in comparisons(tmp_path)] == ["gold_too_small"] * 2
+    world.kept_rate = 0.05     # answered, and too few usable: 576 answered passages keep ~29 of 48
+    assert _days(tmp_path, world, range(1, 3)) == [(3, "skipped", "gold_too_small")] * 2
+    voided = comparisons(tmp_path)
+    assert [c["reason"] for c in voided] == ["gold_too_small"] * 2
+    assert all(c["answered"] >= PLAN.passage_budget and c["kept"] < PLAN.rows for c in voided)
     calls = world.real_calls
-    assert run(tmp_path, world, job(3)) == 3
-    assert last(tmp_path)["reason"] == "gold_too_small" and world.real_calls == calls
-    world.kept_rate, world.build = 0.6, "build-c"   # a new identity opens a comparison again
-    _until_complete(tmp_path, world, 4)
+    waiting = _days(tmp_path, world, range(3, 3 + sn.IDLE_NIGHTS_BEFORE_PROBE))
+    assert waiting == [(0, "idle", "idle_gold_too_small")] * sn.IDLE_NIGHTS_BEFORE_PROBE
+    assert world.real_calls == calls
+    assert [n.get("waited") for n in nights(tmp_path)[-sn.IDLE_NIGHTS_BEFORE_PROBE:]] == list(
+        range(1, sn.IDLE_NIGHTS_BEFORE_PROBE + 1))
+    # The probe: one bounded comparison. The model still keeps nothing: closed too small
+    # after PROBE_PASSAGES answered passages, then the wait starts again.
+    world.kept_rate = 0.0
+    day = 3 + sn.IDLE_NIGHTS_BEFORE_PROBE
+    assert _days(tmp_path, world, range(day, day + 1)) == [(3, "skipped", "gold_too_small")]
+    probe = comparisons(tmp_path)[-1]
+    assert (probe["reason"], probe["answered"], probe["kept"]) == ("gold_too_small", sn.PROBE_PASSAGES, 0)
+    assert world.real_calls - calls <= sn.PROBE_PASSAGES * PLAN.passage_calls
+    assert _days(tmp_path, world, range(day + 1, day + 2)) == [(0, "idle", "idle_gold_too_small")]
+    world.kept_rate, world.build = 0.6, "build-c"   # a new identity opens a comparison at once
+    _until_complete(tmp_path, world, day + 2)
+
+
+def test_a_model_that_writes_unusable_questions_recovers_without_a_person(tmp_path: Path) -> None:
+    """Bad nights, the wait, then a healthy model: the probe becomes a comparison that completes."""
+    world = World()
+    rehearsed(tmp_path, world)
+    world.kept_rate = 0.0
+    _days(tmp_path, world, range(1, 3 + sn.IDLE_NIGHTS_BEFORE_PROBE))
+    assert last(tmp_path)["reason"] == "idle_gold_too_small"
+    world.kept_rate = 0.6
+    day = 3 + sn.IDLE_NIGHTS_BEFORE_PROBE
+    assert run(tmp_path, world, job(day)) == 0
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("ran", "complete")
+    closed = comparisons(tmp_path)[-1]
+    assert (closed["state"], closed["reason"], closed["rows"]) == ("closed", "complete", PLAN.rows)
+    assert run(tmp_path, world, job(day + 1)) == 0
+    assert last(tmp_path)["reason"] == "idle_no_arm"
+
+
+def test_failed_generator_calls_never_count_toward_a_comparison_being_too_small(tmp_path: Path) -> None:
+    """Two thirds of the generator's calls fail (never three in a row): every passage fails,
+    so nothing is answered; nights end at the ceiling, no comparison is voided, and the same
+    comparison completes once the model is healthy."""
+    world = World()
+    rehearsed(tmp_path, world)
+    plan = sn.Plan(**{**PLAN.__dict__, "max_calls": 600})
+    world.gen_fail = {n for n in range(world.gen_calls + 1, world.gen_calls + 20_000)
+                      if (n - world.gen_calls) % 3}
+    for code, state, reason in _days(tmp_path, world, range(1, 6), plan):
+        assert (code, state, reason) == (0, "ran", "call_ceiling")
+        assert last(tmp_path)["answered"] == 0 and last(tmp_path)["rate"] is None
+    assert not comparisons(tmp_path)
+    assert last(tmp_path)["errors"]["model_error"] > 0
+    world.gen_fail = set()
+    _until_complete(tmp_path, world, 6, limit=6)
+    assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
+
+
+def test_three_failed_calls_in_a_row_end_the_night_across_the_two_runs(tmp_path: Path) -> None:
+    """The count of failed calls belongs to the night, not to one agent process: two failed
+    answers at the end of base-1 and one at the start of base-2 end it."""
+    world = World()
+    rehearsed(tmp_path, world)
+    world.asks, world.error_asks = 0, {PLAN.rows - 1, PLAN.rows, PLAN.rows + 1}
+    assert run(tmp_path, world, job(1)) == 0
+    assert (last(tmp_path)["reason"], last(tmp_path)["errors"]) == (
+        "endpoint_pressure", {"upstream_error": 3})
+    assert world.asks == PLAN.rows + 1
+    assert not comparisons(tmp_path)    # the comparison stays open
+
+
+def test_the_receipt_and_the_page_tell_ran_failed_skipped_and_idle_apart(tmp_path: Path) -> None:
+    world = World()
+    rehearsed(tmp_path, world)
+    _until_complete(tmp_path, world, 1)
+    for day in range(2, 6):
+        assert run(tmp_path, world, job(day)) == 0
+    receipt = json.loads(sn.receipt(tmp_path))
+    assert (receipt["state"], receipt["reason"]) == ("idle", "idle_no_arm")
+    assert {k: receipt[f"{k}_nights"] for k in sn.STATES} == {
+        "ran": 2, "failed": 0, "skipped": 0, "idle": 4}
+    world.model_down = True
+    assert run(tmp_path, world, job(6)) == 3
+    world.model_down, world.servable = False, False
+    assert run(tmp_path, world, job(7)) == 3
+    receipt = json.loads(sn.receipt(tmp_path))
+    assert {k: receipt[f"{k}_nights"] for k in sn.STATES} == {
+        "ran": 2, "failed": 1, "skipped": 1, "idle": 4}
+    page = sn.page(tmp_path)
+    for line in ("nights ran: 2", "nights failed: 1", "nights skipped: 1", "nights idle: 4"):
+        assert line + "\n" in page
 
 
 def test_an_upgrade_closes_the_open_comparison_void_and_rehearses_again(tmp_path: Path) -> None:
@@ -607,28 +822,281 @@ def test_the_night_has_no_golden_input_and_no_baseline_writer() -> None:
 
 # ---- the agent process's environment --------------------------------------------------------
 
-def test_the_agent_process_has_the_serving_integrations_off_and_reads_back_its_list() -> None:
+# Each serving integration the night switches off, in the form the serving pod carries it:
+# the switch and everything that depends on it.
+SERVING_SWITCHES = {
+    "feedback": {"FEEDBACK_ENABLED": "true", "FEEDBACK_URL": "http://rag-feedback:8080",
+                 "FEEDBACK_API_KEY": "k"},
+    "metrics": {"METRICS_ENABLED": "true"},
+    "trace_export": {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4318",
+                     "OTEL_EXPORTER_OTLP_HEADERS": "h"},
+    "console": {"UI_ENABLED": "true"},
+    "zos_reads": {"ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://rag-mcp-ftp:8081",
+                  "ZOWE_MCP_AUTH_TOKEN": "t", "ZOWE_MCP_PIPE_SECRET": "p", "ZOWE_MCP_DRY_RUN": "false"},
+    "tool_research": {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
+                      "TOOL_RESEARCH_MAX_STEPS": "4"},
+}
+SERVING_BASE = {"ANSWER_HIT_LIMIT": "24", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
+                "SITE_EVAL_ROWS": "200", "PATH": os.environ.get("PATH", "")}
+
+
+def _serving(*switches: str) -> dict[str, str]:
+    pod = dict(SERVING_BASE)
+    for name in switches:
+        pod.update(SERVING_SWITCHES[name])
+    if "tool_research" in switches and "zos_reads" in switches:
+        pod["TOOL_RESEARCH_TOOLS"] = "dataset_read,manuals_search"
+    return pod
+
+
+@pytest.mark.parametrize("switches", [(name,) for name in SERVING_SWITCHES] + [tuple(SERVING_SWITCHES)],
+                         ids=[*SERVING_SWITCHES, "all"])
+def test_every_serving_switch_on_leaves_no_trace_in_the_agent_process(
+        switches: tuple[str, ...]) -> None:
+    """Each integration on in the serving pod, alone and together: the serving settings load,
+    the agent process's environment carries the switch off and nothing of its family, and the
+    expected start-up list is the one of a pod without the integration."""
     from mainframe_rag.config import Settings
 
-    pod = {"FEEDBACK_ENABLED": "true", "FEEDBACK_URL": "http://rag-feedback:8080",
-           "FEEDBACK_API_KEY": "k", "METRICS_ENABLED": "true", "UI_ENABLED": "true",
-           "OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4318", "OTEL_EXPORTER_OTLP_HEADERS": "h",
-           "ANSWER_HIT_LIMIT": "24", "SITE_EVAL_ROWS": "200", "PATH": os.environ.get("PATH", "")}
+    pod = _serving(*switches)
+    with sn._environ(pod):
+        Settings()                                  # the serving configuration itself loads
     env = sn.child_env(pod)
-    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in env and "OTEL_EXPORTER_OTLP_HEADERS" not in env
     for name, value in sn.CHILD_SWITCHES.items():
         assert env[name] == value
+    assert not [k for k in env if k.startswith(sn.CHILD_FAMILIES) and k not in sn.CHILD_SWITCHES]
     expected = sn.expected_settings(pod)
-    assert "ANSWER_HIT_LIMIT=24" in expected
-    assert not any(s.startswith(("FEEDBACK_ENABLED", "METRICS_ENABLED", "UI_ENABLED",
-                                 "OTEL_EXPORTER")) for s in expected)
+    assert expected == sn.expected_settings(dict(SERVING_BASE))
+    assert "ANSWER_HIT_LIMIT=24" in expected and "RESEARCH_MODE_ENABLED=true" in expected
+    assert not [s for s in expected if s.startswith(sn.CHILD_FAMILIES)]
+
+
+def test_the_switch_families_name_settings_and_the_start_up_line_is_read_back() -> None:
+    from mainframe_rag.config import Settings
+
     names = {n.upper() for n in Settings.model_fields}
-    assert set(sn.CHILD_SWITCHES) <= names and set(sn.CHILD_UNSET) & names == {
-        "OTEL_EXPORTER_OTLP_ENDPOINT"}
+    assert set(sn.CHILD_SWITCHES) <= names
+    for family in sn.CHILD_FAMILIES:
+        assert any(n.startswith(family) for n in names), family
     assert sn.startup_settings(
         'x {"action":"settings_away_from_default","settings":["A=1","B"],"level":"INFO"}\n'
     ) == ("A=1", "B")
     assert sn.startup_settings("no line\n") is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"REQUEST_MAX_BODY_BYTES": "200", "REQUEST_BODY_BUDGET_BYTES": "100"},   # Settings refuses
+    {"SITE_EVAL_MAX_CALLS": "99"}, {"SITE_EVAL_MAX_CALLS": "0"}, {"SITE_EVAL_ROWS": "1e2"},
+    {"SITE_EVAL_WINDOW_MINUTES": "240.5"}, {"SITE_EVAL_PAUSE_S": "x"}, {"SITE_EVAL_PAUSE_S": "61"},
+])
+def test_a_configuration_that_does_not_load_ends_the_night_with_a_record_and_a_receipt(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: dict[str, str]) -> None:
+    root, receipt = tmp_path / "lab", tmp_path / "termination"
+    env = {"PATH": os.environ.get("PATH", ""), "SITE_EVAL_JOB": job(1), **bad}
+    assert sn._main(root, receipt, env) == 3
+    assert (last(root)["state"], last(root)["reason"]) == ("failed", "config_mismatch")
+    assert [r["kind"] for r in sn.read_lines(root / sn.LEDGER)[0]] == ["start", "night"]
+    got = json.loads(receipt.read_text())
+    assert (got["state"], got["reason"], got["failed_nights"]) == ("failed", "config_mismatch", 1)
+    out = capsys.readouterr()
+    for value in bad.values():
+        assert f"={value}" not in out.out + out.err and "REQUEST_BODY" not in out.out + out.err
+    before = (root / sn.LEDGER).read_bytes()
+    assert sn._main(root, receipt, env) == 3                 # run again: nothing changes
+    assert (root / sn.LEDGER).read_bytes() == before
+
+
+def test_the_smallest_call_ceiling_lets_a_rehearsal_finish_at_its_upper_bound() -> None:
+    """MIN_CALLS is the rehearsal's worst case (LLM_STREAM and selection on), so any ceiling
+    validate accepts can pass a rehearsal and generate a part; one below it never could."""
+    from types import SimpleNamespace
+
+    unit, passage = sn.call_bounds(SimpleNamespace(llm_stream=True, answer_select_enabled=True))
+    worst = sn.REHEARSAL_PASSAGES * passage + sn.REHEARSAL_ROWS * len(sn.RUNS) * unit
+    assert worst <= sn.MIN_CALLS < worst + 10
+    assert sn.PART_PASSAGES * passage <= sn.MIN_CALLS
+    plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True)
+    assert sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "100"}, plain).max_calls == 100
+    assert sn.plan_from_env({}, plain) == sn.Plan()
+    assert sn.plan_from_env({"SITE_EVAL_PAUSE_S": "1e-07"}, plain).pause_s == 1e-07
+    for raw in ("99", "20001", "-1", "1e3", "600.0"):
+        with pytest.raises(sn.PlanError):
+            sn.plan_from_env({"SITE_EVAL_MAX_CALLS": raw}, plain)
+
+
+@pytest.mark.parametrize(("listed", "raised"), [(None, sn.Unreachable), (False, sn.ModelNotListed)])
+def test_a_listing_that_lacks_the_model_is_not_an_unreachable_endpoint(
+        monkeypatch: pytest.MonkeyPatch, listed: bool | None, raised: type[Exception]) -> None:
+    from mainframe_rag.eval import gold_candidates as gc
+
+    monkeypatch.setattr(gc, "_endpoint_lists_model", lambda _settings: listed)
+    with pytest.raises(raised):
+        sn.SiteIdentity(object(), (), "r").read()
+
+
+def test_the_sample_order_is_the_same_prefix_for_any_count() -> None:
+    """A part is a slice of one sample order at its position, so the order must not depend on
+    how many passages are drawn."""
+    from mainframe_rag.eval import gold_candidates as gc
+    from tests.test_gold_candidates import ReaderDouble, _grid
+
+    ids = gc.scan_identities(ReaderDouble(_grid(per=30)), "c")  # type: ignore[arg-type]
+    whole = gc.stratified_sample(ids, count=len(ids), classes=["diagnostic"], seed=4)
+    assert len(whole) == len(ids)
+    for count in (1, 10, 37, 100):
+        assert gc.stratified_sample(ids, count=count, classes=["diagnostic"], seed=4) == whole[:count]
+
+
+# ---- the load envelope, with the real generator ------------------------------------------
+
+class ArrivalModel:
+    """The generator's model: records each call's arrival time and outcome on the shared clock,
+    takes GEN_CALL_S per call, and fails the calls `fail` selects (by call number)."""
+
+    GEN_CALL_S = 5.0
+
+    def __init__(self, world: World, fail: Any) -> None:
+        from tests.test_gold_candidates import ModelDouble
+
+        self.w = world
+        self.fail = fail
+        self.inner = ModelDouble()
+        self.n = 0
+        self.log: list[tuple[float, float, bool]] = []    # (arrival, seconds, failed)
+
+    def complete(self, system: str, user: str) -> str:
+        from mainframe_rag.eval import gold_candidates as gc
+
+        self.n += 1
+        failed = bool(self.fail(self.n))
+        self.log.append((self.w.clock.t, self.GEN_CALL_S, failed))
+        self.w.clock.t += self.GEN_CALL_S
+        if failed:
+            raise gc.ModelCallError("model call failed")
+        return str(self.inner.complete(system, user))
+
+
+class TimedAgents(FakeAgents):
+    """FakeAgents whose answers are logged with their arrival time, like the model's calls."""
+
+    def __init__(self, world: World, log: list[tuple[float, float, bool]]) -> None:
+        super().__init__(world)
+        self.log = log
+
+    def start(self, run: str) -> FakeAgent | None:
+        agent = super().start(run)
+        if agent is not None:
+            ask = agent.ask
+
+            def timed(row: dict[str, Any]) -> dict[str, Any]:
+                arrival = self.w.clock.t
+                answer = ask(row)
+                self.log.append((arrival, 12.0, answer.get("error") is not None))
+                return answer
+
+            agent.ask = timed  # type: ignore[method-assign]
+        return agent
+
+
+def _gen_settings() -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(qdrant_collection="c", llm_model_reasoning="m1",
+                           llm_reasoning_effort_simple="low", llm_base_url="",
+                           model_request_args=lambda: SimpleNamespace(effort_transport="body",
+                                                                      extra_body={}))
+
+
+def _real_generator_nights(root: Path, world: World, model: ArrivalModel, days: range,
+                           plan: sn.Plan) -> list[dict[str, Any]]:
+    """Nights with the real SiteGenerator (sampler, prompts, filters) over a reader double;
+    per night: its record, the calls in arrival order and the real model calls made."""
+    from tests.test_gold_candidates import ReaderDouble, _grid
+
+    client = ReaderDouble(_grid(per=400))
+    out = []
+    for day in days:
+        name = job(day)
+        world.clock.at_job(name)
+        answers: list[tuple[float, float, bool]] = []
+        start_gen, start_real = len(model.log), world.real_calls
+        code = sn.Night(root=root, job=name, plan=plan, identity=FakeIdentity(world),
+                        generator=sn.SiteGenerator(_gen_settings(), per_call=1, client=client,
+                                                   model=model),
+                        agents=TimedAgents(world, answers), now=world.clock.now,
+                        sleep=world.clock.sleep).run()
+        calls = sorted(model.log[start_gen:] + answers)
+        out.append({"code": code, "record": last(root), "calls": calls,
+                    "real": len(model.log) - start_gen + world.real_calls - start_real})
+    return out
+
+
+def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
+    calls = night["calls"]
+    for (arrival, seconds, _), (following, _, _) in itertools.pairwise(calls):
+        assert following >= arrival + seconds + plan.pause_s - 1e-9      # one at a time, the pause
+    assert night["real"] <= plan.max_calls                                # counted before it is made
+    assert night["record"]["calls"] <= plan.max_calls
+    in_row = 0
+    for _, _, failed in calls:
+        in_row = in_row + 1 if failed else 0
+        assert in_row <= sn.PRESSURE_STOP
+
+
+@pytest.mark.parametrize("fails", ["a third", "two thirds"])
+def test_generation_obeys_the_load_envelope_at_the_defaults(tmp_path: Path, fails: str) -> None:
+    """At the default plan, the real generator under a model that fails a third (every third
+    call) or two thirds (two of every three) of its calls: one call at a time, the pause after
+    every call, the night within its ceiling, failed calls never counted toward a comparison
+    being too small, and the same comparison completes once the model is healthy."""
+    plan = sn.Plan()
+    world = World()
+    state = {"failing": False}
+
+    def fail(n: int) -> bool:
+        if not state["failing"]:
+            return False
+        return n % 3 == 0 if fails == "a third" else n % 3 != 0
+
+    model = ArrivalModel(world, fail)
+    [rehearsal] = _real_generator_nights(tmp_path, world, model, range(1), plan)
+    assert rehearsal["record"]["reason"] == "rehearsed"
+    state["failing"] = True
+    degraded = _real_generator_nights(tmp_path, world, model, range(1, 5), plan)
+    assert any(failed for _, _, failed in degraded[0]["calls"])
+    for night in degraded:
+        _assert_envelope(night, plan)
+        assert night["code"] == 0 and night["record"]["state"] in ("ran", "idle")
+    assert not [c for c in comparisons(tmp_path) if c["reason"] == "gold_too_small"]
+    if fails == "two thirds":   # every passage has a failed call: nothing is answered
+        assert all(n["record"].get("answered") == 0 for n in degraded)
+    state["failing"] = False
+    healthy = _real_generator_nights(tmp_path, world, model, range(5, 12), plan)
+    for night in healthy:
+        _assert_envelope(night, plan)
+    assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
+    assert any(n["record"]["reason"] == "complete" for n in degraded + healthy)
+
+
+def test_three_failed_generator_calls_in_a_row_end_the_night_and_leave_the_comparison_open(
+        tmp_path: Path) -> None:
+    plan = sn.Plan()
+    world = World()
+    state = {"from": 10**9}
+    model = ArrivalModel(world, lambda n: state["from"] <= n < state["from"] + sn.PRESSURE_STOP)
+    _real_generator_nights(tmp_path, world, model, range(1), plan)
+    state["from"] = model.n + 25
+    [night] = _real_generator_nights(tmp_path, world, model, range(1, 2), plan)
+    _assert_envelope(night, plan)
+    assert (night["code"], night["record"]["state"], night["record"]["reason"]) == (
+        0, "ran", "endpoint_pressure")
+    assert model.n == state["from"] + sn.PRESSURE_STOP - 1       # no call after the third
+    assert night["record"]["errors"] == {"model_error": sn.PRESSURE_STOP}
+    assert not comparisons(tmp_path)
+    settled = [r for r in sn.read_lines(tmp_path / sn.LEDGER)[0] if r.get("kind") == "settled"]
+    assert settled and settled[-1]["calls"] >= sn.PRESSURE_STOP
+    healthy = _real_generator_nights(tmp_path, world, model, range(2, 9), plan)
+    assert any(n["record"]["reason"] == "complete" for n in healthy)
 
 
 def test_the_answer_fields_join_packed_excerpts_to_gold_chunks_by_index() -> None:
@@ -761,15 +1229,16 @@ def test_the_site_generator_asks_one_slice_of_one_sample_list_per_part() -> None
     model = ModelDouble()
     generator = sn.SiteGenerator(settings, per_call=1, client=ReaderDouble(_grid(per=6)), model=model)
     seen: set[str] = set()
-    first = generator.part(seed=1, index=0, size=4, total=12, want=None, seen=seen)
-    second = generator.part(seed=1, index=1, size=4, total=12, want=None, seen=seen)
+    gate = sn.CallGate(0.0, lambda _s: None)
+    first = generator.part(seed=1, start=0, size=4, want=None, seen=seen, gate=gate)
+    second = generator.part(seed=1, start=4, size=4, want=None, seen=seen, gate=gate)
     assert (first.sampled, second.sampled) == (4, 4) and first.calls == 8
     assert not {r["id"] for r in first.rows} & {r["id"] for r in second.rows}
     again = sn.SiteGenerator(settings, per_call=1, client=ReaderDouble(_grid(per=6)), model=ModelDouble())
-    assert [r["id"] for r in again.part(seed=1, index=0, size=4, total=12, want=None,
-                                        seen=set()).rows] == [r["id"] for r in first.rows]
+    assert [r["id"] for r in again.part(seed=1, start=0, size=4, want=None, seen=set(),
+                                        gate=gate).rows] == [r["id"] for r in first.rows]
     rehearsal = sn.SiteGenerator(settings, per_call=2, client=ReaderDouble(_grid(per=6)), model=ModelDouble())
-    small = rehearsal.part(seed=0, index=0, size=20, total=20, want=2, seen=set())
+    small = rehearsal.part(seed=0, start=0, size=20, want=2, seen=set(), gate=gate)
     assert len(small.rows) == 2 and small.sampled == 2 and small.calls == 8
     assert small.manifest["counts"]["sampled"] == 2
 
@@ -791,7 +1260,8 @@ def test_the_site_generator_maps_a_store_failure_and_a_refusal_and_lets_a_bug_th
         def scroll(self, *args: Any, **kwargs: Any) -> Any:
             raise AttributeError
 
-    kwargs: dict[str, Any] = {"seed": 1, "index": 0, "size": 2, "total": 4, "want": None, "seen": set()}
+    kwargs: dict[str, Any] = {"seed": 1, "start": 0, "size": 2, "want": None, "seen": set(),
+                              "gate": sn.CallGate(0.0, lambda _s: None)}
     with pytest.raises(sn.Unreachable):
         sn.SiteGenerator(settings, 1, client=Down([]), model=ModelDouble()).part(**kwargs)
     with pytest.raises(sn.CorpusRefused):   # an empty collection: the generator's own refusal
@@ -816,8 +1286,9 @@ def test_the_command_runs_a_night_prints_its_page_and_writes_its_receipt(
     assert out.out.startswith(sn.PAGE_HEAD) and CANARY not in out.out + out.err
     written = json.loads(receipt.read_text())
     assert (written["night"], written["state"], written["reason"]) == (job(0), "ran", "rehearsed")
-    monkeypatch.setenv("SITE_EVAL_ROWS", "7")   # outside its range: the default, never the value
-    assert sn.plan_from_env(dict(os.environ), SimpleSettings()).rows == 200
+    monkeypatch.setenv("SITE_EVAL_ROWS", "7")   # outside its range: refused, never a default
+    with pytest.raises(sn.PlanError):
+        sn.plan_from_env(dict(os.environ), SimpleSettings())
 
 
 class SimpleSettings:

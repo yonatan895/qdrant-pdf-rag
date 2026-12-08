@@ -170,7 +170,9 @@ feedback:
 # the 1Gi claim rag-site-eval (docs/deploy.md). Each night the job runs the agent
 # image under the agent's own environment and measures it at the site; it never
 # calls the serving agent. Turning it off removes the CronJob and KEEPS the claim.
-# The load values below are as built and await the maintainer's decision.
+# The load defaults below (start, window, calls, pause) are the maintainer's
+# (2026-12-08); the 100 floor of maxCalls and the row count are as built and
+# await his decision.
 siteEval:
   enabled: false
   # Daily start, HH:MM on the cluster's CronJob clock (UTC unless the cluster says otherwise).

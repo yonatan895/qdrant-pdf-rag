@@ -311,7 +311,7 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # values.schema.json (operator_keys.py --check compares them).
 SITE_EVAL_INTEGER_FIELDS = {
     "SITE_EVAL_WINDOW_MINUTES": ("windowMinutes", 30, 720),
-    "SITE_EVAL_MAX_CALLS": ("maxCalls", 0, 20000),
+    "SITE_EVAL_MAX_CALLS": ("maxCalls", 100, 20000),
     "SITE_EVAL_ROWS": ("rows", 48, 400),
 }
 SITE_EVAL_SECONDS_FIELDS = {

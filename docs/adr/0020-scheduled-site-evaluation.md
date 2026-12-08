@@ -2,8 +2,13 @@
 
 - **Status:** Proposed. The maintainer decided on 2026-12-08 that the product may run
   scheduled evaluation at a site on its own and recommend key values there. This record
-  states how. No other item of it is the maintainer's decision: every decision below is
-  as built in this change and awaits the maintainer's decision, or is marked not built.
+  states how. On the same day he decided four points, marked *decided by the maintainer,
+  2026-12-08* below: unreviewed generated questions may be asked and scored through the
+  run's own reader, for ranking only (decision 8); such a result is used only as a
+  candidate recommendation for a site key he applies by hand (decisions 6 and 8); he
+  reviews the sealed check set at his next visit, 20 to 30 rows (decision 10); and the
+  load defaults (decision 11). Every other decision below is as built in this change and
+  awaits the maintainer's decision, or is marked not built.
   Accepting it enables nothing: the evaluation is off by default and one operator key
   turns it on.
 - **Context:** quality, effort and budget are decided on the site pod against the site's
@@ -17,8 +22,11 @@
   1. **One scheduled batch pod** *(built)*. With `SITE_EVAL_ENABLED` the chart renders
      one CronJob and one claim, both named `rag-site-eval`. The pod runs the agent image
      with the agent Deployment's environment (one shared template, so there is one env
-     list), the read-only Qdrant key and no API token. Off renders nothing. The deploy
-     starts no run.
+     list) and no API token. Of that list's Secret references it keeps only an allow-list:
+     the read-only Qdrant key and the gateway's three model keys, the ones its own agent
+     process calls with. No integration credential (feedback, z/OS bridge, Pipe secret,
+     trace export) reaches the pod, and a reference added to the shared list later is left
+     out until it is named. Off renders nothing. The deploy starts no run.
   2. **A night is a Job** *(built)*. Its key is the Job's name, read from the pod's own
      `job-name` label. A Job the CronJob created is named after its scheduled minute
      (`rag-site-eval-<minutes since the Unix epoch>`); any other name is a Job started by
@@ -35,25 +43,38 @@
      agent process on its loopback interface with the serving environment and asks it.
      It never sends a request to the serving agent and no request field is added for it.
      Feedback, metrics, trace export, the console, z/OS reads and tool research are off in
-     that process, and its own start-up list of settings away from default must equal the
-     expected list. *Not built:* a process per arm with that arm's operator keys.
+     that process: one function sets each switch off and removes every other variable of
+     its family (a tool list, an endpoint, a key), and the expected start-up list is read
+     from that same environment, so a site with any of them on still runs its nights.
+     Research mode stays as served (it adds model calls only to a request that asks for
+     it). The process's own start-up list must equal the expected list; a configuration
+     that does not load ends the night `failed` / `config_mismatch` with its record.
+     *Not built:* a process per arm with that arm's operator keys.
   5. **Read-only** *(built)*. It reads the published corpus and calls the model
      endpoints. It writes only to its own claim. It changes no key, collection, alias or
      deployment.
-  6. **It recommends; a person applies** *(not built)*. A recommendation will name
-     operator keys and values and the evidence for them. No code path applies one.
+  6. **It recommends; a person applies** *(decided by the maintainer, 2026-12-08; not
+     built)*. A result is used only as a candidate recommendation for a site key, which
+     the maintainer applies by hand. A recommendation will name operator keys and values
+     and the evidence for them. No code path applies one.
   7. **Gold** *(as built in this change; awaits the maintainer's decision)*. Questions are
      generated in the gap by the reasoning model from stored passages, through the
      functions of [docs/eval.md](../eval.md#71-generated-gold-candidates) section 7.1, in
      small parts until the row count is reached. One batch serves one comparison and is
      not read for another. The row count of a comparison is fixed before its first
-     answer.
-  8. **What unreviewed generated questions support** *(as built in this change; awaits
-     the maintainer's decision)*. The run's own reader asks and scores them, to compare
-     runs on the same rows: whether the answer cites the passage the question was written
-     from, with structural guards. They support no absolute rate, no release default, no
-     comparison between models or sites, and no claim about questions that should be
-     declined. Every golden reader's refusal of unreviewed generated rows is unchanged.
+     answer. A comparison is too small (`gold_too_small`, void) only when the passages
+     the model answered reach 12 per planned row with too few usable rows, or the sample
+     order runs out; a passage whose call failed is not answered and never counts. At 12
+     per row a 200-row comparison completes at a usable-question rate of 0.10 (2,400
+     passages, 240 expected rows).
+  8. **What unreviewed generated questions support** *(decided by the maintainer,
+     2026-12-08)*. The nightly run may ask and score generated questions that nobody has
+     reviewed, through a reader of its own, for ranking only: to compare runs on the same
+     rows, whether the answer cites the passage the question was written from, with
+     structural guards. Such a result is used only as a candidate recommendation for a site
+     key that the maintainer applies by hand, never as a pass rate, a release default, or a
+     comparison between models or sites. It supports no claim about questions that should
+     be declined. Every golden reader's refusal of unreviewed generated rows is unchanged.
   9. **A comparison** *(as built in this change; awaits the maintainer's decision)*. One
      batch of rows under one identity: release, corpus build, reasoning model id, serving
      settings away from default, row count. A changed identity closes the open comparison
@@ -64,19 +85,33 @@
      threshold a recommendation needs (the paired interval of `eval.statistics` clear of
      zero against both baseline runs, an exact one-sided sign test at or below 0.05, at
      least 10 rows that differ, no guard worse against either run).
-  10. **Confirmed needs a named reviewer** *(not built)*. A sealed check set, generated
-      once and reviewed by a named person through the existing spot-check commands, will
-      confirm an arm that already won on a fresh batch. Every read is a recorded use, and
+  10. **Confirmed needs a named reviewer** *(the reviewer decided by the maintainer,
+      2026-12-08: he reviews the sealed check set, 20 to 30 rows, at his next visit; not
+      built)*. A sealed check set, generated once and reviewed by the named person through
+      the existing spot-check commands, will confirm an arm that already won on a fresh
+      batch. Every read is a recorded use, and
       after the registered number of uses the set is spent. Without a reviewed set no
       recommendation is labelled *confirmed*.
-  11. **Load** *(as built in this change; awaits the maintainer's decision)*. One model
-      call at a time, a pause after each, a nightly call ceiling counted as an upper bound
-      per unit before it is asked, a time window, and an end to the night after three
-      consecutive failed calls. No call is retried. The five numbers are operator keys
-      with the defaults in [docs/deploy.md](../deploy.md#scheduled-site-evaluation).
+  11. **Load** *(the defaults decided by the maintainer, 2026-12-08)*. Each a site key:
+      one model call at a time, a 2-second pause after each, 600 model calls a night, a
+      4-hour window from 01:30 on the cluster clock, and an end to the night after three
+      failed calls in a row. Question generation and asking pass the same gate: every call
+      of either step is paused after, counted against the ceiling as an upper bound before
+      it is made, and counted toward the three in a row, whatever step they fall in. No
+      call is retried. Keys and ranges:
+      [docs/deploy.md](../deploy.md#scheduled-site-evaluation). *As built in this change;
+      awaits the maintainer's decision:* the ceiling's smallest accepted value, 100, the
+      rehearsal's upper bound with streaming and selection on (96), so that every accepted
+      ceiling can make progress. At these defaults a 200-row comparison takes 4 nights
+      after the rehearsal at a usable-question rate of 0.5, 5 at 0.25 and 9 at 0.10, while
+      a call takes less than about 22 seconds (above that the window ends the night first).
   12. **Records** *(as built in this change; awaits the maintainer's decision)*. Every
-      night ends with one terminal record (ran, failed or skipped, with a reason from a
-      closed list). Unit rows, ledger, page and receipt are built from an allow-list of
+      night ends with one terminal record (ran, failed, skipped or idle, with a reason from
+      a closed list). `idle` is a night with nothing to do that spends no call (its plan is
+      finished, or it waits under decision 15) and exits 0; it is never counted as failed.
+      A model listing that was read and does not name the reasoning model is its own reason,
+      `model_not_listed`, apart from `model_unreachable`. The receipt and the page count
+      ran, failed, skipped and idle nights apart, one line each. Unit rows, ledger, page and receipt are built from an allow-list of
       numbers, identifiers, digests and closed words. Question text exists only in the
       generated-question files on the claim (mode 0600). No answer, excerpt or prompt
       text is stored anywhere. The page goes to the pod's log and the receipt to its
@@ -89,6 +124,14 @@
       while the operator is present and can never spend a night.
   14. **Usage record** *(not built)*. A per-night snapshot of the serving agents'
       `/metrics` is a later concern.
+  15. **Waiting is left without a person** *(as built in this change; awaits the
+      maintainer's decision)*. After two comparisons in a row under one identity end too
+      small, nights wait `idle` / `idle_gold_too_small` and make no call. After six such
+      nights, the next night opens one probe comparison: if 20 answered passages keep no
+      usable row it closes too small again (40 counted calls for those passages at the defaults) and
+      the wait starts over; otherwise it runs on as an ordinary comparison. A model fault
+      never starts the wait: failed calls do not count toward a comparison being too small
+      (decision 7).
 - **Consequences:**
   - A second reader of the corpus exists while a night runs. Data disposal refuses while
     the CronJob exists or an evaluation pod has not ended
