@@ -42,6 +42,9 @@ def bundle_dir(tmp_path):
     subprocess.run(["git", "config", "user.name", "Test"], cwd=src_repo, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=src_repo, check=True)
     copy_task_tools(src_repo)
+    # A release checkout carries the release reader its own guard asks (common.sh release_fact).
+    (src_repo / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "scripts" / "airgap" / "release_facts.py", src_repo / "scripts" / "airgap" / "release_facts.py")
     (src_repo / "Taskfile.yml").write_text("version: '3'\ntasks:\n  probe:\n    cmds: ['printf offline-task-ok']\n")
     (src_repo / "README.md").write_text("Hello")
     (src_repo / "airgap.env.example").write_text("INTERNAL_REGISTRY=example\n")

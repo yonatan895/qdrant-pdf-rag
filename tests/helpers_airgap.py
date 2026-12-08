@@ -103,7 +103,9 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     if "common.sh" in scripts:
         # resolve_observability evaluates the values mapper's decisions;
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
-        scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py", "tunables.py"]
+        # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
+        scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
+                   "tunables.py", "release_facts.py"]
     if "pack.sh" in scripts:
         scripts = [*scripts, "reference_docs.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):

@@ -41,36 +41,39 @@ esac
 # allow-list proxy, ADR-0007) are packed only once their digests are recorded.
 # Workspace upgrades retain old archives, so only the current signed inventory
 # selects them; every selected member is verified below.
+# The list is read once, here. A list the reader refuses stops a dry-run now and
+# a real run after the signature check below, so a tampered list still reads as
+# a failed signature.
 OAUTH_TAR=""
-if [ -f "$ARTDIR/SHA256SUMS" ]; then
-    if awk '$2 == "oauth-proxy-image.tar" { found=1 } END { exit !found }' "$ARTDIR/SHA256SUMS"; then
-        OAUTH_TAR="oauth-proxy-image.tar"
-    fi
-elif [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -f "$ARTDIR/oauth-proxy-image.tar" ]; then
-    OAUTH_TAR="oauth-proxy-image.tar"
-fi
 OPENWEBUI_TAR=""
-if [ -f "$ARTDIR/SHA256SUMS" ]; then
-    if awk '$2 == "openwebui-image.tar" { found=1 } END { exit !found }' "$ARTDIR/SHA256SUMS"; then
-        OPENWEBUI_TAR="openwebui-image.tar"
-    fi
-elif [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -f "$ARTDIR/openwebui-image.tar" ]; then
-    OPENWEBUI_TAR="openwebui-image.tar"
-fi
 OPENWEBUI_PROXY_TAR=""
+SUMS_REFUSED=0
+LISTED_MEMBERS=" "
 if [ -f "$ARTDIR/SHA256SUMS" ]; then
-    if awk '$2 == "openwebui-proxy-image.tar" { found=1 } END { exit !found }' "$ARTDIR/SHA256SUMS"; then
-        OPENWEBUI_PROXY_TAR="openwebui-proxy-image.tar"
-    fi
-elif [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -f "$ARTDIR/openwebui-proxy-image.tar" ]; then
-    OPENWEBUI_PROXY_TAR="openwebui-proxy-image.tar"
+    _listed=$(release_fact names "$ARTDIR/SHA256SUMS") || SUMS_REFUSED=1
+    for member in $_listed; do
+        LISTED_MEMBERS="$LISTED_MEMBERS$member "
+        case "$member" in
+            oauth-proxy-image.tar) OAUTH_TAR=$member ;;
+            openwebui-image.tar) OPENWEBUI_TAR=$member ;;
+            openwebui-proxy-image.tar) OPENWEBUI_PROXY_TAR=$member ;;
+        esac
+    done
+elif [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
+    [ ! -f "$ARTDIR/oauth-proxy-image.tar" ] || OAUTH_TAR="oauth-proxy-image.tar"
+    [ ! -f "$ARTDIR/openwebui-image.tar" ] || OPENWEBUI_TAR="openwebui-image.tar"
+    [ ! -f "$ARTDIR/openwebui-proxy-image.tar" ] || OPENWEBUI_PROXY_TAR="openwebui-proxy-image.tar"
 fi
+refuse_sums() {
+    die "SHA256SUMS is not the checksum list this release writes (each line: 64 lowercase hex characters, two spaces, one member name; each member once) — do not trust this bundle; nothing was pushed"
+}
 LOADED_COUNT=5
 [ -n "$OAUTH_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_PROXY_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
+    [ "$SUMS_REFUSED" = 0 ] || refuse_sums
     echo "==> [dryrun] Member checksum verification skipped"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/qdrant-image.tar docker://$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/openobserve-image.tar docker://$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2"
@@ -101,13 +104,14 @@ done
 check_trusted_pub "$ARTDIR"
 (cd "$ARTDIR" && openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SHA256SUMS >/dev/null) \
     || die "SHA256SUMS signature verification failed — do not trust this bundle"
+[ "$SUMS_REFUSED" = 0 ] || refuse_sums
 (cd "$ARTDIR" && sha256sum -c SHA256SUMS)
 
-image_format=$(awk -F': ' '$1 == "image_format" {print $2}' "$ARTDIR/MANIFEST.txt")
+image_format=$(release_fact fact "$ARTDIR/MANIFEST.txt" image_format) || image_format=""
 [ "$image_format" = oci-archive ] || \
     die "bundle image format is not oci-archive (a docker-archive bundle from an older release, or an unknown format) — load an older approved release with that release's own bootstrap.sh and load.sh in a separate workspace; nothing was pushed"
 
-packed_sha=$(awk '/^sha: /{print $2}' "$ARTDIR/MANIFEST.txt")
+packed_sha=$(release_fact fact "$ARTDIR/MANIFEST.txt" sha) || packed_sha=""
 [ "$IMAGE_SHA" = "$packed_sha" ] || \
     die "IMAGE_SHA=$IMAGE_SHA does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
 # Loading B images with A scripts checked out must fail before any push.
@@ -119,7 +123,10 @@ check_gap_release_stage "$ARTDIR/MANIFEST.txt"
 # Task is a signed host artifact, never an image to push. Require its members
 # even if a malformed, signed checksum list omitted them.
 for member in task_linux_amd64.tar.gz task-pin.txt task-LICENSE; do
-    awk -v member="$member" '$2 == member { n++ } END { exit n != 1 }' "$ARTDIR/SHA256SUMS" || die "Task member missing from SHA256SUMS: $member"
+    case "$LISTED_MEMBERS" in
+        *" $member "*) ;;
+        *) die "Task member missing from SHA256SUMS: $member" ;;
+    esac
 done
 cmp -s "$ARTDIR/task-pin.txt" "$REPO_ROOT/scripts/tools/task-pin.txt" || die "bundled Task pin differs from approved workspace"
 . "$REPO_ROOT/scripts/tools/task-artifact.sh"
@@ -140,7 +147,7 @@ check_image_digest() {
     _tar=$1
     _key=$2
     _raw="$VERIFY_TMP/$_tar.manifest"
-    _expected=$(awk -F': ' -v k="$_key" '$1 == k {print $2}' "$ARTDIR/MANIFEST.txt")
+    _expected=$(release_fact fact "$ARTDIR/MANIFEST.txt" "$_key") || _expected=""
     [ -n "$_expected" ] || die "MANIFEST.txt has no $_key entry"
     _actual=$(archive_manifest "$ARTDIR/$_tar" "$_raw")
     [ "$_actual" = "$_expected" ] || \
@@ -148,7 +155,7 @@ check_image_digest() {
     # The config digest is what deploy/ingest later verify the registry against:
     # it must be present and be this archive's image config.
     _cfgkey="${_key%_digest}_config_digest"
-    _cfg=$(awk -F': ' -v k="$_cfgkey" '$1 == k {print $2}' "$ARTDIR/MANIFEST.txt")
+    _cfg=$(release_fact fact "$ARTDIR/MANIFEST.txt" "$_cfgkey") || _cfg=""
     [ -n "$_cfg" ] || die "MANIFEST.txt has no $_cfgkey entry — repack the bundle with this release's pack.sh"
     [ "$(archive_config_digest "$_raw")" = "$_cfg" ] || \
         die "$_tar image config does not match MANIFEST $_cfgkey — wrong image bytes"
@@ -227,7 +234,7 @@ verify_registry_image() {
     _vtar=$1
     _vdst=$2
     _vkey=$3
-    _vexpected=$(awk -F': ' -v k="$_vkey" '$1 == k {print $2}' "$ARTDIR/MANIFEST.txt")
+    _vexpected=$(release_fact fact "$ARTDIR/MANIFEST.txt" "$_vkey") || _vexpected=""
     # shellcheck disable=SC2046
     skopeo inspect --raw $(inspect_args) "docker://$_vdst" > "$VERIFY_TMP/registry.raw" || \
         die "cannot read back registry image $_vdst after the push — it is not verified; fix registry access and rerun"

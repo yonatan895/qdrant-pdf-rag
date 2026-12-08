@@ -33,9 +33,15 @@ APPROVERS = ['@first.approver', '@second_approver-2']
 GAP_GATES = {'.gitlab-ci.yml', '.gitlab/CODEOWNERS', 'scripts/check_junit_clean.py', 'scripts/gate_l1.py',
              'scripts/tools/devkit-pin.txt', 'scripts/airgap/pack.sh', 'scripts/devkit/pack.sh',
              'scripts/gap_codeowners.py',
+             # The named witnesses the agent-probes gate requires live in this file.
+             'scripts/acceptance_evidence.py',
              # Every code-owner file GitLab reads first: adding one needs the
              # approver even if the hygiene step were neutralised.
              'CODEOWNERS', 'docs/CODEOWNERS'}
+# The one path under gap/ with a code owner: the dated records, release records among them.
+RECORDS = 'gap/records/'
+# A script no list protects: the example of a group-only change.
+UNPROTECTED_SCRIPT = 'scripts/check_live.py'
 # ADR-0009 section 6, written out: the entry points that pack, sign or verify a
 # release or kit. Every file they run or read by name is protected.
 SIGNING_ENTRY_POINTS = {'scripts/airgap/pack.sh', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/load.sh',
@@ -97,9 +103,10 @@ def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_sig
     dirs, names = closure.import_paths(ROOT, SIGNING_ENTRY_POINTS)
     guards = {f'{d}/{n}{form}' for d in dirs for n in names for form in ('.py', '/')} - signing
     assert set(codeowners.protected_paths()) == {*VERIFICATION_INPUTS, 'taskfiles/*.yml', *workflows, *GAP_GATES,
-                                                 *signing, *guards}
+                                                 RECORDS, *signing, *guards}
     assert set(UNIT_INPUTS) <= set(codeowners.protected_paths())
-    assert not any(p.startswith('gap/') for p in codeowners.protected_paths())
+    # Under gap/ the records are the only protected path: the rest of the site layer has no owner.
+    assert [p for p in codeowners.protected_paths() if p.startswith('gap/')] == [RECORDS]
 
 
 def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_tracks_the_scripts():
@@ -131,7 +138,8 @@ def test_the_import_guards_track_where_the_signing_closure_imports_repository_mo
 def test_every_path_the_verifier_binds_is_protected_and_every_named_path_exists():
     bound = verification_inputs(ROOT)  # the real function acceptance hashes
     assert bound and all(any(gitlab_glob(p, path) for p in codeowners.protected_paths()) for path in bound)
-    absent = {codeowners.TARGET, *codeowners.SHADOWING, *codeowners.import_guards()}
+    # Not upstream files: the fork's own code-owner file and records directory, and the guards.
+    absent = {codeowners.TARGET, *codeowners.SHADOWING, *codeowners.import_guards(), RECORDS}
     named = [p for p in codeowners.protected_paths() if '*' not in p and p not in absent]
     assert [p for p in named if not (ROOT / p).is_file()] == []
     # Upstream tracks no code-owner file at all.
@@ -480,11 +488,48 @@ def test_a_module_shadowing_a_signer_import_needs_the_named_approver(tmp_path, p
     # The generated file the protected check holds equal
     # to the generator makes such a group-only change need a named approver.
     root = fork(tmp_path)
-    assert not needs_approver(root, 'scripts/acceptance_evidence.py')  # the evaluator is not vacuous
+    assert not needs_approver(root, UNPROTECTED_SCRIPT)  # the evaluator is not vacuous
     tracked(root, path)
     commit(root)
     assert hygiene_step(root).returncode == 0
     assert needs_approver(root, path)
+
+def code_owners(root: Path, path: str) -> dict[str, set[str]]:
+    """The owners GitLab 17.0 requires for one changed path, by section of the committed file: an
+    entry names the path, a one-level glob of it, or a parent directory; a section without a
+    matching entry requires nobody."""
+    text = (root / codeowners.TARGET).read_text()
+    found: dict[str, set[str]] = {}
+    for section in ('[Gap maintainers]', '[Protected list]'):
+        for line in entries(text, section):
+            entry, *owners = line.split(' ')
+            if (entry.endswith('/') and f'/{path}'.startswith(entry)) or gitlab_glob(entry, path):
+                found[section] = set(owners)  # GitLab takes the last matching entry of a section
+    return found
+
+
+def test_a_release_record_needs_the_named_approver_and_the_rest_of_gap_keeps_no_owner(tmp_path):
+    # The release record is the evidence that a release was rehearsed. A merge request that touches
+    # only a record is owned by the named approver alone; gap/config/ and every other path under
+    # gap/ keep no code owner, as before.
+    root = fork(tmp_path)
+    approver = {'[Protected list]': {APPROVERS[0]}}
+    for record in ('gap/records/x.md', 'gap/records/2026-12-08-gap-release-1.md', 'gap/records/keys/gap.pub'):
+        assert code_owners(root, record) == approver, record
+    for unowned in ('gap/config/airgap.env', 'gap/config/x.md', 'gap/README.md', 'gap/patches.md',
+                    'gap/records', 'gap/recordsx/x.md', 'gap/runbooks/records/x.md'):
+        assert code_owners(root, unowned) == {}, unowned
+    # The evaluator is not vacuous: group-owned and protected paths outside gap/.
+    assert code_owners(root, 'docs/adr/x.md') == {'[Gap maintainers]': {GROUP}}
+    assert code_owners(root, '.gitlab-ci.yml') == {'[Gap maintainers]': {GROUP}, **approver}
+    assert code_owners(root, 'scripts/acceptance_evidence.py') == {'[Gap maintainers]': {GROUP}, **approver}
+    assert code_owners(root, UNPROTECTED_SCRIPT) == {'[Gap maintainers]': {GROUP}}
+    # The path is generated, and a record added in the fork leaves the generated file current.
+    assert f'/{RECORDS} {APPROVERS[0]}' in entries((root / codeowners.TARGET).read_text(), '[Protected list]')
+    tracked(root, 'gap/records/x.md')
+    commit(root)
+    assert hygiene_step(root).returncode == 0
+
 
 def test_a_root_codeowners_with_a_root_module_shadowing_the_stdlib_fails_the_step(tmp_path):
     # An MR adds only new top-level names, which no entry
@@ -503,13 +548,15 @@ def test_a_root_codeowners_with_a_root_module_shadowing_the_stdlib_fails_the_ste
 
 def test_docs_codeowners_with_edited_group_owned_scripts_fails_the_step(tmp_path):
     # docs/CODEOWNERS plus the payload appended to every unprotected script under
-    # scripts/ (acceptance_evidence.py and the rest).
+    # scripts/ (check_live.py and the rest).
     root = fork(tmp_path)
     protected = set(codeowners.protected_paths())
     edited = [p for p in sorted((root / 'scripts').rglob('*.py'))
               if str(p.relative_to(root)) not in protected]
     # scripts/__init__.py is protected: license_inventory.py may import it.
-    assert root / 'scripts/acceptance_evidence.py' in edited and root / 'scripts/__init__.py' not in edited
+    assert root / UNPROTECTED_SCRIPT in edited and root / 'scripts/__init__.py' not in edited
+    # The witness names of the agent-probes gate are not among the files a group-only change edits.
+    assert root / 'scripts/acceptance_evidence.py' not in edited
     for path in edited:
         path.write_text(path.read_text() + '\n' + SHIM)
     (root / 'docs/CODEOWNERS').write_text('* @attacker\n')

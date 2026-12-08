@@ -936,7 +936,8 @@ Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. 
 (`ZOS_READ_PIPE_SECRET`, key `pipe-secret`, at least 32 characters of `A-Z a-z 0-9 _ -` with no
 newline, e.g. `openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`)
 holds the docs Pipe's secret, which validate and deploy require whenever reads are on: the agent
-reads z/OS only for requests that carry it. Validate and deploy
+makes the ordinary Docs read only for requests that carry it (a read made in tool-directed
+research is admitted by that mode's own secret, §4.4.5). Validate and deploy
 refuse unless every Open WebUI sign-in and admin role is in
 `ZOS_READ_APPROVED_ROLES`. They also refuse with `AGENT_ROUTE=true`,
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
@@ -946,18 +947,25 @@ they need a release whose docs Pipe carries the audit tag. The procedure, the pr
 
 ### 4.4.5 Tool-directed research (optional, default off, ADR-0017)
 
-Two operator keys add one Docs-chat entry whose answers may read from the listed
+Operator keys add one Docs-chat entry whose answers may read from the listed
 tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, which needs
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals, and
-`manuals_search`, the agent's own search of the manuals, which needs z/OS
-reads on as well. Validate and deploy refuse a tool without the mode, a name
-outside the catalogue, any tool without z/OS reads (the Pipe's secret and audit
-tag are the z/OS read's), and a selection the
-agent would not start with. Unset, nothing changes. The
-entry's listing rule, the checks after switching on, the model grant and the
-switch-off are in [deploy: tool-directed research](deploy.md#owui-tool-research).
+`manuals_search`, which needs nothing of the z/OS read: a site can offer it
+with z/OS reads off, no bridge and no z/OS service user. The mode has a secret
+of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
+key `pipe-secret`), required with any tool listed; with z/OS reads off,
+`TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. That secret
+admits the turn and a z/OS read made in it: revoking the z/OS Pipe secret does
+not stop a tool-research read; `ZOS_READ_ENABLED=false`, or `dataset_read` off
+`TOOL_RESEARCH_TOOLS`, does. Validate and
+deploy refuse a tool without the mode, a name outside the catalogue, a tool
+without the entry's Secret or without an audit-tag key, `dataset_read` without
+z/OS reads, and a selection the agent would not start with. With the mode off,
+nothing changes. The Secrets' creation and rotation, the entry's listing rule,
+the checks after switching on, the model grant and the switch-off are in
+[deploy: tool-directed research](deploy.md#owui-tool-research).
 
 ### 4.5 Corpus Ingestion
 
@@ -1390,6 +1398,12 @@ newline-separated) for that one ingest run, as in step 4 above.
 ### 4.6 Verification & Smoke Testing
 
 ```bash
+# After a deploy of a signed release, with a corpus ingested: one read-only
+# command for the image digests, the agent's rollout, the served code, the pod
+# template, the gateway probe and the smoke (deploy.md#prove). Its last line is
+# the verdict.
+sh scripts/airgap/prove.sh
+
 # Run in-cluster smoke search
 sh scripts/tools/run-task.sh airgap:smoke
 
@@ -1440,7 +1454,7 @@ beyond the namespace record the platform team's evidence and owner instead.
 | Check | Required evidence |
 |---|---|
 | SCC and identities | Every product pod, completed ingest Job and console OAuth container has `openshift.io/scc` exactly `restricted-v2`; namespace UID/group ranges, admitted security contexts and actual process IDs match; no `anyuid` grant. A denied pod or unwritable volume blocks go-live. |
-| Images | Each running container's `imageID`, including OAuth, matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). |
+| Images | Each running container's `imageID`, including OAuth, matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). `prove.sh` checks a and b are that evidence for every enabled role, and its receipt lists the digests ([prove](deploy.md#prove)). |
 | OAuth Route | A fresh unauthenticated `GET /ui` may show the provider chooser (403); `/oauth/start` redirects to OpenShift OAuth; login returns to `/ui`; a fresh session still requires authentication. No direct public API, Jaeger or Qdrant Route. |
 | Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The Route is `reencrypt`, targets OAuth 8443 and trusts the Service CA; the serving Secret matches its service identity. |
 | Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; the Route login still works (router to 8443) and a UWM scrape of `/metrics` succeeds when metrics are on. Record that the router and monitoring namespaces carry the `network.openshift.io/policy-group` labels (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
@@ -1944,9 +1958,7 @@ MANIFEST sha`) before any change.
 sh scripts/tools/run-task.sh airgap:validate   # go/no-go line below
 sh scripts/tools/run-task.sh airgap:load
 sh scripts/tools/run-task.sh airgap:deploy
-$KC -n "$NS" exec deploy/rag-agent -- python3 /app/scripts/probe_gateway.py \
-    --max-tokens "${GATEWAY_PROBE_MAX_TOKENS:-16}"   # as airgap:pipeline runs it
-sh scripts/tools/run-task.sh airgap:smoke
+sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NOT PROVED: stopped at <check>"
 ```
 
 - **Go/no-go:** `airgap:validate` must exit 0 and print `==> Stored layout:
@@ -1954,6 +1966,26 @@ sh scripts/tools/run-task.sh airgap:smoke
   the upgrade; validate changed nothing. The line proves the alias and its
   build binding only. That B's representation equals A's rests on the release
   notes, and the agent checks it again at startup, after deploy.
+- **After the deploy:** `prove.sh` is the one command for the registry and
+  running digests, the agent's completed rollout, the served code, the agent
+  pod template against Helm's record, the gateway probe (as `airgap:pipeline`
+  runs it) and the smoke ([deploy.md](deploy.md#prove)). It takes its settings
+  from `airgap.env`, needs the namespace login that ran the deploy (it starts
+  processes in the agent pods and reads Helm's record, which Helm keeps in
+  Secrets) and changes nothing. Go on its last line: `PROVED <commit> <release
+  identity> code=<tree hash>` stands under the receipt lines to copy out, the
+  last two of which say what was not checked and what is left to a person;
+  `NOT PROVED: stopped at <check>` follows that check's own message. A rollout
+  that is still in progress is not proved: wait for it and run prove again.
+  Left to a person, each with its command:
+
+  - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
+  - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
+  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - A saved chat: in the same browser session (no command).
+  - A rating: in the same browser session (no command).
+  - The eval session: the commands of [the site eval](eval.md#at-a-site).
+
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe
@@ -2057,13 +2089,16 @@ WebUI cannot start on B's database.
 
 ```sh
 python3 scripts/verify_placement.py --production --peer-url ...   # 6/3/2, three peers
-sh scripts/tools/run-task.sh airgap:smoke
+sh scripts/airgap/prove.sh   # from the workspace of the release now serving
 ```
 
-Then exact reads on every peer (not only the verifier verdict), the documented
-user-experience checks, and record downtime, the bundle SHA, registry
-digests (`==> registry image verified` lines) and snapshot checksums in the
-approved venue.
+A release whose checkout has no `prove.sh` runs `sh scripts/tools/run-task.sh
+airgap:smoke` instead. Then exact reads on every peer (not only the verifier
+verdict), the documented user-experience checks, and record downtime, the
+`PROVED` line with its receipt (commit, release identity, registry digests,
+agent pods, code tree hash, Helm revision, seconds, what was not checked;
+without `prove.sh`: the bundle SHA and the `==> registry image verified`
+lines) and snapshot checksums in the approved venue.
 
 **Qdrant version upgrade.** Follow
 [qdrant-version-upgrade](../.agents/skills/qdrant-version-upgrade/SKILL.md):

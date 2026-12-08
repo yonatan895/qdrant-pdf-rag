@@ -21,11 +21,18 @@
   source read the agent makes (D3(e)); the audit line and the feedback
   suppression generalise to every tool call (D3(d), D6). The deterministic
   read of D1 is unchanged for every other request and runs first in that
-  stage. *Accepted 2026-12-03:* that record's "Amendment:
+  stage. *The build's reading, pending the maintainer's approval
+  (2026-12-08):* only while `dataset_read` is listed (ADR-0017 D4 (2)); with
+  `manuals_search` alone no step 0 is made. *Accepted 2026-12-03:* that record's "Amendment:
   role-tiered capabilities" (T10) lets the bridge serve a capability
   tier while the ordinary read is off, under the tier's guards and secret
   instead of D3(b) and D3(e); the ordinary read and the one RACF scope are
-  unchanged.
+  unchanged. *The build's wording, pending the maintainer's approval
+  (2026-12-08), of ADR-0017 D4's entry rule, which he decided that day:* for
+  "the Pipe-held secret gates every source read the agent makes (D3(e))"
+  read: that stage is entered with a Pipe-held secret of its own, in the
+  same header pair, which also admits a dataset read made in the stage; the
+  ordinary read keeps D3(e)'s secret (D3(e)).
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of
@@ -172,6 +179,13 @@
      - *Scope:* the secret gates dataset reads and nothing else; every other
        route and the manuals answer ignore it. Caller authentication for the
        agent as a whole and per-user identity stay out of scope (follow-up 1).
+       *(Amended by [ADR-0017](0017-tool-directed-research.md) D4, whose
+       entry rule the maintainer decided 2026-12-08; this wording is the
+       build's, pending his approval: a dataset read made inside an admitted
+       tool-research turn is admitted by that mode's own Pipe-held secret,
+       sent in this header pair, and by this section's deployment guards (a)
+       to (d); this secret is neither asked for nor accepted on such a
+       request. Revoking it stops the ordinary read only.)*
      - *The tag stays non-authorizing:* its value is never compared or
        trusted, and a forged tag reads exactly as a genuine one. Requiring
        its presence makes every read attributable; it grants nothing.
@@ -414,7 +428,7 @@
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. Only allowlisted exact targets (and allowed JES prefixes/DDs) are read | The operator dataset allowlist and exact-name validation (no PDS-without-member `NLST`), plus for opt-in JES tools the jobname/owner prefix allowlist verified via `LIST` and `JESMSGLG`/`JESYSMSG` DD filter before `RETR` (D2) | The operator, through a deployed release | Until an allowlist changes | **Required of the build:** bypass tests (case, quotes, PDS-without-member, GDG, wildcard, `PAY*` prefix, `JESJCL`/`SYSPRINT`/`SYSOUT` DD rejection) against a fake FTP proving no forbidden command or `RETR` was sent |
-| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and site RACF scope + `EgressIP` terminal-alias binding (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (RACF scope, terminal binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and RACF binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
+| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording, pending the maintainer's approval (2026-12-08):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and site RACF scope + `EgressIP` terminal-alias binding (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (RACF scope, terminal binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and RACF binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
 | G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked via RACF `JESJOBS`/`FTCHKCMD` before JES opt-in); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's RACF/`FTCHKCMD` verification record. The verb pin alone is not the control |
 | G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of the build:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
 | G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; RACF terminal-alias binding (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, RACF binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of Rosetta alias binding |

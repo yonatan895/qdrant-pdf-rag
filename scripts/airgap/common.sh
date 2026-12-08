@@ -9,7 +9,7 @@ cd "$REPO_ROOT"
 
 # Explicit (non-empty) environment beats the env file: snapshot operator keys,
 # source the file, restore. Empty counts as unset, matching ${VAR:-default}.
-OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AGENT_ROUTE AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_EXPAND_ENABLED ANSWER_HIT_LIMIT ANSWER_SELECT_ENABLED ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CHAT_STREAM_PROGRESS_ENABLED CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER GITLAB_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_AUTH_MODE GITLAB_GATEWAY_CA_FILE GITLAB_GATEWAY_CONFIG_FILE GITLAB_GATEWAY_CPU_LIMIT GITLAB_GATEWAY_CPU_REQUEST GITLAB_GATEWAY_EGRESS_CIDRS GITLAB_GATEWAY_EGRESS_PORT GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_IDP_EGRESS_CIDRS GITLAB_GATEWAY_IDP_EGRESS_PORT GITLAB_GATEWAY_MEMORY_LIMIT GITLAB_GATEWAY_MEMORY_REQUEST GITLAB_GATEWAY_SECRET HTTP_CONNECT_RETRIES IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RESEARCH_MAX_PACKED_EXCERPTS RESEARCH_MAX_ROUNDS RESEARCH_MAX_SEARCHES RESEARCH_MODE_ENABLED RESEARCH_PLAN_EXCERPT_CHARS RESEARCH_PLAN_MAX_EXCERPTS RESEARCH_PLAN_MAX_TOKENS RESEARCH_STAGE_BUDGET_S RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID TOOL_RESEARCH_ANSWER_RESERVE_S TOOL_RESEARCH_DEADLINE_S TOOL_RESEARCH_ENABLED TOOL_RESEARCH_MAX_SEARCHES TOOL_RESEARCH_MAX_STEPS TOOL_RESEARCH_MAX_ZOS_CALLS TOOL_RESEARCH_PLAN_MAX_TOKENS TOOL_RESEARCH_STAGE_BUDGET_S TOOL_RESEARCH_TOOLS TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_APPROVED_ROLES ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_PIPE_SECRET ZOS_READ_SECRET ZOWE_MCP_TIMEOUT_S"
+OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AGENT_ROUTE AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_EXPAND_ENABLED ANSWER_HIT_LIMIT ANSWER_SELECT_ENABLED ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CHAT_STREAM_PROGRESS_ENABLED CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER GITLAB_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_AUTH_MODE GITLAB_GATEWAY_CA_FILE GITLAB_GATEWAY_CONFIG_FILE GITLAB_GATEWAY_CPU_LIMIT GITLAB_GATEWAY_CPU_REQUEST GITLAB_GATEWAY_EGRESS_CIDRS GITLAB_GATEWAY_EGRESS_PORT GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_IDP_EGRESS_CIDRS GITLAB_GATEWAY_IDP_EGRESS_PORT GITLAB_GATEWAY_MEMORY_LIMIT GITLAB_GATEWAY_MEMORY_REQUEST GITLAB_GATEWAY_SECRET HTTP_CONNECT_RETRIES IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RESEARCH_MAX_PACKED_EXCERPTS RESEARCH_MAX_ROUNDS RESEARCH_MAX_SEARCHES RESEARCH_MODE_ENABLED RESEARCH_PLAN_EXCERPT_CHARS RESEARCH_PLAN_MAX_EXCERPTS RESEARCH_PLAN_MAX_TOKENS RESEARCH_STAGE_BUDGET_S RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_APPROVED_ROLES SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID TOOL_RESEARCH_ANSWER_RESERVE_S TOOL_RESEARCH_AUDIT_SECRET TOOL_RESEARCH_AUDIT_SECRET_KEY TOOL_RESEARCH_DEADLINE_S TOOL_RESEARCH_ENABLED TOOL_RESEARCH_MAX_SEARCHES TOOL_RESEARCH_MAX_STEPS TOOL_RESEARCH_MAX_ZOS_CALLS TOOL_RESEARCH_PIPE_SECRET TOOL_RESEARCH_PLAN_MAX_TOKENS TOOL_RESEARCH_STAGE_BUDGET_S TOOL_RESEARCH_TOOLS TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_APPROVED_ROLES ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_PIPE_SECRET ZOS_READ_SECRET ZOWE_MCP_TIMEOUT_S"
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
 _RETIRED_ENV_KEYS="JAEGER_ENABLED JAEGER_QUERY_URL OPENSHIFT_NAMESPACE REGISTRY_INTERNAL VLLM_BASE_URL"
 # Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
@@ -240,7 +240,7 @@ bool_flag() {
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
     export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL OTEL_EXPORTER_OTLP_ENDPOINT
-    python3 -I scripts/airgap/model_config.py --retired-keys || exit 1
+    python3 -I -B scripts/airgap/model_config.py --retired-keys || exit 1
 }
 
 enforce_product_rules() {
@@ -281,7 +281,7 @@ check_secret_name() {
 resolve_observability() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for observability decisions"
     export OTEL_EXPORTER_OTLP_ENDPOINT SERVICEMONITOR_ENABLED METRICS_ENABLED
-    _decisions=$(python3 -I scripts/airgap/map_values.py --bundle-decisions) ||
+    _decisions=$(python3 -I -B scripts/airgap/map_values.py --bundle-decisions) ||
         die "observability configuration refused (see the message above)"
     eval "$_decisions"
     unset _decisions
@@ -349,7 +349,7 @@ resolve_aliases() {
 validate_model_config() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for model configuration validation"
     export_operator_env
-    python3 -I scripts/airgap/model_config.py
+    python3 -I -B scripts/airgap/model_config.py
 }
 
 # Qdrant data scratch and snapshots live on block storage; NFS is refused for
@@ -393,7 +393,7 @@ validate_helm_inputs() {
     # Malformed sizing or limit < request fails before any cluster change.
     # shellcheck disable=SC2086
     export $QDRANT_SIZING_KEYS
-    python3 -I scripts/airgap/model_config.py --qdrant-sizing >/dev/null || exit 1
+    python3 -I -B scripts/airgap/model_config.py --qdrant-sizing >/dev/null || exit 1
 }
 
 # kubectl preferred, oc fallback — same choice in deploy/ingest/validate/smoke.
@@ -410,21 +410,34 @@ find_manifest() {
     fi
 }
 
+# The one reader of MANIFEST.txt and SHA256SUMS (release_facts.py lists the
+# questions; docs/deploy.md §4). Prints the answer. Status 3: the fact or entry
+# is absent; any other failure: the file is refused. It prints no message and a
+# caller never reads the file another way: each prints its own fixed line.
+release_fact() {
+    python3 -I "$REPO_ROOT/scripts/airgap/release_facts.py" "$@"
+}
+
 # IMAGE_SHA must equal the packed MANIFEST sha (deploy/ingest/generations; silent
-# on success, skipped without $MANIFEST or in dry-run). validate.sh and load.sh keep their own variants.
+# on success, skipped without $MANIFEST or in dry-run). An empty IMAGE_SHA never
+# matches, whatever the MANIFEST names. validate.sh and load.sh keep their own variants.
 check_manifest_sha() {
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-        packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
-        [ "$IMAGE_SHA" = "$packed_sha" ] || \
-            die "IMAGE_SHA=$IMAGE_SHA does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
+        packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
+        { [ -n "${IMAGE_SHA:-}" ] && [ "$IMAGE_SHA" = "$packed_sha" ]; } || \
+            die "IMAGE_SHA=${IMAGE_SHA:-} does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
     fi
 }
 
 # Bundle evidence next to a missing MANIFEST: dist/SHA256SUMS alone, or
-# ../SHA256SUMS only when it lists MANIFEST.txt. Evidence only makes the guard refuse.
+# ../SHA256SUMS only when it lists MANIFEST.txt (a refused entry is still
+# evidence). Evidence only makes the guard refuse.
 has_bundle_evidence() {
     [ -f dist/SHA256SUMS ] && return 0
-    [ -f ../SHA256SUMS ] && awk '$2 == "MANIFEST.txt" { f=1 } END { exit !f }' ../SHA256SUMS
+    [ -f ../SHA256SUMS ] || return 1
+    _hbe_rc=0
+    release_fact checksum ../SHA256SUMS MANIFEST.txt >/dev/null || _hbe_rc=$?
+    [ "$_hbe_rc" -ne 3 ]
 }
 
 # Release trust anchors as <origin>:<variable>. Only the anchor for the origin
@@ -447,13 +460,14 @@ release_anchor_var() {
 # byte for byte. Status 1: none (or no MANIFEST); 2: repeated, malformed, unknown.
 manifest_origin() {
     [ -f "$1" ] || return 1
-    _mo_line=$(awk '/^origin:/ { n++; v = $0 } END { if (n == 0) exit 1; if (n > 1) exit 2; print v }' "$1") || return $?
-    case "$_mo_line" in
-        "origin: upstream") echo upstream ;;
-        "origin: gap") echo gap ;;
-        *) unset _mo_line; return 2 ;;
+    _mo_rc=0
+    release_fact origin "$1" || _mo_rc=$?
+    case "$_mo_rc" in
+        0) ;;
+        3) unset _mo_rc; return 1 ;;
+        *) unset _mo_rc; return 2 ;;
     esac
-    unset _mo_line
+    unset _mo_rc
 }
 
 _physical_path() {
@@ -524,30 +538,7 @@ verify_release_anchor() {
 # $1 = MANIFEST, $2 = verified origin. gap: gap_base, gap_issue, gap_tag and
 # gap_tree each exactly once and valid; upstream: none. Fixed messages.
 check_manifest_gap_fields() {
-    awk -v origin="$2" '
-        /^gap_(base|issue|tag|tree):/ {
-            k = substr($0, 1, index($0, ":") - 1)
-            c[k]++
-            if (substr($0, length(k) + 1, 2) != ": ") bad = 1
-            v[k] = substr($0, length(k) + 3)
-        }
-        END {
-            if (origin == "upstream") {
-                if (c["gap_base"] || c["gap_issue"] || c["gap_tag"] || c["gap_tree"]) exit 1
-                exit 0
-            }
-            if (origin == "gap") {
-                if (bad) exit 1
-                if (c["gap_base"] != 1 || c["gap_issue"] != 1 || c["gap_tag"] != 1 || c["gap_tree"] != 1) exit 1
-                if (length(v["gap_base"]) != 40 || v["gap_base"] !~ /^[0-9a-f]+$/) exit 1
-                if (length(v["gap_tree"]) != 40 || v["gap_tree"] !~ /^[0-9a-f]+$/) exit 1
-                if (v["gap_issue"] !~ /^GL#[0-9]+$/) exit 1
-                if (v["gap_tag"] !~ /^[A-Za-z0-9._\/-]+$/) exit 1
-                exit 0
-            }
-            exit 0
-        }
-    ' "$1" || {
+    release_fact gap-fields "$1" "$2" >/dev/null || {
         if [ "$2" = upstream ]; then
             die "packed MANIFEST declares origin: upstream but carries gap release metadata (gap_base/gap_issue/gap_tag/gap_tree) — do not trust this bundle"
         fi
@@ -583,7 +574,7 @@ check_manifest_chain() {
             die "packed MANIFEST is not backed by a signed bundle (SHA256SUMS, SHA256SUMS.sig and sneakernet-signing.pub must sit next to it) — rerun bootstrap.sh from the signed bundle; an unsigned MANIFEST never establishes a release"
     done
     command -v openssl >/dev/null 2>&1 || die "openssl is required to verify the bundle signature"
-    _chain_want=$(awk '$2 == "MANIFEST.txt" { n++; h=$1 } END { if (n == 1) print h }' "$_chain_dir/SHA256SUMS")
+    _chain_want=$(release_fact checksum "$_chain_dir/SHA256SUMS" MANIFEST.txt) || _chain_want=""
     _chain_have=$(sha256sum "$1" | awk '{print $1}')
     { [ -n "$_chain_want" ] && [ "$_chain_want" = "$_chain_have" ]; } || \
         die "packed MANIFEST does not match its signed checksum entry (edited, or not listed exactly once) — rerun bootstrap.sh from the signed bundle"
@@ -645,7 +636,7 @@ check_checkout_sha() {
     fi
     check_manifest_chain "$MANIFEST" "$_checkout_mode"
     # Grafts rewrite parents only, never a tree, so they cannot hide a change.
-    packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
+    packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
     [ -n "$packed_sha" ] || \
         die "packed MANIFEST names no sha — cannot establish the release; use the signed bundle's MANIFEST.txt"
     checkout_sha=$(_guard_git rev-parse HEAD 2>/dev/null) || checkout_sha=""
@@ -1013,7 +1004,7 @@ map_app_values() {
     else
         echo "==> Gateway keys off: keyless model endpoints"
     fi
-    python3 -I scripts/airgap/map_values.py "$@"
+    python3 -I -B scripts/airgap/map_values.py "$@"
 }
 
 # Check required referenced keys without emitting their values. Selected
@@ -1151,8 +1142,8 @@ require_splunk_gateway_secrets() {
     fi
 }
 
-# GitLab gateway team tools (ADR-0014), default OFF, beside the Splunk gateway on
-# the same Team model; model_config.team_tools_config validates the rest before
+# GitLab gateway team tools (ADR-0014), default OFF, beside the Splunk gateway with
+# its own Team model; model_config.team_tools_config validates the rest before
 # mutation. GITLAB_GATEWAY_ENABLED=false is the rollback: the release prunes the
 # gateway's objects (none holds data).
 resolve_gitlab_gateway() {
@@ -1261,6 +1252,9 @@ describe_zos_read() {
 resolve_tool_research() {
     TOOL_RESEARCH_ENABLED=$(bool_flag TOOL_RESEARCH_ENABLED false)
     export TOOL_RESEARCH_ENABLED
+    [ "$TOOL_RESEARCH_ENABLED" = "true" ] || return 0
+    check_secret_name "${TOOL_RESEARCH_PIPE_SECRET:-}" TOOL_RESEARCH_PIPE_SECRET
+    check_secret_name "${TOOL_RESEARCH_AUDIT_SECRET:-}" TOOL_RESEARCH_AUDIT_SECRET
 }
 
 describe_tool_research() {
@@ -1306,6 +1300,45 @@ require_zos_read_secrets() {
     fi
 }
 
+# Whether Secret $1 key $2 and Secret $3 key $4 hold the same nonempty value; the
+# values go to the comparison on a pipe, never argv, a file or output.
+secret_values_equal() {
+    {
+        $KC -n "$NAMESPACE" get secret "$1" -o "jsonpath={.data['$2']}" 2>/dev/null; echo
+        $KC -n "$NAMESPACE" get secret "$3" -o "jsonpath={.data['$4']}" 2>/dev/null; echo
+    } | python3 -I -c 'import hmac, sys; a, b = (sys.stdin.buffer.read().split(b"\n") + [b"", b""])[:2]; sys.exit(not (a and hmac.compare_digest(a, b)))'
+}
+
+# The tool-research mode's own Secret (ADR-0017 D4), before mutation: key presence,
+# the shape the agent and the docs Pipe accept (>=32 of A-Z a-z 0-9 _ -), and a value
+# that is not the z/OS read's Pipe secret. Both travel in one header, so one value in
+# both would let each request pass as the other; the two are compared whenever both
+# Secrets are named, with z/OS reads on or off, so two named Secrets holding one value
+# are refused with reads off too. A z/OS Secret that is not named, or is named and does
+# not exist yet (reads off), has no value to equal: the first run with both values is
+# the one that can refuse.
+# No Secret named: nothing to read here (the mapper refuses a listed tool without one).
+require_tool_research_secrets() {
+    [ "${TOOL_RESEARCH_ENABLED:-false}" = "true" ] || return 0
+    [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}" ] || return 0
+    require_secret_keys "$TOOL_RESEARCH_PIPE_SECRET" pipe-secret
+    # The entry's own audit-tag key, while z/OS reads are off and Open WebUI runs the
+    # Pipe (with reads on the tag key is the read's, checked with the read's Secrets):
+    # presence only (the Pipe enforces 32 bytes).
+    if [ "${ZOS_READ_ENABLED:-false}" != "true" ] && [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
+        require_secret_keys "${TOOL_RESEARCH_AUDIT_SECRET:-}" "${TOOL_RESEARCH_AUDIT_SECRET_KEY:-audit-key}"
+    fi
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    zos_secret_shape_ok "$TOOL_RESEARCH_PIPE_SECRET" pipe-secret ||
+        die "E_TOOL_RESEARCH_PIPE_SECRET: Secret $TOOL_RESEARCH_PIPE_SECRET key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
+    # One Secret named for both is the mapper's refusal, by name; here, two Secrets, one value.
+    if [ -n "${ZOS_READ_PIPE_SECRET:-}" ] &&
+        [ "$TOOL_RESEARCH_PIPE_SECRET" != "$ZOS_READ_PIPE_SECRET" ] &&
+        secret_values_equal "$TOOL_RESEARCH_PIPE_SECRET" pipe-secret "$ZOS_READ_PIPE_SECRET" pipe-secret; then
+        die "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret $TOOL_RESEARCH_PIPE_SECRET key pipe-secret holds the value of Secret $ZOS_READ_PIPE_SECRET key pipe-secret: the tool-research entry has a secret of its own, rotated apart from the z/OS read's (ADR-0017 D4); neither value is shown"
+    fi
+}
+
 # oauth-proxy pin: recorded digest, the chart's ref/tag and (with a packed
 # MANIFEST) the bundle's pin. Static, no cluster; the caller sets $MANIFEST.
 require_oauth_pin() {
@@ -1319,7 +1352,7 @@ require_oauth_pin() {
         *) die "images.txt oauth-proxy pin ($_oauth_src) does not match the chart's images.oauthProxy repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "oauth_proxy" {print $2}' "$MANIFEST")
+        _packed_ref=$(release_fact fact "$MANIFEST" oauth_proxy) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "packed MANIFEST has no oauth_proxy entry: the bundle was packed without the oauth-proxy image; record the pin and repack before AGENT_ROUTE=true"
         [ "$_packed_ref" = "$(pin_from_images_txt oauth-proxy)" ] || die "packed MANIFEST oauth_proxy pin differs from images.txt: wrong bundle for this checkout"
     fi
@@ -1346,7 +1379,7 @@ require_openwebui_pin() {
         *) die "OPENWEBUI_ENABLED=true needs the images.txt Open WebUI pin ($_owui_src) to match the chart's images.openwebui repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "openwebui" {print $2}' "$MANIFEST")
+        _packed_ref=$(release_fact fact "$MANIFEST" openwebui) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "OPENWEBUI_ENABLED=true needs an openwebui entry in the packed MANIFEST: the bundle was packed without the Open WebUI image; record the pin and repack"
         [ "$_packed_ref" = "$(pin_from_images_txt qdrant-pdf-rag-openwebui)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui pin to equal images.txt: wrong bundle for this checkout"
     fi
@@ -1361,7 +1394,7 @@ require_openwebui_pin() {
         *) die "OPENWEBUI_ENABLED=true needs the images.txt allow-list proxy pin ($_proxy_src) to match the chart's images.openwebuiProxy repository/tag ($_proxy_repo:$_proxy_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_proxy=$(awk -F': ' '$1 == "openwebui_proxy" {print $2}' "$MANIFEST")
+        _packed_proxy=$(release_fact fact "$MANIFEST" openwebui_proxy) || _packed_proxy=""
         [ -n "$_packed_proxy" ] || die "OPENWEBUI_ENABLED=true needs an openwebui_proxy entry in the packed MANIFEST: the bundle was packed without the allow-list proxy image; repack"
         [ "$_packed_proxy" = "$(pin_from_images_txt nginx-unprivileged)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui_proxy pin to equal images.txt: wrong bundle for this checkout"
     fi

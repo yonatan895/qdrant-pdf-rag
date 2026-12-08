@@ -328,3 +328,155 @@ What an operator may notice:
   ([research mode](deploy.md#owui-research-mode)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-08 ADR-0011 Both team gateways on: one Team model per tool set
+
+With `SPLUNK_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_ENABLED=true` together,
+the site procedure used to put both tool servers on the one Team model
+`team.<LLM_MODEL_REASONING>`. ADR-0010 TD1 and ADR-0011 D4 require one Team
+model per tool set, so that a new chat with one Team model starts with that
+model's tools only. With both gateways on, the chart now renders one
+LiteLLM connection entry per gateway (the same endpoint and the same
+`openwebui-llm-api-key`), and the model ids are
+`team-splunk.<LLM_MODEL_REASONING>` and `team-gitlab.<LLM_MODEL_REASONING>`.
+A site that runs the Splunk gateway in bearer mode: its next validate or deploy also
+needs the new key of the Splunk section below (`SPLUNK_GATEWAY_APPROVED_ROLES`).
+No `airgap.env` key or chart value is added by this change. With one gateway or none, every
+render and script output is unchanged and `team.<LLM_MODEL_REASONING>` stays.
+
+A site that runs both gateways, at its next `airgap:deploy`:
+
+1. *What disappears.* The model id `team.<LLM_MODEL_REASONING>` leaves the
+   model menu for everyone: its row stays in the database, not listed and
+   applied to nothing. Until step 2 only admins see the two new connection
+   models, so team members have no Team model. The deploy points at the admin
+   step in one fixed line. It prints at every deploy with both gateways on,
+   whether or not the step is done, because deploy does not see Open WebUI's
+   model rows:
+
+   ```text
+   ==> Notice: both team gateways are on, so each tool set has its own Team model: team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see model rows, so this line prints every time
+   ```
+2. *What to create.* In Admin > Settings > Models, edit
+   `team-splunk.<LLM_MODEL_REASONING>` into "Team – Splunk" with the tool Splunk
+   only, and `team-gitlab.<LLM_MODEL_REASONING>` into "Team – GitLab" with the
+   tool GitLab only; each with native function calling, Builtin Tools off
+   (under Features) and access for the team group only
+   ([step 9](deploy.md#gitlab-gateway-deploy)).
+3. *What to check.* Signed in as an admin, whose `/api/models` lists every
+   model, check that no model lists both `server:mcp:splunk` and
+   `server:mcp:gitlab`, and that each Team model's
+   `info.meta.capabilities.builtin_tools` is `false`. No script checks this at a
+   site: the acceptance checks run in the Kind lane only.
+4. *Old chats.* A chat on `team.<LLM_MODEL_REASONING>` stays stored and opens
+   on the user's default model. It continues to hold both tools' output, which
+   is replayed to whichever model the user picks next. Tell team members to
+   start new chats with the new models.
+
+Two Team models separate the tool sets by default: a new chat with one Team model starts
+with that model's tools only. The server enforces only the grant on each tool server, and
+every team user holds both grants, so a team user can bring the two sets together. They
+meet in one chat in at least four ways: the chat's tool menu (ticking the other tool server); both
+Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
+the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
+one, in a chat whose history holds the other tool's output (the tools are swapped, the
+stored output is replayed to the new model). Nothing refuses these, and text injected
+through one tool's output can then steer the other tool set, within what its gateway
+allows. This is accepted because both tool sets are read-only, bounded by their gateways,
+and return only what that user may already read (ADR-0015 E1 and ADR-0014 E4, which the
+site attests for the team group). A lock is to be revisited before any tool that writes.
+Details: [both gateways on](deploy.md#team-models-both-gateways).
+
+Builtin Tools off is new in step 9 for a site with one gateway too: edit
+`team.<LLM_MODEL_REASONING>` once and turn it off. No deploy line says so with
+one gateway. With the switch on, Open WebUI's default, a Team model's browser
+turn also carries Open WebUI's own tools, among them readers of the user's
+other chats and tools that write the user's Open WebUI calendar and task
+list; off, the model also loses Open WebUI's clock tools, its ask-the-user
+prompt and its task list, and a file an admin attaches (checked for files that
+are not images) no longer reaches the model ([why](deploy.md#team-model-builtin-tools)).
+
+A site that runs one gateway and turns on the second later gets the same change
+of model ids at that deploy, and does steps 2 to 4 then. A row stored under
+`team.<LLM_MODEL_REASONING>` is applied again, tools and grant as stored, if
+the site returns to one gateway: check that it then names one tool server.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-08 ADR-0015 Splunk gateway in bearer mode refuses a deployment people outside the team could reach
+
+With `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`,
+validate, deploy and a direct chart render now refuse, before any cluster
+change, a configuration that does not meet the bearer-mode guard (ADR-0015 D7,
+ADR-0014 D4 guard (b)), as they already do for the GitLab gateway. New optional
+`airgap.env` key `SPLUNK_GATEWAY_APPROVED_ROLES` (chart value
+`teamTools.splunk.approvedRoles`): the Open WebUI roles approved as team roles
+for this gateway, comma-separated, exact names.
+
+A site that already runs the Splunk gateway in bearer mode must set the key
+before its next `airgap:validate` or `airgap:deploy`:
+
+1. List every `OPENWEBUI_OIDC_ADMIN_ROLES` value in
+   `SPLUNK_GATEWAY_APPROVED_ROLES`, after confirming at the site that every
+   holder is a team member (the E1 premise).
+2. If `TEAM_TOOLS_GROUP_ID` is empty, list every `OPENWEBUI_OIDC_ALLOWED_ROLES`
+   value as well.
+3. If an admin role is held outside the team, it cannot be approved: narrow
+   `OPENWEBUI_OIDC_ADMIN_ROLES` to team roles, or run the gateway in oidc mode.
+
+Until then validate and deploy stop with a fixed message that names the key and
+no role; the running release is not touched. A role listed for the GitLab
+gateway (`GITLAB_GATEWAY_APPROVED_ROLES`) or for z/OS reads
+(`ZOS_READ_APPROVED_ROLES`) does not count for Splunk. Nothing changes with the
+gateway off or in oidc mode. The [site procedure](deploy.md#splunk-gateway-deploy)
+has the two accepted forms. Nothing is removed from the extension surface.
+
+## 2026-12-08 ADR-0017 Tool research is admitted on a Pipe secret of its own
+
+The agent now takes a tool-research request only with a secret of the mode's
+own, not the z/OS read's (ADR-0017 D4). The docs Pipe sends it, with the
+user's audit tag, in the header pair the z/OS read uses, on the tool-research
+entry's calls only; the other entries send what they sent before. So the
+manuals search can run with z/OS reads off. New `airgap.env` keys:
+
+- `TOOL_RESEARCH_PIPE_SECRET` (chart value
+  `toolResearch.pipeSecret.secretName`): an operator-created Secret with data
+  key `pipe-secret` (at least 32 characters of A-Z a-z 0-9 _ -, no newline),
+  referenced by the agent and Open WebUI. Required whenever
+  `TOOL_RESEARCH_TOOLS` lists a tool. Its value must not be the z/OS read's
+  Pipe secret: on live runs with the mode on (not in a dry run), validate and
+  deploy compare the two whenever both keys are set, with z/OS reads on or
+  off, and refuse one value in both (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`).
+- `TOOL_RESEARCH_AUDIT_SECRET` and `TOOL_RESEARCH_AUDIT_SECRET_KEY` (chart
+  values `toolResearch.auditKey.secretName` and `toolResearch.auditKey.key`,
+  default data key `audit-key`): the audit-tag key for the mode while z/OS
+  reads are off, required then with a tool listed. With z/OS reads on the tag
+  key stays the read's (`ZOS_READ_AUDIT_SECRET`) and this key stays empty, so
+  a user has one tag on every audit line.
+
+**A site that already runs the mode** (`TOOL_RESEARCH_ENABLED=true` with a
+tool listed) must create the Secret and set `TOOL_RESEARCH_PIPE_SECRET` before
+its next deploy; the recipe is in the
+[site procedure](deploy.md#owui-tool-research). Until then validate and deploy
+stop before any change with:
+
+```text
+TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or clear TOOL_RESEARCH_TOOLS
+```
+
+During that deploy, between the agent's rollout and the install of the new
+docs Pipe, the tool-research entry answers its fixed text ("Tool research is
+not available in this deployment. Choose another Rosetta model and retry.");
+every other entry is unaffected.
+
+**What changes for the z/OS read.** A z/OS read made inside a tool-research
+turn no longer asks for the z/OS read's Pipe secret. Revoking the z/OS Pipe
+secret no longer stops a tool-research read. Switching z/OS reads off, or
+removing `dataset_read` from the tool list, does. The read's other guards are
+unchanged and still refuse at validate, render and deploy: the approved roles,
+no agent Route, the agent NetworkPolicy with no extra namespace, and the audit
+key. The ordinary Docs read is unchanged and still needs
+`ZOS_READ_PIPE_SECRET`. With `manuals_search` alone listed, a tool-research
+turn reads no dataset, also with z/OS reads on. This rule is the build's, pending the maintainer's approval (ADR-0017 D4).
+
+Nothing is removed from the extension surface.

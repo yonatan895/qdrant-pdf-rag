@@ -5,7 +5,8 @@
 #
 # Intentional differences from GitHub: 4 unit shards (not 8), lane selection for
 # branch pipelines, the `gate`/`wip` runner tags, the dev kit image with Task and
-# Helm used in place, no Docker-driven sim tests, and hygiene on markdown-only
+# Helm used in place, no Docker-driven sim tests, Qdrant and OpenObserve as job
+# services where GitHub starts containers, no retry, and hygiene on markdown-only
 # changes. Each timeout is at most GitHub's scaled by the parallelism GitLab lacks.
 # Job scripts run under bash (errexit, pipefail) and the kit's sh is bash in POSIX
 # mode, where GitHub's is dash; the parity test runs the steps under both.
@@ -18,15 +19,17 @@
 #   Any other or missing title fails toward `gate`.
 #   Hygiene refuses a tag pipeline whose ref is not a protected tag.
 #   Branch pipelines run on `wip` with fail-closed lane selection; lanes with no
-#   job here (packaging, load, HA, HTTP probes, semantic eval) never run in
-#   GitLab. A branch with an open merge request runs no branch pipeline.
+#   job here (packaging, HA, semantic eval) never run in GitLab
+#   (scripts/gitlab_lanes.py maps each lane to its job or to NOT RUN).
+#   A branch with an open merge request runs no branch pipeline.
 #   Pipeline-only variables do not reach the child pipeline: set project variables.
 #   Keep "Auto-cancel redundant pipelines" on; tag pipelines are never cancelled.
 #
 # Project variables (names only, no secrets):
 #   CI_APPROVED_REGISTRY  required: registry path for every job and service image; no default.
+#   PYTEST_ADDOPTS, PYTEST_PLUGINS  never set: test, load and agent-probes refuse them.
 #   CI_PYTHON_IMAGE       leave unset: defaults to the kit named by scripts/tools/devkit-pin.txt.
-#   CI_TASK_ARCHIVE       test, sim, hazards: runner path to the pinned Task archive.
+#   CI_TASK_ARCHIVE       test, sim, hazards, load, agent-probes: runner path to the pinned Task archive.
 #   CI_BM25_CACHE_DIR     sim: offline BM25 cache, verified against bm25-weights.sha256.
 #   CI_RUNNER_TAG         optional: one tag for every pipeline (single-runner sites only).
 #   Retired: CI_HELM_ARCHIVE is refused; PIP_FIND_LINKS and PIP_INDEX_URL are ignored.
@@ -274,6 +277,87 @@ gate-l1:
       - eval-report.json
       - eval-summary.md
       - eval-delta.md
+
+# The load tier through the Task GitHub's load job runs. The tier embeds in hash mode and
+# talks to its own mock model over loopback; QDRANT_SIM_URL replaces its Docker Qdrant.
+load:
+  timeout: 20m
+  extends: [.py-base, .gate-pipeline]
+  stage: test
+  services:
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+      alias: qdrant
+  variables:
+    QDRANT_SIM_URL: "http://qdrant:6333"
+  script:
+    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
+    - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
+    - rm -f load-junit.xml
+    # A project variable outranks a YAML one and reaches the Task's pytest: refused as in the unit lane.
+    - |
+      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
+        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the load lane takes neither." >&2
+        echo "Delete that project or pipeline variable (it would narrow the tier GitHub runs whole)." >&2
+        exit 1
+      fi
+    # The Task runs pytest; the report path reaches it the way GitHub's load job passes it.
+    - export PYTEST_ADDOPTS="--junitxml=$CI_PROJECT_DIR/load-junit.xml"
+    - sh scripts/tools/run-task.sh qa:load
+    # The report must hold exactly what the Task's selection collects: a partial run is not a pass.
+    - python scripts/check_junit_clean.py --selection="-m integration tests/test_load_tier.py" load-junit.xml
+  artifacts:
+    when: always
+    paths: [load-junit.xml]
+    reports:
+      junit: load-junit.xml
+
+# GitHub's agent-probes job with OpenObserve as a second job service where GitHub starts a
+# container (OPENOBSERVE_PROBE_URL, tests/live_agent_probes.py). Job variables reach the
+# service containers too: ZO_* configure OpenObserve as the test's own container is, with its
+# data under /tmp because a service has no volume. The root password is not a secret and
+# none is committed: the store lives and dies with the job pod and holds synthetic traces.
+# It references only CI_COMMIT_SHA, which GitLab expands before the job reaches the runner.
+agent-probes:
+  timeout: 15m
+  extends: [.py-base, .gate-pipeline]
+  stage: test
+  services:
+    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+      alias: qdrant
+    - name: ${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
+      alias: openobserve
+  variables:
+    ALLOW_HASH_MODE: "true"
+    QDRANT_SIM_URL: "http://qdrant:6333"
+    OPENOBSERVE_PROBE_URL: "http://openobserve:5080"
+    ZO_ROOT_USER_EMAIL: "probe@openobserve.invalid"
+    ZO_ROOT_USER_PASSWORD: "Aa1!${CI_COMMIT_SHA}"
+    ZO_DATA_DIR: "/tmp/openobserve"
+    ZO_LOCAL_MODE: "true"
+    ZO_TELEMETRY: "false"
+    ZO_HTTP_ADDR: "0.0.0.0"
+    ZO_MODEL_PRICING_ENABLED: "false"
+    ZO_MMDB_DISABLE_DOWNLOAD: "true"
+  script:
+    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
+    - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
+    - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
+    - python scripts/agent_doctor.py --profile load --python "$(command -v python)"
+    - rm -f agent-probes-junit.xml
+    - |
+      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
+        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the agent-probes lane takes neither." >&2
+        echo "Delete that project or pipeline variable (it would narrow the probes GitHub runs whole)." >&2
+        exit 1
+      fi
+    - python -m pytest -m integration tests/live_agent_probes.py -v --junitxml=agent-probes-junit.xml
+    # Exactly the selection's tests, and the named witnesses GitHub's acceptance requires of this lane.
+    - python scripts/check_junit_clean.py --selection="-m integration tests/live_agent_probes.py" --witnesses=agent_probes agent-probes-junit.xml
+  artifacts:
+    when: always
+    paths: [agent-probes-junit.xml]
+    reports:
+      junit: agent-probes-junit.xml
 
 # Same commands, same order, as the GitHub lint job.
 lint:

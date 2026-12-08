@@ -458,7 +458,9 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         # generations.sh reads its command first; the others take none.
         args = ("list",) if stage == "generations.sh" else ()
         done = _stage(tmp_path, stage, *args, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
-        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), stage
+        # The proof ends every refusal with its own fixed line naming where it stopped.
+        closing = "NOT PROVED: stopped at the inputs (before any check)\n" if stage == "prove.sh" else ""
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry) + closing), stage
     # The same key from the environment or the operator file is honoured.
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     text = tunables.shown(sample(entry))
@@ -555,7 +557,8 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",
-        "zowe_mcp_pipe_secret", "embed_api_key", "llm_api_key", "rerank_api_key", "context_llm_api_key",
+        "zowe_mcp_pipe_secret", "tool_research_entry_secret", "embed_api_key", "llm_api_key", "rerank_api_key",
+        "context_llm_api_key",
     ),
     ("not viable", "stored content or the identity of what is stored; changing it needs a re-embed"): (
         "qdrant_collection", "bm25_model", "bm25_weights_revision", "context_max_chars",

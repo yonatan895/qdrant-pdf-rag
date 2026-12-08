@@ -30,7 +30,8 @@ from tests.helpers_airgap import (
 from tests.helpers_task_artifact import copy_task_tools, task_manifest, task_members
 
 SCRIPT = "scripts/gap/import_release.sh"
-SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/collection-policy.env")
+SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/release_facts.py",
+           "scripts/airgap/collection-policy.env")
 TOOLS = ("git", "openssl", "sha256sum", "tar", "awk", "sed", "sh")
 PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in TOOLS),
                                       "/usr/bin", "/bin"]))
@@ -306,6 +307,81 @@ def test_clean_import_without_gap_patches(world):
     assert world.refs(world.bare) == bare  # The script never pushes.
 
 
+SERVICES_LINE = ("Job services: .gitlab-ci.yml has a services line the last import's did not; "
+                 'do the "Job services" follow-up (ADR-0009 §4, step 1) before the push')
+NEXT_LINE = "Next: finish the follow-ups in ADR-0009 §4, then push with:"
+QDRANT_A = "${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:" + "a" * 64
+QDRANT_B = "${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:" + "b" * 64
+PROBE_STORE = "${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:" + "c" * 64
+OWN_CI = (REPO / ".gitlab-ci.yml").read_text(encoding="utf-8")
+
+
+def _job(name: str, *references: str, indent: str = "    ", inline: bool = False) -> str:
+    """One job of a .gitlab-ci.yml with its services block."""
+    if inline:
+        services = f"  services: [{', '.join(references)}]\n"
+    else:
+        services = "  services:\n" + "".join(
+            f"{indent}- name: {reference}\n{indent}  alias: {reference.split('/')[-1].split('@')[0]}\n"
+            for reference in references)
+    return f"{name}:\n{services}  script:\n    - run {name}\n"
+
+
+# (what the release does to .gitlab-ci.yml, the file, whether the follow-up line is due)
+JOB_SERVICE_RELEASES = [
+    ("the file arrives with one job service", _job("sim", QDRANT_A), True),
+    ("a comment, a script line and a second job on the same reference",
+     "# header\n" + _job("sim", QDRANT_A).replace("    - name", "    # the mirrored service\n    - name")
+     + "    - more\n" + _job("load", QDRANT_A), False),
+    ("the pin of that service changes", _job("sim", QDRANT_B) + _job("load", QDRANT_B), True),
+    ("a second service in a list at the key's own indentation",
+     _job("sim", QDRANT_B) + _job("probes", QDRANT_B, PROBE_STORE, indent="  "), True),
+    ("a job and its service reference leave", _job("sim", QDRANT_B), False),
+    ("an inline list names another reference", _job("sim", QDRANT_A, inline=True), True),
+    ("the file leaves", None, False),
+    # This repository's own file, so the rule reads the form its services are written in.
+    ("this repository's file arrives", OWN_CI, True),
+    ("its text changes outside every services block", OWN_CI + "# a note\n", False),
+    ("the pin of its last job service moves", "@sha256:".join([*OWN_CI.split("@sha256:")[:-1],
+                                                               "d" * 64 + OWN_CI.split("@sha256:")[-1][64:]]), True),
+]
+
+
+def _merge_import(world: World, sha: str) -> None:
+    """The maintainer merges the import's MR with a merge commit."""
+    world.git(world.fork, "push", "-q", "origin", f"import/{sha}")
+    world.git(world.fork, "switch", "-q", "-C", "main", "origin/main")
+    world.git(world.fork, "merge", "-q", "--no-ff", "-m", f"Merge branch 'import/{sha}' into 'main'", f"import/{sha}")
+    world.git(world.fork, "push", "-q", "origin", "main", f":import/{sha}")
+
+
+def test_a_job_service_the_last_import_did_not_name_prints_one_follow_up_line(world):
+    # ADR-0009 §4 step 1, "Job services": the operator mirrors a job service image before the
+    # push. The import says so, in one fixed line that names no image, exactly when a services
+    # line of the release's .gitlab-ci.yml is not in the last import's.
+    world.create_fork(world.r1)
+    for number, (what, ci, due) in enumerate(JOB_SERVICE_RELEASES, start=2):
+        sha = world.release({".gitlab-ci.yml": ci, "README.md": world.up_text("README.md") + f"release {number}\n"},
+                            f"Release {number}: {what}")
+        result = world.run(sha)
+        assert_ready(world, result, sha)
+        printed = result.stdout.splitlines()
+        assert [line for line in printed if "Job services" in line] == ([SERVICES_LINE] if due else []), what
+        assert printed[-3:-1] == [NEXT_LINE, f"  git -C '{world.fork}' push origin 'import/{sha}'"], what
+        if due:
+            assert printed[-4] == SERVICES_LINE, what
+        assert "sha256:" not in result.stdout.split("Gap patches (")[-1], what  # the line names no image
+        if number in (2, 3):
+            # A rerun after success says the same and changes nothing.
+            before = _snapshot(world, sha)
+            again = world.run(sha)
+            assert_ready(world, again, sha)
+            assert "nothing changed" in again.stdout
+            assert again.stdout.splitlines().count(SERVICES_LINE) == int(due), what
+            assert _snapshot(world, sha) == before
+        _merge_import(world, sha)
+
+
 def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(world):
     world.create_fork(world.r1)
     app = world.read("src/app.py")
@@ -436,6 +512,17 @@ REFUSALS = {
                  "ask for a correctly signed bundle",
     "corrupt-member": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
                       "tarball again or ask for a new bundle",
+    "list-member-twice": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+                         "tarball again or ask for a new bundle",
+    "list-one-space": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+                      "tarball again or ask for a new bundle",
+    "manifest-sha-two-spaces": "STOP: MANIFEST sha is not {sha}; check SHA against the tarball name and rerun",
+    "manifest-line-without-separator": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
+                                       "upstream; FAIL line above); do not import it: only signed upstream "
+                                       "releases are imported",
+    "manifest-value-carriage-return": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
+                                      "upstream; FAIL line above); do not import it: only signed upstream "
+                                      "releases are imported",
     "no-anchor": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key received out of "
                  "band (there is no trust on first use); ask the gap maintainer for it, then rerun",
     "missing-anchor-file": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key "
@@ -471,6 +558,28 @@ REFUSALS = {
 }
 
 
+def _signed_change(world, case):
+    """A change the release key signs, so the signature and every checksum hold and only the
+    release reader refuses the bundle."""
+    def change(stage):
+        manifest, listed = stage / "MANIFEST.txt", stage / "SHA256SUMS"
+        if case == "manifest-sha-two-spaces":
+            manifest.write_text(manifest.read_text().replace("sha: ", "sha:  ", 1))
+        elif case == "manifest-line-without-separator":
+            manifest.write_text(manifest.read_text() + "note\n")
+        elif case == "manifest-value-carriage-return":
+            manifest.write_bytes(manifest.read_bytes() + b"note: a\rjunk\n")
+        entries = [f"{sha256_bytes((stage / name).read_bytes())}  {name}\n"
+                   for name in (entry.split()[1] for entry in listed.read_text().splitlines())]
+        if case == "list-member-twice":
+            entries.append(entries[0])
+        elif case == "list-one-space":
+            entries[0] = entries[0].replace("  ", " ")
+        listed.write_text("".join(entries))
+        sign_sums(stage, world.key)
+    return change
+
+
 @pytest.mark.parametrize("case", sorted(REFUSALS))
 def test_refusals_change_nothing(world, case, tmp_path):
     extra: dict[str, str | None] = {}
@@ -490,6 +599,9 @@ def test_refusals_change_nothing(world, case, tmp_path):
     elif case == "corrupt-member":
         sha = world.release({"README.md": "two\n"}, "Release 2",
                             tamper=lambda stage: (stage / "sbom.json").write_bytes(b"{}\n"))
+    elif case in ("list-member-twice", "list-one-space", "manifest-sha-two-spaces",
+                  "manifest-line-without-separator", "manifest-value-carriage-return"):
+        sha = world.release({"README.md": "two\n"}, "Release 2", tamper=_signed_change(world, case))
     elif case in ("no-anchor", "missing-anchor-file"):
         sha = world.release({"README.md": "two\n"}, "Release 2")
         extra["SNEAKERNET_TRUSTED_PUB"] = None if case == "no-anchor" else str(world.root / "trust" / "absent.pub")
@@ -563,6 +675,37 @@ def test_refusals_change_nothing(world, case, tmp_path):
         assert world.refs(world.fork) == fork_refs
         assert world.git(world.fork, "status", "--porcelain") == status
     assert world.refs(world.bare) == bare_refs
+
+
+NO_PYTHON = ("STOP: python3 is required by the release reader and this host has none on PATH; nothing was "
+             "changed: install python3, then rerun")
+
+
+def test_a_host_without_python3_is_told_so_before_anything_changes_and_imports_once_it_has_one(world, tmp_path):
+    """Step 1 asks the release reader, which needs python3. Without one a valid release stops at
+    the input check with that cause and no line about the bundle; the same command imports it
+    once python3 is on PATH."""
+    world.create_fork(world.r1)
+    sha = world.release({"README.md": "two\n"}, "Release 2")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    names = {tool.name: tool for directory in reversed(PATH.split(os.pathsep)) for tool in Path(directory).iterdir()}
+    for name, tool in names.items():
+        if not name.startswith("python"):
+            (tools / name).symlink_to(tool)
+    assert shutil.which("python3", path=str(tools)) is None
+    assert all(shutil.which(tool, path=str(tools)) for tool in TOOLS)
+    fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
+    status = world.git(world.fork, "status", "--porcelain")
+
+    result = world.run(sha, extra={"PATH": str(tools)})
+
+    assert_one_stop(result, NO_PYTHON)
+    assert "FAIL" not in result.stdout and "not found" not in result.stdout
+    assert (world.refs(world.fork), world.refs(world.bare)) == (fork_refs, bare_refs)
+    assert world.git(world.fork, "status", "--porcelain") == status
+    assert not (world.releases / sha).exists()
+    assert_ready(world, world.run(sha), sha)
 
 
 # -- members the signature does not cover ---------------------------------------
