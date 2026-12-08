@@ -125,6 +125,9 @@ spec:
               value: "true"
             - name: ANONYMIZED_TELEMETRY
               value: "false"
+            # onnxruntime's usage-telemetry opt-out, in case the image's own copy loads.
+            - name: ORT_DISABLE_TELEMETRY
+              value: "1"
             - name: ENABLE_OTEL
               value: "false"
             - name: ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS
@@ -289,17 +292,34 @@ spec:
               value: "true"
             {{- end }}
             {{- if include "mainframe-rag.toolResearchEntry" . }}
-            # Tool-directed research (ADR-0017 D10): the docs Pipe lists its tool-research
+            # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
             # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
-            # chart values; the secret and audit tag are the z/OS read's, above.
+            # chart values, and both pods reference the mode's own secret, which the
+            # Pipe sends as X-Zos-Pipe-Secret on that entry's calls only, in the z/OS
+            # read's place.
             - name: RAG_TOOL_RESEARCH
               value: "true"
+            - name: RAG_TOOL_RESEARCH_ENTRY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.toolResearch.pipeSecret.secretName }}
+                  key: pipe-secret
+            {{- if not (include "mainframe-rag.zosReadEnabled" .) }}
+            # With z/OS reads off the entry's audit tag has its own key; with them on
+            # it is the read's tag, above, so a user has one tag.
+            - name: RAG_TOOL_RESEARCH_AUDIT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.toolResearch.auditKey.secretName }}
+                  key: {{ .Values.toolResearch.auditKey.key }}
+            {{- end }}
             {{- end }}
             # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.
             - name: DEFAULT_MODELS
               value: "mainframe_rag_docs.standard"
             {{- if $teamGateways }}
+            {{- if eq (len $teamGateways) 1 }}
             # Team tools (ADR-0010 TD1/TD3): one LiteLLM connection limited to the
             # reasoning model (admin-only until granted) with Open WebUI's own key, and
             # the gateways as MCP tool servers. The Docs models stay tool-free.
@@ -312,6 +332,35 @@ spec:
                   key: {{ .Values.teamTools.model.apiKeySecretKey | quote }}
             - name: OPENAI_API_CONFIGS
               value: {{ dict "0" (dict "enable" true "model_ids" (list .Values.models.reasoning.model) "prefix_id" "team") | toJson | quote }}
+            {{- else }}
+            {{- /* Several gateways: one connection entry per gateway, so each tool set has
+            its own Team model id (team-<gateway>.<reasoning model>). v0.13.4 pairs keys
+            with URLs by position and gives a missing key the empty string, so the one
+            Secret key is repeated through a dependent variable. */}}
+            {{- $teamUrls := list }}
+            {{- $teamKeys := list }}
+            {{- $teamConfigs := dict }}
+            {{- range $i, $g := $teamGateways }}
+            {{- $teamUrls = append $teamUrls $.Values.models.reasoning.baseUrl }}
+            {{- $teamKeys = append $teamKeys "$(MFR_TEAM_MODEL_KEY)" }}
+            {{- $_ := set $teamConfigs (toString $i) (dict "enable" true "model_ids" (list $.Values.models.reasoning.model) "prefix_id" (printf "team-%s" $g.name)) }}
+            {{- end }}
+            # Team tools (ADR-0010 TD1/TD3, ADR-0011 D4): one Team model per tool set. Each
+            # gateway has its own connection entry to the same LiteLLM endpoint, limited to
+            # the reasoning model (admin-only until granted) with Open WebUI's own key, and
+            # the gateways are MCP tool servers. The Docs models stay tool-free.
+            - name: MFR_TEAM_MODEL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.apiKeySecretName }}
+                  key: {{ .Values.teamTools.model.apiKeySecretKey | quote }}
+            - name: OPENAI_API_BASE_URLS
+              value: {{ join ";" $teamUrls | quote }}
+            - name: OPENAI_API_KEYS
+              value: {{ join ";" $teamKeys | quote }}
+            - name: OPENAI_API_CONFIGS
+              value: {{ $teamConfigs | toJson | quote }}
+            {{- end }}
             {{- range $g := $teamGateways }}
             {{- if eq $g.authMode "bearer" }}
             # The gateway's bearer secret ({{ ternary "ADR-0014 B1" "ADR-0015 B2" (eq $g.name "gitlab") }}): referenced below as $(...)

@@ -101,7 +101,7 @@ echo "    client: $(command -v "$KC") ($KC)"
 echo "==> 3. Validating sneakernet package manifest"
 MANIFEST=$(find_manifest)
 if [ -n "$MANIFEST" ]; then
-    packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
+    packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
     [ "$IMAGE_SHA" = "$packed_sha" ] || \
         die "IMAGE_SHA=$IMAGE_SHA does not match packed MANIFEST sha ($packed_sha)"
     echo "    Verified matching MANIFEST at $MANIFEST ($packed_sha)"
@@ -320,6 +320,25 @@ if [ "$ZOS_READ_ENABLED" = "true" ]; then
                 notfound) die "Secret '$ZOS_READ_SECRET' not found in namespace '$NAMESPACE' — create it before ZOS_READ_ENABLED=true (docs/deploy.md#zos-read-deploy)" ;;
                 forbidden) die "this identity may not read Secret '$ZOS_READ_SECRET' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
                 *) die "cannot read Secret '$ZOS_READ_SECRET' in namespace '$NAMESPACE' (unexpected client error)" ;;
+            esac
+            ;;
+        *) die "cannot read namespace '$NAMESPACE' (unexpected client error)" ;;
+    esac
+fi
+
+if [ "$TOOL_RESEARCH_ENABLED" = "true" ] && [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}" ]; then
+    probe $KC get namespace "$NAMESPACE"
+    case "$PROBE" in
+        notfound)
+            die "namespace '$NAMESPACE' does not exist: airgap:deploy reads Secret '$TOOL_RESEARCH_PIPE_SECRET' (key pipe-secret) there before it changes anything — create the namespace and the Secret first"
+            ;;
+        ok|forbidden)
+            probe $KC -n "$NAMESPACE" get secret "$TOOL_RESEARCH_PIPE_SECRET"
+            case "$PROBE" in
+                ok) require_tool_research_secrets ;;
+                notfound) die "Secret '$TOOL_RESEARCH_PIPE_SECRET' not found in namespace '$NAMESPACE' — create it (key pipe-secret) before TOOL_RESEARCH_TOOLS lists a tool (docs/deploy.md#owui-tool-research)" ;;
+                forbidden) die "this identity may not read Secret '$TOOL_RESEARCH_PIPE_SECRET' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
+                *) die "cannot read Secret '$TOOL_RESEARCH_PIPE_SECRET' in namespace '$NAMESPACE' (unexpected client error)" ;;
             esac
             ;;
         *) die "cannot read namespace '$NAMESPACE' (unexpected client error)" ;;

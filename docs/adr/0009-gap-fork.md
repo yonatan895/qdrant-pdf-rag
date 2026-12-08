@@ -120,7 +120,8 @@ The maintainer decided on 2026-12-08:
 
 Sections 1, 5 and 8 below describe what is in code. Each is amended in the
 change that implements the decision, and until then the accepted text is the
-rule.
+rule. The sentences below that carry an amendment dated 2026-12-08 are the
+exception: they apply from the acceptance of this section.
 
 ## 1. One-way flow and release trust
 
@@ -527,8 +528,33 @@ After `IMPORT READY`:
      GitLab issue with its note: "not re-applied on upstream release <SHA>;
      rework or retire". A rework is a new gap patch. A note that the release
      made the patch's change to a path is a comment only.
+   - **Job services.** When the release adds or changes a job service image
+     (a `services` reference in `.gitlab-ci.yml` differs from the previous
+     release's), do its mirror step in
+     [deploy](../deploy.md#quay-image-roles) before the push: its
+     `images.txt` digest is under the CI registry path by a
+     registry-to-registry copy that preserves it, the CI pull-only robot can
+     read it, and the runner's `allowed_services` covers it. Without that
+     digest under the CI path the job that names the service cannot start
+     it, so every merge-request and tag pipeline fails and nothing can
+     merge: do not push the import branch until the `skopeo inspect` proof
+     of that step passes.
 2. Push the branch with the command the script printed
    (`git -C "$FORK" push origin "import/$SHA"`).
+   Let the branch pipeline of that push finish before step 3. No merge
+   request is open yet, so it runs on `wip`, never on the `gate` slot, and
+   an import that changes `.gitlab-ci.yml` selects every lane. Go on only
+   when every job is green there, `load` and `agent-probes` included: both
+   gate from the first import. Write the two jobs' durations from that
+   pipeline in the release record. If a job cannot be made green, hold the
+   import and describe the failure upstream as far as the organisation
+   permits (at most a description without site data), for a release without
+   that job (the job, its lane map row and their pins together); never
+   remove or soften the job in the gap. After the import merges, a pipeline
+   that must run `load` on a branch that predates it (every merge-request
+   and tag pipeline, and a branch pipeline whose selection includes the
+   lane) is read by `ci_status` as FAILED (`expected job load did not
+   run`) until the branch takes the new `main`.
 3. Open a draft MR named `Import upstream release <SHA>`. Its body gives
    `SHA`, `PREV`, `$R/reapplied.txt` and the follow-up commits.
 4. Ordinary approvals and the second approver (§6) apply. The gap maintainer
@@ -629,8 +655,12 @@ Amendment 2026-12-08 (maintainer's decision): an upstream release takes that
 path when its runtime (base image pin, lock files, Containerfile, wheels or
 BM25 weights) differs from the installed release's or when it needs a
 re-embed. Other upstream releases may go straight to the production release.
-Until the release statement names the runtime, the release note states which
-case applies. Later
+Until the release statement names the runtime, the notes that accompany the
+release state which case applies, as they already state whether it keeps the
+installed representation
+([upgrade without re-ingest](../install_and_ops.md#upgrade-without-reingest)).
+The first release whose app images mount the wheels instead of carrying them
+changes the Containerfile, so it takes the path. Later
 upstream imports merge into a fork `main` that contains gap releases. Their
 gap patches stay ledgered. While the installed release is a gap release, an
 upstream release is promoted only if each ledgered patch is contained in it
@@ -640,8 +670,9 @@ mechanical check lands, which it must before the first such import).
 D9: a mechanical rehearsal-before-promotion check is deferred; the release
 record shows the rehearsal, and a signed promotion attestation may follow.
 Amendment 2026-12-08 (maintainer's decision): no release driver and no
-separate deployer is added to this path to supply that check; it comes with
-the deployment record of the delivery decisions above.
+separate deployer is added to this path to supply that check (decisions 7
+and 8 above). The check stays deferred until the change that implements
+decision 6 amends this paragraph.
 D11: this section's wording follows the decided path: no pipeline job builds
 or signs, and signing happens outside the bastion. D12: increment 1 (trust
 path, allow-list, classify, pack and verify, signing and rehearsal support)
@@ -736,19 +767,29 @@ release.
     file (maintainer, 2026-11-02).
 - **Required verification met** (in the gap) means all of the following:
   - The latest pipeline on the MR head is green, every job ran, and the
-    clean-JUnit gate passes.
+    clean-JUnit gate passes. For `load` and `agent-probes` that gate also
+    requires the report to hold exactly the tests the job's selection
+    collects, and for `agent-probes` the named witnesses GitHub's
+    acceptance requires of that lane (`LANE_WITNESSES` in
+    `scripts/acceptance_evidence.py`).
   - The required approvals are present.
   - The MR body lists each [live-stack](../live-stack.md#verification-minimums)
     row the diff selects, with the GitLab job that produced it (`hygiene`,
-    `lint`, `test`, `hazards`, `sim` or `gate-l1`) or NOT RUN.
-  - Rows with no GitLab producer (HTTP probes, browser, HA, load, packaging,
-    semantic eval) are NOT RUN in development for now (Q7). A change that
+    `lint`, `test`, `hazards`, `sim`, `gate-l1`, `load` or `agent-probes`)
+    or NOT RUN. `scripts/gitlab_lanes.py` maps each classifier lane to its
+    job; `gate-l1` also produces the `eval_retrieval` lane, as on GitHub.
+  - Rows with no GitLab producer (browser, HA, packaging, semantic eval)
+    are NOT RUN in development for now (Q7). A change that
     selects them is verified only through a gap-release rehearsal (§5). A
     NOT RUN required row is not a pass.
 - **acceptance.py and the Verifier** stay in the tree byte-identical and
   inert. They need `gh` and GitHub check-runs, and no gap job runs them.
-  Their protected list is reused as data. The second named approval is the
-  gap's Verifier decision.
+  Their protected list is reused as data, and so is one rule of
+  `scripts/acceptance_evidence.py`: the `agent-probes` gate calls its
+  named-witness check (`require_witnesses`), which needs neither `gh` nor a
+  check-run. `scripts/acceptance_evidence.py` is on the gap's protected
+  list: it holds the named witnesses the `agent-probes` gate requires. The
+  second named approval is the gap's Verifier decision.
 - **Reading AGENTS.md in the gap:** "PR" means MR, and "yonatan895" means
   the gap maintainer group. Agents open draft MRs, are not code owners or
   named approvers, and never approve, mark ready or merge.
@@ -1079,7 +1120,7 @@ The names the gap builds on are a **public API**, limited to this list:
 | F3 | Done: `tests/test_hygiene.py` fails on GitHub Actions when `gap/` or `.gitlab/` exists | No |
 | F4 | Done: `scripts/gap_codeowners.py`, its equality test and the GitLab hygiene check (§6) | No |
 | F5 | The dev kit (§8): the image, kit key and factory build; the kit pack, install and Windows path (with `prepare_python.py --kit`); the pin, the `agent_doctor` refusal, the `.gitlab-ci.yml` default and the owner docs (with `scripts/gap/ci_status.py`) | `agent_doctor.py` and `prepare_python.py`: yes. `devkit_key.py` is not a unit-evidence input: both import it only to word the refusal, with a fixed fallback. The factory workflow is separate from `e2e.yml` and not an acceptance producer: no |
-| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | Pack and taskfiles: yes |
+| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | Pack and taskfiles: yes |
 | F7 | Done: `scripts/gap/import_release.sh` from §4, with its throwaway-repo tests. §4 links to it | No |
 | F8 | The owner-document updates listed under Consequences | No |
 | F9 | Isolation of the production and CI namespaces (§2): the manifests, the proof script and a Kind lane with a negative control, before the fresh install, including the runner registrations and their configuration | Lane taskfile: yes. Manifests and proof: no |

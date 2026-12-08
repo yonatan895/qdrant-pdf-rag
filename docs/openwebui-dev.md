@@ -87,17 +87,22 @@ unit tests use (`tests/fake_splunk_mcp.py`) runs in a pod on the lane's agent im
 HTTPS with the run's CA (`scripts/ci/fake_splunk_mcp_server.py`, `kind-splunk.yaml`; synthetic
 templates, indexes and rows). Open WebUI is re-rendered from the chart with `teamTools` on in
 bearer mode: the shipped example configuration pointed at the fake, the team group's id read from
-Open WebUI, the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
+Open WebUI, the lane's admin role approved for the gateway (`teamTools.splunk.approvedRoles`), the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
 `openwebui.oidc.caBundle`), and a shared `gateway.apiKeySecretKey` (`api-key`, not a LiteLLM key)
 beside Open WebUI's own `openwebui-llm-api-key`. The lane's default-deny egress policy excludes the
 gateway pod as it excludes Open WebUI. Step 9's admin step is done through the admin API here.
+These checks run in this lane only, never at a site; a site admin reads the same `/api/models`
+listing by hand ([step 9](deploy.md#gitlab-gateway-deploy)). The two Team-model checks are shown
+failing by `tests/test_openwebui_acceptance.py`, not in the lane, which stores a correct row.
 
 | Check | Executed as |
 |---|---|
 | gateway start | the gateway's `splunk_gateway_start` line says `ok`, `bearer`, two templates, and the pod is Ready |
 | sign-in again | both users sign in after the re-render (the IdP CA only inside the complete bundle) |
-| admin-only, then the row | the connection model `team.mock-reasoning` is listed for the admin, not the team user; the override row stores the tool, `function_calling: native`, no base model and one read grant for the team group |
+| admin-only, then the row | the connection model `team.mock-reasoning` is listed for the admin, not the team user; the override row stores the tool, `function_calling: native`, `capabilities.builtin_tools: false`, no base model and one read grant for the team group |
 | T4 models and tools | the team user lists the Docs models and the Team model with `server:mcp:splunk`; the docs user lists the Docs models only; no Docs model has a tool; `/api/v1/tools/` lists the tool server for the team user only |
+| one Team model per tool set | in the admin's `/api/models`, which lists every model, the Team model is there and no model carries more than one tool server (`team-model-one-tool-set`; ADR-0010 TD1, ADR-0011 D4). It reads the stored row, the tools a chat starts with. The lane runs one gateway, so one Team model; the two connection entries of a render with both gateways are pinned by the chart tests and not run here |
+| built-in tools off | in the same listing the Team model has `info.meta.capabilities.builtin_tools: false` (`team-model-builtin-tools-off`; an absent key is on, Open WebUI's default). It reads the applied row: the lane's Team chat sends no session id, so no lane turn is a browser turn and none shows which tools such a turn carries |
 | MCP handshake | `/api/v1/tools/id/server:mcp:splunk/specs` from inside the pod (Open WebUI's own `connect_mcp_server`): the two templates for the team user, 404 for the docs user |
 | tool call | Open WebUI's `MCPClient` in its container, url and expanded key from its own `TOOL_SERVER_CONNECTIONS`: rows, framed as untrusted, redacted |
 | Team model chat | the team user's completion answers (the own key, the CA bundle and the model egress rule reach LiteLLM; with `model_ids` set, the listing above never asks LiteLLM); the docs user's is refused (v0.13.4: 400 "Model not found") |
@@ -206,11 +211,14 @@ proxy images come from the bundle through `airgap:load`. It follows the
   operator tools-prepare`, `tools-env`, `paced-tools`; CI stand-ins only; the lane's last step,
   so every step above keeps the deployment it had). Tool research is switched on as
   [deploy.md](deploy.md#owui-tool-research) tells a site:
-  - `tools-prepare` creates the operator Secrets the z/OS read keys name and applies the lane's
+  - `tools-prepare` creates the operator Secrets the z/OS read keys and
+    `TOOL_RESEARCH_PIPE_SECRET` name (`rag-tools-pipe` holds tool research's own secret, a
+    generated value of its own, never the read's) and applies the lane's
     stand-ins (`kind-zos.yaml`: the fixture members, the kubelet-probe policy the bridge needs to
-    turn Ready on Kind, and the client pod that holds the Pipe's secret as Open WebUI does);
+    turn Ready on Kind, and the client pod that holds the Pipe's two secrets as Open WebUI does);
   - `tools-env` prints the `airgap.env` lines: z/OS reads against those stand-ins, research mode,
-    and `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`, at the chart's request deadline;
+    `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search` and `TOOL_RESEARCH_PIPE_SECRET`, at the
+    chart's request deadline;
   - the operator's own `airgap:validate` (its summary must state the tools) and `airgap:deploy`
     deploy the bridge and set both switches;
   - `paced-tools` puts the deployed bridge in mock mode (lane-only, as the
@@ -223,7 +231,8 @@ proxy images come from the bundle through `airgap:load`. It follows the
   docs user). Then four marked turns run at once, so the phase takes one answer's time: a
   tool-research turn through Open WebUI as a user of the entry, and a tool-research, an ordinary
   and a research-mode turn straight to the agent from the client pod (`stream_probe.py`, the
-  Pipe's request and, for tool research, its two headers). The tool-research question names the
+  Pipe's request and, for tool research, its two headers: the audit tag and tool research's own
+  secret from the `rag-tools-pipe` mount, in the read secret's header, ADR-0017 D4). The tool-research question names the
   fixture member, so the turn reads it through the bridge; the stand-in's planner then asks for
   one manuals search. A search that added excerpts is followed by the planning call that ends
   the stage; one that found nothing new ends the stage itself. The lane's corpus decides

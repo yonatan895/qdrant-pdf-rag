@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import select
 import socket
 import subprocess
@@ -24,8 +25,11 @@ from scripts.mock_vllm import Handler, _chat_content
 from tests.test_load_tier import (
     _spawn_agent,
     _stop_agent,
+    chat_answer_lines,
     corpus,
     ingested,
+    open_chat_stream,
+    post_chat_stream,
     qdrant_url,
 )
 
@@ -46,7 +50,13 @@ _ROOT_FIELDS = frozenset({
 @pytest.fixture(scope="module")
 def o2_backend(tmp_path_factory):
     """Disposable pinned OpenObserve (ADR-0006): (query URL, OTLP origin, (user, password)).
-    Credentials reach the container only via a 0600 --env-file; the image is never pulled."""
+    Credentials reach the container only via a 0600 --env-file; the image is never pulled.
+    OPENOBSERVE_PROBE_URL names an already-running disposable one instead (a CI job service,
+    as QDRANT_SIM_URL does for Qdrant); its root user is the ZO_ROOT_USER_* pair it was started with."""
+    external = os.environ.get("OPENOBSERVE_PROBE_URL")
+    if external:
+        yield _external_o2(external.rstrip("/"))
+        return
     line = next(line for line in (ROOT / "images.txt").read_text().splitlines()
                 if line.startswith("docker.io/openobserve/openobserve:"))
     tag, digest = line.split()[:2]
@@ -85,6 +95,23 @@ def o2_backend(tmp_path_factory):
         yield origin, origin + "/api/default", (user, password)
     finally:
         subprocess.run(["docker", "rm", "--force", container], check=True, capture_output=True)
+
+
+def _external_o2(origin: str) -> tuple[str, str, tuple[str, str]]:
+    """Fail-closed like the container path: a missing credential or an unready service raises."""
+    user, password = os.environ["ZO_ROOT_USER_EMAIL"], os.environ["ZO_ROOT_USER_PASSWORD"]
+    assert user and password, "OPENOBSERVE_PROBE_URL needs the service's ZO_ROOT_USER_EMAIL and ZO_ROOT_USER_PASSWORD"
+    deadline = time.monotonic() + 60
+    with httpx2.Client(timeout=1) as client:
+        while True:
+            try:
+                if client.get(origin + "/healthz").status_code == 200:
+                    break
+            except httpx2.HTTPError:
+                pass
+            assert time.monotonic() < deadline, "OPENOBSERVE_PROBE_URL: OpenObserve failed to become ready"
+            time.sleep(0.2)
+    return origin, origin + "/api/default", (user, password)
 
 
 @pytest.fixture(scope="module")
@@ -224,26 +251,6 @@ def test_live_agent_fixed_overlong_envelope(live_agent):
     assert response.json() == {"code": "invalid_request", "message": "request body failed validation"}
 
 
-def _chat_choices(text: str) -> list[dict]:
-    """The choice of each chunk of a whole `/v1/chat` stream. Comment lines and progress frames
-    carry none; a turn that failed after its headers is an error frame, named here by its code."""
-    packets = [json.loads(line[6:]) for line in text.splitlines()
-               if line.startswith("data: ") and line != "data: [DONE]"]
-    failed = [packet["error"]["code"] for packet in packets if "error" in packet]
-    assert not failed, f"the stream ended in an error frame: {failed}"
-    return [packet["choices"][0] for packet in packets if not _is_progress(packet)]
-
-
-def _is_progress(packet: dict) -> bool:
-    """Empty `choices` and one `progress` object inside the agent's closed vocabulary; any
-    other frame without a choice fails its reader."""
-    progress = packet.get("progress")
-    return (packet["choices"] == [] and isinstance(progress, dict)
-            and type(progress.get("step")) is int and progress["step"] >= 1
-            and progress.get("kind") in ("search", "planning", "answering", "read")
-            and progress.get("state") in ("started", "done"))
-
-
 def test_live_agent_stream_final_matches_buffered(live_agent):
     with httpx2.Client(base_url=live_agent[0], timeout=30) as client:
         buffered = client.post("/v1/answer", json={"query": QUERY})
@@ -279,9 +286,11 @@ def test_live_citation_only_generation_is_not_accepted(
             response = client.post(path + ("?stream=true" if stream else ""),
                                    json={"query": query})
         else:
-            response = client.post(path, json={
-                "messages": [{"role": "user", "content": query}], "stream": stream,
-            })
+            body = {"messages": [{"role": "user", "content": query}], "stream": stream}
+            # A chat stream is read by the shared reader: keepalives and progress frames change
+            # nothing, an error frame, a stall before the answer or a malformed frame fail it.
+            response = (post_chat_stream(client.stream, path, json=body) if stream
+                        else client.post(path, json=body))
     assert response.status_code == 200
     if not stream:
         data = response.json()
@@ -290,8 +299,7 @@ def test_live_citation_only_generation_is_not_accepted(
         data = final_event(response.text)
         assert data["finish_reason"] == "stop"
     else:
-        terminals = [choice for choice in _chat_choices(response.text)
-                     if choice.get("finish_reason")]
+        terminals = [choice for choice in response.choices if choice.get("finish_reason")]
         assert len(terminals) == 1 and response.text.splitlines().count("data: [DONE]") == 1
         data = terminals[0]
         assert data["finish_reason"] == "stop"
@@ -352,16 +360,13 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
             return result
 
         before = counts()
-        with client.stream(
-            "POST",
-            path,
-            json=payload,
-            headers={
-                "traceparent": f"00-{trace_id}-{parent_id}-01",
-            },
-        ) as response:
+        request = {"json": payload, "headers": {"traceparent": f"00-{trace_id}-{parent_id}-01"}}
+        opened = (open_chat_stream(client.stream, path, **request) if endpoint == "chat"
+                  else client.stream("POST", path, **request))
+        with opened as response:
             assert response.status_code == 200
-            for line in response.iter_lines():
+            lines = chat_answer_lines(response) if endpoint == "chat" else response.iter_lines()
+            for line in lines:
                 assert not line.startswith('data: {"error"'), line  # fixed code and message
                 if line.startswith("data:") and "Provisional " in line:
                     break
@@ -416,13 +421,13 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
         )
         if endpoint == "console":
             next_payload.pop("stream")
-        response = client.post(path, json=next_payload)
+        response = (post_chat_stream(client.stream, path, json=next_payload) if endpoint == "chat"
+                    else client.post(path, json=next_payload))
         assert response.status_code == 200
         if endpoint == "chat":
-            choices = _chat_choices(response.text)
-            finals = [choice for choice in choices if "verification_state" in choice]
+            finals = [choice for choice in response.choices if "verification_state" in choice]
             assert len(finals) == 1 and "data: [DONE]" in response.text
-            content = "".join(choice["delta"].get("content", "") for choice in choices)
+            content = "".join(choice["delta"].get("content", "") for choice in response.choices)
             assert grounded({**finals[0], "answer": content})
         else:
             assert grounded(final_event(response.text))

@@ -1179,8 +1179,10 @@ def test_both_users_must_sign_in_again_after_the_team_render():
     assert not checks.check_relogin({}).ok
 
 
-def _model(mid, tools=None):
-    return {"id": mid, "info": {"meta": {"toolIds": tools}} if tools is not None else {}}
+def _model(mid, tools=None, capabilities=None):
+    meta = {**({"toolIds": tools} if tools is not None else {}),
+            **({"capabilities": capabilities} if capabilities is not None else {})}
+    return {"id": mid, "info": {"meta": meta} if meta else {}}
 
 
 def test_the_connection_model_is_listed_for_admins_only_before_the_grant():
@@ -1191,7 +1193,8 @@ def test_the_connection_model_is_listed_for_admins_only_before_the_grant():
 
 
 def _row(**over):
-    row = {"id": TEAM_MODEL, "base_model_id": None, "meta": {"toolIds": ["server:mcp:splunk"]},
+    row = {"id": TEAM_MODEL, "base_model_id": None,
+           "meta": {"toolIds": ["server:mcp:splunk"], "capabilities": {"builtin_tools": False}},
            "params": {"function_calling": "native"},
            "access_grants": [{"principal_type": "group", "principal_id": TEAM_GROUP_ID, "permission": "read"}]}
     return {**row, **over}
@@ -1199,6 +1202,13 @@ def _row(**over):
 
 def test_the_team_model_row_is_an_override_with_the_tool_native_calls_and_the_group_only():
     assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).ok
+    # Open WebUI's built-in tools are on unless the row says false: an absent key, true and null all fail.
+    tool = {"toolIds": ["server:mcp:splunk"]}
+    for capabilities in ({}, {"builtin_tools": True}, {"builtin_tools": None}, {"vision": False}):
+        on = checks.check_team_model_row(200, _row(meta={**tool, "capabilities": capabilities}), TEAM_GROUP_ID)
+        assert not on.ok and on.as_json()["builtin_tools"] is True, capabilities
+    assert not checks.check_team_model_row(200, _row(meta=tool), TEAM_GROUP_ID).ok
+    assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).as_json()["builtin_tools"] is False
     assert not checks.check_team_model_row(403, _row(), TEAM_GROUP_ID).ok
     assert not checks.check_team_model_row(200, _row(base_model_id="mock-reasoning"), TEAM_GROUP_ID).ok
     assert not checks.check_team_model_row(200, _row(params={"function_calling": "legacy"}), TEAM_GROUP_ID).ok
@@ -1226,6 +1236,122 @@ def test_t4_the_team_model_and_its_tool_reach_the_team_user_only_and_docs_models
     assert not checks.check_t4_models(no_tool, docs, TEAM_MODEL, DOCS).ok
     docs_tool = [_model(DOCS[0], ["server:mcp:splunk"])] + [_model(m) for m in DOCS[1:]]
     assert not checks.check_t4_models(team, docs_tool, TEAM_MODEL, DOCS).ok  # a Docs model with a tool
+
+
+def test_no_model_carries_more_than_one_tool_server():
+    """One Team model per tool set (ADR-0010 TD1, ADR-0011 D4): a model with both tool servers
+    attached fails with a fixed line, whichever model it is."""
+    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
+    docs = [_model(m) for m in DOCS]
+    one = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk"])]
+    assert checks.check_team_models_one_tool_set(one, [TEAM_MODEL]).as_json() == {
+        "check": "team-model-one-tool-set", "ok": True, "models_with_several_tool_servers": [],
+        "team_models_missing": []}
+    each = [*docs, _model(splunk, ["server:mcp:splunk"]), _model(gitlab, ["server:mcp:gitlab"])]
+    assert checks.check_team_models_one_tool_set(each, [splunk, gitlab]).ok
+    both = ["server:mcp:splunk", "server:mcp:gitlab"]
+    shared = checks.check_team_models_one_tool_set([*docs, _model(TEAM_MODEL, both)], [TEAM_MODEL])
+    assert json.dumps(shared.as_json(), sort_keys=True) == (
+        '{"check": "team-model-one-tool-set", "models_with_several_tool_servers": ["team.mock-reasoning"], '
+        '"ok": false, "team_models_missing": []}')
+    # One of two Team models holding both, with the other correct, fails too; so does a Docs model.
+    assert not checks.check_team_models_one_tool_set(
+        [*docs, _model(splunk, both), _model(gitlab, ["server:mcp:gitlab"])], [splunk, gitlab]).ok
+    assert not checks.check_team_models_one_tool_set([_model(DOCS[0], both), *one[1:]], [TEAM_MODEL]).ok
+    # A listing without an expected Team model, or with none expected, proves nothing.
+    assert checks.check_team_models_one_tool_set(docs, [TEAM_MODEL]).as_json()["team_models_missing"] == [TEAM_MODEL]
+    assert not checks.check_team_models_one_tool_set(each, [splunk, gitlab, TEAM_MODEL]).ok
+    assert not checks.check_team_models_one_tool_set(one, []).ok
+    assert not checks.check_team_models_one_tool_set([], [TEAM_MODEL]).ok
+    # The same tool server twice, or a tool that is not a tool server, is still one tool set.
+    assert checks.check_team_models_one_tool_set(
+        [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:splunk", "workspace-tool"])], [TEAM_MODEL]).ok
+
+
+def test_every_team_model_has_open_webuis_builtin_tools_off():
+    """docs/deploy.md step 9: a Team model whose built-in tools are on (Open WebUI's default, so an
+    absent key too) fails with a fixed line that names Team model ids only."""
+    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
+    off = {"vision": False, "builtin_tools": False}  # as listed: the chart's default metadata is merged in
+    docs = [_model(m) for m in DOCS]  # Docs models keep the default and are not this check's subject
+    one = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk"], off)]
+    assert checks.check_team_models_builtin_tools_off(one, [TEAM_MODEL]).as_json() == {
+        "check": "team-model-builtin-tools-off", "ok": True, "team_models_with_builtin_tools": [],
+        "team_models_missing": []}
+    each = [*docs, _model(splunk, ["server:mcp:splunk"], off), _model(gitlab, ["server:mcp:gitlab"], off)]
+    assert checks.check_team_models_builtin_tools_off(each, [splunk, gitlab]).ok
+    for capabilities in (None, {}, {"vision": False}, {"builtin_tools": True}, {"builtin_tools": None}):
+        listing = [*docs, _model(splunk, ["server:mcp:splunk"], capabilities),
+                   _model(gitlab, ["server:mcp:gitlab"], off)]
+        on = checks.check_team_models_builtin_tools_off(listing, [splunk, gitlab])
+        assert json.dumps(on.as_json(), sort_keys=True) == (
+            '{"check": "team-model-builtin-tools-off", "ok": false, "team_models_missing": [], '
+            '"team_models_with_builtin_tools": ["team-splunk.mock-reasoning"]}'), capabilities
+    # A listing without an expected Team model, or with none expected, proves nothing.
+    assert checks.check_team_models_builtin_tools_off(docs, [TEAM_MODEL]).as_json() == {
+        "check": "team-model-builtin-tools-off", "ok": False, "team_models_with_builtin_tools": [],
+        "team_models_missing": [TEAM_MODEL]}
+    assert not checks.check_team_models_builtin_tools_off(one, []).ok
+    assert not checks.check_team_models_builtin_tools_off([], [TEAM_MODEL]).ok
+
+
+def test_the_row_the_lane_stores_passes_the_lanes_own_team_model_checks(monkeypatch, tmp_path):
+    """acceptance.py does step 9 through the admin API: the row it posts is the one team-model-row
+    accepts, and listed as stored it passes both Team-model checks."""
+    monkeypatch.setenv("KIND_NAME", "lane")
+    monkeypatch.setenv("APP_NS", "rag-kind-x")
+    monkeypatch.setattr(sys, "path", list(sys.path))  # acceptance.py prepends its own directory
+    monkeypatch.setitem(sys.modules, "checks", checks)
+    monkeypatch.setitem(sys.modules, "client", client)
+    monkeypatch.setitem(sys.modules, "owui_acceptance", None)  # restored after the load below
+    acceptance = _load("acceptance")
+    stored: dict = {}
+
+    class Session:
+        def api(self, user, method, path, body=None):
+            assert user == client.ADMIN
+            if (method, path) == ("POST", "/api/v1/models/create"):
+                stored.update(body)
+                return 200, body
+            assert (method, path) == ("GET", f"/api/v1/models/model?id={TEAM_MODEL}")
+            return 200, stored
+
+    lane = acceptance.Acceptance(str(tmp_path))
+    lane._session = Session()
+    assert lane.team_model_row(TEAM_MODEL, TEAM_GROUP_ID).as_json() == {
+        "check": "team-model-row", "ok": True, "status": 200, "base_model": None, "tools": ["server:mcp:splunk"],
+        "function_calling": "native", "builtin_tools": False, "grants": 1}
+    assert stored["meta"]["capabilities"] == {"builtin_tools": False}
+    listed = [{"id": TEAM_MODEL, "info": stored}]
+    assert checks.check_team_models_one_tool_set(listed, [TEAM_MODEL]).ok
+    assert checks.check_team_models_builtin_tools_off(listed, [TEAM_MODEL]).ok
+
+
+def test_the_team_model_checks_fail_the_one_model_arrangement_and_pass_the_two_model_one():
+    """A site that followed the earlier instruction has one Team model with both tool servers and
+    Open WebUI's defaults: both checks fail it, each with its fixed line. The arrangement of step 9
+    with both gateways on (one model per tool set, built-in tools off) passes both."""
+    docs = [_model(m) for m in DOCS]
+    earlier = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:gitlab"])]
+    several = checks.check_team_models_one_tool_set(earlier, [TEAM_MODEL])
+    assert json.dumps(several.as_json(), sort_keys=True) == (
+        '{"check": "team-model-one-tool-set", "models_with_several_tool_servers": ["team.mock-reasoning"], '
+        '"ok": false, "team_models_missing": []}')
+    builtin = checks.check_team_models_builtin_tools_off(earlier, [TEAM_MODEL])
+    assert json.dumps(builtin.as_json(), sort_keys=True) == (
+        '{"check": "team-model-builtin-tools-off", "ok": false, "team_models_missing": [], '
+        '"team_models_with_builtin_tools": ["team.mock-reasoning"]}')
+    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
+    off = {"builtin_tools": False}
+    two = [*docs, _model(splunk, ["server:mcp:splunk"], off), _model(gitlab, ["server:mcp:gitlab"], off)]
+    assert checks.check_team_models_one_tool_set(two, [splunk, gitlab]).as_json() == {
+        "check": "team-model-one-tool-set", "ok": True, "models_with_several_tool_servers": [],
+        "team_models_missing": []}
+    assert checks.check_team_models_builtin_tools_off(two, [splunk, gitlab]).as_json() == {
+        "check": "team-model-builtin-tools-off", "ok": True, "team_models_with_builtin_tools": [],
+        "team_models_missing": []}
+    # The earlier model kept beside the two new ones still fails the listing.
+    assert not checks.check_team_models_one_tool_set([*two, earlier[-1]], [splunk, gitlab]).ok
 
 
 def test_t4_the_tool_server_is_listed_for_the_team_group_only():
@@ -1688,15 +1814,25 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     assert verdict.ok, verdict.detail
     # The Docs-path caller is outside the agent and the bridge: the agent admits it, the bridge must not.
     assert pod["metadata"]["labels"]["app"] not in ("rag-agent", "rag-mcp-ftp")
-    # It holds the Pipe's secret as Open WebUI does: Secret rag-zos-pipe's one key, a read-only file
-    # at acceptance.py's ZOS_PIPE_SECRET_FILE, readable by the pod's group 0 only (no fsGroup, not optional).
-    (volume,) = pod["spec"]["volumes"]
-    assert volume == {"name": "zos-pipe", "secret": {"secretName": "rag-zos-pipe", "defaultMode": 0o440,
-                                                     "items": [{"key": "pipe-secret", "path": "pipe-secret"}]}}
-    (mount,) = pod["spec"]["containers"][0]["volumeMounts"]
-    assert mount["name"] == "zos-pipe" and mount["readOnly"] is True
+    # It holds the Pipe's two secrets as Open WebUI does, each its own Secret's one key: the z/OS
+    # read's (rag-zos-pipe) and tool research's own (rag-tools-pipe), read-only files at
+    # acceptance.py's ZOS_PIPE_SECRET_FILE and TOOLS_PIPE_SECRET_FILE, readable by the pod's group 0
+    # only (no fsGroup, not optional).
+    volumes, mounts = pod["spec"]["volumes"], pod["spec"]["containers"][0]["volumeMounts"]
+    assert volumes == [
+        {"name": name, "secret": {"secretName": secret, "defaultMode": 0o440,
+                                  "items": [{"key": "pipe-secret", "path": "pipe-secret"}]}}
+        for name, secret in (("zos-pipe", "rag-zos-pipe"), ("tools-pipe", "rag-tools-pipe"))]
+    assert [(m["name"], m["readOnly"]) for m in mounts] == [("zos-pipe", True), ("tools-pipe", True)]
     acceptance_py = (DIR / "acceptance.py").read_text()
-    assert f'ZOS_PIPE_SECRET_FILE = "{mount["mountPath"]}/pipe-secret"' in acceptance_py
+    assert f'ZOS_PIPE_SECRET_FILE = "{mounts[0]["mountPath"]}/pipe-secret"' in acceptance_py
+    assert f'TOOLS_PIPE_SECRET_FILE = "{mounts[1]["mountPath"]}/pipe-secret"' in acceptance_py
+    assert mounts[0]["mountPath"] != mounts[1]["mountPath"]
+    # A tool-research turn straight to the agent sends tool research's secret, every z/OS chat the read's.
+    assert acceptance_py.count('"secret_file": TOOLS_PIPE_SECRET_FILE') == 1
+    assert acceptance_py.count('"secret_file": ZOS_PIPE_SECRET_FILE') == 1
+    probe_turn = acceptance_py[acceptance_py.index("    def stream_probe("):]
+    assert '"secret_file": TOOLS_PIPE_SECRET_FILE' in probe_turn[:probe_turn.index("\n    def ", 1)]
     assert pod["spec"]["securityContext"]["runAsGroup"] == 0 and "fsGroup" not in pod["spec"]["securityContext"]
     probe = next(d for d in docs if d["kind"] == "NetworkPolicy")
     assert probe["spec"]["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
@@ -1791,16 +1927,21 @@ prepare_state; zos_read
         "Deployment/rag-mcp-ftp", "NetworkPolicy/rag-mcp-ftp", "Service/rag-mcp-ftp"]
     text = (state / "render-zos" / "bridge.yaml").read_text()
     assert "--mock" not in text and "MCP_MOCK_DIR" not in text
-    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
+    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret", "tools-pipe-secret"):
         value = (state / "zos" / name).read_text()
         assert len(value) >= 32 and value not in text and value not in proc.stdout + proc.stderr
-        assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value), name  # the bridge bearer's and the Pipe secret's shape
-    # The Pipe's Secret (key pipe-secret, from the file) exists before the client pod that mounts it is applied.
+        assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value), name  # the bridge bearer's and the Pipe secrets' shape
+    assert (state / "zos" / "pipe-secret").read_text() != (state / "zos" / "tools-pipe-secret").read_text()
+    # The Pipe's two Secrets (each key pipe-secret, from its own file) exist before the client pod that
+    # mounts them is applied.
     calls = (state / "k.log").read_text().splitlines()
     pipe = [i for i, c in enumerate(calls) if c.startswith(f"-n rag-kind-x create secret generic rag-zos-pipe "
                                                            f"--from-file={state}/zos/pipe-secret ")]
+    tools_pipe = [i for i, c in enumerate(calls) if c.startswith(
+        f"-n rag-kind-x create secret generic rag-tools-pipe --from-file=pipe-secret={state}/zos/tools-pipe-secret ")]
     kind_apply = [i for i, c in enumerate(calls) if c == f"apply -f {state}/render/zos.yaml"]
     assert len(pipe) == 1 and len(kind_apply) == 1 and pipe[0] < kind_apply[0], calls
+    assert len(tools_pipe) == 1 and tools_pipe[0] < kind_apply[0], calls
     assert not any(c.startswith("-n rag-kind-x create secret") for c in calls[kind_apply[0]:])
     mock = json.loads((state / "patched-rag-mcp-ftp.json").read_text())
     (container,) = mock["spec"]["template"]["spec"]["containers"]
@@ -2557,9 +2698,12 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
     prepare = script[script.index("operator_tools_prepare() {"):]
     prepare = prepare[:prepare.index("\n}\n")]
     secrets_named = [values[k] for k in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET",
-                                         "ZOS_READ_AUDIT_SECRET")]
-    assert len(set(secrets_named)) == 4
+                                         "ZOS_READ_AUDIT_SECRET", "TOOL_RESEARCH_PIPE_SECRET")]
+    assert len(set(secrets_named)) == 5
     assert all(f"create secret generic {name} " in prepare for name in secrets_named)
+    # Tool research's Secret holds its own generated value under the key the chart reads.
+    assert (f'create secret generic {values["TOOL_RESEARCH_PIPE_SECRET"]} '
+            '--from-file=pipe-secret="$zos_dir/tools-pipe-secret"') in prepare
     model_config = _model_config()
     model_config.validate_operator_booleans(values)
     assert model_config.openwebui_config(values)["enabled"] is True
@@ -2575,8 +2719,8 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
 
 
 def test_operator_tool_research_prepares_before_the_deploy_and_mocks_the_deployed_bridge_after(tmp_path):
-    """tools-prepare: the four operator Secrets from mode-600 files, then the stand-ins (the
-    client pod mounts the Pipe's Secret), the client Ready. paced-tools, after the operator's
+    """tools-prepare: the five operator Secrets from mode-600 files, then the stand-ins (the
+    client pod mounts the Pipe's two Secrets), the client Ready. paced-tools, after the operator's
     deploy: the deployed bridge Ready, the lane's mock patch (the chart's container plus only
     the mock args and the fixture volume), the bridge Ready again, the agent restarted and
     Ready, the Route admitted, the entry granted, then the phase."""
@@ -2609,15 +2753,17 @@ operator_paced_tools
     proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     state = tmp_path / "state"
-    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
+    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret", "tools-pipe-secret"):
         value = (state / "zos" / name).read_text()
         assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value) and value not in proc.stdout + proc.stderr, name
         assert (state / "zos" / name).stat().st_mode & 0o077 == 0
+    assert (state / "zos" / "pipe-secret").read_text() != (state / "zos" / "tools-pipe-secret").read_text()
     calls = (state / "k.log").read_text().splitlines()
     ns = "-n rag-kind-x "
     expected = [
         f"{ns}get deploy rag-agent -o jsonpath={{.spec.template.spec.containers[0].image}}",
-        *(f"{ns}create secret generic {name} " for name in ("rag-mcp-ftp", "rag-zos-bridge", "rag-zos-audit", "rag-zos-pipe")),
+        *(f"{ns}create secret generic {name} " for name in ("rag-mcp-ftp", "rag-zos-bridge", "rag-zos-audit", "rag-zos-pipe",
+                                                            "rag-tools-pipe")),
         f"apply -f {state}/render/zos.yaml",
         f"{ns}wait --for=condition=Ready pod/zos-read-client",
         "DEPLOY",

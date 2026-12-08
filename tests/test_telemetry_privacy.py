@@ -527,7 +527,11 @@ def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
 
 
 _TOOL_SECRET = "telemetry-pipe-secret_0123456789-abcdefgh"
-_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
+# The mode's own secret (ADR-0017 D4), which the Pipe's tool-research entry sends in the
+# read's header pair; `_TOOL_SECRET` is the z/OS read's, which that entry never sends.
+_ENTRY_SECRET = "telemetry-entry-secret_9876543210-zyxwvut"
+_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
+_READ_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
 _TOOL_QUESTION = "What does LFAREA in SYS1.PARMLIB(IEASYS00) mean?"
 
 
@@ -559,6 +563,7 @@ def _tool_setup(monkeypatch, exporter_tracer, replies):
     monkeypatch.setattr(app_mod, "zowe_mcp", bridge)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", _TOOL_SECRET)
+    monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret", _ENTRY_SECRET)
     monkeypatch.setattr(answer_tools, "tracer", exporter_tracer)
     monkeypatch.setattr(live_state, "tracer", exporter_tracer)
     return bridge
@@ -595,7 +600,7 @@ def test_tool_research_on_leaves_the_spans_and_headers_of_an_unasking_request_un
     def run(on: bool):
         _tool_mode(monkeypatch, on)
         exporter.clear()
-        resp = c.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+        resp = c.post("/v1/chat", json=payload, headers=_READ_HEADERS)
         assert resp.status_code == 200
         volatile = {"x-request-id", "server-timing", "content-length", "traceparent"}
         headers = {k: v for k, v in resp.headers.items() if k.lower() not in volatile}
@@ -612,8 +617,14 @@ def test_tool_research_on_leaves_the_spans_and_headers_of_an_unasking_request_un
     {"tool_research": True, "stream": True}, {"tool_research": True},
     {"tool_research": False, "stream": True},
 ])
-@pytest.mark.parametrize("headers", [{}, {"X-Zos-Pipe-Secret": _TOOL_SECRET},
-                                     {"X-Zos-Audit-Tag": "ab" * 32}])
+@pytest.mark.parametrize("headers", [
+    {}, {"X-Zos-Pipe-Secret": _ENTRY_SECRET}, {"X-Zos-Audit-Tag": "ab" * 32},
+    # The z/OS read's secret with a tag (what an ordinary entry sends), a wrong secret with a
+    # tag, and the mode's secret under another header name: the same refusal, the same spans.
+    {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Zos-Pipe-Secret": _ENTRY_SECRET[:-1] + "x", "X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Other-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
+])
 def test_tool_research_refusal_spans_do_not_tell_mode_off_from_missing_credentials(
     client, monkeypatch, body, headers,
 ):
@@ -683,10 +694,11 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
                for s in spans if s.name == "answer.tool_step")
     spans_blob, logs_blob = _span_text(spans), "\n".join(_formatted_logs(caplog))
     # Validated target names are audit data (logs only); nothing else of a read is recorded.
-    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", "CANARYMB", "IEASYS00", _TOOL_SECRET):
+    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", "CANARYMB", "IEASYS00", _TOOL_SECRET, _ENTRY_SECRET):
         assert canary not in spans_blob, f"{canary} leaked into spans"
-    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", _TOOL_SECRET):
+    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", _TOOL_SECRET, _ENTRY_SECRET):
         assert canary not in logs_blob, f"{canary} leaked into logs"
+    assert _ENTRY_SECRET not in resp.text and _ENTRY_SECRET not in dict(resp.headers).values()
     assert recorded == []
 
 

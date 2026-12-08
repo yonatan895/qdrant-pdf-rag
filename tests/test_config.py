@@ -338,6 +338,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_stream_progress_enabled": False,
     "tool_research_enabled": False,
     "tool_research_tools": "",
+    "tool_research_entry_secret": None,
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
     "tool_research_max_searches": 2,

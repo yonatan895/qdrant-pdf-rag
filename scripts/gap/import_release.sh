@@ -106,6 +106,9 @@ main() {
     if [ ! -f "$COMMON" ] || [ ! -f "$SELF" ]; then
         stop "run the script from a fork checkout (sh \"\$FORK/scripts/gap/import_release.sh\"), not from a copy"
     fi
+    # Step 1 asks the release reader (release_fact, common.sh) about the bundle.
+    command -v python3 >/dev/null 2>&1 \
+        || stop "python3 is required by the release reader and this host has none on PATH; nothing was changed: install python3, then rerun"
     export SNEAKERNET_TRUSTED_PUB
     REPORT="open GitLab issue \"Release import $SHA stopped\" with the last 20 lines of this output"
     BRANCH="import/$SHA"
@@ -246,20 +249,27 @@ main() {
     if ! AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 \
             sh -c '. "$1" && cd "$2" && check_manifest_chain MANIFEST.txt verified upstream' \
             "$SELF" "$COMMON" "$UNPACKED"; then
-        if ! grep -qx 'origin: upstream' "$UNPACKED/MANIFEST.txt"; then
+        if [ "$(AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 sh -c '. "$1" && cd "$2" && manifest_origin MANIFEST.txt' "$SELF" "$COMMON" "$UNPACKED")" != upstream ]; then
             stop "the bundle is not an upstream release (its MANIFEST origin is not upstream; FAIL line above); do not import it: only signed upstream releases are imported"
         fi
         stop "the bundle is not signed by SNEAKERNET_TRUSTED_PUB (FAIL line above); do not import it: ask for a correctly signed bundle"
     fi
-    if [ -n "$(awk 'NR == FNR { listed[$2] = 1; next }
-                    !($0 in listed) && $0 != "SHA256SUMS" && $0 != "SHA256SUMS.sig"' \
-                    "$UNPACKED/SHA256SUMS" "$WORK/members")" ]; then
-        stop "the tarball holds a member that the signed SHA256SUMS does not list; do not import it: ask for a new bundle"
-    fi
+    # The signed list, read once by the release reader (release_fact, common.sh).
+    NL='
+'
+    LISTED=$(AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 sh -c '. "$1" && cd "$2" && release_fact names SHA256SUMS' "$SELF" "$COMMON" "$UNPACKED") \
+        || stop "a bundle member does not match the signed SHA256SUMS; do not import it: copy the tarball again or ask for a new bundle"
+    while IFS= read -r member; do
+        case "$member" in SHA256SUMS|SHA256SUMS.sig) continue ;; esac
+        case "$NL$LISTED$NL" in
+            *"$NL$member$NL"*) ;;
+            *) stop "the tarball holds a member that the signed SHA256SUMS does not list; do not import it: ask for a new bundle" ;;
+        esac
+    done < "$WORK/members"
     (cd "$UNPACKED" && tar -xf "$BUNDLE") || stop "cannot unpack $BUNDLE; copy the tarball again and rerun"
     (cd "$UNPACKED" && sha256sum --quiet -c SHA256SUMS) \
         || stop "a bundle member does not match the signed SHA256SUMS; do not import it: copy the tarball again or ask for a new bundle"
-    if [ "$(sed -n 's/^sha: *//p' "$UNPACKED/MANIFEST.txt")" != "$SHA" ]; then
+    if [ "$(AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 sh -c '. "$1" && cd "$2" && release_fact fact MANIFEST.txt sha' "$SELF" "$COMMON" "$UNPACKED")" != "$SHA" ]; then
         stop "MANIFEST sha is not $SHA; check SHA against the tarball name and rerun"
     fi
     if [ "$(git bundle list-heads "$UNPACKED/repo.bundle" HEAD | awk '{print $1}')" != "$SHA" ]; then
@@ -490,6 +500,39 @@ in_progress() {
     return 1
 }
 
+# The non-blank, non-comment lines of every `services:` block of
+# .gitlab-ci.yml at commit $1, without their indentation, sorted; nothing
+# when the commit has no such file. A list written at the key's own
+# indentation belongs to its block, and so does an inline value.
+job_services() {
+    git show "$1:.gitlab-ci.yml" 2>/dev/null | awk '
+        { indent = match($0, /[^ ]/) }
+        indent == 0 || substr($0, indent, 1) == "#" { next }
+        on && (indent > key || (indent == key && substr($0, indent, 1) == "-")) {
+            print substr($0, indent); next
+        }
+        { on = 0 }
+        substr($0, indent) ~ /^services:/ {
+            on = 1; key = indent
+            rest = substr($0, indent + 9); sub(/^[ \t]+/, "", rest)
+            if (rest != "" && substr(rest, 1, 1) != "#") print rest
+        }' | sort -u
+}
+
+# True when a services line of the release's .gitlab-ci.yml is not in the
+# last import's: the "Job services" follow-up of ADR-0009 §4 step 1 is due.
+# It only reads git, and anything unreadable reads as no line: it is called
+# as a condition, so it never stops a finished import.
+job_services_changed() {
+    last=${PREV:-$(git log -1 --format=%B --grep='^Upstream-Release: ' "${BASE:-}" 2>/dev/null \
+        | sed -n 's/^Upstream-Release: //p' | tail -n 1)}
+    [ -n "$last" ] || return 1
+    job_services "$SHA" | OLD_SERVICES=$(job_services "$last") awk '
+        BEGIN { n = split(ENVIRON["OLD_SERVICES"], had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1 }
+        !($0 in seen) { found = 1 }
+        END { exit !found }'
+}
+
 summary() {
     printf '%s\n' "Gap patches ($R/reapplied.txt):"
     sed 's/^/  /' "$R/reapplied.txt"
@@ -499,6 +542,9 @@ summary() {
     fi
     printf '%s\n' "Key changes for gap/config/: $R/env-keys.diff"
     printf '%s\n' "Release notes for the extension surface: $R/release-notes.diff"
+    if job_services_changed; then
+        printf '%s\n' "Job services: .gitlab-ci.yml has a services line the last import's did not; do the \"Job services\" follow-up (ADR-0009 §4, step 1) before the push"
+    fi
     printf '%s\n' "Next: finish the follow-ups in ADR-0009 §4, then push with:"
     printf '%s\n' "  $PUSH"
     printf '%s\n' "IMPORT READY $SHA"
