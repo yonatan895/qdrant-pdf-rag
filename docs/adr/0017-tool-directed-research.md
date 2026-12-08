@@ -330,10 +330,9 @@
      requires. **Proposed 2026-12-08, pending the maintainer's approval**
      (it replaces the sentence that counted a 60 s Splunk timeout in D2's
      sum): Under D2's inequality that leaves, beside an answer reserve near
-     the recorded 232 s, an investigation of about a minute at most, and a
-     call still running when the answer's reserved time starts is cut and
-     stated (D2). A Splunk search with its 60 s timeout would seldom finish
-     inside it, and cutting the wait does not stop the Splunk job, so
+     the recorded 232 s, less than 68 s before the answer's reserved time
+     starts. A Splunk search with its 60 s timeout can be cut there (D2),
+     and cutting the wait does not stop the Splunk job, so
      **no Splunk tool is offered before that check**, and only a short loop
      fits. The site HAProxy's behaviour is a site-qualification item (D8).
    - *Progress.* Each step emits a frame with empty `choices` and one
