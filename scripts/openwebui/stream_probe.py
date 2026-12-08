@@ -3,8 +3,9 @@
     kubectl exec -i pod/zos-read-client -- python3 - ARGS_JSON < stream_probe.py
 
 ARGS_JSON: question, mode ("ordinary" | "research" | "tool"), and for tool mode tag (64 hex)
-and secret_file (the Pipe secret's mount); optional url and read_timeout_s. The request is the
-docs Pipe's: the same body keys and, in tool mode, the same two headers. Every line is timed
+and secret_file (the mount of tool research's own Pipe secret, not the z/OS read's); optional
+url and read_timeout_s. The request is the docs Pipe's: the same body keys and, in tool mode,
+the same two headers (the secret travels in the read secret's header). Every line is timed
 as this socket delivers it, so a silence is what a hop in front of the agent would see. Prints
 one STREAM_PROBE line of times and counts: never the question, answer text, a secret or an
 address.

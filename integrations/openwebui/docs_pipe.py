@@ -11,6 +11,8 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 # tools, model calls, logging or other network. No identity leaves it: with z/OS reads on,
 # only a keyed hash of the user id does (ZOS_AUDIT_ENV), plus the read secret. The frontmatter has no `requirements:` line:
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
+# The tool-research entry sends the same keyed hash, with z/OS reads on or off, plus the
+# mode's secret in the read secret's place.
 
 from __future__ import annotations
 
@@ -117,12 +119,17 @@ RESEARCH_NOTE = "Research mode"
 # Tool-directed research (ADR-0017 D10): one more entry that is not an answer depth, listed
 # last only while the Open WebUI pod has RAG_TOOL_RESEARCH=true (the chart sets it with the
 # agent's switch). It answers at the standard depth and adds `tool_research: true`. The agent
-# runs the mode only for a request with the read secret and one audit tag (ADR-0017 D4), so
-# without both this entry makes no call. The agent plans and reads; its ledger arrives as the
-# answer's first text.
+# runs the mode only for a request with the mode's own secret and one audit tag (ADR-0017
+# D4), so without both this entry makes no call. The agent plans and reads; its ledger
+# arrives as the answer's first text.
 TOOL_RESEARCH_ENV = "RAG_TOOL_RESEARCH"
 TOOL_RESEARCH = Depth("tool_research", "Rosetta \N{EN DASH} tool research")
 TOOL_RESEARCH_DEPTH = "standard"
+# The mode's secret (the read secret's shape, never its value) travels in the read secret's
+# header on this entry's calls, in the read secret's place.
+TOOL_RESEARCH_SECRET_ENV = "RAG_TOOL_RESEARCH_ENTRY_SECRET"
+# With z/OS reads off the entry's audit tag is keyed by this key; with them on, by the read's.
+TOOL_RESEARCH_AUDIT_KEY_ENV = "RAG_TOOL_RESEARCH_AUDIT_KEY"
 
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
@@ -248,6 +255,30 @@ def _audit_headers(user: object) -> dict[str, str] | None:
     secret = os.environ.get(ZOS_PIPE_SECRET_ENV, "").strip()
     if _PIPE_SECRET.fullmatch(secret):
         headers[ZOS_PIPE_SECRET_HEADER] = secret
+    return headers
+
+
+def _tool_research_headers(user: object, audit: dict[str, str]) -> dict[str, str] | None:
+    """The header pair of the tool-research entry's call (ADR-0017 D4): one audit tag and the
+    mode's own secret, in the pair the z/OS read uses. The mode's secret takes the secret
+    header's place, so this call never carries the z/OS read's. The tag is `audit`'s (the
+    z/OS read's) when that is on, so a user has one tag on every audit line; else the same
+    keyed hash under the mode's key. None when the tag or the secret cannot be given (no
+    agent call)."""
+    headers = {name: value for name, value in audit.items() if name == ZOS_AUDIT_HEADER}
+    if not headers:
+        user_id = user.get("id") if isinstance(user, dict) else None
+        try:
+            key = os.environ.get(TOOL_RESEARCH_AUDIT_KEY_ENV, "").strip().encode("utf-8")
+            if len(key) < ZOS_AUDIT_KEY_MIN_BYTES or not isinstance(user_id, str) or not user_id:
+                return None
+            headers[ZOS_AUDIT_HEADER] = audit_tag(key, user_id)
+        except ValueError:  # an id or key that is not encodable text
+            return None
+    secret = os.environ.get(TOOL_RESEARCH_SECRET_ENV, "").strip()
+    if not _PIPE_SECRET.fullmatch(secret):
+        return None
+    headers[ZOS_PIPE_SECRET_HEADER] = secret
     return headers
 
 
@@ -862,9 +893,11 @@ class Pipe:
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
-        if tools and not (ZOS_AUDIT_HEADER in audit and ZOS_PIPE_SECRET_HEADER in audit):
-            # Never an unattributed mode request: the agent would refuse it with this code.
-            return ERROR_MESSAGES["tool_research_disabled"]
+        if tools:
+            audit = _tool_research_headers(__user__, audit)
+            if audit is None:
+                # Never an unattributed mode request: the agent would refuse it with this code.
+                return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
                               research=research, tools=tools)

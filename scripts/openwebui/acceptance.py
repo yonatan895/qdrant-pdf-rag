@@ -54,6 +54,9 @@ ZOS_CHAT = os.path.join(HERE, "zos_chat.py")
 ZOS_CLIENT = "pod/zos-read-client"
 # kind-zos.yaml's read-only mount of Secret rag-zos-pipe in the client pod (the Pipe's secret).
 ZOS_PIPE_SECRET_FILE = "/etc/mainframe-rag/zos-pipe/pipe-secret"
+# The same pod's mount of Secret rag-tools-pipe: tool research's own secret, which the Pipe's
+# tool-research entry sends in the read secret's header (ADR-0017 D4). Another value.
+TOOLS_PIPE_SECRET_FILE = "/etc/mainframe-rag/tools-pipe/pipe-secret"
 STREAM_PROBE = os.path.join(HERE, "stream_probe.py")
 # Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
 ZOS_AUTH_CODE = (
@@ -684,11 +687,11 @@ class Acceptance:
         }
 
     def zos_log_scan(self, markers: list[str]) -> checks.Verdict:
-        """No bridge token, FTP password, audit key or Pipe secret, and no fixture text, in the agent, bridge
-        or client logs."""
+        """No bridge token, FTP password, audit key or Pipe secret (the read's or tool research's), and no
+        fixture text, in the agent, bridge or client logs."""
         zos = os.path.join(self.state, "zos")
         canaries = {name: read_text(os.path.join(zos, name)).strip()
-                    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret")}
+                    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret", "tools-pipe-secret")}
         canaries.update({f"fixture-{i}": marker for i, marker in enumerate(markers)})
         logs, unread = {}, []
         targets = [(f"agent-{i}", pod) for i, pod in enumerate(current_pods("rag-agent", "app=rag-agent"))]
@@ -810,9 +813,11 @@ class Acceptance:
     # -------------------------------------------------------------- stream-first turns, paced
     def stream_probe(self, mode: str, question: str, tag: str = "") -> dict:
         """One stream_probe.py turn in the client pod, straight to the agent as the docs Pipe
-        calls it: the timeline of the stream on the client's side of the socket. The kubectl
-        wait covers the agent's deadline, which ends a turn that hangs with its own frame."""
-        args = json.dumps({"question": question, "mode": mode, "tag": tag, "secret_file": ZOS_PIPE_SECRET_FILE})
+        calls it: the timeline of the stream on the client's side of the socket. A tool-research
+        turn sends tool research's own secret, as the Pipe's entry does; the z/OS read's secret
+        on it would be refused. The kubectl wait covers the agent's deadline, which ends a turn
+        that hangs with its own frame."""
+        args = json.dumps({"question": question, "mode": mode, "tag": tag, "secret_file": TOOLS_PIPE_SECRET_FILE})
         proc = kc("exec", "-i", ZOS_CLIENT, "--", "python3", "-", args, stdin=read_bytes(STREAM_PROBE), timeout=360)
         for line in proc.stdout.decode("utf-8", "replace").splitlines():
             if line.startswith("STREAM_PROBE "):

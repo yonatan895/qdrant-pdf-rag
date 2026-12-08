@@ -269,6 +269,9 @@ class Settings(BaseSettings):
     # only lower the ceilings in agent/answer_tools.py.
     tool_research_enabled: bool = False
     tool_research_tools: str = ""
+    # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
+    # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
+    tool_research_entry_secret: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=6)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=2)
     # Model-written manuals searches per answer, apart from the first retrieval.

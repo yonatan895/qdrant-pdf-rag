@@ -2705,6 +2705,7 @@ def test_validate_live_gitlab_gateway_off_reads_no_gateway_secret(tree):
 
 ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
 ZOS_GOOD_PIPE = "Pq4-_" * 8  # 40 characters of the allowed set
+TOOLS_GOOD_ENTRY = "Te9_-" * 8  # the tool-research entry's own secret: another 40 characters
 ZOS_KUBECTL = """#!/bin/sh
 case "$*" in
   'api-resources -o name') echo routes.route.openshift.io ;;
@@ -2714,6 +2715,12 @@ case "$*" in
     echo present ;;
   *'get secret zos-bridge '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
   *'get secret zos-pipe '*'jsonpath='*) printf '%s' "${PIPE_B64:-}" ;;
+  *'get secret tools-pipe '*'jsonpath='*) printf '%s' "${ENTRY_B64:-}" ;;
+  *'get secret tools-pipe'*)
+    case "${TP_SECRET:-ok}" in
+      notfound) echo 'Error from server (NotFound): secrets "tools-pipe" not found' >&2; exit 1 ;;
+      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
+    esac ;;
   *'get secret zos-read'*)
     case "${ZR_SECRET:-ok}" in
       notfound) echo 'Error from server (NotFound): secrets "zos-read" not found' >&2; exit 1 ;;
@@ -2734,7 +2741,8 @@ def _zos_validate(tree, **env):
         "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
         "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()),
-        "ZOS_READ_PIPE_SECRET": "zos-pipe", "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()), **env,
+        "ZOS_READ_PIPE_SECRET": "zos-pipe", "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()),
+        "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), **env,
     }
     return _run(tree, selected)
 
@@ -2967,14 +2975,46 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
 
 # --- Tool-directed research (ADR-0017 D10): default off ---
 
+# The mode with one tool listed, as an operator selects it: the entry has its own Secret.
+_TOOLS_ON = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+             "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}
+_TOOLS_KEPT_OFF = {"TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+                   "TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key"}
+
+
+def _shown(text: str) -> str:
+    """Validate's output without the name of the scratch directory it made for this run."""
+    return re.sub(r"/tmp/tmp\.[A-Za-z0-9]+", "<scratch>", text)
+
+
+def _tools_alone_validate(tree, **env):
+    """Open WebUI on, z/OS reads off and no z/OS key set, the manuals search listed."""
+    _openwebui_tree(tree)
+    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
+    return _run(tree, {**OWUI_OPERATOR_ENV, **_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search",
+                       "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+                       "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), **env})
+
+
 def test_validate_reports_tool_research_only_while_on(tree):
-    """Off, the summary has no new line; on, it names the switch and the listed tools."""
-    for off in (_run(tree, {}), _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")):
+    """Off, the summary has no new line; on, it names the switch and the listed tools. The
+    entry's Secret references kept in airgap.env while the mode is off change no output."""
+    plain, plain_kept = _run(tree, {}), _run(tree, _TOOLS_KEPT_OFF)
+    offs = [plain, _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")]
+    for off in offs:
         assert off.returncode == 0, off.stderr
         assert "ool research" not in off.stdout + off.stderr
-    on = _zos_validate(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    for kept, same in ((plain_kept, plain), (_zos_validate(tree, **_TOOLS_KEPT_OFF), offs[1]),
+                       (_zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_KEPT_OFF), _zos_validate(tree, AIRGAP_DRYRUN="0"))):
+        assert kept.returncode == same.returncode == 0, kept.stderr
+        assert (_shown(kept.stdout), kept.stderr) == (_shown(same.stdout), same.stderr)
+    on = _zos_validate(tree, **_TOOLS_ON)
     assert on.returncode == 0, on.stderr
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in on.stdout
+    # With the read listed and the entry's Secret in place, validate says what it said before
+    # the entry had a Secret: the mode's summary line and nothing more.
+    (summary,) = [line for line in on.stdout.splitlines() if "Tool research:" in line]
+    assert _shown(on.stdout.replace(summary + "\n", "")) == _shown(offs[1].stdout)
     alone = _run(tree, {"TOOL_RESEARCH_ENABLED": "true"})
     assert alone.returncode == 0, alone.stderr
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
@@ -2985,7 +3025,8 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     file: validate accepts it and its summary has the line the lane then looks for in the
     validate log (the workflow's own pattern), with both tools."""
     _openwebui_tree(tree)
-    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp"}
+    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp",
+             "tools-pipe": "rag-tools-pipe"}
     stub = ZOS_KUBECTL
     for fixture, lane in names.items():
         stub = stub.replace(f"get secret {fixture}", f"get secret {lane}")
@@ -2995,13 +3036,14 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
         "IMAGE_SHA": IMAGE_SHA, "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci",
         "DENSE_DIM": "1024", "CORPUS_PVC": "corpus"})
     for line in (f"ZOS_READ_SECRET={names['zos-read']}", f"ZOS_BRIDGE_TOKEN_SECRET={names['zos-bridge']}",
-                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}"):
+                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}", f"TOOL_RESEARCH_PIPE_SECRET={names['tools-pipe']}"):
         assert f"\n{line}\n" in text, line
     env_file = tree / "lane-airgap.env"
     env_file.write_text(text)
     r = _run(tree, {"AIRGAP_ENV": str(env_file), "OPENWEBUI_ENABLED": None, "EMBED_MODEL": None, "DENSE_DIM": None,
                     "EMBED_MODEL_REVISION": None, "EMBED_BASE_URL": None,
-                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode())})
+                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()),
+                    "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode())})
     assert r.returncode == 0, r.stderr
     assert "z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
     workflow = (REPO / ".github/workflows/e2e.yml").read_text()
@@ -3015,22 +3057,125 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
      "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
     ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    # What an operator of the read-only selection must add: validate names the key and the Secret's data key.
+    ({"TOOL_RESEARCH_PIPE_SECRET": ""},
+     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
+      "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
+      "clear TOOL_RESEARCH_TOOLS")),
+    ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
+     ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
+      "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the entry's secret has its own Secret, rotation and "
+      "readers")),
+    ({"TOOL_RESEARCH_AUDIT_SECRET": "tools-audit"},
+     ("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the same data key, while "
+      "ZOS_READ_ENABLED=true: a user has one audit tag on every audit line (ADR-0017 D4)")),
     ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-     ("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
-      "only with the docs Pipe's secret and audit tag")),
+     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false: the docs "
+      "Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call without its "
+      "key. Create the Secret and set it, or clear TOOL_RESEARCH_TOOLS")),
+    ({"TOOL_RESEARCH_PIPE_SECRET": "Tools_Pipe"}, "TOOL_RESEARCH_PIPE_SECRET must be a DNS-subdomain"),
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
     # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
     ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+    # A read in the mode is admitted by the mode's secret, so these deployment guards are all
+    # that stands before it: each still refuses with the read listed and the mode's Secret set.
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
+    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
 ])
 def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
-    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r = _zos_validate(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert message in r.stderr
     # validate checks the selection (validate_model_config) before its summary, so a refused
     # value is not printed there either.
     assert "zq_write" not in r.stdout + r.stderr
     assert "Tool research:" not in r.stdout
+
+
+def test_validate_accepts_the_manuals_search_alone_with_zos_reads_off(tree):
+    """ADR-0017 D4: the manuals search needs nothing of the z/OS read. No z/OS key is set and
+    reads stay off; validate accepts the selection, dry and live, and shows no secret."""
+    for mode in ("1", "0"):
+        r = _tools_alone_validate(tree, AIRGAP_DRYRUN=mode)
+        assert r.returncode == 0, r.stderr
+        assert "    z/OS reads:        off (ZOS_READ_ENABLED=false)" in r.stdout
+        assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools manuals_search; " in r.stdout
+        assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr and "zos-" not in r.stdout + r.stderr
+    # The audit-tag key under the data key the operator names.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", TOOL_RESEARCH_AUDIT_SECRET_KEY="tag-key", MISSING_KEY="audit-key")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TP_SECRET": "notfound"}, ("Secret 'tools-pipe' not found in namespace 'mainframe-rag' — create it (key "
+                                 "pipe-secret) before TOOL_RESEARCH_TOOLS lists a tool")),
+    ({"TP_SECRET": "forbidden"}, "may not read Secret 'tools-pipe'"),
+    ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
+    ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
+    ({"TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key", "MISSING_KEY": "tag-key"},
+     "required Secret key is missing or empty: tag-key"),
+    ({"ENTRY_B64": _b64(b"short-entry-7731")},
+     ("E_TOOL_RESEARCH_PIPE_SECRET: Secret tools-pipe key pipe-secret must be at least 32 characters, each A-Z, "
+      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
+    ({"ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode() + b"\n")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({"ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode() + b" x")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({"ENTRY_B64": ""}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+])
+def test_validate_live_tool_research_secret_problems_fail(tree, env, message):
+    """The entry's own Secret, checked like the read's Pipe secret, with z/OS reads off."""
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    out = r.stdout + r.stderr
+    assert TOOLS_GOOD_ENTRY not in out and "short-entry-7731" not in out
+
+
+def test_validate_live_refuses_one_value_in_both_pipe_secrets(tree):
+    """The entry's secret is never the z/OS read's: one value in both Secrets is refused before
+    any change, and neither is shown. Two values are accepted."""
+    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON, ENTRY_B64=_b64(ZOS_GOOD_PIPE.encode()))
+    assert r.returncode != 0
+    assert ("E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret "
+            "zos-pipe key pipe-secret: the tool-research entry has a secret of its own, rotated apart from the "
+            "z/OS read's (ADR-0017 D4); neither value is shown") in r.stderr
+    assert ZOS_GOOD_PIPE not in r.stdout + r.stderr
+    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON)
+    assert r.returncode == 0, r.stderr
+    assert ZOS_GOOD_PIPE not in r.stdout + r.stderr and TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
+
+
+def test_validate_live_compares_both_pipe_secrets_with_zos_reads_off_too(tree):
+    """Both secrets travel in one header, so one value in both would let each request pass as
+    the other. The two are compared whenever both Secrets are named, so two named Secrets
+    holding one value are refused with z/OS reads off too. With the read's Secret not named
+    there is no value to compare, and the run that names it is the one that refuses."""
+    reused = "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret zos-pipe"
+    same, other = _b64(TOOLS_GOOD_ENTRY.encode()), _b64(ZOS_GOOD_PIPE.encode())
+    # z/OS reads off, the read's Secret named and holding the entry's value: refused now.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=same)
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
+    # A dry run reads no value, as for every other Secret check.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="1", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=same)
+    assert r.returncode == 0, r.stderr
+    # Two values, or a named Secret that holds nothing yet: accepted with reads off.
+    for held in (other, ""):
+        r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=held)
+        assert r.returncode == 0, r.stderr
+        assert "E_TOOL_RESEARCH_PIPE_SECRET" not in r.stderr
+    # Off then on: with the read's Secret not named while reads are off there is no value to
+    # compare, and the run that switches reads on with the same value is the one refused.
+    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", PIPE_B64=same)
+    assert r.returncode == 0, r.stderr
+    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON, PIPE_B64=same)
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
 
 
 _TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
@@ -3051,7 +3196,7 @@ def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree
     """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget
     and its answer reserve fit strictly below the request deadline, whatever tools are listed.
     validate says so, naming the keys, instead of a rollout that never completes."""
-    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r = _zos_validate(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert _TOOLS_START_UP in r.stderr
     assert "Tool research:" not in r.stdout
@@ -3072,7 +3217,7 @@ def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, "dataset_read,manuals_search"),
 ])
 def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, tools):
-    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r = _zos_validate(tree, **{**_TOOLS_ON, **env})
     assert r.returncode == 0, r.stderr
     assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout
 

@@ -211,11 +211,14 @@ proxy images come from the bundle through `airgap:load`. It follows the
   operator tools-prepare`, `tools-env`, `paced-tools`; CI stand-ins only; the lane's last step,
   so every step above keeps the deployment it had). Tool research is switched on as
   [deploy.md](deploy.md#owui-tool-research) tells a site:
-  - `tools-prepare` creates the operator Secrets the z/OS read keys name and applies the lane's
+  - `tools-prepare` creates the operator Secrets the z/OS read keys and
+    `TOOL_RESEARCH_PIPE_SECRET` name (`rag-tools-pipe` holds tool research's own secret, a
+    generated value of its own, never the read's) and applies the lane's
     stand-ins (`kind-zos.yaml`: the fixture members, the kubelet-probe policy the bridge needs to
-    turn Ready on Kind, and the client pod that holds the Pipe's secret as Open WebUI does);
+    turn Ready on Kind, and the client pod that holds the Pipe's two secrets as Open WebUI does);
   - `tools-env` prints the `airgap.env` lines: z/OS reads against those stand-ins, research mode,
-    and `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`, at the chart's request deadline;
+    `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search` and `TOOL_RESEARCH_PIPE_SECRET`, at the
+    chart's request deadline;
   - the operator's own `airgap:validate` (its summary must state the tools) and `airgap:deploy`
     deploy the bridge and set both switches;
   - `paced-tools` puts the deployed bridge in mock mode (lane-only, as the
@@ -228,7 +231,8 @@ proxy images come from the bundle through `airgap:load`. It follows the
   docs user). Then four marked turns run at once, so the phase takes one answer's time: a
   tool-research turn through Open WebUI as a user of the entry, and a tool-research, an ordinary
   and a research-mode turn straight to the agent from the client pod (`stream_probe.py`, the
-  Pipe's request and, for tool research, its two headers). The tool-research question names the
+  Pipe's request and, for tool research, its two headers: the audit tag and tool research's own
+  secret from the `rag-tools-pipe` mount, in the read secret's header, ADR-0017 D4). The tool-research question names the
   fixture member, so the turn reads it through the bridge; the stand-in's planner then asks for
   one manuals search. A search that added excerpts is followed by the planning call that ends
   the stage; one that found nothing new ends the stage itself. The lane's corpus decides

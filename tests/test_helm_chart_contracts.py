@@ -4628,16 +4628,41 @@ TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
-TOOLS_NEED_ZOS_READS = (
-    "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request "
-    "only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so "
-    "the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear "
+TOOLS_NEED_SECRET = (
+    "toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName: the agent answers a "
+    "tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key "
+    "pipe-secret) and set it (TOOL_RESEARCH_PIPE_SECRET in airgap.env), or clear TOOL_RESEARCH_TOOLS")
+TOOLS_SECRET_REUSED = (
+    "toolResearch.pipeSecret.secretName must differ from every zosRead Secret and from "
+    "toolResearch.auditKey.secretName: the entry's secret has its own Secret, rotation and readers")
+TOOLS_NEED_AUDIT = (
+    "toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false: the "
+    "docs Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call "
+    "without its key. Create the Secret and set it (TOOL_RESEARCH_AUDIT_SECRET in airgap.env), or clear "
     "TOOL_RESEARCH_TOOLS")
+TOOLS_ONE_AUDIT_KEY = (
+    "toolResearch.auditKey must be empty or name the Secret and key of zosRead.auditKey while "
+    "zosRead.enabled=true: a user has one audit tag on every audit line (ADR-0017 D4). Clear "
+    "TOOL_RESEARCH_AUDIT_SECRET, or set it and TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
+TOOLS_PIPE_REF = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
 
 
 def _tools_values(tools: dict | None = None, zos: dict | None = None, **top) -> dict:
-    """z/OS reads on (the mode's prerequisite) with the mode on and its one tool listed."""
-    return _zos_values(zos, toolResearch={"enabled": True, "tools": ["dataset_read"], **(tools or {})}, **top)
+    """z/OS reads on with the mode on, its z/OS tool listed and the entry's own Secret named."""
+    return _zos_values(zos, toolResearch={"enabled": True, "tools": ["dataset_read"],
+                                          "pipeSecret": {"secretName": "rag-tools-pipe"}, **(tools or {})}, **top)
+
+
+def _tools_alone_values(tools: dict | None = None, **top) -> dict:
+    """z/OS reads off and no z/OS value at all: the mode on with the manuals search listed, the
+    entry's own Secret and its own audit-key Secret."""
+    values = json.loads(json.dumps(OWUI_ON))
+    values["toolResearch"] = {"enabled": True, "tools": ["manuals_search"],
+                              "pipeSecret": {"secretName": "rag-tools-pipe"},
+                              "auditKey": {"secretName": "rag-tools-audit"}, **(tools or {})}
+    for key, val in top.items():
+        values[key] = merge_values(values[key], val) if isinstance(values.get(key), dict) else val
+    return values
 
 
 def _tools_fail(chart, values: dict) -> str:
@@ -4650,11 +4675,16 @@ def test_tool_research_off_by_default_changes_nothing(zos_chart):
     """No key, an explicit off and an empty tool list render the same bytes, with z/OS reads
     off and on, and no agent or Open WebUI variable names the mode."""
     with open(CHART / "values.yaml", encoding="utf-8") as f:
-        assert yaml.safe_load(f)["toolResearch"] == {"enabled": False, "tools": []}
+        assert yaml.safe_load(f)["toolResearch"] == {
+            "enabled": False, "tools": [], "pipeSecret": {"secretName": ""},
+            "auditKey": {"secretName": "", "key": "audit-key"}}
+    named = {"pipeSecret": {"secretName": "rag-tools-pipe"}, "auditKey": {"secretName": "rag-tools-audit"}}
     for inputs in (json.loads(json.dumps(OWUI_ON)), _zos_values()):
         absent = _helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart)
         assert absent.returncode == 0, absent.stderr
-        for block in ({"enabled": False}, {"enabled": False, "tools": []}, {"tools": []}, {}):
+        # Off is off: the Secret references alone, with the mode off, render nothing either.
+        for block in ({"enabled": False}, {"enabled": False, "tools": []}, {"tools": []}, {}, named,
+                      {"enabled": False, **named}):
             explicit = _helm_template_with_values(
                 merge_values(base_values(), {**inputs, "toolResearch": block}), chart=zos_chart)
             assert explicit.returncode == 0, explicit.stderr
@@ -4677,17 +4707,22 @@ def test_tool_research_on_sets_the_agent_and_the_pipe_switch_together(zos_chart,
     agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
     assert {n: e for n, e in agent.items() if n not in agent_off} == {
         "TOOL_RESEARCH_ENABLED": {"name": "TOOL_RESEARCH_ENABLED", "value": "true"},
-        "TOOL_RESEARCH_TOOLS": {"name": "TOOL_RESEARCH_TOOLS", "value": "dataset_read"}}
+        "TOOL_RESEARCH_TOOLS": {"name": "TOOL_RESEARCH_TOOLS", "value": "dataset_read"},
+        "TOOL_RESEARCH_ENTRY_SECRET": {"name": "TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF}}
     assert {n: e for n, e in agent.items() if n in agent_off} == agent_off
     owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
     owui_off = env_map(off["Deployment", "rag-openwebui"], "openwebui")
+    # The entry's own secret, by reference only, in both pods. With z/OS reads on the audit
+    # tag is the read's, so the entry gets no key of its own.
     assert {n: e for n, e in owui.items() if n not in owui_off} == {
-        TOOLS_OWUI_ENV: {"name": TOOLS_OWUI_ENV, "value": "true"}}
+        TOOLS_OWUI_ENV: {"name": TOOLS_OWUI_ENV, "value": "true"},
+        "RAG_TOOL_RESEARCH_ENTRY_SECRET": {"name": "RAG_TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF}}
     assert {n: e for n, e in owui.items() if n in owui_off} == owui_off
     assert owui["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.standard"
-    # The Pipe's secret and audit key are the z/OS read's, by reference only.
+    # The z/OS read keeps its own secret and key, unchanged and never the entry's.
     assert owui["RAG_ZOS_AUDIT_TAG"]["value"] == "true"
     assert owui["RAG_ZOS_PIPE_SECRET"]["valueFrom"] == agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"]
+    assert agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] != agent["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
     # No tier construct and no deadline value ride on the switch.
     assert "TOOL_RESEARCH_DEADLINE_S" not in agent and "CHAT_STREAM_PROGRESS_ENABLED" not in agent
     for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "ZOWE_MCP_ENABLED", "REQUEST_DEADLINE_S"):
@@ -4696,6 +4731,65 @@ def test_tool_research_on_sets_the_agent_and_the_pipe_switch_together(zos_chart,
     settings = Settings(_env_file=None)
     assert settings.tool_research_enabled is True
     assert settings.tool_research_tool_names() == ("dataset_read",)
+    assert "tool_research_entry_secret" in Settings.model_fields  # the variable the pod gets
+
+
+def test_tool_research_with_the_manuals_search_alone_renders_without_zos_reads(owui_chart, monkeypatch):
+    """ADR-0017 D4: the manuals search reads nothing live, so the mode renders with z/OS
+    reads off: no bridge, no z/OS variable in either pod. The agent gets the mode, the list
+    and the entry's secret; the Pipe gets the entry switch, the same secret and the entry's
+    own audit key; and the agent's own start-up rules accept the pod."""
+    from mainframe_rag.agent.answer_tools import start_catalogue
+    from mainframe_rag.config import Settings
+
+    on, off = run_new_template(_tools_alone_values(), chart=owui_chart), _owui(owui_chart)
+    assert set(on) == set(off) and not {key for key in on if "mcp-ftp" in key[1]}
+    assert {key for key in off if on[key] != off[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
+    agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
+    assert {n: e for n, e in agent.items() if n not in agent_off} == {
+        "TOOL_RESEARCH_ENABLED": {"name": "TOOL_RESEARCH_ENABLED", "value": "true"},
+        "TOOL_RESEARCH_TOOLS": {"name": "TOOL_RESEARCH_TOOLS", "value": "manuals_search"},
+        "TOOL_RESEARCH_ENTRY_SECRET": {"name": "TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF}}
+    assert {n: e for n, e in agent.items() if n in agent_off} == agent_off
+    owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    owui_off = env_map(off["Deployment", "rag-openwebui"], "openwebui")
+    assert {n: e for n, e in owui.items() if n not in owui_off} == {
+        TOOLS_OWUI_ENV: {"name": TOOLS_OWUI_ENV, "value": "true"},
+        "RAG_TOOL_RESEARCH_ENTRY_SECRET": {"name": "RAG_TOOL_RESEARCH_ENTRY_SECRET", "valueFrom": TOOLS_PIPE_REF},
+        "RAG_TOOL_RESEARCH_AUDIT_KEY": {"name": "RAG_TOOL_RESEARCH_AUDIT_KEY", "valueFrom": {
+            "secretKeyRef": {"name": "rag-tools-audit", "key": "audit-key"}}}}
+    assert {n: e for n, e in owui.items() if n in owui_off} == owui_off
+    assert not [n for n in (*agent, *owui) if n.startswith(("ZOWE_", "RAG_ZOS_"))]
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "REQUEST_DEADLINE_S"):
+        monkeypatch.setenv(name, agent[name]["value"])
+    settings = Settings(_env_file=None)
+    assert settings.zowe_mcp_enabled is False
+    assert start_catalogue(settings, None) == ("manuals_search",)
+    # Its own audit-key data key, and Open WebUI off (a caller that holds the Secret): the
+    # agent's variables alone, and no audit key is asked for.
+    keyed = run_new_template(_tools_alone_values({"auditKey": {"secretName": "rag-tools-audit", "key": "k2"}}),
+                             chart=owui_chart)
+    assert env_map(keyed["Deployment", "rag-openwebui"], "openwebui")["RAG_TOOL_RESEARCH_AUDIT_KEY"][
+        "valueFrom"] == {"secretKeyRef": {"name": "rag-tools-audit", "key": "k2"}}
+    headless = run_new_template(
+        _tools_alone_values({"auditKey": {"secretName": ""}}, openwebui={"enabled": False}), chart=owui_chart)
+    assert not {key for key in headless if key[1].startswith("rag-openwebui")}
+    assert env_map(headless["Deployment", "rag-agent"])["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"] == TOOLS_PIPE_REF
+
+
+@pytest.mark.parametrize("top", [
+    {"networkPolicy": {"enabled": False}}, {"networkPolicy": {"allowedNamespaces": ["tools"]}},
+    {"metrics": {"enabled": True}},
+])
+def test_the_manuals_search_alone_takes_no_guard_of_the_zos_read(owui_chart, top):
+    """The approved-roles and caller-path guards belong to the z/OS source (ADR-0012 D3). The
+    manuals search returns what every signed-in user may read, and a caller that bypasses
+    the Pipe has no secret, so the mode alone closes no path and changes no policy."""
+    on = run_new_template(_tools_alone_values(**top), chart=owui_chart)
+    off = _owui(owui_chart, top)
+    assert {key for key in off if on[key] != off[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
 
 
 def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos_chart, owui_chart):
@@ -4738,16 +4832,30 @@ def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos
     pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
                           "toolResearch": {"enabled": True, "tools": ["dataset_read"]}},
                  TOOLS_NEEDS_ZOS, id="z/OS tool on a chart with no z/OS block"),
-    pytest.param(lambda: _tools_values({"tools": ["manuals_search"]}, zos={"enabled": False}),
-                 TOOLS_NEED_ZOS_READS, id="the manuals search alone with z/OS reads off"),
-    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
-                          "toolResearch": {"enabled": True, "tools": ["manuals_search"]}},
-                 TOOLS_NEED_ZOS_READS, id="the manuals search alone on a chart with no z/OS block"),
-    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)), "openwebui": {"enabled": False},
-                          "toolResearch": {"enabled": True, "tools": ["manuals_search"]}},
-                 TOOLS_NEED_ZOS_READS, id="the manuals search alone with Open WebUI off too"),
     pytest.param(lambda: _tools_values({"tools": ["manuals_search", "dataset_read"]}, zos={"enabled": False}),
                  TOOLS_NEEDS_ZOS, id="both tools with z/OS reads off"),
+    pytest.param(lambda: _tools_alone_values({"tools": ["manuals_search", "dataset_read"]}),
+                 TOOLS_NEEDS_ZOS, id="both tools on a chart with no z/OS block"),
+    pytest.param(lambda: _tools_values({"pipeSecret": {"secretName": ""}}), TOOLS_NEED_SECRET,
+                 id="the z/OS tool with z/OS reads on and no entry Secret"),
+    pytest.param(lambda: _zos_values(toolResearch={"enabled": True, "tools": ["dataset_read"]}),
+                 TOOLS_NEED_SECRET, id="the z/OS tool with z/OS reads on and no entry Secret block"),
+    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": ""}}), TOOLS_NEED_SECRET,
+                 id="the manuals search alone and no entry Secret"),
+    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": ""}}, openwebui={"enabled": False}),
+                 TOOLS_NEED_SECRET, id="no entry Secret with Open WebUI off too"),
+    *[pytest.param(lambda name=name: _tools_values({"pipeSecret": {"secretName": name}}), TOOLS_SECRET_REUSED,
+                   id=f"the entry Secret is {name}") for name in ("zos-read", "zos-bridge", "zos-pipe", "zos-audit")],
+    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": "rag-tools-audit"}}),
+                 TOOLS_SECRET_REUSED, id="the entry Secret is the entry's audit Secret"),
+    pytest.param(lambda: _tools_alone_values({"auditKey": {"secretName": ""}}), TOOLS_NEED_AUDIT,
+                 id="the manuals search alone and no audit Secret"),
+    pytest.param(lambda: _tools_alone_values({"auditKey": {"secretName": "rag-tools-audit", "key": ""}}),
+                 "toolResearch.auditKey.key must not be empty", id="an empty audit data key"),
+    pytest.param(lambda: _tools_values({"auditKey": {"secretName": "rag-tools-audit"}}), TOOLS_ONE_AUDIT_KEY,
+                 id="a second audit Secret with z/OS reads on"),
+    pytest.param(lambda: _tools_values({"auditKey": {"secretName": "zos-audit", "key": "other-key"}}),
+                 TOOLS_ONE_AUDIT_KEY, id="another data key of the read's audit Secret"),
 ])
 def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     """ADR-0017 D10: a tool switch without the mode switch or without its render guards (D4)
@@ -4755,8 +4863,20 @@ def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     name or other value is echoed."""
     stderr = _tools_fail(zos_chart, values())
     assert want in stderr
-    for value in ("splunk_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit"):
+    for value in ("splunk_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit", "zos-read",
+                  "zos-bridge", "rag-tools-pipe", "rag-tools-audit", "other-key"):
         assert value not in stderr.split("execution error")[-1]
+
+
+def test_tool_research_with_zos_reads_on_takes_the_reads_audit_key_named_again_or_not(zos_chart):
+    """One audit key per deployment: with z/OS reads on the entry's tag is the read's, so the
+    entry's audit Secret may stay empty, or name the read's Secret and key again (a site that
+    ran the mode first keeps its key when it turns z/OS reads on). Both render the same."""
+    plain = run_new_template(_tools_values(), chart=zos_chart)
+    again = run_new_template(_tools_values({"auditKey": {"secretName": "zos-audit", "key": "audit-key"}}),
+                             chart=zos_chart)
+    assert again == plain
+    assert "RAG_TOOL_RESEARCH_AUDIT_KEY" not in env_map(plain["Deployment", "rag-openwebui"], "openwebui")
 
 
 @pytest.mark.parametrize(("top", "zos", "want"), [
@@ -4849,6 +4969,9 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
     {"enabled": "true"}, {"enabled": 1}, {"tools": "dataset_read"}, {"tools": [1]},
     {"tools": ["dataset_read", "dataset_read"]}, {"tools": ["Dataset Read"]}, {"tools": [""]},
     {"tiers": []}, {"enabled": True, "deadlineSeconds": 400},
+    {"pipeSecret": "rag-tools-pipe"}, {"pipeSecret": {"secretName": "Bad_Name"}},
+    {"pipeSecret": {"secretName": "rag-tools-pipe", "value": "x" * 40}}, {"pipeSecret": {"key": "pipe-secret"}},
+    {"auditKey": {"secretName": "rag-tools-audit", "key": "bad key"}}, {"auditKey": {"value": "x" * 40}},
 ])
 def test_tool_research_schema_refuses_invalid_selection(zos_chart, block):
     r = _helm_template_with_values(merge_values(base_values(), _zos_values(toolResearch=block)), chart=zos_chart)
@@ -4860,4 +4983,10 @@ def test_tool_research_switch_renders_with_the_shipped_pipe():
     pipe = (CHART / "files" / "openwebui" / "docs_pipe.py").read_text(encoding="utf-8")
     assert f'TOOL_RESEARCH_ENV = "{TOOLS_OWUI_ENV}"' in pipe
     docs = run_new_template(_tools_values())
-    assert env_map(docs["Deployment", "rag-openwebui"], "openwebui")[TOOLS_OWUI_ENV]["value"] == "true"
+    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    assert owui[TOOLS_OWUI_ENV]["value"] == "true"
+    # The entry's secret and, with z/OS reads off, its audit key, under the names the Pipe reads.
+    alone = env_map(run_new_template(_tools_alone_values())["Deployment", "rag-openwebui"], "openwebui")
+    for constant, name, rendered in (("TOOL_RESEARCH_SECRET_ENV", "RAG_TOOL_RESEARCH_ENTRY_SECRET", owui),
+                                     ("TOOL_RESEARCH_AUDIT_KEY_ENV", "RAG_TOOL_RESEARCH_AUDIT_KEY", alone)):
+        assert f'{constant} = "{name}"' in pipe and "secretKeyRef" in rendered[name]["valueFrom"]

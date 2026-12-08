@@ -1267,12 +1267,15 @@ def test_open_webui_pin_and_install_header():
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
     # `os` reads only the chart's switches (research mode and tool research among them), the
-    # audit key and the read secret; `hashlib` and `hmac` compute the z/OS audit tag.
+    # audit keys, the read secret and the tool-research entry's secret; `hashlib` and `hmac`
+    # compute the audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
-        "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV"}
+        "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
+        "TOOL_RESEARCH_AUDIT_KEY_ENV"}
+    assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
 # --- Answer reference for Open WebUI ratings ---------------------------------
@@ -2498,7 +2501,8 @@ def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expec
 
 # --- Tool-directed research (ADR-0017 D10) -----------------------------------
 # One more entry that is not an answer depth, listed only with RAG_TOOL_RESEARCH=true. Its
-# turns always carry the read secret and one audit tag (ADR-0017 D4), or make no call.
+# turns always carry the mode's own secret and one audit tag, in the z/OS read's header pair
+# (ADR-0017 D4), or make no call.
 
 TOOLS_ENTRY = {"id": "tool_research", "name": "Rosetta \N{EN DASH} tool research"}
 TOOLS_MODEL = f"{FUNCTION_ID}.tool_research"
@@ -2510,14 +2514,28 @@ TOOLS_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA
 WORKING_STATUS = "Searching the documentation…"
 # The tool-research entry numbers its steps: its own first status is the first step's.
 TOOLS_WORKING_STATUS = "Step 1: Searching the documentation…"
+# The mode's own secret: an operator Secret value of the read secret's shape, never equal to it.
+ENTRY_SECRET = "site-entry-secret_9876543210-zyxwvutsrq"
 
 
 @pytest.fixture
 def tools_on(monkeypatch, audit_on):
-    """What the chart renders with the mode on: the entry switch beside the audit switch,
-    its key and the read secret."""
+    """What the chart renders with the mode and z/OS reads both on: the entry switch and the
+    entry's secret beside the audit switch, its key and the read secret."""
     monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
+    monkeypatch.setenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", ENTRY_SECRET)
     monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
+
+
+@pytest.fixture
+def tools_alone(monkeypatch):
+    """What the chart renders with the mode on and z/OS reads off: the entry switch, the
+    entry's secret and the entry's own audit key; no z/OS variable at all."""
+    for name in ("RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY", "RAG_ZOS_PIPE_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
+    monkeypatch.setenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", ENTRY_SECRET)
+    monkeypatch.setenv("RAG_TOOL_RESEARCH_AUDIT_KEY", AUDIT_KEY)
 
 
 @pytest.mark.parametrize("research", [None, "true"])
@@ -2542,8 +2560,10 @@ def test_tool_research_entry_is_listed_last_only_while_its_switch_is_exactly_tru
 @pytest.mark.parametrize("stream", [True, False])
 def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
         tools_on, chat_request, caplog, stream):
-    """The recorded request: method, URL, every header in order and the body bytes. The
-    agent's strict model accepts the body unchanged, and neither secret is shown anywhere."""
+    """The recorded request: method, URL, every header in order and the body bytes. The secret
+    header carries the mode's secret in the read secret's place, once, and the read secret is
+    not sent. The agent's strict model accepts the body unchanged, and neither secret is shown
+    anywhere."""
     caplog.set_level(logging.DEBUG)
     fake = FakeAgent()
     content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
@@ -2553,15 +2573,101 @@ def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
     recorded = _recorded_headers()
     assert request.headers.raw == [
         *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
-        (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode()),
+        (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
         (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
+    assert PIPE_SECRET.encode() not in [value for _, value in request.headers.raw]
     assert request.content == TOOLS_BODY
     body = json.loads(request.content)
     assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
     assert "research_mode" not in body and "reasoning_effort" not in body
     shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
-    for hidden in (PIPE_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
+    for hidden in (PIPE_SECRET, ENTRY_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
         assert hidden not in shown
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_tool_research_entry_with_zos_reads_off_sends_its_own_secret_and_one_tag(
+        tools_alone, chat_request, caplog, stream):
+    """ADR-0017 D4: the entry needs nothing of the z/OS read. The recorded request is the one
+    it sends with z/OS reads on, header for header: the user's tag, keyed here by the mode's
+    own key, and the mode's secret in the secret header."""
+    caplog.set_level(logging.DEBUG)
+    fake = FakeAgent()
+    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
+                               body_extra={"model": TOOLS_MODEL})
+    (request,) = fake.requests
+    recorded = _recorded_headers()
+    assert request.headers.raw == [
+        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
+        (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
+        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
+    assert request.content == TOOLS_BODY
+    shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
+    for hidden in (ENTRY_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
+        assert hidden not in shown
+
+
+def test_a_user_has_one_tag_and_each_entry_sends_its_own_secret(tools_on, monkeypatch):
+    """With z/OS reads on the tag is the read's, keyed by the read's audit key, on the
+    tool-research entry too: an entry key that differs never makes a second tag. The secret
+    header carries one value per call: the mode's on the tool-research entry, the read's on
+    every other, as before the mode existed."""
+    monkeypatch.setenv("RAG_TOOL_RESEARCH_AUDIT_KEY", "another-audit-key-" + "k" * 32)
+    sent = []
+    for model in (TOOLS_MODEL, f"{FUNCTION_ID}.standard"):
+        fake = FakeAgent()
+        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
+        headers = fake.requests[0].headers
+        sent.append((headers.get_list("x-zos-audit-tag"), headers.get_list("x-zos-pipe-secret")))
+    assert sent == [([USER_TAG], [ENTRY_SECRET]), ([USER_TAG], [PIPE_SECRET])]
+
+
+@pytest.mark.parametrize("read_secret", [None, "", "short-read-secret", PIPE_SECRET + " x"])
+def test_the_entry_does_not_need_the_reads_secret_on_the_pipe(tools_on, monkeypatch, read_secret):
+    """ADR-0017 D4, the producer's half of "revoking the z/OS Pipe secret does not stop a
+    tool-research read": with z/OS reads on and the read's secret unset or unusable on the
+    Open WebUI pod, the tool-research entry still sends the user's one tag and the mode's
+    secret, and an ordinary entry sends the tag alone (no read is then planned for it)."""
+    if read_secret is None:
+        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", read_secret)
+    sent = []
+    for model in (TOOLS_MODEL, f"{FUNCTION_ID}.standard"):
+        fake = FakeAgent()
+        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
+        headers = fake.requests[0].headers
+        sent.append((headers.get_list("x-zos-audit-tag"), headers.get_list("x-zos-pipe-secret")))
+    assert sent == [([USER_TAG], [ENTRY_SECRET]), ([USER_TAG], [])]
+
+
+@pytest.mark.parametrize("model", [
+    f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", f"{FUNCTION_ID}.thorough",
+    f"{FUNCTION_ID}.research", FUNCTION_ID, f"{FUNCTION_ID}.retired", None,
+])
+@pytest.mark.parametrize("entry_env", [
+    {}, {"RAG_TOOL_RESEARCH_AUDIT_KEY": None}, {"RAG_TOOL_RESEARCH_AUDIT_KEY": "k" * 31},
+    {"RAG_TOOL_RESEARCH_ENTRY_SECRET": None},
+])
+def test_with_zos_reads_off_no_other_entry_carries_the_entrys_secret_or_a_tag(
+        tools_alone, monkeypatch, model, entry_env):
+    """The entry's secret and key belong to the entry: every other id sends the request it
+    sends with nothing configured, and a missing or short entry key fails no other entry."""
+    for name, value in entry_env.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RAG_RESEARCH_MODE", "true")
+    listed = FakeAgent()
+    run_pipe(listed, user=AUDIT_USER, body_extra={"model": model})
+    for name in ("RAG_TOOL_RESEARCH", "RAG_TOOL_RESEARCH_ENTRY_SECRET", "RAG_TOOL_RESEARCH_AUDIT_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    plain = FakeAgent()
+    run_pipe(plain, user=AUDIT_USER, body_extra={"model": model})
+    (sent,), (bare,) = listed.requests, plain.requests
+    assert (sent.content, sent.headers.raw) == (bare.content, bare.headers.raw)
+    assert not [name for name, _ in sent.headers.raw if name.lower().startswith((b"x-zos", b"x-tool"))]
 
 
 @pytest.mark.parametrize("model", [
@@ -2583,8 +2689,10 @@ def test_the_tool_research_switch_never_changes_another_entrys_request(
     for value in (None, "true"):
         if value is None:
             monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
+            monkeypatch.delenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", raising=False)
         else:
             monkeypatch.setenv("RAG_TOOL_RESEARCH", value)
+            monkeypatch.setenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", ENTRY_SECRET)
         fake = FakeAgent()
         run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
         (request,) = fake.requests
@@ -2606,19 +2714,21 @@ def test_switch_off_a_tool_research_id_sends_what_an_unknown_entry_sends(monkeyp
 
 
 @pytest.mark.parametrize(("env", "expected"), [
-    pytest.param({"RAG_ZOS_AUDIT_TAG": None}, TOOLS_OFF_TEXT, id="audit switch off"),
-    pytest.param({"RAG_ZOS_AUDIT_TAG": "false"}, TOOLS_OFF_TEXT, id="audit switch false"),
-    pytest.param({"RAG_ZOS_PIPE_SECRET": None}, TOOLS_OFF_TEXT, id="no secret"),
-    pytest.param({"RAG_ZOS_PIPE_SECRET": "s" * 31}, TOOLS_OFF_TEXT, id="short secret"),
-    pytest.param({"RAG_ZOS_PIPE_SECRET": PIPE_SECRET + "!"}, TOOLS_OFF_TEXT, id="bad secret"),
+    pytest.param({"RAG_ZOS_AUDIT_TAG": None}, TOOLS_OFF_TEXT, id="audit switch off and no entry key"),
+    pytest.param({"RAG_ZOS_AUDIT_TAG": "false"}, TOOLS_OFF_TEXT, id="audit switch false and no entry key"),
+    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": None}, TOOLS_OFF_TEXT, id="no entry secret"),
+    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": "s" * 31}, TOOLS_OFF_TEXT, id="short entry secret"),
+    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": ENTRY_SECRET + "!"}, TOOLS_OFF_TEXT,
+                 id="bad entry secret"),
     pytest.param({"RAG_ZOS_AUDIT_KEY": None}, AUDIT_UNAVAILABLE, id="no audit key"),
     pytest.param({"RAG_ZOS_AUDIT_KEY": "k" * 31}, AUDIT_UNAVAILABLE, id="short audit key"),
 ])
 @pytest.mark.parametrize("stream", [True, False])
 def test_tool_research_entry_makes_no_call_without_the_secret_and_the_tag(
         tools_on, monkeypatch, env, expected, stream):
-    """No turn asks for the mode unattributed: without a usable tag and secret the entry
-    answers a fixed text and the agent is never called."""
+    """No turn asks for the mode unattributed: without a usable tag and the mode's secret
+    the entry answers a fixed text and the agent is never called. The read secret is not the
+    mode's: with it set and the mode's missing, the secret header is not filled with it."""
     for name, value in env.items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
@@ -2630,6 +2740,47 @@ def test_tool_research_entry_makes_no_call_without_the_secret_and_the_tag(
     assert content == expected
     assert fake.requests == []
     assert PIPE_SECRET not in content + json.dumps(events)
+    assert ENTRY_SECRET not in content + json.dumps(events)
+
+
+@pytest.mark.parametrize("env", [
+    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": None}, id="no entry secret"),
+    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": "s" * 31}, id="short entry secret"),
+    pytest.param({"RAG_TOOL_RESEARCH_AUDIT_KEY": None}, id="no entry audit key"),
+    pytest.param({"RAG_TOOL_RESEARCH_AUDIT_KEY": "k" * 31}, id="short entry audit key"),
+    pytest.param({"RAG_TOOL_RESEARCH_AUDIT_KEY": None, "RAG_ZOS_AUDIT_KEY": AUDIT_KEY},
+                 id="a read key while the read's switch is off"),
+    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": None, "RAG_ZOS_PIPE_SECRET": PIPE_SECRET},
+                 id="a read secret alone"),
+])
+def test_tool_research_entry_with_zos_reads_off_makes_no_call_without_its_secret_and_tag(
+        tools_alone, monkeypatch, env):
+    for name, value in env.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    fake = FakeAgent()
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content == TOOLS_OFF_TEXT and fake.requests == []
+    assert ENTRY_SECRET not in content + json.dumps(events)
+
+
+@pytest.mark.parametrize("read_secret", [None, "s" * 31])
+def test_tool_research_entry_without_a_usable_read_secret_still_asks_with_its_own(
+        tools_on, monkeypatch, read_secret):
+    """The entry's call needs the mode's secret and the tag, and nothing of the read secret:
+    with that one missing or unusable the entry sends the same request."""
+    if read_secret is None:
+        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET")
+    else:
+        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", read_secret)
+    fake = FakeAgent()
+    run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    (request,) = fake.requests
+    carried = [(n, v) for n, v in request.headers.raw if n.lower().startswith((b"x-zos", b"x-tool"))]
+    assert carried == [(b"X-Zos-Audit-Tag", USER_TAG.encode()),
+                       (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode())]
 
 
 def test_tool_research_entry_without_a_user_id_makes_no_call(tools_on):
@@ -2637,6 +2788,13 @@ def test_tool_research_entry_without_a_user_id_makes_no_call(tools_on):
     content, _ = run_pipe(fake, user={"name": "Dana Sentinel-Name"},
                           body_extra={"model": TOOLS_MODEL})
     assert content == AUDIT_UNAVAILABLE and fake.requests == []
+
+
+def test_tool_research_entry_with_zos_reads_off_and_no_user_id_makes_no_call(tools_alone):
+    fake = FakeAgent()
+    content, _ = run_pipe(fake, user={"name": "Dana Sentinel-Name"},
+                          body_extra={"model": TOOLS_MODEL})
+    assert content == TOOLS_OFF_TEXT and fake.requests == []
 
 
 def test_tool_research_refused_by_the_agent_is_a_fixed_text_after_one_call(tools_on):
@@ -2926,6 +3084,7 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
     monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
     for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": PIPE_SECRET,
+                        "tool_research_entry_secret": ENTRY_SECRET,
                         "tool_research_enabled": True, "tool_research_tools": ",".join(catalogue),
                         "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",
                         "llm_reasoning_effort_simple": "medium",
