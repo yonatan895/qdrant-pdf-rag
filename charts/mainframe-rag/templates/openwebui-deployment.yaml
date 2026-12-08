@@ -288,6 +288,13 @@ spec:
             - name: RAG_RESEARCH_MODE
               value: "true"
             {{- end }}
+            {{- if include "mainframe-rag.toolResearchEntry" . }}
+            # Tool-directed research (ADR-0017 D10): the docs Pipe lists its tool-research
+            # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
+            # chart values; the secret and audit tag are the z/OS read's, above.
+            - name: RAG_TOOL_RESEARCH
+              value: "true"
+            {{- end }}
             # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.
             - name: DEFAULT_MODELS
@@ -307,7 +314,7 @@ spec:
               value: {{ dict "0" (dict "enable" true "model_ids" (list .Values.models.reasoning.model) "prefix_id" "team") | toJson | quote }}
             {{- range $g := $teamGateways }}
             {{- if eq $g.authMode "bearer" }}
-            # The gateway's bearer secret (ADR-0015 B2): referenced below as $(...)
+            # The gateway's bearer secret ({{ ternary "ADR-0014 B1" "ADR-0015 B2" (eq $g.name "gitlab") }}): referenced below as $(...)
             # inside TOOL_SERVER_CONNECTIONS, which v0.13.4 reads only inline.
             - name: {{ printf "MFR_%s_GATEWAY_KEY" (upper $g.name) }}
               valueFrom:

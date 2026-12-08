@@ -66,6 +66,10 @@ ERROR_MESSAGES: dict[str, str] = {
     # without the field, never an ordinary answer.
     "research_mode_disabled": "Research mode is not available in this deployment. "
                               "Choose another Rosetta model and retry.",
+    # The same for the tool-research entry: the mode off, no tool in its catalogue, or the
+    # secret and the tag not accepted (the agent gives one refusal for all three).
+    "tool_research_disabled": "Tool research is not available in this deployment. "
+                              "Choose another Rosetta model and retry.",
 }
 UNREACHABLE = ("The documentation service could not be reached. Retry; if it persists, "
                "contact the operators.")
@@ -110,7 +114,32 @@ RESEARCH_DEPTH = "standard"
 RESEARCH_MAX_SEARCHES = 3  # the agent's ceiling, first search included
 RESEARCH_NOTE = "Research mode"
 
+# Tool-directed research (ADR-0017 D10): one more entry that is not an answer depth, listed
+# last only while the Open WebUI pod has RAG_TOOL_RESEARCH=true (the chart sets it with the
+# agent's switch). It answers at the standard depth and adds `tool_research: true`. The agent
+# runs the mode only for a request with the read secret and one audit tag (ADR-0017 D4), so
+# without both this entry makes no call. The agent plans and reads; its ledger arrives as the
+# answer's first text.
+TOOL_RESEARCH_ENV = "RAG_TOOL_RESEARCH"
+TOOL_RESEARCH = Depth("tool_research", "Rosetta \N{EN DASH} tool research")
+TOOL_RESEARCH_DEPTH = "standard"
+
 WORKING = "Searching the documentation…"
+# Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
+# closed vocabularies (agent/sse.py; a test pins this copy). The tool-research entry shows
+# each as one fixed status; a frame selects a text and gives a step number, nothing more.
+PROGRESS_TEXTS: dict[tuple[str, str], str] = {
+    ("search", "started"): WORKING,
+    ("search", "done"): "Searched the documentation",
+    ("planning", "started"): "Planning the next step…",
+    ("planning", "done"): "Planned the next step",
+    ("read", "started"): "Reading a live source…",
+    ("read", "done"): "Live read finished",
+    ("answering", "started"): "Writing the answer…",
+    ("answering", "done"): "Answer written",
+}
+PROGRESS = "Step {step}: {text}"
+PROGRESS_MAX_STEP = 99
 FAILED = "Request failed"
 STATE_LABELS: dict[str, str] = {
     "insufficient_evidence": "Insufficient evidence — not operational guidance",
@@ -424,6 +453,25 @@ def is_research(model: object) -> bool:
             and model.split(".", 1)[1] == RESEARCH.id)
 
 
+def is_tool_research(model: object) -> bool:
+    """True for model id `<Function id>.tool_research` while the tool-research switch is on."""
+    return (os.environ.get(TOOL_RESEARCH_ENV) == "true" and isinstance(model, str)
+            and "." in model and model.split(".", 1)[1] == TOOL_RESEARCH.id)
+
+
+def _progress_text(progress: object) -> str | None:
+    """The fixed status of one progress object; None for anything outside the vocabulary."""
+    if not isinstance(progress, dict):
+        return None
+    step, kind, state = progress.get("step"), progress.get("kind"), progress.get("state")
+    if type(step) is not int or not 1 <= step <= PROGRESS_MAX_STEP:
+        return None
+    if not isinstance(kind, str) or not isinstance(state, str):
+        return None
+    text = PROGRESS_TEXTS.get((kind, state))
+    return None if text is None else PROGRESS.format(step=step, text=text)
+
+
 def _research_note(final: dict[str, Any]) -> str:
     """The banner part of a research answer: the agent's search count, never query text."""
     count = final.get("research_searches")
@@ -552,12 +600,14 @@ def _validated_list(final: dict[str, Any]) -> str | None:
     return "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations)
 
 
-async def _deltas(lines: AsyncIterator[str], final: dict[str, Any],
-                  agent_list: list[str]) -> AsyncIterator[str]:
+async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: list[str],
+                  progress: Callable[[str], Awaitable[None]] | None = None,
+                  ) -> AsyncIterator[str]:
     """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
     unfinished or [DONE]-less streams raise _Failure. At the terminal frame a held delta equal
     to the agent's validated list goes to `agent_list`, not model text; otherwise the list's
-    rendering, if any, is added there."""
+    rendering, if any, is added there. `progress`, when given, gets the fixed status of each
+    progress frame; such a frame is never content."""
     finished = False
     held: str | None = None
     async for line in lines:
@@ -584,7 +634,10 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any],
                            incomplete=True)
         choices = frame.get("choices")
         if not isinstance(choices, list) or not choices:
-            continue  # include_usage-style frame
+            # An include_usage-style frame, or a progress frame.
+            if progress is not None and (shown := _progress_text(frame.get("progress"))):
+                await progress(shown)
+            continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         delta = choice.get("delta")
         content = delta.get("content") if isinstance(delta, dict) else None
@@ -770,6 +823,8 @@ class Pipe:
 
     def pipes(self) -> list[dict[str, str]]:
         entries = (*DEPTHS, RESEARCH) if _research_on() else DEPTHS
+        if os.environ.get(TOOL_RESEARCH_ENV) == "true":
+            entries = (*entries, TOOL_RESEARCH)
         return [{"id": entry.id, "name": entry.name} for entry in entries]
 
     async def pipe(
@@ -792,9 +847,13 @@ class Pipe:
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
         research = is_research(body.get("model"))
+        tools = is_tool_research(body.get("model"))
         if research:
             request["reasoning_depth"] = RESEARCH_DEPTH
             request["research_mode"] = True
+        elif tools:
+            request["reasoning_depth"] = TOOL_RESEARCH_DEPTH
+            request["tool_research"] = True
         elif depth := selected_depth(body.get("model")):
             request["reasoning_depth"] = depth
         request, trimmed = fit_request(request, self.valves.MAX_BODY_CHARS)
@@ -803,9 +862,12 @@ class Pipe:
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
+        if tools and not (ZOS_AUDIT_HEADER in audit and ZOS_PIPE_SECRET_HEADER in audit):
+            # Never an unattributed mode request: the agent would refuse it with this code.
+            return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              research=research)
+                              research=research, tools=tools)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
@@ -814,7 +876,7 @@ class Pipe:
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
-                      research: bool = False) -> AsyncIterator[str]:
+                      research: bool = False, tools: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -825,6 +887,9 @@ class Pipe:
 
         async def status(text: str, done: bool) -> None:
             await event({"type": "status", "data": {"description": text, "done": done}})
+
+        async def step(text: str) -> None:
+            await status(text, False)
 
         shown = _CitationsFilter()
         try:
@@ -852,7 +917,8 @@ class Pipe:
                             break
                     raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
                 agent_list: list[str] = []
-                async for delta in _deltas(response.aiter_lines(), final, agent_list):
+                async for delta in _deltas(response.aiter_lines(), final, agent_list,
+                                           step if tools else None):
                     if text := shown.feed(delta):
                         yield text
             if text := shown.close():

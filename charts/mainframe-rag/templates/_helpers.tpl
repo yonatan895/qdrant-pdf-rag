@@ -287,6 +287,105 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "mainframe-rag.gitlabGatewayConfigPath" -}}/etc/mainframe-rag/gitlab-gateway{{- end -}}
+
+{{- define "mainframe-rag.gitlabGatewayEnabled" -}}
+{{- $t := .Values.teamTools | default dict -}}
+{{- $s := $t.gitlab | default dict -}}
+{{- if $s.enabled -}}
+{{- if not .Values.openwebui.enabled -}}
+{{- fail "teamTools.gitlab.enabled=true requires openwebui.enabled=true: the gateway is offered only through an Open WebUI Team model (ADR-0010 TD1)" -}}
+{{- end -}}
+{{- $mode := $s.authMode | default "" -}}
+{{- if not (has $mode (list "oidc" "bearer")) -}}
+{{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
+{{- end -}}
+{{- /* ADR-0014 D4 guard (b): in bearer mode the gateway knows no user. Every admin role
+is an approved team role in both forms, because an Open WebUI admin reaches a tool
+server and the Team model whatever is granted. Either the tool servers are granted to
+the team group (teamTools.groupId), or every sign-in role is an approved team role too
+(the z/OS role guard's rule); without the group, no role at all establishes nothing. */ -}}
+{{- if eq $mode "bearer" -}}
+{{- $guardB := "teamTools.gitlab.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise review, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)" -}}
+{{- $approved := $s.approvedRoles | default list -}}
+{{- $oidc := .Values.openwebui.oidc | default dict -}}
+{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
+{{- if not $t.groupId -}}
+{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
+{{- end -}}
+{{- $checked := 0 -}}
+{{- range $raw := $teamOnly -}}
+{{- $role := trim $raw -}}
+{{- if $role -}}
+{{- $checked = add $checked 1 -}}
+{{- if not (has $role $approved) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $t.groupId) (not $checked) -}}
+{{- fail $guardB -}}
+{{- end -}}
+{{- end -}}
+{{- $model := $t.model | default dict -}}
+{{- $missing := list -}}
+{{- if not $s.secretName }}{{ $missing = append $missing "teamTools.gitlab.secretName" }}{{ end -}}
+{{- if not ($s.config | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.config" }}{{ end -}}
+{{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.caBundle" }}{{ end -}}
+{{- if not ($s.gitlabEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.gitlab.gitlabEgress.cidrs" }}{{ end -}}
+{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.gitlab.idpEgress.cidrs" }}{{ end -}}
+{{- if not ($model.egress | default dict).cidrs }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
+{{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
+{{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
+{{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
+{{- if $missing -}}
+{{- fail (printf "teamTools.gitlab.enabled=true but required inputs are missing: %s. Set them, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)." (join ", " $missing)) -}}
+{{- end -}}
+{{- $shape := list -}}
+{{- if not ($s.gitlabEgress | default dict).port }}{{ $shape = append $shape "teamTools.gitlab.gitlabEgress.port" }}{{ end -}}
+{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).port) }}{{ $shape = append $shape "teamTools.gitlab.idpEgress.port" }}{{ end -}}
+{{- if not ($model.egress | default dict).port }}{{ $shape = append $shape "teamTools.model.egress.port" }}{{ end -}}
+{{- if not ($model.apiKeySecretKey | default "") }}{{ $shape = append $shape "teamTools.model.apiKeySecretKey" }}{{ end -}}
+{{- if $shape -}}
+{{- fail (printf "Team-tool settings must not be empty or null: %s (a null port would open the egress rule to every TCP port)." (join ", " $shape)) -}}
+{{- end -}}
+{{- /* ADR-0010 TD3: the Team model reads Open WebUI's own per-leg key, never the
+shared key or another leg's. */ -}}
+{{- if has ($model.apiKeySecretKey | default "") (compact (list .Values.gateway.apiKeySecretKey "llm-api-key" "embed-api-key" "rerank-api-key" "context-llm-api-key")) -}}
+{{- fail "teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared gateway.apiKeySecretKey or another model leg's key" -}}
+{{- end -}}
+{{- if and .Values.gateway.caConfigMapName (.Values.openwebui.oidc | default dict).caBundle -}}
+{{- fail "teamTools.gitlab.enabled=true with gateway.caConfigMapName: Open WebUI then trusts that complete bundle to reach LiteLLM, so put the IdP CA into it and leave openwebui.oidc.caBundle unset (OPENWEBUI_IDP_CA_FILE)" -}}
+{{- end -}}
+{{- if not (regexMatch "^\\s*(-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\s*)+$" (toString $s.caBundle)) -}}
+{{- fail "teamTools.gitlab.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" -}}
+{{- end -}}
+{{- /* The configuration is the site's file; the chart checks only what ties it
+to this render. The gateway checks the rest at start (exit 2 names the key). */ -}}
+{{- $cfg := fromJson (toString $s.config) -}}
+{{- if or (not (kindIs "map" $cfg)) (hasKey $cfg "Error") -}}
+{{- fail "teamTools.gitlab.config must be one JSON object (the gateway configuration file); the value is not shown" -}}
+{{- end -}}
+{{- if ne (toString $cfg.gateway) "gitlab" -}}
+{{- fail "teamTools.gitlab.config: key gateway must be \"gitlab\"" -}}
+{{- end -}}
+{{- $backend := $cfg.backend | default dict -}}
+{{- if not (kindIs "map" $backend) }}{{ $backend = dict }}{{ end -}}
+{{- if ne (toString $backend.ca_file) (printf "%s/ca-bundle.crt" (include "mainframe-rag.gitlabGatewayConfigPath" .)) -}}
+{{- fail (printf "teamTools.gitlab.config: backend.ca_file must be %s/ca-bundle.crt, where the chart mounts teamTools.gitlab.caBundle" (include "mainframe-rag.gitlabGatewayConfigPath" .)) -}}
+{{- end -}}
+{{- if and (eq $mode "oidc") (not $cfg.auth) -}}
+{{- fail "teamTools.gitlab.config: key auth is required in oidc mode" -}}
+{{- end -}}
+{{- with $cfg.token_exchange -}}
+{{- if ne (toString (. | default dict).client_secret_env) "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" -}}
+{{- fail "teamTools.gitlab.config: token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET (the chart feeds it from the Secret's token-exchange-client-secret)" -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "mainframe-rag.teamGateways" -}}
 {{- $out := list -}}
 {{- if include "mainframe-rag.splunkGatewayEnabled" . -}}
@@ -307,6 +406,27 @@ true
   "config" $s.config
   "caBundle" $s.caBundle
   "backendEgress" $s.splunkEgress
+  "idpEgress" $s.idpEgress
+  "resources" $s.resources) -}}
+{{- end -}}
+{{- if include "mainframe-rag.gitlabGatewayEnabled" . -}}
+{{- $s := .Values.teamTools.gitlab -}}
+{{- $out = append $out (dict
+  "name" "gitlab"
+  "title" "GitLab"
+  "description" "Read-only GitLab projects, merge requests, issues and pipelines (team gateway)"
+  "module" "mainframe_rag.gateways.gitlab"
+  "configPath" (include "mainframe-rag.gitlabGatewayConfigPath" .)
+  "authMode" $s.authMode
+  "authModeEnv" "GITLAB_AUTH_MODE"
+  "tokenEnv" "GITLAB_TOKEN"
+  "tokenKey" "gitlab-token"
+  "bearerEnv" "GITLAB_GATEWAY_BEARER_SECRET"
+  "exchangeEnv" "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
+  "secretName" $s.secretName
+  "config" $s.config
+  "caBundle" $s.caBundle
+  "backendEgress" $s.gitlabEgress
   "idpEgress" $s.idpEgress
   "resources" $s.resources) -}}
 {{- end -}}
@@ -442,6 +562,61 @@ code; without it reads would be unattributed. */ -}}
 {{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) -}}
 {{- fail "zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty: the bridge would deny every job" -}}
 {{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+The one owner of the chart's tool-research render refusals (ADR-0017 D10); messages name
+keys, never values. A tool switch is refused without the mode switch and without its render
+guards (D4). dataset_read's guards (approved roles, closed caller paths, the Pipe secret and
+audit tag) are the z/OS read's, so this helper asks that owner instead of repeating them.
+*/}}
+{{- define "mainframe-rag.toolResearchEnabled" -}}
+{{- $t := .Values.toolResearch | default dict -}}
+{{- $tools := $t.tools | default list -}}
+{{- $catalogue := list "dataset_read" "manuals_search" -}}
+{{- range $tools -}}
+{{- if not (has (toString .) $catalogue) -}}
+{{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $tools (not $t.enabled) -}}
+{{- fail "toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true in airgap.env, or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if and (has "dataset_read" $tools) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- /* Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
+       request only with the docs Pipe's secret and audit tag, and accepts those only while
+       its z/OS read switch is on. */ -}}
+{{- if and $tools (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if $t.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
+     entry only while the agent can run the mode. The agent offers the operator's whole list
+     when the bridge registers every z/OS tool on it, else nothing (D3,
+     answer_tools.start_catalogue), and with nothing to offer it refuses every turn; so the
+     entry needs the mode on, a tool listed, and every listed tool of $bridged among the
+     bridge's tools. The manuals search is the agent's own retrieval and needs no
+     registration. $bridged is the catalogue's z/OS names (a test pins it to the agent's
+     table); a tool added to the catalogue with a bridge source adds its name there. */}}
+{{- define "mainframe-rag.toolResearchEntry" -}}
+{{- $tools := (.Values.toolResearch).tools | default list -}}
+{{- $bridged := list "dataset_read" -}}
+{{- $registered := (.Values.zosRead).enabledTools | default list -}}
+{{- $offered := not (empty $tools) -}}
+{{- range $tools -}}
+{{- if and (has (toString .) $bridged) (not (has (toString .) $registered)) -}}
+{{- $offered = false -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) $offered -}}
 true
 {{- end -}}
 {{- end -}}

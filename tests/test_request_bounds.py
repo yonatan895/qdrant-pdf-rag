@@ -1654,9 +1654,15 @@ def test_keepalive_interval_is_below_every_hop_idle_limit():
 
 
 def test_progress_frames_take_only_the_closed_vocabulary():
+    # ADR-0017 D6's kinds: a manuals search, planning, answering, and a source read.
+    assert sse_mod.PROGRESS_KINDS == ("search", "planning", "answering", "read")
+    assert sse_mod.PROGRESS_STATES == ("started", "done")
     frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 3, "planning", "started")
     assert json.loads(frame.removeprefix("data: "))["progress"] == {
         "step": 3, "kind": "planning", "state": "started"}
+    frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 2, "read", "done")
+    assert json.loads(frame.removeprefix("data: "))["progress"] == {
+        "step": 2, "kind": "read", "state": "done"}
     for step, kind, state in [(0, "planning", "started"), (1, "SYS1.PARMLIB", "done"),
                               (1, "planning", "IEA500I"), (True, "planning", "done")]:
         with pytest.raises(ValueError):
@@ -1822,3 +1828,323 @@ def test_requests_outside_the_mode_keep_the_request_deadline(env, path, extra, p
             assert search.cancelled == 1 and app_mod.admission.active == 0
 
     _run(main)
+
+
+# ------------------------------------------------------------ tool-research stream keepalive
+
+
+TOOL_TARGET = "SYS1.DATA.N1"
+TOOL_QUERY = "IEA500I reason code 08 KEEPALIVE-QUERY-CANARY"
+TOOL_READ_TEXT = "PARM=KEEPALIVE-READ-CANARY\n"
+TOOL_THINK_S = 240.0
+TOOL_PLAN_S = 6.0
+# The scripted turn below: a model-chosen read, a model-written search, then done.
+TOOL_SCRIPT = (
+    json.dumps({"tool": "dataset_read", "args": {"dataset": TOOL_TARGET}}),
+    json.dumps({"tool": "manuals_search", "args": {"query": TOOL_QUERY}}),
+    '{"done": true}',
+)
+# A question whose own words name a dataset, so the deterministic read (step 0) is made too.
+TOOL_QUESTION = "What does LFAREA in SYS1.PARMLIB(IEASYS00) mean for IEA500I?"
+
+
+class _PacedToolLLM(FakeLLM):
+    """Tool-research model legs on the loop clock: each planning call takes plan_s and returns
+    the next scripted reply; the answer stream is silent for think_s, then sends its first
+    token, pauses pause_s and finishes, or (fails) raises instead of a first token."""
+
+    def __init__(self, think_s: float, *, plan_s: float = 0.0, pause_s: float = 0.0,
+                 fails: bool = False) -> None:
+        super().__init__()
+        self.think_s, self.plan_s, self.pause_s, self.fails = think_s, plan_s, pause_s, fails
+        self.script = list(TOOL_SCRIPT)
+        self.plans = 0
+        self.closed = asyncio.Event()
+
+    async def _plan(self) -> ChatResult:
+        self.plans += 1
+        await asyncio.sleep(self.plan_s)
+        return ChatResult(content=self.script.pop(0), finish_reason="stop", usage=TokenUsage())
+
+    def chat(self, messages, *args, **kwargs):
+        from mainframe_rag.agent import answer_tools
+
+        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+            return self._plan()
+        return super().chat(messages, kwargs.get("reasoning_effort"), kwargs.get("temperature"))
+
+    async def chat_stream(self, messages, *args, **kwargs):
+        try:
+            await asyncio.sleep(self.think_s)
+            if self.fails:
+                raise RuntimeError("model down KEEPALIVE-ERROR-CANARY")
+            half = len(ANSWER_TEXT) // 2
+            yield {"type": "token", "delta": ANSWER_TEXT[:half], "ttft_ms": 1}
+            await asyncio.sleep(self.pause_s)
+            yield {"type": "token", "delta": ANSWER_TEXT[half:]}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
+        finally:
+            self.closed.set()
+
+
+class _ReadingBridge:
+    def call_tool(self, name, arguments, timeout_s=None):
+        return {"content": [{"type": "text", "text": TOOL_READ_TEXT}], "isError": False}
+
+    def close(self) -> None:
+        return None
+
+
+def _tools_on(env, *, progress_switch: bool, mode_deadline_s: float = 0.0) -> dict[str, str]:
+    """Tool research on with a read and a manuals search to offer, and the stream-progress
+    switch (which opts in research-mode streams) as given; returns the Pipe's headers."""
+    headers = _mode_on(env, mode_deadline_s=mode_deadline_s)
+    env.setattr(app_mod.settings, "tool_research_tools", "dataset_read,manuals_search")
+    env.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
+    env.setattr(app_mod, "zowe_mcp", _ReadingBridge())
+    env.setattr(app_mod.settings, "chat_stream_progress_enabled", progress_switch)
+    return headers
+
+
+def _tool_progress(frames: list[dict]) -> list[dict]:
+    """The progress objects of a tool-research stream, checked for their fixed shape: numbered
+    from 1, the first retrieval first, the answer call last, closed words only. The exact
+    sequence of a scripted stage is pinned on the real clock (tests/test_chat_api.py): on the
+    compressed clock a slow worker thread may end the stage early, which these tests allow."""
+    stated = [f["progress"] for f in frames if "progress" in f]
+    for frame in frames:
+        if "progress" in frame:
+            assert frame["choices"] == [] and set(frame) == {
+                "id", "object", "created", "model", "choices", "progress"}
+            assert set(frame["progress"]) == {"step", "kind", "state"}
+    assert [p["step"] for p in stated] == list(range(1, len(stated) + 1))
+    assert stated[0] == {"step": 1, "kind": "search", "state": "done"}
+    assert stated[-1] == {"step": len(stated), "kind": "answering", "state": "started"}
+    assert {(p["kind"], p["state"]) for p in stated[1:-1]} <= {
+        ("planning", "done"), ("read", "done"), ("search", "done")}
+    return stated
+
+
+def _answer_token(chunks: list[tuple[float, bytes]]) -> int:
+    """Index of the first chunk that carries model text (the ledger before it is the agent's)."""
+    return next(i for i, (_, chunk) in enumerate(chunks) if b"Reissue the command" in chunk)
+
+
+@pytest.mark.parametrize("progress_switch", [False, True])
+@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
+def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answer_token(
+    env, path, progress_switch,
+):
+    """ADR-0017 D6, on mode requests: a tool-research turn whose model thinks 4 minutes
+    (compressed clock) before its first token sends, from the response headers, the progress
+    frames of its stage and the answer call, then a comment at least every interval until that
+    token and none after it. The agent's own ledger text does not end the comments. The
+    stream-progress switch, which opts in research-mode streams, makes no difference. No frame
+    carries a dataset name, the query, the text read or a planning reply."""
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+
+    async def main():
+        llm = _PacedToolLLM(TOOL_THINK_S, plan_s=TOOL_PLAN_S, pause_s=4 * KEEPALIVE_INTERVAL_S)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=progress_switch)
+            body = {"messages": [{"role": "user", "content": TOOL_QUESTION}], "stream": True,
+                    "tool_research": True}
+            call = _TimedCall(path, body, headers=headers).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200 and call.started_at is not None, call.body
+        first_token = _answer_token(call.chunks)
+        window = [call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
+        assert window[-1] - call.started_at >= TOOL_THINK_S, "the first token came after the think time"
+        gaps = [b - a for a, b in itertools.pairwise(window)]
+        assert max(gaps) <= KEEPALIVE_INTERVAL_S + 1.0, f"a hop saw {max(gaps):.0f} s of silence"
+        before = [chunk for _, chunk in call.chunks[:first_token] if chunk == KEEPALIVE]
+        assert len(before) >= TOOL_THINK_S // KEEPALIVE_INTERVAL_S - 1
+        after = [chunk for _, chunk in call.chunks[first_token:] if chunk == KEEPALIVE]
+        assert after == [], "no keepalive after the first answer token, even across a pause"
+        # The ledger is agent text sent before the model's first token: comments go on after it.
+        ledger = next(i for i, (_, chunk) in enumerate(call.chunks) if b"Live reads for this answer" in chunk)
+        assert ledger < first_token
+        assert [c for _, c in call.chunks[ledger:first_token] if c == KEEPALIVE] == before
+        frames = _chat_frames(call.body)
+        stated = _tool_progress(frames)
+        # Step 0 read the dataset the user named: the frame after the first retrieval.
+        assert stated[1] == {"step": 2, "kind": "read", "state": "done"}
+        sent = [chunk for _, chunk in call.chunks if b'"progress"' in chunk]
+        assert len(sent) == len(stated) and call.chunks[len(sent) - 1][1] == sent[-1], (
+            "the progress frames open the stream, one send each")
+        added = b"".join(sent + before).decode()
+        for secret in (TOOL_TARGET, "SYS1", "IEASYS00", "LFAREA", "CANARY", "PARM", "dataset_read",
+                       "manuals_search", "args", "IEA500I", "Live reads"):
+            assert secret not in added
+        text, finish = _chat_text(frames)
+        assert text.startswith("Live reads for this answer:") and ANSWER_TEXT in text
+        assert finish == "stop" and "keepalive" not in text and '"progress"' not in text
+
+    _run_compressed(main)
+
+
+# The docs Pipe's status text for each progress pair a tool stage sends, written out here on
+# purpose: the Pipe's own table is the thing under test.
+PIPE_STEP_TEXTS = {
+    ("search", "done"): "Searched the documentation",
+    ("read", "done"): "Live read finished",
+    ("planning", "done"): "Planned the next step",
+    ("answering", "started"): "Writing the answer…",
+}
+
+
+def test_the_docs_pipe_shows_every_step_of_a_tool_research_stream_and_no_keepalive(env):
+    """ADR-0017 D6, producer to consumer: the bytes the agent's handler sends for a
+    tool-research turn whose model thinks 4 minutes (compressed clock), keepalive comments
+    and progress frames included, go through the docs Pipe's own stream reader. Each progress
+    frame becomes one fixed status, numbered without a gap; a keepalive becomes nothing; the
+    content is the agent's ledger and answer."""
+    from tests.test_openwebui_docs_pipe import docs_pipe
+
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+
+    async def main():
+        llm = _PacedToolLLM(TOOL_THINK_S, plan_s=TOOL_PLAN_S)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=False)
+            body = {"messages": [{"role": "user", "content": TOOL_QUESTION}], "stream": True,
+                    "tool_research": True}
+            call = _TimedCall("/v1/chat", body, headers=headers).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200, call.body
+        sent = _tool_progress(_chat_frames(call.body))
+        assert {"step": 2, "kind": "read", "state": "done"} in sent
+        wire = call.body.decode().splitlines()
+        assert wire.count(KEEPALIVE.decode().strip()) >= TOOL_THINK_S // KEEPALIVE_INTERVAL_S - 1
+
+        async def lines():
+            for line in wire:
+                yield line
+
+        shown: list[str] = []
+
+        async def status(text: str) -> None:
+            shown.append(text)
+
+        final: dict = {}
+        content = "".join([delta async for delta in docs_pipe._deltas(lines(), final, [], status)])
+        assert shown == [
+            f"Step {p['step']}: {PIPE_STEP_TEXTS[p['kind'], p['state']]}" for p in sent]
+        assert content.startswith("Live reads for this answer:") and ANSWER_TEXT in content
+        assert final["finish_reason"] == "stop"
+        assert "keepalive" not in content + "".join(shown)
+        assert '"progress"' not in content
+
+    _run_compressed(main)
+
+
+def test_tool_research_stream_that_fails_before_any_token_ends_its_keepalives(env):
+    """A tool-research answer call that fails after 100 s of silence (compressed clock): the
+    comments run until the fixed error frame and stop there; the stream ends, the slot is free."""
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+
+    async def main():
+        llm = _PacedToolLLM(100.0, fails=True)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=False)
+            call = _TimedCall(*_chat_body(tool_research=True), headers=headers).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+            assert app_mod.admission.active == 0
+        assert call.status == 200 and call.started_at is not None
+        failed = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"error"' in chunk)
+        window = [call.started_at] + [at for at, _ in call.chunks[: failed + 1]]
+        assert max(b - a for a, b in itertools.pairwise(window)) <= KEEPALIVE_INTERVAL_S + 1.0
+        assert sum(1 for _, chunk in call.chunks[:failed] if chunk == KEEPALIVE) >= 100 // KEEPALIVE_INTERVAL_S - 1
+        assert [chunk for _, chunk in call.chunks[failed:] if chunk == KEEPALIVE] == []
+        frames = _chat_frames(call.body)
+        assert [f["error"] for f in frames if "error" in f] == [
+            {"code": "upstream_error", "message": "stream failed"}]
+        _tool_progress(frames)
+        assert b"CANARY" not in b"".join(
+            chunk for _, chunk in call.chunks if b"Live reads" not in chunk)
+
+    _run_compressed(main)
+
+
+def test_tool_research_deadline_during_keepalives_ends_the_stream_with_the_terminal_frame(env):
+    """The mode's operation deadline (100 s here) expires while the answer model is still
+    silent: the comments run up to it, the stream ends with the fixed terminal frame of an
+    expired stream and no comment after it, the answer call is closed and the slot is free."""
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+
+    async def main():
+        llm = _PacedToolLLM(THINK_S)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=False, mode_deadline_s=100.0)
+            call = _TimedCall(*_chat_body(tool_research=True), headers=headers).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+            await asyncio.wait_for(llm.closed.wait(), VIRTUAL_BOUND_S)
+            assert app_mod.admission.active == 0
+        assert call.status == 200 and call.started_at is not None
+        ended = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"error"' in chunk)
+        window = [call.started_at] + [at for at, _ in call.chunks[: ended + 1]]
+        assert 60.0 <= window[-1] - call.started_at <= 101.0, "the mode deadline ended the stream"
+        assert max(b - a for a, b in itertools.pairwise(window)) <= KEEPALIVE_INTERVAL_S + 1.0
+        assert sum(1 for _, chunk in call.chunks[:ended] if chunk == KEEPALIVE) >= 3
+        assert [chunk for _, chunk in call.chunks[ended:] if chunk == KEEPALIVE] == []
+        frames = _chat_frames(call.body)
+        assert [f["error"] for f in frames if "error" in f] == [
+            {"code": "upstream_error", "message": "stream failed"}]
+        assert b"Reissue the command" not in call.body
+        _tool_progress(frames)
+
+    _run_compressed(main)
+
+
+def test_tool_research_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_completes(env):
+    """A client that leaves while a tool-research stream is sending comments: the answer call is
+    closed, the slot is released, and an ordinary stream follows, unchanged."""
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+
+    async def main():
+        llm = _PacedToolLLM(THINK_S)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=False)
+            stream = _TimedCall(*_chat_body(tool_research=True), headers=headers).start()
+            seen = asyncio.ensure_future(stream.keepalive.wait())
+            await asyncio.wait({seen, stream.task}, return_when=asyncio.FIRST_COMPLETED)
+            assert stream.keepalive.is_set(), "no keepalive during the model's silence"
+            assert app_mod.admission.active == 1
+            stream.disconnect()
+            await asyncio.wait_for(stream.task, VIRTUAL_BOUND_S)
+            await asyncio.wait_for(llm.closed.wait(), VIRTUAL_BOUND_S)
+            assert app_mod.admission.active == 0
+            assert b"Reissue the command" not in stream.body
+            env.setattr(app_mod, "llm", ThinkingStreamLLM(0.0))
+            following = _TimedCall(*_chat_body()).start()
+            await asyncio.wait_for(following.task, VIRTUAL_BOUND_S)
+            assert following.status == 200
+            assert b": keepalive" not in following.body and b'"progress"' not in following.body
+            text, finish = _chat_text(_chat_frames(following.body))
+            assert text.startswith(ANSWER_TEXT) and finish == "stop"
+            assert app_mod.admission.active == 0
+
+    _run_compressed(main)
+
+
+@pytest.mark.parametrize("surface", ["chat", "chat-research"])
+def test_tool_research_on_leaves_other_streams_without_new_frames(env, surface):
+    """Pin: with tool research on, a stream that does not ask for it (an ordinary one, or a
+    research-mode one with the stream-progress switch off) carries no comment and no progress
+    frame through a 10-minute silence."""
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+
+    async def main():
+        async with _serving(env, InstantSearch(), ThinkingStreamLLM(THINK_S)):
+            _tools_on(env, progress_switch=False)
+            extra = {"research_mode": True} if surface == "chat-research" else {}
+            call = _TimedCall(*_chat_body(**extra)).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200
+        assert b": keepalive" not in call.body and b'"progress"' not in call.body
+        assert b"Reissue the command" in call.body
+
+    _run_compressed(main)

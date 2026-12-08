@@ -140,6 +140,14 @@
      GitLab at most 2. A refused or failed call counts.
    - *Manuals searches:* counted apart from source calls: at most 3 with the
      first retrieval included, so 2 model-written ones (ADR-0013 D4, kept).
+     **Decided 2026-12-07 (maintainer):** a model-written search matches
+     research mode here: its new hits are appended up to ADR-0013 D4's
+     packed-excerpt cap, and a search that adds no new hit ends the loop.
+     *The build's reading, pending the maintainer's approval:* the cap is
+     ADR-0013's own Setting and counts retrieved hits only, because this
+     stage runs after neighbour expansion and ADR-0013's before it; a search
+     asked for once the cap is reached is refused and ends the loop, and the
+     cap holds back no read. Both stops carry ADR-0013's labels.
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -160,6 +168,10 @@
      the request and the shared quota, so a finished result is kept. Start-up refuses the mode unless
      `stage budget + the largest enabled tool timeout + the answer reserve < operation deadline`
      (D6).
+     **Decided 2026-12-07 (maintainer):** a search has a third outcome. One
+     still running when the answer's reserved time starts is no longer
+     awaited: the turn is answered from the evidence held, the ledger states
+     that the search did not finish, and the request is not a `502`.
    - *Stop rule:* the loop ends on `done`, on any bound, on a malformed
      reply, on an action that fails validation (D3), on a repeated action
      (same tool and arguments), or on a failed planning call. It then makes
@@ -340,6 +352,10 @@
      text reached the prompt carries the marker; any other outcome is stated
      without it, with its fixed text. Wording is the build's, approved by
      the maintainer.
+     **Decided 2026-12-07 (maintainer):** the ledger line of a manuals
+     search states how many of the excerpts it added are in the answer
+     prompt, counted from the final packed prompt and not from the hits
+     appended.
    - The model is told never to cite an observation; a marker line it
      writes under its citations is dropped by citation validation, and
      `citations` holds manual citations only. The response's single
@@ -521,6 +537,9 @@ This record had eight open points, each with a recommendation. On 2026-12-03
 the maintainer decided all of them as recommended. Each recommendation is
 the decision, with no change of substance, and sits in the decision it
 belongs to. No open point remains.
+Three later rulings of the maintainer (2026-12-07) are folded into D2 and D7
+and marked there with their date; the wording is proposed text until he
+approves it.
 
 | Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|

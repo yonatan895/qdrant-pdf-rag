@@ -2328,6 +2328,172 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
 
 
 
+# ------------------------------------------- GitLab gateway (ADR-0014)
+
+GITLAB_KUBECTL = SPLUNK_KUBECTL.replace("splunk-gw", "gitlab-gw").replace("SG_SECRET", "GG_SECRET")
+GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _gitlab_validate(tree, **env):
+    import base64
+    import json
+
+    _openwebui_tree(tree)
+    config = tree / "site-gitlab-gateway.json"
+    config.write_text(json.dumps({"gateway": "gitlab", "backend": {
+        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
+        "allowed_groups": ["team-example"]}}))
+    ca = tree / "site-gitlab-ca.pem"
+    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
+    write_stub(tree / "bin" / "kubectl", GITLAB_KUBECTL)
+    selected = {
+        **OWUI_OPERATOR_ENV, "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+        "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config),
+        "GITLAB_GATEWAY_CA_FILE": str(ca), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        # Bearer mode is accepted with the team group's grant and the admin role approved
+        # (ADR-0014 D4 guard (b), second form).
+        "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
+        "GITLAB_GATEWAY_APPROVED_ROLES": OWUI_OPERATOR_ENV["OPENWEBUI_OIDC_ADMIN_ROLES"],
+        "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
+    }
+    return _run(tree, selected)
+
+
+def test_validate_reports_the_gitlab_gateway_selection(tree):
+    off = _run(tree, {})
+    assert off.returncode == 0, off.stderr
+    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in off.stdout
+    on = _gitlab_validate(tree)
+    assert on.returncode == 0, on.stderr
+    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
+            "Secret gitlab-gw; reached only from Open WebUI") in on.stdout
+    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in on.stdout
+    assert "IDP_EGRESS" not in on.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET."),
+    ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS."),
+    ({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable"),
+])
+def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
+    r = _gitlab_validate(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    for value in env.values():
+        if value not in ("", "oidc", "false"):
+            assert value not in r.stderr
+
+
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
+                   "listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
+                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0014 D4 guard (b)); role names are not shown")
+# People outside the team sign in, and an admin role is not a team role.
+_GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_GITLAB_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+# No team group and no approved list (the fixture sets both).
+_GITLAB_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": "", "GITLAB_GATEWAY_APPROVED_ROLES": ""}
+
+
+@pytest.mark.parametrize("env", [
+    {},
+    _GITLAB_WIDER_SIGN_IN,
+    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff"},
+    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
+], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role"])
+def test_validate_refuses_gitlab_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
+    """ADR-0014 D4 guard (b): in bearer mode people outside the team must not reach the tools."""
+    r = _gitlab_validate(tree, **{**_GITLAB_NO_GROUP, **env})
+    assert r.returncode != 0
+    assert _GITLAB_GUARD_B in r.stderr
+    for role in ("staff", "docs-admins", "zq-"):
+        assert role not in r.stderr
+
+
+@pytest.mark.parametrize("env", [
+    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
+    {**_GITLAB_TEAM_ADMINS, "GITLAB_GATEWAY_APPROVED_ROLES": "ZQ-TEAM-LEADS"},
+    {**_GITLAB_TEAM_ADMINS, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team"},
+    {**_GITLAB_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+     "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
+        "sign-in-role-approved-admin-role-not", "case", "prefix", "second-admin-role-not-approved"])
+def test_validate_refuses_gitlab_bearer_mode_with_the_team_group_while_an_admin_role_is_not_approved(tree, env):
+    """With the team group set, an Open WebUI admin still reaches the tools without a grant: the
+    refusal comes in the first step, before any tool or cluster check, and shows no role or group."""
+    r = _gitlab_validate(tree, **env)
+    assert r.returncode != 0
+    assert _GITLAB_GUARD_B in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
+    for shown in ("staff", "docs-admins", "zq-", "ZQ-", GITLAB_TEAM_GROUP, GITLAB_TEAM_GROUP[:8]):
+        assert shown not in r.stderr
+
+
+def test_validate_accepts_gitlab_bearer_mode_under_each_form_of_the_guard(tree):
+    group = _gitlab_validate(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert group.returncode == 0, group.stderr
+    roles = _gitlab_validate(tree, TEAM_TOOLS_GROUP_ID="", GITLAB_GATEWAY_APPROVED_ROLES="docs-admins,staff")
+    assert roles.returncode == 0, roles.stderr
+    assert "TEAM_TOOLS_GROUP_ID unset: admins only" in roles.stdout
+
+
+def test_validate_gitlab_oidc_mode_and_gateway_off_need_no_approved_roles_or_group(tree):
+    import json
+
+    off = _gitlab_validate(tree, GITLAB_GATEWAY_ENABLED="false", **_GITLAB_NO_GROUP, **_GITLAB_WIDER_SIGN_IN)
+    assert off.returncode == 0, off.stderr
+    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in off.stdout
+    config = tree / "site-gitlab-gateway-oidc.json"
+    config.write_text(json.dumps({"gateway": "gitlab", "auth": {"allowed_groups": ["gitlab-users"]}, "backend": {
+        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
+        "allowed_groups": ["team-example"]}}))
+    oidc = _gitlab_validate(tree, GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
+                            GITLAB_GATEWAY_CONFIG_FILE=str(config), **_GITLAB_NO_GROUP, **_GITLAB_WIDER_SIGN_IN)
+    assert oidc.returncode == 0, oidc.stderr
+    assert "oidc mode" in oidc.stdout
+
+
+def test_validate_live_verifies_the_gitlab_gateway_secret(tree):
+    r = _gitlab_validate(tree, AIRGAP_DRYRUN="0")
+    assert r.returncode == 0, r.stderr
+    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in r.stdout
+    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"GG_SECRET": "notfound"}, "Secret 'gitlab-gw' not found in namespace"),
+    ({"GG_SECRET": "forbidden"}, "may not read Secret 'gitlab-gw'"),
+    ({"MISSING_KEY": "gitlab-token"}, "required Secret key is missing or empty: gitlab-token"),
+    ({"MISSING_KEY": "bearer-secret"}, "required Secret key is missing or empty: bearer-secret"),
+    ({"MISSING_KEY": "openwebui-llm-api-key"}, "E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs"),
+    ({"BEARER_B64": _b64(b"short-secret-7731")}, "E_GITLAB_GATEWAY_BEARER_SECRET"),
+    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b"\n")}, "E_GITLAB_GATEWAY_BEARER_SECRET"),
+])
+def test_validate_live_gitlab_gateway_secret_problems_fail(tree, env, message):
+    r = _gitlab_validate(tree, AIRGAP_DRYRUN="0", **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    out = r.stdout + r.stderr
+    assert SPLUNK_GOOD_BEARER not in out and "short-secret-7731" not in out
+
+
+def test_validate_live_gitlab_gateway_off_reads_no_gateway_secret(tree):
+    write_stub(tree / "bin" / "kubectl", _kubectl_stub("gitlab-gw", NOT_FOUND))
+    r = _live(tree, GITLAB_GATEWAY_SECRET="gitlab-gw")
+    assert r.returncode == 0, r.stderr
+    assert "GitLab gateway Secret" not in r.stdout
+
+
+
 # ------------------------------------------- read-only z/OS bridge (ADR-0012)
 
 ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
@@ -2588,3 +2754,69 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
     r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))
     assert r.returncode == 0, r.stderr
     assert "stand-in CA" not in r.stdout
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+def test_validate_reports_tool_research_only_while_on(tree):
+    """Off, the summary has no new line; on, it names the switch and the listed tools."""
+    for off in (_run(tree, {}), _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")):
+        assert off.returncode == 0, off.stderr
+        assert "ool research" not in off.stdout + off.stderr
+    on = _zos_validate(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert on.returncode == 0, on.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in on.stdout
+    alone = _run(tree, {"TOOL_RESEARCH_ENABLED": "true"})
+    assert alone.returncode == 0, alone.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
+     "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+     ("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
+      "only with the docs Pipe's secret and audit tag")),
+    ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
+    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+])
+def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert message in r.stderr
+    # validate checks the selection (validate_model_config) before its summary, so a refused
+    # value is not printed there either.
+    assert "zq_write" not in r.stdout + r.stderr
+    assert "Tool research:" not in r.stdout
+
+
+@pytest.mark.parametrize(("env", "needed"), [
+    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "120"}, 267),
+    ({"REQUEST_DEADLINE_S": "0"}, 267),
+    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+])
+def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env, needed):
+    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget,
+    the largest listed tool timeout and its answer reserve fit strictly below the request
+    deadline. validate says so, naming the keys, instead of a rollout that never completes."""
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert "Tool research:" not in r.stdout
+    for secret in (ZOS_GOOD_TOKEN, ZOS_GOOD_PIPE, "zos-pipe", "zos-audit"):
+        assert secret not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"REQUEST_DEADLINE_S": "268"}, {"REQUEST_DEADLINE_S": "299"},
+    {"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""},
+])
+def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env):
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode == 0, r.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools " in r.stdout

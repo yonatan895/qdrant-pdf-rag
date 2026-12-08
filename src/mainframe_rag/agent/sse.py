@@ -142,8 +142,9 @@ def format_openai_chunk(
 
 
 # Progress of an opted-in chat stream: closed vocabularies, so a frame never carries a name, a
-# query, an argument or model text.
-PROGRESS_KINDS = ("search", "planning", "answering")
+# query, an argument or model text. ADR-0017 D6's kinds: a manuals search, planning, answering
+# and a source read.
+PROGRESS_KINDS = ("search", "planning", "answering", "read")
 PROGRESS_STATES = ("started", "done")
 
 

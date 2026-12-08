@@ -1180,6 +1180,15 @@ def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
     assert "rag-splunk-gateway" not in (dist / "ingest-rendered.yaml").read_text()
 
 
+def test_ingest_render_opts_out_of_the_gitlab_gateway(ingest_tree):
+    """Likewise for the GitLab gateway: Open WebUI off would refuse it, so the Job render turns it off."""
+    r = _run_ingest(ingest_tree, ("GITLAB_GATEWAY_ENABLED", "true"), ("GITLAB_GATEWAY_SECRET", "gitlab-gw"))
+    assert r.returncode == 0, r.stderr
+    dist = ingest_tree[0] / "dist"
+    assert "teamTools" not in (dist / "mainframe-rag-ingest-values.yaml").read_text()
+    assert "rag-gitlab-gateway" not in (dist / "ingest-rendered.yaml").read_text()
+
+
 def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
     """Open WebUI off would leave the z/OS role guard no role list, so z/OS reads go off too;
     no z/OS input (not even the CA file) is read."""

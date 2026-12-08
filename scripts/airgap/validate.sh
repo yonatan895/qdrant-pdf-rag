@@ -35,8 +35,10 @@ resolve_network_policy
 resolve_feedback
 resolve_openwebui
 resolve_splunk_gateway
+resolve_gitlab_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+resolve_tool_research
 
 case "${RERANK_ENDPOINT_ORDER:-score_first}" in
     score_first|rerank_first) ;;
@@ -80,7 +82,9 @@ fi
 echo "    NetworkPolicy:     $(describe_network_policy)"
 echo "    Feedback service:  $(describe_feedback)"
 echo "    Splunk gateway:    $(describe_splunk_gateway)"
+echo "    GitLab gateway:    $(describe_gitlab_gateway)"
 echo "    z/OS reads:        $(describe_zos_read)"
+[ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "    Tool research:     $(describe_tool_research)"
 
 echo "==> 2. Validating required CLI tools"
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required on the air-gap bastion"
@@ -275,6 +279,26 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ]; then
                 notfound) die "Secret '$SPLUNK_GATEWAY_SECRET' not found in namespace '$NAMESPACE' — create it before SPLUNK_GATEWAY_ENABLED=true (docs/deploy.md#splunk-gateway-deploy)" ;;
                 forbidden) die "this identity may not read Secret '$SPLUNK_GATEWAY_SECRET' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
                 *) die "cannot read Secret '$SPLUNK_GATEWAY_SECRET' in namespace '$NAMESPACE' (unexpected client error)" ;;
+            esac
+            ;;
+        *) die "cannot read namespace '$NAMESPACE' (unexpected client error)" ;;
+    esac
+fi
+
+if [ "$GITLAB_GATEWAY_ENABLED" = "true" ]; then
+    probe $KC get namespace "$NAMESPACE"
+    case "$PROBE" in
+        notfound)
+            die "namespace '$NAMESPACE' does not exist: airgap:deploy reads Secret '$GITLAB_GATEWAY_SECRET' (key gitlab-token, and bearer-secret in bearer mode) there before it changes anything — create the namespace and the Secret first"
+            ;;
+        ok|forbidden)
+            probe $KC -n "$NAMESPACE" get secret "$GITLAB_GATEWAY_SECRET"
+            case "$PROBE" in
+                ok) require_gitlab_gateway_secrets
+                    echo "    GitLab gateway Secret '$GITLAB_GATEWAY_SECRET' has the keys ${GITLAB_GATEWAY_AUTH_MODE:-oidc} mode reads" ;;
+                notfound) die "Secret '$GITLAB_GATEWAY_SECRET' not found in namespace '$NAMESPACE' — create it before GITLAB_GATEWAY_ENABLED=true (docs/deploy.md#gitlab-gateway-deploy)" ;;
+                forbidden) die "this identity may not read Secret '$GITLAB_GATEWAY_SECRET' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
+                *) die "cannot read Secret '$GITLAB_GATEWAY_SECRET' in namespace '$NAMESPACE' (unexpected client error)" ;;
             esac
             ;;
         *) die "cannot read namespace '$NAMESPACE' (unexpected client error)" ;;

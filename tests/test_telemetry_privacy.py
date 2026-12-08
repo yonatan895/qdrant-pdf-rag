@@ -668,7 +668,7 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
     root = next(s for s in spans if s.name == "v1.chat")
     assert {k: v for k, v in root.attributes.items() if k.startswith("rag.tool_research")} == {
         "rag.tool_research_steps": 2, "rag.tool_research_calls": 2,
-        "rag.tool_research_stop_reason": stop,
+        "rag.tool_research_searches": 0, "rag.tool_research_stop_reason": stop,
     }
     assert root.attributes["rag.select_reason"] == "tool_research"
     steps = [dict(s.attributes) for s in spans if s.name == "answer.tool_step"]
@@ -685,6 +685,72 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
     for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", _TOOL_SECRET):
         assert canary not in logs_blob, f"{canary} leaked into logs"
     assert recorded == []
+
+
+@pytest.mark.parametrize(("stop", "new", "cap"), [
+    ("model_done", 1, 24), ("no_new_hits", 0, 24), ("packed_cap", 0, 1)])
+def test_tool_research_search_hides_the_query_from_spans_logs_metrics_and_feedback(
+    client, caplog, monkeypatch, metric_reader, stop, new, cap,
+):
+    """ADR-0017 D3, D4, G5: a model-written query, which may derive from observation text,
+    reaches the retrieval call and nothing else: closed labels and counts in spans and the
+    audit line, and an answer record that holds no query. The same holds when the search adds
+    nothing and ends the loop, and when it is refused at research mode's packed cap."""
+    c, exporter = client
+    query = f"IEA500I reason codes {CANARY_EXC}"
+    _tool_setup(monkeypatch, app_mod.tracer, [
+        json.dumps({"tool": "manuals_search", "args": {"query": query}}), '{"done": true}'])
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "research_max_packed_excerpts", cap)
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
+    searched: list[str] = []
+
+    class _Recorded(MagicSearch):
+        def __call__(self, *args, **kwargs):
+            searched.append(args[3])
+            hits, kind, timings = super().__call__(*args, **kwargs)
+            if args[3] == query and new:
+                hits.append(hits[0].model_copy(update={"chunk_id": "followup-chunk"}))
+            return hits, kind, timings
+
+    monkeypatch.setattr(app_mod, "retrieve_search", _Recorded())
+    recorded: list[object] = []
+
+    class _Capture:
+        def submit(self, record):
+            recorded.append(record)
+
+    monkeypatch.setattr(app_mod, "feedback", _Capture())
+    with caplog.at_level(logging.DEBUG):
+        resp = c.post("/v1/chat", headers=_TOOL_HEADERS, json={
+            "messages": [{"role": "user", "content": "What is IEA500I?"}],
+            "stream": True, "tool_research": True})
+    refused = stop == "packed_cap"
+    assert resp.status_code == 200 and searched[1:] == ([] if refused else [query])
+    spans = exporter.get_finished_spans()
+    root = next(s for s in spans if s.name == "v1.chat")
+    assert {k: v for k, v in root.attributes.items() if k.startswith("rag.tool_research")} == {
+        "rag.tool_research_steps": 2 if stop == "model_done" else 1,
+        "rag.tool_research_calls": 0,
+        "rag.tool_research_searches": 0 if refused else 1,
+        "rag.tool_research_stop_reason": stop,
+    }
+    made = {"rag.tool_step": 1, "rag.tool_step_action": "tool", "rag.tool_step_source": "manuals",
+            "rag.tool_step_outcome": "complete", "rag.tool_step_hits": 1 + new,
+            "rag.tool_step_new_hits": new}
+    assert [dict(s.attributes) for s in spans if s.name == "answer.tool_step"] == {
+        "model_done": [made, {"rag.tool_step": 2, "rag.tool_step_action": "done"}],
+        "no_new_hits": [made],
+        "packed_cap": [{"rag.tool_step": 1, "rag.tool_step_action": "refused"}],
+    }[stop]
+    logs_blob = "\n".join(_formatted_logs(caplog))
+    assert ('"source":"manuals"' in logs_blob) is not refused
+    assert ('"tools":["manuals_search"]' in logs_blob) is not refused
+    for blob, where in ((_span_text(spans), "spans"), (logs_blob, "logs"),
+                        (_metric_text(metric_reader), "metric labels"), (resp.text, "the response"),
+                        (repr(recorded), "the feedback record")):
+        assert CANARY_EXC not in blob, f"the follow-up query leaked into {where}"
+    assert len(recorded) == 1  # a search-only turn is recorded, without the query
 
 
 def test_failure_hides_canaries_but_keeps_error_type(client, caplog, monkeypatch):

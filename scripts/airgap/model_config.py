@@ -13,7 +13,7 @@ import os
 import re
 import ssl
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from urllib.parse import urlsplit
 
@@ -136,8 +136,8 @@ OPERATOR_BOOL_KEYS = (
     "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
-    "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED",
-    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED",
+    "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
+    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -449,6 +449,14 @@ SPLUNK_AUTH_MODES = ("oidc", "bearer")
 # LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
 SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
 SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
+# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk on the same Team model.
+GITLAB_GATEWAY_CA_PATH = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
+GITLAB_TOKEN_EXCHANGE_SECRET_ENV = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
+GITLAB_AUTH_MODES = ("oidc", "bearer")
+# Gateway defaults (mainframe_rag.gateways.gitlab: GitLabBackend.max_job_log_read_s and
+# mainframe_rag.gateways.common: Limits.tool_timeout_s); the bastion cannot import them.
+GITLAB_JOB_LOG_READ_DEFAULT = 20
+GITLAB_TOOL_TIMEOUT_DEFAULT = 30
 _GROUP_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -522,10 +530,130 @@ def _splunk_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
+def _gitlab_gateway_config(text: str, mode: str) -> None:
+    """The deploy-relevant rules of the site's GitLab gateway configuration."""
+    key = "GITLAB_GATEWAY_CONFIG_FILE"
+    try:
+        doc = json.loads(text, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError):
+        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys")
+    if doc.get("gateway") != "gitlab":
+        raise ValueError(f'{key} must set "gateway" to "gitlab"')
+    backend = doc.get("backend")
+    if not isinstance(backend, dict) or backend.get("ca_file") != GITLAB_GATEWAY_CA_PATH:
+        raise ValueError(f"{key} backend.ca_file must be {GITLAB_GATEWAY_CA_PATH} "
+                         "(where the chart mounts GITLAB_GATEWAY_CA_FILE)")
+    limits = doc.get("limits")
+    limits = {} if limits is None else limits
+    if not isinstance(limits, dict):
+        raise ValueError(f"{key} limits must be an object")
+    tool_timeout = limits.get("tool_timeout_s", GITLAB_TOOL_TIMEOUT_DEFAULT)
+    if not _positive_number(tool_timeout):
+        raise ValueError(f"{key} limits.tool_timeout_s must be a positive number")
+    read_s = backend.get("max_job_log_read_s", GITLAB_JOB_LOG_READ_DEFAULT)
+    if not _positive_number(read_s) or not read_s <= 120 or not read_s < tool_timeout:
+        raise ValueError(f"{key} backend.max_job_log_read_s must be above 0, at most 120 and below "
+                         f"limits.tool_timeout_s (defaults {GITLAB_JOB_LOG_READ_DEFAULT} "
+                         f"and {GITLAB_TOOL_TIMEOUT_DEFAULT})")
+    if mode == "oidc" and not isinstance(doc.get("auth"), dict):
+        raise ValueError(f'{key} must have an "auth" object in oidc mode (GITLAB_GATEWAY_AUTH_MODE)')
+    exchange = doc.get("token_exchange")
+    if exchange is not None and (not isinstance(exchange, dict)
+                                 or exchange.get("client_secret_env") != GITLAB_TOKEN_EXCHANGE_SECRET_ENV):
+        raise ValueError(f"{key} token_exchange.client_secret_env must be {GITLAB_TOKEN_EXCHANGE_SECRET_ENV} "
+                         "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
+
+
+# ADR-0014 D4 guard (b), repeated by the chart (mainframe-rag.gitlabGatewayEnabled): in bearer mode
+# the gateway knows no user, so who signs in to Open WebUI, who administers it, and the team group's
+# grant are the only controls on who reaches the tools. The diagnostic names keys, never roles or
+# the group id.
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
+                   "must be listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in "
+                   "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
+                   "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
+                   "review, or keep GITLAB_GATEWAY_ENABLED=false")
+
+
+def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
+    """The chart's `teamTools.gitlab` values, or None while the GitLab gateway is off. The same rules as
+    the Splunk gateway's below, plus the bearer-mode guard (b) refusal; the Team model inputs are shared."""
+    enabled = parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False)
+    mode = values.get("GITLAB_GATEWAY_AUTH_MODE", "") or "oidc"
+    if mode not in GITLAB_AUTH_MODES:
+        raise ValueError("GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer")
+    secret = values.get("GITLAB_GATEWAY_SECRET", "")
+    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
+        raise ValueError("GITLAB_GATEWAY_SECRET must be a DNS-subdomain Secret name")
+    gitlab_cidrs = _cidr_list("GITLAB_GATEWAY_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_EGRESS_CIDRS", ""))
+    gitlab_port = _tcp_port("GITLAB_GATEWAY_EGRESS_PORT", values.get("GITLAB_GATEWAY_EGRESS_PORT", ""), 443)
+    idp_cidrs = _cidr_list("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", ""))
+    idp_port = _tcp_port("GITLAB_GATEWAY_IDP_EGRESS_PORT", values.get("GITLAB_GATEWAY_IDP_EGRESS_PORT", ""), 443)
+    resources = _chart_resources(values, "GITLAB_GATEWAY")
+    raw_roles = values.get("GITLAB_GATEWAY_APPROVED_ROLES", "")
+    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
+        raise ValueError("GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names")
+    approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+    if not enabled:
+        return None
+    if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+        raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
+                         "reached only through Open WebUI")
+    # Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
+    # tool server and the Team model whatever is granted. Form 2 is the team group's grant
+    # (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
+    # the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
+    # sign-in role is approved too, and no role at all establishes nothing.
+    if mode == "bearer":
+        team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
+        role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
+            "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+        team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
+        if (not team_group and not team_only) or any(role not in approved for role in team_only):
+            raise ValueError(_GITLAB_GUARD_B)
+    config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
+    ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")
+    required: dict[str, object] = {
+        "GITLAB_GATEWAY_SECRET": secret, "GITLAB_GATEWAY_CONFIG_FILE": config_file,
+        "GITLAB_GATEWAY_CA_FILE": ca_file, "GITLAB_GATEWAY_EGRESS_CIDRS": gitlab_cidrs,
+        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs,
+        "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
+        "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
+        "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
+    }
+    if mode == "oidc":
+        required["GITLAB_GATEWAY_IDP_EGRESS_CIDRS"] = idp_cidrs
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        raise ValueError(f"GITLAB_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
+                         f"{', '.join(missing)}. Set them, or keep GITLAB_GATEWAY_ENABLED=false")
+    config = _site_text("GITLAB_GATEWAY_CONFIG_FILE", config_file)
+    _gitlab_gateway_config(config, mode)
+    ca_bundle = _site_text("GITLAB_GATEWAY_CA_FILE", ca_file)
+    if not pem_certificates(ca_bundle):
+        raise ValueError("GITLAB_GATEWAY_CA_FILE must hold only PEM certificates that load "
+                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    return {
+        "enabled": True,
+        "authMode": mode,
+        "secretName": secret,
+        "config": config,
+        "caBundle": ca_bundle,
+        "gitlabEgress": {"cidrs": gitlab_cidrs, "port": gitlab_port},
+        "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
+        "resources": resources,
+        # Written only when set, so a site that names no approved role writes what it did.
+        **({"approvedRoles": approved} if approved else {}),
+    }
+
+
 def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `teamTools` values, or None while the Splunk gateway is off. Shapes are checked
-    whenever a key is set; required keys and site files only when enabled. Off writes nothing, so an
-    existing deployment renders what it did."""
+    """The chart's `teamTools` values, or None while every team gateway (Splunk, GitLab) is off.
+    Shapes are checked whenever a key is set; required keys and site files only when enabled. Off
+    writes nothing, so an existing deployment renders what it did; Splunk alone writes what it did
+    before the GitLab gateway existed."""
     enabled = parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False)
     group = values.get("TEAM_TOOLS_GROUP_ID", "")
     if group and _GROUP_ID.fullmatch(group) is None:
@@ -544,7 +672,10 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     idp_port = _tcp_port("SPLUNK_GATEWAY_IDP_EGRESS_PORT", values.get("SPLUNK_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "SPLUNK_GATEWAY")
     if not enabled:
-        return None
+        gitlab = _gitlab_gateway(values, model_cidrs)
+        if gitlab is None:
+            return None
+        return {"groupId": group, "model": {"egress": {"cidrs": model_cidrs, "port": model_port}}, "gitlab": gitlab}
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
@@ -570,6 +701,7 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if not pem_certificates(ca_bundle):
         raise ValueError("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
                          "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    gitlab = _gitlab_gateway(values, model_cidrs)
     return {
         "groupId": group,
         "model": {"egress": {"cidrs": model_cidrs, "port": model_port}},
@@ -583,6 +715,7 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
             "resources": resources,
         },
+        **({"gitlab": gitlab} if gitlab is not None else {}),
     }
 
 
@@ -826,6 +959,105 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
+# Tool-directed research (ADR-0017 D10). The closed list is the agent's
+# config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue. These scripts run on the
+# bastion without the agent package and the chart cannot read Python, so each keeps a copy;
+# tests fail when the three differ.
+TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
+
+
+# The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
+# these scripts run on the bastion without the agent package (`python3 -I`), so they cannot
+# ask it. Keyed by the agent's Setting names and holding its defaults; the chart renders none
+# of them into the agent pod but RERANK_ENABLED, so they are the numbers the agent starts
+# with. Tests drive this rule and the agent's Settings with one table and pin the defaults.
+TOOL_RESEARCH_AGENT_DEFAULTS: dict[str, float | bool] = {
+    "tool_research_stage_budget_s": 20.0,
+    "tool_research_answer_reserve_s": 232.0,
+    "tool_research_deadline_s": 0.0,
+    "zowe_mcp_timeout_s": 15.0,
+    "embed_timeout_s": 60.0,
+    "qdrant_timeout_s": 30,
+    "rerank_timeout_s": 5.0,
+    "rerank_enabled": False,
+}
+# The chart's requestDeadlineSeconds, which the agent gets while REQUEST_DEADLINE_S is unset.
+REQUEST_DEADLINE_DEFAULT_S = 270
+
+
+def lenient_bool(raw: str) -> bool:
+    """Operator flags without shell validation: only truthy spellings enable
+    (the agent treats any non-"true" rendering as off)."""
+    return raw.lower() in ("true", "1", "yes")
+
+
+def tool_research_needed_s(tools: Sequence[str], **settings: float | bool) -> float:
+    """Seconds the mode needs strictly below its deadline: the stage budget, the largest
+    timeout among the listed tools (a z/OS read's bridge timeout; for a manuals search its
+    embed and Qdrant legs, and the rerank leg while rerank is on) and the answer reserve.
+    `settings` replaces the agent's defaults, by Setting name."""
+    use = {**TOOL_RESEARCH_AGENT_DEFAULTS, **settings}
+    search = use["embed_timeout_s"] + use["qdrant_timeout_s"] + (use["rerank_timeout_s"] if use["rerank_enabled"] else 0)
+    timeouts = {"dataset_read": use["zowe_mcp_timeout_s"], "manuals_search": search}
+    largest = max((timeouts[tool] for tool in tools if tool in timeouts), default=0)
+    return float(use["tool_research_stage_budget_s"] + largest + use["tool_research_answer_reserve_s"])
+
+
+def tool_research_starts(tools: Sequence[str], request_deadline_s: float, **settings: float | bool) -> bool:
+    """Whether the agent starts with the mode on: the request deadline is set, and the seconds
+    the mode needs are strictly below the mode's own deadline when one is set, else below the
+    request deadline."""
+    own = {**TOOL_RESEARCH_AGENT_DEFAULTS, **settings}["tool_research_deadline_s"]
+    deadline = own if own > 0 else request_deadline_s
+    return request_deadline_s > 0 and tool_research_needed_s(tools, **settings) < deadline
+
+
+def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `toolResearch` values, or None while the mode is off (off writes nothing).
+    ADR-0017 D10 refuses a tool switch without the mode switch or without its render guards
+    (D4); dataset_read's guards are the z/OS read's, which `zos_read_config` owns, so call
+    that owner first. A name outside the closed list is refused whatever the switch says.
+    A selection the agent would refuse to start with is refused here, before any change."""
+    enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
+    tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
+    if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
+        raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
+                         "(ADR-0017 D3); tool names are not shown")
+    if tools and not enabled:
+        raise ValueError("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the "
+                         "mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+    if "dataset_read" in tools and not parse_strict_bool(
+            "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
+                         "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
+                         "or remove dataset_read from TOOL_RESEARCH_TOOLS")
+    # Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
+    # request only with the docs Pipe's secret and one audit tag, and it accepts those only
+    # while its z/OS read switch is on (app.require_tool_research, live_state.docs_read_tag).
+    if tools and not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a "
+                         "tool-research request only with the docs Pipe's secret and audit tag, which are the "
+                         "z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Set "
+                         "ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+    if not enabled:
+        return None
+    # The deadline and the rerank switch as the agent pod will get them: the operator's key,
+    # else the chart default. `request_overrides` keeps its own refusals of a malformed key.
+    deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
+    rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
+    if not tool_research_starts(tools, deadline, rerank_enabled=rerank):
+        own = TOOL_RESEARCH_AGENT_DEFAULTS
+        needed = tool_research_needed_s(tools, rerank_enabled=rerank)
+        stage, reserve = own["tool_research_stage_budget_s"], own["tool_research_answer_reserve_s"]
+        raise ValueError(
+            f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent refuses to start "
+            f"unless its stage budget ({stage:g} s) plus the largest timeout of a tool in TOOL_RESEARCH_TOOLS "
+            f"({needed - stage - reserve:g} s) plus its answer reserve ({reserve:g} s) is strictly below the "
+            f"request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below {ROUTE_TIMEOUT_SECONDS}. "
+            "Set REQUEST_DEADLINE_S, remove a tool from TOOL_RESEARCH_TOOLS, or set TOOL_RESEARCH_ENABLED=false")
+    return {"enabled": True, "tools": tools}
+
+
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
     require_no_retired_keys(values)
     for name in OPERATOR_BOOL_KEYS:
@@ -1067,10 +1299,11 @@ SIZING_DEFAULTS = {
     "QDRANT": {"requests": {"cpu": "4", "memory": "16Gi"}, "limits": {"cpu": "8", "memory": "32Gi"}},
     "INGEST": {"requests": {"cpu": "4", "memory": "8Gi"}, "limits": {"cpu": "16", "memory": "32Gi"}},
     "AGENT": {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"cpu": "2", "memory": "2Gi"}},
-    # Splunk gateway (teamTools.splunk.resources) and z/OS FTP bridge
+    # Splunk and GitLab gateway (teamTools.splunk/gitlab.resources) and z/OS FTP bridge
     # (zosRead.resources) containers: same rules, checked by team_tools_config and
     # zos_read_config even while the feature is off; rendered only while it is enabled.
     "SPLUNK_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+    "GITLAB_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
     "ZOS_BRIDGE": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
 }
 SIZING_PREFIXES = ("QDRANT", "INGEST", "AGENT")
@@ -1188,6 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
         openwebui_config(os.environ)
         team_tools_config(os.environ)
         zos_read_config(os.environ)
+        tool_research_config(os.environ)
         validate_model_config(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

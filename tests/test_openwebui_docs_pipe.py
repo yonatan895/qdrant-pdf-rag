@@ -1250,13 +1250,13 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches (research mode among them), the audit key and the read
-    # secret; `hashlib` and `hmac` compute the z/OS audit tag.
+    # `os` reads only the chart's switches (research mode and tool research among them), the
+    # audit key and the read secret; `hashlib` and `hmac` compute the z/OS audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "ZOS_AUDIT_ENV", "ZOS_AUDIT_KEY_ENV",
-        "ZOS_PIPE_SECRET_ENV"}
+        "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
+        "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV"}
 
 
 # --- Answer reference for Open WebUI ratings ---------------------------------
@@ -2472,3 +2472,324 @@ def _zos(outcome: object, **extra: Any) -> dict[str, Any]:
 def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expected):
     _, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(**meta))))
     assert _final_status(events) == expected
+
+
+# --- Tool-directed research (ADR-0017 D10) -----------------------------------
+# One more entry that is not an answer depth, listed only with RAG_TOOL_RESEARCH=true. Its
+# turns always carry the read secret and one audit tag (ADR-0017 D4), or make no call.
+
+TOOLS_ENTRY = {"id": "tool_research", "name": "Rosetta \N{EN DASH} tool research"}
+TOOLS_MODEL = f"{FUNCTION_ID}.tool_research"
+TOOLS_OFF_TEXT = ("Tool research is not available in this deployment. "
+                  "Choose another Rosetta model and retry.")
+# The entry's request for QUESTION, spelled out byte for byte.
+TOOLS_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA500I?"}],'
+              b'"stream":true,"reasoning_depth":"standard","tool_research":true}')
+WORKING_STATUS = "Searching the documentation…"
+
+
+@pytest.fixture
+def tools_on(monkeypatch, audit_on):
+    """What the chart renders with the mode on: the entry switch beside the audit switch,
+    its key and the read secret."""
+    monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
+    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
+
+
+@pytest.mark.parametrize("research", [None, "true"])
+def test_tool_research_entry_is_listed_last_only_while_its_switch_is_exactly_true(
+        monkeypatch, research):
+    """Last, after the research entry when both are on, so the default entry and every
+    existing entry keep their place; off, the model list is what it was."""
+    if research is None:
+        monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
+    else:
+        monkeypatch.setenv("RAG_RESEARCH_MODE", research)
+    before = DEPTH_ENTRIES if research is None else [*DEPTH_ENTRIES, RESEARCH_ENTRY]
+    monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
+    assert docs_pipe.Pipe().pipes() == before
+    for value in ("", "false", "1", "TRUE", "true ", " true", "yes"):
+        monkeypatch.setenv("RAG_TOOL_RESEARCH", value)
+        assert docs_pipe.Pipe().pipes() == before, value
+    monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
+    assert docs_pipe.Pipe().pipes() == [*before, TOOLS_ENTRY]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
+        tools_on, chat_request, caplog, stream):
+    """The recorded request: method, URL, every header in order and the body bytes. The
+    agent's strict model accepts the body unchanged, and neither secret is shown anywhere."""
+    caplog.set_level(logging.DEBUG)
+    fake = FakeAgent()
+    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
+                               body_extra={"model": TOOLS_MODEL})
+    (request,) = fake.requests
+    assert (request.method, str(request.url)) == ("POST", "http://rag-agent:8080/v1/chat")
+    recorded = _recorded_headers()
+    assert request.headers.raw == [
+        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
+        (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode()),
+        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
+    assert request.content == TOOLS_BODY
+    body = json.loads(request.content)
+    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
+    assert "research_mode" not in body and "reasoning_effort" not in body
+    shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
+    for hidden in (PIPE_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
+        assert hidden not in shown
+
+
+@pytest.mark.parametrize("model", [
+    f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", f"{FUNCTION_ID}.thorough",
+    f"{FUNCTION_ID}.research", FUNCTION_ID, f"{FUNCTION_ID}.retired",
+    f"other.{FUNCTION_ID}.tool_research", f"{FUNCTION_ID}.tool_research.x", None,
+])
+@pytest.mark.parametrize("research", [None, "true"])
+def test_the_tool_research_switch_never_changes_another_entrys_request(
+        monkeypatch, audit_on, model, research):
+    """Every other id sends the same bytes and headers with the switch on or off, never the
+    field; the research entry keeps its own request."""
+    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
+    if research is None:
+        monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
+    else:
+        monkeypatch.setenv("RAG_RESEARCH_MODE", research)
+    sent: list[tuple[bytes, list[tuple[bytes, bytes]]]] = []
+    for value in (None, "true"):
+        if value is None:
+            monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
+        else:
+            monkeypatch.setenv("RAG_TOOL_RESEARCH", value)
+        fake = FakeAgent()
+        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
+        (request,) = fake.requests
+        sent.append((request.content, request.headers.raw))
+        assert "tool_research" not in fake.bodies()[0]
+    assert sent[0] == sent[1]
+
+
+def test_switch_off_a_tool_research_id_sends_what_an_unknown_entry_sends(monkeypatch, audit_on):
+    """Off, Open WebUI does not list the entry. An id that still arrives is an unlisted one:
+    no field, no depth, never a tool-research request."""
+    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
+    monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
+    tools, unknown = FakeAgent(), FakeAgent()
+    run_pipe(tools, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    run_pipe(unknown, user=AUDIT_USER, body_extra={"model": f"{FUNCTION_ID}.retired"})
+    assert tools.requests[0].content == unknown.requests[0].content == RECORDED_BODY
+    assert tools.requests[0].headers.raw == unknown.requests[0].headers.raw
+
+
+@pytest.mark.parametrize(("env", "expected"), [
+    pytest.param({"RAG_ZOS_AUDIT_TAG": None}, TOOLS_OFF_TEXT, id="audit switch off"),
+    pytest.param({"RAG_ZOS_AUDIT_TAG": "false"}, TOOLS_OFF_TEXT, id="audit switch false"),
+    pytest.param({"RAG_ZOS_PIPE_SECRET": None}, TOOLS_OFF_TEXT, id="no secret"),
+    pytest.param({"RAG_ZOS_PIPE_SECRET": "s" * 31}, TOOLS_OFF_TEXT, id="short secret"),
+    pytest.param({"RAG_ZOS_PIPE_SECRET": PIPE_SECRET + "!"}, TOOLS_OFF_TEXT, id="bad secret"),
+    pytest.param({"RAG_ZOS_AUDIT_KEY": None}, AUDIT_UNAVAILABLE, id="no audit key"),
+    pytest.param({"RAG_ZOS_AUDIT_KEY": "k" * 31}, AUDIT_UNAVAILABLE, id="short audit key"),
+])
+@pytest.mark.parametrize("stream", [True, False])
+def test_tool_research_entry_makes_no_call_without_the_secret_and_the_tag(
+        tools_on, monkeypatch, env, expected, stream):
+    """No turn asks for the mode unattributed: without a usable tag and secret the entry
+    answers a fixed text and the agent is never called."""
+    for name, value in env.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    fake = FakeAgent()
+    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
+                               body_extra={"model": TOOLS_MODEL})
+    assert content == expected
+    assert fake.requests == []
+    assert PIPE_SECRET not in content + json.dumps(events)
+
+
+def test_tool_research_entry_without_a_user_id_makes_no_call(tools_on):
+    fake = FakeAgent()
+    content, _ = run_pipe(fake, user={"name": "Dana Sentinel-Name"},
+                          body_extra={"model": TOOLS_MODEL})
+    assert content == AUDIT_UNAVAILABLE and fake.requests == []
+
+
+def test_tool_research_refused_by_the_agent_is_a_fixed_text_after_one_call(tools_on):
+    """Rollout skew (listed here, refused at the agent): the fixed text, never a second call
+    without the field and never an ordinary answer."""
+    envelope = json.dumps({"code": "tool_research_disabled", "message": UPSTREAM_TEXT}).encode()
+    fake = FakeAgent(status=422, body=envelope)
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content == TOOLS_OFF_TEXT
+    assert len(fake.requests) == 1 and fake.bodies()[0]["tool_research"] is True
+    assert _final_status(events) == "Request failed"
+    assert UPSTREAM_TEXT not in json.dumps(events)
+
+
+def _progress_frames() -> list[str]:
+    from mainframe_rag.agent import sse
+
+    return [sse.KEEPALIVE_FRAME,
+            sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "done"),
+            sse.format_openai_progress("chatcmpl-x", "m", 2, "planning", "started"),
+            sse.KEEPALIVE_FRAME,
+            sse.format_openai_progress("chatcmpl-x", "m", 2, "planning", "done"),
+            sse.format_openai_progress("chatcmpl-x", "m", 3, "answering", "started"),
+            sse.KEEPALIVE_FRAME,
+            *_frames("Follow the ", "recovery procedure.")]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_tool_research_entry_shows_progress_as_fixed_statuses_and_never_as_content(
+        tools_on, stream):
+    """ADR-0017 D6: each progress frame of the agent's own formatter becomes one fixed
+    status; keepalive comments are skipped; the answer and its banner are unchanged."""
+    content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER, stream=stream,
+                               body_extra={"model": TOOLS_MODEL})
+    assert content == "Follow the recovery procedure." + SHOWN_LIST_A
+    assert _statuses(events) == [
+        {"description": WORKING_STATUS, "done": False},
+        {"description": "Step 1: Searched the documentation", "done": False},
+        {"description": "Step 2: Planning the next step…", "done": False},
+        {"description": "Step 2: Planned the next step", "done": False},
+        {"description": "Step 3: Writing the answer…", "done": False},
+        {"description": SOURCE_MATCHED, "done": True},
+    ]
+    assert "keepalive" not in content + json.dumps(events)
+    assert "progress" not in content + json.dumps(events)
+
+
+@pytest.mark.parametrize("research", [None, "true"])
+def test_progress_frames_on_every_other_entry_are_skipped_as_before(
+        tools_on, monkeypatch, research):
+    if research is not None:
+        monkeypatch.setenv("RAG_RESEARCH_MODE", research)
+    model = f"{FUNCTION_ID}.standard" if research is None else RESEARCH_MODEL
+    content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER,
+                               body_extra={"model": model})
+    assert content == "Follow the recovery procedure." + SHOWN_LIST_A
+    assert [s["description"] for s in _statuses(events)][:-1] == [WORKING_STATUS]
+
+
+PROGRESS_CANARY = "SYS1.PARMLIB(IEASYS00) LFAREA"
+
+
+@pytest.mark.parametrize("progress", [
+    {"step": 1, "kind": PROGRESS_CANARY, "state": "done"},
+    {"step": 1, "kind": "search", "state": PROGRESS_CANARY},
+    {"step": 1, "kind": "write", "state": "started"},
+    {"step": 0, "kind": "search", "state": "done"},
+    {"step": 100, "kind": "search", "state": "done"},
+    {"step": True, "kind": "search", "state": "done"},
+    {"step": "1", "kind": "search", "state": "done"},
+    {"step": 1.0, "kind": "search", "state": "done"},
+    {"step": 1, "kind": ["search"], "state": "done"},
+    {"step": 1, "kind": "search", "state": {"done": True}},
+    {"kind": "search", "state": "done"},
+    PROGRESS_CANARY, [1, "search", "done"], None,
+])
+def test_progress_outside_the_closed_vocabulary_is_never_shown(tools_on, progress):
+    """A status is selected only by a known kind and state and a small step number; nothing
+    else of a frame is rendered, so no name, query or model text can ride on it."""
+    frame = "data: " + json.dumps({"choices": [], "progress": progress,
+                                   "note": PROGRESS_CANARY}) + "\n\n"
+    content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
+                               body_extra={"model": TOOLS_MODEL})
+    assert content == "Answer." + SHOWN_LIST_A
+    assert [s["description"] for s in _statuses(events)] == [WORKING_STATUS, SOURCE_MATCHED]
+    assert PROGRESS_CANARY not in content + json.dumps(events)
+
+
+def test_a_known_progress_frame_shows_only_its_fixed_text(tools_on):
+    frame = "data: " + json.dumps({
+        "choices": [], "note": PROGRESS_CANARY,
+        "progress": {"step": 4, "kind": "planning", "state": "started",
+                     "target": PROGRESS_CANARY, "query": PROGRESS_CANARY}}) + "\n\n"
+    _content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
+                                body_extra={"model": TOOLS_MODEL})
+    assert [s["description"] for s in _statuses(events)] == [
+        WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
+    assert PROGRESS_CANARY not in json.dumps(events)
+
+
+def test_progress_texts_cover_exactly_the_agents_closed_vocabulary():
+    """The Pipe cannot import the agent, so its table is a copy: a new kind or state at the
+    agent fails here until the Pipe has a text for it, and a pair the agent no longer sends
+    fails here until the Pipe drops it. Each pair has its own text, so two steps of a turn
+    never read the same."""
+    from mainframe_rag.agent import sse
+
+    assert set(docs_pipe.PROGRESS_TEXTS) == {
+        (kind, state) for kind in sse.PROGRESS_KINDS for state in sse.PROGRESS_STATES}
+    assert docs_pipe.PROGRESS_TEXTS[("search", "started")] == WORKING_STATUS
+    assert all(text and "{" not in text for text in docs_pipe.PROGRESS_TEXTS.values())
+    assert len(set(docs_pipe.PROGRESS_TEXTS.values())) == len(docs_pipe.PROGRESS_TEXTS)
+    # Every frame the agent can build from its vocabulary is shown, with its step number.
+    for kind in sse.PROGRESS_KINDS:
+        for state in sse.PROGRESS_STATES:
+            shown = docs_pipe._progress_text({"step": 7, "kind": kind, "state": state})
+            assert shown == f"Step 7: {docs_pipe.PROGRESS_TEXTS[(kind, state)]}"
+
+
+def test_a_live_read_frame_shows_its_fixed_text(tools_on):
+    """ADR-0017 D6: a source read is one of the closed kinds. Its status says that a live
+    read was started or has ended, never what was read or how it ended."""
+    frames = ["data: " + json.dumps({"choices": [], "progress": {
+        "step": step, "kind": "read", "state": state, "target": PROGRESS_CANARY}}) + "\n\n"
+        for step, state in ((2, "started"), (3, "done"))]
+    _content, events = run_pipe(FakeAgent([*frames, *_frames("Answer.")]), user=AUDIT_USER,
+                                body_extra={"model": TOOLS_MODEL})
+    assert [s["description"] for s in _statuses(events)] == [
+        WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
+        SOURCE_MATCHED]
+    assert PROGRESS_CANARY not in json.dumps(events)
+
+
+LEDGER = ("Live reads for this answer:\n"
+          "1. [z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at "
+          "2026-11-27T21:00:00Z, outcome: complete.\n"
+          "2. BIG.DATA.SET: the read was refused, outcome: denied.\n"
+          "The investigation ended early: the step limit was reached.\n\n")
+
+
+def test_tool_research_answer_shows_the_agents_ledger_and_the_observation_banner(tools_on):
+    """The Pipe renders the ledger it is sent as the answer's first text and plans nothing
+    itself; an answer that held observation text is never shown as only source-matched."""
+    meta = _final_meta(
+        zos_observation=_zos("complete"), feedback_suppressed=True,
+        observations=[{"source": "zos", "tool": "dataset_read", **_zos("complete")},
+                      {"source": "zos", "tool": "dataset_read", **_zos("denied", code="denied")}],
+        tool_research={"stop_reason": "step_limit", "steps": 6, "source_calls": 2})
+    fake = FakeAgent(_frames(LEDGER, "Follow the recovery procedure.", meta=meta))
+    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert content == LEDGER + "Follow the recovery procedure." + SHOWN_LIST_A
+    assert _final_status(events) == f"{SOURCE_MATCHED} · {ZOS_NOTE}"
+    assert len(fake.requests) == 1
+
+
+def test_tool_research_turns_add_no_valve_and_leave_no_state_in_the_pipe(tools_on):
+    """ADR-0007 V2, V3: the same turn twice sends the same bytes, the Pipe keeps nothing
+    between them, and the entry is selected by the model id alone."""
+    assert set(docs_pipe.Pipe.Valves.model_fields) == {
+        "AGENT_URL", "TIMEOUT_S", "MAX_BODY_CHARS", "MAX_IMAGE_BYTES", "MAX_IMAGES"}
+    assert set(docs_pipe.Pipe.UserValves.model_fields) == {"product", "version"}
+    pipe = docs_pipe.Pipe()
+    before = dict(vars(pipe))
+    first, second = FakeAgent(_progress_frames()), FakeAgent(_progress_frames())
+    run_pipe(first, pipe=pipe, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    run_pipe(second, pipe=pipe, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    assert first.requests[0].content == second.requests[0].content == TOOLS_BODY
+    assert first.requests[0].headers.raw == second.requests[0].headers.raw
+    assert {k: v for k, v in vars(pipe).items() if k != "_transport"} == {
+        k: v for k, v in before.items() if k != "_transport"}
+
+
+def test_round_trip_tool_research_entry_with_the_agent_switch_off_is_the_fixed_text(
+        real_agent, tools_on):
+    transport, searches = real_agent
+    content, events = run_pipe(None, transport=transport, user=AUDIT_USER,
+                               body_extra={"model": TOOLS_MODEL})
+    assert content == TOOLS_OFF_TEXT
+    assert searches == [] and transport.efforts == []
+    assert _final_status(events) == "Request failed"

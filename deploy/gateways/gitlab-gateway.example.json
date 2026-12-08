@@ -1,0 +1,26 @@
+{
+  "gateway": "gitlab",
+  "auth": {
+    "issuer": "https://idp.example.test/adfs",
+    "audience": "urn:team-tools:gitlab",
+    "jwks_url": "https://idp.example.test/adfs/discovery/keys",
+    "allowed_groups": [
+      "team-example"
+    ]
+  },
+  "limits": {
+    "tool_timeout_s": 30
+  },
+  "backend": {
+    "base_url": "https://gitlab.example.test",
+    "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt",
+    "allowed_groups": [
+      "team-example"
+    ],
+    "allowed_projects": [
+      "tools-example/ci-templates"
+    ],
+    "timeout_s": 15,
+    "max_job_log_read_s": 20
+  }
+}

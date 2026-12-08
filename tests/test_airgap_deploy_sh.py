@@ -3739,8 +3739,9 @@ def _gateway_pods(tree, digest: str, name: str = "rag-splunk-gateway", container
 
 @pytest.mark.parametrize(("role", "name", "container"), [
     ("splunk_gateway", "rag-splunk-gateway", "gateway"),
+    ("gitlab_gateway", "rag-gitlab-gateway", "gateway"),
     ("zos_bridge", "rag-mcp-ftp", "bridge"),  # the z/OS bridge runs the agent image too
-], ids=["splunk_gateway", "zos_bridge"])
+], ids=["splunk_gateway", "gitlab_gateway", "zos_bridge"])
 @pytest.mark.parametrize("running", ["agent", "other"])
 def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree, running, role, name, container):
     """image_identity.sh maps the role deploy.sh adds after rollout to the verified agent digest."""
@@ -3761,6 +3762,278 @@ def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree,
         assert r.returncode != 0
         assert f"pod {name}-0 container {container} runs {other}, expected {agent}" in r.stderr
 
+
+
+# ------------------------------------------- GitLab gateway (ADR-0014)
+
+GITLAB_OBJECTS = [
+    ("apps/v1", "Deployment", "rag-gitlab-gateway"),
+    ("v1", "Service", "rag-gitlab-gateway"),
+    ("v1", "ConfigMap", "rag-gitlab-gateway"),
+    ("networking.k8s.io/v1", "NetworkPolicy", "rag-gitlab-gateway"),
+]
+
+
+GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _gitlab_env(tree, *, auth=None, splunk=False, **env):
+    """An enabled bearer-mode GitLab gateway granted to the team group with the admin role
+    approved (ADR-0014 D4 guard (b), second form; the fake cluster answers every bearer-secret
+    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too."""
+    root = tree[0]
+    config = root / "site-gitlab-gateway.json"
+    doc = {"gateway": "gitlab", "backend": {
+        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
+        "allowed_groups": ["team-example"]}}
+    if auth is not None:
+        doc["auth"] = auth
+    config.write_text(json.dumps(doc))
+    ca = root / "site-gitlab-ca.pem"
+    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
+    selected = dict(_splunk_env(tree)) if splunk else {
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER)}
+    selected.update({
+        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+        "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
+        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
+        "GITLAB_GATEWAY_APPROVED_ROLES": "docs-admins", **env,
+    })
+    return tuple(selected.items())
+
+
+def _gitlab_deploy(tree, *extra, auth=None, splunk=False, **env):
+    return _owui_deploy(tree, *_gitlab_env(tree, auth=auth, splunk=splunk, **env), *extra)
+
+
+def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(tree):
+    r = _run(tree)
+    assert r.returncode == 0, r.stderr
+    assert "==> GitLab gateway off (GITLAB_GATEWAY_ENABLED=false)" in r.stdout
+    assert "rag-gitlab-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "gitlab" not in _helm_log(tree)
+
+
+def test_gitlab_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
+    r = _gitlab_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert "==> GitLab gateway on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode" in r.stdout
+    assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    for _api, kind, name in GITLAB_OBJECTS:
+        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
+    assert "rag-splunk-gateway" not in rendered
+    log = _helm_log(tree)
+    flat = log.replace("\n", " ")
+    for key in ("gitlab-token", "bearer-secret"):
+        assert f'get secret gitlab-gw -o go-template={{{{if index .data "{key}"}}}}' in flat
+    assert 'get secret gw-keys -o go-template={{if index .data "openwebui-llm-api-key"}}' in flat
+    assert flat.index("get secret gitlab-gw -o jsonpath={.data['bearer-secret']}") < flat.index("upgrade")
+    assert log.index("deploy/rag-gitlab-gateway") > log.index("upgrade")
+    assert "deploy/rag-splunk-gateway" not in log
+    _assert_bearer_never_shown(tree, r)
+
+
+def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
+    r = _gitlab_deploy(tree, splunk=True)
+    assert r.returncode == 0, r.stderr
+    assert "==> Splunk gateway on:" in r.stdout and "==> GitLab gateway on:" in r.stdout
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    for _api, kind, name in SPLUNK_OBJECTS + GITLAB_OBJECTS:
+        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), (kind, name)
+    log = _helm_log(tree)
+    flat = log.replace("\n", " ")
+    upgrade = flat.index("upgrade")
+    for secret in ("splunk-gw", "gitlab-gw"):
+        assert flat.index(f"get secret {secret} -o jsonpath={{.data['bearer-secret']}}") < upgrade, secret
+    for name in ("deploy/rag-splunk-gateway", "deploy/rag-gitlab-gateway"):
+        assert log.index(name) > log.index("upgrade"), name
+    _assert_bearer_never_shown(tree, r)
+
+
+def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
+    r = _gitlab_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-gitlab-gateway"))
+    assert r.returncode != 0
+    assert ("GitLab gateway rag-gitlab-gateway is not Ready within 330s; the rest of the release, the docs front "
+            "end included, is deployed.") in r.stderr
+    assert "GITLAB_GATEWAY_ENABLED=false" in r.stderr
+    log = _helm_log(tree)
+    gateway_wait = log.index("deploy/rag-gitlab-gateway\n--timeout=330s")
+    assert log.index("/opt/mainframe-rag/openwebui/provision_pipe.py") < gateway_wait
+    _assert_bearer_never_shown(tree, r)
+
+
+def test_gitlab_gateway_oidc_mode_reads_no_bearer_secret(tree):
+    r = _gitlab_deploy(tree, auth={"allowed_groups": ["gitlab-users"]}, GITLAB_GATEWAY_AUTH_MODE="oidc",
+                       GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="")
+    assert r.returncode == 0, r.stderr
+    assert "oidc mode" in r.stdout and "GITLAB_GATEWAY_IDP_EGRESS_CIDRS" in r.stdout
+    log = _helm_log(tree)
+    assert "gitlab-token" in log and "bearer-secret" not in log
+
+
+@pytest.mark.parametrize("key", ["gitlab-token", "bearer-secret", "openwebui-llm-api-key"])
+def test_missing_gitlab_gateway_secret_key_blocks_before_mutation(tree, key):
+    r = _gitlab_deploy(tree, ("MISSING_KEY", key))
+    assert r.returncode != 0
+    if key == "openwebui-llm-api-key":
+        assert ("E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
+                "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3)") in r.stderr
+    else:
+        assert f"required Secret key is missing or empty: {key}" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+def test_invalid_gitlab_bearer_secret_refuses_before_mutation_without_showing_it(tree):
+    r = _gitlab_deploy(tree, SPLUNK_BEARER_B64=b64("short-bearer-7731"))
+    assert r.returncode != 0
+    assert ("E_GITLAB_GATEWAY_BEARER_SECRET: Secret gitlab-gw key bearer-secret must be at least 32 characters, "
+            "each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert "short-bearer-7731" not in r.stdout + r.stderr + _helm_log(tree)
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
+    ({"GITLAB_GATEWAY_SECRET": "GitLab_GW"}, "GITLAB_GATEWAY_SECRET must be a DNS-subdomain name"),
+    ({"GITLAB_GATEWAY_EGRESS_CIDRS": ""}, "required inputs are missing: GITLAB_GATEWAY_EGRESS_CIDRS."),
+])
+def test_invalid_gitlab_gateway_selection_fails_before_any_mutation(tree, env, message):
+    r = _gitlab_deploy(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
+                   "listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
+                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0014 D4 guard (b)); role names are not shown")
+# People outside the team sign in, and an admin role is not a team role.
+_GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_GITLAB_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+# No team group and no approved list (the fixture sets both).
+_GITLAB_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": "", "GITLAB_GATEWAY_APPROVED_ROLES": ""}
+
+
+@pytest.mark.parametrize("env", [
+    {},
+    _GITLAB_WIDER_SIGN_IN,
+    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff"},
+    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins", "OPENWEBUI_OIDC_ALLOWED_ROLES": "staff,zq-contractors"},
+], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-sign-in-role"])
+def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_fails_before_any_mutation(tree, env):
+    """ADR-0014 D4 guard (b): refused before the release changes, alone and beside the Splunk gateway."""
+    for splunk in (False, True):
+        r = _gitlab_deploy(tree, splunk=splunk, **{**_GITLAB_NO_GROUP, **env})
+        assert r.returncode != 0
+        assert _GITLAB_GUARD_B in r.stderr
+        for role in ("staff", "docs-admins", "zq-"):
+            assert role not in r.stderr
+        assert "upgrade" not in _helm_log(tree)
+
+
+@pytest.mark.parametrize("env", [
+    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
+    {**_GITLAB_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+     "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
+        "sign-in-role-approved-admin-role-not", "second-admin-role-not-approved"])
+def test_gitlab_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
+        tree, env):
+    """With the team group set, an Open WebUI admin still reaches the tools without a grant:
+    refused before the release changes, alone and beside the Splunk gateway, showing no role
+    and no group id."""
+    for splunk in (False, True):
+        r = _gitlab_deploy(tree, splunk=splunk, **env)
+        assert r.returncode != 0
+        assert _GITLAB_GUARD_B in r.stderr
+        for shown in ("staff", "docs-admins", "zq-", GITLAB_TEAM_GROUP, GITLAB_TEAM_GROUP[:8]):
+            assert shown not in r.stderr
+        log = _helm_log(tree).split()
+        for verb in ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
+                     "annotate", "label", "scale", "rollout", "set"):
+            assert verb not in log, verb
+        for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml"):
+            assert not (tree[0] / "dist" / name).exists(), name
+
+
+def test_a_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
+    """Lifecycle: after an accepted deploy, the refused one leaves the release alone, and the
+    next ordinary deploy with the admin role approved upgrades again."""
+    first = _gitlab_deploy(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert first.returncode == 0, first.stderr
+    upgrades = _helm_log(tree).split().count("upgrade")
+    assert upgrades
+    refused = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert refused.returncode != 0 and _GITLAB_GUARD_B in refused.stderr
+    assert _helm_log(tree).split().count("upgrade") == upgrades
+    again = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN, GITLAB_GATEWAY_APPROVED_ROLES="zq-it-admins")
+    assert again.returncode == 0, again.stderr
+    assert _helm_log(tree).split().count("upgrade") > upgrades
+
+
+def test_gitlab_bearer_mode_deploys_under_each_form_of_the_guard(tree):
+    """Second form: the team group is the only grant and every admin role is approved, whoever
+    signs in. First form: only approved team roles sign in, and without a group the tool server
+    stays admin-only."""
+    def tool_server_grants():
+        docs = [d for d in yaml.safe_load_all((tree[0] / "dist" / "agent-rendered.yaml").read_text()) if d]
+        (owui,) = [d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-openwebui")]
+        env = {e["name"]: e for c in owui["spec"]["template"]["spec"]["containers"] if c["name"] == "openwebui"
+               for e in c["env"]}
+        return {c["info"]["id"]: c["config"]["access_grants"]
+                for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
+
+    group = _gitlab_deploy(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert group.returncode == 0, group.stderr
+    assert tool_server_grants() == {"gitlab": [
+        {"principal_type": "group", "principal_id": GITLAB_TEAM_GROUP, "permission": "read"}]}
+    roles = _gitlab_deploy(tree, TEAM_TOOLS_GROUP_ID="", GITLAB_GATEWAY_APPROVED_ROLES="docs-admins,staff")
+    assert roles.returncode == 0, roles.stderr
+    assert tool_server_grants() == {"gitlab": []}
+
+
+def test_gitlab_oidc_mode_deploys_without_approved_roles_or_a_group(tree):
+    r = _gitlab_deploy(tree, auth={"allowed_groups": ["gitlab-users"]}, GITLAB_GATEWAY_AUTH_MODE="oidc",
+                       GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="",
+                       **_GITLAB_NO_GROUP, **_GITLAB_WIDER_SIGN_IN)
+    assert r.returncode == 0, r.stderr
+    assert "oidc mode" in r.stdout
+
+
+def test_next_ordinary_deploy_adopts_every_owned_gitlab_gateway_object(tree):
+    """Lifecycle: the deploy after the one that created both gateways finds their eight
+    objects live and proceeds."""
+    inventory = _live_inventory(tree, SPLUNK_OBJECTS + GITLAB_OBJECTS, **HELM_OWNED)
+    r = _gitlab_deploy(tree, ("OWNERSHIP_FILE", inventory), splunk=True)
+    assert r.returncode == 0, r.stderr
+    assert "ownership preflight refused" not in r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize("obj", GITLAB_OBJECTS, ids=[o[1] for o in GITLAB_OBJECTS])
+def test_foreign_gitlab_gateway_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _gitlab_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+def test_disabling_the_gitlab_gateway_leaves_removal_to_the_release(tree):
+    r = _run(tree, ("GITLAB_GATEWAY_ENABLED", "false"))
+    assert r.returncode == 0, r.stderr
+    assert "rag-gitlab-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    cleanup = tree[0] / "dist" / "app-disabled-cleanup.json"
+    assert not cleanup.exists() or "rag-gitlab-gateway" not in cleanup.read_text()
+    assert "delete" not in _helm_log(tree).split()
 
 
 # ------------------------------------------- read-only z/OS bridge (ADR-0012)
@@ -4146,3 +4419,109 @@ def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
     assert "openshift-service-ca.crt" in calls
     assert "Namespace service CA readable (PEM bundle)" in validated.stdout
     _assert_validate_left_no_trace(tree)
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+def _deployment_env(tree, name, container):
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    doc = next(d for d in yaml.safe_load_all(rendered)
+               if d and d["kind"] == "Deployment" and d["metadata"]["name"] == name)
+    containers = doc["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in next(c for c in containers if c["name"] == container)["env"]}
+
+
+def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
+    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false")):
+        assert r.returncode == 0, r.stderr
+        assert "ool research" not in r.stdout + r.stderr
+        assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+        assert "toolResearch" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+
+
+def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tree):
+    """One selection sets the agent's mode and tool list and the docs Pipe's entry switch;
+    the next ordinary deploy without it renders neither."""
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert "==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in r.stdout
+    agent = _deployment_env(tree, "rag-agent", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+    values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
+    assert values["toolResearch"] == {"enabled": True, "tools": ["dataset_read"]}
+    _assert_token_never_shown(tree, r)
+    off = _zos_deploy(tree)
+    assert off.returncode == 0, off.stderr
+    assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "ool research" not in off.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    ({"TOOL_RESEARCH_TOOLS": "zq_write"},
+     "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+     ("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
+      "only with the docs Pipe's secret and audit tag")),
+    ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED must be true/false"),
+    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+])
+def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, message):
+    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree) and "zq_write" not in r.stderr
+    # The next ordinary deploy after the refusal is accepted.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize("raw", [
+    "zq_write", "dataset_read,zq_write", "manuals_search,ZqSecretShaped0123456789abcdefABCDEF", "zq write; $(id)",
+])
+def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
+    """The refusal says tool names are not shown. A value the mapper refuses, which may be a
+    pasted secret, appears in no output of the deploy: the summary line that shows the tool
+    list is printed only for a selection the mapper accepted."""
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS=raw)
+    assert r.returncode != 0
+    assert "tool names are not shown" in r.stderr
+    shown = r.stdout + r.stderr + _helm_log(tree)
+    for part in ("zq_write", "ZqSecretShaped0123456789abcdefABCDEF", "zq write", "$(id)", raw):
+        assert part not in shown, part
+    assert "Tool research" not in r.stdout
+    assert "upgrade" not in _helm_log(tree)
+    # An accepted selection is still summarised, tool list included.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; the docs Pipe "
+                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+
+
+@pytest.mark.parametrize(("env", "needed"), [
+    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "0"}, 267),
+    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+])
+def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env, needed):
+    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget,
+    the largest listed tool timeout and its answer reserve fit strictly below the request
+    deadline. The deploy stops before the release, so no rollout waits for a pod that exits
+    and no Open WebUI pod gets the entry switch while the serving agent refuses the mode."""
+    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    _assert_token_never_shown(tree, r)
+    # The next deploy inside the bound is accepted and both pods get the switch.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="268")
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "268"
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
