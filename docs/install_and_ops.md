@@ -1000,16 +1000,24 @@ oc -n mainframe-rag logs -f job/ingest
 <a id="adding-documents"></a>
 #### 4.5.1 Adding documents to the corpus
 
-Ingest reads PDFs only (`ingest/walk.py`). Other sources become PDFs first,
-outside ingest, so the extraction rules and their version stay unchanged:
+Ingest reads PDFs and, beside them, UTF-8 text documents: Markdown (`.md`)
+and, when switched on, plain text (`.txt`) (`ingest/walk.py`,
+[ingest §1](ingest.md#1-discovery-and-vendor-inference-walkpy)). A text
+document is placed in the corpus as it is ("Text documents" below). Other
+sources become PDFs first, outside ingest:
 
 | Source | Converter | Doc id | Title | Heading path |
 |---|---|---|---|---|
 | Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
+| Markdown or plain text, UTF-8, any script | none: the file is the document | file stem | the first `#` heading, else the doc id | `##`, `## > ###`; plain text: the doc id |
 
-Rules for all three:
+The Markdown converter stays for corpora that hold its PDFs. It takes Latin-1
+text only; a document in another script, or a new Markdown document, goes in
+as text. Documents converted earlier are not moved over.
+
+Rules for the three converted sources:
 
 - **The file name is the doc id.** Citations start with it. Use letters and
   digits joined by `-`, `_` or `.`, with at least two parts and no IBM form
@@ -1144,13 +1152,116 @@ are reported as notices: missing bookmarks, headings that ingest skips by
 name, and headings with a page mark or form number, which the citation drops.
 Commas and typographic characters in headings are fine.
 
-**3. Place and ingest.** Copy the PDFs into their layout folders on the corpus
-volume, the same way as manuals, then run the ordinary ingest
+**Text documents** (`.md`, `.txt`): no converter. A UTF-8 Markdown file placed
+in the corpus is ingested as it is written, in any script: Hebrew, Hebrew
+mixed with English identifiers, numbers and brackets are stored in the order
+they were typed ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
+"Text documents", lists the few characters that are removed). A Word document
+enters this way once it is saved or converted to Markdown.
+
+- **Name.** The file stem is the doc id, always; the rule of "The file name
+  is the doc id" above applies, and a name that breaks it, or holds an IBM
+  form number, is refused. Text inside the file never changes the id.
+- **Headings.** The first `#` heading is the title; `#`, `##` and `###`
+  headings make the citation path, and each starts a new cited page, so a
+  citation reads `<doc id> <title>, <heading path>, p. PDF n` with n the
+  section's number in the file, not a printed page. Deeper headings and
+  underlined headings are ordinary text. A heading named like a manual's
+  front or back matter (Contents, Index, Notices, Copyright, Trademarks,
+  Figures, Tables, Summary of changes) is refused: reword it.
+- **Plain text** (`.txt`) has no headings: the title and heading are the doc
+  id and every citation says page 1. Use it for listings; prefer Markdown
+  for anything with sections.
+- **Every `.md` under the corpus root is a document.** A `README.md` or a
+  note left in a corpus folder fails the run. Move such files out, or set
+  `INGEST_TEXT_MD_ENABLED=false` to ingest PDFs only. `.txt` files are not
+  walked unless `INGEST_TEXT_TXT_ENABLED=true`. Switching either off while
+  such documents are published is a removal: retire them (4. below).
+- **One document, one file.** A text file and a PDF with the same stem are
+  refused (`text_pdf_same_stem`): a PDF converted earlier from the same
+  Markdown stays as it is, so keep the source outside the corpus, or remove
+  the PDF, retire its doc id and place the Markdown under a new name. Two
+  text files with the same bytes under different names are refused
+  (`text_same_bytes`): keep one.
+- **Limits.** UTF-8 only (re-save UTF-16 or a legacy code page as UTF-8);
+  `INGEST_MAX_TEXT_BYTES` (default 8 MiB) per file and
+  `INGEST_MAX_TEXT_LINE_CHARS` (default 16,384) per line.
+- **Credentials.** Ingest does not look for them in any document. The plan
+  check below lists the lines that look like literal credentials; read those
+  lines before the file is placed.
+- **Corpus layout and licensing** are as above, e.g.
+  `site/procedures/<year>/<name>.md`.
+
+Check the files before placing them, where the checkout and its packages are
+(as for the converter). It needs no service and prints one line per file with
+counts, line numbers and states, never text:
+
+```bash
+python3 -m mainframe_rag.tools.text_check plan /work/docs/md/*.md
+```
+
+`result` is `ok`, `review_secret_like_lines` (with the line numbers) or
+`refused` with the code ingest would record. Exit 0 only when every file is
+`ok`. A refused file in the corpus fails the whole run and nothing is
+published; after removing or renaming it, the failed build's recorded inputs
+no longer match, so remove that build's `publish-<alias>.json` as
+[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
+run again.
+
+**After ingest: is the document's text what is stored?** A read-only check,
+run in the agent pod (it has the serving Qdrant address and the read-only
+key). The file travels over the `oc exec` stream only and no copy is left in
+the pod:
+
+```bash
+oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
+  python3 -m mainframe_rag.tools.text_check stored - --name SITE-BACKUP-PROC-1.md \
+  < /work/corpus/site/procedures/2026/SITE-BACKUP-PROC-1.md
+```
+
+It prints one JSON line of ids, digests and counts. `result` is `pass` when
+the stored revision is this file (`source_rev_matching` equals
+`chunks_stored`), the stored chunks are the ones this release makes of it
+(`chunks_expected` = `chunks_stored` = `chunk_ids_matching` =
+`chunk_texts_equal`) and every line of the file is found in them
+(`source_lines_not_stored` is 0). For a Hebrew document read
+`right_to_left_lines` against `right_to_left_lines_stored`: equal numbers
+mean every Hebrew line is stored in typing order. `not_stored` means the doc
+id has no points in the collection the agent serves; `other_revision` means
+the corpus file changed since the last ingest. Exit 0 on `pass`, 1 on any
+other result, 2 on a refusal.
+
+Where the file and a questions file are both on the side that runs the
+command and the settings reach Qdrant with the read-only key, `stored FILE
+--questions QUESTIONS.txt` (one question per line) adds lexical-leg counts:
+how many of the questions' search terms occur in the document's chunks
+(`query_terms_in_document` of `query_terms`,
+`questions_with_no_term_in_document`). A Hebrew question shares no term with
+an English-only document and the reverse, so that leg finds a Hebrew
+procedure by Hebrew words and by identifiers. It makes no model call and
+says nothing about the dense leg; whether a question in one language finds a
+document in the other there is the embedding model's property and is
+measured with the evaluation tools ([eval.md](eval.md)).
+
+**What the re-embed means.** The release that first takes text documents
+changes the extraction rules version, so every corpus written by an earlier
+release is stale as a whole, PDFs included, although no PDF's chunks, ids or
+stored fields change. The first ingest after the upgrade is the forced
+re-run of [4.6's upgrade note](#46-verification--smoke-testing) and
+[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)
+(`INGEST_REINGEST=true` for that run): it parses and embeds every document
+into a new generation and cuts the alias over when it is complete; the
+published corpus keeps serving until then. Size the ingest window and the
+embedding endpoint for the whole corpus, once.
+
+**3. Place and ingest.** Copy the PDFs and text documents into their layout
+folders on the corpus volume, the same way as manuals, then run the ordinary
+ingest
 (`sh scripts/tools/run-task.sh airgap:ingest`, above). Only new or changed
 files are parsed and embedded.
 
 **4. Retire an older export.** When `SITE-MACLIB-SYSA-20261117` replaces
-`SITE-MACLIB-SYSA-20260501`, remove the old PDF from the corpus volume and set
+`SITE-MACLIB-SYSA-20260501`, remove the old file from the corpus volume and set
 `INGEST_RETIRE_DOCS=SITE-MACLIB-SYSA-20260501` in `airgap.env` for that one
 ingest run, then clear it. A file missing from the walk is not a removal
 instruction: without the retirement the publication refuses

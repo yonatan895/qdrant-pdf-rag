@@ -13,19 +13,36 @@ Pipeline shape: `walk` → `parse_pdf` (+ `sanitize`) → `strip_chrome` →
 `make_chunks` (+ `classify`, message/member extraction) → `embed_batch`
 (+ optional contexts) → `upsert_chunks`. Orchestrated by `run_ingest.py` in
 two stages: spawn-pool parse+embed, then thread-pool check-delete-upsert,
-with an inventory file for resume.
+with an inventory file for resume. A text document takes `text_document` in
+place of `parse_pdf` and `strip_chrome` and joins the same pipeline at
+`make_chunks` (§2, Text documents).
 
 ---
 
 ## 1. Discovery and vendor inference (`walk.py`)
 
-`walk_pdfs(root)` returns a deterministically **sorted** list of PDFs;
-`--limit` truncates that order, so limited dry runs plan a stable prefix, not
-a sample (a real run is a publication of the whole corpus and refuses `--limit`).
+`walk_documents(root, text_suffixes)` returns a deterministically **sorted**
+list of documents; `--limit` truncates that order, so limited dry runs plan a
+stable prefix, not a sample (a real run is a publication of the whole corpus
+and refuses `--limit`). `walk_pdfs(root)` is the same walk with no text
+suffix, path for path.
 
-- Only `suffix.lower() == ".pdf"` is kept; `.pdx`/`.idx` catalogs are ignored
-  by omission. Member libraries, Markdown guides and Word documents are
-  converted to PDFs outside ingest
+- `suffix.lower() == ".pdf"` is always kept; `.pdx`/`.idx` catalogs are
+  ignored by omission.
+- **Text documents** are kept by suffix when the run asks for them:
+  `.md` (Markdown) while `ingest_text_md_enabled` is true, the default, and
+  `.txt` (plain text) while `ingest_text_txt_enabled` is true (default
+  false). One spelling each: `.markdown`, `.rst`, `.docx` and every other
+  suffix are not documents. The two suffixes are the two readers §2 has: one
+  whose headings are structure and one in which no line is. `.txt` is off by
+  default because corpus folders hold `.txt` files that are not documents
+  (transfer logs, read-me files), and every walked file must ingest or the
+  run fails. The files are UTF-8 only. `corpus_scan.text_suffixes` turns the
+  two settings into suffixes for the plan, the publication prewalk and the
+  readability probe alike. Turning a switch off does not retire the documents
+  it stops walking: they are then missing from the walk, and publication
+  refuses until they are retired (§9).
+- Member libraries and Word documents are converted outside ingest
   ([adding documents](install_and_ops.md#adding-documents)).
 - Any path component starting with `.`, plus `__MACOSX` and `lost+found` at
   any depth **below `root`**, is skipped. Dot-directories above
@@ -40,7 +57,7 @@ a sample (a real run is a publication of the whole corpus and refuses `--limit`)
   root, only the file name. It lowercases, normalizes `\` → `/`, and defaults
   to `"unknown"` (also for a path outside the root). The mount's own name
   never decides a vendor, so moving the corpus keeps every source revision.
-- `infer_from_path` requires the layout `root/vendor/product/version/*.pdf`
+- `infer_from_path` requires the layout `root/vendor/product/version/<file>`
   (exactly 4 path parts after resolving against the root); anything else —
   deeper trees, shallower paths and unresolvable paths — yields
   `("unknown", "unknown", "")`. Deeper trees used to count too, which read
@@ -170,6 +187,115 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   the inventory skip-check and passes the digest through
   `parse_pdf(sha256=...)` so workers never re-read the file.
 
+### Text documents (`text_doc.py`)
+
+A Markdown (`.md`) or plain-text (`.txt`) file in the corpus is read by
+`text_doc.text_document` and its pages go to the same `make_chunks`. No PDF
+is rendered and none is extracted: `run_ingest.parse_walked` and the parse
+worker send a file to this reader by its suffix alone
+(`walk.is_text_document`), before the PDF library is touched (PyMuPDF opens
+a text file as a one-page document, so a missed dispatch would not fail).
+
+What is stored is the file's text in the order it was written (logical order,
+in any script). The reader changes four things and nothing else:
+
+1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
+   terminal escape sequences, C0 controls except tab and line ends, DEL, the
+   bidirectional embedding, override and isolate controls (U+202A-202E,
+   U+2066-2069), zero-width characters (U+200B-200D) and the byte-order mark
+   are removed; ligatures U+FB00-FB06 are spelled out. The direction marks
+   U+200E, U+200F and U+061C are kept, as are combining marks, Hebrew points,
+   no-break spaces and every other character.
+2. **Line ends**: CR LF, CR, NEL, LS and PS each become one LF.
+3. **Heading lines**: in Markdown, an ATX heading line of level 1 to 3 is
+   stored as its words, without the `#` marks (and without a closing run of
+   `#`). The words are also the title or an element of the heading path, and
+   the chunker finds a section on a shared page by the line that opens with
+   them.
+4. **Pages**: a Markdown file starts a new page at each heading of level 1
+   to 3, unless the page so far holds only headings and blank lines (a
+   heading with no text of its own shares the page of the next one). A
+   plain-text file is one page.
+
+The chunker then treats the pages as it treats a PDF's (§4), so a stored
+excerpt differs from the page text in blanks only: a paragraph loses its
+leading and trailing blanks (the first line of a column listing loses its
+indent), a run of blank lines is one, code lines are grouped by statement and
+a paragraph longer than a chunk is cut by length, where the next chunk may
+repeat the end of the one before it. No visible character is added, dropped or
+moved.
+
+Structure:
+
+- **Document id** is the file stem, always. No form number is read from the
+  text, so a procedure that names an IBM manual is not filed as that manual.
+- **Title** is the first level-1 heading when no other heading precedes it,
+  else the document id. **Outline**: every other heading of level 1 to 3, at
+  its own level. Level 4 and deeper, underlined (setext) headings, list
+  markers, emphasis, links, tables and thematic breaks are text and are
+  stored as written. No heading is read inside a fenced code block
+  (three or more backticks or tildes); an indented line is text.
+- **Plain text** has no structure: its title and its one heading are the
+  document id, and every chunk cites page 1.
+- **Product, version and vendor** come from the run's labels, then the corpus
+  layout (§1); never from the text.
+- **Page label** is empty: a text document has no printed folio. Its
+  citations read `<doc id> <title>, <heading path>, p. PDF n`, where n is
+  the reader's page (4. above), not a page of a PDF. The citation string is
+  `retrieve.query.format_citation`'s, unchanged.
+
+Rules of the PDF path that are **not** applied, and why:
+
+- **Chrome stripping (§3).** A text file has no running header, footer or
+  folio. Applied to these pages, the rule would delete a label repeated under
+  several headings and a bare number at a page edge.
+- **Form-number, product and title scans of the first pages.** They exist to
+  identify a manual that does not say what it is; a text document's name
+  says it.
+- **Named-heading skips.** `outline_sections` drops or re-files sections whose
+  heading reads as a manual's front or back matter (Contents, Figures,
+  Tables, Summary of changes, Notices, Trademarks, Index, Copyright ...). In a
+  text document those are the author's sections, so the worker refuses the
+  document (`text_heading_skipped`, below) instead of losing them.
+
+The converter's refusals (`tools/text_to_pdf.py`) that are not ingest rules
+here: characters outside Latin-1 and typographic folding (the text is stored
+as written), underlined headings (stored as text), cite-field checks on the
+title and headings (serving cleans a stored title and heading for the cite,
+as it does a PDF's metadata: `retrieve.query.clean_cite_field`), and lines
+that look like literal credentials. Ingest does not look for credentials in
+any document; `python -m mainframe_rag.tools.text_check plan` reports their
+line numbers with the converter's pattern before a file is placed
+([adding documents](install_and_ops.md#adding-documents)).
+
+The query screen (`retrieve/screen.py`) reads the question, not the stored
+text, so it has no document-format branch; excerpts of either format reach
+the model as retrieved data.
+
+Refusals, each one fixed `error` inventory record with a stable code and no
+name, path or text of the document (`run_ingest.py`; other documents
+continue and the run exits non-zero):
+
+| Code / type | When |
+|---|---|
+| `text_doc_id_refused` (`TextDocIdRefused`) | the stem is not letters and digits joined by `-`, `_` or `.` with at least two parts and at most 100 characters, or holds an IBM form number (the converter's `check_stem` rule; the citation parser's generic stem). Checked before the file is read |
+| `DocumentTooLarge` `text_bytes` | the file is larger than `ingest_max_text_bytes` (default 8 MiB). Checked before the file is read |
+| `text_not_utf8` (`TextDocumentNotUtf8`) | the bytes are not UTF-8 (UTF-16, a legacy code page, a cut sequence). Nothing is guessed or replaced |
+| `DocumentTooLarge` `pages`, `chunks` | the shared per-document bounds (§9) |
+| `DocumentTooLarge` `text_line_chars` | a line is longer than `ingest_max_text_line_chars` (default 16,384) |
+| `text_heading_skipped` (`TextHeadingSkipped`) | a heading has a name the outline rules skip; the count only |
+
+A file with no text gives zero chunks and fails as an empty document does (§9).
+The run's `start` log line and its trace attribute keep their names (`pdfs`,
+`ingest.pdfs`) and count every walked document.
+
+Contract tests: `tests/test_text_doc.py` (structure, every code point of the
+Basic Multilingual Plane against the declared set, Hebrew and mixed lines code
+point for code point, generated documents through the chunker, each refusal,
+the citation round trip, the checks of `tools/text_check.py`) and
+`tests/test_ingest_publish.py` (publication, replacement, retirement and the
+planning refusals of §9).
+
 ### Page text extraction and table rows
 
 `ibm_pdf._extract_page_texts` (re-exported to `run_ingest`) owns page text
@@ -231,7 +357,8 @@ Contract tests: `tests/test_parser_ibm_shape.py`,
 ## 3. Chrome stripping (`chrome.py`)
 
 Frequency-based running header/footer removal, computed **once per document**
-(`strip_chrome`).
+(`strip_chrome`). PDFs only: a text document's pages skip it (§2, Text
+documents).
 
 - Chrome and folios live at page edges only. Only the first and last
   `EDGE_LINES` (4) text lines of a page are considered; lines with no letter or
@@ -689,6 +816,13 @@ thread pool.
   and `('a', 'b', 'c|d')` shared one key, which is why such documents were
   refused. Keys whose labels contain neither `\` nor `|` are byte-identical
   to before. The retirement check compares the walked file's escaped key.
+- **Text-document bounds** (`ingest_max_text_bytes`, default 8,388,608;
+  `ingest_max_text_line_chars`, default 16,384; neither has an unbounded
+  value): the same typed refusal, with dimensions `text_bytes` (before the
+  file is read; `ingest_max_pdf_bytes` does not apply to a text document) and
+  `text_line_chars` (after sanitising, before chunking). A text line has no
+  page to bound it, and a line the chunker cannot break would become one
+  oversized embedding input. The pages and chunks bounds below are shared.
 - **Per-document bounds** (`ingest_max_pdf_bytes`,
   `ingest_max_doc_pages`, `ingest_max_doc_chunks`, default 0 = unbounded):
   `_parse_one` refuses an over-bound document with a typed
@@ -717,10 +851,11 @@ thread pool.
    outcome, **carry** (see the alias-publication item below):
    the document is neither parsed nor embedded, and its marker is copied
    to the staging only after the cloned points verify.
-  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 8 payload-producing
+  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 9 payload-producing
   modules (`regexes.py`, `ingest/ibm_pdf.py`, `ingest/chrome.py`, `ingest/chunk.py`,
   `ingest/classify.py`, `ingest/walk.py` (source labels), `ingest/identity.py`
-  (revision keys) and `ingest/payload.py` (the stored field mapping)). The set is
+  (revision keys), `ingest/payload.py` (the stored field mapping) and
+  `ingest/text_doc.py` (the text-document reader)). The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes
@@ -836,7 +971,21 @@ thread pool.
   refuses the other as residue). Duplicate copies: keep one input.
   Unreadable files map to no key — prescan validates identity, never file
   health (the worker still error-records them per file), so a corrupt twin
-  neither causes nor hides a collision. Prescan resolves through the same
+  neither causes nor hides a collision. A text document's key is its file
+  stem and the file is not opened for it. Two refusals come first, both
+  before any parse, storage or inventory write and both naming corpus-relative
+  paths only: `TextPdfSameStemError` (code `text_pdf_same_stem`) when a text
+  document and a PDF anywhere in the walk share a file stem, whatever id the
+  PDF resolves to (a PDF converted from the same source is the same document,
+  and ingesting both would store it twice: keep one, and retire the other's
+  id if it was published); and `TextSameBytesError` (code `text_same_bytes`)
+  when a text document holds the same bytes as a walked file with another
+  stem (each stem would be a document id, but equal bytes under equal labels
+  are one source revision with one set of chunk ids, so the duplicate rule
+  would drop one name without a record: keep one file). Text files with
+  equal bytes and one stem collapse like any duplicate; text files with one
+  stem and different bytes, `.md` beside `.txt` included, are the revision
+  collision above. Prescan resolves through the same
   `ibm_pdf.resolve_doc_id` helper the workers use (filename-form without
   opening, else first-four-pages text), so prescan keys and worker doc ids
   cannot diverge; cost is one serial open + short text scan per file on top
@@ -1523,7 +1672,7 @@ complete publication safety remains partial.
 
 | Identity / input | Producer → persisted state → consumers | Lifetime / distinction |
 |---|---|---|
-| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector |
+| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector. A text document's id is its file stem (§2, Text documents); its source revision, chunk ids and stored fields use the same mappings as a PDF's |
 | Source revision | `source_rev_key` → chunk payload, inventory, completion → locks/deletes/refresh planning | Normalized labels and source content; mount location is not identity; labels containing `\|` are refused at ingest (§9) |
 | Representation | `representation.build_manifest` and `compare_manifests` → fixed-ID contract and completion digest → ingest preflight, serving | `REEMBED_FIELDS` in code is the authoritative field policy; no second hash-field list here |
 | Physical build/publication | `doc_generation_id`, publication fingerprints → physical collection, its completion collection, alias → reader gate | Deterministic naming binds inputs; it neither makes storage immutable nor serializes publishers |

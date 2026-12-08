@@ -378,6 +378,15 @@ class Settings(BaseSettings):
     ingest_max_pdf_bytes: int = Field(default=0, ge=0)
     ingest_max_doc_pages: int = Field(default=0, ge=0)
     ingest_max_doc_chunks: int = Field(default=0, ge=0)
+    # Text documents the walk takes beside PDFs (docs/ingest.md section 1): Markdown (.md)
+    # files, and plain-text (.txt) files. With both off the corpus is its PDFs.
+    ingest_text_md_enabled: bool = True
+    ingest_text_txt_enabled: bool = False
+    # Per-text-document bounds, checked before the text reaches the chunker; over-bound is
+    # DocumentTooLarge. A text line has no page to bound it, so the line bound keeps one
+    # unbreakable line from becoming one oversized chunk.
+    ingest_max_text_bytes: int = Field(default=8388608, ge=1024, le=67108864)
+    ingest_max_text_line_chars: int = Field(default=16384, ge=256, le=1000000)
 
     # Dir for parse workers' private PDF copies; the ingest Job uses /work scratch.
     ingest_parse_tmp_dir: str = ""

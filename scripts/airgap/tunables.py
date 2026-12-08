@@ -93,7 +93,7 @@ class Tunable:
             return "true/false"
         if self.kind == "enum":
             return ", ".join(self.choices)
-        return f"{self.minimum:g} to {self.maximum:g}"
+        return f"{shown(self.minimum)} to {shown(self.maximum)}"  # type: ignore[arg-type]
 
     def message(self) -> str:
         """The one refusal of this key: its name and range, never the supplied text."""
@@ -135,6 +135,7 @@ def shown(value: Value) -> str:
 
 
 _AGENT = ("agent",)
+_INGEST = ("ingest",)
 TUNABLES: tuple[Tunable, ...] = (
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
@@ -193,6 +194,19 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("HTTP_CONNECT_RETRIES", "int", 2, ("agent", "ingest"), "operational",
             "Connect-only retries of an outbound model call (the request was never sent).",
             minimum=0, maximum=5),
+    # Text documents beside PDFs (docs/ingest.md section 1).
+    Tunable("INGEST_TEXT_MD_ENABLED", "bool", True, _INGEST, "measured",
+            "Ingest takes Markdown (.md) files beside PDFs. A file the walk stops taking is not "
+            "retired by that."),
+    Tunable("INGEST_TEXT_TXT_ENABLED", "bool", False, _INGEST, "measured",
+            "Ingest takes plain-text (.txt) files beside PDFs. A file the walk stops taking is not "
+            "retired by that."),
+    Tunable("INGEST_MAX_TEXT_BYTES", "int", 8388608, _INGEST, "operational",
+            "Bytes of one text document; a larger one is refused, never cut.",
+            minimum=1024, maximum=67108864),
+    Tunable("INGEST_MAX_TEXT_LINE_CHARS", "int", 16384, _INGEST, "operational",
+            "Characters of one line of a text document; a document with a longer line is refused, never cut.",
+            minimum=256, maximum=1000000),
 )
 BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 

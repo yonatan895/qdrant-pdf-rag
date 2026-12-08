@@ -252,8 +252,9 @@ artifact/topology acceptance stays in [the release gate](release-verification.md
 src/mainframe_rag/
   ports.py            # Layer-boundary protocols (Embedder, QdrantReader/QdrantPoints, Reranker, LLMClient, Tokenizer)
   ingest/
-    walk.py           # *.pdf discovery
+    walk.py           # *.pdf discovery, and text documents by suffix
     ibm_pdf.py        # PDF parser & metadata extraction
+    text_doc.py       # Text-document reader (Markdown, plain text) for the same chunker
     chrome.py         # Running header/footer stripping
     chunk.py          # Outline-based chunking, code-atomic regions & UUID5 generation
     classify.py       # Message, syntax, table, narrative classification

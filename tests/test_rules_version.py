@@ -24,11 +24,11 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
     names = {p.name for p in rule_module_paths()}
     assert names == {
         "regexes.py", "ibm_pdf.py", "chrome.py", "chunk.py", "classify.py",
-        "walk.py", "identity.py", "payload.py",
+        "walk.py", "identity.py", "payload.py", "text_doc.py",
     }
 
 
-RULES_VERSION_PIN = "6930569f7b0057a9"
+RULES_VERSION_PIN = "f1afedce54b413ed"
 
 
 def test_rules_version_changes_only_deliberately() -> None:

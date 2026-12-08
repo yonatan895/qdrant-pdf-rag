@@ -4245,7 +4245,7 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
     """Policy: a file symlink resolving inside the root is walked; a
     symlinked directory is never traversed (its PDFs are not the corpus),
     in-root or not, and the skip is logged with a fixed action."""
-    from mainframe_rag.ingest.corpus_scan import confined_pdfs
+    from mainframe_rag.ingest.corpus_scan import confined_documents
 
     corpus = tmp_path / "corpus"
     (corpus / "real").mkdir(parents=True)
@@ -4256,7 +4256,7 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
     _build_doc_with_id(outside, "o", DOC_B)
     (corpus / "linkdir").symlink_to(outside, target_is_directory=True)
     (corpus / "samedir").symlink_to(corpus / "real", target_is_directory=True)
-    assert [p.name for p in confined_pdfs(corpus)] == ["alias.pdf", "a.pdf"]
+    assert [p.name for p in confined_documents(corpus)] == ["alias.pdf", "a.pdf"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
@@ -5220,3 +5220,247 @@ def test_retirement_only_build_carries_the_retained_documents(tmp_path, monkeypa
     assert _doc_points(fake, gen2, DOC_B) == old_b
     _assert_carried(fake, gen2, DOC_B, gen1)
     assert _doc_markers(fake, gen2, DOC_A) == []
+
+
+# ------------------------------------------------ text documents beside PDFs
+
+TEXT_DOC = "SITE-NOHAL-GIBUY-1"
+_TEXT_TITLE = "נוהל גיבוי שבועי"
+_TEXT_LINES_1 = (
+    "יש להריץ את העבודה WKBKUP01 מתוך PROD.JCLLIB.WEEKLY ולחכות לסיומה.",
+    "1. עצור את האזור CICSPRD1 (ראה סעיף 3.1) [לפני הגיבוי].",
+)
+_TEXT_LINES_2 = ("יש להריץ את העבודה WKBKUP02 מתוך PROD.JCLLIB.MONTHLY ולחכות לסיומה.",)
+
+
+def _text_doc(directory: Path, stem: str, lines: tuple[str, ...], suffix: str = ".md") -> Path:
+    path = directory / f"{stem}{suffix}"
+    path.write_bytes(("\n\n".join([f"# {_TEXT_TITLE}", "## שלבי הגיבוי", *lines]) + "\n").encode("utf-8"))
+    return path
+
+
+def _pdf_library_sees_only_pdfs(monkeypatch) -> None:
+    """PyMuPDF opens a text file as a one-page document, so a text document sent down the
+    PDF path would still publish: every file handed to the library must be a PDF."""
+    import pymupdf
+
+    real = pymupdf.open
+
+    def guarded(*args, **kwargs):
+        if args and isinstance(args[0], (str, Path)) and Path(args[0]).is_file():
+            assert Path(args[0]).read_bytes()[:5] == b"%PDF-", "a text document reached the PDF library"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pymupdf, "open", guarded)
+
+
+def _stored_lines(fake: PublishFake, doc_id: str) -> set[str]:
+    return {
+        line
+        for p in fake.alias_target_points(ALIAS)
+        if p.payload["doc_id"] == doc_id
+        for line in p.payload["text"].split("\n")
+    }
+
+
+def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_path, monkeypatch):
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    path = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_1 = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {TEXT_DOC}
+    assert {(p.payload["title"], p.payload["page_label"]) for p in fake.alias_target_points(ALIAS)} == {(_TEXT_TITLE, "")}
+    assert set(_TEXT_LINES_1) <= _stored_lines(fake, TEXT_DOC)
+    rev_1 = load_inventory(progress)[str(path)].source_rev
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live_1, "an unchanged text document is steady state"
+
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2)
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_1, live_1)
+    stored = _stored_lines(fake, TEXT_DOC)
+    assert set(_TEXT_LINES_2) <= stored and not set(_TEXT_LINES_1) & stored
+
+
+def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(tmp_path, monkeypatch):
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    path = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+    pdf_points = _doc_points(fake, gen1, DOC_A)
+
+    path.unlink()
+    with pytest.raises(RuntimeError, match="unmarked residue"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+
+    # Documented path through: abandon the refused build, retire explicitly.
+    publish_state_path(progress, ALIAS).unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and _live_doc_ids(fake) == {DOC_A}
+    assert _doc_points(fake, gen2, DOC_A) == pdf_points
+    assert _doc_markers(fake, gen2, TEXT_DOC) == []
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2, "the next ordinary run after the retirement is steady state"
+
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a retired text document may return"
+    assert set(_TEXT_LINES_2) <= _stored_lines(fake, TEXT_DOC)
+    assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+
+
+@pytest.mark.parametrize("where", ["beside", "elsewhere"])
+def test_a_text_document_and_a_pdf_with_one_stem_are_refused_before_any_write(tmp_path, monkeypatch, where):
+    """The PDF here carries its own form number, so only the stems are equal."""
+    from mainframe_rag.ingest.run_ingest import TextPdfSameStemError
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    pdf_dir = corpus if where == "beside" else corpus / "converted"
+    pdf_dir.mkdir(exist_ok=True)
+    pdf = _build_doc_with_id(pdf_dir, TEXT_DOC, DOC_A)
+    pdf_rel = pdf.relative_to(corpus).as_posix()
+    message = (
+        "text_pdf_same_stem: a text document and a PDF share a file stem "
+        "(refusing before any delete/upsert):\n"
+        f"  {TEXT_DOC}.md and {pdf_rel}.\n"
+        "The stem is the text document's id. Keep one of the two in the corpus: remove "
+        "the text file, or remove the PDF and retire its document id in the same run."
+    )
+    for extra in ((), ("--dry-run",), ("--reingest",)):
+        with pytest.raises(TextPdfSameStemError) as refused:
+            _run_main(monkeypatch, corpus, progress, *extra)
+        assert str(refused.value) == message
+        assert _nothing_written(fake, progress)
+
+    pdf.unlink()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {TEXT_DOC}
+    points = [(p.id, dict(p.payload or {})) for p in fake.collections[live]]
+    _build_doc_with_id(pdf_dir, TEXT_DOC, DOC_A)
+    with pytest.raises(TextPdfSameStemError):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == live
+    assert [(p.id, dict(p.payload or {})) for p in fake.collections[live]] == points
+
+
+def test_two_text_documents_claiming_one_id_follow_the_revision_rules(tmp_path, monkeypatch):
+    """Different bytes under one stem are the existing revision collision; equal bytes under
+    two stems are two ids for one source revision. Both are refused before any write. Equal
+    bytes under one stem collapse onto one document, like copies of a PDF."""
+    from mainframe_rag.ingest.identity import RevisionCollisionError
+    from mainframe_rag.ingest.run_ingest import TextSameBytesError
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")
+    (corpus / "old").mkdir()
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    other = _text_doc(corpus / "old", TEXT_DOC, _TEXT_LINES_2)
+    with pytest.raises(RevisionCollisionError):
+        _run_main(monkeypatch, corpus, progress)
+    assert _nothing_written(fake, progress)
+    other.unlink()
+    plain = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2, suffix=".txt")
+    with pytest.raises(RevisionCollisionError):
+        _run_main(monkeypatch, corpus, progress)
+    assert _nothing_written(fake, progress)
+    plain.unlink()
+    renamed = _text_doc(corpus / "old", "SITE-NOHAL-GIBUY-1-COPY", _TEXT_LINES_1)
+    with pytest.raises(TextSameBytesError) as refused:
+        _run_main(monkeypatch, corpus, progress)
+    assert str(refused.value) == (
+        "text_same_bytes: text documents with different names hold the same bytes "
+        "(refusing before any delete/upsert):\n"
+        f"  {TEXT_DOC}.md and old/SITE-NOHAL-GIBUY-1-COPY.md.\n"
+        "Each name is a document id and equal bytes can be stored once. Keep one of the "
+        "files in the corpus."
+    )
+    assert _nothing_written(fake, progress)
+    renamed.unlink()
+    _text_doc(corpus / "old", TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {TEXT_DOC}
+    assert len(fake.alias_target_points(ALIAS)) == len({p.id for p in fake.alias_target_points(ALIAS)})
+
+
+def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, monkeypatch):
+    """Off: a PDF corpus with text files beside it runs as a PDF corpus. The default takes
+    Markdown only, and a Markdown file whose name cannot be a document id is that file's
+    error: the run fails and the live generation stays; the operator moves or renames the
+    file and abandons the refused build, as after any file's error."""
+    from mainframe_rag.ingest.inventory import load_inventory
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    stray = corpus / "README.md"
+    stray.write_text("# About this folder\n\nSTRAY-BODY-TOKEN\n", encoding="utf-8")
+    _text_doc(corpus, "SITE-LISTING-1", _TEXT_LINES_2, suffix=".txt")
+    monkeypatch.setenv("INGEST_TEXT_MD_ENABLED", "false")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {DOC_A}
+    assert [Path(p).name for p in load_inventory(progress)] == ["doc_a.pdf"]
+    pdf_points = _doc_points(fake, gen1, DOC_A)
+
+    monkeypatch.delenv("INGEST_TEXT_MD_ENABLED")
+    assert _run_main(monkeypatch, corpus, progress) != 0
+    assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A}
+    records = load_inventory(progress)
+    assert sorted(Path(p).name for p in records) == ["README.md", "doc_a.pdf"], "plain text is not walked by default"
+    refused = records[str(stray)]
+    assert (refused.status, refused.error_type) == ("error", "TextDocIdRefused")
+    assert "STRAY-BODY-TOKEN" not in progress.read_text(encoding="utf-8")
+
+    stray.unlink()
+    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1, "the corpus is the published one again"
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+    assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+
+    monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC, "SITE-LISTING-1"}
+    assert {(p.payload["title"], p.payload["heading_path"], p.payload["page_start"])
+            for p in fake.alias_target_points(ALIAS) if p.payload["doc_id"] == "SITE-LISTING-1"} == {
+        ("SITE-LISTING-1", "SITE-LISTING-1", 0)
+    }
+
+
+def test_the_retirement_check_reads_a_walked_text_document_by_its_own_reader(tmp_path, monkeypatch):
+    """Retiring a text document that is still walked is refused; retiring the PDF beside it
+    succeeds, and the check never hands the text file to the PDF library."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    pdf = _build_doc_with_id(corpus, "doc_a", DOC_A)
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    text_points = _doc_points(fake, gen1, TEXT_DOC)
+    with pytest.raises(RuntimeError, match="still present in the walked corpus"):
+        _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC)
+    assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+
+    pdf.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and _live_doc_ids(fake) == {TEXT_DOC}
+    assert _doc_points(fake, gen2, TEXT_DOC) == text_points
+    _assert_carried(fake, gen2, TEXT_DOC, gen1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2

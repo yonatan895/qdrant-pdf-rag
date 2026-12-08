@@ -328,3 +328,30 @@ What an operator may notice:
   ([research mode](deploy.md#owui-research-mode)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-08 Ingest takes text documents beside PDFs; every corpus is re-embedded once
+
+Ingest now walks UTF-8 Markdown (`.md`) files beside PDFs and stores their
+text as written, in any script
+([adding documents](install_and_ops.md#adding-documents),
+[ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy)). Four site tunables
+are added, read by the ingest Job only: `INGEST_TEXT_MD_ENABLED` (default
+true), `INGEST_TEXT_TXT_ENABLED` (default false), `INGEST_MAX_TEXT_BYTES` and
+`INGEST_MAX_TEXT_LINE_CHARS`.
+
+What an operator does:
+
+- **Re-embed.** The extraction rules version changes, so a corpus written by
+  an earlier release refuses an ordinary ingest. Run the first ingest of this
+  release with `INGEST_REINGEST=true`. No PDF's chunks, chunk ids or stored
+  fields change; the published corpus serves until the new generation cuts
+  over.
+- **Look for `.md` files under the corpus root before that run.** Each one is
+  now a document: a read-me or note there fails the run, and a Markdown source
+  kept beside the PDF converted from it is refused (`text_pdf_same_stem`).
+  Move them out, or set `INGEST_TEXT_MD_ENABLED=false` to keep ingesting PDFs
+  only.
+- `airgap:config -- show` gains four rows under the site tunables heading.
+
+Nothing is removed from the extension surface. The text-to-PDF converter is
+unchanged.

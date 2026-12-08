@@ -1,0 +1,881 @@
+"""Text documents through the reader and the unchanged chunker (docs/ingest.md sections 1, 2 and 4).
+
+Every document here is written for the test. The expected text is built by the tests from
+their own lines, never read back from the reader.
+"""
+
+from __future__ import annotations
+
+import random
+import uuid
+from pathlib import Path
+
+import pytest
+
+from mainframe_rag.ingest import run_ingest
+from mainframe_rag.ingest.chrome import strip_chrome
+from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, Chunk, make_chunks
+from mainframe_rag.ingest.identity import parsed_source_rev, prescan_doc_ids
+from mainframe_rag.ingest.text_doc import TextDocumentNotUtf8, read_text_document
+from mainframe_rag.ingest.walk import is_text_document, walk_documents, walk_pdfs
+
+LRM = "\N{LEFT-TO-RIGHT MARK}"
+RLM = "\N{RIGHT-TO-LEFT MARK}"
+ALM = "\N{ARABIC LETTER MARK}"
+STEM = "SITE-GIBUY-SHVUI-20261208"
+
+TITLE = "נוהל גיבוי שבועי למאגר ההזמנות"
+H_PREP = "הכנות לפני הגיבוי"
+H_RUN = "שלבי הגיבוי"
+H_CHECK = "בדיקה לאחר הסיום"
+H_FAIL = "מה עושים כשמשהו נכשל"
+
+PURE = [
+    "לפני שמתחילים יש לוודא שאף משתמש אינו מחובר למערכת.",
+    "המפעיל רושם ביומן המשמרת את שעת ההתחלה ואת שמו.",
+]
+MIXED = [
+    "יש להריץ את העבודה WKBKUP01 מתוך הספרייה PROD.JCLLIB.WEEKLY ולחכות לסיומה.",
+    "אם קוד החזרה גדול מ-4 (ראה טבלה 3.1) יש לעצור [ולא להמשיך] עד לבירור.",
+    "כאשר מופיעה ההודעה IEC161I במסוף, פתח קריאה {דחיפות: גבוהה} <מיד>.",
+    "הגיבוי אורך כ-40 דקות ומסתיים עד 03:15; ניצול הדיסק לא יעלה על 85%.",
+]
+NUMBERED = [
+    "1. עצור את האזור CICSPRD1 בפקודה CEMT P SHUT.",
+    "בשלב 2. מריצים את IDCAMS עם הפרמטר REPRO.",
+    "הגיבוי המלא מתבצע בשלב 3.",
+    "4) שחרר את התור HOLDQ ובדוק ש-RC=0.",
+    "(5) סגור את הקריאה במערכת הניהול.",
+]
+MARKS = [
+    f"הקלד את הפקודה {LRM}D A,L{LRM} ולחץ {RLM}Enter{RLM} לאישור.",
+    "שִׂים לֵב: קובץ־היומן נשמר בתיקיית ה־LOG, ראה סעיף ג׳ ודו״ח הבקרה.",
+]
+JCL = [
+    "//WKBKUP01 JOB (ACCT),'WEEKLY',CLASS=A",
+    "//* גיבוי שבועי של מאגר ההזמנות",
+    "//STEP1    EXEC PGM=IDCAMS",
+    "//SYSPRINT DD SYSOUT=*",
+]
+TABLE = ["| שלב | אחראי | זמן יעד |", "|---|---|---|", "| גיבוי | מפעיל לילה | 01:00 |", "| בדיקה | ראש צוות | 03:30 |"]
+HEBREW_LINES = [*PURE, *MIXED, *NUMBERED, *MARKS, *JCL, *TABLE]
+
+
+@pytest.fixture(autouse=True)
+def _no_pdf_library(monkeypatch):
+    """No test in this file may hand a file to the PDF library: PyMuPDF opens a text file
+    as a document, so a missed dispatch would pass silently through the PDF rules."""
+    import pymupdf
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a text document reached the PDF library")
+
+    monkeypatch.setattr(pymupdf, "open", refuse)
+
+
+def _write(directory: Path, name: str, text: str) -> Path:
+    path = directory / name
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _chunks(path: Path, **labels) -> list[Chunk]:
+    text = read_text_document(path, **labels)
+    return make_chunks(text.parsed, list(text.page_texts), None)
+
+
+def _hebrew_markdown() -> str:
+    paragraphs = [
+        f"# {TITLE}", f"## {H_PREP}", *PURE, MIXED[0], MARKS[1],
+        f"## {H_RUN}", MIXED[1], "\n".join(NUMBERED), "~~~\n" + "\n".join(JCL) + "\n~~~", MARKS[0],
+        f"### {H_CHECK}", MIXED[3], "\n".join(TABLE),
+        f"## {H_FAIL}", MIXED[2],
+    ]
+    return "\n\n".join(paragraphs) + "\n"
+
+
+# --------------------------------------------------------------- structure ---
+
+
+def test_markdown_gives_title_outline_and_one_page_per_headed_section(tmp_path):
+    source = (
+        "intro before the title\n"
+        "# Weekly backup\n"
+        "Owner: night shift\n"
+        "\n"
+        "## Prepare ##\n"
+        "check the queue\n"
+        "#### Before you start\n"
+        "   ### Verify\n"
+        "    # an indented line is code, not a heading\n"
+        "~~~\n"
+        "## inside a fence\n"
+        "~~~\n"
+        "#hashtag and ## and #######\n"
+        "# Second part\n"
+        "tail\n"
+    )
+    text = read_text_document(_write(tmp_path, "SITE-WEEKLY-1.md", source))
+    assert text.parsed.doc_id == "SITE-WEEKLY-1"
+    assert text.parsed.title == "Weekly backup"
+    assert text.parsed.toc == ((2, "Prepare", 2), (3, "Verify", 3), (1, "Second part", 4))
+    assert text.page_texts == (
+        "intro before the title\nWeekly backup\nOwner: night shift\n",
+        "Prepare\ncheck the queue\n#### Before you start",
+        (
+            "Verify\n    # an indented line is code, not a heading\n~~~\n## inside a fence\n~~~\n"
+            "#hashtag and ## and #######"
+        ),
+        "Second part\ntail",
+    )
+    assert text.parsed.page_count == 4
+    assert [c.heading_path for c in _chunks(tmp_path / "SITE-WEEKLY-1.md")] == [
+        "Weekly backup", "Prepare", "Prepare > Verify", "Second part",
+    ]
+
+
+def test_a_heading_with_no_text_of_its_own_shares_the_page_of_the_next_heading(tmp_path):
+    source = "# T\n\n## Restart the region\n\n### Steps\n\n1. stop\n\n## Empty\n\n## Last\n\nend\n"
+    text = read_text_document(_write(tmp_path, "SITE-PROC-1.md", source))
+    assert text.page_texts == ("T\n\nRestart the region\n\nSteps\n\n1. stop\n", "Empty\n\nLast\n\nend")
+    chunks = _chunks(tmp_path / "SITE-PROC-1.md")
+    assert [(c.heading_path, c.page_start, c.text) for c in chunks] == [
+        ("Restart the region > Steps", 0, "T\n\nRestart the region\n\nSteps\n\n1. stop"),
+        ("Last", 1, "Empty\n\nLast\n\nend"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "title", "toc"),
+    [
+        ("no heading at all\n", "SITE-NOTE-1", ()),
+        ("## Section first\n\n# Later\n", "SITE-NOTE-1", ((2, "Section first", 1), (1, "Later", 1))),
+        ("# One\n\n# Two\n\nbody\n", "One", ((1, "Two", 1),)),
+        ("# \n## ---\n### ##\nbody\n", "SITE-NOTE-1", ()),
+    ],
+    ids=["no-heading", "h1-after-a-heading", "second-h1", "headings-without-words"],
+)
+def test_the_title_is_the_leading_h1_or_else_the_document_id(tmp_path, source, title, toc):
+    text = read_text_document(_write(tmp_path, "SITE-NOTE-1.md", source))
+    assert (text.parsed.title, text.parsed.toc) == (title, toc)
+
+
+@pytest.mark.parametrize(
+    ("source", "headings"),
+    [
+        ("preamble line\n\n## A\n\nbody a\n", ["SITE-PRE-1", "A"]),
+        ("# T\n\npreamble line\n\n## A\n\nbody a\n", ["T", "A"]),
+        ("preamble line\n\n# T\n\n## A\n\nbody a\n", ["T", "A"]),
+    ],
+    ids=["no-title", "after-the-title", "before-the-title"],
+)
+def test_text_before_the_first_section_is_kept(tmp_path, source, headings):
+    chunks = _chunks(_write(tmp_path, "SITE-PRE-1.md", source))
+    assert [c.heading_path for c in chunks] == headings
+    stored = "\n".join(c.text for c in chunks).split("\n")
+    assert (stored.count("preamble line"), stored.count("body a")) == (1, 1)
+
+
+def test_plain_text_has_no_structure_one_page_and_its_id_as_title(tmp_path):
+    source = "# not a title\n## not a section\n\nSYS1.PROCLIB  VOL001  3390\n"
+    path = _write(tmp_path, "SITE-ESTATE-DASD-1.txt", source)
+    text = read_text_document(path)
+    assert (text.parsed.title, text.parsed.toc, text.parsed.page_count) == ("SITE-ESTATE-DASD-1", (), 1)
+    assert text.page_texts == (source.rstrip("\n"),)
+    assert [(c.heading_path, c.page_start) for c in _chunks(path)] == [("SITE-ESTATE-DASD-1", 0)]
+
+
+def test_identity_and_labels_never_come_from_the_text(tmp_path):
+    """A PDF takes a form number and a product level from its first pages; a text document
+    takes its id from the stem and its labels from the layout or the run."""
+    body = "# z/OS V2R5 notes\n\nSA22-7592-05 SA22-7592-05 SA22-7592-05 is the manual. z/OS V2R5.\n"
+    loose = read_text_document(_write(tmp_path, "SITE-ZOS-NOTES.md", body), corpus_root=tmp_path)
+    assert (loose.parsed.doc_id, loose.parsed.vendor, loose.parsed.product, loose.parsed.version) == (
+        "SITE-ZOS-NOTES", "unknown", None, None,
+    )
+    layout = tmp_path / "site" / "procedures" / "2026"
+    layout.mkdir(parents=True)
+    placed = read_text_document(_write(layout, "SITE-ZOS-NOTES.md", body), corpus_root=tmp_path)
+    assert (placed.parsed.vendor, placed.parsed.product, placed.parsed.version) == ("unknown", "procedures", "2026")
+    run = read_text_document(layout / "SITE-ZOS-NOTES.md", vendor="Site", product="ops", version="7", corpus_root=tmp_path)
+    assert (run.parsed.vendor, run.parsed.product, run.parsed.version) == ("Site", "ops", "7")
+    assert parsed_source_rev(placed.parsed) == f"unknown|procedures|2026|{placed.parsed.sha256}"
+    assert prescan_doc_ids([str(layout / "SITE-ZOS-NOTES.md")]) == {str(layout / "SITE-ZOS-NOTES.md"): "SITE-ZOS-NOTES"}
+
+
+# --------------------------------------------------------------- exactness ---
+
+
+def test_hebrew_lines_are_stored_codepoint_for_codepoint_under_their_headings(tmp_path):
+    """Pure Hebrew, Hebrew with identifiers, brackets, list numbers at the start, middle
+    and end of a line, direction marks, points and Hebrew punctuation, JCL and a table."""
+    chunks = _chunks(_write(tmp_path, f"{STEM}.md", _hebrew_markdown()))
+    assert [c.heading_path for c in chunks] == [H_PREP, H_RUN, f"{H_RUN} > {H_CHECK}", H_FAIL]
+    stored = "\n".join(c.text for c in chunks)
+    stored_lines = stored.split("\n")
+    assert [line for line in HEBREW_LINES if stored_lines.count(line) != 1] == []
+    assert (stored.count(LRM), stored.count(RLM)) == (2, 2)
+    by_heading = {c.heading_path: c.text for c in chunks}
+    assert by_heading[H_PREP] == "\n\n".join([TITLE, H_PREP, *PURE, MIXED[0], MARKS[1]])
+    assert by_heading[H_FAIL] == "\n\n".join([H_FAIL, MIXED[2]])
+    assert "\n".join(NUMBERED) in by_heading[H_RUN] and "\n".join(JCL) in by_heading[H_RUN]
+    assert "\n".join(TABLE) in by_heading[f"{H_RUN} > {H_CHECK}"]
+
+
+# Every character the reader does not store as written, and what it stores instead.
+REMOVED = (
+    {chr(c) for c in range(0x09)} | {"\x0b", "\x0c"} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
+    | {chr(c) for c in range(0x202A, 0x202F)} | {chr(c) for c in range(0x2066, 0x206A)}
+    | {chr(c) for c in range(0x200B, 0x200E)} | {"\N{ZERO WIDTH NO-BREAK SPACE}"}
+)
+SPELLED_OUT = dict(zip((chr(c) for c in range(0xFB00, 0xFB07)), ("ff", "fi", "fl", "ffi", "ffl", "st", "st"), strict=True))
+LINE_ENDS = {"\n", "\r", "\x85", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"}
+
+
+def test_every_character_is_stored_as_written_except_the_declared_set(tmp_path):
+    """One line per code point of the Basic Multilingual Plane and a band of each higher
+    plane: the reader stores the line unchanged, or does exactly what is declared."""
+    points = [c for c in range(0x10000) if not 0xD800 <= c <= 0xDFFF]
+    points += [c for plane in range(1, 17) for c in range(plane * 0x10000, plane * 0x10000 + 0x400)]
+    lines = [f"a{chr(c)}b" for c in points if chr(c) not in LINE_ENDS]
+    expected = []
+    for line in lines:
+        ch = line[1]
+        expected.append("ab" if ch in REMOVED else f"a{SPELLED_OUT.get(ch, ch)}b")
+    text = read_text_document(_write(tmp_path, "SITE-ALL-CHARS.txt", "\n".join(lines)))
+    assert list(text.page_texts) == ["\n".join(expected)]
+    kept = {line[1] for line, stored in zip(lines, expected, strict=True) if line == stored}
+    assert {LRM, RLM, ALM, "\t", "\N{NO-BREAK SPACE}", "\N{SOFT HYPHEN}", "\N{HEBREW POINT SHIN DOT}"} <= kept
+    assert len(lines) - len(kept) == len(REMOVED) + len(SPELLED_OUT)
+
+
+def test_an_escape_sequence_goes_whole_and_every_line_end_is_one_newline(tmp_path):
+    source = "red \x1b[31mtext\x1b[0m\r\nb\rc\x85d\N{LINE SEPARATOR}e\N{PARAGRAPH SEPARATOR}f\n\ng  \t\n"
+    text = read_text_document(_write(tmp_path, "SITE-LINES-1.txt", source))
+    assert text.page_texts == ("red text\nb\nc\nd\ne\nf\n\ng  \t",)
+
+
+def test_a_byte_order_mark_is_not_text(tmp_path):
+    path = tmp_path / "SITE-BOM-1.md"
+    path.write_bytes(b"\xef\xbb\xbf# " + TITLE.encode("utf-8") + b"\n\nbody\n")
+    text = read_text_document(path)
+    assert (text.parsed.title, text.page_texts) == (TITLE, (f"{TITLE}\n\nbody",))
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [TITLE.encode("cp1255"), TITLE.encode("utf-16"), TITLE.encode("utf-8")[:-1], b"ok \xff\xfe"],
+    ids=["windows-1255", "utf-16", "cut-sequence", "stray-bytes"],
+)
+def test_bytes_that_are_not_utf8_are_refused_with_one_fixed_message(tmp_path, raw):
+    path = tmp_path / "SITE-ENC-1.md"
+    path.write_bytes(raw)
+    with pytest.raises(TextDocumentNotUtf8) as refused:
+        read_text_document(path)
+    assert str(refused.value) == "text_not_utf8: text document is not valid UTF-8; document refused"
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+# ---- the chunker's part: nothing added, nothing lost, nothing moved ----
+
+_HE = ["גיבוי", "מאגר", "הזמנות", "מפעיל", "משמרת", "לפני", "אחרי", "יש", "לבדוק", "את", "הקובץ", "במערכת", "הייצור", "ולאשר"]
+_EN = ["check", "the", "queue", "before", "the", "weekly", "backup", "and", "confirm", "that", "region", "is", "down"]
+_ID = ["IEC161I", "PROD.JCLLIB.WEEKLY", "CICSPRD1", "RC=0", "(3.1)", "[HOLDQ]", "03:15", "85%", "S0C4", "//DD1"]
+
+
+def _generated_document(seed: int) -> tuple[str, list[str], list[str], list[str]]:
+    """(markdown, lines as they must be stored, prose paragraphs, lines of code and tables)."""
+    rnd = random.Random(seed)
+
+    def sentence(low: int = 3, high: int = 12, *, plain: bool = False) -> str:
+        """Words, list numbers, brackets and direction marks. A plain sentence holds words
+        only, so no code or table rule of the chunker can claim its paragraph."""
+        pools = (_HE, _HE, _EN) if plain else (_HE, _HE, _EN, _ID)
+        words = [rnd.choice(rnd.choice(pools)) for _ in range(rnd.randint(low, high))]
+        if rnd.random() < 0.3:
+            words.insert(rnd.randrange(len(words) + 1), rnd.choice((LRM, RLM)) + rnd.choice(_EN if plain else _ID) + LRM)
+        joined = words[0] + "".join(rnd.choice((" ", " ", "\t") if plain else (" ",)) + word for word in words[1:])
+        return (rnd.choice(("", "", f"{rnd.randint(1, 30)}. ", "- ")) + joined
+                + rnd.choice(("", ".", ":", " (" + rnd.choice(_EN if plain else _ID) + ")", f" {rnd.randint(1, 9)}.")))
+
+    source: list[str] = ["# " + sentence(2, 5), ""]
+    stored: list[str] = [source[0][2:], ""]
+    prose: list[str] = []
+    units: list[str] = []
+    for section in range(rnd.randint(3, 7)):
+        marks = rnd.choice(("##", "##", "###"))
+        words = f"S{seed}-{section} " + sentence(1, 4).lstrip("- ")
+        source += [f"{marks} {words}", ""]
+        stored += [words, ""]
+        for _ in range(rnd.randint(1, 14 if section else 30)):
+            kind = rnd.random()
+            if kind < 0.45:
+                block = [sentence(plain=True) for _ in range(rnd.randint(1, 4))]
+                block[-1] += rnd.choice(("", "", "  "))
+                prose.append("\n".join(block).strip())
+            elif kind < 0.70:
+                # Identifiers and indented continuation lines: the chunker may read the
+                # paragraph as a listing and keep it line by line.
+                block = [sentence() for _ in range(rnd.randint(1, 4))]
+                block = [block[0], *(rnd.choice(("", "  ", "\t")) + line for line in block[1:])]
+                units += block
+            elif kind < 0.80:
+                block = ["#### " + sentence(2, 4, plain=True)]
+                prose.append(block[0])
+            elif kind < 0.90:
+                block = [f"| {sentence(1, 3)} | {sentence(1, 3)} |" for _ in range(rnd.randint(2, 6))]
+                units += block
+            else:
+                block = [f"{rnd.choice(_ID)}   {sentence(1, 2)}   {rnd.randint(0, 999)}" for _ in range(rnd.randint(3, 7))]
+                units += block
+            source += [*block, *[""] * rnd.randint(1, 3)]
+            stored += [*block, ""]
+        if rnd.random() < 0.5:
+            cards = [f"//STEP{n}    EXEC PGM=IDCAMS,PARM='{rnd.choice(_EN)}'" for n in range(rnd.randint(2, 6))]
+            # A continued statement: the chunker keeps the card and its continuation together.
+            cards += [f"//DD{section}      DD DSN=PROD.{rnd.choice(_EN).upper()}.DATA,", "//             DISP=(NEW,CATLG),", "//             SPACE=(CYL,(5,1))"]
+            source += ["~~~", *cards, "~~~", ""]
+            stored += ["~~~", *cards, "~~~", ""]
+            units += cards
+        if rnd.random() < 0.4:
+            # A REXX exec: the chunker regroups it by statement; nothing but blanks may change.
+            rexx = ["/* REXX */", f"say '{rnd.choice(_EN)}'; total = {rnd.randint(1, 9)}", "do i = 1 to 3",
+                    f"  say i '{rnd.choice(_HE)}'", "end", "exit 0"]
+            source += [*rexx, ""]
+            stored += [*rexx, ""]
+    return "\n".join(source) + "\n", stored, prose, units
+
+
+def _visible(text: str) -> str:
+    return "".join(text.split())
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_chunks_hold_the_document_in_order_with_nothing_added_lost_or_moved(tmp_path, seed):
+    """Over generated documents (prose, lists, tables, JCL, sections longer than one chunk):
+    the chunks, read in order, cover every non-blank character of the source once in source
+    order (a chunk may begin by repeating the end of the one before it, the chunker's
+    overlap); a paragraph of words is stored whole, with its inner spacing; a paragraph
+    the chunker keeps line by line (a listing, a table, JCL) has each line stored whole."""
+    markdown, stored_lines, prose, units = _generated_document(seed)
+    chunks = _chunks(_write(tmp_path, f"SITE-GEN-{seed}.md", markdown))
+    if seed == 0:
+        assert len({c.heading_path for c in chunks}) < len(chunks), "one section must need several chunks"
+        assert max(len(c.text) for c in chunks) > SECTION_MAX_CHARS // 2
+    want = _visible("\n".join(stored_lines))
+    covered = 0
+    for chunk in chunks:
+        part = _visible(chunk.text)
+        at = want.find(part, max(0, covered - len(part)))
+        assert 0 <= at <= covered, f"chunk {chunk.ordinal} under page {chunk.page_start} is not the next text"
+        covered = max(covered, at + len(part))
+    assert covered == len(want)
+    texts = [c.text for c in chunks]
+    assert [p for p in prose if not any(p in text for text in texts)] == []
+    lines = {line for text in texts for line in text.split("\n")}
+    assert [u for u in units if u not in lines and u.strip() not in lines] == []
+    assert {c.chunk_type for c in chunks} <= {"message", "syntax", "table", "narrative"}
+    revision = parsed_source_rev(read_text_document(tmp_path / f"SITE-GEN-{seed}.md").parsed)
+    assert [c.chunk_id for c in chunks] == [
+        str(uuid.uuid5(uuid.NAMESPACE_URL, f"{revision}|{c.heading_path}|{c.page_start}|{c.ordinal}")) for c in chunks
+    ]
+
+
+def test_a_paragraph_longer_than_a_chunk_is_cut_by_length_and_loses_nothing(tmp_path):
+    words = " ".join(f"{_HE[i % len(_HE)]}{i}" for i in range(1500))
+    assert len(words) > 2 * SECTION_MAX_CHARS
+    chunks = _chunks(_write(tmp_path, "SITE-LONG-1.md", f"# T\n\n## H\n\nbefore\n\n{words}\n\nafter\n"))
+    assert "".join(c.text for c in chunks[1:-1]) == words
+    assert (chunks[0].text, chunks[-1].text) == ("T\n\nH\n\nbefore", "after")
+
+
+# ------------------------------------------- PDF rules that do not apply ---
+
+
+def _labelled_sections(count: int) -> str:
+    parts = ["# Runbook"]
+    for n in range(1, count + 1):
+        parts += [f"## Procedure {n}", "Applies when: the nightly window is open", f"step text {n}", str(n)]
+    return "\n\n".join(parts) + "\n"
+
+
+def test_chrome_stripping_would_delete_source_lines_so_text_pages_skip_it(tmp_path):
+    """A label repeated under every heading and a bare number closing a section sit at the
+    edges of their pages. The PDF chrome rule reads both as running header and folio."""
+    path = _write(tmp_path, "SITE-RUNBOOK-1.md", _labelled_sections(9))
+    pages = list(read_text_document(path).page_texts)
+    stripped = "\n".join(strip_chrome(pages))
+    assert "Applies when: the nightly window is open" not in stripped and "\n9" not in stripped
+    stored = "\n".join(c.text for c in _chunks(path)).split("\n")
+    assert stored.count("Applies when: the nightly window is open") == 9
+    assert [str(n) for n in range(1, 10) if stored.count(str(n)) != 1] == []
+
+
+SKIPPED_NAMES = ["Contents", "Tables", "Figures", "Summary of changes", "Appendix A. Notices", "Index", "Copyright"]
+
+
+@pytest.mark.parametrize("name", SKIPPED_NAMES)
+def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_path, name):
+    source = f"# Runbook\n\n## {name}\n\nKEEP-THIS-LINE-1\n\n## Restart\n\nstep\n\n### {name}\n\nKEEP-THIS-LINE-2\n"
+    path = _write(tmp_path, "SITE-RUNBOOK-2.md", source)
+    text = read_text_document(path)
+    filed = {c.heading_path: c.text for c in make_chunks(text.parsed, list(text.page_texts), None)}
+    lost = "KEEP-THIS-LINE-1" not in "\n".join(filed.values())
+    misfiled = "KEEP-THIS-LINE-2" in filed.get("Restart", "")
+    assert lost or misfiled, "the chunker alone drops or misfiles this section"
+    with pytest.raises(run_ingest.TextHeadingSkipped) as refused:
+        run_ingest.require_kept_headings(text.parsed)
+    assert str(refused.value) == (
+        "text_heading_skipped: 2 heading(s) have a name ingest skips (ending in notices, trademarks, "
+        "reader's comments, bibliography, copyright or index, or exactly contents, figures, tables or "
+        "summary of changes); rename them; document refused"
+    )
+    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n")).parsed)
+
+
+# ---------------------------------------------------------- the build path ---
+
+
+def _task(path: Path, root: Path):
+    import hashlib
+
+    return (str(path), None, None, None, str(root), hashlib.sha256(path.read_bytes()).hexdigest(), True, None)
+
+
+def _worker_settings(monkeypatch, **overrides):
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setattr(
+        run_ingest, "_load_worker_settings", lambda: Settings(embed_mode="hash", _env_file=None, **overrides)
+    )
+
+
+def test_the_parse_worker_stores_a_text_document_without_a_pdf_step(tmp_path, monkeypatch):
+    from mainframe_rag.ingest.payload import point_payload
+
+    _worker_settings(monkeypatch)
+    monkeypatch.setattr(run_ingest, "strip_chrome", lambda pages: pytest.fail("chrome stripping ran on text"))
+    layout = tmp_path / "site" / "procedures" / "2026"
+    layout.mkdir(parents=True)
+    path = _write(layout, f"{STEM}.md", _hebrew_markdown())
+    record, parsed, chunks, vectors, _ = run_ingest._parse_one(_task(path, tmp_path))
+    assert (record.status, record.error, record.doc_id, record.pages, record.chunks) == ("pending", None, STEM, 4, 4)
+    assert record.source_rev == f"unknown|procedures|2026|{parsed.sha256}" and len(vectors) == 4
+    assert parsed.path != path, "the reader gets the private verified copy, not the live path"
+    payload = point_payload(parsed, chunks[1], "v")
+    assert {k: payload[k] for k in ("doc_id", "title", "heading_path", "page_label", "page_start", "page_end", "product", "version", "vendor")} == {
+        "doc_id": STEM, "title": TITLE, "heading_path": H_RUN, "page_label": "", "page_start": 1,
+        "page_end": 1, "product": "procedures", "version": "2026", "vendor": "unknown",
+    }
+    assert "\n".join(NUMBERED) in payload["text"] and payload["message_ids"] == []
+    from mainframe_rag.retrieve.query import format_citation
+
+    assert format_citation(STEM, TITLE, H_RUN, "", 1, 1) == f"{STEM} {TITLE}, {H_RUN}, p. PDF 2"
+
+
+@pytest.mark.parametrize(
+    ("name", "refused"),
+    [
+        ("SITE-NOHAL-1.md", False), ("site_notes.v2.txt", False), ("A-1.md", False),
+        ("README.md", True), ("notes.txt", True), ("נוהל-גיבוי.md", True), ("SITE-נוהל.md", True),
+        ("SITE NOHAL.md", True), ("SITE--NOHAL.md", True), ("-SITE-1.md", True), ("SITE-1-.md", True),
+        ("SA22-7592-05.md", True), ("SITE-SA22-7592.md", True), ("S" + "-A" * 50 + ".md", True),
+        ("S" + "-A" * 49 + "B.md", False), ("SITE-café.md", True),
+    ],
+)
+def test_a_text_document_whose_stem_cannot_be_cited_is_refused_before_it_is_read(tmp_path, monkeypatch, name, refused):
+    from mainframe_rag.agent.cites import is_citation_shaped
+    from mainframe_rag.tools.text_to_pdf import ConversionError, check_stem
+
+    _worker_settings(monkeypatch)
+    path = _write(tmp_path, name, "# T\n\n## H\n\nSECRET-BODY-TOKEN\n")
+    if refused:
+        monkeypatch.setattr(run_ingest, "read_text_document", lambda *a, **k: pytest.fail("a refused name was read"))
+    record, _, chunks, vectors, _ = run_ingest._parse_one(_task(path, tmp_path))
+    assert (record.status == "error") is refused
+    try:
+        check_stem(path.stem)
+        converter_refuses = False
+    except ConversionError:
+        converter_refuses = True
+    assert converter_refuses is refused, "the stem rule is the converter's"
+    if refused:
+        assert record.error_type == "TextDocIdRefused" and (chunks, vectors) == ([], [])
+        assert record.error == (
+            "text_doc_id_refused: text document name is not a usable document id (ASCII letters and "
+            "digits joined by - _ or ., at least two parts, at most 100 characters, no IBM form "
+            "number); document refused"
+        )
+    else:
+        assert is_citation_shaped(f"{path.stem} T, H, p. PDF 1")
+
+
+# One 3,997-character line: with the title page that is 2 pages and 5 chunks (the intro, the
+# heading, the line cut at 3,500, its 497-character rest, the end); one chunk is over 1,000.
+_BOUND_LINE = "SECRETWORD " * 363 + "last"
+_BOUND_SOURCE = f"# T\n\nintro\n\n## H\n\n{_BOUND_LINE}\n\nend\n"
+
+
+@pytest.mark.parametrize(
+    ("override", "error"),
+    [
+        ({"ingest_max_text_bytes": 1024}, f"document exceeds ingest bound: text_bytes {len(_BOUND_SOURCE)} > 1024"),
+        ({"ingest_max_text_line_chars": 256}, "document exceeds ingest bound: text_line_chars 3997 > 256"),
+        ({"ingest_max_doc_pages": 1}, "document exceeds ingest bound: pages 2 > 1"),
+        ({"ingest_max_doc_chunks": 4}, "document exceeds ingest bound: chunks 5 > 4"),
+        ({"embed_max_input_chars": 1000}, r"embed input exceeds bound: 1 input\(s\) over 1000 chars \(largest 35\d\d\)"),
+    ],
+)
+def test_each_bound_refuses_a_text_document_whole_with_counts_only(tmp_path, monkeypatch, override, error):
+    import re
+
+    _worker_settings(monkeypatch, **override)
+    path = _write(tmp_path, "SITE-BOUND-1.md", _BOUND_SOURCE)
+    record, _, chunks, vectors, _ = run_ingest._parse_one(_task(path, tmp_path))
+    assert (record.status, chunks, vectors) == ("error", [], [])
+    assert record.error == error or re.fullmatch(error, record.error), record.error
+    assert "SECRETWORD" not in record.error and record.error_type in ("DocumentTooLarge", "EmbedInputTooLarge")
+    _worker_settings(monkeypatch)
+    assert run_ingest._parse_one(_task(path, tmp_path))[0].status == "pending", "inside the default bounds"
+
+
+def test_the_pdf_size_bound_is_not_the_text_size_bound(tmp_path, monkeypatch):
+    _worker_settings(monkeypatch, ingest_max_pdf_bytes=10)
+    record = run_ingest._parse_one(_task(_write(tmp_path, "SITE-SMALL-1.md", "# T\n\nbody text\n"), tmp_path))[0]
+    assert record.status == "pending"
+
+
+@pytest.mark.parametrize(
+    ("raw", "error_type", "error"),
+    [
+        (b"# T\n\nSECRET \xff\xfe\n", "TextDocumentNotUtf8", "text_not_utf8: text document is not valid UTF-8; document refused"),
+        (b"# T\n\n## Notices\n\nSECRET\n", "TextHeadingSkipped", (
+            "text_heading_skipped: 1 heading(s) have a name ingest skips "
+            "(ending in notices, trademarks, reader's comments, bibliography, copyright or index, or exactly contents, "
+            "figures, tables or summary of changes); rename them; document refused"
+        )),
+        (b"\xef\xbb\xbf \n\n", "", "document produced zero chunks"),
+    ],
+    ids=["not-utf8", "skipped-heading", "no-text"],
+)
+def test_a_refused_text_document_is_one_fixed_error_record_without_its_text(tmp_path, monkeypatch, raw, error_type, error):
+    _worker_settings(monkeypatch)
+    path = tmp_path / "SITE-REFUSED-1.md"
+    path.write_bytes(raw)
+    record, _, chunks, _, _ = run_ingest._parse_one(_task(path, tmp_path))
+    if error_type:
+        assert (record.status, record.error_type, record.error) == ("error", error_type, error)
+    else:
+        assert (record.status, record.chunks, chunks) == ("pending", 0, []), "an empty document is the run's empty outcome"
+    assert "SECRET" not in (record.error or "")
+
+
+# ------------------------------------------------------------- discovery ---
+
+
+def test_the_walk_takes_text_documents_only_by_the_suffixes_it_is_given(tmp_path):
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ingest.corpus_scan import scan_corpus, text_suffixes
+
+    for name in ("b.pdf", "a.md", "c.txt", "D.MD", "E.TXT", "f.markdown", "g.rst", "h.docx", "i.md.bak", "md"):
+        _write(tmp_path, name, "x")
+    (tmp_path / ".git").mkdir()
+    _write(tmp_path / ".git", "hidden.md", "x")
+    (tmp_path / "sub").mkdir()
+    _write(tmp_path / "sub", "z.md", "x")
+
+    def names(**switches: bool) -> list[str]:
+        settings = Settings(_env_file=None, **switches)
+        return [Path(p).name for p, _ in scan_corpus(tmp_path, text=run_ingest._walked_text(settings)).entries]
+
+    assert names(ingest_text_md_enabled=False) == ["b.pdf"] == [p.name for p in walk_pdfs(tmp_path)]
+    assert names() == ["D.MD", "a.md", "b.pdf", "z.md"], "the default takes Markdown"
+    assert names(ingest_text_txt_enabled=True) == ["D.MD", "E.TXT", "a.md", "b.pdf", "c.txt", "z.md"]
+    assert names(ingest_text_md_enabled=False, ingest_text_txt_enabled=True) == ["E.TXT", "b.pdf", "c.txt"]
+    assert text_suffixes(markdown=True, plain=True) == (".md", ".txt")
+    assert walk_documents(tmp_path) == walk_pdfs(tmp_path)
+    assert [is_text_document(Path(n)) for n in ("a.md", "A.TXT", "a.pdf", "a.markdown", "md")] == [True, True, False, False, False]
+    with pytest.raises(ValueError, match="not a text document suffix"):
+        walk_documents(tmp_path, (".rst",))
+
+
+# ----------------------------------------------- the read-only site check ---
+
+
+def _stored_points(path: Path, root: Path) -> list[tuple[str, dict]]:
+    """What a build stores for this file: the parse worker's chunks through the payload mapping."""
+    from mainframe_rag.ingest.payload import point_payload
+
+    _, parsed, chunks, _, _ = run_ingest._parse_one(_task(path, root))
+    return [(c.chunk_id, point_payload(parsed, c, "rules-at-build")) for c in chunks]
+
+
+def _site_copy(tmp_path: Path, monkeypatch) -> tuple[Path, list[tuple[str, dict]]]:
+    _worker_settings(monkeypatch)
+    layout = tmp_path / "corpus" / "site" / "procedures" / "2026"
+    layout.mkdir(parents=True)
+    stored = _stored_points(_write(layout, f"{STEM}.md", _hebrew_markdown()), tmp_path / "corpus")
+    # The operator checks a copy of the file from anywhere: the labels come from the store.
+    return _write(tmp_path, f"{STEM}.md", _hebrew_markdown()), stored
+
+
+def test_the_site_check_passes_on_what_a_build_stored_and_its_receipt_holds_no_text(tmp_path, monkeypatch):
+    import json
+
+    from mainframe_rag.tools import text_check
+
+    copy, stored = _site_copy(tmp_path, monkeypatch)
+    receipt = text_check.check_stored(copy.read_bytes(), copy, stored)
+    source_lines = [line for line in _hebrew_markdown().split("\n") if line.strip()]
+    headings = [line for line in source_lines if line.startswith("#")]
+    hebrew = [line for line in source_lines if any("א" <= ch <= "ת" for ch in line)]
+    assert receipt == {
+        "check": "text_document_stored", "result": "pass", "doc_id": STEM,
+        "source_sha256": stored[0][1]["sha256"],
+        "rules_version": receipt["rules_version"], "stored_rules_versions": ["rules-at-build"],
+        "chunks_stored": 4, "chunks_expected": 4, "chunk_ids_matching": 4, "chunk_texts_equal": 4,
+        "source_rev_matching": 4,
+        "source_lines": len(source_lines), "source_lines_stored": len(source_lines) - len(headings),
+        "source_lines_stored_in_declared_form": len(headings), "source_lines_not_stored": 0,
+        "source_lines_longer_than_a_chunk": 0,
+        "right_to_left_lines": len(hebrew), "right_to_left_lines_stored": len(hebrew),
+    }
+    # 28 lines: 5 headings, 2 fence lines, 4 cards (one with a Hebrew comment), 4 table rows
+    # (one a rule of dashes), 13 lines of prose and list.
+    assert (len(source_lines), len(headings), len(hebrew)) == (28, 5, 22)
+    printed = json.dumps(receipt, ensure_ascii=False)
+    assert not any(line in printed for line in (*HEBREW_LINES, TITLE, H_PREP, H_RUN))
+
+
+def test_the_site_check_fails_on_stored_text_that_is_not_the_source(tmp_path, monkeypatch):
+    """A stored line in visual order, a dropped mark and a lost chunk are each a failure."""
+    from mainframe_rag.tools import text_check
+
+    copy, stored = _site_copy(tmp_path, monkeypatch)
+    line = MIXED[1]
+    reordered = [(pid, {**p, "text": p["text"].replace(line, " ".join(reversed(line.split())))}) for pid, p in stored]
+    receipt = text_check.check_stored(copy.read_bytes(), copy, reordered)
+    assert (receipt["result"], receipt["chunk_texts_equal"], receipt["source_lines_not_stored"]) == ("fail", 3, 1)
+    assert receipt["right_to_left_lines_stored"] == receipt["right_to_left_lines"] - 1
+
+    unmarked = [(pid, {**p, "text": p["text"].replace(LRM, "")}) for pid, p in stored]
+    receipt = text_check.check_stored(copy.read_bytes(), copy, unmarked)
+    assert (receipt["result"], receipt["chunk_texts_equal"], receipt["source_lines_not_stored"]) == ("fail", 3, 1)
+
+    receipt = text_check.check_stored(copy.read_bytes(), copy, stored[:-1])
+    assert (receipt["result"], receipt["chunks_stored"], receipt["chunks_expected"]) == ("fail", 3, 4)
+    assert receipt["source_lines_not_stored"] == 2
+
+    assert text_check.check_stored(copy.read_bytes(), copy, [])["result"] == "not_stored"
+    edited = _write(tmp_path, f"{STEM}.md", _hebrew_markdown() + "\none more line\n")
+    receipt = text_check.check_stored(edited.read_bytes(), edited, stored)
+    assert (receipt["result"], receipt["source_lines_not_stored"]) == ("other_revision", 1)
+    assert "chunks_expected" not in receipt
+
+
+def test_the_site_check_counts_declared_changes_apart_and_skips_lines_longer_than_a_chunk(tmp_path, monkeypatch):
+    from mainframe_rag.tools import text_check
+
+    _worker_settings(monkeypatch)
+    long_line = " ".join(f"word{i}" for i in range(700))
+    source = f"\N{ZERO WIDTH NO-BREAK SPACE}# T\n\n## H ##\n\nkept {LRM}mark{LRM}\n\nzero\N{ZERO WIDTH SPACE}width and \N{RIGHT-TO-LEFT OVERRIDE}override\N{POP DIRECTIONAL FORMATTING}\n\n\N{ZERO WIDTH SPACE}\n\n{long_line}\n"
+    path = _write(tmp_path, "SITE-DECLARED-1.md", source)
+    receipt = text_check.check_stored(path.read_bytes(), path, _stored_points(path, tmp_path))
+    assert {k: receipt[k] for k in receipt if k.startswith("source_lines") or k == "result"} == {
+        "result": "pass", "source_lines": 6, "source_lines_stored": 1,
+        "source_lines_stored_in_declared_form": 4, "source_lines_not_stored": 0,
+        "source_lines_longer_than_a_chunk": 1,
+    }
+
+
+class _Terms:
+    """Stands in for the sparse model: one index per lower-cased word."""
+
+    def __init__(self) -> None:
+        self.words: dict[str, int] = {}
+
+    def _vector(self, text: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(indices=[self.words.setdefault(w, len(self.words)) for w in text.lower().split()])
+
+    def embed(self, texts):
+        return [self._vector(t) for t in texts]
+
+    def query_embed(self, texts):
+        return [self._vector(t) for t in texts]
+
+
+def test_the_site_check_command_reads_only_and_prints_one_receipt_line(tmp_path, monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+
+    from mainframe_rag.tools import text_check
+
+    copy, stored = _site_copy(tmp_path, monkeypatch)
+    calls: list[tuple] = []
+
+    class ReadOnly:
+        def scroll(self, collection, *, scroll_filter, limit, offset, with_vectors, with_payload):
+            calls.append((collection, scroll_filter.must[0].key, scroll_filter.must[0].match.value, with_vectors, offset))
+            page = stored[:2] if offset is None else stored[2:]
+            return [SimpleNamespace(id=pid, payload=p) for pid, p in page], (None if offset else "next")
+
+    settings = SimpleNamespace(qdrant_collection="mainframe_manuals")
+    monkeypatch.setattr(text_check, "_client_and_settings", lambda: (ReadOnly(), settings))
+    monkeypatch.setattr(text_check, "_sparse_model", lambda s: _Terms())
+    questions = _write(tmp_path, "questions.txt", "WKBKUP01 מתוך איזו ספרייה\n\nשאלה אחרת לגמרי\n")
+    receipt = text_check.run(copy, questions=questions)
+    assert (receipt["result"], receipt["collection"], receipt["chunks_stored"]) == ("pass", "mainframe_manuals", 4)
+    assert {k: receipt[k] for k in ("questions", "questions_with_no_term_in_document", "query_terms", "query_terms_in_document")} == {
+        "questions": 2, "questions_with_no_term_in_document": 1, "query_terms": 7, "query_terms_in_document": 2,
+    }
+    assert calls == [("mainframe_manuals", "doc_id", STEM, False, None), ("mainframe_manuals", "doc_id", STEM, False, "next")]
+
+    assert text_check.main(["stored", str(copy), "--questions", str(questions)]) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out) == receipt and out.count("\n") == 1
+    # Inside a pod the document comes over standard input: its name is given, no copy is made.
+    import io
+
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(copy.read_bytes())))
+    assert text_check.main(["stored", "-", "--name", f"corpus/site/{STEM}.md", "--questions", str(questions)]) == 0
+    assert json.loads(capsys.readouterr().out) == receipt
+    assert text_check.main(["stored", "-"]) == 2
+    assert capsys.readouterr().err == "text_check: refused: standard input needs --name, the file's corpus name\n"
+    stored[0][1]["text"] += " x"
+    assert text_check.main(["stored", str(copy)]) == 1
+    assert json.loads(capsys.readouterr().out)["result"] == "fail"
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "connect_fails", "message"),
+    [
+        ("SITE-X-1.pdf", b"%PDF-", False, "the file is not a text document (.md or .txt)"),
+        ("SITE-ABSENT-1.md", None, False, "the file cannot be read"),
+        ("SITE-X-1.md", b"SECRET \xff", False, "text_not_utf8: text document is not valid UTF-8; document refused"),
+        ("SITE-X-1.md", b"# T\n\nSECRET\n", True, "the collection could not be read"),
+    ],
+)
+def test_the_site_check_refuses_with_fixed_messages(tmp_path, capsys, monkeypatch, name, body, connect_fails, message):
+    from types import SimpleNamespace
+
+    from mainframe_rag.tools import text_check
+
+    path = tmp_path / name
+    if body is not None:
+        path.write_bytes(body)
+
+    class Store:
+        def scroll(self, *args, **kwargs):
+            if connect_fails:
+                raise ConnectionError("https://qdrant.internal:6333 SECRET-UPSTREAM")
+            return [], None
+
+    monkeypatch.setattr(text_check, "_client_and_settings", lambda: (Store(), SimpleNamespace(qdrant_collection="c")))
+    for command in (["stored", str(path)], *([] if connect_fails else [["plan", str(path)]])):
+        assert text_check.main(command) == 2
+        captured = capsys.readouterr()
+        assert captured.err == f"text_check: refused: {message}\n" and captured.out == ""
+
+
+def test_the_site_check_finds_a_line_the_chunker_cut_a_long_paragraph_through(tmp_path, monkeypatch):
+    """A list longer than one chunk, written without blank lines, is cut by length: a line
+    may end one chunk and begin the next. The check still finds every line."""
+    from mainframe_rag.tools import text_check
+
+    _worker_settings(monkeypatch)
+    listing = [f"{n}. {_HE[n % len(_HE)]} {_EN[n % len(_EN)]} step {n} of the long procedure {_HE[(n * 3) % len(_HE)]}" for n in range(1, 161)]
+    assert len("\n".join(listing)) > 2 * SECTION_MAX_CHARS
+    path = _write(tmp_path, "SITE-LONG-LIST-1.md", "# T\n\n## Steps\n\n" + "\n".join(listing) + "\n\nend\n")
+    stored = _stored_points(path, tmp_path)
+    assert len(stored) >= 3 and any(not body["text"].endswith(tuple(listing)) for _, body in stored)
+    receipt = text_check.check_stored(path.read_bytes(), path, stored)
+    assert (receipt["result"], receipt["source_lines"], receipt["source_lines_not_stored"]) == ("pass", 163, 0)
+    assert text_check.check_stored(path.read_bytes(), path, [stored[0], *stored[2:]])["source_lines_not_stored"] > 0
+
+
+def test_the_plan_check_reports_what_ingest_would_store_or_refuse_without_the_text(tmp_path, monkeypatch, capsys):
+    import json
+
+    from mainframe_rag.tools import text_check
+
+    monkeypatch.setenv("INGEST_MAX_TEXT_LINE_CHARS", "300")
+    good = _write(tmp_path, f"{STEM}.md", _hebrew_markdown())
+    listing = _write(tmp_path, "SITE-LISTING-2.txt", "SYS1.PROCLIB  VOL001  3390\n")
+    secret = _write(tmp_path, "SITE-LOGON-1.md", "# Logon\n\n## Batch\n\nline\n//S1 EXEC PGM=X,PARM='PASSWORD=HUNTER22'\nPASSWORD=&PW is a variable\n\napi_key: ABCDEF123456\n")
+    refused = {
+        "README.md": ("# T\n\nbody\n", "text_doc_id_refused"),
+        "SITE-SKIP-1.md": ("# T\n\n## Index\n\nbody\n", "text_heading_skipped"),
+        "SITE-LONG-1.md": ("# T\n\n" + "x" * 301 + "\n", "over_bound_text_line_chars"),
+        "SITE-EMPTY-1.md": ("\n \n", "no_text"),
+    }
+    paths = [good, listing, secret, *(_write(tmp_path, name, body) for name, (body, _) in refused.items())]
+    assert text_check.main(["plan", *map(str, paths)]) == 1
+    out = capsys.readouterr().out
+    receipts = {r["doc_id"]: r for r in map(json.loads, out.splitlines())}
+    assert len(receipts) == 7 and not any(line in out for line in (*HEBREW_LINES, TITLE, "HUNTER22", "ABCDEF123456", "PROCLIB"))
+    assert {k: receipts[STEM][k] for k in ("result", "pages", "outline_entries", "chunks", "secret_like_lines", "title_is_doc_id")} == {
+        "result": "ok", "pages": 4, "outline_entries": 4, "chunks": 4, "secret_like_lines": [], "title_is_doc_id": False,
+    }
+    assert (receipts["SITE-LISTING-2"]["result"], receipts["SITE-LISTING-2"]["title_is_doc_id"]) == ("ok", True)
+    assert (receipts["SITE-LOGON-1"]["result"], receipts["SITE-LOGON-1"]["secret_like_lines"]) == ("review_secret_like_lines", [6, 9])
+    assert {r["doc_id"]: r.get("refusal") for r in receipts.values() if r["result"] == "refused"} == {
+        Path(name).stem: code for name, (_, code) in refused.items()
+    }
+    assert text_check.main(["plan", str(good), str(listing)]) == 0
+
+
+# ------------------------------------------------------------ citations ---
+
+
+def _cites(path: Path) -> list[str]:
+    from mainframe_rag.ingest.payload import point_payload
+    from mainframe_rag.retrieve.query import format_citation
+
+    text = read_text_document(path)
+    payloads = [point_payload(text.parsed, c, "v") for c in make_chunks(text.parsed, list(text.page_texts), None)]
+    return [
+        format_citation(p["doc_id"], p["title"], p["heading_path"], p["page_label"], p["page_start"], p["page_end"])
+        for p in payloads
+    ]
+
+
+def test_a_hebrew_document_is_cited_in_the_contract_shape_and_the_cite_is_accepted(tmp_path):
+    from mainframe_rag.agent.cites import extract_body_and_citations, is_citation_shaped
+
+    cites = _cites(_write(tmp_path, f"{STEM}.md", _hebrew_markdown()))
+    assert cites == [
+        f"{STEM} {TITLE}, {H_PREP}, p. PDF 1",
+        f"{STEM} {TITLE}, {H_RUN}, p. PDF 2",
+        f"{STEM} {TITLE}, {H_RUN} > {H_CHECK}, p. PDF 3",
+        f"{STEM} {TITLE}, {H_FAIL}, p. PDF 4",
+    ]
+    for cite in cites:
+        assert is_citation_shaped(cite) and is_citation_shaped(cite, {STEM})
+    answer = "תשובה קצרה.\n\nCitations:\n" + "\n".join(f"- {cite}" for cite in cites)
+    body, found = extract_body_and_citations(answer, {STEM}, set(cites))
+    assert (body.strip(), found) == ("תשובה קצרה.", cites)
+
+
+@pytest.mark.parametrize(
+    ("title", "heading", "cite"),
+    [
+        ("גיבוי, שחזור ובדיקה", "שלבים, לפי הסדר", "SITE-CITE-1 גיבוי, שחזור ובדיקה, שלבים, לפי הסדר, p. PDF 2"),
+        ("נוהל גיבוי p. 12", "ראה pp. 3-4 בנספח", "SITE-CITE-1 נוהל גיבוי, ראה בנספח, p. PDF 2"),
+        ("נוהל לפי SA22-7592-05", "ראה GC28-1234", "SITE-CITE-1 נוהל לפי, ראה, p. PDF 2"),
+        (f"פקודת {LRM}D A,L{LRM} במסוף", f"שלב {RLM}1{RLM}", "SITE-CITE-1 פקודת D A,L במסוף, שלב 1, p. PDF 2"),
+    ],
+    ids=["commas", "page-marks", "form-numbers", "direction-marks"],
+)
+def test_a_title_or_heading_the_cite_cannot_carry_is_cleaned_at_serving_as_for_a_pdf(tmp_path, title, heading, cite):
+    """Stored title and heading are the author's words. The serving rule that bounds a
+    PDF's metadata gives one line, one document id and one page designation here too."""
+    from mainframe_rag.agent.cites import is_citation_shaped
+
+    path = _write(tmp_path, "SITE-CITE-1.md", f"# {title}\n\nintro\n\n## {heading}\n\nbody\n")
+    text = read_text_document(path)
+    assert (text.parsed.title, text.parsed.toc) == (title, ((2, heading, 2),))
+    assert "\n".join(text.page_texts) == f"{title}\n\nintro\n\n{heading}\n\nbody"
+    cites = _cites(path)
+    assert cites[1] == cite and all(is_citation_shaped(c) for c in cites)
