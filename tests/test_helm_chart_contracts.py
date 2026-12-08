@@ -1388,7 +1388,7 @@ OWUI_ENV_NAMES = {
     "JWT_EXPIRES_IN", "OAUTH_ADMIN_ROLES", "OAUTH_ALLOWED_ROLES", "OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET",
     "OAUTH_EMAIL_CLAIM", "OAUTH_GROUP_CLAIM", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL", "OAUTH_ROLES_CLAIM",
     "OAUTH_SCOPES", "OAUTH_USERNAME_CLAIM", "OFFLINE_MODE", "OLLAMA_BASE_URL", "OPENID_PROVIDER_URL",
-    "OPENID_REDIRECT_URI", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
+    "OPENID_REDIRECT_URI", "ORT_DISABLE_TELEMETRY", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
     "RAG_RERANKING_MODEL_AUTO_UPDATE", "RAG_RERANKING_MODEL_TRUST_REMOTE_CODE", "SCARF_NO_ANALYTICS",
     "SESSION_EXPIRES_IN",
     "TASK_MODEL", "USER_PERMISSIONS_CHAT_CALL", "USER_PERMISSIONS_CHAT_FILE_UPLOAD",
@@ -1604,6 +1604,8 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     plain = {k: v["value"] for k, v in env.items() if "value" in v}
     for key, value in {
         "OFFLINE_MODE": "true", "ENABLE_PERSISTENT_CONFIG": "false", "UVICORN_WORKERS": "1",
+        # onnxruntime's usage-telemetry opt-out, whether or not the image's copy loads.
+        "ORT_DISABLE_TELEMETRY": "1",
         "ENABLE_OPENAI_API": "false", "ENABLE_OLLAMA_API": "false",
         # Without an explicit loopback base URL v0.13.4 probes
         # host.docker.internal:11434/12434 on first start.

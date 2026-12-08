@@ -2193,7 +2193,10 @@ in the trial records), and every pin import re-runs the ADR-0007 conditions
 (ADR-0008 item 2). The environment variable
 names, uvicorn TLS arguments, Functions API used by the Pipe installer and chat table layout
 used by the purge are those of the pinned v0.13.4 build (re-read for that pin; the tables the purge
-reads did not change from v0.12.3).
+reads did not change from v0.12.3). The `openwebui` container also sets `ORT_DISABLE_TELEMETRY=1`,
+unconditionally: it is onnxruntime's opt-out from usage telemetry, set because the image carries its
+own Python packages and whether its onnxruntime loads, and at which version, has not been inspected
+(the init container and the purge sidecar on that image run repository scripts that import neither).
 
 **Enabling it at a site (default).** A site that does nothing gets Open WebUI, so the deploy
 refuses until the site supplies every required input. Both layers refuse before any cluster change:
