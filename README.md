@@ -27,7 +27,7 @@ Models (reasoning, dense embed, reranker) are served by the **platform team's in
 | `src/mainframe_rag/ops/` | Read-only operations CLI (`mainframe-rag-ops health, search, answer`; HTTP consumer of `/healthz`, `/v1/search`, `/v1/answer` only; contract: `docs/agent.md` Operations CLI) |
 | `src/mainframe_rag/serve/` | Local vLLM VRAM budget profiles (`LOCAL_RT_8GB`, …) + `resolve` CLI (`python -m mainframe_rag.serve resolve …`) |
 | `scripts/` | Benchmark suite, golden set eval, report renderer, query demo, gateway readiness probe (`probe_gateway.py`), air-gap ops |
-| `images/` | UBI Containerfiles (non-root, wheelhouse + BM25 weights baked in) |
+| `images/` | UBI Containerfiles (non-root, locked wheels installed, BM25 weights baked in) |
 | `tests/` | Unit, hygiene, regression gates, and Docker simulation integration tests |
 
 ---

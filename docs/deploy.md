@@ -1616,7 +1616,9 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   weights baked to `/opt/bm25`; `mock_vllm.py` is excluded via
   `.dockerignore` so the CI mock never ships; images run as UID 1000
   (non-root), agent serving uvicorn on 8080, ingest entrypointing
-  `run_ingest`.
+  `run_ingest`. Amendment 2026-12-08 (maintainer's decision): builds use
+  `--no-index` from the wheelhouse mounted for the install step only; the
+  image holds no copy of it.
 - `qdrant-client` in the lockfile must track the 1.19 server and chart.
   `sh scripts/tools/run-task.sh artifacts:chart-fetch` pulls latest unpinned — a drift risk if re-run without
   a `--version` pin; the committed tgz is the contract.
@@ -1624,7 +1626,9 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   air-gap cut: a `requirements.lock.txt` bump (e.g. `jinja2` +
   `python-multipart` for ADR-0004) means `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25` plus
   a connected image rebuild/push and a fresh pack. The air-gap images
-  install only from the baked wheelhouse (`--no-index`).
+  install only from the baked wheelhouse (`--no-index`). Amendment 2026-12-08
+  (maintainer's decision): the air-gap images install only from the wheelhouse
+  mounted for the install step (`--no-index`); the image holds no copy of it.
 - The oauth-proxy digest is recorded in `images.txt`. Connected packaging
   requires `skopeo login registry.redhat.io`; GitHub's `airgap-package` job
   requires `REDHAT_REGISTRY_USER` and `REDHAT_REGISTRY_PASSWORD` secrets
@@ -1829,6 +1833,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
+| `kind-gap-rehearsal` | Not gating until its first green run on `main`; a green run on the commit a release is cut from is required before a gap release that replaces a layer is promoted. Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, OAuth, Routes, node pulls and egress are verified on the site |
 
 <a id="kind-rerank-lane"></a>

@@ -479,3 +479,177 @@ def test_cli_plans_and_writes_under_python_dash_i(tmp_path: Path, repo: tuple[Pa
     assert "layer 3 replaced" in proc.stdout and out.is_file()
     again = subprocess.run([*args, "--out", str(out)], capture_output=True, text=True, check=False, env=GIT_ENV)
     assert again.returncode == 1 and again.stderr.startswith("STOP:")
+
+
+# --- the Kind rehearsal lane's factory differential (scripts/ci/gap_rehearsal_checks.py) -----
+# The lane compares the layer-replaced archive with the factory's build of the same commit,
+# read by its own reader; here the factory build is the hand-written oracle's image.
+
+
+def _replaced_and_factory(tmp_path: Path, repo: tuple[Path, str]) -> tuple[Path, Path, str]:
+    """(the layer-replaced archive of a src/ change, the factory image of that commit, the commit)."""
+    root, base = repo
+    archive = _base_archive(tmp_path, root, base)
+    target = _commit(root, {"src/pkg/mod.py": (0o644, b"X = 2\n"), "src/pkg/new.py": (0o644, b"NEW = 1\n")})
+    plan = _plan(archive, root, base, target)
+    assert plan is not None
+    replaced = tmp_path / "replaced.tar"
+    il.write_archive(archive, plan, replaced)
+    return replaced, _base_archive(tmp_path, root, target, name="factory.tar"), target
+
+
+def test_differential_holds_a_replaced_image_equal_to_the_factory_build_of_its_commit(
+    tmp_path: Path, repo: tuple[Path, str]
+) -> None:
+    checks = gi.rehearsal_checks()
+    replaced, factory, _ = _replaced_and_factory(tmp_path, repo)
+    # Not the same bytes: the replaced layer is uncompressed with commit-time entries, the
+    # factory's is gzip with build-time entries. Equal is about what a container sees.
+    assert gi.read_image(replaced)[0]["layers"][2] != gi.read_image(factory)[0]["layers"][2]
+    expect = {"app/src/pkg/mod.py": hashlib.sha256(b"X = 2\n").hexdigest()}
+
+    result = checks.compare_images(replaced, factory, expect)
+
+    assert result.differences == [] and result.to_dict()["equal"] is True
+    assert [(layer["index"], layer["tree_layer"]) for layer in result.layers] == [
+        (0, False), (1, False), (2, True), (3, True), (4, False), (5, False)]
+    assert result.layers[2]["entries_replaced"] == result.layers[2]["entries_factory"] == len(EXPECTED_SRC_NAMES) + 1
+    out = tmp_path / "differential.json"
+    cli = [sys.executable, "-I", str(REPO / "scripts/ci/gap_rehearsal_checks.py"), "diff-images",
+           "--replaced", str(replaced), "--factory", str(factory), "--out", str(out)]
+    proc = subprocess.run([*cli, "--expect-file", f"app/src/pkg/mod.py={expect['app/src/pkg/mod.py']}"],
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0 and proc.stdout.startswith("differential: equal over 6 layers"), proc.stderr
+    assert json.loads(out.read_text())["equal"] is True
+
+    # The archive must hold the tagged commit's file, not only agree with the other build.
+    stale = subprocess.run([*cli, "--expect-file", f"app/src/pkg/mod.py={hashlib.sha256(b'X = 1' + b'\n').hexdigest()}",
+                            "--expect-file", "app/src/pkg/absent.py=" + "0" * 64],
+                           capture_output=True, text=True, check=False)
+    assert stale.returncode == 1 and json.loads(out.read_text())["equal"] is False
+    assert "app/src/pkg/mod.py: not the tagged commit's content" in stale.stderr
+    assert "app/src/pkg/absent.py: missing from the layer-replaced image" in stale.stderr
+    assert "X = " not in stale.stderr + stale.stdout
+
+
+def test_differential_names_every_difference_from_the_factory_build(
+    tmp_path: Path, repo: tuple[Path, str]
+) -> None:
+    checks = gi.rehearsal_checks()
+    root, base = repo
+    replaced, _, target = _replaced_and_factory(tmp_path, repo)
+    mode_only = _commit(root, {"src/pkg/run.sh": (0o644, BASE_TREE["src/pkg/run.sh"][1])})
+    cases: dict[str, tuple[str, dict, list[str]]] = {
+        "another-tree": (base, {}, ["layer 2: app/src/pkg/mod.py: sha256 differ",
+                                    "layer 2: app/src/pkg/new.py: only in the layer-replaced image"]),
+        "another-mode": (mode_only, {}, ["layer 2: app/src/pkg/run.sh: mode differ"]),
+        "another-file": (target, {"run_extra": [("etc/extra.conf", b"x")]},
+                         ["layer 4: etc/extra.conf: only in the factory image"]),
+        "another-config": (target, {"workdir": "/work"}, ["config: config differs", "config: history differs"]),
+    }
+    for name, (commit, build, expected) in cases.items():
+        other = _base_archive(tmp_path, root, commit, name=f"{name}.tar", **build)
+        result = checks.compare_images(replaced, other, {})
+        assert result.differences == expected, name
+        assert result.to_dict()["equal"] is False, name
+
+
+def _pyc(code: bytes, *, source_time: int = 1, flags: int = 0, source_size: int = 5) -> bytes:
+    """A .pyc as CPython writes it: magic, flags, then source time and size (or, for a
+    hash-validated file, the source hash in those eight bytes), then the code."""
+    return (b"\x2b\x0e\r\n" + flags.to_bytes(4, "little") + source_time.to_bytes(4, "little")
+            + source_size.to_bytes(4, "little") + code)
+
+
+def test_differential_leaves_out_only_the_source_time_of_bytecode_outside_the_tree_layers(
+    tmp_path: Path, repo: tuple[Path, str]
+) -> None:
+    checks = gi.rehearsal_checks()
+    root, base = repo
+    pyc = "opt/lib/__pycache__/dep.cpython-314.pyc"
+
+    def extra(compiled: bytes, note: bytes = b"same\n") -> list[tuple[str, bytes | None]]:
+        return [("opt", None), ("opt/lib", None), ("opt/lib/__pycache__", None), (pyc, compiled),
+                ("opt/lib/dep.py", note)]
+
+    archive = _base_archive(tmp_path, root, base, run_extra=extra(_pyc(b"code")))
+    target = _commit(root, {"src/pkg/mod.py": (0o644, b"X = 2\n")})
+    plan = _plan(archive, root, base, target)
+    assert plan is not None
+    replaced = tmp_path / "replaced.tar"
+    il.write_archive(archive, plan, replaced)
+
+    def against(name: str, compiled: bytes, note: bytes = b"same\n"):
+        return checks.compare_images(
+            replaced, _base_archive(tmp_path, root, target, name=name, run_extra=extra(compiled, note)), {})
+
+    # Two runs of one install step record different source times in otherwise equal bytecode.
+    same = against("f1.tar", _pyc(b"code", source_time=2))
+    assert same.differences == [] and same.bytecode_excepted == 1
+    assert same.layers[4]["bytecode_equal_apart_from_source_time"] == 1
+    assert same.to_dict()["bytecode_equal_apart_from_source_time"] == 1
+    assert against("f0.tar", _pyc(b"code")).bytecode_excepted == 0  # identical needs no exception
+
+    # Compiled code, any other header field, a hash-validated file and a file too short to have
+    # a header are compared whole; so is every other file.
+    for name, compiled in (
+        ("code.tar", _pyc(b"edoc", source_time=2)),
+        ("size.tar", _pyc(b"code", source_time=2, source_size=6)),
+        ("magic.tar", b"\x2c" + _pyc(b"code", source_time=2)[1:]),
+        ("hashed.tar", _pyc(b"code", source_time=2, flags=1)),
+    ):
+        assert against(name, compiled).differences == [f"layer 4: {pyc}: sha256 differ"], name
+    hashed = _base_archive(tmp_path, root, base, name="hashed-base.tar", run_extra=extra(_pyc(b"code", flags=1)))
+    hashed_plan = _plan(hashed, root, base, target)
+    assert hashed_plan is not None
+    il.write_archive(hashed, hashed_plan, tmp_path / "hashed-replaced.tar")
+    other = checks.compare_images(
+        tmp_path / "hashed-replaced.tar",
+        _base_archive(tmp_path, root, target, name="hashed-2.tar", run_extra=extra(_pyc(b"code", source_time=2, flags=1))),
+        {})
+    assert other.differences == [f"layer 4: {pyc}: sha256 differ"]
+    assert against("long.tar", _pyc(b"longer", source_time=2)).differences == [f"layer 4: {pyc}: size, sha256 differ"]
+    assert against("source.tar", _pyc(b"code"), b"diff\n").differences == ["layer 4: opt/lib/dep.py: sha256 differ"]
+    assert checks.timestamp_bytecode_hash(b"\x2b\x0e\r\n" + bytes(11)) == ""
+
+    # Inside a tree layer there is no exception (the build context excludes bytecode).
+    entry = ("0", 0o644, 0, 0, "", "", 4, "", (0, 0), ())
+    out = checks.Differential()
+    checks.compare_layer(2, True, {"app/src/__pycache__/m.pyc": (*entry, "a" * 64, "c" * 64)},
+                         {"app/src/__pycache__/m.pyc": (*entry, "b" * 64, "c" * 64)}, out)
+    assert out.differences == ["layer 2: app/src/__pycache__/m.pyc: sha256 differ"] and out.bytecode_excepted == 0
+
+
+def test_differential_refuses_to_compare_an_image_whose_src_layer_was_not_replaced(
+    tmp_path: Path, repo: tuple[Path, str]
+) -> None:
+    checks = gi.rehearsal_checks()
+    root, base = repo
+    archive = _base_archive(tmp_path, root, base)
+    with pytest.raises(checks.CheckFailed, match="its src/ layer was not replaced"):
+        checks.compare_images(archive, _base_archive(tmp_path, root, base, name="again.tar"), {})
+    with pytest.raises(checks.CheckFailed, match="nothing to tamper with"):
+        checks.tamper_layer(archive, tmp_path / "tampered.tar")
+
+
+def test_tampered_replaced_layer_is_the_only_defect_and_the_release_tool_refuses_it(
+    tmp_path: Path, repo: tuple[Path, str]
+) -> None:
+    """The lane's control changes one content byte of the replaced layer. A copy without the
+    change passes the release tool's archive check, so the refusal is the digest's."""
+    checks = gi.rehearsal_checks()
+    replaced, _, _ = _replaced_and_factory(tmp_path, repo)
+    manifest_digest = release.verify_oci_archive_consistency(replaced)[0]
+    src_digest = gi.read_image(replaced)[0]["layers"][2]["digest"]
+
+    plain = tmp_path / "plain-copy.tar"
+    assert checks.tamper_layer(replaced, plain, flip=False) == src_digest
+    assert release.verify_oci_archive_consistency(plain)[0] == manifest_digest
+
+    tampered = tmp_path / "tampered.tar"
+    assert checks.tamper_layer(replaced, tampered) == src_digest
+    assert checks.mismatched_blobs(tampered) == [src_digest] and checks.mismatched_blobs(replaced) == []
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_oci_archive_consistency(tampered)
+    assert checks.LAYER_DIGEST_REFUSAL in str(refused.value)
+    assert str(refused.value) == f"STOP: OCI image archive {tampered.name} failed structural or digest verification"

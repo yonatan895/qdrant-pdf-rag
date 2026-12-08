@@ -1171,6 +1171,35 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
         check_containerfile_bases(root)
 
 
+@pytest.mark.parametrize("recipe", ["images/Containerfile.agent", "images/Containerfile.ingest"])
+def test_app_images_read_the_wheelhouse_in_one_build_step_that_an_empty_one_fails(recipe, tmp_path):
+    """The wheels are mounted for the verify-and-install step and never copied, and that step's
+    first command refuses an empty mount, so a build that installs nothing cannot succeed."""
+    repo = Path(__file__).resolve().parents[1]
+    steps = [line for line in (repo / recipe).read_text().replace("\\\n", " ").splitlines()
+             if "wheelhouse" in line and not line.startswith("#")]
+    assert len(steps) == 1
+    mount, _, chain = steps[0].removeprefix("RUN ").partition(" ")
+    assert mount == "--mount=type=bind,from=wheelhouse,target=/wheelhouse"
+    assert [" ".join(command.split()) for command in chain.split("&&")] == [
+        ("python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks wheelhouse --profile runtime"
+         " --directory /wheelhouse"),
+        ("PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated install --no-index --no-cache-dir"
+         " --only-binary=:all: --require-hashes --find-links /wheelhouse -r /opt/rag-locks/requirements.lock.txt"),
+        "python3 -m pip check",
+        ("python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks installed --profile runtime --image"
+         " --output /opt/rag-locks/installed-inventory.json"),
+        "rm -rf /root/.cache",
+    ]
+    # The image's lock layout is the repository's, so the first command runs here as written.
+    here = {"python3": sys.executable, "/opt/rag-tools/dependency_lock.py": str(repo / "scripts/dependency_lock.py"),
+            "/opt/rag-locks": str(repo), "/wheelhouse": str(tmp_path)}
+    refused = subprocess.run([here.get(word, word) for word in chain.split("&&")[0].split()],
+                             capture_output=True, text=True, timeout=60, check=False)
+    assert (refused.returncode, refused.stdout) == (2, "")
+    assert refused.stderr == "dependency-lock: wheelhouse has missing or unselected distributions\n"
+
+
 # dev:setup alone accepts a wheelhouse that also holds unselected wheels.
 EXTRA_WHEEL = 'stale-0.9-py3-none-any.whl'
 
