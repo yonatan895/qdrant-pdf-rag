@@ -389,7 +389,8 @@ def check_restored(later: list[str], after: list[str]) -> Verdict:
 
 RATING_ACTION = "mainframe_rag_rating"  # provision_pipe.py ACTION_ID (with ratings on)
 TEAM_TOOL_ID = "server:mcp:splunk"  # the chart's TOOL_SERVER_CONNECTIONS entry (info.id splunk)
-TEAM_MODEL_PREFIX = "team."  # OPENAI_API_CONFIGS prefix_id
+TEAM_MODEL_PREFIX = "team."  # OPENAI_API_CONFIGS prefix_id with one gateway on; several render team-<gateway>.
+TOOL_SERVER_PREFIX = "server:mcp:"  # every chart tool-server entry (TOOL_SERVER_CONNECTIONS, type mcp)
 
 
 def check_gateway_start(log_text: str, ready: bool, templates: int) -> Verdict:
@@ -458,6 +459,18 @@ def check_t4_models(team_user_models: list[dict], docs_user_models: list[dict], 
           and _tool_ids(team_entry) == [TEAM_TOOL_ID] and not docs_with_tools)
     return _v("t4-models", ok, team_user_models=team_ids, docs_user_models=docs_ids,
               team_model_tools=_tool_ids(team_entry), docs_models_with_tools=docs_with_tools)
+
+
+def check_team_models_one_tool_set(admin_models: list[dict], team_models: list[str]) -> Verdict:
+    """One Team model per tool set (ADR-0010 TD1, ADR-0011 D4; docs/deploy.md step 9) in an admin's
+    /api/models, which lists every model: each expected Team model is there, and no model at all
+    carries more than one tool server. This reads what the admin step stored, the tools a chat
+    starts with; v0.13.4 takes a chat's tool ids from the request, so it is not a lock."""
+    several = sorted(str(m.get("id")) for m in admin_models
+                     if len({t for t in _tool_ids(m) if str(t).startswith(TOOL_SERVER_PREFIX)}) > 1)
+    missing = sorted(set(team_models) - set(_ids(admin_models)))
+    return _v("team-model-one-tool-set", bool(team_models) and not missing and not several,
+              models_with_several_tool_servers=several, team_models_missing=missing)
 
 
 def check_t4_tools(team_status: int, team_tools: list[dict], docs_status: int, docs_tools: list[dict]) -> Verdict:

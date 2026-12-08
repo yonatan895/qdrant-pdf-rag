@@ -1226,6 +1226,36 @@ def test_t4_the_team_model_and_its_tool_reach_the_team_user_only_and_docs_models
     assert not checks.check_t4_models(team, docs_tool, TEAM_MODEL, DOCS).ok  # a Docs model with a tool
 
 
+def test_no_model_carries_more_than_one_tool_server():
+    """One Team model per tool set (ADR-0010 TD1, ADR-0011 D4): a model with both tool servers
+    attached fails with a fixed line, whichever model it is."""
+    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
+    docs = [_model(m) for m in DOCS]
+    one = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk"])]
+    assert checks.check_team_models_one_tool_set(one, [TEAM_MODEL]).as_json() == {
+        "check": "team-model-one-tool-set", "ok": True, "models_with_several_tool_servers": [],
+        "team_models_missing": []}
+    each = [*docs, _model(splunk, ["server:mcp:splunk"]), _model(gitlab, ["server:mcp:gitlab"])]
+    assert checks.check_team_models_one_tool_set(each, [splunk, gitlab]).ok
+    both = ["server:mcp:splunk", "server:mcp:gitlab"]
+    shared = checks.check_team_models_one_tool_set([*docs, _model(TEAM_MODEL, both)], [TEAM_MODEL])
+    assert json.dumps(shared.as_json(), sort_keys=True) == (
+        '{"check": "team-model-one-tool-set", "models_with_several_tool_servers": ["team.mock-reasoning"], '
+        '"ok": false, "team_models_missing": []}')
+    # One of two Team models holding both, with the other correct, fails too; so does a Docs model.
+    assert not checks.check_team_models_one_tool_set(
+        [*docs, _model(splunk, both), _model(gitlab, ["server:mcp:gitlab"])], [splunk, gitlab]).ok
+    assert not checks.check_team_models_one_tool_set([_model(DOCS[0], both), *one[1:]], [TEAM_MODEL]).ok
+    # A listing without an expected Team model, or with none expected, proves nothing.
+    assert checks.check_team_models_one_tool_set(docs, [TEAM_MODEL]).as_json()["team_models_missing"] == [TEAM_MODEL]
+    assert not checks.check_team_models_one_tool_set(each, [splunk, gitlab, TEAM_MODEL]).ok
+    assert not checks.check_team_models_one_tool_set(one, []).ok
+    assert not checks.check_team_models_one_tool_set([], [TEAM_MODEL]).ok
+    # The same tool server twice, or a tool that is not a tool server, is still one tool set.
+    assert checks.check_team_models_one_tool_set(
+        [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:splunk", "workspace-tool"])], [TEAM_MODEL]).ok
+
+
 def test_t4_the_tool_server_is_listed_for_the_team_group_only():
     tool = [{"id": "server:mcp:splunk"}]
     assert checks.check_t4_tools(200, tool, 200, []).ok

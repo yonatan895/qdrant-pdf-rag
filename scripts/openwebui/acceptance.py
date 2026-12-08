@@ -478,6 +478,8 @@ class Acceptance:
         self.add(self.team_model_row(team_model, group_id))
         self.add(checks.check_t4_models(self.models("team-user"), self.models("docs-user"), team_model,
                                         sorted(m for m, _name in client.DOCS_MODELS)))
+        # One Team model per tool set, over every model the admin lists (one gateway here, so one model).
+        self.add(checks.check_team_models_one_tool_set(self.models(client.ADMIN), [team_model]))
         team_status, team_tools = self.s.api("team-user", "GET", "/api/v1/tools/")
         docs_status, docs_tools = self.s.api("docs-user", "GET", "/api/v1/tools/")
         self.add(checks.check_t4_tools(team_status, team_tools if isinstance(team_tools, list) else [],
