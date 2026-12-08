@@ -389,15 +389,6 @@ HASHES_THE_FILE = (
 )
 
 
-# The packed pin lookups keep their own reading for now: their lines sit in a region that other
-# branches rewrite, so they move in a change of their own.
-PIN_LOOKUPS = (
-    '''_packed_ref=$(awk -F': ' '$1 == "oauth_proxy" {print $2}' "$MANIFEST")''',
-    '''_packed_ref=$(awk -F': ' '$1 == "openwebui" {print $2}' "$MANIFEST")''',
-    '''_packed_proxy=$(awk -F': ' '$1 == "openwebui_proxy" {print $2}' "$MANIFEST")''',
-)
-
-
 def _commands(script):
     """A script's command lines: here-documents and comments dropped, and a line break inside
     quotes or after a backslash kept inside its command."""
@@ -425,7 +416,7 @@ def _text_tool_reads(script):
     """The commands that run awk, sed or grep and name a release file."""
     return [command for command in _commands(script)
             if TEXT_TOOL.search(command) and re.search(r"MANIFEST|SHA256SUMS", command)
-            and command not in HASHES_THE_FILE + PIN_LOOKUPS]
+            and command not in HASHES_THE_FILE]
 
 
 @pytest.mark.parametrize("reading", [

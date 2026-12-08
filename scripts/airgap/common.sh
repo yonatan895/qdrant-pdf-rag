@@ -1299,7 +1299,7 @@ require_oauth_pin() {
         *) die "images.txt oauth-proxy pin ($_oauth_src) does not match the chart's images.oauthProxy repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "oauth_proxy" {print $2}' "$MANIFEST")
+        _packed_ref=$(release_fact fact "$MANIFEST" oauth_proxy) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "packed MANIFEST has no oauth_proxy entry: the bundle was packed without the oauth-proxy image; record the pin and repack before AGENT_ROUTE=true"
         [ "$_packed_ref" = "$(pin_from_images_txt oauth-proxy)" ] || die "packed MANIFEST oauth_proxy pin differs from images.txt: wrong bundle for this checkout"
     fi
@@ -1326,7 +1326,7 @@ require_openwebui_pin() {
         *) die "OPENWEBUI_ENABLED=true needs the images.txt Open WebUI pin ($_owui_src) to match the chart's images.openwebui repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "openwebui" {print $2}' "$MANIFEST")
+        _packed_ref=$(release_fact fact "$MANIFEST" openwebui) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "OPENWEBUI_ENABLED=true needs an openwebui entry in the packed MANIFEST: the bundle was packed without the Open WebUI image; record the pin and repack"
         [ "$_packed_ref" = "$(pin_from_images_txt qdrant-pdf-rag-openwebui)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui pin to equal images.txt: wrong bundle for this checkout"
     fi
@@ -1341,7 +1341,7 @@ require_openwebui_pin() {
         *) die "OPENWEBUI_ENABLED=true needs the images.txt allow-list proxy pin ($_proxy_src) to match the chart's images.openwebuiProxy repository/tag ($_proxy_repo:$_proxy_tag); change both together" ;;
     esac
     if [ -n "${MANIFEST:-}" ]; then
-        _packed_proxy=$(awk -F': ' '$1 == "openwebui_proxy" {print $2}' "$MANIFEST")
+        _packed_proxy=$(release_fact fact "$MANIFEST" openwebui_proxy) || _packed_proxy=""
         [ -n "$_packed_proxy" ] || die "OPENWEBUI_ENABLED=true needs an openwebui_proxy entry in the packed MANIFEST: the bundle was packed without the allow-list proxy image; repack"
         [ "$_packed_proxy" = "$(pin_from_images_txt nginx-unprivileged)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui_proxy pin to equal images.txt: wrong bundle for this checkout"
     fi
