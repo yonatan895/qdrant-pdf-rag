@@ -3030,6 +3030,78 @@ def test_tool_research_stream_at_a_ceiling_states_the_steps_made_and_no_other(
             stated[:_nth(stated, "planning", number)].count("read"))
 
 
+@pytest.mark.parametrize(("cap", "mode", "expand"), [
+    (25, "tool_research", False), (40, "tool_research", False), (40, "tool_research", True),
+    (25, "research_mode", False), (40, "research_mode", False),
+])
+def test_an_excerpt_a_follow_up_search_put_in_the_prompt_keeps_its_evidence_text(
+    searching, monkeypatch, cap, mode, expand,
+):
+    """The response's supplied evidence is sized from the hits offered to packing whenever a
+    stage that appends hits is on: neighbour expansion, research mode or tool research, one
+    rule for the three. With 4,000-character excerpts and the packed cap above its default,
+    every excerpt the turn's searches put in the answer prompt keeps its whole text in
+    `supplied_evidence`, with expansion off as well: none is listed with empty text while
+    `evidence_omitted` is 0. Only the mode under test is on. The whole grid of caps, stages
+    and windows is in tests/test_prompt_packing_units.py."""
+    from mainframe_rag.agent import answer_expand, answer_research
+    from mainframe_rag.retrieve.query import NeighbourHit
+
+    _ask(searching, "What is IEA500I?", True)
+    first_query = searching.mock_search.calls[-1]["query"]
+    def long_hit(name: str, index: int, doc_id: str) -> SearchHit:
+        hit = _long_hit(name, index, doc_id)  # one sentence a line, as manual text is laid out
+        return hit.model_copy(update={"text": hit.text.replace(". ", ".\n")})
+
+    first = [long_hit("FIRSTROUND", index, "SA22-0000-00") for index in range(16)]
+    added = [long_hit("FOLLOWUP", index, "SA22-0000-01") for index in range(cap - 16)]
+    half = (len(added) + 1) // 2
+    near = [NeighbourHit(**long_hit("NEIGHBOUR", index, "SA22-0000-02").model_dump(),
+                         neighbour_of=first[0].chunk_id) for index in range(4 if expand else 0)]
+    searching.mock_search.by_query[first_query] = first
+    searching.mock_search.by_query["follow-up query 1"] = [first[0], *added[:half]]
+    searching.mock_search.by_query["follow-up query 2"] = [first[1], *added[half:]]
+
+    async def expand_hits(reader, settings, hits, **scope):
+        return [*hits, *near], answer_expand.ExpandOutcome("expanded", added=len(near), expanded=1)
+
+    monkeypatch.setattr(answer_expand, "expand_hits", expand_hits)
+    tool_mode = mode == "tool_research"
+    for name, value in {"research_max_packed_excerpts": cap, "answer_expand_enabled": expand,
+                        "tool_research_enabled": tool_mode, "research_mode_enabled": not tool_mode,
+                        "request_deadline_s": 270.0}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    if tool_mode:
+        searching.plan(_search_ask("follow-up query 1"), _search_ask("follow-up query 2"),
+                       '{"done": true}')
+    else:
+        monkeypatch.setattr(app_mod, "tool_catalogue", ())
+        rounds = ['{"query": "follow-up query 1"}', '{"query": "follow-up query 2"}']
+        answering = searching.fake_llm.chat
+
+        def chat(messages, **kwargs):
+            if messages[0].content == answer_research.PLAN_SYSTEM_PROMPT:
+                return ChatResult(content=rounds.pop(0), finish_reason="stop")
+            return answering(messages, **kwargs)
+
+        monkeypatch.setattr(searching.fake_llm, "chat", chat)
+    _text, final = _ask(searching, "What is IEA500I?", True, **{mode: True})
+    offered = {hit.chunk_id: hit for hit in (*first, *near, *added)}
+    assert sorted(hit["chunk_id"] for hit in final["hits"]) == sorted(offered)
+    by_index = {index: offered[hit["chunk_id"]] for index, hit in enumerate(final["hits"], start=1)}
+    supplied = final["supplied_evidence"]
+    prompt = _final_prompt(searching, True)[-1].content
+    in_prompt = [index for index, hit in by_index.items() if hit.text[:13] in prompt]
+    assert [entry["index"] for entry in supplied] == in_prompt
+    assert len(supplied) + final["evidence_omitted"] == len(offered)
+    for entry in supplied:
+        source = by_index[entry["index"]].text.strip()
+        assert entry["text"] and not entry["text_clipped"], entry["index"]
+        assert entry["text"] == source[entry["start_char"]:entry["end_char"]]
+        assert entry["text"] in prompt
+    assert final["evidence_omitted"] == 0 and len(supplied) == len(offered) == cap + len(near)
+
+
 def test_tool_research_neighbours_from_expansion_take_no_room_from_the_searches(
     searching, monkeypatch,
 ):

@@ -1697,9 +1697,13 @@ recorded chunk span, not finer attribution. `chunk_id` is not exposed.
 Bounds: `text` is clipped at 8000 chars per entry and at
 `max(48000, 6000 x answer_hit_limit)` chars in total (48000 up to 8 hits,
 96000 at 16; with
-[neighbour expansion](#neighbour-expansion) or
-[research mode](#research-mode) on, the count is the number of
-hits offered to packing when that is larger) (`text_clipped: true`;
+[neighbour expansion](#neighbour-expansion),
+[research mode](#research-mode) or
+[tool-directed research](#tool-directed-research) on, the count is the number of
+hits offered to packing when that is larger: one rule for every stage that
+appends hits, so the hits a follow-up search added under any
+`research_max_packed_excerpts` keep their text with expansion off as well)
+(`text_clipped: true`;
 the text is then a prefix of the shipped slice); the rest is bounded by the
 prompt window. Every supplied entry is listed, and an entry past the total
 keeps its metadata with empty `text` (the Open WebUI Pipe then shows an empty
