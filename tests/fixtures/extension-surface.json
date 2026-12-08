@@ -223,6 +223,7 @@
       "airgap:load",
       "airgap:pack",
       "airgap:pipeline",
+      "airgap:prove",
       "airgap:retire-legacy",
       "airgap:smoke",
       "airgap:validate",

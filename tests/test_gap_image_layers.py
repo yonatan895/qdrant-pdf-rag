@@ -201,6 +201,16 @@ def test_tree_entries_follow_walk_order_and_ignore_rules(repo: tuple[Path, str])
     assert {e.name: oct(e.mode) for e in src if e.kind == "file"}["app/src/pkg/run.sh"] == "0o755"
 
 
+def test_code_tree_entries_are_both_selections_by_the_commits_own_dockerignore(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    entries = il.code_tree_entries(root, base)
+    assert [e.name for e in entries] == EXPECTED_SRC_NAMES[1:] + EXPECTED_SCRIPTS_NAMES[1:]
+    assert {e.name: (e.kind, e.mode) for e in entries}["app/src/pkg/run.sh"] == ("file", 0o755)
+    narrower = _commit(root, {".dockerignore": (0o644, (DOCKERIGNORE + "scripts/tool.py\n").encode())})
+    assert [e.name for e in il.code_tree_entries(root, narrower)] == [
+        name for name in EXPECTED_SRC_NAMES[1:] + EXPECTED_SCRIPTS_NAMES[1:] if name != "app/scripts/tool.py"]
+
+
 # --- class A, self-check, replacement ------------------------------------------------------
 
 

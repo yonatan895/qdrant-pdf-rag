@@ -281,6 +281,21 @@ tasks:
         done;
         sh scripts/airgap/smoke.sh
 
+  prove:
+    desc: Prove, read-only, that the applied release is the release serving
+    summary: |
+      `sh scripts/airgap/prove.sh`: the registry and running image digests, the
+      served code against the signed commit, the gateway probe and the smoke, in
+      that order. Changes nothing; ends with PROVED and the receipt, or with
+      NOT PROVED and the check it stopped at.
+    env: *operator_env
+    cmds:
+      - >-
+        for _k in $TASK_OP_KEYS; do
+          eval "export ${_k}=\"\${TASK_${_k}:-}\"";
+        done;
+        sh scripts/airgap/prove.sh
+
   validate:
     desc: Validate bundle, workspace and configuration without mutating
     summary: |

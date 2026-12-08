@@ -28,7 +28,7 @@ select_qdrant_chart() {
     [ "$_chart_count" -eq 1 ] || die "exactly one vendored Qdrant chart is required (charts/qdrant-*.tgz); found $_chart_count"
     # A packed MANIFEST binds the chart bytes (skipped in dry-run, which mutates nothing).
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-        _chart_packed=$(awk '/^chart_sha256: /{print $2}' "$MANIFEST")
+        _chart_packed=$(release_fact fact "$MANIFEST" chart_sha256) || _chart_packed=""
         [ -n "$_chart_packed" ] || die "packed MANIFEST ($MANIFEST) has no chart_sha256 — cannot verify the vendored Qdrant chart"
         _chart_actual=$(sha256sum "$CHART" | awk '{print $1}')
         [ "$_chart_actual" = "$_chart_packed" ] || die "vendored Qdrant chart $CHART does not match the packed MANIFEST chart_sha256 — wrong or altered chart for this sneakernet bundle"

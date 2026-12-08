@@ -3,6 +3,7 @@
 
 The air-gapped fork has no Verifier, so GitLab code-owner approvals stand in for it: every
 path but gap/ is group-owned, and the Verifier's protected list also needs a named approver.
+Under gap/ only the dated records (gap/records/) have an owner: the named approver.
 The check runs under python3 -I and imports nothing from the checkout, since a group-only
 change can edit any unprotected file. Commands: write, refresh, check (ADR-0009 sections 4, 6).
 """
@@ -40,6 +41,8 @@ GAP_GATES = (
     '.gitlab-ci.yml',
     TARGET,
     'scripts/check_junit_clean.py',
+    # Holds the named witnesses the agent-probes gate requires (check_junit_clean.py imports them).
+    'scripts/acceptance_evidence.py',
     'scripts/gate_l1.py',
     'scripts/tools/devkit-pin.txt',
     'scripts/airgap/pack.sh',
@@ -47,6 +50,9 @@ GAP_GATES = (
     'scripts/gap_codeowners.py',
     *SHADOWING,
 )
+# The site's dated records. A release record is the evidence that a release was rehearsed, so
+# this one path under gap/ needs a named approver; the group owns nothing under gap/.
+RECORDS = 'gap/records/'
 # Entry points that pack, sign or verify a release or dev kit (ADR-0009 sections 4, 5, 8).
 SIGNING_ENTRY_POINTS = (
     'scripts/airgap/pack.sh', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/load.sh',
@@ -74,7 +80,8 @@ SIGNING_CLOSURE = (
     'scripts/airgap/collection-policy.env', 'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh',
     'scripts/airgap/image_manifest.py', 'scripts/airgap/legacy_layout.py', 'scripts/airgap/load.sh',
     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py', 'scripts/airgap/pack.sh',
-    'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/tunables.py',
+    'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/release_facts.py',
+    'scripts/airgap/tunables.py',
     'scripts/dependency_lock.py',
     'scripts/devkit/_agents_vm/__init__.py', 'scripts/devkit/_agents_vm/config.py',
     'scripts/devkit/_agents_vm/containers.py', 'scripts/devkit/_agents_vm/fence.py',
@@ -94,7 +101,7 @@ SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
 SIGNING_IMPORT_NAMES = (
     'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
-    'license_inventory', 'model_config', 'scripts', 'sign_vault', 'tunables',
+    'license_inventory', 'model_config', 'release_facts', 'scripts', 'sign_vault', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)
@@ -140,8 +147,9 @@ def import_guards() -> tuple[str, ...]:
 
 
 def protected_paths() -> tuple[str, ...]:
-    """The Verifier's protected list, the gap's gates, the signing closure and its import guards."""
-    return tuple(sorted({*VERIFIER_LIST, *GAP_GATES, *SIGNING_CLOSURE, *import_guards()}))
+    """The Verifier's protected list, the gap's gates, the dated records, the signing closure and
+    its import guards."""
+    return tuple(sorted({*VERIFIER_LIST, *GAP_GATES, RECORDS, *SIGNING_CLOSURE, *import_guards()}))
 
 
 def validate_owners(group: str, approvers: Sequence[str]) -> None:

@@ -21,7 +21,16 @@ openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SH
     || { echo "FAIL: SHA256SUMS signature verification failed — do not trust this bundle." >&2; exit 1; }
 # Enforce the new bundle's complete inventory before any member is executed.
 # A valid signature on an incomplete checksum list must not authorize a tool.
-PACKED_SHA=$(sed -n 's/^sha: *//p' MANIFEST.txt)
+# This script reads MANIFEST.txt and SHA256SUMS itself (no checkout exists yet);
+# every other stage asks scripts/airgap/release_facts.py, and a differential
+# test requires the same verdict here: a line ends at a newline, every
+# non-blank MANIFEST line is `key: value` and holds no control character
+# (bytes 00 to 1F and 7F, and the UTF-8 bytes of U+0080 to U+009F, U+2028 and
+# U+2029), and a checksum line is 64 lowercase hex, two spaces and one member
+# name.
+LC_ALL=C awk '$0 !~ /^[ \t\r\v\f]*$/ && (!index($0, ": ") || $0 ~ /[\000-\037\177]|\302[\200-\237]|\342\200[\250\251]/) { bad=1 } END { exit bad }' MANIFEST.txt \
+    || { echo "FAIL: MANIFEST must name a full commit SHA." >&2; exit 1; }
+PACKED_SHA=$(sed -n 's/^sha: //p' MANIFEST.txt)
 [ "${#PACKED_SHA}" -eq 40 ] || { echo "FAIL: MANIFEST must name a full commit SHA." >&2; exit 1; }
 case "$PACKED_SHA" in *[!0-9a-f]*) echo "FAIL: invalid MANIFEST SHA." >&2; exit 1;; esac
 MEMBERS="bootstrap.sh repo.bundle reference-docs.tar.gz task_linux_amd64.tar.gz task-pin.txt task-LICENSE qdrant-image.tar openobserve-image.tar otelcol-image.tar app-ingest-$PACKED_SHA.tar app-agent-$PACKED_SHA.tar MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub"
@@ -30,7 +39,7 @@ MEMBERS="bootstrap.sh repo.bundle reference-docs.tar.gz task_linux_amd64.tar.gz 
 [ ! -f openwebui-proxy-image.tar ] || MEMBERS="$MEMBERS openwebui-proxy-image.tar"
 awk -v members="$MEMBERS" '
     BEGIN { n=split(members, names, " "); for (i=1; i<=n; i++) wanted[names[i]]=1 }
-    NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || !($2 in wanted) || seen[$2]++ { bad=1 }
+    NF != 2 || $0 != $1 "  " $2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || !($2 in wanted) || seen[$2]++ { bad=1 }
     END { for (name in wanted) if (!seen[name]) bad=1; exit bad }
 ' SHA256SUMS || { echo "FAIL: SHA256SUMS must contain exactly the required bundle members, including Task." >&2; exit 1; }
 # Trust anchors (optional here, strict when set): inline twin of check_trusted_pub in

@@ -51,6 +51,110 @@ works. Run the gateway probe before ingesting when using the
 modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
 console/answer checks in the operator runbook to verify the user experience.
 
+<a id="prove"></a>
+**After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
+release that was applied is the release that is serving. It runs from the verified checkout
+(the [executing-checkout guard](#4-signing-and-provenance) first) and takes its settings from
+`airgap.env` alone. It writes nothing to the cluster, the registry or the checkout: no
+bytecode beside the programs it runs, and nothing left in the temporary directory.
+
+Credential: the namespace login that ran the deploy. prove reads Deployments, StatefulSets,
+ReplicaSets and Pods; it starts processes in the agent pods (`pods/exec`, which a view-only
+role does not have); and it reads Secrets, for one reason: Helm keeps its record of the release
+in Secrets of the namespace. `helm get metadata` lists the release's Secrets (labels
+`owner=helm,name=mainframe-rag`) and `helm get manifest --revision` gets the deployed revision's
+by name, so the login needs `list` and `get` on Secrets. Kubernetes cannot limit a `list` grant
+to named Secrets, so this login can read every Secret of the namespace, as the login that
+deploys already can. prove takes the agent Deployment out of that record and prints none of it. With bundled tracing and no `TRACE_QUERY_*` set, the
+unchanged smoke also reads Secret `openobserve-credentials`, as `airgap:smoke` does. The
+registry is read with the credential in `SKOPEO_ARGS` (inspect only). `helm` and Python's
+`yaml` module are needed on the bastion, as for deploy.
+
+Five checks run in this order and the first failure stops the run:
+
+| Check | What must hold | Owner |
+|---|---|---|
+| a. registry images | every role the release renders, and the ingest image, has the signed config digest at its registry tag | `image_identity.sh`, as deploy |
+| b. running images | every current replica of every enabled workload reports those digests; the agent's rollout is complete, and its pods are named | `check_pod_images.py`, as deploy; `check_agent_rollout.py` |
+| c. served code | in each named agent pod, `/app` holds exactly the signed commit's code and a process starts in the image's working directory with its `PYTHONPATH`; the agent pod template is the one Helm recorded | `code_tree.py`; `check_agent_rollout.py` |
+| d. gateway probe | `probe_gateway.py` from the first named agent pod, with `GATEWAY_PROBE_MAX_TOKENS` | as the pipeline |
+| e. smoke | `smoke.sh` unchanged, and it must have searched; the agent pods are then still the pods named at b | `smoke.sh`; `check_agent_rollout.py` |
+
+- **Which pods answer (b, e).** Deploy's check reads the pods of each current ReplicaSet that
+  are Running. prove asks more of the agent before it names a pod: the Deployment's generation
+  is observed, its desired, updated, ready and total replica counts are equal and not 0, and
+  every pod its selector matches belongs to the current ReplicaSet, is not being deleted and is
+  Ready. A rollout in progress, an agent scaled to 0 (deploy's check refuses it), a pod of an
+  earlier revision (terminating or not) and a current pod that is not Ready each stop the run
+  at check b. Checks c and d then run in those pods by name,
+  never in a pod the client picks. The smoke asks `deploy/rag-agent`, so after it the pods are
+  read again: they must be the same pods (name and uid), still the only agent pods and Ready,
+  or the run stops at check e. PROVED therefore speaks for the time between those two reads.
+  The other workloads are held to deploy's rule: image digest and Running.
+- **Served code (c).** `code_tree.py` is sent on stdin into the agent container of each named
+  pod. It reports the working directory and `PYTHONPATH` its process starts with, then lists
+  `/app` and every entry under it as path, kind (`dir`, `file`, `link`, `other`),
+  owner-execute bit and the sha256 of its bytes: no times, no owners, nothing followed. The
+  agent starts as `python3 -m` in `/app` with `PYTHONPATH=/app/src`, so those two directories
+  come first on its import path; the bastion requires them, and compares the listing with
+  `/app` holding exactly the commit's git objects after the code layers' own file selection
+  (`scripts/gap/image_layers.py`, by the commit's `.dockerignore`), read with replace refs
+  ignored. One changed byte, one extra entry anywhere under `/app` (a package beside `src`,
+  bytecode), one missing entry or a changed execute bit fails with the counts and the first
+  three paths of each kind, escaped and cut; no file content is printed. Every replica must
+  pass. The ingest role runs as a Job, so no ingest pod exists at this point: its image is
+  covered by check a only, and the output says `ingest: image id only`. The reference is the
+  layer tool's model of the image, so a commit that tool refuses to model (an image path over
+  100 bytes or not plain ASCII, a link or submodule under `src/` or `scripts/`, a
+  `.dockerignore` form it does not read) fails this check as unreadable, never as equal.
+- **Pod template (c).** Helm's latest revision of release `mainframe-rag` must be `deployed`.
+  The live `rag-agent` Deployment's pod template is compared with that revision's recorded
+  manifest in these fields: for each container and init container (the same set of names) the
+  `image`, `command`, `args`, `workingDir`, `env` (names, values, and the references of
+  values taken from a Secret or ConfigMap, never such a value), `envFrom` and `volumeMounts`;
+  and the pod's `volumes`. A difference stops the run with the field's path, such as
+  `containers[agent].env[PYTHONPATH]` or `spec.volumes[extra]`; no value is printed. Only
+  what the API server adds is ignored, each only at the value it adds: `defaultMode: 420` on a
+  ConfigMap, Secret, projected or downward-API volume (the file mode when none is given),
+  `apiVersion: v1` in a `fieldRef` (the version when none is given) and `expirationSeconds:
+  3600` on a projected service-account token (the lifetime when none is given); and an empty
+  value (`""`, `false`, `[]`) equals an absent one, since the API server does not store it.
+  The list is `CLUSTER_ADDED` in `check_agent_rollout.py`.
+- **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
+  short, a Helm record that cannot be read and a smoke that skipped its search (nothing
+  ingested yet) each end the run non-zero.
+- **Output.** The last line is the verdict. On success it is `PROVED <commit> <release
+  identity> code=<tree hash>`, and the receipt lines to copy out stand above it: commit,
+  release identity and origin, the registry manifest digest of each role, the count of roles
+  bound, the agent pods, the code tree hash and file count, the Helm revision the pod template
+  equals, the seconds of each check, then `receipt: not checked: ...` and `receipt: left to a
+  person: ...`. They hold hashes, counts and durations only. The tree hash is the sha256 of
+  the lines `path<TAB>kind<TAB>exec<TAB>sha256<LF>` sorted by path, `app` included. On any
+  failure the last line is `NOT PROVED: stopped at <check>` on stderr, after that check's own
+  message, and an interrupted run ends the same way. `AIRGAP_DRYRUN=1` prints what would run,
+  reads nothing and proves nothing.
+- **Not checked**, and named in the receipt so that PROVED is not read for more than it says:
+  that Helm's record is this checkout's render of `airgap.env` (a release applied by hand with
+  another chart or setting is proved as applied); pod template fields other than those above
+  (security context, probes, resources, service account, labels); the content of the Secrets
+  and ConfigMaps the template names; changes an admission controller makes to a pod after the
+  template; the interpreter and the installed packages, which the image id of checks a and b
+  covers; and the pods of every other workload beyond image id and Running.
+- **Left to a person**, each with its command:
+
+  - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
+  - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
+  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - A saved chat: in the same browser session (no command).
+  - A rating: in the same browser session (no command).
+  - The eval session: the commands of [the site eval](eval.md#at-a-site).
+
+Evidence: `tests/test_airgap_prove_sh.py` runs the real listing program over a stand-in
+tree behind a stand-in client, registry and Helm, and the rollout and pod-template rules over
+workload listings and a recorded manifest written by hand. In a running pod and against a
+real API server, the checks are evidence only where a cluster lane or a site has run
+`prove.sh`.
+
 Production transfer additionally requires [the manual release gate](release-verification.md)
 and its [completed evidence record](release-record.md). The existing scripts
 do not enforce that record; their success banner is pipeline acceptance only.
@@ -689,6 +793,23 @@ checksums **after**.
   construction) — the ref line carries the requested pin, the digest line
   carries the bundled bytes that load re-verifies. Confusing the two is the
   classic digest-mismatch false alarm.
+- **One reader.** `scripts/airgap/release_facts.py` reads the two formats for every stage.
+  `MANIFEST.txt` holds `key: value` lines: a line ends at a newline, and a fact is a key that
+  occurs once. `SHA256SUMS` holds `<64 lowercase hex><two spaces><member name>` lines, each
+  member once. A control character (U+0000 to U+001F, U+007F to U+009F), U+2028 or U+2029 in a
+  MANIFEST line that is not blank, or anywhere in `SHA256SUMS`, refuses the file: another
+  reader of the same bytes would end a line or a field there, or drop the character.
+  Validate, load, deploy, ingest, the checkout guard and the release import ask the reader
+  through `release_fact` in `common.sh` (it needs `python3`; the import says so when the host
+  has none), and `scripts/gap/release.py` imports it; each prints its own fixed line, and a
+  reader failure is a refusal, never a second parser. Readers left: `bootstrap.sh`, which runs
+  before a checkout exists (`tests/test_airgap_release_facts.py` gives it and the reader the
+  same files and requires the same verdict); `task_check_manifest` in
+  `scripts/tools/task-artifact.sh`, which bootstrap and load source to compare the six
+  `task_*` lines with the approved pin and whose bytes are a dev kit key input;
+  `scripts/release_archive.py`, which runs on the connected side only, checks a whole signed
+  bundle before it stores or after it fetches one and hands no fact to a stage; and the
+  packed-bundle checks of `.github/workflows/e2e.yml`. `pack.sh` writes both files.
 - <a id="bundle-image-format"></a>**Image format.** Image members are
   `oci-archive` tars under the unchanged member names (`qdrant-image.tar`,
   `app-<role>-<SHA>.tar`, ...), and the signed MANIFEST declares
@@ -793,7 +914,7 @@ checksums **after**.
   archive's image config before any push. Deploy and ingest repeat the registry
   read-back and render by digest (see the image identity section below).
 - Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
-  deploy, ingest, validate and `retire_legacy.sh`, before any cluster or
+  deploy, ingest, validate, `prove.sh` and `retire_legacy.sh`, before any cluster or
   Qdrant contact). Outside dry-run the checkout must be a
   verified signed release (ADR-0009 §1): a packed MANIFEST must be
   reachable, and:
@@ -1681,14 +1802,27 @@ and CI tooling have different owners and pull credentials.
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
 | Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
 | Dev workspace RPM image (ADR-0009 §8) | `qdrant-pdf-rag-devkit-rpms:<RPM key>` | its reference by digest in `images/devkit-rpms-pin.txt` and in the `FROM` of `images/Containerfile.devkit`, both recorded in one pin PR after the factory pushes the image for that key; the key tag is set once, and main builds nothing while it exists | `.github/workflows/devkit-rpm-image.yml` from `images/Containerfile.devkit-rpms`, on the connected side only | the dev workspace image build; never transferred on its own, since the kit image contains its layers |
-| CI Qdrant service | `qdrant/qdrant@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner (`sim`, `gate-l1`) |
+| CI job services | `qdrant/qdrant@sha256:<images.txt digest>` and `openobserve/openobserve@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner: Qdrant for `sim`, `gate-l1`, `load` and `agent-probes`; OpenObserve for `agent-probes` |
 
-The CI Qdrant service is a different role from the runtime Qdrant image. `load.sh`
-pushes the single platform image from an OCI archive: its registry manifest digest
-is the platform digest, never the `images.txt` manifest-list pin (see above), so a
-digest reference to the pin only resolves for a copy made registry to registry. Prove it with `skopeo inspect` against the `images.txt`
-digest before relying on it; a repository shared by both roles must satisfy both
-forms. Registry-side tag immutability, retention and scanning remain Quay policy,
+The CI job services are a different role from the runtime Qdrant and OpenObserve
+images. `load.sh` pushes the single platform image of each from an OCI archive,
+by tag: its registry manifest digest is the platform digest, never the
+`images.txt` manifest-list pin (see above), so a digest reference to the pin
+only resolves for a copy made registry to registry. The load procedure does not
+put these digests in the registry; the CI services come from the mirror step.
+For each of the two images, before the first pipeline that names it (OpenObserve
+arrives with `agent-probes`) and whenever its pin changes: mirror the
+`images.txt` digest by a registry-to-registry copy that preserves it into the
+CI path (`CI_APPROVED_REGISTRY`), where the CI pull-only robot can read it and
+the runner's `allowed_services` covers it. Prove it with `skopeo inspect`
+against the `images.txt` digest before relying on it; a repository shared by
+both roles must satisfy both forms. `tests/test_ci_gitlab_parity.py` keeps
+every service reference equal to its `images.txt` pin in that form and refuses
+a tag. [ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1
+("Job services"), says when this step is due before an import is pushed and
+what fails without it; its step 2 is the order that proves the jobs before
+they gate.
+Registry-side tag immutability, retention and scanning remain Quay policy,
 not repository behavior.
 
 Release pipelines run from a protected tag: the tag pipeline runs the same jobs as
@@ -1731,7 +1865,8 @@ introduced after 17.0. `tests/test_ci_gitlab_parity.py` refuses
 | `workflow:auto_cancel:on_new_commit`, `workflow:rules:auto_cancel` | `.gitlab-ci.yml` | GA in 16.10 | `ci/yaml/index.md#workflowauto_cancelon_new_commit` |
 | `interruptible`, also on trigger jobs | every job, `lanes` | trigger jobs from 16.8 | `ci/yaml/index.md#interruptible` |
 | `default` (`image`, `interruptible`, `tags`), `extends`, `stages`, `variables`, `GIT_DEPTH` | `.gitlab-ci.yml` | documented, no later note | `ci/yaml/index.md#default` |
-| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias` | all jobs, `sim`, `gate-l1` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
+| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias`; two services in one job | all jobs, `sim`, `gate-l1`, `load`, `agent-probes` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
+| Job `variables` passed to the job's service containers; a variable value that references `CI_COMMIT_SHA` (no persisted variable) | `agent-probes` (OpenObserve settings; no `services:variables`, `command` or `entrypoint`) | documented, no later note | `ci/services/index.md#passing-cicd-variables-to-services`, `ci/variables/index.md#use-cicd-variables-in-other-variables` |
 | `parallel: N`, `needs`, `timeout`, `artifacts` (`paths`, `when`, `reports:junit`) | `test`, `lanes`, every job | documented, no later note | `ci/yaml/index.md#parallel`, `#timeout`, `#artifactsreportsjunit` |
 | `trigger:include:artifact`, `trigger:strategy: depend`, `trigger:forward:yaml_variables` | `lanes` | `forward` GA in 15.1 | `ci/yaml/index.md#triggerforward`, `ci/pipelines/downstream_pipelines.md` |
 | Draft detection by title (`Draft:`, `[Draft]`, `(Draft)`, any case) through `CI_MERGE_REQUEST_TITLE` | `workflow:rules` | documented, no later note | `user/project/merge_requests/drafts.md`; `lib/gitlab/regex/merge_requests.rb` (`merge_request_draft`), read by `MergeRequest#draft?` in `app/models/merge_request.rb` |
@@ -1770,14 +1905,39 @@ default per-leg data keys. The API key value never enters Helm values or `airgap
 GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
 lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
-in four shards, hazards, the sim tier and gate-l1 only (no e2e, load, deploy,
-multi-peer docker, GHCR, or PDFs/tokens/hostnames in file). Merge request and
+in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
+probes only (no e2e, deploy, multi-peer docker, browser, GHCR, or
+PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
+`agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
+GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
+at the `images.txt` digests in place of local Docker containers; the site
+registry paths are `qdrant/qdrant` and `openobserve/openobserve`, which the
+CI pull robot and the runner's `allowed_services` must cover
+([image roles](#quay-image-roles) has the mirror step). Job variables reach
+every container of a job pod: the Qdrant service receives the `ZO_*` settings,
+and the OpenObserve service every project or group variable the job gets.
+Each of the two jobs takes about two minutes on GitHub's hosted runners; their
+time on one CPU of the `gate` slot is not measured here: the branch pipeline
+of an import runs both on `wip`, and their durations from it are written in
+the release record
+([ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 2).
+`scripts/gitlab_lanes.py` is the one map from classifier lane to GitLab job:
+`eval_retrieval` is produced by `gate-l1`, as on GitHub, and `ha` and
+`packaging` are NOT RUN. Merge request and
 tag pipelines run every GitLab lane on the `gate` runner tag, a draft merge
 request (by its title) every lane on `wip`; branch pipelines
 run on `wip` and select lanes with the fail-closed classifier through a child
-pipeline; a newer commit cancels the older pipeline on the same ref, never a
-tag pipeline (ADR-0009 section 2). GitLab unit/sim
-reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`);
+pipeline (`agent-probes` also for the inputs GitHub's own selector names in
+`agent-probes.yml`, read from that file); a newer commit cancels the older
+pipeline on the same ref, never a tag pipeline (ADR-0009 section 2). GitLab
+unit, sim, load and probe
+reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`).
+`test`, `load` and `agent-probes` refuse an ambient `PYTEST_ADDOPTS` or
+`PYTEST_PLUGINS`, no job sets a pytest option as a variable, and no job
+retries. The `load` and `agent-probes` reports must also hold exactly the
+tests that an independent collection of the job's selection yields, and the
+probe report the named witnesses GitHub's acceptance requires of that lane
+(`LANE_WITNESSES` in `scripts/acceptance_evidence.py` owns the names);
 `tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
 live in `.github/workflows/e2e.yml`.
 
@@ -2033,6 +2193,9 @@ Implemented, as one chain bound to the signed MANIFEST:
 5. Dry-run and runs without a reachable packed MANIFEST (connected
    development) keep tag-only references and print a notice; they are not
    release-verified.
+6. `prove.sh` repeats steps 2 and 4 after the deploy, read-only, for every enabled
+   role and the ingest image, and refuses to run them without a packed MANIFEST
+   ([prove](#prove)).
 
 Not covered: signature/provenance of images beyond the signed MANIFEST, and any
 registry-side tag immutability (a platform control).
