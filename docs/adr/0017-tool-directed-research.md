@@ -15,10 +15,13 @@
   day; it enables nothing, and with no tier configured D4's all-roles rule
   stands as written.
   **Amended 2026-12-08 (maintainer):** D2's start-up inequality no longer
-  counts a tool timeout; a tool that can no longer be called is no longer
-  offered, and its ceiling ends the loop; D6's response starts before the
-  first retrieval on every streaming chat turn. Each is marked "Decided
-  2026-12-08" where it stands.
+  counts a tool timeout; once no catalogue tool can still be called the
+  loop ends without a planning call and the ledger states the limit
+  reached; D6's response starts before the first retrieval on every
+  streaming chat turn, a failure after the headers is the stream's error
+  frame, and progress frames are written at the moment a step starts or
+  ends, never after the fact. Each is marked "Decided 2026-12-08" where it
+  stands.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -126,7 +129,7 @@
      zero planning calls and zero tool calls beyond what the existing paths
      do. The empty-hits short-circuit is not amended, so a question the
      manuals cannot seed gets no investigation in the first release. A
-     request whose listed tools are all at a ceiling before the loop starts
+     request whose catalogue tools are all at a ceiling before the loop starts
      also makes zero planning calls and zero loop calls (D2).
    *Alternatives considered:* extending ADR-0013's stage with more actions
    (rejected: it changes a prompt that is being measured, and makes a
@@ -156,20 +159,23 @@
      round's and the searches' together, because this stage runs after
      neighbour expansion and ADR-0013's before it; one function computes the
      room for both stages.
-     **Decided 2026-12-08 (maintainer):** a tool that can no longer be
-     called is not listed in the next planning prompt: the manuals search
-     once the search ceiling or the cap is reached, a source's tools once
-     its call ceiling or the source-call total is reached. Its earlier calls
-     stay among the calls the prompt states, and no other byte of the prompt
-     changes. A model that asks for a tool that is no longer listed is
-     refused and the loop ends, as every refusal ends it, with the label of
-     that tool's ceiling (`source_call_limit`; for the search
-     `search_limit` before `packed_cap`), not `unknown_tool`; a request
-     that also fails an earlier check (arguments, a repeated read, a query
-     screen) carries that check's label. No call is made past a ceiling,
-     and no ceiling holds back a call of another tool. The cap's and the
-     no-new-hit stops carry ADR-0013's labels. While one source is the only
-     one built and is capped at 2, the source-call total cannot be reached.
+     *As built on this train (the mechanism under the rulings of
+     2026-12-08 in "Stop rule" below; the build's behaviour, not a ruling
+     of its own):* a tool that can no longer be called is not offered in
+     the next planning prompt: the manuals search once the search ceiling
+     or the cap is reached, a source's tools once its call ceiling or the
+     source-call total is reached. Its earlier calls stay among the calls
+     the prompt states, and no other byte of the prompt changes. A model
+     that asks for a tool that is no longer offered is refused by the agent
+     before any call and the loop ends, as every action the agent refuses
+     ends it, with the label of that tool's ceiling (`source_call_limit`;
+     for the search `search_limit` before `packed_cap`), not
+     `unknown_tool`; a request that also fails an earlier check (arguments,
+     a repeated read, a query screen) carries that check's label. No call
+     is made past a ceiling, and a tool's own ceiling holds back no call of
+     another tool. The cap's and the no-new-hit stops carry ADR-0013's
+     labels. While one source is the only one built and is capped at 2, the
+     source-call total cannot be reached.
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -206,14 +212,16 @@
      the one answer call with everything held. Nothing is repaired or
      retried, and no partial answer is invented.
      **Decided 2026-12-08 (maintainer):** a bound is also reached when no
-     listed tool is left to offer. The loop then ends without a planning
+     catalogue tool is left to offer. The loop then ends without a planning
      call, so the model is not asked whether it is done. The stop reason is
-     that of the ceiling the loop's last call reached, or of the first
-     listed tool, in the order of the tool list, when the loop made no call
-     (step 0 at a lowered z/OS ceiling, a first round that fills the cap).
-     The step limit and the stage budget are checked first. With one tool
-     listed, the loop therefore ends at that tool's ceiling after its last
-     permitted call.
+     that of the ceiling the loop's last call reached, or of the first tool
+     in the catalogue's order (the operator's `TOOL_RESEARCH_TOOLS`) when
+     the loop made no call (step 0 at a lowered z/OS ceiling, a first round
+     that fills the cap). The step limit and the stage budget are checked
+     before that (the build's order), so a last permitted call that also
+     used the last step or outlasted the stage budget is stated as that
+     limit. With one tool in the catalogue, the loop therefore ends after
+     that tool's last permitted call.
    - *When a bound ends the loop,* the ledger's last line is a fixed
      sentence naming the stop reason from a closed vocabulary, so the user
      sees that the investigation was cut short, not concluded.
@@ -221,8 +229,8 @@
      offer writes its sentence too, also when no planning call was made and
      also when the model would have answered `done`: the sentence states
      which limit was reached, not that the model wanted another step. The
-     three stops before the stage (a trap, no hits, no usable excerpt)
-     still write nothing.
+     three stops before the loop (a trap, no hits, no usable excerpt)
+     still write no sentence.
    - *Failures:* a tool call that is refused, not found or unavailable is an
      observation outcome (ADR-0003 decision 6), stated in the ledger, and
      the loop may continue. A failed manuals search stays the fixed
@@ -362,8 +370,9 @@
      comment line whenever a fixed interval has passed without a frame. This
      is the rule for every streaming chat turn, in the mode or not. Refusals
      the agent decides alone (validation, the mode's own refusals,
-     admission, the serving gate, the embed-input bound of every search
-     text known without a model call) remain ordinary HTTP errors.
+     admission, the serving gate and, on a turn without images, the
+     embed-input bound of every search text known without a model call)
+     remain ordinary HTTP errors.
      (Decided 2026-12-08, maintainer.) By code reading the docs Pipe skips
      every line that is not `data:`. The hop limits are measured
      ([openwebui-dev](../openwebui-dev.md)): the Route allows 300 s idle,
@@ -384,16 +393,22 @@
      and cutting the wait does not stop the Splunk job, so
      **no Splunk tool is offered before that check**, and only a short loop
      fits. The site HAProxy's behaviour is a site-qualification item (D8).
-   - *Progress.* Each step emits a frame when it starts and, unless it ends
-     the turn, a frame when it ends, at that moment, each with empty
-     `choices` and one `progress` object: the step's number (the same on
-     both frames), a closed kind (planning, a source read, a manuals
-     search, answering) and a closed state. The answer call emits its start
-     only: the terminal frame is its end. A step that fails the turn has no
-     end frame; the error frame follows its start. A planning call that is
-     not made, because no tool was left to offer, is not a step and has no
-     frame. No frame is written after the fact for a step that has already
-     ended. (Decided 2026-12-08, maintainer.) By code reading
+   - *Progress.* Each stated step (the first retrieval, step 0's read, a
+     planning call, the read or search it asked for, the answer call; each
+     has its own number, so a planning call and the call it asked for, one
+     step in D2, are two here) emits a frame when it starts and, unless it
+     ends the turn, a frame when it ends, at that moment, each with empty
+     `choices` and one `progress` object: its number (the same on both
+     frames), a closed kind (planning, a source read, a manuals search,
+     answering) and a closed state. The answer call emits its start only:
+     the terminal frame is its end. A step that fails the turn has no end
+     frame; the error frame follows its start. A planning call that is not
+     made, because no tool was left to offer, has no frame. No frame is
+     written after the fact for a step that has already ended. (Decided
+     2026-12-08, maintainer: a frame as a step starts and as it ends, at
+     that moment and none after the fact. Which steps have no end frame,
+     and that a planning call not made has none, is the build's
+     behaviour.) By code reading
      today's Pipe ignores a frame with empty `choices`, as it does usage
      frames; other OpenAI-compatible clients are a build check. The Pipe
      renders each as a fixed status text. Progress never carries a name, a
@@ -420,15 +435,18 @@
      **Decided 2026-12-07 (maintainer):** the ledger line of a manuals
      search states how many of the excerpts it added are in the answer
      prompt, counted from the final packed prompt and not from the hits
-     appended. The line reads `Follow-up search of the manuals, outcome:
-     complete (excerpts found: N, added: M, in the answer: K).`: N is
-     every excerpt the search returned, those already held included; M is
-     the number appended after the cap, the number the planning prompt
-     states and the span counts; K of those M are in the answer prompt.
-     The ledger is part of the answer text, so a client that resends the
-     conversation sends it back as history: a later turn's answer prompt
-     holds the earlier ledger, its stop sentence included, and its planning
-     prompt and searches do not.
+     appended. *As built (2026-12-08):* the line reads `Follow-up search of
+     the manuals, outcome: complete (excerpts found: N, added: M, in the
+     answer: K).`: N is every excerpt the search returned, those already
+     held included; M is the number appended once the cap is applied, the
+     number the planning prompt states and the span counts; K of those M
+     are in the answer prompt. The ledger is part of the answer text, so a
+     client that resends the conversation sends it back as history: a later
+     turn's answer prompt holds the earlier ledger, its stop sentence
+     included, and its planning prompt and searches do not. With follow-up
+     condensation on (off by default) the condensation call also reads the
+     earlier answer, its ledger included, and writes the query that is then
+     searched and shown to the planning call.
    - The model is told never to cite an observation; a marker line it
      writes under its citations is dropped by citation validation, and
      `citations` holds manual citations only. The response's single
@@ -515,7 +533,8 @@
     Order of changes, each default-off and each updating its owner
     documents:
     1. Keepalive, progress frames and the operation-deadline mechanism,
-       with the paced check (no mode yet; ordinary requests byte-identical).
+       with the paced check (no mode yet; ordinary buffered requests
+       byte-identical).
     2. The stage with `dataset_read` and manuals search against the mock
        bridge: bounds, ledger, generalised frame, audit, feedback
        suppression, hermetic rung 1.
@@ -549,7 +568,10 @@ pinned by a test, and a change to any of them is a new decision record:
   calling a model, no memory across requests, no background work;
 - every ceiling of D2 is a constant in code;
 - with the mode off, or on a request that does not ask for it, prompts,
-  responses, logs and spans are byte-identical to today.
+  responses, logs and spans are byte-identical to today, except what D6
+  gives every streaming chat turn (decided 2026-12-08: the response starts
+  before the first retrieval, with keepalive comments, and a failure after
+  the headers is an error frame).
 
 ## Guarantees and what establishes them
 
@@ -609,10 +631,11 @@ designed to satisfy it.
 This record had eight open points, each with a recommendation. On 2026-12-03
 the maintainer decided all of them as recommended. Each recommendation is
 the decision, with no change of substance, and sits in the decision it
-belongs to. No open point remains.
-Three later rulings of the maintainer (2026-12-07) are folded into D2 and D7
-and marked there with their date; the wording is proposed text until he
-approves it.
+belongs to. None of the eight remains open.
+Later rulings of the maintainer (2026-12-07 and 2026-12-08) are folded into
+D2, D6 and D7 and marked there with their date; the wording is proposed text
+until he approves it. One reading of the build stays pending his approval:
+that D2's packed cap counts retrieved hits only.
 
 | Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|
@@ -629,7 +652,8 @@ approves it.
 
 - An opted-in answer costs up to 6 planning calls, 4 source calls and 2
   follow-up searches, and takes longer; it holds an admission slot for that time. An ordinary
-  request is byte-identical to today.
+  request is byte-identical to today, except for D6's rule for every
+  streaming chat turn.
 - **Residual risk, stated plainly:** text in a member, an event or a file
   can steer which allowed read happens next and can place a short, validated
   token from one source into a query against another. It cannot reach

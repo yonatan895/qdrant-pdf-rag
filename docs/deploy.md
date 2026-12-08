@@ -2653,7 +2653,7 @@ deploy are unchanged.
   shows the value the pod runs with. Ask the same questions before and after.
 - **What to watch.**
   - *How many excerpts the searches added.* A tool-research answer states it per search: its
-    ledger line ends `(excerpts found: F, new: N, in the answer: A)`, and `A` below `N` means
+    ledger line ends `(excerpts found: N, added: M, in the answer: K)`, and `K` below `M` means
     the prompt budget trimmed some. A research-mode answer shows only "Research mode: N
     searches"; its trace has `rag.research_new_hits` per round and
     `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
@@ -2666,10 +2666,9 @@ deploy are unchanged.
   - *Time.* A larger prompt takes the model longer to read; the request deadline is unchanged.
 - **Going back.** Remove the line and re-run `airgap:deploy`. The variable is no longer
   rendered and the agent starts with 24 again; nothing else changes.
-- **Tool research.** The key bounds tool research only through `manuals_search`, and the
-  start-up rule [below](#owui-tool-research) decides whether that tool can be switched on at
-  a site. Where validate refuses it, the site observes the key through research mode alone,
-  and the ledger's "in the answer" count is out of reach there.
+- **Tool research.** The key bounds tool research only through `manuals_search`
+  ([below](#owui-tool-research)). Where that tool is not listed, the site observes the key
+  through research mode alone, and the ledger's "in the answer" count is out of reach there.
 
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two

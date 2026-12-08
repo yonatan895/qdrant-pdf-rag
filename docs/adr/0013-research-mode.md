@@ -10,6 +10,9 @@
   the Docs path (D10's "tools beyond search"). It is exclusive with this
   mode per request, and this stage's prompt, bounds and measurements are
   unchanged.
+  **Amended 2026-12-08 (maintainer):** on a streaming chat request a failed
+  follow-up search and an expired request deadline are the stream's error
+  frame, with the code and message of the HTTP error (D6).
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
@@ -259,7 +262,7 @@ one answer call. Each decision names the alternative considered.
    transport error, timeout, empty or malformed reply ends the loop, and the
    answer uses the evidence held; no new client error and no fabricated query.
    A failed follow-up search is a retrieval fault like any other: the existing
-   fixed `502 upstream_error`, identical on every path (C22); point 5 below keeps
+   fixed `502 upstream_error`, identical on every buffered path (C22); point 5 below keeps
    that. On a streaming chat request the response has already started when
    the search runs (ADR-0017 D6), so the same code and message are carried in
    the stream's error frame; the buffered routes keep the 502. The request
