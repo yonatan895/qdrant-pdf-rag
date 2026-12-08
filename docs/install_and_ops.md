@@ -1186,6 +1186,22 @@ enters this way once it is saved or converted to Markdown.
   tool writes, and the stored line is the author's. In a hand-written file
   that backslash is lost the same way ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
   "Escapes").
+- **Header block.** A document in the Word migration tool's unified form
+  opens with its title and three header lines (`Document: ...   Kind: ...
+  Area: ...`, `Audience: ...   Owner: ...   Status: ...`, `Reviewed: ...
+  Review by: ...   Source: ...`). Their eight values (Kind, Area, Audience,
+  Owner, Status, Reviewed, Review by, Source) are stored on every chunk as
+  fields (`header_kind` ... `header_source`) as well as text. Nothing uses
+  them yet: no search, ranking, answer, citation or user interface reads them. They
+  are stored now so that a later release can filter or flag documents by
+  status, owner or review date without another re-embed. Keep the three
+  lines exactly as the tool writes them: a block edited out of that form (a
+  blank line moved in, two blanks instead of three, a renamed label, an
+  emptied value) is stored as text only, without fields, and the document is
+  never refused for it. A re-review that changes a value is an ordinary edit:
+  the next run stores the new values on every chunk
+  ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
+  fields").
 - **Plain text** (`.txt`) has no headings: the title and heading are the doc
   id and every citation says page 1. Use it for listings; prefer Markdown
   for anything with sections.

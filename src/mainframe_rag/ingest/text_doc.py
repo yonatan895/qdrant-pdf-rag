@@ -30,8 +30,13 @@ character is added, dropped or moved. Chrome stripping is not applied: a text fi
 running header, footer or folio, and that rule would delete a label repeated under several
 headings and a bare number at the edge of a page.
 
+Header block (`header_fields`): a Markdown file that opens with the unified form's title
+line and its three field lines stores the eight values of those lines as payload fields on
+every chunk, read from the same sanitised lines as every other structure rule. The lines
+stay stored as text, and no other file has the fields.
+
 Identity: the document id is the file stem, always. Product and version come from the
-corpus layout or the run's labels, never from the text.
+corpus layout or the run's labels, never from the text, and never from the header block.
 """
 
 from __future__ import annotations
@@ -75,6 +80,30 @@ _HEADING_END_ESCAPE_RE = re.compile(r"(?<=[ \t])\\(\\*#+)$")
 # dots, closes it. Its lines are stored as written and none is a heading or an escape.
 _FRONT_MATTER_OPEN = ("---",)
 _FRONT_MATTER_CLOSE = ("---", "...")
+# The unified form's header block, restated from the Word migration tool's documented form
+# (never imported): after the title line, these three lines in this order, each label
+# followed by a colon and a blank, the label-value pairs of a line joined by exactly three
+# blanks. A label paired with None is required and not stored (the doc id is the file stem).
+HEADER_LINES: tuple[tuple[tuple[str, str | None], ...], ...] = (
+    (("Document", None), ("Kind", "header_kind"), ("Area", "header_area")),
+    (("Audience", "header_audience"), ("Owner", "header_owner"), ("Status", "header_status")),
+    (("Reviewed", "header_reviewed"), ("Review by", "header_review_by"), ("Source", "header_source")),
+)
+HEADER_VALUE_MAX_CHARS = 512
+_HEADER_SEPARATOR = "   "
+_HEADER_PATTERNS = tuple(
+    re.compile(_HEADER_SEPARATOR.join(
+        f"{re.escape(label)}: (.+?)" if n < len(labels) - 1 else f"{re.escape(label)}: (.+)"
+        for n, (label, _) in enumerate(labels)
+    ))
+    for labels in HEADER_LINES
+)
+# The lines the block may hold after its field lines, up to the first blank line: the two
+# English lines once each and in this order, then carried property, header and footer lines.
+_HEADER_TAIL_RE = re.compile(
+    r"(?:English title: [^\n]*\n)?(?:English summary: [^\n]*\n)?"
+    r"(?:(?:Property \S|Header: |Footer: )[^\n]*\n)*"
+)
 
 
 class TextDocumentNotUtf8(ValueError):
@@ -111,6 +140,43 @@ def _unescaped(line: str) -> str:
         return line.replace("\\|", "|")
     escape = _LINE_ESCAPE_RE.match(line)
     return line if escape is None else escape.group(1) + line[escape.end():]
+
+
+def header_fields(lines: list[str]) -> tuple[tuple[str, str], ...]:
+    """The header block's (payload key, value) pairs, or () when the file does not open with it.
+
+    `lines` are the file's lines after sanitising. The first is a level-1 heading and the next
+    three fullmatch `HEADER_LINES` in order. Each value is trimmed of blanks and must be
+    non-empty and at most `HEADER_VALUE_MAX_CHARS`; a value other than Source (the rest of its
+    line) must not hold the separator. The lines after them up to the first blank line or the
+    end of the file are `_HEADER_TAIL_RE`'s. Anything else gives (): all the fields or none,
+    and never a refusal. No value is parsed: dates, kinds and statuses are stored as written."""
+    if len(lines) <= len(HEADER_LINES):
+        return ()
+    title = _heading(lines[0])
+    if title is None or title[0] != 1:
+        return ()
+    fields: list[tuple[str, str]] = []
+    for line, pattern, labels in zip(lines[1:], _HEADER_PATTERNS, HEADER_LINES, strict=False):
+        match = pattern.fullmatch(line)
+        if match is None:
+            return ()
+        for (label, key), raw in zip(labels, match.groups(), strict=True):
+            value = raw.strip(" \t")
+            if not value or len(value) > HEADER_VALUE_MAX_CHARS or (
+                label != "Source" and _HEADER_SEPARATOR in value
+            ):
+                return ()
+            if key is not None:
+                fields.append((key, value))
+    tail: list[str] = []
+    for line in lines[1 + len(HEADER_LINES):]:
+        if not line.strip(" \t"):
+            break
+        tail.append(line + "\n")
+    if _HEADER_TAIL_RE.fullmatch("".join(tail)) is None:
+        return ()
+    return tuple(fields)
 
 
 def _front_matter_end(lines: list[str]) -> int:
@@ -221,8 +287,10 @@ def text_document(
     title: str | None = None
     pages: list[list[str]] = [lines]
     toc: list[tuple[int, str, int]] = []
+    header: tuple[tuple[str, str], ...] = ()
     if path.suffix.lower() == MARKDOWN_SUFFIX:
         title, pages, toc = _markdown_pages(lines)
+        header = header_fields(lines)
     layout_product, layout_version = "unknown", ""
     if corpus_root is not None:
         _, layout_product, layout_version = infer_from_path(path, corpus_root)
@@ -236,5 +304,6 @@ def text_document(
         vendor=vendor or detect_vendor(path, corpus_root) or "unknown",
         toc=tuple(toc),
         page_count=len(pages),
+        header_fields=header,
     )
     return TextDocument(parsed, tuple("\n".join(page) for page in pages))

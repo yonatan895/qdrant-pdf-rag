@@ -512,6 +512,15 @@ What an operator does:
   retire its doc id in an ordinary run with the `.md` still out of the
   corpus, then place the `.md` again in the next run
   ([adding documents](install_and_ops.md#adding-documents)).
+- **Header-block fields.** A Markdown document that opens with the Word
+  migration tool's header block stores its Kind, Area, Audience, Owner,
+  Status, Reviewed, Review by and Source values as fields on every chunk
+  (`header_kind` ... `header_source`) as well as text. Nothing filters,
+  ranks, answers or cites with them yet; they ride this re-embed so a later
+  use needs none. A document without the block in exactly that form stores
+  no field and is ingested as before
+  ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
+  fields").
 - `airgap:config -- show` gains four rows under the site tunables heading.
 
 Nothing is removed from the extension surface. The text-to-PDF converter is

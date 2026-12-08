@@ -67,6 +67,9 @@ class ParsedDoc:
     vendor: str = "unknown"
     toc: tuple[tuple[int, str, int], ...] = ()
     page_count: int = 0
+    # A text document's header-block fields as (payload key, value) pairs
+    # (text_doc.header_fields); empty for a PDF.
+    header_fields: tuple[tuple[str, str], ...] = ()
 
 
 def sha256_file(path: Path) -> str:

@@ -68,4 +68,7 @@ def point_payload(
         payload["units"] = [[span.start, span.end, span.kind] for span in chunk.units]
     if context:
         payload["context"] = context
+    # A text document's header-block fields (docs/ingest.md section 2, "Header block
+    # fields"), on every chunk; a document without a recognised block has none of the keys.
+    payload.update(parsed.header_fields)
     return payload

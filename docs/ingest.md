@@ -324,6 +324,88 @@ a table row or before a heading's final `#` run is removed, as a Markdown
 viewer hides it (`\# x` typed by hand is stored as `# x`, `\\server\share`
 as `\server\share`).
 
+Header block fields (`text_doc.header_fields`). The Word migration tool
+writes a header block under the title line. Its form, restated from the
+tool's documented unified form (the tool is never imported):
+
+```text
+# <title>
+Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
+Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
+Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+English title: <one line>
+English summary: <one line>
+Property <name>: <value>
+Header: <running head line>
+Footer: <running foot line>
+
+<the body>
+```
+
+The tool writes a value it was not given as `not stated`, a date as
+`YYYY-MM-DD` or `not stated`, and no value that is empty, longer than 200
+characters, holds a run of three blanks or a character Python does not print;
+the Source file name is not checked by the tool. It escapes no header line.
+
+The rule: a Markdown file has header fields when, on the lines the reader
+reads structure from (after 1. and 2. above, in the same order of operations
+as every other structure rule), its first line is a level-1 heading and its
+next three lines are exactly the three field lines above, with these labels in
+this order and letter case, each followed by `: `, the pairs of a line joined
+by exactly three blanks, and every value non-empty after trimming blanks, at
+most 512 characters and, except Source (the rest of its line), free of a run
+of three blanks, and the lines after them up to the first blank line or the
+end of the file are only an `English title: ` line, then an
+`English summary: ` line (each optional, at most once, in that order), then
+any number of `Property <name>: `, `Header: ` and `Footer: ` lines; any
+other file has none of the fields.
+
+| Payload key | Value of |
+|---|---|
+| `header_kind` | Kind |
+| `header_area` | Area |
+| `header_audience` | Audience |
+| `header_owner` | Owner |
+| `header_status` | Status |
+| `header_reviewed` | Reviewed |
+| `header_review_by` | Review by |
+| `header_source` | Source: the file name, digest and migration date as one string |
+
+- **Values** are the line's text after the reader's sanitising, trimmed of
+  leading and trailing blanks; no backslash is removed (a header line starts
+  with a label, never a mark). `not stated` is stored as written. Dates are
+  stored as written and never parsed; the tool writes ISO dates or
+  `not stated`. A value longer than 512 characters (above anything the tool
+  writes) means the block is not recognised: the document is stored without
+  the fields, never refused.
+- **All eight or none.** No block, part of a block, an unknown or duplicated
+  line anywhere in the block (under the field lines too), lines or labels out
+  of order, an empty value, a block not directly
+  under a first-line title (a blank line, text or front matter before it), a
+  near form (other separators, letter case or punctuation), a `.txt` file and
+  every PDF store none of the keys: they are absent, never empty or null.
+  Recognition never refuses or skips a document.
+- **Flat keys with a common prefix:** every payload index, filter and
+  `with_payload` list of this repository names flat top-level keys (§8), so a
+  later index or filter on `header_status` is the same change as one on
+  `doc_id`; the prefix keeps them apart from `chunk_type`, `source_rev` and
+  `title` and lets an allowlist name them as one family. The Document value
+  is not stored (the doc id is the file stem); the English lines and the
+  carried `Property`, `Header:` and `Footer:` lines are text only.
+- **What is not done with them.** The lines stay in the chunk text exactly as
+  before: title, pages, outline, chunks and every stored character are
+  unchanged. No identity input reads a value: doc id, document hash, source
+  revision and chunk keys are computed as for a file without the block. No
+  payload index, filter, boost, rerank, selection, prompt, citation, evidence
+  reference, API field, UI, log line, audit line, metric label or receipt
+  reads or carries them: retrieval fetches `RETRIEVE_PAYLOAD_FIELDS`, the
+  neighbour read `IDENTITY_FIELDS`, and the hit conversion and the evidence
+  envelope name their fields; none names a `header_` key.
+- **Lifecycle.** A changed value changes the file's bytes, so it is a new
+  revision like any edit: the next ordinary run replaces every chunk, and the
+  stored values are the new ones on every point; retirement removes them with
+  the points.
+
 Rules of the PDF path that are **not** applied, and why:
 
 - **Chrome stripping (§3).** A text file has no running header, footer or
@@ -371,11 +453,14 @@ The run's `start` log line and its trace attribute keep their names (`pdfs`,
 
 Contract tests: `tests/test_text_doc.py` (structure, every code point of the
 Basic Multilingual Plane against the declared set, Hebrew and mixed lines code
-point for code point, the unified form's escapes and front matter, generated
+point for code point, the unified form's escapes and front matter, the header
+block's literal forms and every input that stores no field, generated
 documents through the chunker, each refusal,
-the citation round trip, the checks of `tools/text_check.py`) and
-`tests/test_ingest_publish.py` (publication, replacement, retirement and the
-planning refusals of §9).
+the citation round trip, the checks of `tools/text_check.py`),
+`tests/test_ingest_publish.py` (publication, replacement, retirement, a
+changed header block, and the planning refusals of §9) and
+`tests/test_agent_api.py` (header fields reach no response, prompt, citation
+or evidence reference).
 
 ### Page text extraction and table rows
 
@@ -816,7 +901,13 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   indexed, observability only. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
   stripped text for prompt packing — additive and unindexed;
-  prose chunks omit the key, so their payloads are byte-identical to before. Point id = `chunk_id` (UUID5 over the
+  prose chunks omit the key, so their payloads are byte-identical to before.
+  A text document whose header block is recognised adds eight optional keys,
+  `header_kind, header_area, header_audience, header_owner, header_status,
+  header_reviewed, header_review_by, header_source`, on every chunk (§2,
+  "Header block fields": flat keys for the same index and filter path as the
+  rest, all eight or none); unindexed, and never read by retrieval or
+  serving. Every other point, every PDF's included, has none of them. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client
@@ -1756,7 +1847,7 @@ complete publication safety remains partial.
 
 | Identity / input | Producer → persisted state → consumers | Lifetime / distinction |
 |---|---|---|
-| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector. A text document's id is its file stem (§2, Text documents); its source revision, chunk ids and stored fields use the same mappings as a PDF's |
+| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector. A text document's id is its file stem (§2, Text documents); its source revision, chunk ids and stored fields use the same mappings as a PDF's, and no header-block field is an input to any of them |
 | Source revision | `source_rev_key` → chunk payload, inventory, completion → locks/deletes/refresh planning | Normalized labels and source content; mount location is not identity; labels containing `\|` are refused at ingest (§9) |
 | Representation | `representation.build_manifest` and `compare_manifests` → fixed-ID contract and completion digest → ingest preflight, serving | `REEMBED_FIELDS` in code is the authoritative field policy; no second hash-field list here |
 | Physical build/publication | `doc_generation_id`, publication fingerprints → physical collection, its completion collection, alias → reader gate | Deterministic naming binds inputs; it neither makes storage immutable nor serializes publishers |
