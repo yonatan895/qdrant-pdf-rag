@@ -77,7 +77,8 @@ def test_registry_entries_are_complete_and_well_typed():
         assert entry.description.strip(), entry.name
         assert entry.surfaces and entry.surfaces <= VALID_SURFACES, (entry.name, entry.surfaces)
         assert "shell_snapshot" in entry.surfaces, entry.name
-        assert "task_bridge" in entry.surfaces, entry.name
+        # A site tunable is set in the operator file or the environment; the Task bridge does not carry it.
+        assert ("task_bridge" in entry.surfaces) != ("tunable" in entry.surfaces), entry.name
         if entry.key_type == "enum":
             assert entry.allowed_values, f"enum key {entry.name} must declare allowed_values"
         if "mapper" in entry.surfaces:

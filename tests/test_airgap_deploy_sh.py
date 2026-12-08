@@ -4552,3 +4552,42 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
     assert agent["REQUEST_DEADLINE_S"] == (deadline or "270")
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+def _two_site_tunables() -> tuple[dict[str, str], list[str], object]:
+    """(an operational and a measured tunable set away from their defaults, the block the
+    scripts print for them, the operational entry), from the registry."""
+    from scripts.airgap import tunables
+
+    chosen = {}
+    for klass in tunables.CLASSES:
+        entry = next(item for item in tunables.TUNABLES if item.klass == klass and item.kind == "int")
+        chosen[entry.name] = str(entry.minimum if entry.default != entry.minimum else entry.maximum)
+    block = tunables.describe(chosen)
+    assert len(block) == 2
+    return chosen, block, next(tunables.BY_NAME[name] for name in chosen)
+
+
+def test_deploy_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
+    """One block from the registry (scripts/airgap/tunables.py), printed only after the
+    mapper has accepted every value: the set keys, then the measured ones away from their
+    default. A refused value stops before any change and is printed nowhere."""
+    chosen, block, entry = _two_site_tunables()
+    bad = _run(tree, *{**chosen, entry.name: "zz-supplied-zz"}.items())
+    assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
+    assert "zz-supplied-zz" not in bad.stdout + bad.stderr and "ite tunables" not in bad.stdout
+    assert "upgrade" not in _helm_log(tree)
+    plain = _run(tree)
+    assert plain.returncode == 0, plain.stderr
+    assert "tunables" not in (plain.stdout + plain.stderr).lower()
+    assert "tunables" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    r = _run(tree, *chosen.items())
+    assert r.returncode == 0, r.stderr
+    shown = "".join(f"==> {line}\n" for line in block)
+    assert r.stdout.count(shown) == 1 and r.stdout.replace(shown, "") == plain.stdout
+    agent = rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent")
+    assert {name: agent[name] for name in chosen} == chosen
+    # The next ordinary deploy without the keys renders none of them.
+    off = _run(tree)
+    assert off.returncode == 0 and off.stdout == plain.stdout
+    assert not set(chosen) & set(rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent"))

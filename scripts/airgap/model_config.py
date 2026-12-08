@@ -17,6 +17,13 @@ from collections.abc import Mapping
 from fractions import Fraction
 from urllib.parse import urlsplit
 
+try:
+    from scripts.airgap import tunables
+except ModuleNotFoundError:
+    # Run as a file (python3 -I): the sibling, searched after the standard library.
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import tunables  # type: ignore[no-redef]
+
 REASONING_INTEGER_FIELDS = {
     "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 262144),
     "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 16384),
@@ -1408,6 +1415,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args == ["--retired-keys"]:
             require_no_retired_keys(os.environ)
+            # Every stage makes this call first, so a site tunable named on the task
+            # command line is refused here too, before the stage does anything.
+            tunables.refuse_task_variables(os.environ.get(tunables.TASK_VARIABLES_ENV, ""))
             return 0
         if args == ["--qdrant-sizing"]:
             require_no_retired_keys(os.environ)
@@ -1421,6 +1431,8 @@ def main(argv: list[str] | None = None) -> int:
         team_tools_config(os.environ)
         zos_read_config(os.environ)
         tool_research_config(os.environ)
+        # Site tunables (tunables.py): each set key against its own range.
+        tunables.overrides(os.environ)
         validate_model_config(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

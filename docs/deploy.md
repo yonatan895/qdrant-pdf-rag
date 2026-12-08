@@ -2612,6 +2612,52 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
 
+<a id="research-packed-cap"></a>
+**Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
+optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 64; a
+measured [site tunable](#site-tunables) of the agent), sets the agent's
+`research_max_packed_excerpts`: the most retrieved excerpts a turn holds once research mode's
+follow-up searches, or tool research's manuals searches, have added theirs. Both modes read
+the one Setting, whichever switch is on ([agent contract](agent.md#research-mode)). The
+agent's default is 24, set from a measurement on the stand-in model; the key exists so a site
+can try another value on its own model without a new image. Unset (the default) renders no
+variable, so the agent keeps 24 and manifests, release values and the output of validate and
+deploy are unchanged.
+- **What the number does.** The first search's excerpts are never dropped or reordered, so a
+  turn holds at most the larger of the cap and the first search's own count. A value at or
+  below that count adds nothing. With `ANSWER_HIT_LIMIT` (16 by default) at or above the cap,
+  a first search that returns its full count leaves a follow-up search, and a listed
+  `manuals_search`, nothing to add: research mode then makes no planning call and the turn
+  answers from the first search alone. Keep
+  the cap above `ANSWER_HIT_LIMIT` for the follow-up searches to matter (24 beside 16 leaves
+  them 8). Neighbour-expansion excerpts are not counted, and the prompt budget still trims
+  from the tail.
+- **Trying a value at a site.** With research mode on, set for example
+  `RESEARCH_MAX_PACKED_EXCERPTS=32` in `airgap.env`, run `airgap:validate` (the summary names
+  the key and its value under "Site tunables set", and names it again as a measured key away
+  from its default) and `airgap:deploy`, which rolls the agent out.
+  `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep RESEARCH_MAX_PACKED_EXCERPTS`
+  shows the value the pod runs with. Ask the same questions before and after.
+- **What to watch.**
+  - *How many excerpts the searches added.* A tool-research answer states it per search: its
+    ledger line ends `(excerpts found: F, new: N, in the answer: A)`, and `A` below `N` means
+    the prompt budget trimmed some. A research-mode answer shows only "Research mode: N
+    searches"; its trace has `rag.research_new_hits` per round and
+    `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
+  - *Prompt size against the model window.* Each excerpt is at most 4,000 characters, so the
+    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64) before
+    neighbour expansion adds its own. What does not fit `LLM_MAX_MODEL_LEN` is trimmed from
+    the tail, later searches first: the response's `evidence_omitted` counts it, and in the
+    trace `rag.hits` minus `rag.evidence` is the same number. A cap whose added excerpts are
+    mostly trimmed buys nothing.
+  - *Time.* A larger prompt takes the model longer to read; the request deadline is unchanged.
+- **Going back.** Remove the line and re-run `airgap:deploy`. The variable is no longer
+  rendered and the agent starts with 24 again; nothing else changes.
+- **Tool research.** The key bounds tool research only through `manuals_search`, and the
+  start-up rule [below](#owui-tool-research) decides whether that tool can be switched on at
+  a site. Where validate refuses it, the site observes the key through research mode alone,
+  and the ledger's "in the answer" count is out of reach there.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
@@ -3667,6 +3713,60 @@ an example alone or agent-only render is insufficient.
 4. Run `python3 -I scripts/airgap/operator_keys.py --check` and
    `tests/test_airgap_operator_config.py` — any missing or unregistered surface
    fails closed.
+
+<a id="site-tunables"></a>
+**Site tunables.** `scripts/airgap/operator_keys.py` stays the one registry of operator keys; `scripts/airgap/tunables.py` is where a new tunable is declared, and each declaration becomes an entry of that one registry.
+A tunable is a bounded application Setting that a site may change without a new release. Its
+key is the Setting's environment name. Its entry holds the type, the operator range or
+choices, the default, the pods that read it, its class and one line of description, and
+nothing else is written by hand for it.
+- **What one entry gives.** `airgap:validate`, `airgap:config -- check` and the values mapper
+  refuse a value outside the entry, before any change, with one fixed message that shows no
+  value: `KEY must be an integer from A to B`, `KEY must be a number from A to B`,
+  `KEY must be true/false` or `KEY must be one of a, b`. The mapper writes
+  `tunables.<pod>.<KEY>` only for a key that is set, and one block shared by the pod templates
+  (`mainframe-rag.tunablesEnv`) renders the variable into each pod the entry lists: the agent
+  Deployment, the ingest Job, or both. A generations Job gets none. With no tunable set, no
+  values file, no manifest and no output of validate, deploy, ingest or the dry run differs;
+  `airgap:config -- show` gains one row per key with its default, and prints a set value as
+  typed.
+- **One spelling.** An integer is plain decimal digits with an optional leading minus, a
+  number is a plain decimal with an optional fraction, a boolean is exactly `true` or
+  `false`, and `KEY=` is unset. Digits are the ASCII ones; leading zeros are taken and
+  rendered plainly (`0024` renders 24). `+24`, `24.0` for an integer, `1_0`, an exponent
+  and a value with a blank or a line end are refused. The scripts are stricter than the
+  application's own parser and never looser: every value they accept is the value the pod
+  starts with, and every value the application would refuse they refuse first.
+- **A direct Helm caller.** Validate and the mapper refuse the text form; the chart sees a
+  YAML value and refuses one of the wrong type or outside the range, a key the registry does
+  not declare and a pod the entry does not list, and its refusal shows the number. So a
+  values file may spell an integer `24.0`, `1e1`, `0x18` or `+24`, and `0024` there is
+  octal 20; `--set` takes `24` and `+24` and refuses the other forms as text. Whatever the
+  chart accepts is in range and is rendered as a plain number, which the pod starts with.
+- **Where to set one.** In the operator file (`airgap.env`) or the caller's environment, like
+  any operator key. The task command line does not carry a tunable: Task bridges only the
+  keys declared by hand in `operator_keys.py`.
+- **Operator range.** It lies inside the Setting's own range and is listed beside the key in
+  the generated block of `airgap.env.example`. No value in it switches a guard off or means
+  "no limit"; where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
+  request deadline), the key has no spelling for it and unset keeps it.
+- **What validate and deploy print.** With any tunable set, one line
+  `Site tunables set: KEY=value, ...`. An entry's class is `operational` (a timeout, retry
+  count or switch a site sets for its own infrastructure) or `measured` (a limit or planning
+  size whose default was chosen by measurement). With a measured key away from its default a
+  second line follows:
+  `Measured site tunables away from their default: KEY, ... (not the configuration the release was evaluated with)`.
+  With none set, nothing is printed. A set key is listed whether or not the current
+  configuration reads it (a research-mode key while the mode is off, for one).
+- **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, then run
+  `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
+  `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
+  (`--check` fails when any of them drifts; the generated regions are never edited by hand),
+  and `.venv/bin/python scripts/extension_surface.py --write`. `tests/test_tunables_registry.py`
+  proves every entry from the registry, so a tunable adds no test, template line or shell
+  function of its own; a Setting listed there as not yet keyed loses its row when it gets an
+  entry.
+
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by
 `scripts/airgap/ingest.sh` and rendered into the ingest Job args (`INGEST_RETIRE_DOCS` accepts comma- or newline-separated
