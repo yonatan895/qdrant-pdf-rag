@@ -26,8 +26,10 @@ resolve_network_policy
 resolve_feedback
 resolve_openwebui
 resolve_splunk_gateway
+resolve_gitlab_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+resolve_tool_research
 require_image_sha
 MANIFEST=$(find_manifest)
 check_manifest_sha
@@ -52,6 +54,7 @@ if [ "$OPENWEBUI_ENABLED" = "true" ]; then
 fi
 echo "==> Open WebUI front end $(describe_openwebui)"
 echo "==> Splunk gateway $(describe_splunk_gateway)"
+echo "==> GitLab gateway $(describe_gitlab_gateway)"
 echo "==> z/OS reads $(describe_zos_read)"
 
 refuse_nfs_storage
@@ -77,6 +80,9 @@ KC=${KC:-$(kc)}
 # the release values, the render and the inventories the steps below use.
 preflight_cluster_inputs dist
 preflight_render dist
+# Printed only here: map_values.py (preflight_render) has accepted the tool selection, so a
+# value it refuses is shown nowhere.
+[ "$TOOL_RESEARCH_ENABLED" != "true" ] || echo "==> Tool research $(describe_tool_research)"
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml dist/agent-route.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/mainframe-rag/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
@@ -213,6 +219,15 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
         die "Splunk gateway rag-splunk-gateway is not Ready within 330s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false"
     fi
     verify_running_images splunk_gateway
+fi
+# The GitLab gateway likewise: it serves only once its start-up token scope check passes.
+if [ "$GITLAB_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-gitlab-gateway --timeout=330s; then
+        echo "==> Diagnostic: GitLab gateway start-up (the gitlab_gateway_start line names the reason)" >&2
+        $KC -n "$NAMESPACE" logs deploy/rag-gitlab-gateway --tail=20 2>/dev/null || true
+        die "GitLab gateway rag-gitlab-gateway is not Ready within 330s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false"
+    fi
+    verify_running_images gitlab_gateway
 fi
 # The z/OS bridge connects per call, never at start: not Ready is a pod or config
 # fault (a refused setting exits 2 with a fixed line).

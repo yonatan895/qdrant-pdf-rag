@@ -373,6 +373,9 @@ Compatibility and lifecycle decisions:
 - Splunk team-tool gateway (ADR-0015, **default off**): `SPLUNK_GATEWAY_*`,
   `TEAM_TOOLS_GROUP_ID` and `TEAM_MODEL_EGRESS_*` keys render the gateway objects and the
   Open WebUI registration described in [Team tools: Splunk gateway](#splunk-gateway-deploy).
+- GitLab team-tool gateway (ADR-0014, **default off**): `GITLAB_GATEWAY_*` keys, with the
+  same `TEAM_*` keys, render the gateway objects and a second Open WebUI tool server
+  described in [Team tools: GitLab gateway](#gitlab-gateway-deploy).
 
 <a id="feedback-service"></a>
 - Answer-feedback service (ADR-0005, **default off**). With
@@ -552,7 +555,10 @@ Compatibility and lifecycle decisions:
   `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT`, validated like the
   agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
   measured yet. Enabling the gateway adds one such pod to the namespace quota,
-  with no surge pod: its Deployment uses `Recreate`. z/OS FTP bridge
+  with no surge pod: its Deployment uses `Recreate`. GitLab gateway
+  (`teamTools.gitlab.resources`, [GitLab gateway](#gitlab-gateway-deploy)): the
+  `GITLAB_GATEWAY_*` twins of those four keys, the same unmeasured defaults and the
+  same one pod without a surge. z/OS FTP bridge
   (`zosRead.resources`, [z/OS reads](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
   `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
   `ZOS_BRIDGE_MEMORY_LIMIT`, validated like the agent keys; the defaults
@@ -2169,7 +2175,7 @@ Open WebUI is the main docs platform and is **on by default**
 client of the agent: its only models are the repository docs Pipe's answer-depth entries
 over `/v1/chat` ([answer depth](#owui-answer-depth)). It
 holds no gateway key and no model connection (unless a team tool is enabled:
-[Splunk gateway](#splunk-gateway-deploy)), and it does no retrieval of its own. The image pin
+[Splunk gateway](#splunk-gateway-deploy), [GitLab gateway](#gitlab-gateway-deploy)), and it does no retrieval of its own. The image pin
 is recorded in `images.txt`; the 2026-10-24 Kind trials are interim and partial
 (runs 1-2 of the Kind qualification, not a clean pass; open residuals are listed
 in the trial records), and every pin import re-runs the ADR-0007 conditions
@@ -2606,6 +2612,76 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   `Chat.svelte` `loadChat`; source reading, not yet observed live), so its next message is an
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
+
+<a id="owui-tool-research"></a>
+**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
+`airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
+switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
+on, comma-separated. The catalogue is the agent's: `dataset_read` and `manuals_search`
+(`config.TOOL_RESEARCH_TOOL_NAMES`; the operator scripts and the chart each keep a copy, and tests
+fail when the three differ). One chart block
+sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
+contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
+the Open WebUI pod, which makes the docs Pipe list one more entry, last:
+`mainframe_rag_docs.tool_research` "Rosetta – tool research". With neither key set no manifest,
+release value or script output changes.
+- **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
+  a tool without the mode switch; a name outside the catalogue (also while the mode is off);
+  `dataset_read` without `ZOS_READ_ENABLED=true`; any other tool without it too, because the
+  agent answers a tool-research request only with the docs Pipe's secret and audit tag, which
+  are the z/OS read's, and accepts them only while its z/OS read switch is on (an entry listed
+  without them could never answer). The mode alone, with no tool, is still accepted without
+  z/OS reads and lists no entry. The z/OS tool's guards are the z/OS read's own, so
+  every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
+  `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
+  the Pipe secret and the audit key.
+- **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
+  listed, and every listed z/OS tool registered by the bridge (`dataset_read` in
+  `ZOS_READ_ENABLED_TOOLS`). `manuals_search` is the agent's own retrieval and needs no
+  registration. The mode alone, or a list with a tool the bridge does not register, is accepted
+  and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
+  and refuses every tool-research turn.
+- **Before turning it on.** z/OS reads are deployed and their probes pass
+  ([z/OS reads](#zos-read-deploy)). The agent refuses to start unless `REQUEST_DEADLINE_S` is
+  above zero and its stage budget (20 s), the largest timeout of a listed tool (the bridge
+  timeout, 15 s, for `dataset_read`) and the answer reserve (232 s) together stay strictly
+  below it. Validate, and deploy before any change, refuse a selection outside that bound with
+  a fixed message that names the keys, so the rollout is never started with it. With
+  `dataset_read` a `REQUEST_DEADLINE_S` from 268 to 299 passes, the chart's 270 s (the key
+  unset) included; the mode with no tool needs 253 or more. The stage budget, the tool
+  timeouts and the reserve have no operator key: the check uses the agent's defaults for
+  them, as the agent pod does (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this
+  rule and the agent's own with one table). **`manuals_search` cannot be switched on with the
+  shipped numbers:** one search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s
+  more with rerank on), so the agent needs 342 s (347 s) below a deadline that stays below
+  300 s, and validate refuses the selection, alone or beside `dataset_read`. Using it needs an
+  approved change to the answer reserve or the two leg timeouts, which have no operator key
+  ([agent contract](agent.md#tool-directed-research)).
+- **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS=dataset_read`,
+  run `airgap:validate` (the summary gains a "Tool research" line) and `airgap:deploy`.
+- **Check after.** In this order:
+  1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
+     that does not start names the refused Setting in its log.
+  2. Both sides carry the switch:
+     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode
+     and the tool list, and the same command on `deploy/rag-openwebui` shows
+     `RAG_TOOL_RESEARCH=true`.
+  3. The agent's start-up log line `tool_research_catalogue` has `tools` equal to `listed`.
+     `tools=0` means the bridge's tool list could not be read when the agent started, or does
+     not register a listed tool; the mode stays refused until the agent restarts
+     (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp` is Ready).
+  4. Grant the entry. Open WebUI shows a model only with its own read grant: an admin grants
+     `mainframe_rag_docs.tool_research` to the docs group, as for the depth entries
+     ([answer depth](#owui-answer-depth)); no tools, no knowledge, `citations` on.
+  5. A signed-in user picks the entry and asks about an allowlisted dataset. The answer starts
+     with the agent's list of calls, and the final status carries the z/OS observation part.
+     The fixed text "Tool research is not available in this deployment" means the agent refused
+     the mode: repeat checks 1 to 3. The wording is pending maintainer approval.
+- **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
+  `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The entry disappears and the agent refuses
+  the field. A chat that names the entry falls back to `DEFAULT_MODELS` on opening, as for
+  research mode above. The grant row stays unused. Turning z/OS reads off needs
+  `TOOL_RESEARCH_TOOLS` cleared first; validate refuses otherwise.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
@@ -3121,6 +3197,219 @@ is the site procedure for the service-account role.
       `function_calling: native`, and `/api/v1/tasks/...` gets the proxy's 403;
     - the security or data owner's confirmation that ADR-0007 S3 covers tool output
       in chats (go-live item 6).
+
+<a id="gitlab-gateway-deploy"></a>
+## Team tools: GitLab gateway (ADR-0014)
+
+The [GitLab gateway](team-tools.md#gitlab-gateway) reads the site GitLab's REST v4 API
+with one read-only team token ([ADR-0014](adr/0014-gitlab-team-token-gateway.md) E4). It is
+offered the way the [Splunk gateway](#splunk-gateway-deploy) is: only through the Team
+model on Open WebUI, never the Docs models. It is **off by default**:
+`GITLAB_GATEWAY_ENABLED` in `airgap.env` (strict boolean, `teamTools.gitlab.enabled`).
+With it off, none of the objects or settings below render, and every other object is
+byte-identical to a render without them. Either gateway can be on alone, or both.
+
+**What `GITLAB_GATEWAY_ENABLED=true` renders.** The Splunk gateway's objects and rules,
+for this gateway:
+- `ConfigMap/rag-gitlab-gateway` with `config.json` (step 5) and `ca-bundle.crt`
+  (step 2), mounted read-only at `/etc/mainframe-rag/gitlab-gateway`. A change to either
+  rolls the pod.
+- `Deployment/rag-gitlab-gateway`: `python3 -m mainframe_rag.gateways.gitlab` on the agent
+  image, port 8080, `/healthz` probes, `restricted-v2` hardening, one replica with
+  `Recreate` (its per-caller limits live in process memory). Environment:
+  `GATEWAY_CONFIG_FILE`, `GITLAB_AUTH_MODE`, `GITLAB_TOKEN` (Secret key `gitlab-token`),
+  and `GITLAB_GATEWAY_BEARER_SECRET` (`bearer-secret`, bearer mode) or the optional
+  `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET` (`token-exchange-client-secret`, oidc mode).
+- `Service/rag-gitlab-gateway`: ClusterIP on 8080. No Route.
+- `NetworkPolicy/rag-gitlab-gateway`, rendered whatever `AGENT_NETWORK_POLICY` says.
+  Ingress only from the Open WebUI pods on 8080 (ADR-0014 D4 guard (a)). Egress only to
+  cluster DNS, `GITLAB_GATEWAY_EGRESS_CIDRS` on `GITLAB_GATEWAY_EGRESS_PORT` (default 443)
+  and, in oidc mode, `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` on `GITLAB_GATEWAY_IDP_EGRESS_PORT`
+  (default 443). No Vault egress (ADR-0014 D5).
+- Open WebUI side: the same single LiteLLM connection, key and settings as for Splunk
+  ([above](#splunk-gateway-deploy)), and one more `TOOL_SERVER_CONNECTIONS` entry,
+  `http://rag-gitlab-gateway:8080/mcp`, id `gitlab` (tool id `server:mcp:gitlab`). In bearer
+  mode its key is `$(MFR_GITLAB_GATEWAY_KEY)`, filled from the Secret by the kubelet; in
+  oidc mode it is `system_oauth`. `NetworkPolicy/rag-openwebui` adds egress to the gateway
+  pods on 8080.
+
+**Both gateways on.** Open WebUI keeps one LiteLLM connection and lists two tool servers,
+Splunk first. Both entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and both tools go
+on the one Team model (step 9). So ADR-0015 E1 (Splunk) and ADR-0014 E4 (GitLab) must
+hold for the same group: every member of it can read the Splunk indexes and the
+allowlisted GitLab projects with their own accounts. Each gateway's objects are those it
+renders alone.
+
+**Refused combinations.** As for Splunk, both layers refuse before any cluster change with
+fixed messages that name keys, never values:
+- `airgap.env` layer (`validate.sh`, `map_values.py`): `GITLAB_GATEWAY_ENABLED=true`
+  without `OPENWEBUI_ENABLED=true`, `LLM_BASE_URL` (or `GATEWAY_BASE_URL`),
+  `LLM_MODEL_REASONING`, `GATEWAY_API_KEY_SECRET`, `GITLAB_GATEWAY_SECRET`,
+  `GITLAB_GATEWAY_CONFIG_FILE`, `GITLAB_GATEWAY_CA_FILE`, `GITLAB_GATEWAY_EGRESS_CIDRS` or
+  `TEAM_MODEL_EGRESS_CIDRS`, or in oidc mode without `GITLAB_GATEWAY_IDP_EGRESS_CIDRS`; an
+  auth mode other than `oidc` or `bearer`; a CA file holding anything but PEM
+  certificates; a configuration file that is not one JSON object, whose `gateway` is not
+  `gitlab`, whose `backend.ca_file` is not `/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt`
+  (the gateway alone would fall back to the system trust store; the chart always mounts the
+  site CA), whose `backend.max_job_log_read_s` is not in (0, 120] and below
+  `limits.tool_timeout_s` (defaults 20 and 30: the gateway's own start-up rule), that has
+  no `auth` section in oidc mode, or whose `token_exchange.client_secret_env` is not
+  `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET`. Before any mutation `deploy.sh` requires the
+  Secret keys `gitlab-token` (and `bearer-secret` in bearer mode, matching
+  `[A-Za-z0-9_-]{32,}`, never printed; `E_GITLAB_GATEWAY_BEARER_SECRET`), and
+  `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` (`E_TEAM_MODEL_KEY`).
+- Chart layer (direct `helm template/upgrade`): the same checks on `teamTools.gitlab.*` and
+  the shared Team model values, except the job-log rule; an empty or null port is refused.
+- Both layers, bearer mode only: a configuration that does not meet ADR-0014 D4 guard (b)
+  as enforced here (caller mode, below): an admin role that is not approved, or neither
+  form established. `airgap:validate`, `airgap:config check`,
+  `map_values.py` and so `airgap:deploy` refuse it before any cluster change
+  (`model_config.team_tools_config`); the chart repeats the refusal for a direct `helm`
+  render (`mainframe-rag.gitlabGatewayEnabled`). The message names the keys, never a
+  role or the group id.
+
+**Caller mode (`GITLAB_GATEWAY_AUTH_MODE`, default `oidc`).** The modes are Splunk's.
+`bearer` is ADR-0014 exception B1, the pilot posture: the gateway sees one caller,
+`service:openwebui`, and its default limits become 4 calls in flight and 120 a minute for
+the whole instance. `oidc` needs the same identity inputs as Splunk's oidc mode, with the
+configuration's `auth` audience naming this gateway. In bearer mode the gateway knows no
+user, so ADR-0014 D4's two guards decide who reaches the team token, and this gateway's
+validate, deploy and render enforce both:
+- Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
+- Guard (b): bearer mode is refused unless every admin role is an approved team role and
+  one of the guard's two forms holds.
+  - *Every admin role is a team role, in both forms.* Every value of
+    `OPENWEBUI_OIDC_ADMIN_ROLES` is listed in `GITLAB_GATEWAY_APPROVED_ROLES`
+    (`teamTools.gitlab.approvedRoles`; comma-separated, exact names). An Open WebUI admin
+    reaches a tool server and the Team model whatever is granted: an entry with no grant
+    is admin-only, and a grant to the team group adds the group without removing admins.
+    An admin role held outside the team would therefore read GitLab through the team
+    token. Under the second form this is stricter than ADR-0014 D4's own words
+    (maintainer, 2026-12-07).
+  - *First form: only team members sign in.* `TEAM_TOOLS_GROUP_ID` is empty, and every
+    value of `OPENWEBUI_OIDC_ALLOWED_ROLES` is listed in `GITLAB_GATEWAY_APPROVED_ROLES`
+    as well. The tool servers stay admin-only.
+  - *Second form: other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID`
+    (`teamTools.groupId`) is set, so the only grant on each tool-server entry is that one
+    group, never everyone; the sign-in roles may then be wider than the team and need not
+    be listed. A site satisfies it with steps 6 and 9: the id is the team group's, and
+    the Team model is granted to the same group only. This form is weaker: Open WebUI is
+    then the only control in front of GitLab, and an admin can widen either grant. It is
+    the pilot posture.
+
+  A site lists a role in `GITLAB_GATEWAY_APPROVED_ROLES` after the E4 premise review
+  (step 1) has confirmed that every holder is a team member. A role approved for z/OS
+  reads (`ZOS_READ_APPROVED_ROLES`) does not count: that approval rests on another
+  premise.
+
+  Refused: bearer mode with an admin role that is not in `GITLAB_GATEWAY_APPROVED_ROLES`
+  (an empty list approves nothing), whether or not `TEAM_TOOLS_GROUP_ID` is set; and,
+  with `TEAM_TOOLS_GROUP_ID` empty, a sign-in role that is not in the list. What the
+  refusal cannot see stays a site record: that the listed roles are team roles (every
+  holder a team member), that the group id is the team group's and who is in it, and the
+  Team model's own grant, which is set in Open WebUI (step 9) and not rendered. oidc mode
+  and a gateway that is off are not subject to guard (b).
+
+**Site procedure.** Step 1 needs the GitLab group owner, steps 2 and 3 the platform team.
+1. **GitLab side (group owner).**
+   - Create a group access token on the team's group: role Reporter, scope `read_api`
+     only, with an expiry. The gateway refuses to start with any scope outside
+     `read_api` and `read_repository`, without `read_api`, or with an inactive or revoked
+     token (exit 3, [team token](team-tools.md#gitlab-gateway)).
+   - Rotation: issue a new token, update `gitlab-token` in the Secret (step 4) and run
+     `oc rollout restart deploy/rag-gitlab-gateway`. The token is read and its scopes
+     checked only at start.
+   - E4 premise: every team-group member can read every allowlisted project (step 5)
+     with their own GitLab account. Record it at the site and re-check it when the team
+     or the allowlists change. If it fails, stop: per-user tokens need a new decision
+     (ADR-0014 D1).
+2. **CA bundle.** The PEM certificate(s) of the CA that issued GitLab's HTTPS certificate,
+   as a file named by `GITLAB_GATEWAY_CA_FILE`. The chart mounts it as `ca-bundle.crt`.
+3. **Egress.** GitLab's IPv4 CIDRs and HTTPS port go into `GITLAB_GATEWAY_EGRESS_CIDRS` and
+   `GITLAB_GATEWAY_EGRESS_PORT`; in oidc mode the IdP's into
+   `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` and `GITLAB_GATEWAY_IDP_EGRESS_PORT`. The team model's
+   `TEAM_MODEL_EGRESS_*` are shared with Splunk. Policies match the address after Service
+   translation, as in Splunk's step 3.
+4. **Secrets.** Create the Secret named by `GITLAB_GATEWAY_SECRET` with `gitlab-token`
+   (step 1) and, in bearer mode, `bearer-secret` from `openssl rand -hex 32`. To rotate
+   the bearer secret, update it and restart both `deploy/rag-gitlab-gateway` and
+   `deploy/rag-openwebui`. Open WebUI's own LiteLLM key `openwebui-llm-api-key` goes into
+   the Secret named by `GATEWAY_API_KEY_SECRET`, as in Splunk's step 4. No value goes into
+   `airgap.env`.
+5. **Gateway configuration.** Start from
+   [deploy/gateways/gitlab-gateway.example.json](../deploy/gateways/gitlab-gateway.example.json)
+   ([backend keys](team-tools.md#gitlab-gateway)):
+   - `gateway`: `gitlab`.
+   - `auth`: oidc mode only; leave it out in bearer mode.
+   - `limits`: leave out `rate_per_minute` and `max_concurrent_per_user` to keep the
+     bearer defaults, or set them deliberately; `tool_timeout_s` must stay above
+     `backend.max_job_log_read_s`.
+   - `backend`: `base_url` (GitLab's https origin), `ca_file` exactly
+     `/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt`, and `allowed_groups` and
+     `allowed_projects` cut so that the E4 premise holds (step 1). GitLab holds the
+     team's tooling, configuration and CI repositories; source code stays on z/OS.
+
+   Keep the file at the site, never in this repository, and set
+   `GITLAB_GATEWAY_CONFIG_FILE` to its path.
+6. **Open WebUI group.** The team group of Splunk's step 6; `TEAM_TOOLS_GROUP_ID` is
+   shared by both gateways. Empty leaves the tool servers admin-only, which bearer mode
+   accepts only when every sign-in and admin role is in `GITLAB_GATEWAY_APPROVED_ROLES`;
+   with the group set, bearer mode still needs every admin role there (guard (b), caller
+   mode above).
+7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE=bearer`
+   (B1, the pilot; unset means `oidc`) or `oidc`, then run
+   `sh scripts/tools/run-task.sh airgap:validate` and
+   `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
+   start-up token check passes; exit 2 (configuration) or 3 (token refused) restarts the
+   pod, and it never becomes Ready. Read the reason in the one log line
+   `{"action": "gitlab_gateway_start", "decision": ...}`
+   (`oc logs deploy/rag-gitlab-gateway`). `airgap:deploy` waits for it after the docs
+   Pipe, prompts and the Splunk gateway: not Ready within 330 s fails the deploy with a
+   fixed message, the docs front end already deployed.
+8. **Site probe.** In the running pod, with the gateway's own configuration and token:
+
+   ```sh
+   oc exec deploy/rag-gitlab-gateway -- python3 -m mainframe_rag.gateways.gitlab \
+     --site-probe --job <allowlisted project>:<job id with a long log> \
+     --issue <allowlisted project>:<iid with label or state changes> \
+     --receipt /tmp/gitlab-probe.json
+   ```
+
+   When the pod crash-loops, run it in a debug copy that keeps the pod label, so the
+   gateway NetworkPolicy admits its egress *(not yet run at a site)*:
+   `oc debug deploy/rag-gitlab-gateway --keep-labels=true -- python3 -m
+   mainframe_rag.gateways.gitlab --site-probe`. The receipt holds one line per check with
+   counts and fixed reasons, never paths, ids, text or the token. What to change
+   ([ADR-0014 open site checks](adr/0014-gitlab-team-token-gateway.md#open-site-checks-before-go-live)):
+   - `gitlab.token_scopes` fail: issue the token again with `read_api` only (step 1).
+   - `gitlab.version` `inconclusive`: a GitLab major other than 17; a human decides.
+   - `gitlab.job_trace_stream` fail: raise `max_job_log_read_bytes` or
+     `max_job_log_read_s` (below `limits.tool_timeout_s`), or check the egress.
+   - `gitlab.issue_notes_filter` `filter_refused`: the site GitLab refuses the notes
+     filter, and `list_issue_notes` without `include_system` fails there until the gateway
+     stops sending it (a code change; ADR-0014 site check 5). Record it.
+
+   Exit codes: 0 when no check failed (read every `inconclusive` line), 1 when one failed,
+   2 on a configuration or target error, 3 on an unexpected error. Repeat steps 5, 7
+   and 8 until the probe passes.
+9. **Team model (admin UI).** Edit the connection model `team.<LLM_MODEL_REASONING>` as in
+   Splunk's step 9 and add the tool GitLab (`server:mcp:gitlab`); with both gateways on,
+   the model's tools are `server:mcp:splunk` and `server:mcp:gitlab`. Verify who sees the
+   tool as there, with `server:mcp:gitlab` in place of (or beside) `server:mcp:splunk`.
+   ADR-0014 D4 guard (b) in bearer mode (caller mode above): validate, deploy and the
+   chart have already refused an admin role that is not approved, and a configuration
+   with neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second
+   form: grant the Team model to that group only, never to everyone, and check both
+   tool-server entries as above. With the group empty, only approved team roles sign in.
+   Record which form holds.
+10. **Rollback.** Set `GITLAB_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
+    removes the four gateway objects and Open WebUI loses the GitLab tool server; the
+    Splunk gateway, when on, and the Docs models are unaffected. Remove the tool from the
+    Team model in the admin UI. With Splunk off too, Open WebUI also loses the LiteLLM
+    connection, as in Splunk's step 10.
+11. **Go-live checklist.** ADR-0014's open site checks 1 to 5 with the probe receipt;
+    the E4 premise record (step 1); guard (b)'s form (step 9); and the Splunk procedure's
+    TD8 acceptance and go-live item 6, which the Team model shares.
 
 <a id="configuration-contract"></a>
 <a id="zos-read-deploy"></a>

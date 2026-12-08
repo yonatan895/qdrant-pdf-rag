@@ -1,7 +1,7 @@
 {{- /*
-Team-tool gateways (ADR-0010 TD2; Splunk: ADR-0015). One replica, Recreate: per-caller
-limits and Splunk's gateway-wide caps (ADR-0015 D10) live in process memory, so
-a rollout never runs two pods.
+Team-tool gateways (ADR-0010 TD2; Splunk: ADR-0015; GitLab: ADR-0014). One replica,
+Recreate: per-caller limits and Splunk's gateway-wide caps (ADR-0015 D10) live in
+process memory, so a rollout never runs two pods.
 The backend check precedes the listener, so a refused check (exit 2
 configuration, 3 backend) restarts the pod and it never becomes Ready. The
 NetworkPolicy renders regardless of networkPolicy.enabled and admits ingress

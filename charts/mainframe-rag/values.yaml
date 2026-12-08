@@ -255,6 +255,39 @@ teamTools:
       limits:
         cpu: 500m
         memory: 512Mi
+  # GitLab gateway (ADR-0014), one replica: its per-caller limits are per pod.
+  # Read-only REST v4 with one team token. config's backend.ca_file must be
+  # /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt.
+  gitlab:
+    enabled: false
+    # oidc (caller verification) or bearer (ADR-0014 exception B1).
+    authMode: oidc
+    # Operator Secret: gitlab-token; bearer-secret (bearer mode); optional
+    # token-exchange-client-secret (oidc mode).
+    secretName: ""
+    # Bearer mode (ADR-0014 D4 guard (b)): refused at render unless every Open
+    # WebUI admin role is listed here (exact names) and, unless groupId above
+    # names the team group, every sign-in role as well.
+    approvedRoles: []
+    # Gateway config JSON (base_url, allowed_groups, allowed_projects, limits).
+    config: ""
+    # PEM of the CA behind the GitLab HTTPS endpoint.
+    caBundle: ""
+    # GitLab HTTPS endpoint (REST v4 under /api/v4).
+    gitlabEgress:
+      cidrs: []
+      port: 443
+    # IdP JWKS and token endpoints; oidc mode only, required there.
+    idpEgress:
+      cidrs: []
+      port: 443
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
 
 # Read-only z/OS dataset reads (pilot, ADR-0012); see docs/deploy.md
 # (Read-only z/OS dataset reads). Off: nothing renders. One bridge replica: its
@@ -314,6 +347,20 @@ zosRead:
     limits:
       cpu: 500m
       memory: 512Mi
+
+# Tool-directed research (ADR-0017 D10); see docs/deploy.md (Tool-directed research).
+# Off: nothing renders. enabled sets the agent's mode switch and tools its tool
+# list. With Open WebUI on, the docs Pipe lists its tool-research entry only when
+# a tool is listed and every listed z/OS tool is also registered by the bridge
+# (dataset_read in zosRead.enabledTools); manuals_search is the agent's own
+# retrieval and needs no registration. Refused at render: a tool without enabled,
+# a name outside the catalogue, any tool without zosRead.enabled (dataset_read's
+# approved-roles and caller-path guards are the z/OS read's, and so are the Pipe
+# secret and audit tag without which the agent answers no tool-research request).
+toolResearch:
+  enabled: false
+  # One name per tool switched on. Catalogue: dataset_read, manuals_search.
+  tools: []
 
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.
