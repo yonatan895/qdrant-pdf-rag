@@ -2864,7 +2864,7 @@ release value or script output changes, whatever the keys below hold.
   Pipe sends it in the header pair the z/OS read uses (`X-Zos-Pipe-Secret` beside the audit
   tag), on this entry's calls only and in the read secret's place; the agent compares a
   tool-research request with this secret alone, so the read's secret on such a request is
-  refused as a wrong one is. So `manuals_search` needs nothing of the z/OS read: no bridge,
+  refused as a wrong one is (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). So `manuals_search` needs nothing of the z/OS read: no bridge,
   no z/OS service user, `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads
   on with every guard, and those guards and the tool list are all a read in the mode needs:
   the mode's secret admits the request, and a z/OS read inside the turn asks for no second
