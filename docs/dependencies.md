@@ -122,9 +122,18 @@ removed; select a fresh owned environment when changing profiles.
 
 Both Containerfiles verify runtime wheel bytes before offline hash-mode
 installation, run `pip check`, and compare actual installed metadata with the
-runtime profile plus inherited pip. They record that observed inventory under
-`/opt/rag-locks/installed-inventory.json`. Dev/build tools are not installed in
-runtime images. The final process still runs unprivileged.
+runtime profile plus inherited pip. The wheelhouse is bind-mounted for that one
+build step, so neither image holds a copy of the wheels; an empty or incomplete
+wheelhouse fails the step at its first command. They record that observed
+inventory under `/opt/rag-locks/installed-inventory.json`. Dev/build tools are
+not installed in runtime images. The final process still runs unprivileged.
+
+`python3 -I tests/helpers_image_tree.py BASELINE CANDIDATE [--removed PATH]
+[--skip PATH]` compares the installed file trees of two image archives without
+running either: names, types, modes, owners, link targets, extended attributes
+and bytes, whatever the layer count. It exits 1 on any difference other than a
+bytecode file's recorded source time and the day field of `/etc/shadow`, which
+differ between any two builds.
 
 `pack.sh` reads each actual shipped OCI archive through
 `scripts/image_inventory.py`; it never executes an image to inspect it. The

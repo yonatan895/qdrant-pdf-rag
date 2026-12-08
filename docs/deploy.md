@@ -1616,7 +1616,9 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   weights baked to `/opt/bm25`; `mock_vllm.py` is excluded via
   `.dockerignore` so the CI mock never ships; images run as UID 1000
   (non-root), agent serving uvicorn on 8080, ingest entrypointing
-  `run_ingest`.
+  `run_ingest`. Amendment 2026-12-08 (maintainer's decision): builds use
+  `--no-index` from the wheelhouse mounted for the install step only; the
+  image holds no copy of it.
 - `qdrant-client` in the lockfile must track the 1.19 server and chart.
   `sh scripts/tools/run-task.sh artifacts:chart-fetch` pulls latest unpinned — a drift risk if re-run without
   a `--version` pin; the committed tgz is the contract.
@@ -1624,7 +1626,9 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   air-gap cut: a `requirements.lock.txt` bump (e.g. `jinja2` +
   `python-multipart` for ADR-0004) means `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25` plus
   a connected image rebuild/push and a fresh pack. The air-gap images
-  install only from the baked wheelhouse (`--no-index`).
+  install only from the baked wheelhouse (`--no-index`). Amendment 2026-12-08
+  (maintainer's decision): the air-gap images install only from the wheelhouse
+  mounted for the install step (`--no-index`); the image holds no copy of it.
 - The oauth-proxy digest is recorded in `images.txt`. Connected packaging
   requires `skopeo login registry.redhat.io`; GitHub's `airgap-package` job
   requires `REDHAT_REGISTRY_USER` and `REDHAT_REGISTRY_PASSWORD` secrets
