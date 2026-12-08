@@ -458,7 +458,9 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         # generations.sh reads its command first; the others take none.
         args = ("list",) if stage == "generations.sh" else ()
         done = _stage(tmp_path, stage, *args, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
-        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), stage
+        # The proof ends every refusal with its own fixed line naming where it stopped.
+        closing = "NOT PROVED: stopped at the inputs (before any check)\n" if stage == "prove.sh" else ""
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry) + closing), stage
     # The same key from the environment or the operator file is honoured.
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     text = tunables.shown(sample(entry))
