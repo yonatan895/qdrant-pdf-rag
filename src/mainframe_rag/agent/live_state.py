@@ -14,7 +14,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -259,6 +259,34 @@ def usable_pipe_secret(raw: str | None) -> bytes | None:
     return value.encode("ascii") if _PIPE_SECRET_RE.fullmatch(value) else None
 
 
+def _carried_tag(
+    headers: Iterable[tuple[bytes, bytes]], secret_header: bytes, held: Sequence[bytes]
+) -> str | None:
+    """The one well-formed audit tag of a request that carries exactly one `secret_header`
+    value, equal to exactly one secret of `held`; else None. Never raises or logs.
+
+    Secrets compare as SHA-256 digests in constant time, hiding value and length, and every
+    held secret is compared (no early exit).
+    """
+    presented: list[bytes] = []
+    tags: list[bytes] = []
+    for name, value in headers:
+        lowered = name.lower()
+        if lowered == secret_header:
+            presented.append(value)
+        elif lowered == AUDIT_TAG_HEADER:
+            tags.append(value)
+    if len(presented) != 1:
+        return None
+    digest = hashlib.sha256(presented[0]).digest()
+    matches = [hmac.compare_digest(digest, hashlib.sha256(secret).digest()) for secret in held]
+    if sum(matches) != 1:
+        return None
+    if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
+        return None
+    return tags[0].decode("ascii")
+
+
 def docs_read_tag(settings: Settings, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
     """The audit tag of a Docs request that may plan a read, else None; never raises or logs.
 
@@ -269,21 +297,32 @@ def docs_read_tag(settings: Settings, headers: Iterable[tuple[bytes, bytes]]) ->
     configured = usable_pipe_secret(settings.zowe_mcp_pipe_secret)
     if configured is None:
         return None
-    presented: list[bytes] = []
-    tags: list[bytes] = []
-    for name, value in headers:
-        lowered = name.lower()
-        if lowered == PIPE_SECRET_HEADER:
-            presented.append(value)
-        elif lowered == AUDIT_TAG_HEADER:
-            tags.append(value)
-    if len(presented) != 1 or not hmac.compare_digest(
-        hashlib.sha256(presented[0]).digest(), hashlib.sha256(configured).digest()
-    ):
+    return _carried_tag(headers, PIPE_SECRET_HEADER, (configured,))
+
+
+# Tool-research entry gate (ADR-0017 D4): a mode request is taken only with the entry's own
+# Pipe-held secret and one audit tag. The secret has its own header, so it is never read as
+# the z/OS read's and that read keeps its own gate above. Refusals are silent here too.
+TOOL_RESEARCH_SECRET_HEADER = b"x-tool-research-secret"
+
+
+def tool_research_entry_tag(
+    settings: Settings, headers: Iterable[tuple[bytes, bytes]]
+) -> str | None:
+    """The audit tag of a request admitted to the tool-research entry, else None; never
+    raises or logs. It reads the mode's own Settings and no other: whether z/OS reads are on
+    does not matter. One entry holds one secret; the request must match exactly one of the
+    secrets held, so a further entry is a further secret in this tuple."""
+    if not settings.tool_research_enabled:
         return None
-    if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
+    held = tuple(
+        secret
+        for secret in (usable_pipe_secret(settings.tool_research_entry_secret),)
+        if secret is not None
+    )
+    if not held:
         return None
-    return tags[0].decode("ascii")
+    return _carried_tag(headers, TOOL_RESEARCH_SECRET_HEADER, held)
 
 
 def _utc_now() -> str:

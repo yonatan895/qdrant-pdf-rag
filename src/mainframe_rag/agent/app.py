@@ -83,6 +83,7 @@ from mainframe_rag.agent.answer_core import (
     retrieve_for_answer,
 )
 from mainframe_rag.agent.answer_tools import (
+    SOURCE_TOOLS,
     read_bound,
     run_tool_research,
     start_catalogue,
@@ -128,6 +129,7 @@ from mainframe_rag.agent.live_state import (
     docs_read_tag,
     observe_docs_question,
     read_named_dataset,
+    tool_research_entry_tag,
 )
 from mainframe_rag.agent.metrics import (
     endpoint_for_path,
@@ -877,6 +879,31 @@ def _zos_read_tag(request: Request) -> str | None:
     return state.zos_read_tag
 
 
+def _tool_research_tag(request: Request) -> str | None:
+    """The audit tag of a request admitted to the tool-research entry
+    (`live_state.tool_research_entry_tag`: the entry's own secret and one tag), decided once.
+    It says nothing about a z/OS read: that keeps its own gate, `_zos_read_tag`."""
+    state = request.state
+    if not getattr(state, "tool_research_decided", False):
+        state.tool_research_tag = tool_research_entry_tag(
+            settings, request.scope.get("headers") or ()
+        )
+        state.tool_research_decided = True
+    return state.tool_research_tag
+
+
+def _request_catalogue(request: Request) -> tuple[str, ...]:
+    """The tools a tool-research request may use (ADR-0017 D3, D4): the start-up catalogue,
+    without the z/OS tools unless the request also passes the z/OS read's own gate (ADR-0012
+    D3(e)). The entry's secret never stands in for the read's, and a catalogue with no z/OS
+    tool asks nothing of that gate."""
+    if all(SOURCE_TOOLS[name] != "zos" for name in tool_catalogue):
+        return tool_catalogue
+    if _zos_read_tag(request) is not None:
+        return tool_catalogue
+    return tuple(name for name in tool_catalogue if SOURCE_TOOLS[name] != "zos")
+
+
 async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *,
     step: int | None = None, timeout_s: float | None = None,
@@ -933,17 +960,20 @@ async def _attach_tool_research(
     in the stage outlasts the answer reserve. Cancelling it (the client left, or the turn
     failed) cancels the call in flight and starts no further step."""
     request = owner.request
-    tag = _zos_read_tag(request)
-    if tag is None:  # unreachable past require_tool_research; a read is never untagged
+    tag = _tool_research_tag(request)
+    if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
+    catalogue = _request_catalogue(request)
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
-        if tool != "dataset_read":
+        # A z/OS read is the z/OS read's to allow: its own gate, and the tag that gate gave.
+        read_tag = _zos_read_tag(request) if tool in catalogue else None
+        if tool != "dataset_read" or read_tag is None:
             raise RuntimeError("tool is not offered")
         with use_span(owner.span, end_on_exit=False):
             return await asyncio.to_thread(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),
-                settings, zowe_mcp, request.state.request_id, target, tag,
+                settings, zowe_mcp, request.state.request_id, target, read_tag,
             )
 
     async def search(query: str, step: int) -> RetrievalResult:
@@ -971,7 +1001,7 @@ async def _attach_tool_research(
         searched=core_input.searched_texts,
         hits=core_input.hits or [],
         step0=core_input.zos,
-        catalogue=tool_catalogue,
+        catalogue=catalogue,
         read=read,
         search=search,
         deps=deps,
@@ -993,9 +1023,10 @@ async def _attach_tool_research(
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
-    """Response fields of a z/OS observation turn (ADR-0012), including `feedback_suppressed`;
-    empty on every other turn, so those keep the reads-off bytes."""
-    if _zos_read_tag(request) is None:
+    """Response fields of a z/OS observation turn (ADR-0012) and of a tool-research turn
+    (ADR-0017), including `feedback_suppressed`; empty on every other turn, so those keep the
+    reads-off bytes."""
+    if _zos_read_tag(request) is None and not getattr(request.state, "tool_research_turn", False):
         return {}
     fields: dict = {}
     if output.zos_observation is not None:
@@ -2236,14 +2267,16 @@ def require_research_mode(requested: bool | None) -> None:
 def require_tool_research(request: Request, req: ChatRequest) -> bool:
     """Whether this turn runs the tool-research stage (ADR-0017 D1, D4, D6), decided before
     any retrieval or model call. The first refusal is the same for a deployment with the mode
-    off, an empty catalogue and a request without the Pipe's secret and one audit tag, so a
-    caller that bypasses the Pipe learns nothing from the later ones."""
+    off, a request without the entry's own secret and one audit tag, and a request with no
+    tool to use (an empty catalogue, or only z/OS tools without the z/OS read's own secret),
+    so a caller that bypasses the Pipe learns nothing from the later ones. Whether z/OS reads
+    are on is asked only for a catalogue that holds a z/OS tool."""
     if req.tool_research is None:
         return False
     if (
         not settings.tool_research_enabled
-        or not tool_catalogue
-        or _zos_read_tag(request) is None
+        or _tool_research_tag(request) is None
+        or not _request_catalogue(request)
     ):
         raise AppError(
             422, "tool_research_disabled", "tool research is not enabled on this deployment"
@@ -2258,6 +2291,7 @@ def require_tool_research(request: Request, req: ChatRequest) -> bool:
         raise AppError(
             422, "tool_research_stream_only", "tool research needs a streaming request"
         )
+    request.state.tool_research_turn = True
     return True
 
 
@@ -3124,12 +3158,14 @@ async def _chat_stream(
             owner.query_class = core_input.query_kind or "unknown"
             owner.hits = len(core_input.hits or [])
             if tool_research:
-                # Step 0 is skipped when no time is left before the answer reserve, and
+                # Step 0 is the ordinary read, under that read's own gate and nothing of the
+                # entry's. It is skipped when no time is left before the answer reserve, and
                 # bounded by it otherwise.
-                await _attach_zos_observation(
-                    owner, core_input, core_input.query,
-                    step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
-                )
+                if _zos_read_tag(request) is not None:
+                    await _attach_zos_observation(
+                        owner, core_input, core_input.query,
+                        step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
+                    )
                 await _attach_tool_research(owner, core_input, deps, on_step=steps)
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])

@@ -527,7 +527,10 @@ def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
 
 
 _TOOL_SECRET = "telemetry-pipe-secret_0123456789-abcdefgh"
-_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
+# The secret of the tool-research entry (ADR-0017 D4), which the Pipe sends in its own header.
+_ENTRY_SECRET = "telemetry-entry-secret_9876543210-zyxwvut"
+_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32,
+                 "X-Tool-Research-Secret": _ENTRY_SECRET}
 _TOOL_QUESTION = "What does LFAREA in SYS1.PARMLIB(IEASYS00) mean?"
 
 
@@ -559,6 +562,7 @@ def _tool_setup(monkeypatch, exporter_tracer, replies):
     monkeypatch.setattr(app_mod, "zowe_mcp", bridge)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", _TOOL_SECRET)
+    monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret", _ENTRY_SECRET)
     monkeypatch.setattr(answer_tools, "tracer", exporter_tracer)
     monkeypatch.setattr(live_state, "tracer", exporter_tracer)
     return bridge
@@ -612,8 +616,15 @@ def test_tool_research_on_leaves_the_spans_and_headers_of_an_unasking_request_un
     {"tool_research": True, "stream": True}, {"tool_research": True},
     {"tool_research": False, "stream": True},
 ])
-@pytest.mark.parametrize("headers", [{}, {"X-Zos-Pipe-Secret": _TOOL_SECRET},
-                                     {"X-Zos-Audit-Tag": "ab" * 32}])
+@pytest.mark.parametrize("headers", [
+    {}, {"X-Zos-Pipe-Secret": _TOOL_SECRET}, {"X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Tool-Research-Secret": _ENTRY_SECRET},
+    # The read's secret and a tag without the entry's, and the entry's secret with a tag but
+    # without the read's while only a z/OS tool is listed: the same refusal, the same spans.
+    {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Tool-Research-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
+    {"X-Tool-Research-Secret": _TOOL_SECRET, "X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": "ab" * 32},
+])
 def test_tool_research_refusal_spans_do_not_tell_mode_off_from_missing_credentials(
     client, monkeypatch, body, headers,
 ):
@@ -680,10 +691,11 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
                for s in spans if s.name == "answer.tool_step")
     spans_blob, logs_blob = _span_text(spans), "\n".join(_formatted_logs(caplog))
     # Validated target names are audit data (logs only); nothing else of a read is recorded.
-    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", "CANARYMB", "IEASYS00", _TOOL_SECRET):
+    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", "CANARYMB", "IEASYS00", _TOOL_SECRET, _ENTRY_SECRET):
         assert canary not in spans_blob, f"{canary} leaked into spans"
-    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", _TOOL_SECRET):
+    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", _TOOL_SECRET, _ENTRY_SECRET):
         assert canary not in logs_blob, f"{canary} leaked into logs"
+    assert _ENTRY_SECRET not in resp.text and _ENTRY_SECRET not in dict(resp.headers).values()
     assert recorded == []
 
 

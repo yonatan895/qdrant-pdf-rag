@@ -117,12 +117,17 @@ RESEARCH_NOTE = "Research mode"
 # Tool-directed research (ADR-0017 D10): one more entry that is not an answer depth, listed
 # last only while the Open WebUI pod has RAG_TOOL_RESEARCH=true (the chart sets it with the
 # agent's switch). It answers at the standard depth and adds `tool_research: true`. The agent
-# runs the mode only for a request with the read secret and one audit tag (ADR-0017 D4), so
-# without both this entry makes no call. The agent plans and reads; its ledger arrives as the
-# answer's first text.
+# runs the mode only for a request with the entry's own secret and one audit tag (ADR-0017
+# D4), so without both this entry makes no call. The agent plans and reads; its ledger
+# arrives as the answer's first text.
 TOOL_RESEARCH_ENV = "RAG_TOOL_RESEARCH"
 TOOL_RESEARCH = Depth("tool_research", "Rosetta \N{EN DASH} tool research")
 TOOL_RESEARCH_DEPTH = "standard"
+# The entry's secret (the read secret's shape, never its value) travels in its own header.
+TOOL_RESEARCH_SECRET_ENV = "RAG_TOOL_RESEARCH_ENTRY_SECRET"
+TOOL_RESEARCH_SECRET_HEADER = "X-Tool-Research-Secret"
+# With z/OS reads off the entry's audit tag is keyed by this key; with them on, by the read's.
+TOOL_RESEARCH_AUDIT_KEY_ENV = "RAG_TOOL_RESEARCH_AUDIT_KEY"
 
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
@@ -232,22 +237,48 @@ def audit_tag(key: bytes, user_id: str) -> str:
     return hmac.new(key, user_id.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _user_tag(raw_key: str, user: object) -> str | None:
+    """The user's audit tag under `raw_key`; None without a long enough key or a user id."""
+    user_id = user.get("id") if isinstance(user, dict) else None
+    try:
+        key = raw_key.strip().encode("utf-8")
+        if len(key) < ZOS_AUDIT_KEY_MIN_BYTES or not isinstance(user_id, str) or not user_id:
+            return None
+        return audit_tag(key, user_id)
+    except ValueError:  # an id or key that is not encodable text
+        return None
+
+
 def _audit_headers(user: object) -> dict[str, str] | None:
     """Extra headers: {} with the switch off, the tag (and usable secret) with it on,
     or None when on and no tag can be computed (no agent call)."""
     if os.environ.get(ZOS_AUDIT_ENV) != "true":
         return {}
-    user_id = user.get("id") if isinstance(user, dict) else None
-    try:
-        key = os.environ.get(ZOS_AUDIT_KEY_ENV, "").strip().encode("utf-8")
-        if len(key) < ZOS_AUDIT_KEY_MIN_BYTES or not isinstance(user_id, str) or not user_id:
-            return None
-        headers = {ZOS_AUDIT_HEADER: audit_tag(key, user_id)}
-    except ValueError:  # an id or key that is not encodable text
+    tag = _user_tag(os.environ.get(ZOS_AUDIT_KEY_ENV, ""), user)
+    if tag is None:
         return None
+    headers = {ZOS_AUDIT_HEADER: tag}
     secret = os.environ.get(ZOS_PIPE_SECRET_ENV, "").strip()
     if _PIPE_SECRET.fullmatch(secret):
         headers[ZOS_PIPE_SECRET_HEADER] = secret
+    return headers
+
+
+def _tool_research_headers(user: object, audit: dict[str, str]) -> dict[str, str] | None:
+    """`audit` plus what the tool-research entry's call needs (ADR-0017 D4): one audit tag
+    and the entry's own secret. The tag is the z/OS read's when that is on, so a user has one
+    tag on every audit line; else the same keyed hash under the entry's key. None when the
+    tag or the secret cannot be given (no agent call)."""
+    headers = dict(audit)
+    if ZOS_AUDIT_HEADER not in headers:
+        tag = _user_tag(os.environ.get(TOOL_RESEARCH_AUDIT_KEY_ENV, ""), user)
+        if tag is None:
+            return None
+        headers[ZOS_AUDIT_HEADER] = tag
+    secret = os.environ.get(TOOL_RESEARCH_SECRET_ENV, "").strip()
+    if not _PIPE_SECRET.fullmatch(secret):
+        return None
+    headers[TOOL_RESEARCH_SECRET_HEADER] = secret
     return headers
 
 
@@ -862,9 +893,11 @@ class Pipe:
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
-        if tools and not (ZOS_AUDIT_HEADER in audit and ZOS_PIPE_SECRET_HEADER in audit):
-            # Never an unattributed mode request: the agent would refuse it with this code.
-            return ERROR_MESSAGES["tool_research_disabled"]
+        if tools:
+            audit = _tool_research_headers(__user__, audit)
+            if audit is None:
+                # Never an unattributed mode request: the agent would refuse it with this code.
+                return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
                               research=research, tools=tools)

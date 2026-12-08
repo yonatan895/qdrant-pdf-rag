@@ -1177,6 +1177,11 @@ _MANUAL_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
 _PIPE_SECRET = "lane-pipe-secret_0123456789-abcdefghijkl"
 _PIPE_TAG = "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a"
 _PIPE_HEADERS = {"X-Zos-Pipe-Secret": _PIPE_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG}
+# The secret of the Pipe's tool-research entry (ADR-0017 D4), in its own header: what the Pipe
+# sends on that entry with z/OS reads on (`_TOOL_HEADERS`) and with them off (`_ENTRY_HEADERS`).
+_ENTRY_SECRET = "lane-entry-secret_9876543210-zyxwvutsrqpo"
+_TOOL_HEADERS = {**_PIPE_HEADERS, "X-Tool-Research-Secret": _ENTRY_SECRET}
+_ENTRY_HEADERS = {"X-Tool-Research-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG}
 
 
 class _Recording:
@@ -1252,7 +1257,9 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
     """(the assistant text a chat client shows, the terminal metadata)."""
     payload = {"messages": [*(history or []), {"role": "user", "content": question}],
                "stream": stream, **body}
-    res = client.post("/v1/chat", json=payload, headers=_PIPE_HEADERS if headers is None else headers)
+    if headers is None:  # as the Pipe sends: the entry's secret on a tool-research turn only
+        headers = _TOOL_HEADERS if "tool_research" in body else _PIPE_HEADERS
+    res = client.post("/v1/chat", json=payload, headers=headers)
     assert res.status_code == 200, res.text
     if not stream:
         data = res.json()
@@ -1580,9 +1587,10 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     tools, monkeypatch, caplog
 ):
     """ADR-0017 D4, D10, producer to consumer: the docs Pipe's tool-research entry asks for
-    the mode with the Pipe-held secret and the audit tag; the agent runs step 0 and one
-    model-named read; the Pipe shows the agent's ledger first and the observation banner.
-    The same entry against an agent with the mode off is the Pipe's fixed text and no read."""
+    the mode with the entry's own secret and the audit tag, beside the read's own secret; the
+    agent runs step 0 and one model-named read; the Pipe shows the agent's ledger first and
+    the observation banner. The same entry against an agent with the mode off is the Pipe's
+    fixed text and no read."""
     import logging
 
     import httpx
@@ -1593,7 +1601,8 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
         "id": "3f2b8c1e-7a4d-4e9b-a6c5-0d1e2f3a4b5c", "name": "Dana Sentinel-Name",
         "email": "dana.sentinel@corp.invalid"}
     for name, value in (("RAG_TOOL_RESEARCH", "true"), ("RAG_ZOS_AUDIT_TAG", "true"),
-                        ("RAG_ZOS_AUDIT_KEY", key), ("RAG_ZOS_PIPE_SECRET", _PIPE_SECRET)):
+                        ("RAG_ZOS_AUDIT_KEY", key), ("RAG_ZOS_PIPE_SECRET", _PIPE_SECRET),
+                        ("RAG_TOOL_RESEARCH_ENTRY_SECRET", _ENTRY_SECRET)):
         monkeypatch.setenv(name, value)
     seen: list[httpx.Request] = []
 
@@ -1618,6 +1627,7 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
         "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
         "reasoning_depth": "standard", "tool_research": True}
     assert request.headers["x-zos-pipe-secret"] == _PIPE_SECRET
+    assert request.headers["x-tool-research-secret"] == _ENTRY_SECRET
     assert request.headers["x-zos-audit-tag"] == _PIPE_TAG
     assert _retrs(tools) == ["RETR 'SYS1.PARMLIB'(IEASYS00)", "RETR 'BIG.DATA.SET'"]
     assert content.startswith(
@@ -2014,12 +2024,14 @@ def _tool_ask(target: str) -> str:
 
 @pytest.fixture
 def tools(zos, monkeypatch):
-    """The `zos` client with the mode on and `dataset_read` in the catalogue; `plan(...)`
-    scripts the planning replies and `plans` holds every planning prompt."""
+    """The `zos` client with the mode on, the entry's own secret held and `dataset_read` in
+    the catalogue; `plan(...)` scripts the planning replies and `plans` holds every planning
+    prompt."""
     from mainframe_rag.agent import answer_tools
 
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read")
+    monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret", _ENTRY_SECRET)
     monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read",))
     zos.plans = []
     script: list[str] = []
@@ -2215,8 +2227,10 @@ def _scrubbed_logs(caplog) -> list[tuple[str, str, str]]:
 def test_tool_research_without_the_pipe_credentials_is_the_mode_off_refusal(
     tools, monkeypatch, caplog, body,
 ):
-    """ADR-0017 D4, G2: mode on without the Pipe's secret and one tag answers exactly as a
-    deployment with the mode off, for every request shape, before any retrieval or call."""
+    """ADR-0017 D4, G2: mode on without the entry's secret and one tag answers exactly as a
+    deployment with the mode off, for every request shape, before any retrieval or call. The
+    z/OS read's secret is not the entry's: alone, in either header, it enters nothing, and the
+    entry's secret in the read's header enters nothing."""
     import logging
 
     payload = {"messages": [{"role": "user", "content": _ZOS_QUESTION}], **body}
@@ -2230,25 +2244,41 @@ def test_tool_research_without_the_pipe_credentials_is_the_mode_off_refusal(
 
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     monkeypatch.setattr(app_mod, "tool_catalogue", ())
-    off = post(_PIPE_HEADERS)
+    off = post(_TOOL_HEADERS)
     assert off[:2] == (422, _TOOL_OFF)
     assert post({})[:2] == off[:2]
 
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
-    assert post(_PIPE_HEADERS) == off  # an empty catalogue refuses the mode too
+    assert post(_TOOL_HEADERS) == off  # an empty catalogue refuses the mode too
+    for catalogue in (("dataset_read",), ("dataset_read", "manuals_search"), ("manuals_search",)):
+        monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+        for headers in (
+            {},
+            {"X-Zos-Audit-Tag": _PIPE_TAG},
+            _PIPE_HEADERS,  # the read's secret and the tag, without the entry's
+            {"X-Tool-Research-Secret": _ENTRY_SECRET},
+            {**_PIPE_HEADERS, "X-Tool-Research-Secret": _ENTRY_SECRET[:-1] + "x"},
+            {**_PIPE_HEADERS, "X-Tool-Research-Secret": _ENTRY_SECRET + "x"},
+            {**_PIPE_HEADERS, "X-Tool-Research-Secret": _PIPE_SECRET},
+            {"X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG},
+            {**_TOOL_HEADERS, "X-Zos-Audit-Tag": _PIPE_TAG[:-1]},
+            [*_TOOL_HEADERS.items(), ("X-Zos-Audit-Tag", _PIPE_TAG)],
+            [*_TOOL_HEADERS.items(), ("X-Tool-Research-Secret", _ENTRY_SECRET)],
+        ):
+            assert post(headers) == off
+    # The entry's secret without the read's own: no z/OS tool is this request's to use, so
+    # with nothing else listed the request has no catalogue and is refused the same way.
     monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read",))
-    for headers in (
-        {},
-        {"X-Zos-Audit-Tag": _PIPE_TAG},
-        {"X-Zos-Pipe-Secret": _PIPE_SECRET},
-        {"X-Zos-Pipe-Secret": _PIPE_SECRET[:-1] + "x", "X-Zos-Audit-Tag": _PIPE_TAG},
-        {"X-Zos-Pipe-Secret": _PIPE_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG[:-1]},
-        [("X-Zos-Pipe-Secret", _PIPE_SECRET), ("X-Zos-Audit-Tag", _PIPE_TAG),
-         ("X-Zos-Audit-Tag", _PIPE_TAG)],
-    ):
+    for headers in (_ENTRY_HEADERS, {**_ENTRY_HEADERS, "X-Zos-Pipe-Secret": "w" * 40}):
         assert post(headers) == off
+    # No usable entry secret on the agent: nobody enters, the Pipe included.
+    for unusable in (None, "", "s" * 31, _PIPE_SECRET + "!"):
+        monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret", unusable)
+        assert post(_TOOL_HEADERS) == off
+        assert post({**_PIPE_HEADERS, "X-Tool-Research-Secret": (unusable or "")}) == off
     assert tools.ftp.logons == 0 and tools.plans == []
     assert tools.mock_search.calls == [] and tools.fake_llm.chat_calls == []
+    assert _ENTRY_SECRET not in caplog.text and _PIPE_SECRET not in caplog.text
 
 
 def test_tool_research_is_streaming_only_and_exclusive_with_research_mode(tools, monkeypatch):
@@ -2257,7 +2287,7 @@ def test_tool_research_is_streaming_only_and_exclusive_with_research_mode(tools,
     messages = [{"role": "user", "content": _ZOS_QUESTION}]
 
     def post(**body):
-        return tools.post("/v1/chat", json={"messages": messages, **body}, headers=_PIPE_HEADERS)
+        return tools.post("/v1/chat", json={"messages": messages, **body}, headers=_TOOL_HEADERS)
 
     both = post(tool_research=True, research_mode=True, stream=True)
     assert (both.status_code, both.json()) == (422, {
@@ -2349,7 +2379,7 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
         tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
         payload = {"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
                    "tool_research": True}
-        res = tools.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+        res = tools.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
         assert res.status_code == 200, res.text
         assert ": keepalive" not in res.text
         frames = [f for f in chat_frames(res.text) if f["choices"]]
@@ -2603,7 +2633,7 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
     searching.plan(*replies)
     payload = {"messages": [{"role": "user", "content": question}], "stream": True,
                "tool_research": True}
-    res = searching.post("/v1/chat/completions", json=payload, headers=_PIPE_HEADERS)
+    res = searching.post("/v1/chat/completions", json=payload, headers=_TOOL_HEADERS)
     assert res.status_code == 200, res.text
     expected = [f"{number} {kind} {state}"
                 for number, kind in enumerate(["search", *stated], start=1)
@@ -2618,31 +2648,195 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
         assert secret not in wire
 
 
-def test_tool_research_needs_the_zos_read_switch_whatever_tool_is_listed(searching, monkeypatch):
-    """ADR-0017 D4: the mode's caller proof is the docs Pipe's secret and one audit tag, and
-    the agent accepts them only while z/OS reads are on. With the manuals search listed alone
-    and z/OS reads off the agent starts and has a catalogue, yet every opt-in is the mode-off
-    refusal, before any retrieval or call. The operator tooling refuses that selection."""
+class _NoZosSetting:
+    """A z/OS Setting that fails the test when anything reads it."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        raise AssertionError(f"a z/OS Setting was read: {self.name}")
+
+    def __set__(self, obj, value):  # a data descriptor: it wins over the instance's own value
+        raise AssertionError(f"a z/OS Setting was written: {self.name}")
+
+
+def test_tool_research_with_the_search_alone_runs_with_zos_reads_off_and_no_bridge(
+    searching, monkeypatch, caplog,
+):
+    """ADR-0017 D4: the manuals search reads nothing live, so the mode needs nothing of the
+    z/OS read. z/OS reads off, no bridge and no read secret: a request with the entry's own
+    secret and one tag is planned, searches and answers, each search's audit line carries the
+    tag, and no z/OS Setting is read but the read's own off switch (which every Docs turn
+    reads). The operator tooling accepts this selection."""
+    import logging
+
     from mainframe_rag.agent import answer_tools
     from mainframe_rag.config import Settings
 
     alone = Settings(_env_file=None, tool_research_enabled=True, tool_research_tools="manuals_search",
-                     zowe_mcp_enabled=False, request_deadline_s=3600.0)
+                     zowe_mcp_enabled=False, request_deadline_s=270.0)
     assert answer_tools.start_catalogue(alone, None) == ("manuals_search",)
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", "manuals_search")
     monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search",))
-    payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
-               "tool_research": True}
-    searching.plan('{"done": true}')
-    served = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
-    assert served.status_code == 200, served.text
-    searches, plans = len(searching.mock_search.calls), len(searching.plans)
-    assert (searches, plans) == (1, 1)
-
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
-    refused = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    monkeypatch.setattr(app_mod, "zowe_mcp", None)
+    for name in Settings.model_fields:
+        if name.startswith("zowe_mcp_") and name != "zowe_mcp_enabled":
+            monkeypatch.setattr(Settings, name, _NoZosSetting(name), raising=False)
+    with pytest.raises(AssertionError, match="a z/OS Setting was read: zowe_mcp_timeout_s"):
+        _ = app_mod.settings.zowe_mcp_timeout_s  # the guard bites
+    searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
+    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
+    # The user's own words name an allowlisted member: with z/OS reads off that is no read.
+    question = f"What is IEA500I and what does {_MEMBER} hold?"
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(searching, question, True, headers=_ENTRY_HEADERS, tool_research=True)
+    assert [call["query"] for call in searching.mock_search.calls][-1] == _FOLLOWUP
+    assert len(searching.plans) == 2 and searching.ftp.logons == 0
+    assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 2, 1, 1)}\n\n")
+    assert final["tool_research"] == {
+        "stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
+    assert final["observations"] == [] and "zos_observation" not in final
+    assert "feedback_suppressed" not in final and "[z/OS observation]" not in text
+    audits = [{k: v for k, v in a.items() if k != "request_id"} for a in _tool_audits(caplog)]
+    assert audits == [{"action": "live_fetch", "route": "live", "tools": ["manuals_search"],
+                       "targets": [], "bytes": 0, "degraded": None, "audit_tag": _PIPE_TAG,
+                       "step": 1, "source": "manuals"}]
+    assert _ENTRY_SECRET not in text + json.dumps(final) + caplog.text
+    # The read's secret is nothing here: with it and without the entry's, the fixed refusal.
+    refused = searching.post(
+        "/v1/chat", json={"messages": [{"role": "user", "content": question}], "stream": True,
+                          "tool_research": True}, headers=_PIPE_HEADERS)
     assert (refused.status_code, refused.json()) == (422, _TOOL_OFF)
-    assert (len(searching.mock_search.calls), len(searching.plans)) == (searches, plans)
+    # An ordinary turn on the same process is the reads-off answer, with no mode field.
+    text, final = _ask(searching, question, True, headers=_ENTRY_HEADERS)
+    assert text.startswith("Follow the recovery procedure")
+    assert not {"tool_research", "observations", "zos_observation", "feedback_suppressed"} & set(final)
+
+
+def test_the_pipes_entry_drives_a_search_only_turn_with_zos_reads_off(searching, monkeypatch, caplog):
+    """ADR-0017 D4, producer to consumer with z/OS reads off on both sides: the Pipe holds the
+    entry's secret and the entry's own audit key and no z/OS variable; the agent holds the
+    entry's secret, no bridge and no read secret. The entry's turn searches and answers, and
+    the audit line carries exactly the tag the Pipe keyed from the user id. Every other entry
+    of the same Pipe sends no header and gets the ordinary answer."""
+    import hashlib
+    import hmac
+    import logging
+
+    import httpx
+
+    from tests.test_openwebui_docs_pipe import run_pipe
+
+    key, user = "site-entry-audit-key-0123456789abcdef", {
+        "id": "3f2b8c1e-7a4d-4e9b-a6c5-0d1e2f3a4b5c", "name": "Dana Sentinel-Name"}
+    for name in ("RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY", "RAG_ZOS_PIPE_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in (("RAG_TOOL_RESEARCH", "true"), ("RAG_TOOL_RESEARCH_AUDIT_KEY", key),
+                        ("RAG_TOOL_RESEARCH_ENTRY_SECRET", _ENTRY_SECRET)):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "manuals_search")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search",))
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", None)
+    monkeypatch.setattr(app_mod, "zowe_mcp", None)
+    seen: list[httpx.Request] = []
+
+    def forward(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        headers = {k: v for k, v in request.headers.items()
+                   if k not in ("host", "content-length", "accept-encoding", "connection")}
+        res = searching.post(request.url.path, content=request.content, headers=headers)
+        return httpx.Response(res.status_code, content=res.content,
+                              headers={"content-type": res.headers["content-type"]})
+
+    def ask(model: str) -> tuple[str, list[dict]]:
+        return run_pipe(None, transport=httpx.MockTransport(forward), user=user,
+                        messages=[{"role": "user", "content": "What is IEA500I?"}],
+                        body_extra={"model": model})
+
+    searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
+    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        content, events = ask("mainframe_rag_docs.tool_research")
+    (request,) = seen
+    expected = hmac.new(key.encode(), user["id"].encode(), hashlib.sha256).hexdigest()
+    assert request.headers["x-tool-research-secret"] == _ENTRY_SECRET
+    assert request.headers.get_list("x-zos-audit-tag") == [expected]
+    assert "x-zos-pipe-secret" not in request.headers
+    assert content.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 2, 1, 1)}\n\n")
+    assert [(a["tools"], a["step"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
+        (["manuals_search"], 1, expected)]
+    assert searching.ftp.logons == 0
+    shown = content + json.dumps(events) + caplog.text
+    assert _ENTRY_SECRET not in shown and key not in shown and user["id"] not in shown
+    seen.clear()
+    content, _ = ask("mainframe_rag_docs.standard")
+    (request,) = seen
+    assert not [name for name in request.headers if name.startswith(("x-zos", "x-tool"))]
+    assert content.startswith("Follow the recovery procedure")
+
+
+_BOTH = ("dataset_read", "manuals_search")
+
+
+@pytest.mark.parametrize("listed", [("manuals_search",), ("dataset_read",), _BOTH])
+@pytest.mark.parametrize("zos_on", [True, False])
+@pytest.mark.parametrize("read_secret", [True, False])
+@pytest.mark.parametrize("entry_secret", [True, False])
+def test_tool_research_entry_and_read_matrix(
+    searching, monkeypatch, caplog, entry_secret, read_secret, zos_on, listed,
+):
+    """ADR-0017 D4 with ADR-0012 D3(e), every cell: the entry's secret (with one tag) decides
+    entry and nothing else; a z/OS read, step 0 or model-named, is made only when z/OS reads
+    are on AND the request carries the read's own secret, exactly the rule of an ordinary
+    Docs turn. So no request that the read's rule refuses today reaches a read, and the
+    entry's secret never stands in for the read's. The question names an allowlisted member
+    and the scripted model asks for another, so every cell that could read would."""
+    import logging
+
+    from mainframe_rag.config import Settings
+
+    if not zos_on and "dataset_read" in listed:
+        # Not a deployment that starts: the agent refuses the z/OS tool without z/OS reads.
+        with pytest.raises(ValueError, match="dataset_read tool requires ZOWE_MCP_ENABLED"):
+            Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(listed),
+                     zowe_mcp_enabled=False, request_deadline_s=270.0)
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(listed))
+    monkeypatch.setattr(app_mod, "tool_catalogue", listed)  # forced even where no agent starts
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", zos_on)
+    headers = {"X-Zos-Audit-Tag": _PIPE_TAG,
+               **({"X-Tool-Research-Secret": _ENTRY_SECRET} if entry_secret else {}),
+               **({"X-Zos-Pipe-Secret": _PIPE_SECRET} if read_secret else {})}
+    reads_open = zos_on and read_secret  # the ordinary read's own rule, unchanged
+    offered = tuple(name for name in listed if name != "dataset_read" or reads_open)
+    accepted = entry_secret and bool(offered)
+    searching.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    payload = {"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
+               "tool_research": True}
+    with caplog.at_level(logging.DEBUG):
+        res = searching.post("/v1/chat", json=payload, headers=headers)
+    assert _ENTRY_SECRET not in res.text + caplog.text and _PIPE_SECRET not in res.text + caplog.text
+    if not accepted:
+        assert (res.status_code, res.json()) == (422, _TOOL_OFF)
+        assert searching.ftp.logons == 0 and searching.plans == []
+        assert searching.mock_search.calls == [] and _tool_audits(caplog) == []
+        return
+    assert res.status_code == 200, res.text
+    step0 = ["RETR 'SYS1.PARMLIB'(IEASYS00)"] if reads_open else []
+    named = ["RETR 'BIG.DATA.SET'"] if "dataset_read" in offered else []
+    assert _retrs(searching) == [*step0, *named]
+    (plan, *_) = searching.plans
+    tools_shown = plan[1].content.split("Tools:\n", 1)[1].split("\n\n", 1)[0]
+    assert ("dataset_read" in tools_shown) is ("dataset_read" in offered)
+    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    assert final["tool_research"]["source_calls"] == len(step0) + len(named)
+    assert final["tool_research"]["stop_reason"] == ("model_done" if named else "unknown_tool")
+    assert [a["audit_tag"] for a in _tool_audits(caplog)] == [_PIPE_TAG] * (len(step0) + len(named))
+    assert final.get("feedback_suppressed", False) is bool(step0 or named)
 
 
 def test_tool_research_stream_without_first_round_evidence_states_no_planning(searching):
@@ -2652,7 +2846,7 @@ def test_tool_research_stream_without_first_round_evidence_states_no_planning(se
     searching.mock_search.return_hits = False
     payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
                "tool_research": True}
-    res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
     assert res.status_code == 200, res.text
     assert searching.plans == []
     assert _progress(res) == ["1 search started", "1 search done", "2 answering started"]
@@ -2930,7 +3124,7 @@ def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first
         answers = len(searching.fake_llm.stream_calls)
         caplog.clear()
         with caplog.at_level(logging.DEBUG):
-            res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+            res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
         assert len(searching.fake_llm.stream_calls) == answers
         assert _TOOL_CANARY not in res.text + caplog.text
         errors = [line for line in _scrubbed_logs(caplog) if line[1] == "ERROR"]

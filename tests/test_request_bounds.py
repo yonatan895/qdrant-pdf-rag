@@ -1280,7 +1280,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
     import threading
 
     from mainframe_rag.agent import answer_tools
-    from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
+    from tests.test_chat_api import _ENTRY_SECRET, _PIPE_SECRET, _TOOL_HEADERS
 
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     _body_env(env, wait="5")
@@ -1340,6 +1340,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             _capture_logs(caplog)
             for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET,
                                 "tool_research_enabled": True,
+                                "tool_research_entry_secret": _ENTRY_SECRET,
                                 "tool_research_tools": "dataset_read",
                                 # Every other switch of the research train on, or off.
                                 "research_mode_enabled": switches_on,
@@ -1348,7 +1349,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             env.setattr(app_mod, "zowe_mcp", bridge)
             env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
             body = {**CHAT[1], "stream": True, "tool_research": True}
-            call = _Call(CHAT[0], body, framing="length", headers=_PIPE_HEADERS).start()
+            call = _Call(CHAT[0], body, framing="length", headers=_TOOL_HEADERS).start()
             await _until(lambda: (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1)),
                          "the stage is waiting on its call")
             assert app_mod.admission.active == 1
@@ -1796,9 +1797,10 @@ class _IdleBridge:
 def _mode_on(env, *, mode_deadline_s: float) -> dict[str, str]:
     """Tool research switched on inside a running app, with its own operation deadline
     (0 = unset) and no answer reserve; returns the docs Pipe's headers a mode request needs."""
-    from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
+    from tests.test_chat_api import _ENTRY_SECRET, _PIPE_SECRET, _TOOL_HEADERS
 
     for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET,
+                        "tool_research_entry_secret": _ENTRY_SECRET,
                         "tool_research_enabled": True, "tool_research_tools": "dataset_read",
                         "tool_research_answer_reserve_s": 0.0,
                         "research_mode_enabled": True,
@@ -1806,7 +1808,7 @@ def _mode_on(env, *, mode_deadline_s: float) -> dict[str, str]:
         env.setattr(app_mod.settings, name, value)
     env.setattr(app_mod, "zowe_mcp", _IdleBridge())
     env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
-    return _PIPE_HEADERS
+    return _TOOL_HEADERS
 
 
 @pytest.mark.parametrize("mode_deadline_s, completes", [(8.0, True), (0.0, False)])

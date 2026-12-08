@@ -300,8 +300,6 @@ def test_fetch_emits_bounded_live_span(monkeypatch) -> None:
     assert "hunter2" not in haystack and "abc" not in haystack
 
 
-
-
 # ------------------------------------------------- ADR-0003 observation boundary
 
 
@@ -868,4 +866,109 @@ def test_the_gate_logs_nothing(caplog) -> None:
     caplog.set_level(logging.DEBUG)
     for headers in (_pipe(), _pipe(secret=b"w" * 40), []):
         _gate(headers)
+    assert caplog.records == []
+
+
+# ------------------------------------------- Tool-research entry gate (ADR-0017 D4)
+
+_ENTRY_SECRET = "entry-secret_0123456789-ABCDEFGHIJKLmn"
+
+
+def _entry_gate(headers: list[tuple[bytes, bytes]], **overrides) -> str | None:
+    """The gate on an agent with z/OS reads off, no bridge and no z/OS secret."""
+    return live_state.tool_research_entry_tag(Settings(**{
+        "_env_file": None, "tool_research_enabled": True, "request_deadline_s": 270.0,
+        "tool_research_entry_secret": _ENTRY_SECRET, **overrides}), headers)
+
+
+def _entry(secret: bytes = _ENTRY_SECRET.encode(), tag: bytes = _TAG.encode()) -> list[tuple[bytes, bytes]]:
+    return [(b"x-tool-research-secret", secret), (b"x-zos-audit-tag", tag)]
+
+
+def test_the_entry_secret_and_one_tag_open_the_mode_whatever_the_zos_read_says() -> None:
+    assert _entry_gate(_entry()) == _TAG
+    assert _entry_gate([(b"X-Tool-Research-Secret", _ENTRY_SECRET.encode()),
+                        (b"X-Zos-Audit-Tag", _TAG.encode())]) == _TAG
+    assert _entry_gate(_entry(tag=b"0" * 64)) == "0" * 64
+    assert _entry_gate(_entry(), tool_research_entry_secret=f"  {_ENTRY_SECRET}\n") == _TAG
+    # z/OS reads on, with their own secret configured and presented or not: the same answer.
+    zos = {"zowe_mcp_enabled": True, "zowe_mcp_base_url": "http://bridge:8081", "zowe_mcp_pipe_secret": _SECRET}
+    assert _entry_gate(_entry(), **zos) == _TAG
+    assert _entry_gate([*_entry(), (b"x-zos-pipe-secret", _SECRET.encode())], **zos) == _TAG
+    assert _entry_gate([*_entry(), (b"x-zos-pipe-secret", b"wrong")], **zos) == _TAG
+
+
+@pytest.mark.parametrize("headers", [
+    [],
+    [(b"x-zos-audit-tag", _TAG.encode())],
+    [(b"x-tool-research-secret", _ENTRY_SECRET.encode())],
+    _entry(secret=b""),
+    _entry(secret=_ENTRY_SECRET[:-1].encode()),
+    _entry(secret=_ENTRY_SECRET.encode() + b"x"),
+    _entry(secret=_ENTRY_SECRET.lower().encode()),
+    _entry(secret=b" " + _ENTRY_SECRET.encode()),
+    _entry(secret=_ENTRY_SECRET.encode() + b"\xe9"),
+    _entry(secret=b"\xff" * 64),
+    _entry(secret=b"s" * 100000),
+    [*_entry(), (b"x-tool-research-secret", _ENTRY_SECRET.encode())],
+    _entry(tag=b""),
+    _entry(tag=_TAG.upper().encode()),
+    _entry(tag=_TAG.encode()[:-1]),
+    _entry(tag=_TAG.encode() + b" "),
+    [*_entry(), (b"x-zos-audit-tag", _TAG.encode())],
+    # Each secret opens its own door only: the z/OS read's secret, in either header, and
+    # the entry's secret in the z/OS read's header, enter nothing.
+    _pipe(),
+    _pipe(secret=_ENTRY_SECRET.encode()),
+    _entry(secret=_SECRET.encode()),
+])
+def test_anything_but_exactly_the_entry_secret_and_one_tag_enters_nothing(headers) -> None:
+    zos = {"zowe_mcp_enabled": True, "zowe_mcp_base_url": "http://bridge:8081", "zowe_mcp_pipe_secret": _SECRET}
+    assert _entry_gate(headers) is None
+    assert _entry_gate(headers, **zos) is None
+
+
+@pytest.mark.parametrize("configured", [None, "", "   ", "s" * 31, "s" * 40 + "!", "é" * 40])
+def test_no_usable_entry_secret_means_no_request_enters(configured) -> None:
+    presented = (configured or "").strip().encode("utf-8")
+    assert _entry_gate(_entry(secret=presented), tool_research_entry_secret=configured) is None
+    assert _entry_gate(_entry(secret=b""), tool_research_entry_secret=configured) is None
+
+
+def test_mode_off_never_enters_even_with_the_secret() -> None:
+    assert _entry_gate(_entry(), tool_research_enabled=False) is None
+
+
+def test_the_entry_secret_is_compared_in_constant_time_over_fixed_length_digests(monkeypatch) -> None:
+    import hashlib
+    import hmac
+
+    calls: list[tuple[bytes, bytes]] = []
+    real = hmac.compare_digest
+
+    def spy(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(live_state.hmac, "compare_digest", spy)
+    assert _entry_gate(_entry(secret=b"x")) is None and _entry_gate(_entry()) == _TAG
+    held = hashlib.sha256(_ENTRY_SECRET.encode()).digest()
+    assert calls == [(hashlib.sha256(b"x").digest(), held), (held, held)]
+
+
+def test_the_entry_secret_never_opens_a_zos_read() -> None:
+    """The z/OS read keeps its own secret (ADR-0012 D3(e)): the entry's secret, in its own
+    header or in the read's, plans no read, and the entry's header changes no read."""
+    assert _gate(_entry()) is None
+    assert _gate(_pipe(secret=_ENTRY_SECRET.encode())) is None
+    assert _gate([*_pipe(), (b"x-tool-research-secret", _ENTRY_SECRET.encode())]) == _TAG
+    assert _gate([*_pipe(), (b"x-tool-research-secret", b"wrong")]) == _TAG
+
+
+def test_the_entry_gate_logs_nothing(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    for headers in (_entry(), _entry(secret=b"w" * 40), []):
+        _entry_gate(headers)
     assert caplog.records == []
