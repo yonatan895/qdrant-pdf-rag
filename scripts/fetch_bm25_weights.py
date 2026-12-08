@@ -185,6 +185,9 @@ def _owned_cache(cache: Path, members: set[str]) -> None:
 
 
 def _acquire(model: str, cache: Path) -> None:
+    # This script runs without the package. FastEmbed loads onnxruntime, which reads this then and
+    # otherwise writes a queue of usage events under the home directory and sends it.
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     from fastembed import SparseTextEmbedding
 
     SparseTextEmbedding(model_name=model, cache_dir=str(cache))

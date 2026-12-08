@@ -507,12 +507,13 @@ def must_not_message_errors(entry: dict, msg_docs: dict[str, Counter]) -> list[s
 
 
 def main() -> int:
-    from qdrant_client import QdrantClient
-
     from mainframe_rag.config import load_settings
     from mainframe_rag.regexes import find_message_ids
 
     settings = load_settings()
+    # After the package: importing it turns the Qdrant client's onnxruntime usage telemetry off.
+    from qdrant_client import QdrantClient
+
     client = QdrantClient(
         url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=30
     )

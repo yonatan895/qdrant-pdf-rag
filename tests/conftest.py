@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# Before qdrant_client, which loads onnxruntime: no test process writes or sends its usage events.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 import pytest
 from qdrant_client import models

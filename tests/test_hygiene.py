@@ -3,9 +3,12 @@ import collections
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from fnmatch import fnmatch
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP = {".venv", "venv", ".git", "output", "wheelhouse", "bundles"}
@@ -76,6 +79,120 @@ def test_litellm_is_only_imported_by_the_gateway_only_hooks():
         line for line in lock.splitlines() if line.strip().lower().startswith("litellm")
     ]
     assert pins == [], f"litellm must not return to the lockfile: {pins}"
+
+
+# Importing any of these loads onnxruntime (qdrant_client imports fastembed, which imports it).
+ORT_CARRIERS = {"onnxruntime", "fastembed", "qdrant_client"}
+ORT_OPT_OUT = "ORT_DISABLE_TELEMETRY"
+ORT_FORCED_OFF = f"os.environ['{ORT_OPT_OUT}'] = '1'"
+
+
+def _own_statements(scope: ast.AST):
+    """A scope's statements in source order; a nested function is its own scope."""
+    for child in ast.iter_child_nodes(scope):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(child, ast.stmt):
+            yield child
+        yield from _own_statements(child)
+
+
+def _imported(node: ast.stmt) -> set[str]:
+    if isinstance(node, ast.Import):
+        return {alias.name.split(".")[0] for alias in node.names}
+    if isinstance(node, ast.ImportFrom) and not node.level:
+        return {(node.module or "").split(".")[0]}
+    return set()
+
+
+def _runtime_imports_before_opt_out(source: str, package_counts: bool = True) -> list[int]:
+    """Lines that import an onnxruntime carrier while its usage telemetry may still be on.
+    The opt-out is in force after the forcing assignment or, with package_counts, after an import of
+    mainframe_rag (whose __init__ makes it): at module level, or earlier in the same function."""
+    tree = ast.parse(source)
+
+    def in_force(node: ast.stmt) -> bool:
+        return ast.unparse(node) == ORT_FORCED_OFF or (
+            package_counts and "mainframe_rag" in _imported(node))
+
+    def unguarded(scope: ast.AST, on: bool) -> list[int]:
+        bad = []
+        for node in _own_statements(scope):
+            if not on and _imported(node) & ORT_CARRIERS:
+                bad.append(node.lineno)
+            on = on or in_force(node)
+        return bad
+
+    module_on = any(in_force(node) for node in _own_statements(tree))
+    bad = unguarded(tree, False)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bad += unguarded(node, module_on)
+    return sorted(bad)
+
+
+def test_nothing_imports_the_embedding_runtime_before_its_usage_telemetry_is_off():
+    # Every mainframe_rag.* import runs the package's first statements before anything else.
+    package = ast.parse((ROOT / "src/mainframe_rag/__init__.py").read_text(encoding="utf-8"))
+    assert [ast.unparse(node) for node in package.body[1:3]] == ["import os", ORT_FORCED_OFF]
+    assert ast.get_docstring(package)
+    # pytest imports tests/conftest.py before any test module, and it imports qdrant_client itself.
+    conftest = (ROOT / "tests/conftest.py").read_text(encoding="utf-8")
+    assert _runtime_imports_before_opt_out(conftest, package_counts=False) == []
+    # Everything else starts on its own: the package or the assignment comes first.
+    bad = {}
+    for top in ("scripts", "integrations", "benchmarks", "images"):
+        for path in sorted((ROOT / top).rglob("*.py")):
+            if lines := _runtime_imports_before_opt_out(path.read_text(encoding="utf-8")):
+                bad[path.relative_to(ROOT).as_posix()] = lines
+    assert bad == {}, f"onnxruntime would load with its usage telemetry on: {bad}"
+
+
+def test_runtime_import_order_check_flags_each_unguarded_shape():
+    forced = "import os\n" + ORT_FORCED_OFF + "\n"
+    cases = {
+        "from qdrant_client import models\nimport mainframe_rag\n": [1],
+        "import fastembed\n" + forced: [1],
+        "def main():\n    from qdrant_client import QdrantClient\n    from mainframe_rag import config\n": [2],
+        "def a():\n    import mainframe_rag\ndef b():\n    import onnxruntime\n": [4],
+        "import os\nos.environ['ORT_DISABLE_TELEMETRY'] = '0'\nimport fastembed\n": [3],
+        "import os\nos.environ.setdefault('ORT_DISABLE_TELEMETRY', '1')\nimport fastembed\n": [3],
+        "from mainframe_rag import config\nfrom qdrant_client import models\n": [],
+        "import mainframe_rag\ndef main():\n    import fastembed\n": [],
+        "def main():\n    from mainframe_rag import config\n    from qdrant_client import QdrantClient\n": [],
+        "import os\ndef acquire():\n    " + ORT_FORCED_OFF + "\n    from fastembed import SparseTextEmbedding\n": [],
+        forced + "from qdrant_client import models\n": [],
+    }
+    assert {source: _runtime_imports_before_opt_out(source) for source in cases} == cases
+    # tests/conftest.py is the first import of a test process: only the assignment counts there.
+    assert _runtime_imports_before_opt_out(
+        "import mainframe_rag\nfrom qdrant_client import models\n", package_counts=False) == [2]
+
+
+@pytest.mark.parametrize("ambient", [None, "0"], ids=["unset", "set-to-0"])
+@pytest.mark.parametrize("entry", ["mainframe_rag.agent.app", "mainframe_rag.ingest.run_ingest"])
+def test_product_entry_points_leave_no_embedding_runtime_usage_files(tmp_path, entry, ambient):
+    """The agent and ingest images start by importing these modules, and the first sparse embedding
+    imports fastembed. onnxruntime loads with them and, unless its opt-out is already in force,
+    writes a device id and a usage-event queue under HOME that longer-lived processes send."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT / "src")}
+    if ambient is not None:
+        env[ORT_OPT_OUT] = ambient
+    code = (
+        "import importlib, sys\n"
+        f"importlib.import_module({entry!r})\n"
+        "from fastembed import SparseTextEmbedding\n"
+        "import mainframe_rag\n"
+        "print(mainframe_rag.__file__)\n"
+        "print('onnxruntime' in sys.modules)\n"
+    )
+    run = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, check=False,
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.splitlines() == [str(ROOT / "src/mainframe_rag/__init__.py"), "True"]
+    assert sorted(path.relative_to(home).as_posix() for path in home.rglob("*")) == []
 
 
 
