@@ -579,9 +579,11 @@ signing, a replaced `scripts/` layer, the ingest image running (its replaced
 layer is pushed and compared, never pulled by a node), ingest or the go-live
 checks in the rehearsal namespace, the record and the sign-off a promotion
 needs (steps 6 and 8), a rollback across a change of the stored data or of the
-Open WebUI database, a rollback to a gap release, the image of any other
-workload that runs the agent image (only the `rag-agent` Deployment's pods
-are read), and anything OpenShift or the site registry adds. Not run as
+Open WebUI database, a rollback to a gap release, a rollback of the other
+workloads a release runs on the agent image (the feedback service, the z/OS
+bridge and the team gateways are off in the lane, so the `rag-agent`
+Deployment's pods are the only ones whose image the release changes, and the
+only ones read), and anything OpenShift or the site registry adds. Not run as
 this runbook writes them: the rehearsal namespace's egress policy comes from
 the installed lane's policy, not from the `rehearsal-egress` template and
 `render-role`; the rehearsal and the promotion run as `airgap:load` and
