@@ -10,6 +10,7 @@ supplied text; airgap:config lists and bounds it; validate and deploy say what i
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -515,8 +516,20 @@ def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path)
         f'"{entry.name}": {{"type"', f'"{entry.name}": {{"description": "edited", "type"', 1), encoding="utf-8")
     findings = operator_keys.check_sync(tmp_path)
     assert len(findings) == 2 and all("run operator_keys.py --write" in finding for finding in findings), findings
+    # A new entry needs two generators; each drift line names both, in the order to run them.
+    assert all(finding.endswith(" (run operator_keys.py --write, then scripts/extension_surface.py --write)")
+               for finding in findings), findings
     operator_keys.write_generated(tmp_path)
     assert {path: path.read_bytes() for path in before} == before
+    # What --write does not regenerate is the key fixture: its drift line names its own generator.
+    fixture = tmp_path / "tests/fixtures/extension-surface.json"
+    surface = json.loads(fixture.read_text(encoding="utf-8"))
+    surface["current"]["airgap_env_keys"].remove(entry.name)
+    fixture.write_text(json.dumps(surface), encoding="utf-8")
+    operator_keys.write_generated(tmp_path)
+    findings = operator_keys.check_sync(tmp_path)
+    assert len(findings) == 1 and entry.name in findings[0], findings
+    assert findings[0].endswith(" (run scripts/extension_surface.py --write)"), findings
 
 
 def test_the_zos_read_timeout_never_goes_below_the_bridges_copy():

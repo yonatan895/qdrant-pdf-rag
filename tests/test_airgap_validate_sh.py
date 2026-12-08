@@ -3012,6 +3012,38 @@ def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, to
     assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout
 
 
+@pytest.mark.parametrize(("env", "needed", "stage", "overrun"), [
+    ({"REQUEST_DEADLINE_S": "120"}, 120, 30, 90),
+    ({"REQUEST_DEADLINE_S": "0"}, 120, 30, 90),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "150"}, 210, 120, 90),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "210"}, 210, 120, 90),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "215", "RERANK_ENABLED": "true"}, 215, 120, 95),
+])
+def test_validate_refuses_a_research_stage_budget_the_agent_would_not_start_with(tree, env, needed, stage, overrun):
+    """ADR-0013 D4: with research mode on the agent refuses to start unless its stage budget
+    plus the timeouts of one search is strictly below the request deadline. validate says so
+    with the seconds in effect, instead of a rollout whose pods exit at start-up."""
+    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})
+    assert r.returncode != 0
+    assert (f"FAIL: RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start "
+            f"unless its research stage budget ({stage} s) plus the timeouts of one search ({overrun} s) is strictly "
+            "below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set "
+            "REQUEST_DEADLINE_S, or set RESEARCH_MODE_ENABLED=false\n") in r.stderr
+    assert "ite tunables" not in r.stdout
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"REQUEST_DEADLINE_S": "121"}, {"RESEARCH_STAGE_BUDGET_S": "120"},
+    {"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "211"},
+    {"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "216", "RERANK_ENABLED": "true"},
+    # Off, the agent starts whatever the numbers are, and so does validate.
+    {"RESEARCH_MODE_ENABLED": "false", "RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "100"},
+])
+def test_validate_accepts_a_research_stage_budget_the_agent_starts_with(tree, env):
+    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})
+    assert r.returncode == 0, r.stderr
+
+
 def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
     """One block from the registry (scripts/airgap/tunables.py): the set keys as KEY=value,
     then the measured ones away from their default. A refused value is printed nowhere."""
