@@ -189,7 +189,13 @@
    - *Failures:* a tool call that is refused, not found or unavailable is an
      observation outcome (ADR-0003 decision 6), stated in the ledger, and
      the loop may continue. A failed manuals search stays the fixed
-     `502 upstream_error` (ADR-0013 D6). The deadline stays the fixed 504.
+     retrieval failure (code `upstream_error`, message "retrieval failed";
+     ADR-0013 D6) and an expired deadline the fixed `deadline_exceeded`.
+     Each ends the turn. The stage runs inside the response stream (D6), so
+     each is carried as the stream's error frame with that code and message,
+     followed by the end of the stream; the turn is recorded as failed with
+     the same outcome label, span status and log lines as the HTTP error it
+     replaces. (Proposed 2026-12-08, pending maintainer approval.)
    *Alternatives considered:* a deadline only (rejected: unbounded calls
    against shared quotas); a loop that runs until the model says done
    (rejected: a forbidden outcome); ending the loop on the first refused
@@ -313,9 +319,14 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
-   - *Keepalive.* From the response headers until the first answer token,
-     the agent writes an SSE comment line at a fixed interval, on mode
-     requests only. By code reading the docs Pipe skips every line that is
+   - *Keepalive.* The response starts as soon as the request has been
+     validated and admitted, before the first retrieval, step 0 and the
+     loop. From then until the first answer token the agent writes an SSE
+     comment line whenever a fixed interval has passed without a frame. This
+     is the rule for every streaming chat turn, in the mode or not. Refusals
+     the agent decides alone (validation, the mode's own refusals,
+     admission, the serving gate) remain ordinary HTTP errors.
+     (Proposed 2026-12-08, pending maintainer approval.) By code reading the docs Pipe skips every line that is
      not `data:`. The hop limits are measured
      ([openwebui-dev](../openwebui-dev.md)): the Route allows 300 s idle,
      the docs Pipe 300 s per read, the allow-list proxy 600 s idle, and Open
@@ -335,9 +346,12 @@
      and cutting the wait does not stop the Splunk job, so
      **no Splunk tool is offered before that check**, and only a short loop
      fits. The site HAProxy's behaviour is a site-qualification item (D8).
-   - *Progress.* Each step emits a frame with empty `choices` and one
-     `progress` object: step number, a closed kind (planning, a source
-     read, a manuals search, answering) and a closed state. By code reading
+   - *Progress.* Each step emits a frame when it starts and a frame when it
+     ends, at that moment, each with empty `choices` and one `progress`
+     object: the step's number (the same on both frames), a closed kind
+     (planning, a source read, a manuals search, answering) and a closed
+     state. No frame is written after the fact for a step that has already
+     ended. (Proposed 2026-12-08, pending maintainer approval.) By code reading
      today's Pipe ignores a frame with empty `choices`, as it does usage
      frames; other OpenAI-compatible clients are a build check. The Pipe
      renders each as a fixed status text. Progress never carries a name, a

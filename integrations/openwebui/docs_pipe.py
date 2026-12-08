@@ -885,11 +885,18 @@ class Pipe:
             except Exception:  # noqa: BLE001 - Open WebUI's emitter, not our state
                 return  # a lost banner must not fail or leak into the answer
 
+        last_status: str | None = None
+
         async def status(text: str, done: bool) -> None:
+            nonlocal last_status
+            last_status = text
             await event({"type": "status", "data": {"description": text, "done": done}})
 
         async def step(text: str) -> None:
-            await status(text, False)
+            # The Pipe's own first status already states the first step: a progress frame
+            # that would repeat the status on show is not shown twice.
+            if text != last_status:
+                await status(text, False)
 
         shown = _CitationsFilter()
         try:
@@ -897,7 +904,9 @@ class Pipe:
                 await status(TRIMMED, False)
             if earlier_dropped:
                 await status(EARLIER_IMAGE, False)
-            await status(WORKING, False)
+            # The tool-research entry numbers its steps (the agent's progress frames): its
+            # first status, shown before the request, is the first step's.
+            await status(PROGRESS.format(step=1, text=WORKING) if tools else WORKING, False)
             final: dict[str, Any] = {}
             timeout = httpx.Timeout(self.valves.TIMEOUT_S, connect=10.0)
             async with (
@@ -948,8 +957,11 @@ class Pipe:
         except _Failure as failure:
             text = shown.close() + shown.newlines()
             yield text + ("\n\n" if shown.emitted else "") + failure.text
-            await status(STATE_LABELS["generation_incomplete"] if failure.incomplete else FAILED,
-                         True)
+            # "Cut off" only when some answer text was shown before the failure; a stream
+            # that failed before any (the agent reports failures of its work before the
+            # answer in the stream) is a failed request.
+            await status(STATE_LABELS["generation_incomplete"]
+                         if failure.incomplete and shown.emitted else FAILED, True)
         except Exception:  # noqa: BLE001 - the fixed-text boundary
             # Never raise into Open WebUI: it would show the exception text.
             try:

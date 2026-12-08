@@ -24,6 +24,7 @@ from opentelemetry.trace import SpanKind
 
 from mainframe_rag.agent.answer import is_model_timeout
 from mainframe_rag.agent.answer_research import (
+    StepNotes,
     _planning_prompt_fits_sync,
     normalize_query,
     screen_followup_query,
@@ -262,14 +263,6 @@ class ToolLedger:
             for obs in self.observations
         ]
 
-    def call_kinds(self) -> tuple[Literal["read", "search"], ...]:
-        """Each call of the request as a closed kind, in the order made (a stream's progress,
-        ADR-0017 D6): a source read or a manuals search, and nothing of either."""
-        return tuple(
-            "search" if isinstance(call, ManualsSearch) else "read"
-            for call in _in_call_order(self.observations, self.searches)
-        )
-
     def summary(self) -> dict[str, str | int]:
         return {
             "stop_reason": self.stop_reason,
@@ -436,6 +429,7 @@ async def run_tool_research(
     deadline_left: Callable[[], float | None] = lambda: None,
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
+    on_step: Callable[[str, str], None] | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -446,7 +440,10 @@ async def run_tool_research(
     ledger, up to research mode's packed cap; a search that adds none ends the loop
     (ADR-0013 D4). No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
-    deadline. Cancelling the stage cancels the call in flight and starts no further step."""
+    deadline. Cancelling the stage cancels the call in flight and starts no further step.
+    `on_step(kind, state)` is told each planning call, read and search as it starts and, when
+    it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
+    name, a query, an argument or an outcome."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -456,8 +453,10 @@ async def run_tool_research(
     added: list[SearchHit] = []
     search_timings: dict[str, int] = {}
     steps = 0
+    notes = StepNotes(on_step)
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
+        notes.ended()
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings,
@@ -532,6 +531,7 @@ async def run_tool_research(
             context=root_ctx,
             attributes={"rag.tool_step": step, "rag.tool_step_action": "none"},
         ) as step_span:
+            notes.started("planning")
             try:
                 async with asyncio.timeout(remaining) as plan_timeout:
                     reply = await deps.llm.chat(
@@ -551,6 +551,7 @@ async def run_tool_research(
                     return _finish("plan_timeout")
                 log.warning("tool research planning call failed (%s)", error_type(exc))
                 return _finish("plan_error")
+            notes.ended()
 
             action = parse_action(reply.content if isinstance(reply.content, str) else "")
             step_span.set_attribute("rag.tool_step_action", action.kind)
@@ -587,6 +588,7 @@ async def run_tool_research(
 
             if source == "manuals":
                 searched_keys.add(normalize_query(target))
+                notes.started("search")
                 # Once started, a search is not abandoned by the stage budget: its hits are
                 # kept and the next check ends the loop. The answer reserve does cut the wait:
                 # the search is then stated as not finished and adds nothing. A failure,
@@ -615,6 +617,7 @@ async def run_tool_research(
                         len(observations), "complete", len(found.hits), len(new_hits)
                     )
                 searches.append(made)
+                notes.ended()
                 step_span.set_attributes({
                     "rag.tool_step_source": source,
                     "rag.tool_step_outcome": made.outcome,
@@ -632,11 +635,13 @@ async def run_tool_research(
             # reserve does cut the wait: the ledger then records the call as `unavailable`
             # (its worker thread may still finish and write its own audit line).
             bound = read_bound(settings, deadline_left)
+            notes.started("read")
             try:
                 async with asyncio.timeout(bound):
                     observation = await read(tool, target, step, bound)
             except TimeoutError:
                 observation = cut_short_read(target)
+            notes.ended()
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}

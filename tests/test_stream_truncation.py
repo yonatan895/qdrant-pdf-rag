@@ -31,6 +31,7 @@ from tests.helpers_agent_local import (
     StreamStubLLM,
     agent_client,
     agent_hit,
+    answer_frames,
     chat_frames,
     truncation_after_token,
 )
@@ -416,8 +417,7 @@ def test_answer_body_state_real_client_all_surfaces(
             })
             assert response.status_code == 200
             if stream:
-                frames = [json.loads(line[6:]) for line in response.text.splitlines()
-                          if line.startswith("data: ") and line != _DONE_LINE]
+                frames = answer_frames(response.text)
                 terminals = [frame for frame in frames
                              if frame["choices"][0].get("finish_reason")]
                 assert len(terminals) == 1

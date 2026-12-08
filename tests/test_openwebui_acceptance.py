@@ -1827,11 +1827,20 @@ def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_print
 
     class Agent(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers["content-length"]))
+            question = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"][-1]["content"]
             seen.append({k.lower(): v for k, v in self.headers.items()})
             chunks = [{"choices": [{"delta": {"content": "manuals answer"}}]},
                       {"choices": [{"delta": {}, "finish_reason": "stop", "citations": [{"n": 1}]}]}]
+            if question == "fails":  # the turn fails after its headers: status 200, one error frame
+                chunks = [{"error": {"code": "deadline_exceeded", "message": "request deadline exceeded"},
+                           "verification_state": "generation_incomplete"}]
+            if question != "q":  # a keepalive comment and progress frames come before either
+                steps = [{"choices": [], "progress": {"step": 1, "kind": "search", "state": state}}
+                         for state in ("started", "done")]
+                chunks = [*steps, *chunks]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            if question != "q":
+                body = ": keepalive\n\n" + body
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.send_header("content-length", str(len(body)))
@@ -1888,6 +1897,16 @@ def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_print
             for check in (lambda r: checks.check_zos_ordinary(r), lambda r: checks.check_zos_bypass(r, "none")):
                 verdict = check(result)
                 assert not verdict.ok and verdict.detail["error"] == result["error"]
+
+        plain, _ = chat()
+        result, _ = chat(question="progress")
+        assert result == plain and checks.check_zos_bypass(result, "none").ok
+        result, _ = chat(question="fails")
+        assert result["status"] == 200 and result["done"] is True and result["error"] == "deadline_exceeded"
+        assert result["content_chars"] == 0 and result["finish_reason"] is None
+        for check in (lambda r: checks.check_zos_ordinary(r), lambda r: checks.check_zos_bypass(r, "none")):
+            verdict = check(result)
+            assert not verdict.ok and verdict.detail["error"] == "deadline_exceeded"
     finally:
         server.shutdown()
         server.server_close()

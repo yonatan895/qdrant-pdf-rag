@@ -12,7 +12,7 @@ from mainframe_rag.agent import app as app_mod
 from mainframe_rag.agent.answer import build_chat_messages, condense_query
 from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
 from mainframe_rag.retrieve.query import SearchHit
-from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
+from tests.helpers_agent_local import agent_client, agent_hit, answer_frames, chat_frames
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -233,7 +233,8 @@ def test_chat_completions_streaming_sse(chat_client):
     data_lines = [line[len("data: ") :] for line in lines if line.startswith("data: ") and line != "data: [DONE]"]
     assert len(data_lines) >= 2
 
-    chunks = [json.loads(line) for line in data_lines]
+    chunks = answer_frames(res.text)
+    assert len(chunks) == len(data_lines)
     for ch in chunks:
         assert ch["object"] == "chat.completion.chunk"
         assert ch["id"].startswith("chatcmpl-")
@@ -642,7 +643,7 @@ def test_chat_stream_and_answer_keep_their_bodies_for_new_fences(chat_client, mo
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "Write the program"}], "stream": True},
     )
-    frames = chat_frames(resp.text)
+    frames = answer_frames(resp.text)
     deltas = "".join(
         f["choices"][0]["delta"].get("content", "") for f in frames)
     assert deltas.count(f"```{lang}\n") == 1 and deltas.count(code) == 1
@@ -664,7 +665,7 @@ def test_chat_stream_terminal_chunk_carries_state_and_script(chat_client, monkey
     assert resp.status_code == 200
     frames = [ln for ln in resp.text.splitlines() if ln.startswith("data:")]
     assert frames[-1] == "data: [DONE]"
-    terminal = chat_frames(resp.text)[-1]
+    terminal = answer_frames(resp.text)[-1]
     choice = terminal["choices"][0]
     assert choice["finish_reason"] == "stop"
     assert choice["verification_state"] == "accepted"
@@ -878,7 +879,7 @@ def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "Show JCL"}], "stream": True},
     )
-    terminal = chat_frames(resp.text)[-1]["choices"][0]
+    terminal = answer_frames(resp.text)[-1]["choices"][0]
     assert terminal["supplied_evidence"] == body["supplied_evidence"]
     assert terminal["evidence_omitted"] == 0
 
@@ -952,7 +953,7 @@ def test_chat_research_mode_null_is_absent_when_switch_off(chat_client, monkeypa
 
 @pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
+def test_chat_research_mode_end_to_end_and_a_failed_followup_search_fails_the_turn(
     chat_client, monkeypatch, path, stream
 ):
     """ADR-0013 D1/D2/D5/D6/D7: follow-up search keeps scope and its hits are cited."""
@@ -1037,7 +1038,7 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
         # The count the docs Pipe shows (ADR-0013 D8 pt 7): searches made, first included.
         assert body["research_searches"] == 2
     else:
-        terminal = chat_frames(resp.text)[-1]["choices"][0]
+        terminal = answer_frames(resp.text)[-1]["choices"][0]
         assert [h["chunk_id"] for h in terminal["hits"]] == ["r1-hit", "r2-hit"]
         assert terminal["citations"] == [h1.cite, h2.cite]
         assert terminal["research_searches"] == 2
@@ -1061,13 +1062,25 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
             "research_mode": True,
         },
     )
-    assert err_resp.status_code == 502
-    assert err_resp.json() == {"code": "upstream_error", "message": "retrieval failed"}
+    failure = {"code": "upstream_error", "message": "retrieval failed"}
+    if not stream:
+        assert err_resp.status_code == 502
+        assert err_resp.json() == failure
+    else:
+        # The response started before the search: the same code and message in the stream's
+        # one error frame, then [DONE], and no answer frame.
+        assert err_resp.status_code == 200
+        assert err_resp.text.rstrip().endswith("data: [DONE]")
+        frames = chat_frames(err_resp.text)
+        assert [f for f in frames if "error" in f] == frames[-1:] == [
+            {"error": failure, "verification_state": "generation_incomplete"}]
+        assert not any(f.get("choices") for f in frames)
+        assert "secret upstream backend failure" not in err_resp.text
 
 
 def _research_count(resp, stream: bool) -> object:
     """The response's `research_searches` value, or the string "absent" without the key."""
-    final = chat_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
+    final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
     return final.get("research_searches", "absent")
 
 
@@ -1246,7 +1259,7 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
         data = res.json()
         return data["choices"][0]["message"]["content"], data
     # As a chat client reads the stream: a frame with empty `choices` (progress) is no text.
-    frames = [f for f in chat_frames(res.text) if f["choices"]]
+    frames = [f for f in answer_frames(res.text) if f["choices"]]
     text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
     return text, frames[-1]["choices"][0]
 
@@ -1617,14 +1630,20 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     assert final.endswith("Includes a z/OS observation — live text, not a manual citation")
     # ADR-0017 D6, producer to consumer: every progress frame of the agent's stream is one
     # status of the Pipe, in order and with no gap in the step numbers: the first retrieval,
-    # step 0's read, each planning call and the read it asked for, then the answer call.
+    # step 0's read, each planning call and the read it asked for, each as it starts and as
+    # it ends, then the answer call. The Pipe's own first status, shown before the request,
+    # is the first step's, and the frame that repeats it is not shown twice.
     assert [e["data"]["description"] for e in events
             if e["type"] == "status" and not e["data"]["done"]] == [
-        "Searching the documentation…",
+        "Step 1: Searching the documentation…",
         "Step 1: Searched the documentation",
+        "Step 2: Reading a live source…",
         "Step 2: Live read finished",
+        "Step 3: Planning the next step…",
         "Step 3: Planned the next step",
+        "Step 4: Reading a live source…",
         "Step 4: Live read finished",
+        "Step 5: Planning the next step…",
         "Step 5: Planned the next step",
         "Step 6: Writing the answer…",
     ]
@@ -1632,11 +1651,22 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     for identity in (*user.values(), key, _PIPE_SECRET):
         assert identity not in caplog.text
 
+    # The first retrieval fails inside the stream the agent has already started: the Pipe
+    # shows its fixed text for the frame's code and a failed request, and asks once.
+    tools.mock_search.by_query[tools.mock_search.calls[-1]["query"]] = RuntimeError("down")
+    failed, events = ask()
+    tools.mock_search.by_query.clear()
+    assert failed == "The documentation service could not complete this request. Retry in a moment."
+    assert [(e["data"]["description"], e["data"]["done"]) for e in events
+            if e["type"] == "status"] == [
+        ("Step 1: Searching the documentation…", False), ("Request failed", True)]
+    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     refused, events = ask()
     assert refused == ("Tool research is not available in this deployment. "
                        "Choose another Rosetta model and retry.")
-    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+    assert len(seen) == 3 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
 
 
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])
@@ -2307,11 +2337,11 @@ def _progress(res) -> list[str]:
 
 
 def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tools, monkeypatch):
-    """ADR-0017 D6: a tool-research stream opens with one progress frame per step its stage
-    made (the first retrieval, step 0, each planning call and the read it asked for) and the
-    answer call, by the mode alone: the stream-progress switch, which opts in research-mode
-    streams, changes no frame, text or terminal metadata. An answer that starts at once
-    carries no comment. Its loop stays within the configured ceilings."""
+    """ADR-0017 D6: a tool-research stream states each step when it starts and when it ends
+    (the first retrieval, step 0, each planning call and the read it asked for), then the
+    answer call, by the mode alone: the stream-progress switch changes no frame, text or
+    terminal metadata. A turn that never waits an interval carries no comment. Its loop stays
+    within the configured ceilings."""
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     noise = {"request_id", "id", "created", "usage", "timings", "elapsed_ms", "llm_ms"}
     runs = {}
@@ -2323,15 +2353,16 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
         res = tools.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
         assert res.status_code == 200, res.text
         assert ": keepalive" not in res.text
-        frames = [f for f in chat_frames(res.text) if f["choices"]]
+        frames = [f for f in answer_frames(res.text) if f["choices"]]
         text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
         final = frames[-1]["choices"][0]
         runs[progress] = (text, {k: v for k, v in final.items() if k not in noise}, _progress(res))
         assert res.text.index('"progress"') < res.text.index('"content"'), "progress opens the stream"
     assert runs[True] == runs[False]
     assert runs[True][2] == [
-        "1 search done", "2 read done", "3 planning done", "4 read done", "5 planning done",
-        "6 answering started"]
+        "1 search started", "1 search done", "2 read started", "2 read done",
+        "3 planning started", "3 planning done", "4 read started", "4 read done",
+        "5 planning started", "5 planning done", "6 answering started"]
     loop = runs[True][1]["tool_research"]
     assert loop == {
         "stop_reason": "model_done", "steps": 2, "source_calls": 2, "searches": 0}
@@ -2563,8 +2594,10 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
     searching, question, replies, stated, stop,
 ):
     """ADR-0017 D6: the frames are the first retrieval, then what the stage did in order, then
-    the answer call, numbered from 1; every stage step is `done` (the stage ran before the
-    headers). They hold closed words only: no dataset name, query, read text or planning reply."""
+    the answer call. Each step has one number, from 1, on a `started` frame and a `done`
+    frame (a planning call that asked for nothing usable and a read the bridge refused have
+    ended too); the answer call is stated as started. They hold closed words only: no dataset
+    name, query, read text or planning reply."""
     # The scripted follow-up query brings one new excerpt, so the loop goes on after it; any
     # other query brings only what the first round held.
     searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
@@ -2573,9 +2606,11 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
                "tool_research": True}
     res = searching.post("/v1/chat/completions", json=payload, headers=_PIPE_HEADERS)
     assert res.status_code == 200, res.text
-    expected = ["search done", *(f"{kind} done" for kind in stated), "answering started"]
-    assert _progress(res) == [f"{n} {text}" for n, text in enumerate(expected, start=1)]
-    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    expected = [f"{number} {kind} {state}"
+                for number, kind in enumerate(["search", *stated], start=1)
+                for state in ("started", "done")]
+    assert _progress(res) == [*expected, f"{len(stated) + 2} answering started"]
+    final = [f for f in answer_frames(res.text) if f["choices"]][-1]["choices"][0]
     assert final["tool_research"]["stop_reason"] == stop
     assert final["tool_research"]["steps"] == stated.count("planning")
     wire = "".join(line for line in res.text.splitlines() if '"progress"' in line)
@@ -2613,16 +2648,17 @@ def test_tool_research_needs_the_zos_read_switch_whatever_tool_is_listed(searchi
 
 def test_tool_research_stream_without_first_round_evidence_states_no_planning(searching):
     """No first-round hit: the stage makes no planning call (ADR-0017 D1), so the stream states
-    the search and the answer step only, then the fixed no-evidence text, with no comment."""
+    the search, as it starts and as it ends, and the answer step only, then the fixed
+    no-evidence text, with no comment."""
     searching.mock_search.return_hits = False
     payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
                "tool_research": True}
     res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
     assert res.status_code == 200, res.text
     assert searching.plans == []
-    assert _progress(res) == ["1 search done", "2 answering started"]
+    assert _progress(res) == ["1 search started", "1 search done", "2 answering started"]
     assert ": keepalive" not in res.text and res.text.rstrip().endswith("data: [DONE]")
-    final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
+    final = [f for f in answer_frames(res.text) if f["choices"]][-1]["choices"][0]
     assert final["verification_state"] == "insufficient_evidence"
 
 
@@ -2877,8 +2913,10 @@ def test_tool_research_neighbours_from_expansion_take_no_room_from_the_searches(
 def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first_round_one(
     searching, caplog,
 ):
-    """ADR-0013 D6, kept by ADR-0017 D2: the same 502 body, error log line and outcome as a
-    failed first retrieval, as a JSON response before any stream starts; no answer is written."""
+    """ADR-0013 D6, kept by ADR-0017 D2: the code and message of a buffered request's 502, the
+    same error log line and the same audit line as before, now carried by the stream's one
+    error frame (the response started before the first retrieval); a failed model-written
+    search ends the turn exactly as a failed first retrieval does; no answer is written."""
     import logging
 
     _ask(searching, "What is IEA500I?", True)
@@ -2897,17 +2935,32 @@ def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first
         assert len(searching.fake_llm.stream_calls) == answers
         assert _TOOL_CANARY not in res.text + caplog.text
         errors = [line for line in _scrubbed_logs(caplog) if line[1] == "ERROR"]
-        return (res.status_code, res.json(), res.headers["content-type"], errors), _tool_audits(caplog)
+        frames = chat_frames(res.text)
+        assert res.text.rstrip().endswith("data: [DONE]") and ": keepalive" not in res.text
+        assert all("error" in f or "progress" in f for f in frames), "no answer frame"
+        failed = [f for f in frames if "error" in f]
+        assert frames[-1:] == failed, "the error frame is the last frame before [DONE]"
+        return ((res.status_code, failed, res.headers["content-type"].split(";")[0], errors),
+                _tool_audits(caplog), _progress(res))
 
-    first_round, no_audit = fail(first_query)
+    # The buffered route keeps the HTTP error: the code and message the frame must carry.
+    searching.mock_search.by_query[first_query] = RuntimeError("down")
+    buffered = searching.post("/v1/chat", json={"messages": payload["messages"], "stream": False})
+    assert (buffered.status_code, buffered.json()) == (
+        502, {"code": "upstream_error", "message": "retrieval failed"})
+    first_round, no_audit, stated = fail(first_query)
     assert first_round[:3] == (
-        502, {"code": "upstream_error", "message": "retrieval failed"}, "application/json")
+        200, [{"error": buffered.json(), "verification_state": "generation_incomplete"}],
+        "text/event-stream")
     assert any('"chat_retrieval"' in line[2] and "RuntimeError" in line[2]
                for line in first_round[3])
-    assert no_audit == []
+    assert no_audit == [] and stated == ["1 search started"]
     searching.feedback.records.clear()
-    followup, audits = fail(_FOLLOWUP, _search_ask(_FOLLOWUP))
+    followup, audits, stated = fail(_FOLLOWUP, _search_ask(_FOLLOWUP))
     assert followup == first_round
+    # The steps up to the failed search were stated as they ran; the failed one never ends.
+    assert stated == ["1 search started", "1 search done", "2 planning started",
+                      "2 planning done", "3 search started"]
     assert [(a["step"], a["source"], a["tools"], a["degraded"], a["audit_tag"]) for a in audits] == [
         (1, "manuals", ["manuals_search"], "upstream_error", _PIPE_TAG)]
     assert searching.feedback.records == []

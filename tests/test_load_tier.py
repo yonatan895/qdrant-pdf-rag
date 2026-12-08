@@ -581,6 +581,8 @@ def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory
             with httpx2.stream("POST", url + path, json=payload, timeout=30) as response:
                 assert response.status_code == 200
                 for line in response.iter_lines():
+                    # A chat turn that failed after its headers: the frame's fixed code and message.
+                    assert not line.startswith('data: {"error"'), line
                     if line.startswith("data: ") and ('"delta"' in line or '"token"' in line):
                         break
                 else:
@@ -595,6 +597,7 @@ def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory
             # The next ordinary turn must finish and record independently.
             completed = httpx2.post(url + path, json=payload, timeout=30)
             assert completed.status_code == 200
+            assert not [x for x in completed.text.splitlines() if x.startswith('data: {"error"')]
             assert '"accepted"' in completed.text
             assert '"citations"' in completed.text
             final_counts = counts()

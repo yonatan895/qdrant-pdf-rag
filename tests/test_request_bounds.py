@@ -28,6 +28,7 @@ from tests.test_agent_api import FakeLLM, _hit
 
 OVERLOADED = {"code": "overloaded", "message": "the service is at capacity; retry later"}
 DEADLINE = {"code": "deadline_exceeded", "message": "request deadline exceeded"}
+RETRIEVAL_FAILED = {"code": "upstream_error", "message": "retrieval failed"}
 INVALID = {"code": "invalid_request", "message": "request body failed validation"}
 
 
@@ -1268,13 +1269,19 @@ def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, c
 
 
 @pytest.mark.parametrize("switches_on", [False, True])
-@pytest.mark.parametrize("during", ["plan", "read"])
+@pytest.mark.parametrize("during", ["plan", "read", "silent-read"])
 def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_served(env, during,
-                                                                                   switches_on):
+                                                                                   switches_on,
+                                                                                   caplog):
     """A client that leaves during a planning call or a read of the tool-research stage
-    (ADR-0017): the wait is cancelled, no further planning call or read is made, the answer
-    model is never called, slot and bytes are released once, and an ordinary chat follows."""
+    (ADR-0017), which runs inside the response stream: the wait is cancelled, nothing is
+    written after the disconnect, no further planning call or read is made, the answer model
+    is never called, slot and bytes are released once, and an ordinary chat follows. A read
+    that was started has exactly one audit line, written when its worker thread ends: when the
+    bridge answers after the client left ("read"), and when it never answers and the call
+    ends on its own timeout ("silent-read")."""
     import threading
+    import time
 
     from mainframe_rag.agent import answer_tools
     from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
@@ -1299,6 +1306,9 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             self.calls += 1
             if during == "read":
                 release.wait(20)
+            if during == "silent-read":
+                time.sleep(0.6)
+                raise TimeoutError("bridge said STREAM-FIRST-ERROR-CANARY")
             return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
 
         def close(self) -> None:
@@ -1334,6 +1344,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
     async def main():
         search, planner, bridge = InstantSearch(), Planner(), Bridge()
         async with _serving(env, search, planner):
+            _capture_logs(caplog)
             for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET,
                                 "tool_research_enabled": True,
                                 "tool_research_tools": "dataset_read",
@@ -1348,13 +1359,24 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             await _until(lambda: (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1)),
                          "the stage is waiting on its call")
             assert app_mod.admission.active == 1
+            await asyncio.sleep(0.1)  # the frame of the step that is now waiting has arrived
+            written = len(call.body)
+            left_at = asyncio.get_running_loop().time()
             call.disconnect()
             await call.done()
+            assert asyncio.get_running_loop().time() - left_at < 1.0
             release.set()
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.9 if during == "silent-read" else 0.2)
+            assert len(call.body) == written and b'"error"' not in call.body
             assert (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1))
             assert planner.cancelled == (1 if during == "plan" else 0) and planner.streams == 0
             assert red == ["client_disconnect"]
+            audits = [json.loads(r.getMessage()) for r in caplog.records
+                      if '"live_fetch"' in r.getMessage()]
+            assert [(a["step"], a["source"]) for a in audits] == (
+                [] if during == "plan" else [(1, "zos")])
+            assert not any("answer_alert" in r.getMessage() for r in caplog.records)
+            assert not any("CANARY" in r.getMessage() for r in caplog.records)
             assert app_mod.admission.active == 0 and app_mod.body_budget.in_use == 0
             env.setattr(app_mod.settings, "tool_research_enabled", False)
             after = await _Call(*CHAT, framing="length").start().done()
@@ -1423,8 +1445,11 @@ VIRTUAL_BOUND_S = 3600.0
 # The contract's frame, interval and progress (docs/agent.md section 3), stated independently.
 KEEPALIVE = b": keepalive\n\n"
 KEEPALIVE_INTERVAL_S = 15.0
-OPENING_PROGRESS = [
+# A research-mode turn whose one planning call asks for nothing more, as it is stated live.
+RESEARCH_PROGRESS = [
+    {"step": 1, "kind": "search", "state": "started"},
     {"step": 1, "kind": "search", "state": "done"},
+    {"step": 2, "kind": "planning", "state": "started"},
     {"step": 2, "kind": "planning", "state": "done"},
     {"step": 3, "kind": "answering", "state": "started"},
 ]
@@ -1473,9 +1498,15 @@ class _TimedCall(_Call):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self.requested_at: float | None = None
         self.started_at: float | None = None
         self.chunks: list[tuple[float, bytes]] = []
         self.keepalive = asyncio.Event()
+
+    def start(self) -> _TimedCall:
+        self.requested_at = asyncio.get_running_loop().time()
+        super().start()
+        return self
 
     async def _send(self, message):
         await super()._send(message)
@@ -1515,8 +1546,9 @@ def _normalized(body: bytes) -> bytes:
 
 def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_token(research_env):
     """A paced model thinks 10 minutes (compressed clock) before its first token: a research-mode
-    stream sends a comment at least every interval until that token, then none, and the answer
-    an OpenAI client reads is unchanged."""
+    stream starts at once and, measured from the request, sends a comment at least every
+    interval until that token, then none; with the switch on it states its search and its
+    planning call as they start and end; the answer an OpenAI client reads is unchanged."""
     env = research_env
     env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
 
@@ -1526,9 +1558,10 @@ def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_
             call = _TimedCall(*_chat_body(research_mode=True)).start()
             await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
         assert llm.planning_calls >= 1, "the research stage ran"
-        assert call.status == 200 and call.started_at is not None
+        assert call.status == 200 and call.started_at is not None and call.requested_at is not None
+        assert call.started_at - call.requested_at < 1.0, "the response starts before the stage"
         first_token = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"content"' in chunk)
-        window = [call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
+        window = [call.requested_at, call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
         assert window[-1] - call.started_at >= THINK_S, "the first token came after the think time"
         gaps = [b - a for a, b in itertools.pairwise(window)]
         assert max(gaps) <= KEEPALIVE_INTERVAL_S + 1.0, f"a hop saw {max(gaps):.0f} s of silence"
@@ -1537,7 +1570,7 @@ def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_
         after = [chunk for _, chunk in call.chunks[first_token:] if chunk == KEEPALIVE]
         assert after == [], "no keepalive after the first answer token, even across a pause"
         frames = _chat_frames(call.body)
-        assert [f["progress"] for f in frames if "progress" in f] == OPENING_PROGRESS
+        assert [f["progress"] for f in frames if "progress" in f] == RESEARCH_PROGRESS
         for frame in frames:
             if "progress" in frame:
                 assert frame["choices"] == [] and set(frame) == {
@@ -1550,26 +1583,62 @@ def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_
 
 
 @pytest.mark.parametrize("surface, enabled", [
-    ("chat", "true"), ("chat-research", "false"), ("answer", "true"), ("console", "true"),
+    ("answer", "true"), ("console", "true"),
 ])
 def test_streams_outside_the_opted_in_operation_get_no_new_frames(research_env, surface, enabled):
-    """Pin: through the same 10-minute silence, an ordinary stream with the switch on, and a
-    research stream with the switch off, carry no comment and no progress frame."""
+    """Pin: through the same 10-minute silence, the streams that are not chat turns (/v1/answer
+    and the console), with the switch on, carry no comment and no progress frame."""
     env = research_env
     env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
     env.setenv("UI_ENABLED", "true")
 
     async def main():
         async with _serving(env, InstantSearch(), ThinkingStreamLLM(THINK_S)):
-            if surface == "chat-research":
-                path, body = _chat_body(research_mode=True)
-            else:
-                path, body = _stream_call(surface)
+            path, body = _stream_call(surface)
             call = _TimedCall(path, body).start()
             await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
         assert call.status == 200
         assert b": keepalive" not in call.body and b'"progress"' not in call.body
         assert b"Reissue the command" in call.body
+
+    _run_compressed(main)
+
+
+@pytest.mark.parametrize("surface, enabled", [
+    ("chat", "true"), ("chat", "false"), ("chat-research", "false"),
+])
+def test_chat_streams_get_the_keepalive_always_and_progress_frames_by_the_switch(
+    research_env, surface, enabled,
+):
+    """Through a 25 s first retrieval and a 10-minute model silence (compressed clock), every
+    streaming chat turn, ordinary or research mode, starts at once and is never silent for
+    longer than the interval, measured from the request, until its first answer token. With
+    the switch off it carries no progress frame; with it on an ordinary turn states its search
+    and its answer call."""
+    env = research_env
+    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
+
+    async def main():
+        async with _serving(env, _SlowSearch(25.0), ThinkingStreamLLM(THINK_S)):
+            extra = {"research_mode": True} if surface == "chat-research" else {}
+            call = _TimedCall(*_chat_body(**extra)).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200 and call.started_at is not None and call.requested_at is not None
+        assert call.started_at - call.requested_at < 1.0, "the response starts before retrieval"
+        first_token = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"content"' in chunk)
+        window = [call.requested_at, call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
+        assert window[-1] - call.requested_at >= THINK_S + 25.0
+        gaps = [b - a for a, b in itertools.pairwise(window)]
+        assert max(gaps) <= KEEPALIVE_INTERVAL_S + 1.0, f"a hop saw {max(gaps):.0f} s of silence"
+        assert [c for _, c in call.chunks[first_token:] if c == KEEPALIVE] == []
+        frames = _chat_frames(call.body)
+        assert [f["progress"] for f in frames if "progress" in f] == ([
+            {"step": 1, "kind": "search", "state": "started"},
+            {"step": 1, "kind": "search", "state": "done"},
+            {"step": 2, "kind": "answering", "state": "started"},
+        ] if enabled == "true" else [])
+        text, finish = _chat_text(frames)
+        assert text.startswith(ANSWER_TEXT) and finish == "stop"
 
     _run_compressed(main)
 
@@ -1591,9 +1660,12 @@ def test_buffered_research_answer_never_carries_a_keepalive(research_env):
 
 
 @pytest.mark.parametrize("research", [False, True])
-def test_switch_alone_changes_no_byte_of_a_stream(env, research):
-    """With the switch off, every stream is today's; with it on, an ordinary stream is unchanged
-    (ids and clocks normalized)."""
+def test_progress_switch_adds_progress_frames_to_a_chat_stream_and_nothing_else(env, research):
+    """What stays identical and what is new on a chat stream. The switch adds progress frames
+    and nothing else: with them removed the stream is byte for byte the stream with the switch
+    off (ids and clocks normalized), on an ordinary and on a research-mode turn. A turn that
+    never waits an interval carries no comment; its content frames, final frame and usage are
+    those a client read before, and its frames with content come after every progress frame."""
     if research:
         env.setenv("RESEARCH_MODE_ENABLED", "true")
         env.setenv("REQUEST_DEADLINE_S", "3000")
@@ -1607,12 +1679,15 @@ def test_switch_alone_changes_no_byte_of_a_stream(env, research):
                 return (await _Call(*_chat_body(**extra)).start().done()).body
 
         bodies[enabled] = _normalized(asyncio.run(main()))
-    if research:
-        assert bodies["true"] != bodies["false"], "the opted-in operation adds frames"
-        stripped = re.sub(rb'(: keepalive\n\n|data: \{[^\n]*"progress"[^\n]*\n\n)', b"", bodies["true"])
-        assert stripped == bodies["false"], "only comments and progress frames are added"
-    else:
-        assert bodies["false"] == bodies["true"] and b"[DONE]" in bodies["true"]
+    assert bodies["true"] != bodies["false"], "the switch adds frames"
+    assert b'"progress"' not in bodies["false"] and b": keepalive" not in bodies["false"]
+    stripped = re.sub(rb'data: \{[^\n]*"progress"[^\n]*\n\n', b"", bodies["true"])
+    assert stripped == bodies["false"], "only progress frames are added"
+    assert bodies["true"].rindex(b'"progress"') < bodies["true"].index(b'"content"')
+    frames = _chat_frames(bodies["false"])
+    text, finish = _chat_text(frames)
+    assert text.startswith(ANSWER_TEXT) and finish == "stop" and b"[DONE]" in bodies["false"]
+    assert frames[-1]["choices"][0]["verification_state"]
 
 
 def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_completes(research_env):
@@ -1747,9 +1822,10 @@ def _mode_on(env, *, mode_deadline_s: float) -> dict[str, str]:
 def test_mode_request_runs_on_its_own_deadline_past_the_request_deadline(env, mode_deadline_s,
                                                                         completes):
     """A tool-research request (ADR-0017 D6) is bounded by the mode's operation deadline instead
-    of the request deadline, before and after its stream opens: retrieval alone and the model's
-    silence alone each outlast the request deadline, and the answer completes. With the mode
-    deadline unset the same request ends at the request deadline, as it did."""
+    of the request deadline, through its whole stream: retrieval alone and the model's silence
+    alone each outlast the request deadline, and the answer completes. With the mode deadline
+    unset the same request ends at the request deadline: the response has started, so the
+    fixed code and message of the 504 are the stream's one error frame."""
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_DEADLINE_S", "0.3")
 
@@ -1765,7 +1841,9 @@ def test_mode_request_runs_on_its_own_deadline_past_the_request_deadline(env, mo
                 assert b"deadline_exceeded" not in call.body
                 assert llm.plans == 1, "the stage measures its time against the mode deadline"
             else:
-                assert (call.status, call.json()) == (504, DEADLINE)
+                assert call.status == 200
+                assert [f["error"] for f in _error_frames(call)] == [DEADLINE]
+                assert b"Reissue the command" not in call.body
                 assert llm.plans == 0
             assert app_mod.admission.active == 0
 
@@ -1775,7 +1853,8 @@ def test_mode_request_runs_on_its_own_deadline_past_the_request_deadline(env, mo
 @pytest.mark.parametrize("stalls", ["retrieval", "answer"])
 def test_mode_deadline_below_the_request_deadline_ends_the_mode_request_first(env, stalls):
     """A mode deadline shorter than the request deadline is the one that ends a mode request:
-    the fixed 504 before the stream opens, the terminal error frame after."""
+    before the answer call the frame carries the fixed code and message of the 504 and the
+    retrieval in flight is cancelled; during it, the terminal frame of every expired stream."""
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_DEADLINE_S", "60")
 
@@ -1788,7 +1867,8 @@ def test_mode_deadline_below_the_request_deadline_ends_the_mode_request_first(en
             call = await _Call(*_chat_body(tool_research=True), headers=headers).start().done()
             assert 0.9 < asyncio.get_running_loop().time() - started < 4.5
             if stalls == "retrieval":
-                assert (call.status, call.json()) == (504, DEADLINE)
+                assert call.status == 200
+                assert [f["error"] for f in _error_frames(call)] == [DEADLINE]
                 assert search.cancelled == 1
             else:
                 assert call.status == 200
@@ -1812,7 +1892,8 @@ def test_mode_deadline_below_the_request_deadline_ends_the_mode_request_first(en
 def test_requests_outside_the_mode_keep_the_request_deadline(env, path, extra, piped):
     """The mode's operation deadline bounds mode requests only: with it set far above the
     request deadline, every other request (research mode included) still ends at the request
-    deadline with the fixed 504."""
+    deadline with the fixed code and message: the 504 on a buffered route and on search, the
+    stream's one error frame on a chat stream, whose response has already started."""
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_DEADLINE_S", "0.3")
 
@@ -1823,7 +1904,11 @@ def test_requests_outside_the_mode_keep_the_request_deadline(env, path, extra, p
             body = SEARCH[1] if extra is None else {**CHAT[1], **extra}
             started = asyncio.get_running_loop().time()
             call = await _Call(path, body, headers=headers if piped else None).start().done()
-            assert (call.status, call.json()) == (504, DEADLINE)
+            if extra and extra.get("stream"):
+                assert call.status == 200
+                assert [f["error"] for f in _error_frames(call)] == [DEADLINE]
+            else:
+                assert (call.status, call.json()) == (504, DEADLINE)
             assert asyncio.get_running_loop().time() - started < 4
             assert search.cancelled == 1 and app_mod.admission.active == 0
 
@@ -1907,21 +1992,27 @@ def _tools_on(env, *, progress_switch: bool, mode_deadline_s: float = 0.0) -> di
 
 
 def _tool_progress(frames: list[dict]) -> list[dict]:
-    """The progress objects of a tool-research stream, checked for their fixed shape: numbered
-    from 1, the first retrieval first, the answer call last, closed words only. The exact
-    sequence of a scripted stage is pinned on the real clock (tests/test_chat_api.py): on the
-    compressed clock a slow worker thread may end the stage early, which these tests allow."""
+    """The progress objects of a tool-research stream, checked for their fixed shape: steps
+    numbered from 1 without a gap, each stated once as `started` and then once as `done` with
+    the same number and kind, the first retrieval first, the answer call (started only) last,
+    closed words only. The exact sequence of a scripted stage is pinned on the real clock
+    (tests/test_chat_api.py): on the compressed clock a slow worker thread may end the stage
+    early, which these tests allow."""
     stated = [f["progress"] for f in frames if "progress" in f]
     for frame in frames:
         if "progress" in frame:
             assert frame["choices"] == [] and set(frame) == {
                 "id", "object", "created", "model", "choices", "progress"}
             assert set(frame["progress"]) == {"step", "kind", "state"}
-    assert [p["step"] for p in stated] == list(range(1, len(stated) + 1))
-    assert stated[0] == {"step": 1, "kind": "search", "state": "done"}
-    assert stated[-1] == {"step": len(stated), "kind": "answering", "state": "started"}
-    assert {(p["kind"], p["state"]) for p in stated[1:-1]} <= {
-        ("planning", "done"), ("read", "done"), ("search", "done")}
+    assert stated[-1] == {"step": stated[-1]["step"], "kind": "answering", "state": "started"}
+    pairs = stated[:-1]
+    assert len(pairs) % 2 == 0, "every step before the answer call has started and ended"
+    for number, (begun, ended) in enumerate(itertools.batched(pairs, 2, strict=True), start=1):
+        assert begun == {"step": number, "kind": begun["kind"], "state": "started"}
+        assert ended == {"step": number, "kind": begun["kind"], "state": "done"}
+        assert begun["kind"] in ("search", "planning", "read")
+    assert stated[-1]["step"] == len(pairs) // 2 + 1
+    assert stated[0]["kind"] == "search"
     return stated
 
 
@@ -1935,12 +2026,13 @@ def _answer_token(chunks: list[tuple[float, bytes]]) -> int:
 def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answer_token(
     env, path, progress_switch,
 ):
-    """ADR-0017 D6, on mode requests: a tool-research turn whose model thinks 4 minutes
-    (compressed clock) before its first token sends, from the response headers, the progress
-    frames of its stage and the answer call, then a comment at least every interval until that
-    token and none after it. The agent's own ledger text does not end the comments. The
-    stream-progress switch, which opts in research-mode streams, makes no difference. No frame
-    carries a dataset name, the query, the text read or a planning reply."""
+    """ADR-0017 D6: a tool-research turn whose planning calls take 6 s each and whose model
+    thinks 4 minutes (compressed clock) before its first token starts its response at once and
+    is never silent for longer than the interval, measured from the request: each step's
+    `started` frame is sent when the step starts and its `done` frame when it ends, then a
+    comment at least every interval until the first answer token and none after it. The
+    agent's own ledger text does not end the comments. The stream-progress switch makes no
+    difference. No frame carries a dataset name, the query, the text read or a planning reply."""
     env.setenv("REQUEST_DEADLINE_S", "3000")
 
     async def main():
@@ -1952,8 +2044,10 @@ def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answ
             call = _TimedCall(path, body, headers=headers).start()
             await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
         assert call.status == 200 and call.started_at is not None, call.body
+        assert call.requested_at is not None
+        assert call.started_at - call.requested_at < 1.0, "the response starts before the stage"
         first_token = _answer_token(call.chunks)
-        window = [call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
+        window = [call.requested_at, call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
         assert window[-1] - call.started_at >= TOOL_THINK_S, "the first token came after the think time"
         gaps = [b - a for a, b in itertools.pairwise(window)]
         assert max(gaps) <= KEEPALIVE_INTERVAL_S + 1.0, f"a hop saw {max(gaps):.0f} s of silence"
@@ -1964,14 +2058,24 @@ def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answ
         # The ledger is agent text sent before the model's first token: comments go on after it.
         ledger = next(i for i, (_, chunk) in enumerate(call.chunks) if b"Live reads for this answer" in chunk)
         assert ledger < first_token
-        assert [c for _, c in call.chunks[ledger:first_token] if c == KEEPALIVE] == before
+        after_ledger = [c for _, c in call.chunks[ledger:first_token] if c == KEEPALIVE]
+        assert len(after_ledger) >= TOOL_THINK_S // KEEPALIVE_INTERVAL_S - 1
         frames = _chat_frames(call.body)
         stated = _tool_progress(frames)
-        # Step 0 read the dataset the user named: the frame after the first retrieval.
-        assert stated[1] == {"step": 2, "kind": "read", "state": "done"}
+        # Step 0 read the dataset the user named: the step after the first retrieval.
+        assert stated[2] == {"step": 2, "kind": "read", "state": "started"}
+        timed = [(at, json.loads(chunk.decode().removeprefix("data: "))["progress"])
+                 for at, chunk in call.chunks if b'"progress"' in chunk]
         sent = [chunk for _, chunk in call.chunks if b'"progress"' in chunk]
-        assert len(sent) == len(stated) and call.chunks[len(sent) - 1][1] == sent[-1], (
-            "the progress frames open the stream, one send each")
+        assert [p for _, p in timed] == stated, "one send per progress frame"
+        # Live, not replayed: a planning call's two frames are a planning call apart, and
+        # the first frame leaves with the headers.
+        assert timed[0][0] - call.requested_at < 1.0
+        begun = {p["step"]: at for at, p in timed if p["state"] == "started"}
+        planned = [at - begun[p["step"]] for at, p in timed
+                   if (p["kind"], p["state"]) == ("planning", "done")]
+        assert planned and min(planned) >= TOOL_PLAN_S - 0.5, planned
+        assert llm.plans == len(planned)
         added = b"".join(sent + before).decode()
         for secret in (TOOL_TARGET, "SYS1", "IEASYS00", "LFAREA", "CANARY", "PARM", "dataset_read",
                        "manuals_search", "args", "IEA500I", "Live reads"):
@@ -1986,8 +2090,11 @@ def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answ
 # The docs Pipe's status text for each progress pair a tool stage sends, written out here on
 # purpose: the Pipe's own table is the thing under test.
 PIPE_STEP_TEXTS = {
+    ("search", "started"): "Searching the documentation…",
     ("search", "done"): "Searched the documentation",
+    ("read", "started"): "Reading a live source…",
     ("read", "done"): "Live read finished",
+    ("planning", "started"): "Planning the next step…",
     ("planning", "done"): "Planned the next step",
     ("answering", "started"): "Writing the answer…",
 }
@@ -2133,8 +2240,8 @@ def test_tool_research_disconnect_during_keepalives_frees_the_slot_and_the_next_
 @pytest.mark.parametrize("surface", ["chat", "chat-research"])
 def test_tool_research_on_leaves_other_streams_without_new_frames(env, surface):
     """Pin: with tool research on, a stream that does not ask for it (an ordinary one, or a
-    research-mode one with the stream-progress switch off) carries no comment and no progress
-    frame through a 10-minute silence."""
+    research-mode one with the stream-progress switch off) carries no progress frame through a
+    10-minute silence: only the comments every streaming chat turn has."""
     env.setenv("REQUEST_DEADLINE_S", "3000")
 
     async def main():
@@ -2144,7 +2251,1160 @@ def test_tool_research_on_leaves_other_streams_without_new_frames(env, surface):
             call = _TimedCall(*_chat_body(**extra)).start()
             await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
         assert call.status == 200
-        assert b": keepalive" not in call.body and b'"progress"' not in call.body
-        assert b"Reissue the command" in call.body
+        assert b'"progress"' not in call.body
+        assert call.body.count(KEEPALIVE) >= THINK_S // KEEPALIVE_INTERVAL_S - 1
+        stripped = call.body.replace(KEEPALIVE, b"")
+        assert b"keepalive" not in stripped and b"Reissue the command" in stripped
 
     _run_compressed(main)
+
+
+# ------------------------------------------------------------ stream-first chat turns
+#
+# A streaming chat turn starts its response once the request is validated and admitted; every
+# wait on the model, the embedder, Qdrant or the z/OS bridge is inside the stream, and a failure
+# there is the stream's one error frame with the code and message its HTTP error has.
+
+UPSTREAM = {"code": "upstream_error", "message": "retrieval failed"}
+SEARCH_ASK = json.dumps({"tool": "manuals_search", "args": {"query": TOOL_QUERY}})
+READ_ASK = json.dumps({"tool": "dataset_read", "args": {"dataset": TOOL_TARGET}})
+
+
+class _ScriptLLM(FakeLLM):
+    """Scripted planning replies (the last one repeats), each after `plan_s`; an answer stream
+    that completes at once. Counts planning calls, their cancellations and answer streams."""
+
+    def __init__(self, *script: str, plan_s: float = 0.0) -> None:
+        super().__init__()
+        self.script = list(script) or ['{"done": true}']
+        self.plan_s = plan_s
+        self.plans = self.cancelled = self.streams = 0
+
+    async def _plan(self) -> ChatResult:
+        self.plans += 1
+        try:
+            await asyncio.sleep(self.plan_s)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        reply = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        return ChatResult(content=reply, finish_reason="stop", usage=TokenUsage())
+
+    def chat(self, messages, *args, **kwargs):
+        from mainframe_rag.agent import answer_tools
+
+        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+            return self._plan()
+        return super().chat(messages, kwargs.get("reasoning_effort"), kwargs.get("temperature"))
+
+    async def chat_stream(self, messages, *args, **kwargs):
+        self.streams += 1
+        yield {"type": "token", "delta": ANSWER_TEXT, "ttft_ms": 1}
+        yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
+
+
+class _PhasedSearch:
+    """Retrieval double: call number `at` (1 = the first retrieval) does `then`: parks until
+    released ("block"), raises ("fail"), is refused by the embedder ("refuse"), raises a
+    cancellation nobody asked for ("cancelled"), parks and is slow to unwind when cancelled
+    ("linger"), or parks and, once cancelled, takes `unwind_s` and then fails ("stall"). Every
+    other call returns one hit; a later call returns a new one, so a model-written search adds
+    an excerpt."""
+
+    def __init__(self, at: int = 0, then: str = "block", unwind_s: float = 0.4) -> None:
+        self.at, self.then, self.unwind_s = at, then, unwind_s
+        self.calls = self.cancelled = 0
+        self.gate = asyncio.Event()
+        self.unwound = asyncio.Event()
+
+    async def __call__(self, *args, **kwargs):
+        self.calls += 1
+        number = self.calls
+        if number == self.at:
+            if self.then == "fail":
+                raise RuntimeError("qdrant said STREAM-FIRST-ERROR-CANARY")
+            if self.then == "refuse":
+                raise EmbedInputTooLarge(100, 150, 1)
+            if self.then == "cancelled":
+                raise asyncio.CancelledError
+            try:
+                await self.gate.wait()
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                if self.then in ("linger", "stall"):
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.sleep(self.unwind_s)
+                self.unwound.set()
+                if self.then == "stall":
+                    raise RuntimeError("qdrant said STREAM-FIRST-ERROR-CANARY") from None
+                raise
+        hit = _hit() if number == 1 else _hit().model_copy(update={"chunk_id": f"later-{number}"})
+        return [hit], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
+
+
+class _Feedback:
+    def __init__(self) -> None:
+        self.records: list[object] = []
+
+    def submit(self, record) -> None:
+        self.records.append(record)
+
+
+def _capture_logs(caplog) -> None:
+    """Put pytest's log capture back on the root logger: the lifespan, entered inside the
+    test call, configures logging and drops the handler pytest had installed."""
+    import logging
+
+    logging.getLogger().addHandler(caplog.handler)
+    caplog.set_level(logging.INFO)
+
+
+def _accounting(env, caplog):
+    """A function returning, and clearing, what the requests since its last call left behind:
+    RED records with their label sets, the agent's warning and error log lines (ids and numbers
+    scrubbed), and each chat root span's status, events and abort marks. Call it inside
+    `_serving`: the lifespan installs its own tracer and log handlers."""
+    import logging
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    provider, exporter = TracerProvider(), InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    env.setattr(app_mod, "tracer", provider.get_tracer("test"))
+    _capture_logs(caplog)
+    records: list[tuple] = []
+    real_record = app_mod.record_request
+
+    def spy_record(endpoint, outcome, *args, **kwargs):
+        labels = {k: v for k, v in sorted(kwargs.items()) if k != "elapsed_s" and v is not None}
+        records.append((endpoint, outcome, args, labels))
+        return real_record(endpoint, outcome, *args, **kwargs)
+
+    env.setattr(app_mod, "record_request", spy_record)
+
+    def take() -> dict:
+        logs = [(r.levelname, re.sub(r'"request_id": "[^"]*"|\d+(\.\d+)?', "#", r.getMessage()))
+                for r in caplog.records if r.name == "agent" and r.levelno >= logging.WARNING]
+        spans = [(s.status.status_code.name, s.status.description,
+                  [(e.name, dict(e.attributes or {})) for e in s.events],
+                  sorted(k for k in (s.attributes or {}) if k.endswith("_aborted")))
+                 for s in exporter.get_finished_spans() if s.name == "v1.chat"]
+        audits = [json.loads(r.getMessage()) for r in caplog.records
+                  if '"live_fetch"' in r.getMessage()]
+        left = {"red": list(records), "logs": logs, "spans": spans, "audits": audits}
+        records.clear()
+        exporter.clear()
+        caplog.clear()
+        return left
+
+    return take
+
+
+def _tool_body(question: str = "IEA500I") -> tuple[str, dict]:
+    return "/v1/chat", {"messages": [{"role": "user", "content": question}], "stream": True,
+                        "tool_research": True}
+
+
+def _error_frames(call: _Call) -> list[dict]:
+    """The error frames of a failed stream, after checking its end: the error frame is the last
+    frame, [DONE] follows it, and nothing (no comment either) follows that."""
+    raw = call.body.decode()
+    assert raw.endswith("data: [DONE]\n\n"), raw[-200:]
+    frames = _chat_frames(call.body)
+    assert frames and "error" in frames[-1], frames[-1:]
+    tail = raw[raw.rindex('data: {"error"'):]
+    assert tail.count("\n\n") == 2 and ": keepalive" not in tail
+    assert all("error" in f or "progress" in f for f in frames), "no answer frame"
+    return [f for f in frames if "error" in f]
+
+
+def test_tool_research_response_starts_before_the_first_retrieval(env):
+    """The headers and the first step's frame are sent while the first retrieval is still held
+    open: nothing that waits on the embedder or Qdrant runs before the response starts."""
+    async def main():
+        search, llm = _PhasedSearch(at=1), _ScriptLLM()
+        async with _serving(env, search, llm):
+            headers = _tools_on(env, progress_switch=False)
+            call = _TimedCall(*_tool_body(), headers=headers).start()
+            await _until(lambda: search.calls == 1 and call.chunks, "the first frame")
+            assert call.status == 200 and not search.gate.is_set()
+            assert [f["progress"] for f in sse_frames(call.body)] == [
+                {"step": 1, "kind": "search", "state": "started"}]
+            assert llm.plans == 0 and llm.streams == 0
+            search.gate.set()
+            await call.done()
+            text, finish = _chat_text(_chat_frames(call.body))
+            assert ANSWER_TEXT in text and finish == "stop"
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+def sse_frames(body: bytes) -> list[dict]:
+    """The `data:` JSON frames received so far of a stream that may still be open."""
+    return [json.loads(line[5:]) for line in body.decode().splitlines()
+            if line.startswith("data:") and line[5:].strip() != "[DONE]"]
+
+
+@pytest.mark.parametrize("failure", ["retrieval", "refusal", "deadline", "search", "search-refusal"])
+def test_failed_tool_research_stream_is_the_http_errors_code_message_and_record(env, caplog, failure):
+    """A tool-research turn that fails after its response started (the first retrieval fails,
+    is refused by the embedder or outlasts the deadline; a model-written search fails or is
+    refused) ends with exactly one error frame, then [DONE]. The frame carries the code and
+    message of the HTTP error a buffered request gets for the same failure, and the turn leaves
+    the same RED record and label set, the same warning and error log lines and the same root
+    span status. No answer call, no feedback record, the slot is free, and the next
+    tool-research turn and the next ordinary turn are served."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.4" if failure == "deadline" else "30")
+    then = {"retrieval": "fail", "search": "fail", "refusal": "refuse", "search-refusal": "refuse",
+            "deadline": "block"}[failure]
+    later = failure.startswith("search")
+
+    async def main():
+        feedback = _Feedback()
+        async with _serving(env, _PhasedSearch(at=1, then=then)):
+            take = _accounting(env, caplog)
+            env.setattr(app_mod, "feedback", feedback)
+            # The buffered request: the HTTP error whose code, message and record are the rule.
+            buffered = await _Call(*CHAT).start().done()
+            expected = take()
+            status = {"retrieval": 502, "search": 502, "refusal": 422, "search-refusal": 422,
+                      "deadline": 504}[failure]
+            assert buffered.status == status and len(expected["red"]) == 1, buffered.body
+            assert set(expected["red"][0][3]) <= {"query_class"}, "no label but the default class"
+            assert len(expected["spans"]) == 1 and expected["logs"]
+
+            search = _PhasedSearch(at=2 if later else 1, then=then)
+            llm = _ScriptLLM(SEARCH_ASK, '{"done": true}')
+            env.setattr(app_mod, "retrieve_search", search)
+            env.setattr(app_mod, "llm", llm)
+            headers = _tools_on(env, progress_switch=False)
+            call = await _TimedCall(*_tool_body(), headers=headers).start().done()
+            assert call.status == 200 and call.headers["content-type"].startswith("text/event-stream")
+            assert _error_frames(call) == [
+                {"error": buffered.json(), "verification_state": "generation_incomplete"}]
+            left = take()
+            audits = left.pop("audits")
+            expected.pop("audits")
+            assert left == expected
+            assert [(a["step"], a["source"], a["degraded"]) for a in audits] == (
+                [(1, "manuals", "upstream_error")] if later else [])
+            stated = [f["progress"] for f in _chat_frames(call.body) if "progress" in f]
+            assert stated[-1]["state"] == "started", "the failed step is never stated as ended"
+            assert llm.streams == 0 and llm.plans == (1 if later else 0)
+            assert feedback.records == [] and app_mod.admission.active == 0
+            assert b"CANARY" not in call.body and "CANARY" not in json.dumps(left)
+
+            # The next ordinary operations, each recorded once.
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _ScriptLLM())
+            again = await _TimedCall(*_tool_body(), headers=headers).start().done()
+            assert _chat_text(_chat_frames(again.body))[1] == "stop"
+            plain = await _Call(*_chat_body()).start().done()
+            assert _chat_text(_chat_frames(plain.body))[1] == "stop"
+            after = take()
+            assert [r[1] for r in after["red"]] == ["ok", "ok"] and len(feedback.records) == 2
+            assert [s[0] for s in after["spans"]] == ["UNSET", "UNSET"]
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("kind", ["tool", "ordinary"])
+def test_unexpected_fault_before_the_answer_is_the_fixed_internal_frame(env, caplog, kind):
+    """A programming fault inside the stream, before the answer call, on a tool-research turn
+    and on an ordinary one: one error frame with the
+    fixed `internal` code and message, then [DONE]; one `unhandled` log line, the root span
+    marked, the outcome `internal`; no exception text anywhere a client or a label can see."""
+    async def main():
+        llm = _ScriptLLM()
+        async with _serving(env, InstantSearch(), llm):
+            take = _accounting(env, caplog)
+            headers = _tools_on(env, progress_switch=False)
+
+            async def broken(*args, **kwargs):
+                raise RuntimeError("stage broke STREAM-FIRST-ERROR-CANARY")
+
+            if kind == "tool":
+                env.setattr(app_mod, "_attach_tool_research", broken)
+                call = await _TimedCall(*_tool_body(), headers=headers).start().done()
+            else:
+                env.setattr(app_mod, "_attach_zos_observation", broken)
+                call = await _TimedCall(*_chat_body()).start().done()
+            assert call.status == 200
+            assert _error_frames(call) == [
+                {"error": {"code": "internal", "message": "internal error"},
+                 "verification_state": "generation_incomplete"}]
+            left = take()
+            assert [(r[0], r[1], r[3]) for r in left["red"]] == [("chat", "internal", {})]
+            assert [(level, "unhandled" in line, "RuntimeError" in line)
+                    for level, line in left["logs"]] == [("ERROR", True, True)]
+            assert [s[:2] for s in left["spans"]] == [("ERROR", "RuntimeError")]
+            assert b"CANARY" not in call.body and "CANARY" not in json.dumps(left["logs"])
+            assert llm.streams == 0 and app_mod.admission.active == 0
+
+    _run(main)
+
+
+def test_deadline_frame_follows_the_end_of_work_that_is_slow_to_unwind(env):
+    """The deadline passes during a first retrieval that takes 0.4 s to unwind once cancelled:
+    the retrieval has ended before the deadline frame is sent, the frame and [DONE] are still
+    delivered, and no planning call or search starts afterwards."""
+    env.setenv("REQUEST_DEADLINE_S", "0.3")
+
+    async def main():
+        search, llm = _PhasedSearch(at=1, then="linger"), _ScriptLLM()
+        async with _serving(env, search, llm):
+            headers = _tools_on(env, progress_switch=False)
+            call = _TimedCall(*_tool_body(), headers=headers).start()
+            await _until(lambda: b'"error"' in call.body, "the deadline frame")
+            assert search.unwound.is_set(), "the frame was sent while the retrieval was still unwinding"
+            await call.done()
+            assert [f["error"] for f in _error_frames(call)] == [DEADLINE]
+            await asyncio.sleep(0.1)
+            assert (search.calls, llm.plans, llm.streams) == (1, 0, 0)
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("during", ["retrieval", "search"])
+def test_tool_research_disconnect_during_a_search_ends_the_request_at_once(env, caplog, during):
+    """A client that leaves during the first retrieval or a model-written search: the search is
+    cancelled and the request ends within a second, nothing is written after the disconnect,
+    no further planning call, search or answer call is made, and the turn is recorded as a
+    disconnect before the response (no answer was being written). A model-written search that
+    was started has its one audit line. The next turn is served."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    at = 1 if during == "retrieval" else 2
+
+    async def main():
+        search, llm = _PhasedSearch(at=at), _ScriptLLM(SEARCH_ASK)
+        async with _serving(env, search, llm):
+            take = _accounting(env, caplog)
+            headers = _tools_on(env, progress_switch=False)
+            call = _TimedCall(*_tool_body(), headers=headers).start()
+            await _until(lambda: search.calls == at and call.chunks, "the search is in flight")
+            written = len(call.chunks)
+            left_at = asyncio.get_running_loop().time()
+            call.disconnect()
+            await call.done()
+            assert asyncio.get_running_loop().time() - left_at < 1.0
+            await asyncio.sleep(0.2)
+            assert len(call.chunks) == written and b'"error"' not in call.body
+            assert (search.calls, search.cancelled, llm.streams) == (at, 1, 0)
+            assert llm.plans == (0 if during == "retrieval" else 1)
+            left = take()
+            assert [(r[1], r[3]) for r in left["red"]] == [
+                ("client_disconnect", {"query_class": "unknown"})]
+            assert [(level, '"outcome": "client_disconnect"' in line, "answer_alert" in line)
+                    for level, line in left["logs"]] == [("WARNING", True, False)]
+            assert left["spans"] == [("UNSET", None, [], ["rag.request_aborted"])]
+            assert [(a["step"], a["source"], a["degraded"]) for a in left["audits"]] == (
+                [] if during == "retrieval" else [(1, "manuals", "timeout")])
+            assert app_mod.admission.active == 0
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _ScriptLLM())
+            after = await _TimedCall(*_tool_body(), headers=headers).start().done()
+            assert _chat_text(_chat_frames(after.body))[1] == "stop"
+            assert [r[1] for r in take()["red"]] == ["ok"]
+
+    _run(main)
+
+
+def _spin(seconds: float) -> None:
+    """CPU-bound Python for `seconds`: a leg that never releases the GIL voluntarily."""
+    import time as time_mod
+
+    end = time_mod.monotonic() + seconds
+    while time_mod.monotonic() < end:
+        sum(range(2000))
+
+
+@pytest.mark.parametrize("legs, kind", [("threads", "tool"), ("threads", "ordinary"), ("loop", "tool")])
+def test_keepalive_keeps_its_interval_while_search_legs_block(env, legs, kind):
+    """Real clock, interval set to 0.25 s: a first retrieval whose two legs take 2 s, one
+    sleeping and one CPU-bound, in worker threads as the product runs them. The response starts
+    at once and no two writes are further apart than the interval plus scheduling slack. The
+    control runs the same legs on the event loop and shows the measurement would see a held
+    loop."""
+    import time as time_mod
+
+    env.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.25)
+
+    async def blocking_search(*args, **kwargs):
+        if legs == "threads":
+            await asyncio.gather(asyncio.to_thread(time_mod.sleep, 2.0), asyncio.to_thread(_spin, 2.0))
+        else:
+            time_mod.sleep(1.0)  # noqa: ASYNC251 - the control holds the loop on purpose
+            _spin(1.0)
+        return [_hit()], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
+
+    async def main():
+        async with _serving(env, blocking_search, _ScriptLLM()):
+            headers = _tools_on(env, progress_switch=False)
+            requested = time_mod.monotonic()
+            stamps: list[float] = []
+            call = (_TimedCall(*_tool_body(), headers=headers) if kind == "tool"
+                    else _TimedCall(*_chat_body()))
+            send = call._send
+
+            async def stamped(message):
+                stamps.append(time_mod.monotonic() - requested)
+                await send(message)
+
+            call._send = stamped
+            await call.start().done()
+        assert call.status == 200 and _chat_text(_chat_frames(call.body))[1] == "stop"
+        gaps = [b - a for a, b in itertools.pairwise([0.0, *stamps])]
+        if legs == "threads":
+            assert stamps[0] < 0.2, "the headers wait for nothing"
+            assert max(gaps) <= 0.25 + 0.35, f"a hop saw {max(gaps):.2f} s of silence"
+            assert call.body.count(KEEPALIVE) >= 4
+        else:
+            assert max(gaps) >= 1.5, "the control must show a held loop"
+
+    _run(main)
+
+
+# ------------------------------------------------------------ every kind of streaming chat turn
+
+FOLLOW_UP = [{"role": "user", "content": "What is IEA500I?"},
+             {"role": "assistant", "content": "A system message."},
+             {"role": "user", "content": "How do I recover from it?"}]
+
+
+class _GatedLLM(FakeLLM):
+    """Every buffered model call (condensation, an image read, a research planning call) is
+    counted; call number `at` parks until released ("block") or raises ("fail"); the others
+    return `reply`. The answer stream completes at once."""
+
+    def __init__(self, at: int = 0, then: str = "block", reply: str = '{"done": true}') -> None:
+        super().__init__()
+        self.at, self.then, self.reply = at, then, reply
+        self.chats = self.ended = self.cancelled = self.streams = 0
+        self.gate = asyncio.Event()
+
+    async def chat(self, messages, *args, **kwargs):
+        self.chats += 1
+        if self.chats == self.at:
+            if self.then == "fail":
+                raise RuntimeError("model said STREAM-FIRST-ERROR-CANARY")
+            try:
+                await self.gate.wait()
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                raise
+        self.ended += 1
+        return ChatResult(content=self.reply, finish_reason="stop", usage=TokenUsage())
+
+    async def chat_stream(self, messages, *args, **kwargs):
+        self.streams += 1
+        yield {"type": "token", "delta": ANSWER_TEXT, "ttft_ms": 1}
+        yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
+
+
+class _SleepingBridge:
+    """A z/OS bridge whose read takes `seconds` in its worker thread."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.calls = 0
+
+    def call_tool(self, name, arguments, timeout_s=None):
+        import time as time_mod
+
+        self.calls += 1
+        time_mod.sleep(self.seconds)
+        return {"content": [{"type": "text", "text": TOOL_READ_TEXT}], "isError": False}
+
+    def close(self) -> None:
+        return None
+
+
+def _turn(env, kind: str) -> tuple[tuple[str, dict], dict[str, str] | None]:
+    """((path, body), headers) of one kind of streaming chat turn, with what it needs switched
+    on inside the running app. Call inside `_serving`."""
+    from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
+    from tests.test_chat_images import _parts, _png, _url
+
+    if kind == "follow-up":
+        env.setattr(app_mod.settings, "chat_condense_enabled", True)
+        return ("/v1/chat", {"messages": FOLLOW_UP, "stream": True}), None
+    if kind == "image":
+        env.setattr(app_mod.settings, "chat_images_enabled", True)
+        content = _parts(None, _url(_png()))
+        return ("/v1/chat", {"messages": [{"role": "user", "content": content}], "stream": True}), None
+    if kind == "research":
+        env.setattr(app_mod.settings, "research_mode_enabled", True)
+        return _chat_body(research_mode=True), None
+    if kind == "read":
+        for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET}.items():
+            env.setattr(app_mod.settings, name, value)
+        return ("/v1/chat", {"messages": [{"role": "user", "content": TOOL_QUESTION}],
+                             "stream": True}), _PIPE_HEADERS
+    assert kind == "ordinary"
+    return _chat_body(), None
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "follow-up", "image", "research"])
+def test_chat_response_starts_before_any_remote_call_has_ended(env, kind):
+    """For each kind of streaming chat turn the first call that waits on someone else (the
+    first retrieval; a follow-up's condensation call; an image read) is held open: the headers
+    are sent while it is still in flight and no remote call has ended."""
+    async def main():
+        search, llm = _PhasedSearch(at=1), _GatedLLM(at=1)
+        async with _serving(env, search, llm):
+            (path, body), headers = _turn(env, kind)
+            call = _TimedCall(path, body, headers=headers).start()
+            await _until(lambda: call.status is not None and search.calls + llm.chats >= 1,
+                         "the response to start")
+            assert call.status == 200 and call.headers["content-type"].startswith("text/event-stream")
+            # Whichever call came first is still held; nothing remote has ended.
+            assert llm.ended == 0 and not search.gate.is_set() and llm.streams == 0
+            assert (llm.chats == 1 and search.calls == 0) is (kind in ("follow-up", "image"))
+            assert (search.calls == 1 and llm.chats == 0) is (kind in ("ordinary", "research"))
+            search.gate.set()
+            llm.gate.set()
+            await call.done()
+            text, finish = _chat_text(_chat_frames(call.body))
+            assert ANSWER_TEXT in text and finish == "stop"
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+# (kind of turn, what fails, the buffered request's status, the RED outcome, the levels of the
+# warning and error lines it leaves): each failure after admission that ends a turn before its
+# answer call. An image read's failure is on its INFO line only.
+STREAM_FAILURES = [
+    ("ordinary", "retrieval", 502, "upstream_error", ["ERROR"]),
+    ("ordinary", "refusal", 422, "invalid_request", ["WARNING"]),
+    ("ordinary", "retrieval-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
+    ("follow-up", "condensation-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
+    ("research", "follow-up-search", 502, "upstream_error", ["ERROR"]),
+    ("research", "planning-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
+    ("read", "read-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
+    ("image", "image-read", 502, "upstream_error", []),
+    ("image", "image-read-timeout", 504, "model_timeout", []),
+]
+
+
+def _failing_legs(failure: str) -> tuple[_PhasedSearch, _GatedLLM]:
+    """Fresh retrieval and model doubles that produce `failure`."""
+    search, llm = _PhasedSearch(), _GatedLLM()
+    if failure in ("retrieval", "refusal", "retrieval-deadline"):
+        search = _PhasedSearch(at=1, then={"retrieval": "fail", "refusal": "refuse"}.get(failure, "block"))
+    elif failure in ("condensation", "image-read"):
+        llm = _GatedLLM(at=1, then="fail")
+    elif failure in ("condensation-deadline", "planning-deadline", "image-read-timeout"):
+        llm = _GatedLLM(at=1)
+    elif failure == "follow-up-search":
+        search = _PhasedSearch(at=2, then="fail")
+        llm = _GatedLLM(reply='{"query": "IEA500I recovery steps"}')
+    return search, llm
+
+
+@pytest.mark.parametrize("kind, failure, status, outcome, levels", STREAM_FAILURES)
+def test_failed_chat_stream_is_the_buffered_requests_http_error_in_a_frame(
+    env, caplog, kind, failure, status, outcome, levels,
+):
+    """Every failure that ends a streaming chat turn before its answer call (the first
+    retrieval fails, the embedder refuses the input, a research-mode follow-up search
+    fails, the deadline passes in the first retrieval, in condensation, in a research planning
+    call or in the turn's z/OS read, an image-only turn's read fails or times out): the same
+    request sent buffered gets the HTTP error; sent as a stream it gets status 200 and exactly
+    one error frame with that error's code and message, then [DONE], and leaves the same RED
+    record and label set, the same warning and error log lines and the same root span status.
+    No answer call, no feedback record, a free slot, and the next turn is served. A z/OS read
+    that was started has its one audit line, written when its worker thread ends."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.5" if "deadline" in failure else "30")
+    audits: list[dict] = []
+
+    async def main():
+        feedback = _Feedback()
+        async with _serving(env, InstantSearch()):
+            take = _accounting(env, caplog)
+            env.setattr(app_mod, "feedback", feedback)
+            env.setattr(app_mod.settings, "chat_image_read_timeout_s", 0.2)
+            env.setattr(app_mod, "zowe_mcp", _SleepingBridge(1.0))
+            (path, body), headers = _turn(env, kind)
+            seen = []
+            for stream in (False, True):
+                search, llm = _failing_legs(failure)
+                env.setattr(app_mod, "retrieve_search", search)
+                env.setattr(app_mod, "llm", llm)
+                call = await _TimedCall(path, {**body, "stream": stream}, headers=headers).start().done()
+                left = take()
+                audits.extend(left.pop("audits"))
+                seen.append((call, left))
+                assert llm.streams == 0 and app_mod.admission.active == 0
+                assert b"CANARY" not in call.body and "CANARY" not in json.dumps(left)
+            (buffered, expected), (streamed, left) = seen
+            assert buffered.status == status, buffered.body
+            assert [(r[0], r[1]) for r in expected["red"]] == [("chat", outcome)]
+            assert [level for level, _ in expected["logs"]] == levels
+            assert streamed.status == 200
+            assert streamed.headers["content-type"].startswith("text/event-stream")
+            assert _error_frames(streamed) == [
+                {"error": buffered.json(), "verification_state": "generation_incomplete"}]
+            assert left == expected
+            assert feedback.records == []
+            # The next ordinary turn, recorded once.
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _GatedLLM())
+            env.setenv("REQUEST_DEADLINE_S", "30")
+            env.setattr(app_mod.settings, "request_deadline_s", 30.0)
+            plain = await _Call(*_chat_body()).start().done()
+            assert _chat_text(_chat_frames(plain.body))[1] == "stop"
+            after = take()
+            assert [r[1] for r in after["red"]] == ["ok"] and len(feedback.records) == 1
+            assert [s[0] for s in after["spans"]] == ["UNSET"] and app_mod.admission.active == 0
+            # One audit line for the read each of the two requests started, none otherwise.
+            reads = 2 if kind == "read" else 0
+            audits.extend(after["audits"])
+            await _until(lambda: audits.extend(take()["audits"]) or len(audits) >= reads,
+                         "each started read's audit line")
+            await asyncio.sleep(0.1)
+            audits.extend(take()["audits"])
+            assert [a["action"] for a in audits] == ["live_fetch"] * reads
+
+    _run(main)
+
+
+@pytest.mark.parametrize("kind, during", [
+    ("ordinary", "retrieval"), ("follow-up", "condensation"), ("research", "planning"),
+    ("image", "image-read"), ("read", "read"),
+])
+def test_chat_disconnect_before_the_answer_ends_the_request_at_once(env, caplog, kind, during):
+    """A client that leaves an ordinary, follow-up, research-mode or image stream before its
+    answer call, or during an ordinary turn's z/OS read: the call in flight is cancelled (a
+    read's worker thread ends on its own) and the request ends within a second, nothing is
+    written, no further search, planning call or answer call is made, and the turn is recorded
+    as a disconnect before the response. The next turn is served."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+
+    async def main():
+        search = _PhasedSearch(at=1 if during == "retrieval" else 0)
+        llm = _GatedLLM(at=0 if during == "retrieval" else 1)
+        async with _serving(env, search, llm):
+            take = _accounting(env, caplog)
+            bridge = _SleepingBridge(1.5)
+            env.setattr(app_mod, "zowe_mcp", bridge)
+            (path, body), headers = _turn(env, kind)
+            call = _TimedCall(path, body, headers=headers).start()
+            held = {"retrieval": lambda: search.calls == 1,
+                    "read": lambda: bridge.calls == 1}.get(during, lambda: llm.chats == 1)
+            await _until(lambda: call.status == 200 and held(), "the call is in flight")
+            before = (search.calls, llm.chats)
+            left_at = asyncio.get_running_loop().time()
+            call.disconnect()
+            await call.done()
+            assert asyncio.get_running_loop().time() - left_at < 1.0
+            await asyncio.sleep(0.2)
+            assert call.body == b"" and (search.calls, llm.chats) == before and llm.streams == 0
+            assert search.cancelled + llm.cancelled == (0 if during == "read" else 1)
+            left = take()
+            assert [(r[1], r[3]) for r in left["red"]] == [
+                ("client_disconnect", {"query_class": "unknown"})]
+            assert [(level, '"outcome": "client_disconnect"' in line, "answer_alert" in line)
+                    for level, line in left["logs"]] == [("WARNING", True, False)]
+            assert left["spans"] == [("UNSET", None, [], ["rag.request_aborted"])]
+            assert app_mod.admission.active == 0
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _GatedLLM())
+            after = await _Call(*_chat_body()).start().done()
+            assert _chat_text(_chat_frames(after.body))[1] == "stop"
+            assert [r[1] for r in take()["red"]] == ["ok"]
+
+    _run(main)
+
+
+def test_chat_stream_on_a_real_socket_starts_at_once_and_a_closed_client_cancels_the_search(env):
+    """uvicorn on loopback (h11, as deployed), keepalive interval 0.2 s: the response headers
+    and a comment reach the client while the first retrieval is still held open; the client
+    then closes its connection, the retrieval is cancelled, no answer call is made and the
+    slot is free. The server learns of the disconnect from the socket, not from a failed send."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.2)
+
+    async def main():
+        search = _PhasedSearch(at=1)
+        async with _uvicorn(env, search) as port:
+            llm = _GatedLLM()
+            env.setattr(app_mod, "llm", llm)
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            payload = json.dumps(_chat_body()[1]).encode()
+            writer.write(b"POST /v1/chat HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n"
+                         + f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+            assert head.startswith(b"HTTP/1.1 200") and b"text/event-stream" in head.lower()
+            comment = await asyncio.wait_for(reader.readuntil(b": keepalive\n\n"), 3)
+            assert b"data:" not in comment
+            assert search.calls == 1 and not search.gate.is_set() and app_mod.admission.active == 1
+            writer.close()
+            await writer.wait_closed()
+            await _until(lambda: search.cancelled == 1 and app_mod.admission.active == 0,
+                         "the closed client to cancel the search", timeout=2.0)
+            assert llm.streams == 0 and llm.chats == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("failure", ["retrieval", "deadline", "answer"])
+def test_keepalive_window_is_closed_before_an_error_frame_is_written(env, failure):
+    """Interval 0.05 s; the stream fails after several intervals of comments (the first
+    retrieval fails; the deadline passes in it; the answer call fails before a token). When
+    the error frame is handed to the transport the turn's keepalive window is already closed,
+    and nothing but [DONE] follows that frame although the receiver takes several intervals to
+    read each of the two. The second half alone would not show a keepalive left running: the
+    ticker measures its interval from the last completed write, under the lock writes hold."""
+    env.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.05)
+    env.setenv("REQUEST_DEADLINE_S", "0.3" if failure == "deadline" else "30")
+    closed: list[bool] = []
+
+    class Watched(app_mod._KeepaliveSend):
+        async def send(self, message) -> None:
+            if b'"error"' in message.get("body", b""):
+                closed.append(self._done())
+            await super().send(message)
+
+    class SlowReader(_TimedCall):
+        async def _send(self, message):
+            body = message.get("body", b"")
+            if b'"error"' in body or b"[DONE]" in body:
+                await asyncio.sleep(0.2)
+            await super()._send(message)
+
+    class FailingAnswer(FakeLLM):
+        async def chat_stream(self, messages, *args, **kwargs):
+            await asyncio.sleep(0.25)
+            raise RuntimeError("model said STREAM-FIRST-ERROR-CANARY")
+            yield {}
+
+    async def failing_search(*args, **kwargs):
+        await asyncio.sleep(0.25 if failure == "retrieval" else 30)
+        raise RuntimeError("qdrant said STREAM-FIRST-ERROR-CANARY")
+
+    expected = {"retrieval": {"code": "upstream_error", "message": "retrieval failed"},
+                "deadline": DEADLINE,
+                "answer": {"code": "upstream_error", "message": "stream failed"}}[failure]
+
+    async def main():
+        search = InstantSearch() if failure == "answer" else failing_search
+        async with _serving(env, search, FailingAnswer()):
+            env.setattr(app_mod, "_KeepaliveSend", Watched)
+            call = await SlowReader(*_chat_body()).start().done()
+            assert [f["error"] for f in _error_frames(call)] == [expected]
+            assert closed == [True], "the window closes before the frame, not with the stream"
+            head, _, tail = call.body.partition(b'data: {"error"')
+            assert head.count(KEEPALIVE) >= 3 and KEEPALIVE not in tail
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+# ------------------------------------------------------------ what the turn's records say
+
+INTERNAL = {"code": "internal", "message": "internal error"}
+
+
+class _SilentModel(FakeLLM):
+    """Planning calls end at once; the answer stream is opened and never yields."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.streams = 0
+
+    def chat(self, messages, *args, **kwargs):
+        async def done() -> ChatResult:
+            return ChatResult(content='{"done": true}', finish_reason="stop", usage=TokenUsage())
+
+        return done()
+
+    async def chat_stream(self, messages, *args, **kwargs):
+        self.streams += 1
+        await asyncio.Event().wait()
+        yield {}
+
+
+class _HeldCall(_TimedCall):
+    """A call whose receiver stops reading at the first body write that contains `marker`."""
+
+    def __init__(self, *args, marker: bytes, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.marker = marker
+        self.held = asyncio.Event()
+
+    async def _send(self, message):
+        if self.marker in message.get("body", b""):
+            self.held.set()
+            await asyncio.Event().wait()
+        await super()._send(message)
+
+
+@pytest.mark.parametrize("route, leaves", [
+    ("chat", "prompt-build"), ("tool", "prompt-build"),
+    ("chat", "model-call"), ("tool", "model-call"),
+    ("chat", "no-excerpts"), ("answer", "prompt-build"),
+])
+def test_a_streaming_chat_turn_is_an_answer_from_its_model_call_on(env, caplog, route, leaves):
+    """The work before the answer has ended and the prompt is still being built when the client
+    leaves: no model call was made, so a chat turn (ordinary or tool research) is a disconnect
+    before the response: `client_disconnect`, no `rag.stream_aborted`, no `answer_alert`.
+    Once the model has been called, or while the fixed text of a turn with no excerpts is being
+    written, the client left an answer: `answer_alert` and `generation_incomplete`. The
+    /v1/answer stream, which shares the answer core, keeps its accounting: its response starts
+    after retrieval, so the same moment is an aborted answer there. The next turn is served."""
+    from mainframe_rag.agent import answer_core
+
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+
+    async def main():
+        llm = _SilentModel()
+
+        async def no_hits(*args, **kwargs):
+            return [], "natural_language", {"embed_ms": 1, "qdrant_ms": 2}
+
+        search = no_hits if leaves == "no-excerpts" else InstantSearch()
+        async with _serving(env, search, llm):
+            take = _accounting(env, caplog)
+            building = asyncio.Event()
+            build = answer_core._build_prepared_prompt
+
+            async def slow_build(*args, **kwargs):
+                building.set()
+                await asyncio.sleep(30)
+                return await build(*args, **kwargs)
+
+            if leaves == "prompt-build":
+                env.setattr(answer_core, "_build_prepared_prompt", slow_build)
+            headers = _tools_on(env, progress_switch=False) if route == "tool" else None
+            path, body = (_tool_body() if route == "tool" else
+                          _stream_call("answer") if route == "answer" else _chat_body())
+            if leaves == "no-excerpts":
+                call = _HeldCall(path, body, headers=headers, marker=b'"content"').start()
+                await asyncio.wait_for(call.held.wait(), 5)
+            else:
+                call = _TimedCall(path, body, headers=headers).start()
+                await _until(lambda: building.is_set() or llm.streams == 1, "the answer core")
+            assert call.status == 200
+            call.disconnect()
+            await call.done()
+            assert llm.streams == (1 if leaves == "model-call" else 0)
+            left = take()
+            (endpoint, outcome, _args, labels), = left["red"]
+            assert (endpoint, outcome) == ("answer" if route == "answer" else "chat", "client_disconnect")
+            spans = [s for s in left["spans"]] if route != "answer" else None
+            if route != "answer" and leaves == "prompt-build":
+                assert labels == {"query_class": "unknown"}
+                assert [(level, '"outcome": "client_disconnect"' in line, "answer_alert" in line)
+                        for level, line in left["logs"]] == [("WARNING", True, False)]
+                assert spans == [("UNSET", None, [], ["rag.request_aborted"])]
+            else:
+                assert labels["verification_state"] == "generation_incomplete"
+                assert [(level, "answer_alert" in line and '"alert": "client_disconnect"' in line)
+                        for level, line in left["logs"]] == [("WARNING", True)]
+                assert spans is None or spans == [("UNSET", None, [], ["rag.stream_aborted"])]
+            assert app_mod.admission.active == 0
+            env.setattr(answer_core, "_build_prepared_prompt", build)
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _ScriptLLM())
+            after = await _Call(*_chat_body()).start().done()
+            assert _chat_text(_chat_frames(after.body))[1] == "stop"
+            assert [r[1] for r in take()["red"]] == ["ok"]
+
+    _run(main)
+
+
+@pytest.mark.parametrize("kind, at", [("ordinary", 1), ("research", 2), ("tool", 2)])
+def test_a_leg_that_raises_a_cancellation_nobody_asked_for_is_the_internal_failure(
+    env, caplog, kind, at,
+):
+    """Nobody left and no deadline passed, yet a leg raises CancelledError by itself (the first
+    retrieval; a research-mode follow-up search; a tool-research turn's model-written search):
+    the stream ends with the fixed `internal` error frame and [DONE], and the turn is recorded
+    as an internal failure (one `unhandled` error line, the root span marked, the outcome
+    `internal`), not as a client that left. No answer call; the next turn is served."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+
+    async def main():
+        search = _PhasedSearch(at=at, then="cancelled")
+        llm = (_ScriptLLM(SEARCH_ASK, '{"done": true}') if kind == "tool"
+               else _GatedLLM(reply='{"query": "IEA500I recovery steps"}'))
+        async with _serving(env, search, llm):
+            take = _accounting(env, caplog)
+            if kind == "tool":
+                (path, body), headers = _tool_body(), _tools_on(env, progress_switch=False)
+            else:
+                (path, body), headers = _turn(env, kind)
+            call = await _TimedCall(path, body, headers=headers).start().done()
+            assert call.status == 200 and search.calls == at
+            assert _error_frames(call) == [
+                {"error": INTERNAL, "verification_state": "generation_incomplete"}]
+            left = take()
+            assert [(r[0], r[1], r[3]) for r in left["red"]] == [("chat", "internal", {})]
+            assert [(level, '"action": "unhandled"' in line, '"error": "CancelledError"' in line)
+                    for level, line in left["logs"]] == [("ERROR", True, True)]
+            assert [s[:2] + s[3:] for s in left["spans"]] == [("ERROR", "CancelledError", [])]
+            assert [(a["step"], a["source"], a["degraded"]) for a in left["audits"]] == (
+                [(1, "manuals", "timeout")] if kind == "tool" else [])
+            assert llm.streams == 0 and app_mod.admission.active == 0
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _ScriptLLM())
+            after = await _Call(*_chat_body()).start().done()
+            assert _chat_text(_chat_frames(after.body))[1] == "stop"
+            assert [r[1] for r in take()["red"]] == ["ok"]
+
+    _run(main)
+
+
+@pytest.mark.parametrize("tool", [False, True])
+def test_a_leg_that_fails_while_the_deadline_stops_it_is_the_turns_one_failure(env, caplog, tool):
+    """The deadline passes during the first retrieval; the search, once cancelled, fails
+    within the time the request waits for it. The buffered request is that failure (the leg's
+    502, not a 504). The stream carries the same code and message in its frame and leaves the
+    same record: one failure, never a deadline frame over a retrieval record."""
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.3")
+
+    async def main():
+        search = _PhasedSearch(at=1, then="stall", unwind_s=0.2)
+        async with _serving(env, search, _ScriptLLM()):
+            take = _accounting(env, caplog)
+            headers = _tools_on(env, progress_switch=False) if tool else {}
+            body = _tool_body() if tool else _chat_body()
+            if not tool:
+                buffered = await _Call(body[0], {**body[1], "stream": False}).start().done()
+                assert (buffered.status, buffered.json()) == (502, RETRIEVAL_FAILED)
+                expected = take()
+                assert [r[1] for r in expected["red"]] == ["upstream_error"]
+                assert [level for level, _ in expected["logs"]] == ["ERROR"]
+                search.calls = search.cancelled = 0
+                search.unwound.clear()
+            call = await _TimedCall(*body, headers=headers).start().done()
+            assert search.cancelled == 1 and search.unwound.is_set()
+            assert [f["error"] for f in _error_frames(call)] == [RETRIEVAL_FAILED]
+            left = take()
+            assert [r[1] for r in left["red"]] == ["upstream_error"]
+            assert [(level, '"chat_retrieval"' in line) for level, line in left["logs"]] == [
+                ("ERROR", True)]
+            if not tool:
+                assert left == expected
+            assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("ends, at", [("deadline", 1), ("disconnect", 2)])
+def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env, caplog, ends, at):
+    """A search that, once cancelled, takes longer to unwind than the request waits for it and
+    then fails (the first retrieval when the deadline passes; a tool-research turn's
+    model-written search when the client leaves). The request ends without it and is recorded
+    for what ended it. When the search fails afterwards nothing more is recorded: no log line
+    at warning level or above from any logger (no retrieval error for a request that had none,
+    no write to the ended span, no exception left for asyncio to report), no second RED
+    record, no span. A model-written search still gets its one audit line. The slot is free
+    and the next turn is served while the search is still unwinding."""
+    import gc
+    import logging
+
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("REQUEST_DEADLINE_S", "0.3" if ends == "deadline" else "30")
+
+    async def main():
+        search = _PhasedSearch(at=at, then="stall", unwind_s=1.5)
+        llm = _ScriptLLM(SEARCH_ASK, '{"done": true}')
+        async with _serving(env, search, llm):
+            take = _accounting(env, caplog)
+            headers = _tools_on(env, progress_switch=False)
+            call = _TimedCall(*_tool_body(), headers=headers).start()
+            await _until(lambda: search.calls == at and call.chunks, "the search is in flight")
+            if ends == "disconnect":
+                call.disconnect()
+            await call.done()
+            assert search.cancelled == 1 and not search.unwound.is_set()
+            first = take()
+            if ends == "deadline":
+                assert [f["error"] for f in _error_frames(call)] == [DEADLINE]
+                assert [r[1] for r in first["red"]] == ["deadline_exceeded"]
+                assert [("WARNING", "deadline_exceeded" in line) for _, line in first["logs"]] == (
+                    [(level, True) for level, _ in first["logs"]])
+            else:
+                assert b'"error"' not in call.body
+                assert [r[1] for r in first["red"]] == ["client_disconnect"]
+                assert ['"outcome": "client_disconnect"' in line for _, line in first["logs"]] == [True]
+            assert len(first["spans"]) == 1 and first["audits"] == []
+            assert app_mod.admission.active == 0
+            # The next turn is served beside the search that is still unwinding.
+            env.setattr(app_mod, "retrieve_search", InstantSearch())
+            env.setattr(app_mod, "llm", _ScriptLLM())
+            env.setattr(app_mod.settings, "request_deadline_s", 30.0)
+            after = await _Call(*_chat_body()).start().done()
+            assert _chat_text(_chat_frames(after.body))[1] == "stop"
+            assert [r[1] for r in take()["red"]] == ["ok"]
+
+            await asyncio.wait_for(search.unwound.wait(), 3)
+            await asyncio.sleep(0.1)
+            gc.collect()
+            noise = [(r.name, r.levelname, r.getMessage()) for r in caplog.records
+                     if r.levelno >= logging.WARNING]
+            assert noise == []
+            late = take()
+            assert (late["red"], late["logs"], late["spans"]) == ([], [], [])
+            assert [(a["step"], a["source"], a["degraded"]) for a in late["audits"]] == (
+                [(1, "manuals", "upstream_error")] if at == 2 else [])
+            assert "CANARY" not in json.dumps(late)
+        gc.collect()
+        assert [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
+
+    _run(main)
+
+
+@pytest.mark.parametrize("over", ["anchor", "expanded"])
+def test_embed_bound_refusal_that_needs_no_model_call_stays_an_http_error_on_a_stream(
+    env, caplog, over,
+):
+    """A follow-up whose previous user message (the anchor the first retrieval also searches)
+    is over the embed-input bound, and a message whose acronym-expanded form is: the agent can
+    decide both alone, so a streaming request gets the buffered request's 422 JSON, the same
+    record and the same log line, before any response stream starts and without a search. The
+    retrieval double refuses as the embedder does, which is where the buffered request is
+    refused."""
+    from mainframe_rag.agent.user_message import effective_retrieval_text
+    from mainframe_rag.ingest.bounds import require_embed_inputs_within
+
+    class _BoundedSearch(InstantSearch):
+        async def __call__(self, *args, **kwargs):
+            found = await super().__call__(*args, **kwargs)
+            text = kwargs["query"] if "query" in kwargs else args[3]
+            bound = app_mod.settings
+            require_embed_inputs_within(
+                [bound.dense_query_prefix + effective_retrieval_text(text, bound)],
+                bound.embed_max_input_chars)
+            return found
+
+    if over == "anchor":
+        messages = [
+            {"role": "user", "content": "What is the meaning of the initialization phase "
+                                        + "and the phase that follows it " * 3},
+            {"role": "assistant", "content": "It is the start."},
+            {"role": "user", "content": "and what does it mean then"}]
+    else:
+        messages = [{"role": "user", "content": "How is the SMF buffer flushed"}]
+
+    async def main():
+        search = _BoundedSearch()
+        async with _serving(env, search):
+            take = _accounting(env, caplog)
+            bound = app_mod.settings
+            env.setattr(bound, "acronym_expansion_enabled", over == "expanded")
+            env.setattr(bound, "embed_max_input_chars", len(bound.dense_query_prefix) + 40)
+            active = messages[-1]["content"]
+            assert len(active) <= 40 < len(effective_retrieval_text(messages[0]["content"], bound))
+            def refusal_lines() -> list[dict]:
+                lines = [json.loads(r.getMessage()) for r in caplog.records
+                         if r.name == "agent" and r.levelname == "WARNING"]
+                return [{k: v for k, v in line.items() if k != "request_id"} for line in lines]
+
+            buffered = await _Call("/v1/chat", {"messages": messages}).start().done()
+            refused = refusal_lines()
+            assert [(line["action"], line["error"]) for line in refused] == [
+                ("chat", "EmbedInputTooLarge")]
+            assert refused[0]["limit"] < refused[0]["largest"]
+            expected, searched = take(), search.calls
+            assert buffered.status == 422 and buffered.json() == INVALID and searched >= 1
+            assert [(r[0], r[1]) for r in expected["red"]] == [("chat", "invalid_request")]
+            assert [(level, '"error": "EmbedInputTooLarge"' in line)
+                    for level, line in expected["logs"]] == [("WARNING", True)]
+            streamed = await _TimedCall("/v1/chat", {"messages": messages, "stream": True}).start().done()
+            assert streamed.status == 422 and streamed.json() == INVALID
+            assert streamed.headers["content-type"].startswith("application/json")
+            assert refusal_lines() == refused, "the same line, with the same sizes"
+            assert take() == expected
+            assert search.calls == searched, "refused before the stream, without a search"
+            assert app_mod.admission.active == 0
+            # Within the bound the same stream is served.
+            env.setattr(bound, "embed_max_input_chars", 0)
+            fine = await _TimedCall("/v1/chat", {"messages": messages, "stream": True}).start().done()
+            assert _chat_text(_chat_frames(fine.body))[1] == "stop"
+
+    _run(main)
+
+
+_PROSE = ("What is the meaning of the initialization phase "
+          + "and the phase that follows it " * 3).strip()
+
+
+@pytest.mark.parametrize("messages, acronyms, room, refused", [
+    # A follow-up is anchored on the previous user message: that text is a search leg.
+    ([_PROSE, "and what does it mean then"], False, 40, True),
+    ([_PROSE, "and what does it mean then"], False, len(_PROSE), False),
+    # No anchor leg: the active message names an identifier, or repeats the previous one.
+    ([_PROSE, "What does IEF403I mean then"], False, 40, False),
+    (["and what does it mean then", "and what does it mean then"], False, 40, False),
+    # The acronym-expanded text is what is embedded: one character decides.
+    (["How is the SMF buffer flushed"], True, 61, True),
+    (["How is the SMF buffer flushed"], True, 62, False),
+    (["How is the SMF buffer flushed"], False, 29, False),
+    # A split query embeds its paths, never the whole text expanded.
+    (["compare the SMF buffer of JES2 versus JES3 handling"], True, 93, False),
+    (["compare the SMF buffer of JES2 versus JES3 handling"], True, 92, True),
+    # A text that names an identifier is embedded as it is.
+    (["What does abend S0C4 mean in the SMF exit"], True, 41, False),
+])
+def test_streamed_chat_turn_is_refused_for_the_embed_bound_exactly_when_the_buffered_one_is(
+    env, messages, acronyms, room, refused,
+):
+    """The embed-input bound is `room` characters after the dense prefix. Each leg runs the
+    real search against a canned store with the remote embedder's own bound check in place of
+    its POST, so the buffered request says what the search refuses. The same turn sent as a
+    stream is refused before its headers in exactly those cases, and served in the others."""
+    from mainframe_rag.ingest.bounds import require_embed_inputs_within
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve.query import async_search
+    from tests.conftest import FakeEmbedder, FakeQdrant, _point
+
+    class _Bounded(FakeEmbedder):
+        def dense_query(self, queries):
+            bound = app_mod.settings
+            require_embed_inputs_within(
+                [bound.dense_query_prefix + q for q in queries], bound.embed_max_input_chars)
+            return super().dense_query(queries)
+
+    class _RealLegs(InstantSearch):
+        async def __call__(self, *args, **kwargs):
+            found = await super().__call__(*args, **kwargs)
+            store = AsyncReaderAdapter(FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")]))
+            await async_search(store, _Bounded(), "c", kwargs.get("query", args[3:4] and args[3]),
+                               settings=app_mod.settings)
+            return found
+
+    turns = []
+    for index, text in enumerate(messages):
+        if index:
+            turns.append({"role": "assistant", "content": "It is the start."})
+        turns.append({"role": "user", "content": text})
+
+    async def main():
+        async with _serving(env, _RealLegs()):
+            bound = app_mod.settings
+            env.setattr(bound, "acronym_expansion_enabled", acronyms)
+            env.setattr(bound, "embed_max_input_chars", len(bound.dense_query_prefix) + room)
+            buffered = await _Call("/v1/chat", {"messages": turns}).start().done()
+            assert buffered.status == (422 if refused else 200), buffered.body
+            streamed = await _TimedCall("/v1/chat", {"messages": turns, "stream": True}).start().done()
+            assert streamed.status == buffered.status
+            if refused:
+                assert streamed.json() == buffered.json() == INVALID
+            else:
+                frames = _chat_frames(streamed.body)
+                assert not [f for f in frames if "error" in f] and _chat_text(frames)[1] == "stop"
+            assert app_mod.admission.active == 0
+
+    _run(main)
