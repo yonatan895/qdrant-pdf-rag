@@ -274,7 +274,12 @@ def kind_steps():
 GATED_SHELL = 'sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}'
 # Steps that may stay outside the boundary after it closes: post-mortem
 # collection and teardown run no operator code and need no operator network.
+# The gap rehearsal's factory build is one more: a connected build host step (it
+# drives the docker daemon, which the gate cannot see) on inputs fetched before
+# the boundary; its release steps are gated like every operator step.
 UNGATED_AFTER_BOUNDARY = {
+    'Gap release factory differential (layer-replaced images against a build of the same commit)',
+    'Gap release rehearsal evidence (verdict lines, ids, digests, counts)',
     'Write Kind-scale Qdrant overrides (runner quota only; git prod values untouched)',
     'Write Kind-scale ingest patch (same quota; prod Job asks 4cpu/8Gi)',
     'Assert the boundary rejected real traffic (host and pods)',

@@ -537,10 +537,13 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
     name: kind-${{ matrix.lane }}
+    # The gap release rehearsal does not gate until a green run of it is recorded
+    # (docs/runbooks/gap-release.md); every other lane fails the workflow as before.
+    continue-on-error: ${{ matrix.lane == 'gap-rehearsal' }}
     strategy:
       fail-fast: false
       matrix:
-        lane: [pipeline, gateway-chat-upstream, gateway-chat-malformed, gateway-chat-truncated, gateway-embed-upstream, gateway-embed-malformed, gateway-embed-dimension, gateway-auth, lifecycle-chart, lifecycle, shared-gateway, rerank, observability, openwebui, openwebui-operator]
+        lane: [pipeline, gateway-chat-upstream, gateway-chat-malformed, gateway-chat-truncated, gateway-embed-upstream, gateway-embed-malformed, gateway-embed-dimension, gateway-auth, lifecycle-chart, lifecycle, shared-gateway, rerank, observability, openwebui, openwebui-operator, gap-rehearsal]
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -763,6 +766,31 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
           sh rehearsal-infra/scripts/openwebui/acceptance.sh operator images
+
+      # The gap rehearsal ends with a factory build of both app images: its interpreter (kept off
+      # PATH for the other steps), this run's build inputs and the pinned base images arrive now.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: gap-python
+        if: matrix.lane == 'gap-rehearsal'
+        with:
+          python-version: "3.14.8"
+          update-environment: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: matrix.lane == 'gap-rehearsal'
+        with:
+          name: build-wheelhouse-${{ github.sha }}
+          path: gap-factory-inputs/wheelhouse
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: matrix.lane == 'gap-rehearsal'
+        with:
+          name: build-bm25-weights-${{ github.sha }}
+          path: gap-factory-inputs/bm25-weights
+      - name: Gap release differential base images (public images, before the boundary)
+        if: matrix.lane == 'gap-rehearsal'
+        run: |
+          for role in agent ingest; do
+            docker pull "$(awk '$1 == "FROM" { print $2; exit }' "rehearsal-infra/images/Containerfile.$role")"
+          done
 
       # From here the shipped operator flow runs under a kernel-enforced block (outside it: the
       # runner agent, Docker daemon and DNS, steps above, teardown below). No probe is mocked: each is a
@@ -1475,6 +1503,45 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           cd gapbox/qdrant-pdf-rag
           sh scripts/ci/observability_lane.sh "$NS"
+
+      # The bundle this job installed is the installed release; a gap release of it with one
+      # visible src/ change is packed, signed with a key generated here, verified and rehearsed
+      # in a second namespace (docs/runbooks/gap-release.md).
+      - name: Gap release rehearsal, prepare (fork, pack, sign, verify, two refusals, bootstrap)
+        if: matrix.lane == 'gap-rehearsal'
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh gapbox/qdrant-pdf-rag/scripts/ci/gap_rehearsal.sh prepare gapbox/qdrant-pdf-rag \
+            "gapbox/qdrant-pdf-rag-${SHA}.tar" "$RUNNER_TEMP/gap-rehearsal"
+
+      - name: Gap release rehearsal, declared load and deploy (the change read from the running agent)
+        if: matrix.lane == 'gap-rehearsal'
+        env:
+          QDRANT_STORAGE_SIZE: 1Gi
+          KUBECTL: /usr/local/bin/kubectl
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh gapbox/qdrant-pdf-rag/scripts/ci/gap_rehearsal.sh rehearse gapbox/qdrant-pdf-rag \
+            "$RUNNER_TEMP/gap-rehearsal" "${NS}-gap"
+
+      # A factory build, so not an operator step: outside the gate, from inputs fetched before
+      # the boundary closed.
+      - name: Gap release factory differential (layer-replaced images against a build of the same commit)
+        if: matrix.lane == 'gap-rehearsal'
+        env:
+          GAP_PYTHON: ${{ steps.gap-python.outputs.python-path }}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh gapbox/qdrant-pdf-rag/scripts/ci/gap_rehearsal.sh differential "$RUNNER_TEMP/gap-rehearsal" \
+            gap-factory-inputs "$GAP_PYTHON"
+
+      - name: Gap release rehearsal evidence (verdict lines, ids, digests, counts)
+        if: always() && matrix.lane == 'gap-rehearsal'
+        run: |
+          mkdir -p diagnostics/gap-rehearsal
+          cp -r "$RUNNER_TEMP/gap-rehearsal/evidence/." diagnostics/gap-rehearsal/ 2>/dev/null || true
 
       - name: Record the egress boundary state
         if: always()

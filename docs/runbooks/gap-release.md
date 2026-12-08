@@ -408,13 +408,193 @@ Bootstrap refuses a bundle that declares `origin: gap` unless
 `SNEAKERNET_GAP_TRUSTED_PUB` is set (never trust on first use), and every
 guard refuses gap fields on an `origin: upstream` MANIFEST.
 
+## Kind rehearsal lane and factory differential
+
+`kind-gap-rehearsal`, a lane of `kind-live-rehearsal` in
+[`e2e.yml`](../../.github/workflows/e2e.yml) (nightly and on dispatch), runs
+[`scripts/ci/gap_rehearsal.sh`](../../scripts/ci/gap_rehearsal.sh) on the
+lane's own cluster. The upstream bundle that job has already bootstrapped and
+deployed is the installed release. The lane adds what a site adds: a fork, a
+key, a second namespace and the declarations. The release steps it runs are
+this runbook's commands; what it does not run as written is listed at the end
+of this section.
+
+**Status: the lane exists and does not gate until its first green run on
+`main`. Until then the job may fail without failing the workflow, so a green
+workflow says nothing about this lane. A green run of the lane on the commit a
+release is cut from is required before a gap release that replaces a layer is
+promoted ([below](#not-yet-in-the-pipeline)). The lane as it was before
+step 3 was added has run green once, on a branch commit, which is not a run
+on `main`; the promotion, the rollback and the redeploy of step 3 have not
+yet run on a cluster. A recorded green run cites the `kind-gap-rehearsal`
+job's own conclusion and its `gap rehearsal proved:` lines, which the lane
+prints only after it observed each fact, to the step log, the job summary and
+`proved.txt` in the evidence artifact.**
+
+1. `prepare`, behind the egress boundary, with no cluster or registry
+   access.
+   - A throwaway fork of the installed workspace's repository: an
+     `Upstream-Release:` commit, one ledgered patch, a `--no-ff` merge and
+     an annotated tag. The patch changes one line: the version the agent
+     already serves as `info.version` of `GET /openapi.json` gains a suffix
+     of this run (`0.1.0+gap-rehearsal.<12 hex>`). No endpoint is added.
+   - A passphrase-encrypted RSA-3072 key generated in the job and lost with
+     the runner; its public half is this run's gap anchor, and the MANIFEST
+     says `signed: ephemeral`.
+   - `classify`, `pack` (in a process whose environment names no registry
+     or cluster credential), `sign_vault.py key-sign`, `assemble`,
+     `verify` with `--remote`, and `bootstrap.sh` with both anchors into a
+     second workspace (the rehearsal's) and, from the same signed members,
+     into a third (the promotion's, step 3).
+2. `rehearse`, behind the boundary. The second workspace's `airgap.env` is
+   the installed file followed by its own `NAMESPACE` and `IMAGE_SHA`. The
+   lane parses neither file: it asks each workspace's own `common.sh` for
+   the settings its stages resolve (shell quoting and comments,
+   `GATEWAY_BASE_URL` fallbacks, defaults, whether tracing is bundled).
+   Before `rehearse-check` the rehearsal namespace receives only kinds that
+   check does not count: copies of the operator-created objects the deploy
+   reads by name (the gateway key Secret, the CA ConfigMap, the pull Secret
+   when one is set, the OpenObserve credentials when tracing is bundled), one
+   ExternalName Service for each resolved model endpoint whose host is a
+   Service of the installed namespace (its gateway stand-in, under the same
+   TLS name), and the installed namespace's default-deny egress policy with
+   that namespace added as a peer. Then `rehearse-check`, the two declarations,
+   `airgap:load` and `airgap:deploy`. Ingest and smoke are not run there.
+   The lane reads `/openapi.json` inside the agent pod of each namespace:
+   - the rehearsal namespace serves this run's version;
+   - the installed namespace still serves its own;
+   - the installed namespace's Deployments and StatefulSets (generation) and
+     Pods (identity, running image ids) are what they were before the load.
+     That comparison does not see container restarts, ConfigMaps, Secrets,
+     Services or volume contents, and the load pushes the fixed-tag
+     third-party images again to the same registry path (`rehearse-check`
+     requires their digests unchanged).
+3. Still `rehearse`, behind the boundary: **promotion, rollback and redeploy**
+   in the installed release's namespace, as steps 8 and 9 of this runbook
+   write them. The requirement: after a layer-replaced release is deployed and
+   proved, the base release is deployed again by the operator's own rollback
+   procedure and is proved to serve, and the same gap release then deploys
+   again. A rollback that does not restore the base fails the lane. Step 2
+   left the installed release as it was; from here the lane changes it on
+   purpose, and the job ends with the gap release running there.
+   - Promotion (step 8). The third workspace's `airgap.env` is the installed
+     file followed by its own `IMAGE_SHA`. `airgap:load` and `airgap:deploy`
+     run there with `GAP_PROMOTE_IDENTITY` set to the release identity and no
+     rehearsal declaration.
+   - Rollback (step 9). `airgap:deploy` from the installed workspace, which
+     is the base release's own retained workspace, bundle and `airgap.env`,
+     into the same namespace, with no declaration. Then, read from the cluster
+     and the registry:
+     - every pod of the `rag-agent` Deployment is ready and runs one image
+       id, the id the base release's pods had before the rehearsal; the
+       registry manifest under that id has the config digest of the base
+       bundle's agent archive, which is not the gap archive's;
+     - each of those pods serves the base version at `/openapi.json`, so the
+       visible change is gone;
+     - `airgap:smoke` from the installed workspace reports `/healthz` ok and
+       a search with hits (its "nothing ingested" report does not count);
+     - the installed workspace is the base release's and is what it was
+       before the promotion: its commit with no tracked change, its signed
+       `MANIFEST.txt` (`origin: upstream`, the base `sha:`) and
+       `SHA256SUMS`, no promotion marker, and the `NAMESPACE`,
+       `INTERNAL_REGISTRY` and `IMAGE_SHA` its `common.sh` resolves.
+   - Redeploy, the next ordinary operation after going back. `airgap:deploy`
+     again from the promoted workspace with no declaration, so it runs on the
+     promotion its first rollout recorded in `dist/gap-promotion.txt`. The
+     pods run the gap archive's image again, under the id the promotion's
+     pods ran, and serve this run's version.
+
+   The pods are judged once no pod of the previous rollout is listed, and
+   each is read by name. The lane makes the same image comparison for the
+   rehearsal namespace's pods after step 2 and for the promotion. The pod
+   image ids, the registry manifest digests and the archives' config digests
+   it compared are retained as `images-<stage>.json` in the evidence
+   artifact (`rehearsal`, `promotion`, `rollback`, `redeploy`), also for a
+   comparison that failed. The archive config digests come from the lane's
+   own reader, not from `image_manifest.py`.
+4. `differential`, a connected build host step, so outside the boundary;
+   its interpreter, base images and build inputs are fetched before the
+   boundary closes. Both app images are built from a clean checkout of the
+   tagged commit by `artifacts:image` with the run's wheelhouse and BM25
+   inputs, exported as
+   `oci-archive`, and compared with the bundle's layer-replaced archives by a
+   reader that shares no code with `image_layers.py`. A difference fails the
+   lane and is named in its evidence.
+
+**Equal** means, for each role:
+
+- the same image config apart from `created`, each history entry's
+  `created`, and the values of `rootfs.diff_ids` (their number is compared);
+- the same number of layers, the `COPY src/` and `COPY scripts/` layers in
+  the same places, and the bundle archive's `src/` layer an uncompressed,
+  replaced one;
+- in every layer the same paths, each with the same type, mode, numeric owner
+  and group, owner and group names, size, link target, device numbers,
+  extended header records and content hash;
+- the changed file present with the tagged commit's content hash.
+
+Not compared: entry times, the order of entries in a layer, compression and
+blob digests. One exception, by name: in a `__pycache__/*.pyc` file outside
+the two tree layers whose header says it validates by its source's time
+(flags word 0), the four bytes that record that time (header bytes 8-11) are
+left out; the magic number, the flags, the source size and all compiled code
+are compared, a hash-validated file is compared whole, and the number of
+files that are equal only apart from those bytes is in the evidence. Two
+factory builds of one tree already differ there: the signed 1335a9f7 and
+5bdf0ece bundles, built from identical locks and Containerfiles, differ in
+2,588 of the 7,537 entries of the dependency install layer of each app
+image; with this reader all 2,588 are equal apart from those four bytes and
+none differs in anything else. Otherwise the two builds differ only in
+`etc/shadow`, where the `rag` account's last-change
+field is the build day (three signed bundles built on three days differ in
+that field and nothing else of the file). `etc/shadow` is compared, so a
+run whose two builds fall on different UTC days fails there; rerun it.
+The source time that a time-validated bytecode file records (its bytes 8 to 11) counts among the timestamps the differential leaves out; every other byte of the file is compared, and a hash-validated file is compared whole. A green run discharges the requirement below for the commit it ran on.
+
+Controls, each of which must be refused:
+
+- `classify` on a second tag whose commit changes `requirements.lock.txt`:
+  exit 1, the path listed as `refused`, the fixed refusal line.
+- `verify` on a copy of the signed bundle in which one content byte of the
+  agent archive's replaced `src/` layer is changed, with `SHA256SUMS`
+  recomputed and signed again by the same key, so the signature and member
+  hashes hold: the whole line `STOP: OCI image archive app-agent-<sha>.tar
+  failed structural or digest verification`. The copy is read back first;
+  that layer blob is its only defect. An archive that is consistent in
+  itself but is not the rebuild from the tagged commit is refused by another
+  check, which unit tests cover and this lane does not.
+- `airgap:load` from the second workspace with no declaration: a failed
+  stage with the stage guard's refusal line. `load.sh` runs that guard
+  before its first push; the lane does not inspect the registry.
+
+A rehearsal that stops prints the rehearsal namespace's listing, last events
+and agent log tail to the step log, as the job's failure step does for the
+installed namespace; the retained evidence holds verdict lines, ids, digests
+and counts only.
+
+What the lane does not show: the bastion's session separation (the runner
+holds registry and cluster credentials; only the pack process does not name
+them, and its session directory is an empty one the lane made), Vault
+signing, a replaced `scripts/` layer, the ingest image running (its replaced
+layer is pushed and compared, never pulled by a node), ingest or the go-live
+checks in the rehearsal namespace, the record and the sign-off a promotion
+needs (steps 6 and 8), a rollback across a change of the stored data or of the
+Open WebUI database, a rollback to a gap release, a rollback of the other
+workloads a release runs on the agent image (the feedback service, the z/OS
+bridge and the team gateways are off in the lane, so the `rag-agent`
+Deployment's pods are the only ones whose image the release changes, and the
+only ones read), and anything OpenShift or the site registry adds. Not run as
+this runbook writes them: the rehearsal namespace's egress policy comes from
+the installed lane's policy, not from the `rehearsal-egress` template and
+`render-role`; the rehearsal and the promotion run as `airgap:load` and
+`airgap:deploy`, not as one `airgap:pipeline`, so neither the promotion, the
+rollback nor the redeploy repeats the gateway probe or the ingest; and `pack`
+runs with `--signed-label ephemeral --require-rsa-3072` and the lane's own
+`--session-dir`.
+
 ## Not yet in the pipeline
 
-- For layer replacement: the registry round trip has run only by hand
-  with `load.sh`'s skopeo commands, not through `load.sh`. A differential test against a factory build of the same tree
-  and a Kind lane that rehearses a gap bundle with a visible `src/` change
-  are deferred until the first gap release that replaces a layer and are
-  **required before that release is promoted**.
+- For layer replacement: the differential test against a factory build of the same tree and the Kind lane that rehearses a gap bundle with a visible `src/` change exist (the `gap-rehearsal` lane). A green run of that lane on the commit the release is cut from is **required before a release that replaces a layer is promoted**; a green run on another commit does not count.
 - The generated gate table, the upstream-after-gap check (D8: record-only
-  until the first upstream import after a gap release), the promotion
-  attestation (D9) and a Kind lane that rehearses a gap bundle.
+  until the first upstream import after a gap release) and the promotion
+  attestation (D9).
