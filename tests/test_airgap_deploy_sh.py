@@ -3853,6 +3853,53 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     _assert_bearer_never_shown(tree, r)
 
 
+TEAM_MODELS_NOTICE = (
+    "==> Notice: both team gateways are on, so each tool set has its own Team model: "
+    "team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with "
+    "its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see "
+    "model rows, so this line prints every time")
+
+
+def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_one_fixed_line(tree):
+    """Deploy cannot see Open WebUI's model rows, so with both gateways on it names the admin step at
+    every deploy: one fixed line, before any cluster change, whose two ids are the chart's own."""
+    r = _gitlab_deploy(tree, splunk=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
+    assert [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line] == [TEAM_MODELS_NOTICE]
+    assert r.stdout.index("==> GitLab gateway on:") < r.stdout.index(TEAM_MODELS_NOTICE) < r.stdout.index(
+        "==> z/OS reads ")
+    # The ids are the rendered connection entries' prefixes over the reasoning model, nothing else.
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    value = re.search(r"- name: OPENAI_API_CONFIGS\n\s+value: (.+)\n", rendered)
+    assert value, "no OPENAI_API_CONFIGS in the render"
+    configs = json.loads(json.loads(value.group(1)))
+    assert sorted(c["prefix_id"] for c in configs.values()) == ["team-gitlab", "team-splunk"]
+    reasoning = dict(_gitlab_env(tree, splunk=True))["LLM_MODEL_REASONING"]
+    assert reasoning not in TEAM_MODELS_NOTICE
+    for config in configs.values():
+        assert config["model_ids"] == [reasoning]
+        assert f"{config['prefix_id']}.<LLM_MODEL_REASONING>" in TEAM_MODELS_NOTICE
+    assert re.findall(r"team[a-z-]*\.<[A-Z_]+>", TEAM_MODELS_NOTICE) == [
+        "team-splunk.<LLM_MODEL_REASONING>", "team-gitlab.<LLM_MODEL_REASONING>"]
+    # The next ordinary deploy prints it again: nothing records that the step was done.
+    again = _gitlab_deploy(tree, splunk=True)
+    assert again.returncode == 0, again.stderr
+    assert again.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
+
+
+@pytest.mark.parametrize("gateways", ["none", "splunk", "gitlab"])
+def test_one_team_gateway_or_none_prints_no_team_models_line(tree, gateways):
+    """With one gateway the Team model id is the single `team.<model>` as before, and the deploy's
+    output keeps its lines: the both-gateways line is for both gateways only."""
+    r = {"none": lambda: _owui_deploy(tree), "splunk": lambda: _splunk_deploy(tree),
+         "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
+    assert r.returncode == 0, r.stderr
+    assert "both team gateways" not in r.stdout + r.stderr
+    assert "team-splunk." not in r.stdout + r.stderr and "team-gitlab." not in r.stdout + r.stderr
+    assert not [line for line in r.stdout.splitlines() if line.startswith("==> Notice:") and "Team model" in line]
+
+
 def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
     r = _gitlab_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-gitlab-gateway"))
     assert r.returncode != 0
