@@ -7,7 +7,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 import contextlib
 import os
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -669,6 +669,25 @@ class Settings(BaseSettings):
                 "CONTEXTUAL_EMBED_ENABLED=true."
             )
         return self.context_llm_base_url, self.context_llm_model
+
+    def away_from_default(self) -> list[str]:
+        """Every Setting that differs from its default, by environment name in field order,
+        for the one start-up log line. A number, a boolean and a word of a closed choice are
+        shown as NAME=value; any other value (a text, a URL, a path, a secret) is named
+        alone, so no free text reaches the log."""
+        shown = []
+        for name, field in type(self).model_fields.items():
+            value = getattr(self, name)
+            if value == field.get_default(call_default_factory=True):
+                continue
+            closed = get_args(field.annotation) if get_origin(field.annotation) is Literal else ()
+            if isinstance(value, bool):
+                shown.append(f"{name.upper()}={str(value).lower()}")
+            elif isinstance(value, int | float) or (isinstance(value, str) and value in closed):
+                shown.append(f"{name.upper()}={value}")
+            else:
+                shown.append(name.upper())
+        return shown
 
 
 def load_settings() -> Settings:
