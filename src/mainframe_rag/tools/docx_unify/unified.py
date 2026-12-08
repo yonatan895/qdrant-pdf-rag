@@ -15,7 +15,6 @@ from datetime import date
 from difflib import SequenceMatcher
 from typing import Any
 
-from mainframe_rag.agent.cites import _GENERIC_STEM_LED_RE
 from mainframe_rag.regexes import DOCNO_RE
 from mainframe_rag.tools.docx_unify.extract import LINES_FORMAT, MARGINAL, Refused
 from mainframe_rag.tools.docx_unify.structure import (
@@ -40,9 +39,15 @@ _FIELD_LINES = (
     re.compile(r"English summary: .+"),
 )
 _CARRIED = re.compile(r"(?:Property (?=\S)|Header: |Footer: )(?P<rest>.*)")
+# The stem shape citations treat as a leading doc id (mainframe_rag/agent/cites.py,
+# _GENERIC_STEM_LED_RE). Kept here so the tool never loads the agent package; a test pins the two
+# patterns equal.
+STEM_LED_RE = re.compile(r"^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\s+")
 _ROLE_LINE = re.compile(r"(\d+) (\S+) (\S+) (explicit|inferred) ([^|]+?)(?: \| .*)?")
 _TOKEN = re.compile(r"\w+")
+_WORDLIKE = re.compile(r"\w")
 _NOTE_MARK = re.compile(r"\[\^\d+\]:?")
+_ALT_MARK = re.compile(r"\[image, alternative text: (.*?)\]")
 _ESCAPE_START = ("#", "```", "~~~", ">", "|")
 
 
@@ -50,7 +55,7 @@ def check_doc_id(doc_id: str) -> None:
     """The doc id is an ASCII file stem of the shape ingest and citations take (letters and
     digits joined by - _ or ., at least two parts, at most 100 characters) and holds no IBM
     form number. Stricter than or equal to the Markdown converter's check."""
-    led = _GENERIC_STEM_LED_RE.match(doc_id + " ")
+    led = STEM_LED_RE.match(doc_id + " ")
     if led is None or led.end() != len(doc_id) + 1 or len(doc_id) > 100:
         raise Refused("doc id must be letters and digits joined by - _ or . (at least two parts, "
                       "at most 100 characters), e.g. SITE-PROC-BACKUP-2026")
@@ -141,28 +146,41 @@ def parse_roles(text: str, doc: dict[str, Any], name: str) -> dict[int, Role]:
 
 def keep_roles(old_text: str, doc: dict[str, Any], proposed: dict[int, Role]) -> tuple[dict[int, Role], int, int]:
     """Carry corrected roles over to a new extraction by line key (an unchanged line keeps its
-    key when lines around it move). Returns the roles, the number kept and the number whose
-    line no longer exists."""
-    by_key = {line["key"]: line for line in doc["lines"]}
-    out = dict(proposed)
-    kept = gone = 0
+    key when lines around it move). Lines with identical text share a key base; their roles are
+    carried only when the number of copies is unchanged and every copy had one role, so a
+    correction can never move to another copy. Otherwise the run is refused, naming the lines.
+    Returns the roles, the number kept and the number whose line no longer exists."""
+    new_groups: dict[str, list[dict[str, Any]]] = {}
+    for line in doc["lines"]:
+        new_groups.setdefault(line["key"].split(".")[0], []).append(line)
+    old_groups: dict[str, list[tuple[str, Role]]] = {}
     for raw in old_text.splitlines():
-        m = _ROLE_LINE.fullmatch(raw.rstrip())
         if raw.lstrip().startswith("#") or not raw.strip():
             continue
+        m = _ROLE_LINE.fullmatch(raw.rstrip())
         if m is None:
             raise Refused("roles to keep: a line is not 'number key ROLE explicit|inferred rule | preview'")
-        line = by_key.get(m.group(2))
-        if line is None:
-            gone += 1
+        old_groups.setdefault(m.group(2).split(".")[0], []).append(
+            (m.group(1), (m.group(3), m.group(5).strip(), m.group(4) == "explicit")))
+    out = dict(proposed)
+    kept = gone = 0
+    for base, olds in old_groups.items():
+        news = new_groups.get(base, [])
+        if not news:
+            gone += len(olds)
             continue
-        role = m.group(3)
-        fits = role in (TABLE_ROLES if line["kind"] == "tbl" else PARAGRAPH_ROLES) and (
-            line["where"] not in MARGINAL or role in ("TEXT", "TITLE"))
-        if not fits:
-            raise Refused(f"roles to keep: line {m.group(1)} has a role that does not fit it")
-        out[line["n"]] = (role, m.group(5).strip(), m.group(4) == "explicit")
-        kept += 1
+        if len(olds) != len(news) or len({role for _, role in olds}) > 1:
+            raise Refused(f"roles to keep: lines {', '.join(n for n, _ in olds[:10])} hold text that occurs "
+                          "more than once and its copies changed in number or role; their roles cannot be "
+                          "carried by key: run propose without --keep and set them again")
+        role = olds[0][1]
+        for line in news:
+            fits = role[0] in (TABLE_ROLES if line["kind"] == "tbl" else PARAGRAPH_ROLES) and (
+                line["where"] not in MARGINAL or role[0] in ("TEXT", "TITLE"))
+            if not fits:
+                raise Refused(f"roles to keep: line {olds[0][0]} has a role that does not fit it")
+            out[line["n"]] = role
+            kept += 1
     lines = {line["n"]: line for line in doc["lines"]}
     kept_titles = {_clean(lines[n]["text"]) for n, r in out.items() if r[0] == "TITLE" and proposed.get(n) != r}
     for n, role in list(out.items()):  # a title a person chose wins over the rules' title
@@ -284,9 +302,17 @@ def _tokens(text: str) -> list[str]:
     return _TOKEN.findall(text)
 
 
+def _chunks(text: str) -> list[str]:
+    """The words of a text as written: whitespace-separated, punctuation kept, so a changed
+    dataset name, member name or operand (SYS1.PARMLIB(IEASYS00), RC=0) is a changed word. A
+    chunk with no letter or digit (a dash, a pipe, Markdown marks) is not compared."""
+    return [c for c in text.split() if _WORDLIKE.search(c)]
+
+
 def source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str, int]]:
     """(word, line number) for every word the unified document must hold, in order: carried
-    header lines first, then the body. Computed list labels count as words of their line."""
+    header lines first, then the body. List labels count as words of their line (the label
+    check proves what they say)."""
     marginal: list[tuple[str, int]] = []
     body: list[tuple[str, int]] = []
     for line in doc["lines"]:
@@ -295,11 +321,21 @@ def source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str,
         if line["kind"] == "tbl":
             parts = [p for r, row in enumerate(line["rows"]) for i, c in enumerate(row)
                      for p in [c, *(a or "" for a in line["cell_images"][r][i])]]
+        elif line["where"] == "property":
+            parts = [f"{line['name']}: {line['text']}"]
         else:
-            parts = [line.get("name") or "", line["num_label"] or "", line["text"], *(a or "" for a in line["images"])]
-        words = [(w, line["n"]) for p in parts for w in _tokens(p)]
+            parts = [line["num_label"] or "", line["text"], *(a or "" for a in line["images"])]
+        words = [(w, line["n"]) for p in parts for w in _chunks(p)]
         (marginal if line["where"] in ("property", "header", "footer") else body).extend(words)
     return marginal + body
+
+
+def _unescape(line: str) -> str:
+    """Undo render's Markdown escapes: a backslash before a line-leading mark, an escaped pipe."""
+    stripped = line.lstrip(" ")
+    if stripped.startswith("\\") and stripped[1:].startswith(_ESCAPE_START):
+        line = line[: len(line) - len(stripped)] + stripped[1:]
+    return line.replace("\\|", "|")
 
 
 def document_words(markdown: str) -> tuple[str, list[tuple[str, int]], list[int], str | None]:
@@ -325,17 +361,75 @@ def document_words(markdown: str) -> tuple[str, list[tuple[str, int]], list[int]
         if m is None:
             problems.append(i + 1)
         else:
-            words += [(w, i + 1) for w in _tokens(m.group("rest"))]
+            words += [(w, i + 1) for w in _chunks(m.group("rest"))]
         i += 1
     for number in range(i, len(md)):
-        text = md[number].replace(IMAGE_NO_TEXT, " ").replace(IMAGE_ALT, " ")
-        words += [(w, number + 1) for w in _tokens(_NOTE_MARK.sub(" ", text))]
+        text = _unescape(md[number]).replace(IMAGE_NO_TEXT, " ")
+        text = _ALT_MARK.sub(lambda m: f" {m.group(1)} ", text)
+        words += [(w, number + 1) for w in _chunks(_NOTE_MARK.sub(" ", text))]
     return title, words, problems, sha
+
+
+# ---- the label check: independent of the formatter that printed the labels
+_ROMAN_RE = re.compile(r"M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})")
+_ROMAN_VALUE = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+# Hebrew letters with their numeral values (alef 1 .. tav 400), written out apart from the
+# formatter's table.
+_HEBREW_VALUE = dict(zip("אבגדהוזחטיכלמנסעפצקרשת",
+                         (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400),
+                         strict=True))
+
+
+def decode_number(piece: str, fmt: str) -> int | None:
+    """The value a printed number stands for in a format, read back from the text."""
+    if fmt == "decimal":
+        return int(piece) if re.fullmatch(r"0|[1-9][0-9]*", piece) else None
+    if fmt == "decimalZero":
+        return int(piece) if re.fullmatch(r"0[1-9]|[1-9][0-9]+", piece) else None
+    if fmt in ("lowerLetter", "upperLetter"):
+        letters = "abcdefghijklmnopqrstuvwxyz"
+        letters = letters if fmt == "lowerLetter" else letters.upper()
+        if not piece or piece[0] not in letters or piece != piece[0] * len(piece):
+            return None
+        return letters.index(piece[0]) + 1 + 26 * (len(piece) - 1)
+    if fmt == "hebrew1":
+        if piece in ("טו", "טז"):
+            return 9 + _HEBREW_VALUE[piece[1]]
+        return _HEBREW_VALUE.get(piece) if len(piece) == 1 else None
+    if fmt == "hebrew2":
+        letters = "".join(_HEBREW_VALUE)
+        mark, letter = piece[:1], piece[1:]
+        return letters.index(letter) + 1 if ord(mark or "a") == 0x200F and len(letter) == 1 and letter in letters else None
+    if fmt in ("lowerRoman", "upperRoman"):
+        upper = piece.upper()
+        if not piece or piece != (piece.lower() if fmt == "lowerRoman" else upper) or not _ROMAN_RE.fullmatch(upper):
+            return None
+        values = [_ROMAN_VALUE[c] for c in upper]
+        return sum(-v if i + 1 < len(values) and v < values[i + 1] else v for i, v in enumerate(values))
+    return None
+
+
+def label_check(doc: dict[str, Any]) -> dict[str, int]:
+    """Every printed list label, read back against its level text, gives the numbers the
+    extraction counted. A label that does not read back is a mismatch."""
+    checked = mismatched = 0
+    for rec in doc.get("numbering", []):
+        checked += 1
+        pieces = re.split(r"%([1-9])", rec["template"] or "")
+        pattern = "".join(re.escape(p) if i % 2 == 0 else "(.*?)" for i, p in enumerate(pieces))
+        m = re.fullmatch(r"\s*" + pattern.strip() + r"\s*", rec["label"]) if pattern.strip() else None
+        groups = list(m.groups()) if m else None
+        ok = (groups is not None and len(groups) == len(rec["values"]) == len(rec["formats"])
+              and all(decode_number(g, f) == v for g, f, v in zip(groups, rec["formats"], rec["values"], strict=True)))
+        mismatched += not ok
+    return {"checked": checked, "mismatched": mismatched}
 
 
 def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int, Role]) -> dict[str, Any]:
     """Counts and line numbers only: missing words by source line, extra words by Markdown
-    line. A moved word shows as one missing and one extra."""
+    line. A moved word shows as one missing and one extra. The extraction's census and the
+    label check are part of the result: an unbalanced census or a label that does not read back
+    fails the check."""
     title, got, problems, sha = document_words(markdown)
     doc_id = md_name.removesuffix(".md")
     want = source_words(doc, roles)
@@ -354,10 +448,16 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
                 missing += [want[k][1] for k in range(i1, i2)]
             if op in ("insert", "replace"):
                 extra += [got[k][1] for k in range(j1, j2)]
-    return {"file": md_name, "result": "pass" if not (missing or extra or problems) else "fail",
+    census = doc["counts"]["census"]
+    labels = label_check(doc)
+    passed = not (missing or extra or problems) and census["balanced"] and not labels["mismatched"]
+    return {"file": md_name, "result": "pass" if passed else "fail",
             "source_words": len(a), "document_words": len(b), "missing": len(missing), "extra": len(extra),
             "missing_at_source_lines": sorted(set(missing))[:50], "extra_at_markdown_lines": sorted(set(extra))[:50],
-            "header_block_problems_at_markdown_lines": sorted(set(problems))}
+            "header_block_problems_at_markdown_lines": sorted(set(problems)),
+            "census": "balanced" if census["balanced"] else "unbalanced",
+            "census_unaccounted": census["unaccounted"], "census_counted_twice": census["counted_twice"],
+            "labels_checked": labels["checked"], "labels_mismatched": labels["mismatched"]}
 
 
 # ---- the structure report
@@ -404,7 +504,12 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
         "pending_tracked_changes": bool(pending),
         "steps_outside_a_procedure": bool(loose_steps),
         "near_duplicates": bool(neighbours),
-        "unknown_elements": bool(counts["unknown_elements"] or counts["unknown_number_formats"]),
+        "unknown_elements": bool(counts["unknown_elements"]),
+        "text_not_carried": bool(counts["census"]["flagged"]),
+        "census_unbalanced": not counts["census"]["balanced"],
+        "unrendered_numbering": bool(counts["unrendered_numbering"]),
+        "empty_numbered_items": bool(counts["empty_numbered_items"]),
+        "unterminated_fields": bool(counts["dropped"].get("unterminated_fields")),
         "word_check_failed": check["result"] != "pass",
     }
     return {
@@ -416,11 +521,15 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
         "images": counts["images"], "image_only_lines": image_only,
         "tracked_changes": counts["tracked_changes"], "comments": counts["dropped"].get("comments", 0),
         "dropped": counts["dropped"], "read": counts["read"],
-        "unknown_elements": counts["unknown_elements"], "unknown_number_formats": counts["unknown_number_formats"],
+        "unknown_elements": counts["unknown_elements"], "unrendered_numbering": counts["unrendered_numbering"],
+        "empty_numbered_items": counts["empty_numbered_items"],
+        "census": {k: counts["census"][k] for k in ("balanced", "text", "picture", "unaccounted", "counted_twice",
+                                                    "flagged")},
         "right_to_left_lines": sum(1 for x in lines if x["kind"] == "p" and x["rtl"]),
         "steps_outside_a_procedure_at_lines": loose_steps,
         "near_duplicates": neighbours,
-        "word_check": {k: check[k] for k in ("result", "source_words", "document_words", "missing", "extra")},
+        "word_check": {k: check[k] for k in ("result", "source_words", "document_words", "missing", "extra",
+                                             "labels_checked", "labels_mismatched")},
         "needs_person": any(reasons.values()),
         "needs_person_because": sorted(k for k, v in reasons.items() if v),
     }

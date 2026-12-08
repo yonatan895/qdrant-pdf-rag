@@ -110,7 +110,7 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
     markdown = unified.render(doc, roles, args.doc_id, fields)
     md_name = f"{args.doc_id}.md"
     check = unified.word_check(markdown, md_name, doc, roles)
-    if check["result"] != "pass":
+    if check["missing"] or check["extra"] or check["header_block_problems_at_markdown_lines"] or check["labels_mismatched"]:
         raise Refused(f"{md_name}: render self-check failed ({check['missing']} words missing, "
                       f"{check['extra']} extra); the document was not written")
     compare = args.compare_dir or args.lines.resolve().parent
@@ -127,6 +127,7 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
     state = _write(md_path, markdown, args.replace)
     _write(rep_path, _json(rep), args.replace)
     return {"markdown": md_name, "report": rep_path.name, "state": state,
+            "result": "pass" if doc["counts"]["census"]["balanced"] else "fail",
             "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
             "words": check["document_words"], "needs_person": rep["needs_person"],
             "needs_person_because": rep["needs_person_because"]}
@@ -183,5 +184,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Refused as exc:
         print(f"docx_unify: refused: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001 - a fixed message, never a traceback or document text
+        print(f"docx_unify: internal error ({type(exc).__name__})", file=sys.stderr)
+        return 3
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 1 if result.get("result") == "fail" else 0

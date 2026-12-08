@@ -1164,11 +1164,64 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
 1. **extract** reads every text-bearing part into numbered lines with the
    author's signals: body, lists with the labels Word prints, tables, text
    boxes, content controls, footnotes and endnotes, running heads and feet,
-   document properties. It counts what it drops, by reason: deleted and
-   moved-from tracked text, hidden text, field codes, a table of contents'
-   cached lines, a text box's fallback copy, comments, page-number lines, a
-   leftover Title property. Pending tracked changes are carried as accepted
-   and counted.
+   document properties. Pending tracked changes are carried as accepted and
+   counted. Its **census** is the tool's own invariant: every text element
+   and every picture of every XML part of the package (`docProps/` and
+   `customXml/` aside) is either carried into the lines or counted under one
+   named reason, and the two sums equal the package's total. A difference is
+   a failed check that names element kinds and counts, never text.
+   - *Carried:* paragraphs and runs, hyperlinks, field results, tracked
+     insertions; tables with rows and cells inside content controls or custom
+     XML at any level; content controls and custom XML at block, row, cell
+     and run level; every text box of a drawing or group (DrawingML or VML)
+     in the order the file holds them, after the paragraph that anchors them;
+     the chosen branch of alternate content; footnotes and endnotes after the
+     line that refers to them; running heads and feet (the parts the document
+     references); every picture, as one image marker (a group of a picture and
+     a callout gives one marker and the callout's text).
+   - *Counted, not carried:* deleted and moved-from tracked text, field codes,
+     a table of contents' cached lines, the fallback copy of alternate content,
+     hidden text (direct, or from a character, paragraph or table style through
+     its basedOn chain; `w:vanish` toggles across style levels as ECMA-376
+     17.7.3 says), comments, content-control placeholder text, page-number and
+     repeated running-head fields, unreferenced notes, the glossary (building
+     blocks), the SmartArt drawing copy and definitions, a leftover Title
+     property.
+   - *Counted and flagged for a person* (`needs_person`, reason
+     `text_not_carried`): SmartArt text, imported chunks (`altChunk`), chart
+     text, equations, WordArt, an element the reader does not know, a part
+     nothing references, and the instruction of a field that never ends (such
+     a field is no field, ECMA-376 17.16.18, so what follows it is carried as
+     text). Their order in the body is not well defined, so the tool does not
+     place them; a person who adds their words by hand after the check sees
+     them as extra words, reviewed in the merge request.
+   **Numbers.** A list label is printed only when the tool can prove from
+   ECMA-376 (17.9, 17.18.59) and Microsoft's implementation notes what Word
+   prints. The numbering definition is resolved through list styles
+   (`numStyleLink`, `styleLink`), level overrides and start overrides; an
+   omitted format is decimal and an omitted start is 0; every numbered
+   paragraph Word numbers advances the count, an empty one too (counted as
+   `empty_numbered_items` and flagged, because the Markdown skips its number).
+
+   | Format | Printed for | Example |
+   |---|---|---|
+   | `decimal` | 0 and up | 0, 1, 12 |
+   | `decimalZero` | 1 and up | 01, 09, 10 |
+   | `lowerLetter`, `upperLetter` | 1 to 780 | a, z, aa, zz, aaa |
+   | `lowerRoman`, `upperRoman` | 1 to 3999 | iv, xl, mcmxciv |
+   | `hebrew1` | values one letter writes (1-10, tens, hundreds to 400), and 15, 16 | א, י, כ, ק, טו, טז |
+   | `hebrew2` | 1 to 22 | U+200F then one letter (Word adds the mark) |
+   | `bullet` | always | `-` |
+   | `none` | always | nothing (not a list item) |
+   | a level with `isLgl` | every number of its text in decimal | 1.1 |
+
+   Any other format or value (the other `hebrew1` values, whose letter order
+   the standard's text and example disagree on; a level restart rule other
+   than the default or "never"; a level or definition that does not resolve)
+   is carried as a `-` list item with no number of the tool's own and counted
+   in `unrendered_numbering` by format name or reason; the document needs a
+   person.
+
 2. **propose** writes the roles file, one line per source line:
    `number key ROLE explicit|inferred rule | preview`. Roles: `TITLE SECTION
    PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, and for tables `T_STEPS
@@ -1180,18 +1233,25 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    a line or key that does not exist, a line without a role or a rule, and
    titles with different text are refused. `propose --keep OLD.roles.txt`
    carries corrected roles to a new extraction by line key, so an unchanged
-   line keeps its role when lines around it move.
+   line keeps its role when lines around it move. Lines with identical text
+   share a key; their roles are carried only when the number of copies is
+   unchanged and every copy had the same role, otherwise propose refuses and
+   names the lines, so a correction never moves to another copy.
 4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
-   unless its own word check passes. It overwrites a different file only with
-   `--replace`.
+   unless its own word and label checks pass. With an unbalanced census it
+   writes both for the person and exits 1. It overwrites a different file
+   only with `--replace`.
 5. **check** compares the document's words with the extraction (below).
 6. **Review the structure report**: counts, rule names and line numbers only.
    It lists the title source, headings explicit and inferred, roles and the
    rules that gave them, images with and without text, image-only lines,
    tracked changes, comments, dropped text by reason, unknown elements,
    right-to-left lines, near-duplicates among the other `*.lines.json` in the
-   folder (word 3-gram similarity), and `needs_person` with its reasons. The
-   owner approves the outline and the flags, not the full text.
+   folder (word 3-gram similarity), the census, unrendered numbering, and
+   `needs_person` with its reasons. Names in it are closed lists (reasons,
+   element kinds as `prefix:name` of a known namespace or `other`, format
+   names from ST_NumberFormat or `other`). The owner approves the outline and
+   the flags, not the full text.
 7. **Convert or wait.** A document in printable Latin-1 goes through the
    Markdown converter above. A document with Hebrew or other text outside
    Latin-1 is not converted to PDF: it waits for the text entry into ingest.
@@ -1224,7 +1284,10 @@ image is not available as text]` and `[image, alternative text: ...]`.
 
 Refused, naming file and line only: a `.doc` or encrypted file (save it as
 `.docx` first); a file that is not a `.docx` package, a macro document or a
-template; a part over 64 MiB or a file over 256 MiB; a literal credential
+template; a file over 256 MiB, an XML part over 16 MiB, XML parts over 48 MiB
+together, more than 1,000,000 XML elements, nesting deeper than 200
+elements, a document type declaration anywhere in a part (pictures are never
+read, so they do not count); a literal credential
 (the converter's pattern; review and pass `--allow-secret-like`); a doc id
 outside the file-name rule above; a title a citation would change (a comma, a
 page mark, a form number, ` > `, doubled or non-space blanks, direction marks,
@@ -1251,10 +1314,27 @@ python3 -m mainframe_rag.tools.docx_unify check /work/migrate/batch1/SITE-PROC-B
 
 It writes nothing and prints one receipt: `result`, `source_words`,
 `document_words`, `missing`, `extra`, the source line numbers of missing
-words and the Markdown line numbers of extra words (the first 50 of each), and
-header-block lines out of form. Counts and line numbers only, never text. Exit 0 pass, 1 fail, 2
-refused. It proves the migration lost and added no word; later edits show as
-extra or missing words, and their review is the merge request.
+words and the Markdown line numbers of extra words (the first 50 of each),
+header-block lines out of form, the census (`balanced` or `unbalanced`, with
+what was unaccounted or counted twice by element kind) and the label check
+(`labels_checked`, `labels_mismatched`). Counts and line numbers only, never
+text. Words are compared as written, whitespace-separated with their
+punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
+`RC=0`) is a changed word; a run of punctuation alone is not compared. The
+label check reads every printed list label back against its level text, with
+a decoder that shares nothing with the formatter, and compares it with the
+number the extraction counted. Exit 0 pass, 1 fail, 2 refused, 3 an internal
+error (a fixed message, no traceback). It proves the migration lost and added
+no word; later edits show as extra or missing words, and their review is the
+merge request.
+
+The tool's tests hold, besides the generated documents, two sets written apart
+from the tool: hand-written procedure packages (12) and construct packages for
+the census and numbering, whose expectations were written from the file format
+before the tool ran on them. The hand-written set's figures (29 of 32
+procedures, 118 of 130 steps, 11 of 12 titles) are a regression floor on
+documents the prototype's rules were tuned on, not a measure on unseen
+documents.
 
 **3. Place and ingest.** Copy the PDFs into their layout folders on the corpus
 volume, the same way as manuals, then run the ordinary ingest

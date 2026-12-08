@@ -1,36 +1,61 @@
 """Deterministic .docx extraction (zipfile + ElementTree): numbered lines with the author's
 signals, and counts of everything read and everything dropped, by reason. No structure is
 inferred here. The output is the lines.json seam every later step reads.
+
+The census is the extraction's own invariant: every text element and every picture of every
+XML part of the package (docProps/ and customXml/ aside) is either carried into the lines or
+counted under one named reason, and the two sums equal the package's total. A difference is a
+failed check that names element kinds and counts, never text. Reasons that mean "text the
+reader saw but did not carry" (SmartArt, imported chunks, charts, math, an unknown element)
+flag the document for a person.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
 from mainframe_rag.tools.credential_lines import secret_lines
+from mainframe_rag.tools.docx_unify.numbering import (
+    Numbering,
+    format_number,  # noqa: F401  (re-exported: the formats the tool prints)
+)
 
-LINES_FORMAT = "docx-unify-lines/1"
-MAX_PART_BYTES = 64 * 1024 * 1024
+LINES_FORMAT = "docx-unify-lines/2"
+# Input bounds. An XML part is parsed into memory (about 50 bytes of memory per byte of XML), so
+# the bound is on XML bytes and elements, not on the file: pictures are never read.
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_PARTS = 10_000
+MAX_PART_BYTES = 16 * 1024 * 1024
+MAX_XML_BYTES = 48 * 1024 * 1024
+MAX_ELEMENTS = 1_000_000
+MAX_DEPTH = 200
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+WP14 = "{http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing}"
 V = "{urn:schemas-microsoft-com:vml}"
+O = "{urn:schemas-microsoft-com:office:office}"
 PIC = "{http://schemas.openxmlformats.org/drawingml/2006/picture}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 DC = "{http://purl.org/dc/elements/1.1/}"
 CP = "{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}"
 CUSTOM = "{http://schemas.openxmlformats.org/officeDocument/2006/custom-properties}"
 CT = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+RELS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 MAIN_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
@@ -39,55 +64,64 @@ OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MARGINAL = ("property", "header", "footer", "footnote", "endnote")
 CORE_PROPERTIES = (DC + "title", DC + "subject", DC + "description", CP + "keywords", CP + "category")
 AUTHOR_PROPERTIES = (DC + "creator", CP + "lastModifiedBy")
-NUM_FORMATS = ("decimal", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman", "hebrew1",
-               "hebrew2", "decimalZero", "bullet", "none")
-_HEB_UNITS, _HEB_TENS, _HEB_HUNDREDS = "אבגדהוזחט", "יכלמנסעפצ", "קרשת"
-_IGNORED_INLINE = {W + t for t in (
-    "pPr", "proofErr", "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd",
-    "permStart", "permEnd", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart",
-    "moveToRangeEnd")}
+
+# ---- the census vocabulary (closed: these names, and nothing taken from the document, reach
+# the lines file's counts and the report)
+CARRIED = "carried"
+EXPECTED_REASONS = (
+    "deleted_text", "moved_from_text", "field_codes", "toc_cached_text", "fallback_copies",
+    "hidden_text", "comments", "placeholder_text", "header_footer_pattern", "header_footer_repeats",
+    "header_footer_images", "unreferenced_notes", "glossary_building_blocks", "smartart_drawing_copy",
+    "smartart_definitions")
+FLAGGED_REASONS = (
+    "smartart_text", "imported_chunks", "chart_text", "math_text", "wordart_text",
+    "unknown_element_text", "unknown_part_text", "unterminated_field_text")
+# Elements whose character data is a number or a formula, never document text.
+NOT_TEXT = {WP + "posOffset", WP + "align", WP14 + "pctWidth", WP14 + "pctHeight", C + "f", C + "formatCode"}
+PICTURES = (PIC + "pic", V + "imagedata")
+_PREFIXES = {
+    W: "w", MC: "mc", WP: "wp", WP14: "wp14", V: "v", O: "o", PIC: "pic", A: "a", C: "c", M: "m", R: "r",
+    "{http://schemas.microsoft.com/office/word/2010/wordml}": "w14",
+    "{http://schemas.microsoft.com/office/word/2012/wordml}": "w15",
+    "{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}": "wps",
+    "{http://schemas.microsoft.com/office/word/2010/wordprocessingGroup}": "wpg",
+    "{http://schemas.openxmlformats.org/drawingml/2006/diagram}": "dgm",
+    "{http://schemas.microsoft.com/office/drawing/2008/diagram}": "dsp",
+}
+# Parts reached by relationship from the main document that the reader does not walk: the
+# reason their text and pictures are counted under. Anything else that holds text is
+# unknown_part_text.
+_PART_REASONS = {
+    "comments": "comments", "glossaryDocument": "glossary_building_blocks",
+    "diagramData": "smartart_text", "diagramDrawing": "smartart_drawing_copy",
+    "diagramLayout": "smartart_definitions", "diagramQuickStyle": "smartart_definitions",
+    "diagramColors": "smartart_definitions", "chart": "chart_text", "chartUserShapes": "chart_text",
+}
+_IGNORED_BLOCK = {W + t for t in (
+    "pPr", "sectPr", "tcPr", "tblPr", "tblGrid", "trPr", "tblPrEx", "proofErr", "bookmarkStart",
+    "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "permStart", "permEnd",
+    "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
+    "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart", "customXmlDelRangeEnd",
+    "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd", "customXmlMoveToRangeStart",
+    "customXmlMoveToRangeEnd", "customXmlPr", "sdtPr", "sdtEndPr")}
+_IGNORED_INLINE = _IGNORED_BLOCK | {W + "rPr"}
 _IGNORED_RUN = {W + t for t in (
-    "rPr", "lastRenderedPageBreak", "delText", "annotationRef", "footnoteRef", "endnoteRef",
-    "softHyphen", "separator", "continuationSeparator")}
+    "rPr", "lastRenderedPageBreak", "annotationRef", "footnoteRef", "endnoteRef",
+    "softHyphen", "separator", "continuationSeparator", "pgNum", "dayShort", "monthShort",
+    "yearShort", "dayLong", "monthLong", "yearLong")}
 
 
 class Refused(Exception):
     """A refused input. The message names files, parts and line numbers, never document text."""
 
 
+class _Bound(Exception):
+    """A part over one of the parse bounds; becomes a Refused naming the part."""
+
+
 def on(el: ET.Element | None) -> bool:
     """A toggle property (w:b, w:caps, w:vanish): present and not switched off."""
     return el is not None and el.get(W + "val", "true") not in ("0", "false", "off")
-
-
-def _roman(n: int) -> str:
-    out = ""
-    for value, sym in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
-                       (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
-        while n >= value:
-            out, n = out + sym, n - value
-    return out
-
-
-def format_number(n: int, fmt: str) -> str:
-    """The number as Word prints it in a list label of this format."""
-    if fmt in ("lowerLetter", "upperLetter"):
-        s = chr(ord("a") + (n - 1) % 26) * ((n - 1) // 26 + 1)
-        return s if fmt == "lowerLetter" else s.upper()
-    if fmt in ("lowerRoman", "upperRoman"):
-        return _roman(n) if fmt == "lowerRoman" else _roman(n).upper()
-    if fmt in ("hebrew1", "hebrew2"):  # alphabetic numerals; 15 and 16 are written tet-vav, tet-zayin
-        hundreds, rest = divmod(n, 100)
-        out = _HEB_HUNDREDS[hundreds - 1] if 1 <= hundreds <= 4 else ""
-        if rest in (15, 16):
-            return out + ("טו" if rest == 15 else "טז")
-        tens, units = divmod(rest, 10)
-        return out + (_HEB_TENS[tens - 1] if tens else "") + (_HEB_UNITS[units - 1] if units else "")
-    if fmt == "decimalZero":
-        return f"{n:02d}"
-    if fmt in ("bullet", "none"):
-        return ""
-    return str(n)  # decimal, and an unknown format (counted by the caller)
 
 
 def mostly_upper(text: str) -> bool:
@@ -107,15 +141,118 @@ def _int(el: ET.Element | None, default: int | None = None) -> int | None:
         return default
 
 
+def kind_of(tag: str) -> str:
+    """An element kind for a report: prefix:local for a known namespace, else 'other'."""
+    ns, _, local = tag.rpartition("}")
+    prefix = _PREFIXES.get(ns + "}") if ns else None
+    if prefix is None or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,39}", local):
+        return "other"
+    return f"{prefix}:{local}"
+
+
+def _units(el: ET.Element) -> Iterator[tuple[ET.Element, str]]:
+    """The census units under el (el included): text elements and pictures."""
+    for x in el.iter():
+        if x.tag in PICTURES:
+            yield x, "picture"
+        elif x.tag == W + "altChunk" or (x.tag == V + "textpath" and (x.get("string") or "").strip()) or isinstance(x.tag, str) and x.tag not in NOT_TEXT and x.text and x.text.strip():
+            yield x, "text"
+
+
+class Census:
+    """Fate of every unit, by identity: carried, or one named reason. Assigning a second fate
+    to a unit is a bookkeeping error and shows as unbalanced."""
+
+    def __init__(self) -> None:
+        self.fate: dict[int, str] = {}
+        self.double: Counter[str] = Counter()
+        self.images_dropped: Counter[str] = Counter()
+
+    def mark(self, el: ET.Element, reason: str) -> None:
+        for unit, kind in _units(el):
+            self.set(unit, kind, reason)
+
+    def set(self, unit: ET.Element, kind: str, reason: str) -> None:
+        key = id(unit)
+        if key in self.fate:
+            if self.fate[key] != reason or reason == CARRIED:
+                self.double[kind_of(unit.tag)] += 1
+            return
+        self.fate[key] = reason
+        if kind == "picture" and reason != CARRIED:
+            self.images_dropped[reason] += 1
+
+    def result(self, parts: list[tuple[str, ET.Element]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        unaccounted: Counter[str] = Counter()
+        for kind in ("text", "picture"):
+            total, carried = 0, 0
+            counted: Counter[str] = Counter()
+            for _, root in parts:
+                for unit, k in _units(root):
+                    if k != kind:
+                        continue
+                    total += 1
+                    reason = self.fate.get(id(unit))
+                    if reason is None:
+                        unaccounted[f"{kind}: {kind_of(unit.tag)}"] += 1
+                    elif reason == CARRIED:
+                        carried += 1
+                    else:
+                        counted[reason] += 1
+            out[kind] = {"total": total, "carried": carried, "counted": dict(sorted(counted.items()))}
+        flagged: Counter[str] = Counter()
+        for kind in ("text", "picture"):
+            for reason, n in out[kind]["counted"].items():
+                if reason in FLAGGED_REASONS:
+                    flagged[reason] += n
+        balanced = not unaccounted and not self.double and all(
+            v["total"] == v["carried"] + sum(v["counted"].values()) for v in (out["text"], out["picture"]))
+        out.update({"balanced": balanced, "unaccounted": dict(sorted(unaccounted.items())),
+                    "counted_twice": dict(sorted(self.double.items())), "flagged": dict(sorted(flagged.items()))})
+        return out
+
+
 class _Acc:
     """What one paragraph's inline content collects."""
 
-    def __init__(self, fields: list[dict[str, str]]) -> None:
-        self.runs: list[tuple[str, dict[str, Any]]] = []
+    def __init__(self, fields: list[dict[str, Any]], pstyle: str | None, tstyle: str | None) -> None:
+        self.runs: list[tuple[str, dict[str, Any], ET.Element | None]] = []
         self.images: list[str | None] = []
+        self.pics: list[ET.Element] = []
         self.notes: list[tuple[str, str]] = []
         self.fields = fields  # complex fields may span paragraphs
         self.toc_end = False
+        self.pstyle, self.tstyle = pstyle, tstyle
+
+
+def _parse(data: bytes, where: str, budget: dict[str, int]) -> ET.Element:
+    """Parse one XML part within the bounds; a document type declaration or an entity is
+    refused before any tree is built."""
+    def doctype(*_: Any) -> None:
+        raise Refused(f"{where} holds a document type declaration")
+
+    depth = [0]
+
+    def start(*_: Any) -> None:
+        depth[0] += 1
+        budget["elements"] += 1
+        if depth[0] > MAX_DEPTH or budget["elements"] > MAX_ELEMENTS:
+            raise _Bound(where)
+
+    def end(*_: Any) -> None:
+        depth[0] -= 1
+
+    scan = expat.ParserCreate()
+    scan.StartDoctypeDeclHandler = doctype
+    scan.EntityDeclHandler = doctype
+    scan.StartElementHandler = start
+    scan.EndElementHandler = end
+    try:
+        scan.Parse(data, True)
+        return ET.fromstring(data)
+    except (expat.ExpatError, ET.ParseError) as exc:
+        raise Refused(f"{where} is not well-formed XML") from exc
 
 
 class Reader:
@@ -131,50 +268,82 @@ class Reader:
         self.zip = zipfile.ZipFile(path)
         if len(self.zip.infolist()) > MAX_PARTS:
             raise Refused(f"{self.name}: more than {MAX_PARTS} parts in the package")
+        self.trees: dict[str, ET.Element | None] = {}
+        self.budget = {"bytes": 0, "elements": 0}
         types = self._part("[Content_Types].xml")
         main = [o for o in (types.iter(CT + "Override") if types is not None else ())
                 if o.get("PartName") == "/word/document.xml"]
         if not main or main[0].get("ContentType") != MAIN_TYPE:
             raise Refused(f"{self.name}: not a .docx package (no Word document part; a macro "
                           "document or a template is refused)")
+        self.census = Census()
         self.dropped: Counter[str] = Counter()
         self.tracked: Counter[str] = Counter()
         self.read: Counter[str] = Counter()
         self.unknown: Counter[str] = Counter()
-        self.unknown_formats: Counter[str] = Counter()
         self.images: Counter[str] = Counter()
-        self.styles, self.default_size = self._styles()
-        self.abstract, self.nums = self._numbering()
-        self.counters: dict[str, dict[int, int]] = {}
-        self.applied: set[str] = set()
+        self.links = self._relationships("word/document.xml")
+        self.styles, self.default_size, self.default_vanish = self._styles()
+        self.numbering = Numbering(self._part(self._linked("numbering", "word/numbering.xml")), self.styles)
         self.in_toc = False
-        self.notes = {"footnote": self._notes("word/footnotes.xml", "footnote"),
-                      "endnote": self._notes("word/endnotes.xml", "endnote")}
+        self.notes = {"footnote": self._notes(self._linked("footnotes", "word/footnotes.xml"), "footnote"),
+                      "endnote": self._notes(self._linked("endnotes", "word/endnotes.xml"), "endnote")}
         self.note_numbers: dict[tuple[str, str], int] = {}
+        self.all_fields: list[dict[str, Any]] = []
+        self.orphans: set[int] = set()
+        self.orphan_open = False
 
     # ---- package parts
-    def _part(self, name: str) -> ET.Element | None:
+    def _part(self, name: str | None) -> ET.Element | None:
+        """A parsed part, parsed once (the census needs the same element objects)."""
+        if name is None:
+            return None
+        if name in self.trees:
+            return self.trees[name]
         try:
             info = self.zip.getinfo(name)
         except KeyError:
+            self.trees[name] = None
             return None
         if info.file_size > MAX_PART_BYTES:
             raise Refused(f"{self.name}: part {name} is over the size cap ({MAX_PART_BYTES} bytes)")
-        data = self.zip.read(name)
-        if b"<!DOCTYPE" in data[:4096].upper():
-            raise Refused(f"{self.name}: part {name} holds a document type declaration")
+        self.budget["bytes"] += info.file_size
+        if self.budget["bytes"] > MAX_XML_BYTES:
+            raise Refused(f"{self.name}: the XML parts are over the size cap ({MAX_XML_BYTES} bytes)")
         try:
-            return ET.fromstring(data)
-        except ET.ParseError as exc:
-            raise Refused(f"{self.name}: part {name} is not well-formed XML") from exc
+            root = _parse(self.zip.read(name), f"{self.name}: part {name}", self.budget)
+        except _Bound as exc:
+            raise Refused(f"{self.name}: part {name} is nested deeper than {MAX_DEPTH} elements or the "
+                          f"package holds more than {MAX_ELEMENTS} elements") from exc
+        self.trees[name] = root
+        return root
 
-    def _styles(self) -> tuple[dict[str, dict[str, Any]], int]:
+    def _relationships(self, source: str) -> list[tuple[str, str]]:
+        """(relationship type's last word, target part name) of one part, in file order."""
+        folder, base = posixpath.split(source)
+        rels = self._part(posixpath.join(folder, "_rels", base + ".rels"))
+        out = []
+        for rel in rels.findall(RELS + "Relationship") if rels is not None else ():
+            target = rel.get("Target") or ""
+            if rel.get("TargetMode") == "External" or not target:
+                continue
+            path = posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join(folder, target))
+            if path.startswith(("..", "/")):
+                continue
+            out.append(((rel.get("Type") or "").rsplit("/", 1)[-1], path))
+        return out
+
+    def _linked(self, kind: str, fallback: str) -> str:
+        return next((t for k, t in self.links if k == kind), fallback)
+
+    def _styles(self) -> tuple[dict[str, dict[str, Any]], int, bool]:
         root, default = self._part("word/styles.xml"), 22
         out: dict[str, dict[str, Any]] = {}
         if root is None:
-            return out, default
+            return out, default, False
         size = root.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}sz")
         default = _int(size, 22) or 22
+        default_vanish = on(root.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}vanish"))
         for s in root.findall(W + "style"):
             ppr, rpr = s.find(W + "pPr"), s.find(W + "rPr")
 
@@ -182,17 +351,19 @@ class Reader:
                 return parent.find(W + tag) if parent is not None else None
 
             name, based = s.find(W + "name"), s.find(W + "basedOn")
-            bold, caps = get(rpr, "b"), get(rpr, "caps")
+            bold, caps, vanish = get(rpr, "b"), get(rpr, "caps"), get(rpr, "vanish")
             out[s.get(W + "styleId") or ""] = {
+                "type": s.get(W + "type") or "paragraph",
                 "name": name.get(W + "val", "") if name is not None else "",
                 "based": based.get(W + "val") if based is not None else None,
                 "outline": _int(get(ppr, "outlineLvl")),
-                "num": self._numpr(get(ppr, "numPr")),
+                "num": _numpr(get(ppr, "numPr")),
                 "bold": on(bold) if bold is not None else None,
                 "sz": _int(get(rpr, "sz")),
                 "caps": on(caps) if caps is not None else None,
+                "vanish": on(vanish) if vanish is not None else None,
             }
-        return out, default
+        return out, default, default_vanish
 
     def style_get(self, sid: str | None, key: str) -> Any:
         """A style property through the basedOn chain."""
@@ -204,6 +375,20 @@ class Reader:
                 return value
             sid = self.styles[sid]["based"]
         return None
+
+    def hidden(self, rpr: ET.Element | None, acc: _Acc) -> bool:
+        """w:vanish is a toggle property (ECMA-376 Part 1, 17.7.3): direct formatting sets it
+        absolutely; otherwise each style level (table, paragraph, character), resolved through
+        its basedOn chain, that turns it on toggles the document default."""
+        direct = rpr.find(W + "vanish") if rpr is not None else None
+        if direct is not None:
+            return on(direct)
+        rstyle = rpr.find(W + "rStyle") if rpr is not None else None
+        value = self.default_vanish
+        for sid in (acc.tstyle, acc.pstyle, rstyle.get(W + "val") if rstyle is not None else None):
+            if self.style_get(sid, "vanish"):
+                value = not value
+        return value
 
     def heading_level(self, sid: str | None) -> tuple[int | None, str | None]:
         """Level of a built-in heading in the basedOn chain, matched by the language-independent
@@ -220,75 +405,6 @@ class Reader:
             sid = self.styles[sid]["based"]
         return None, None
 
-    @staticmethod
-    def _numpr(el: ET.Element | None) -> tuple[str, int] | None:
-        if el is None:
-            return None
-        nid = el.find(W + "numId")
-        if nid is None:
-            return None
-        return nid.get(W + "val", "0"), _int(el.find(W + "ilvl"), 0) or 0
-
-    def _numbering(self) -> tuple[dict[str, dict[int, dict[str, Any]]], dict[str, dict[str, Any]]]:
-        root = self._part("word/numbering.xml")
-        abstract: dict[str, dict[int, dict[str, Any]]] = {}
-        nums: dict[str, dict[str, Any]] = {}
-        if root is None:
-            return abstract, nums
-        for a in root.findall(W + "abstractNum"):
-            levels = {}
-            for lvl in a.findall(W + "lvl"):
-
-                def val(tag: str, default: str, lvl: ET.Element = lvl) -> str:
-                    el = lvl.find(W + tag)
-                    return el.get(W + "val", default) if el is not None else default
-
-                start = val("start", "1")
-                levels[int(lvl.get(W + "ilvl", "0"))] = {
-                    "fmt": val("numFmt", "decimal"), "text": val("lvlText", ""),
-                    "start": int(start) if start.lstrip("-").isdigit() else 1}
-            abstract[a.get(W + "abstractNumId") or ""] = levels
-        for n in root.findall(W + "num"):
-            aid = n.find(W + "abstractNumId")
-            overrides = {}
-            for o in n.findall(W + "lvlOverride"):
-                so = o.find(W + "startOverride")
-                if so is not None and (override := _int(so)) is not None:
-                    overrides[int(o.get(W + "ilvl", "0"))] = override
-            nums[n.get(W + "numId") or ""] = {
-                "aid": aid.get(W + "val") if aid is not None else None, "overrides": overrides}
-        return abstract, nums
-
-    def num_label(self, nid: str, ilvl: int) -> tuple[str | None, str | None]:
-        """The label Word prints. Lists sharing one abstract definition continue each other
-        unless the instance carries a start override, applied once, at first use."""
-        num = self.nums.get(nid)
-        if not num or num["aid"] not in self.abstract:
-            return None, None
-        levels = self.abstract[num["aid"]]
-        lvl = levels.get(ilvl) or {"fmt": "decimal", "text": f"%{ilvl + 1}.", "start": 1}
-        state = self.counters.setdefault(num["aid"], {})
-        if nid not in self.applied:
-            self.applied.add(nid)
-            for k, v in num["overrides"].items():
-                state[k] = v - 1
-                for deeper in [d for d in state if d > k]:
-                    del state[deeper]
-        state[ilvl] = state.get(ilvl, lvl["start"] - 1) + 1
-        for deeper in [d for d in state if d > ilvl]:
-            del state[deeper]
-        if lvl["fmt"] == "bullet":
-            return "", "bullet"
-        if lvl["fmt"] not in NUM_FORMATS:
-            self.unknown_formats[lvl["fmt"]] += 1
-
-        def rep(m: re.Match[str]) -> str:
-            k = int(m.group(1)) - 1
-            other = levels.get(k, {"fmt": "decimal", "start": 1})
-            return format_number(state.get(k, other["start"]), other["fmt"])
-
-        return re.sub(r"%(\d)", rep, lvl["text"]).strip(), lvl["fmt"]
-
     def _notes(self, name: str, kind: str) -> dict[str, ET.Element]:
         root = self._part(name)
         out = {}
@@ -296,6 +412,12 @@ class Reader:
             if note.get(W + "type") in (None, "normal"):
                 out[note.get(W + "id") or ""] = note
         return out
+
+    def _unknown(self, el: ET.Element) -> None:
+        """An element the reader does not know: counted by kind; its text and pictures are
+        counted as not carried and flag the document."""
+        self.unknown[kind_of(el.tag)] += 1
+        self.census.mark(el, "unknown_element_text")
 
     # ---- inline content
     def inline(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element]) -> None:
@@ -309,8 +431,10 @@ class Reader:
             elif tag == W + "del":
                 self.tracked["deletions"] += 1
                 self.dropped["deleted_runs"] += len(ch.findall(".//" + W + "r"))
+                self.census.mark(ch, "deleted_text")
             elif tag == W + "moveFrom":
                 self.dropped["moved_from_runs"] += len(ch.findall(".//" + W + "r"))
+                self.census.mark(ch, "moved_from_text")
             elif tag in (W + "hyperlink", W + "smartTag", W + "fldSimple", W + "customXml",
                          W + "dir", W + "bdo"):
                 self.inline(ch, acc, boxes)
@@ -318,8 +442,11 @@ class Reader:
                 self.content_control(ch, lambda c: self.inline(c, acc, boxes))
             elif tag == MC + "AlternateContent":
                 self.alternate(ch, lambda c: self.inline(c, acc, boxes))
+            elif tag in (M + "oMath", M + "oMathPara"):
+                self.read["math"] += 1
+                self.census.mark(ch, "math_text")
             elif tag not in _IGNORED_INLINE:
-                self.unknown[tag.rsplit("}", 1)[-1]] += 1
+                self._unknown(ch)
 
     def content_control(self, sdt: ET.Element, descend: Callable[[ET.Element], None]) -> None:
         content = sdt.find(W + "sdtContent")
@@ -327,14 +454,17 @@ class Reader:
             return
         if sdt.find(f"{W}sdtPr/{W}showingPlcHdr") is not None:
             self.dropped["placeholder_text"] += 1  # the control still shows its prompt
+            self.census.mark(content, "placeholder_text")
             return
         descend(content)
 
     def alternate(self, el: ET.Element, descend: Callable[[ET.Element], None]) -> None:
+        """mc:Choice is read; mc:Fallback is a copy of it for older readers, counted."""
         choice, fallback = el.find(MC + "Choice"), el.find(MC + "Fallback")
         if choice is not None:
             if fallback is not None:
                 self.dropped["fallback_copies"] += 1
+                self.census.mark(fallback, "fallback_copies")
             descend(choice)
         elif fallback is not None:
             descend(fallback)
@@ -345,104 +475,160 @@ class Reader:
         def get(tag: str) -> ET.Element | None:
             return rpr.find(W + tag) if rpr is not None else None
 
-        if on(get("vanish")):
+        if self.hidden(rpr, acc):
             self.dropped["hidden_runs"] += 1
+            self.census.mark(r, "hidden_text")
             return
         under = get("u")
         fmt = {"b": on(get("b")) if get("b") is not None else None, "sz": _int(get("sz")),
                "caps": on(get("caps")) if get("caps") is not None else None,
                "u": under is not None and under.get(W + "val") != "none"}
-        for ch in r:
+        self._run_content(r, acc, boxes, fmt)
+
+    def _run_content(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element], fmt: dict[str, Any]) -> None:
+        for ch in el:
             tag = ch.tag
-            if tag == W + "fldChar":
+            if tag == W + "fldChar" and id(ch) in self.orphans:
+                # a field that never ends is no field (ECMA-376 17.16.18): what follows is text;
+                # its instruction is counted as unterminated_field_text
+                self.orphan_open = ch.get(W + "fldCharType") == "begin"
+                self.dropped["unterminated_fields"] += self.orphan_open
+            elif tag == W + "fldChar":
+                self.orphan_open = False
                 kind = ch.get(W + "fldCharType")
                 if kind == "begin":
-                    acc.fields.append({"instr": "", "phase": "instr"})
+                    acc.fields.append({"instr": "", "phase": "instr", "skipped": [], "open": True})
+                    self.all_fields.append(acc.fields[-1])
                 elif kind == "separate" and acc.fields:
-                    acc.fields[-1]["phase"] = "result"
-                    if acc.fields[-1]["instr"].strip().upper().startswith("TOC"):
+                    field = acc.fields[-1]
+                    field["phase"] = "result"
+                    self._codes(field)
+                    if field["instr"].strip().upper().startswith("TOC"):
                         self.in_toc = True
-                elif kind == "end" and acc.fields and acc.fields.pop()["instr"].strip().upper().startswith("TOC"):
-                    self.in_toc, acc.toc_end = False, True
-            elif tag == W + "instrText":
+                elif kind == "end" and acc.fields:
+                    closed = acc.fields.pop()
+                    closed["open"] = False
+                    self._codes(closed)
+                    if closed["instr"].strip().upper().startswith("TOC"):
+                        self.in_toc, acc.toc_end = False, True
+            elif tag in (W + "instrText", W + "delInstrText"):
                 self.dropped["field_codes"] += 1
+                self.census.mark(ch, "unterminated_field_text" if self.orphan_open else "field_codes")
                 if acc.fields:
                     acc.fields[-1]["instr"] += ch.text or ""
             elif acc.fields and acc.fields[-1]["phase"] == "instr":
-                continue
+                acc.fields[-1]["skipped"].append(ch)  # field code; unterminated if no end follows
             elif tag == W + "t":
-                acc.runs.append((ch.text or "", fmt))
+                acc.runs.append((ch.text or "", fmt, ch))
+            elif tag == W + "delText":
+                self.census.mark(ch, "deleted_text")
             elif tag in (W + "tab", W + "ptab"):
-                acc.runs.append(("\t", fmt))
+                acc.runs.append(("\t", fmt, None))
             elif tag in (W + "br", W + "cr"):
                 if ch.get(W + "type") in (None, "textWrapping"):
-                    acc.runs.append(("\n", fmt))
+                    acc.runs.append(("\n", fmt, None))
             elif tag == W + "noBreakHyphen":
-                acc.runs.append(("-", fmt))
+                acc.runs.append(("-", fmt, None))
             elif tag == W + "sym":
                 self.dropped["symbol_characters"] += 1  # a font symbol, no Unicode text
             elif tag in (W + "drawing", W + "pict", W + "object"):
                 self.graphic(ch, acc, boxes)
             elif tag == MC + "AlternateContent":
-                self.alternate(ch, lambda c: self._graphics(c, acc, boxes))
+                self.alternate(ch, lambda c: self._run_content(c, acc, boxes, fmt))
             elif tag in (W + "footnoteReference", W + "endnoteReference"):
                 kind = "footnote" if tag == W + "footnoteReference" else "endnote"
                 acc.notes.append((kind, ch.get(W + "id") or ""))
             elif tag == W + "commentReference":
                 self.read["comment_references"] += 1
             elif tag not in _IGNORED_RUN:
-                self.unknown[tag.rsplit("}", 1)[-1]] += 1
+                self._unknown(ch)
 
-    def _graphics(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element]) -> None:
-        for child in el:
-            self.graphic(child, acc, boxes)
+    def _codes(self, field: dict[str, Any]) -> None:
+        for skipped in field["skipped"]:
+            self.census.mark(skipped, "field_codes")
+        field["skipped"] = []
 
     def graphic(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element]) -> None:
-        found = list(el.iter(W + "txbxContent"))
-        if found:
-            self.read["text_boxes"] += 1
-            boxes.append(found[0])  # one copy: Choice and Fallback are resolved by alternate()
-            return
-        is_picture = any(True for _ in el.iter(PIC + "pic")) or any(True for _ in el.iter(V + "imagedata"))
-        if not is_picture and el.tag != W + "object":
-            return
-        alt = None
+        """Every text box (each box of a group, in XML order) and every picture of a drawing.
+        A picture's alternative text is the drawing's when it holds one picture, else the
+        picture's own."""
+        pictures: list[ET.Element] = []
+
+        def scan(node: ET.Element) -> None:
+            for ch in node:
+                if ch.tag == W + "txbxContent":
+                    self.read["text_boxes"] += 1
+                    boxes.append(ch)
+                elif ch.tag == MC + "AlternateContent":
+                    self.alternate(ch, scan)
+                elif ch.tag in PICTURES:
+                    pictures.append(ch)
+                elif ch.tag == V + "textpath" and (ch.get("string") or "").strip():
+                    self.read["wordart"] += 1
+                    self.census.mark(ch, "wordart_text")
+                elif ch.tag not in NOT_TEXT and ch.text and ch.text.strip():
+                    self._unknown(ch)
+                else:
+                    scan(ch)
+
+        scan(el)
+        doc_alt = None
         for doc_pr in el.iter(WP + "docPr"):
-            alt = (doc_pr.get("descr") or doc_pr.get("title") or "").strip() or None
-        if alt is None:
-            for shape in el.iter(V + "shape"):
-                alt = (shape.get("alt") or "").strip() or alt
-        acc.images.append(alt)
+            doc_alt = (doc_pr.get("descr") or doc_pr.get("title") or "").strip() or None
+        if not pictures and el.tag == W + "object":
+            acc.images.append(None)  # an embedded object with no preview picture
+            return
+        for pic in pictures:
+            if pic.tag == V + "imagedata":
+                alt = None
+                for shape in el.iter(V + "shape"):
+                    if any(x is pic for x in shape.iter(V + "imagedata")):
+                        alt = (shape.get("alt") or "").strip() or None
+            elif len(pictures) == 1 and doc_alt:
+                alt = doc_alt
+            else:
+                c_nv = pic.find(f"{PIC}nvPicPr/{PIC}cNvPr")
+                alt = ((c_nv.get("descr") or c_nv.get("title") or "").strip() or None) if c_nv is not None else None
+            acc.images.append(alt)
+            acc.pics.append(pic)
 
     # ---- block content
-    def paragraph(self, p: ET.Element, ctx: dict[str, Any], carry: _Acc | None) -> tuple[list[dict[str, Any]], _Acc | None]:
+    def paragraph(self, p: ET.Element, ctx: dict[str, Any],
+                  carry: tuple[_Acc, ET.Element] | None) -> tuple[list[dict[str, Any]], tuple[_Acc, ET.Element] | None]:
         """Lines for one paragraph. A paragraph whose mark is a pending deletion joins the next
         one (the accepted state): its content is returned as the carry."""
         ppr = p.find(W + "pPr")
-
-        def get(tag: str) -> ET.Element | None:
-            return ppr.find(W + tag) if ppr is not None else None
-
-        style_el = get("pStyle")
+        style_el = ppr.find(W + "pStyle") if ppr is not None else None
         sid = style_el.get(W + "val") if style_el is not None else None
-        acc = _Acc(ctx.setdefault("fields", []))
+        acc = _Acc(ctx.setdefault("fields", []), sid, ctx.get("tstyle"))
         boxes: list[ET.Element] = []
         was_toc = self.in_toc
         self.inline(p, acc, boxes)
         if carry is not None:
-            acc.runs[:0], acc.images[:0], acc.notes[:0] = carry.runs, carry.images, carry.notes
+            prev = carry[0]
+            acc.runs[:0], acc.images[:0], acc.notes[:0], acc.pics[:0] = prev.runs, prev.images, prev.notes, prev.pics
         mark = ppr.find(W + "rPr") if ppr is not None else None
         if mark is not None and mark.find(W + "ins") is not None:
             self.tracked["inserted_paragraphs"] += 1
         if mark is not None and mark.find(W + "del") is not None:
             self.tracked["deleted_paragraph_marks"] += 1
-            return self._boxes(boxes, ctx), acc
-        text = "".join(t for t, _ in acc.runs)
+            return self._boxes(boxes, ctx), (acc, p)
+        return self._build(p, acc, boxes, ctx, was_toc), None
+
+    def _build(self, p: ET.Element, acc: _Acc, boxes: list[ET.Element], ctx: dict[str, Any],
+               was_toc: bool) -> list[dict[str, Any]]:
+        ppr = p.find(W + "pPr")
+
+        def get(tag: str) -> ET.Element | None:
+            return ppr.find(W + tag) if ppr is not None else None
+
+        sid = acc.pstyle
+        text = "".join(t for t, _, _ in acc.runs)
         # header and footer lines keep their tabs: a tab separates the fields of a running head
         blanks = r"[ \xa0]+" if ctx.get("where") in ("header", "footer") else r"[ \t\xa0]+"
         text = re.sub(blanks, " ", text).strip()
         text = re.sub(r" ?\n ?", "\n", text)
-        lit = [(t, f) for t, f in acc.runs if t.strip()]
+        lit = [(t, f) for t, f, _ in acc.runs if t.strip()]
         sbold, ssize, scaps = (self.style_get(sid, k) for k in ("bold", "sz", "caps"))
 
         def eff(f: dict[str, Any], key: str, style_value: Any) -> Any:
@@ -454,18 +640,23 @@ class Reader:
             outline = self.style_get(sid, "outline")
         if outline is not None and outline > 8:
             outline = None
-        numpr = self._numpr(get("numPr")) or self.style_get(sid, "num")
-        label = fmt = None
-        if numpr and numpr[0] != "0" and (text or acc.images):
-            label, fmt = self.num_label(numpr[0], numpr[1])
+        own = _numpr(get("numPr"))
+        styled = self._style_numpr(sid)
+        label = fmt = unrendered = None
+        num_level = None
+        toc = was_toc or self.in_toc or acc.toc_end
+        if not toc:
+            item = self.numbering.item(own, styled, sid, empty=not (text or acc.images))
+            if item is not None:
+                label, fmt, unrendered, num_level = item.label, item.fmt, item.unrendered, item.level
         bidi = get("bidi")
         jc = get("jc")
-        line: dict[str, Any] | None = {
+        built: dict[str, Any] = {
             "kind": "p", "where": ctx.get("where", "body"), "text": text,
             "style": sid, "style_name": self.styles.get(sid or "", {}).get("name") if sid else None,
             "heading_level": level, "heading_signal": signal, "outline": outline,
-            "num_label": label, "num_fmt": fmt, "num_level": numpr[1] if label is not None and numpr else None,
-            "num_from_style": get("numPr") is None and numpr is not None,
+            "num_label": label, "num_fmt": fmt, "num_level": num_level, "num_unrendered": unrendered,
+            "num_from_style": (own is None or own[0] is None) and num_level is not None,
             "bold": bool(lit) and all(bool(eff(f, "b", sbold)) for _, f in lit),
             "size": max([eff(f, "sz", ssize) or self.default_size for _, f in lit], default=self.default_size),
             "caps": bool(lit) and (all(bool(eff(f, "caps", scaps)) for _, f in lit) or mostly_upper(text)),
@@ -473,21 +664,42 @@ class Reader:
             "center": jc is not None and jc.get(W + "val") == "center",
             "rtl": on(bidi) if bidi is not None else False,
             "images": acc.images, "notes": [],
+            "_els": [e for _, _, e in acc.runs if e is not None], "_pics": acc.pics,
+            "_pieces": [(t, e) for t, _, e in acc.runs],
         }
-        if was_toc or self.in_toc or acc.toc_end:
+        line: dict[str, Any] | None = built
+        if toc:
             self.dropped["toc_cached_paragraphs"] += 1
+            self._drop(built, "toc_cached_text")
             line = None
         elif not text and not acc.images:
             self.dropped["empty_paragraphs"] += 1
             line = None
         out = [line] if line else []
         out += self._note_lines(acc.notes, line, ctx)
-        return out + self._boxes(boxes, ctx), None
+        return out + self._boxes(boxes, ctx)
+
+    def _style_numpr(self, sid: str | None) -> tuple[str | None, int | None] | None:
+        """The numbering a paragraph style gives, through its basedOn chain."""
+        seen: set[str] = set()
+        while sid and sid in self.styles and sid not in seen:
+            seen.add(sid)
+            num = self.styles[sid]["num"]
+            if num is not None and num[0] is not None:
+                return num  # type: ignore[no-any-return]
+            sid = self.styles[sid]["based"]
+        return None
+
+    def _drop(self, line: dict[str, Any], reason: str) -> None:
+        for el in line.get("_els", ()):
+            self.census.set(el, "text", reason)
+        for pic in line.get("_pics", ()):
+            self.census.set(pic, "picture", reason)
 
     def _boxes(self, boxes: list[ET.Element], ctx: dict[str, Any]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for box in boxes:
-            out += self.container(box, dict(ctx, where="textbox"))
+            out += self.container(box, dict(ctx, where="textbox", tstyle=None))
         return out
 
     def _note_lines(self, refs: list[tuple[str, str]], owner: dict[str, Any] | None,
@@ -509,12 +721,16 @@ class Reader:
 
     def container(self, el: ET.Element, ctx: dict[str, Any]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        carry: _Acc | None = None
+        carry: tuple[_Acc, ET.Element] | None = None
         for ch in el:
             if ch.tag == W + "p":
                 lines, carry = self.paragraph(ch, ctx, carry)
                 out.extend(lines)
-            elif ch.tag == W + "tbl":
+                continue
+            if ch.tag == W + "tbl":
+                if carry is not None:  # a deleted paragraph mark before a table: its text stays
+                    out.extend(self._build(carry[1], carry[0], [], ctx, False))
+                    carry = None
                 out.extend(self.table(ch, ctx))
             elif ch.tag == W + "sdt":
                 self.content_control(ch, lambda c: out.extend(self.container(c, ctx)))
@@ -522,36 +738,92 @@ class Reader:
                 self.alternate(ch, lambda c: out.extend(self.container(c, ctx)))
             elif ch.tag in (W + "ins", W + "moveTo", W + "customXml"):
                 out.extend(self.container(ch, ctx))
+            elif ch.tag == W + "del":
+                self.census.mark(ch, "deleted_text")
+            elif ch.tag == W + "moveFrom":
+                self.census.mark(ch, "moved_from_text")
+            elif ch.tag == W + "altChunk":
+                self.read["imported_chunks"] += 1
+                self.census.mark(ch, "imported_chunks")
+            elif ch.tag in (M + "oMathPara", M + "oMath"):
+                self.read["math"] += 1
+                self.census.mark(ch, "math_text")
+            elif ch.tag not in _IGNORED_BLOCK:
+                self._unknown(ch)
+        if carry is not None:  # the story's last paragraph mark cannot join a next paragraph
+            out.extend(self._build(carry[1], carry[0], [], ctx, False))
         return out
+
+    def _rows(self, el: ET.Element) -> Iterator[ET.Element]:
+        """Table rows, through content controls and custom XML around them."""
+        yield from self._wrapped(el, W + "tr", self._rows)
+
+    def _cells(self, el: ET.Element) -> Iterator[ET.Element]:
+        yield from self._wrapped(el, W + "tc", self._cells)
+
+    def _wrapped(self, el: ET.Element, tag: str,
+                 again: Callable[[ET.Element], Iterator[ET.Element]]) -> Iterator[ET.Element]:
+        for ch in el:
+            if ch.tag == tag:
+                yield ch
+            elif ch.tag == W + "sdt":
+                content = ch.find(W + "sdtContent")
+                if content is None:
+                    continue
+                if ch.find(f"{W}sdtPr/{W}showingPlcHdr") is not None:
+                    self.dropped["placeholder_text"] += 1
+                    self.census.mark(content, "placeholder_text")
+                    continue
+                yield from again(content)
+            elif ch.tag == W + "customXml":
+                yield from again(ch)
+            elif ch.tag == MC + "AlternateContent":
+                found: list[ET.Element] = []
+
+                def collect(c: ET.Element, found: list[ET.Element] = found) -> None:
+                    found.extend(again(c))
+
+                self.alternate(ch, collect)
+                yield from found
+            elif ch.tag not in _IGNORED_BLOCK:
+                self._unknown(ch)
 
     def table(self, tbl: ET.Element, ctx: dict[str, Any]) -> list[dict[str, Any]]:
         rows: list[list[dict[str, Any]]] = []
         nested = merged = 0
         after: list[dict[str, Any]] = []
         notes: list[int] = []
-        for tr in tbl.findall(W + "tr"):
+        props = tbl.find(W + "tblPr")
+        tstyle = props.find(W + "tblStyle") if props is not None else None
+        cctx = dict(ctx, where="cell", tstyle=tstyle.get(W + "val") if tstyle is not None else None)
+        els: list[ET.Element] = []
+        pics: list[ET.Element] = []
+        for tr in self._rows(tbl):
             trpr = tr.find(W + "trPr")
             if trpr is not None and trpr.find(W + "del") is not None:
                 self.tracked["deleted_rows"] += 1
                 self.dropped["deleted_rows"] += 1
+                self.census.mark(tr, "deleted_text")
                 continue
             if trpr is not None and trpr.find(W + "ins") is not None:
                 self.tracked["inserted_rows"] += 1
             cells = []
-            for tc in tr.findall(W + "tc"):
+            for tc in self._cells(tr):
                 tcpr = tc.find(W + "tcPr")
                 span = tcpr.find(W + "gridSpan") if tcpr is not None else None
                 vmerge = tcpr.find(W + "vMerge") if tcpr is not None else None
                 merged += span is not None or vmerge is not None
-                inner = self.container(tc, dict(ctx, where="cell"))
+                inner = self.container(tc, cctx)
                 nested += sum(1 for b in inner if b["kind"] == "tbl")
                 own = [b for b in inner if b["where"] == "cell"]
                 notes += [k for b in own for k in b["notes"]]
                 after += [b for b in inner if b["where"] != "cell"]  # notes and text boxes
-                cells.append(_cell(own))
+                cell = _cell(own)
+                els += cell["_els"]
+                pics += cell["_pics"]
+                cells.append(cell)
             if cells:
                 rows.append(cells)
-        props = tbl.find(W + "tblPr")
         borders = props is not None and (props.find(W + "tblBorders") is not None
                                          or props.find(W + "tblStyle") is not None)
         line = {"kind": "tbl", "where": ctx.get("where", "body"), "rows": [[c["text"] for c in r] for r in rows],
@@ -559,7 +831,8 @@ class Reader:
                 "ncols": max((len(r) for r in rows), default=0), "borders": borders,
                 "merged": bool(merged), "nested": nested,
                 "header_bold": bool(rows) and all(c["bold"] for c in rows[0] if c["text"]),
-                "notes": notes, "images": [a for r in rows for c in r for a in c["images"]]}
+                "notes": notes, "images": [a for r in rows for c in r for a in c["images"]],
+                "_els": els, "_pics": pics, "_cells": [[c["_pieces"] for c in r] for r in rows]}
         return [line, *after]
 
     # ---- whole document
@@ -569,13 +842,19 @@ class Reader:
         body = doc.find(W + "body") if doc is not None else None
         if body is None:
             raise Refused(f"{self.name}: not a .docx package (no document body)")
+        for part in ("word/document.xml", self._linked("footnotes", "word/footnotes.xml"),
+                      self._linked("endnotes", "word/endnotes.xml"),
+                      *(t for k, t in self.links if k in ("header", "footer"))):
+            self._find_orphans(self._part(part))
         lines = self._properties() + self._margins(chrome_patterns)
         lines += self.container(body, {"where": "body"})
+        self._close_fields()
         lines = self._drop_leftover_title(lines, {t.lower() for t in junk_titles})
         for kind, notes in self.notes.items():
             self.dropped["unreferenced_" + kind + "s"] += sum(
                 1 for nid in notes if (kind, nid) not in self.note_numbers)
-        comments = self._part("word/comments.xml")
+        self._unreferenced_notes()
+        comments = self._part(self._linked("comments", "word/comments.xml"))
         self.dropped["comments"] += len(comments.findall(W + "comment")) if comments is not None else 0
         for tag in ("rPrChange", "pPrChange", "tblPrChange", "trPrChange", "tcPrChange", "sectPrChange"):
             self.tracked["formatting"] += sum(1 for _ in body.iter(W + tag))
@@ -583,8 +862,16 @@ class Reader:
         if pending and tracked_changes == "refuse":
             raise Refused(f"{self.name}: pending tracked changes (settings: tracked_changes refuse); "
                           "accept or reject them in Word first")
+        for line in lines:
+            for el in line["_els"]:
+                self.census.set(el, "text", CARRIED)
+            for pic in line["_pics"]:
+                self.census.set(pic, "picture", CARRIED)
+        census = self.census.result(self._census_parts())
         for n, line in enumerate(lines, 1):
             line["n"] = n
+            for private in ("_els", "_pics", "_pieces", "_cells"):
+                line.pop(private, None)
         _assign_keys(lines)
         found = secret_lines([_searchable(line) for line in lines])
         if found and not allow_secret_like:
@@ -597,14 +884,81 @@ class Reader:
             for alt in line["images"]:
                 self.images["total"] += 1
                 self.images["with_text" if alt else "without_text"] += 1
+        for reason, n in self.census.images_dropped.items():
+            self.images["not_carried: " + reason] += n
         return {
             "format": LINES_FORMAT,
             "source": {"name": self.name, "sha256": hashlib.sha256(self.raw).hexdigest(), "bytes": len(self.raw)},
             "counts": {"read": _plain(self.read), "dropped": _plain(self.dropped),
                        "tracked_changes": _plain(self.tracked), "images": _plain(self.images),
-                       "unknown_elements": _plain(self.unknown), "unknown_number_formats": _plain(self.unknown_formats)},
+                       "unknown_elements": _plain(self.unknown),
+                       "unrendered_numbering": _plain(self.numbering.unrendered),
+                       "empty_numbered_items": self.numbering.empty_items,
+                       "census": census},
+            "numbering": self.numbering.records,
             "lines": lines,
         }
+
+    def _find_orphans(self, root: ET.Element | None) -> None:
+        """The begin and separate marks of complex fields in one story part that never end."""
+        stack: list[list[ET.Element]] = []
+        for mark in root.iter(W + "fldChar") if root is not None else ():
+            kind = mark.get(W + "fldCharType")
+            if kind == "begin":
+                stack.append([mark])
+            elif kind == "separate" and stack and len(stack[-1]) == 1:
+                stack[-1].append(mark)
+            elif kind == "end" and stack:
+                stack.pop()
+        self.orphans |= {id(mark) for entry in stack for mark in entry}
+
+    def _close_fields(self) -> None:
+        """A complex field with no end swallowed what followed its begin: counted, flagged."""
+        for field in self.all_fields:
+            if field["open"]:
+                self.dropped["unterminated_fields"] += 1
+                for skipped in field["skipped"]:
+                    self.census.mark(skipped, "unterminated_field_text")
+
+    def _unreferenced_notes(self) -> None:
+        for kind in ("footnote", "endnote"):
+            root = self._part(self._linked(kind + "s", f"word/{kind}s.xml"))
+            for note in root.findall(W + kind) if root is not None else ():
+                if (kind, note.get(W + "id") or "") not in self.note_numbers:
+                    self.census.mark(note, "unreferenced_notes")
+
+    def _census_parts(self) -> list[tuple[str, ET.Element]]:
+        """Every XML part but properties and the custom XML data store, with the parts the
+        reader does not walk counted whole under the reason of the relationship that reaches
+        them (followed transitively), else unknown_part_text."""
+        walked = {"word/document.xml", self._linked("footnotes", "word/footnotes.xml"),
+                  self._linked("endnotes", "word/endnotes.xml"), *self.margin_parts}
+        reasons: dict[str, str] = {}
+        queue: list[tuple[str, str, str | None]] = [(k, t, None) for k, t in self.links]
+        seen: set[str] = set()
+        while queue:
+            kind, target, inherited = queue.pop(0)
+            if target in seen or target in walked:
+                continue
+            seen.add(target)
+            reason = inherited or _PART_REASONS.get(kind)
+            if reason is None:
+                continue
+            reasons[target] = reason
+            queue += [(k, t, reason) for k, t in self._relationships(target)]
+        chunks = {t for k, t in self.links if k == "aFChunk"}  # counted by their w:altChunk element
+        parts = []
+        for name in sorted(self.zip.namelist()):
+            if (name.startswith(("docProps/", "customXml/")) or name.endswith(".rels") or name in chunks
+                    or name == "[Content_Types].xml" or not name.endswith(".xml")):
+                continue
+            root = self._part(name)
+            if root is None:
+                continue
+            parts.append((name, root))
+            if name not in walked:
+                self.census.mark(root, reasons.get(name, "unknown_part_text"))
+        return parts
 
     def _drop_leftover_title(self, lines: list[dict[str, Any]], junk: set[str]) -> list[dict[str, Any]]:
         """A Title property left from a template ('Document1', a settings list) or one that
@@ -644,58 +998,119 @@ class Reader:
         return out
 
     def _margins(self, chrome_patterns: Iterable[str]) -> list[dict[str, Any]]:
+        """Running heads, then running feet, each field of a line (split at tabs and breaks)
+        once. A field that is a page number by pattern, or a repeat, is dropped and counted; a
+        text element is carried when any field it is part of is carried."""
         patterns = [re.compile(p, re.IGNORECASE) for p in chrome_patterns]
         out: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
-        names = sorted(self.zip.namelist(), key=lambda n: (not n.startswith("word/header"), n))
-        for name in names:  # running heads first, then running feet
-            m = re.fullmatch(r"word/(header|footer)\d*\.xml", name)
-            root = self._part(name) if m else None
-            if root is None or m is None:
+        parts = sorted({(k, t) for k, t in self.links if k in ("header", "footer")},
+                       key=lambda kt: (kt[0] != "header", kt[1]))
+        self.margin_parts = [t for _, t in parts]
+        for where, name in parts:
+            root = self._part(name)
+            if root is None:
                 continue
-            where = m.group(1)
             for block in self.container(root, {"where": where}):
-                texts = ([block["text"]] if block["kind"] == "p"
-                         else [c for row in block["rows"] for c in row])
                 self.dropped[where + "_images"] += len(block["images"])
-                for text in texts:
-                    for segment in re.split(r"[\t\n]", text):
-                        segment = " ".join(segment.split())
-                        if not segment:
-                            continue
+                for pic in block["_pics"]:
+                    self.census.set(pic, "picture", "header_footer_images")
+                units = [block["_pieces"]] if block["kind"] == "p" else [c for row in block["_cells"] for c in row]
+                for pieces in units:
+                    fates: dict[int, list[str]] = {}
+                    for segment, elements in _segments(pieces):
                         if any(p.fullmatch(segment) for p in patterns):
                             self.dropped["header_footer_pattern"] += 1
+                            fate = "header_footer_pattern"
                         elif (where, segment) in seen:
                             self.dropped["header_footer_repeats"] += 1
+                            fate = "header_footer_repeats"
                         else:
                             seen.add((where, segment))
-                            out.append(_marginal(where, segment, None))
+                            line = _marginal(where, segment, None)
+                            line["_els"] = elements
+                            out.append(line)
                             self.read[where + "_lines"] += 1
+                            fate = CARRIED
+                        for el in elements:
+                            fates.setdefault(id(el), []).append(fate)
+                    for pieces_el in {id(e): e for _, e in pieces if e is not None}.values():
+                        got = fates.get(id(pieces_el), [])
+                        if got and CARRIED not in got:
+                            self.census.set(pieces_el, "text", got[0])
         return out
+
+
+def _segments(pieces: list[tuple[str, ET.Element | None]]) -> list[tuple[str, list[ET.Element]]]:
+    """A running head's fields: split at tabs and line breaks, blanks collapsed; with the text
+    elements each field holds."""
+    out: list[tuple[str, list[ET.Element]]] = []
+    text, els = "", list[ET.Element]()
+
+    def flush() -> None:
+        segment = " ".join(text.split())
+        if segment:
+            out.append((segment, list({id(e): e for e in els}.values())))
+
+    for piece, el in pieces:
+        parts = re.split(r"[\t\n]", piece)
+        for i, part in enumerate(parts):
+            if i:
+                flush()
+                text, els = "", []
+            text += part
+            if el is not None and part.strip():
+                els.append(el)
+    flush()
+    return out
+
+
+def _numpr(el: ET.Element | None) -> tuple[str | None, int | None] | None:
+    """(numId, ilvl) as written; either may be absent."""
+    if el is None:
+        return None
+    nid = el.find(W + "numId")
+    ilvl = _int(el.find(W + "ilvl"))
+    if nid is None and ilvl is None:
+        return None
+    return (nid.get(W + "val", "0") if nid is not None else None), ilvl
 
 
 def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     """One table cell as text: its paragraphs with their list labels; a nested table's cells
     joined with ' ; ' and its rows with ' / '. Images stay apart (render adds the markers)."""
     parts, images, bold = [], [], []
+    els: list[ET.Element] = []
+    pics: list[ET.Element] = []
+    pieces: list[tuple[str, ET.Element | None]] = []
     for b in blocks:
+        els += b["_els"]
+        pics += b["_pics"]
         if b["kind"] == "p":
-            parts.append(((b["num_label"] + " ") if b.get("num_label") else "") + b["text"])
+            label = (b["num_label"] + " ") if b.get("num_label") else ""
+            parts.append(label + b["text"])
+            pieces += [(label, None), *b["_pieces"], (" ", None)]
             images += b["images"]
             if b["text"]:
                 bold.append(b["bold"])
         else:
             parts.append(" / ".join(" ; ".join(row) for row in b["rows"]))
+            for r, row in enumerate(b["_cells"]):
+                for c, cell in enumerate(row):
+                    pieces += [((" / " if r else "") if c == 0 else " ; ", None), *cell]
+            pieces.append((" ", None))
             images += b["images"]
     text = " ".join(x for x in parts if x).replace("\n", " ")
-    return {"text": text, "images": images, "bold": bool(bold) and all(bold)}
+    return {"text": text, "images": images, "bold": bool(bold) and all(bold), "_els": els, "_pics": pics,
+            "_pieces": [(t.replace("\n", " "), e) for t, e in pieces]}
 
 
 def _marginal(where: str, text: str, name: str | None) -> dict[str, Any]:
     return {"kind": "p", "where": where, "text": text, "name": name, "style": None, "style_name": None,
             "heading_level": None, "heading_signal": None, "outline": None, "num_label": None,
-            "num_fmt": None, "num_level": None, "num_from_style": False, "bold": False, "size": 0,
-            "caps": False, "underline": False, "center": False, "rtl": False, "images": [], "notes": []}
+            "num_fmt": None, "num_level": None, "num_unrendered": None, "num_from_style": False,
+            "bold": False, "size": 0, "caps": False, "underline": False, "center": False, "rtl": False,
+            "images": [], "notes": [], "_els": [], "_pics": [], "_pieces": [(text, None)]}
 
 
 def _plain(counter: Counter[str]) -> dict[str, int]:
@@ -710,7 +1125,8 @@ def line_content(line: dict[str, Any]) -> str:
 
 def _assign_keys(lines: list[dict[str, Any]]) -> None:
     """Content keys: an unchanged line keeps its key when lines around it move; the n-th copy of
-    identical content gets a suffix."""
+    identical content gets a suffix (and a roles file is never carried by a suffixed key alone:
+    see unified.keep_roles)."""
     seen: Counter[str] = Counter()
     for line in lines:
         digest = hashlib.sha256(line_content(line).encode("utf-8")).hexdigest()[:12]
@@ -734,5 +1150,8 @@ def extract(path: Path, *, chrome_patterns: Iterable[str] = (), tracked_changes:
         raise Refused(f"{path.name}: over the size cap ({MAX_FILE_BYTES} bytes)")
     try:
         return Reader(path).extract(chrome_patterns, tracked_changes, allow_secret_like, junk_titles)
-    except (zipfile.BadZipFile, KeyError, EOFError, ValueError) as exc:
+    except RecursionError as exc:
+        raise Refused(f"{path.name}: nested deeper than this reader follows") from exc
+    except (zipfile.BadZipFile, KeyError, EOFError, ValueError, UnicodeDecodeError, NotImplementedError,
+            OSError) as exc:
         raise Refused(f"{path.name}: not a .docx package (a damaged or unreadable part)") from exc

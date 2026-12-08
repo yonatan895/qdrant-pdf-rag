@@ -173,6 +173,7 @@ module = [
     "mainframe_rag.tools.docx_unify.__main__",
     "mainframe_rag.tools.docx_unify.cli",
     "mainframe_rag.tools.docx_unify.extract",
+    "mainframe_rag.tools.docx_unify.numbering",
     "mainframe_rag.tools.docx_unify.structure",
     "mainframe_rag.tools.docx_unify.unified",
     "mainframe_rag.webui",

@@ -23,8 +23,9 @@ from tests.helpers_docx_gen import generate
 from tests.helpers_docx_oracle import model_of, run_pipeline, structure_score, text_presence
 
 HANDWRITTEN = Path(__file__).parent / "fixtures" / "docx_unify" / "handwritten"
-# The hand-written set's score on the first run of this tool's rules. A rule change may raise
-# these floors; it must never lower them.
+# A regression floor, not an unseen measure: the prototype's rules were tuned once on this set
+# before the tool was written, and these are its scores then. A rule change may raise these
+# floors; it must never lower them.
 HAND_FLOOR = {"procs_found": 29, "steps_found": 118, "title_ok": 11}
 
 
@@ -67,10 +68,18 @@ def test_generated_english_procedures_file_every_text_step_and_flag_every_image_
 
 
 def test_generated_hebrew_families_meet_the_same_oracle(generated) -> None:
-    he = _score(*generated)["he"]
+    """Every step number is the one Word prints, or is not printed and flagged: the generated
+    Hebrew lists use hebrew1, whose two-letter values (11-14, 17-19) the standard does not settle."""
+    runs, oracles = generated
+    he = _score(runs, oracles)["he"]
     assert he["docs"] == 12
-    assert (he["procs_found"], he["extra_procs"], he["steps_found"], he["labels_ok"]) == (
-        he["procs"], 0, he["steps"], he["steps"])
+    assert (he["procs_found"], he["extra_procs"], he["steps_found"]) == (he["procs"], 0, he["steps"])
+    unrendered = [x for stem, run in runs.items() if oracles[stem]["language"] == "he"
+                  for x in run["doc"]["lines"] if x.get("num_unrendered")]
+    assert {x["num_unrendered"] for x in unrendered} == {"hebrew1_out_of_range"}
+    assert he["labels_ok"] + len(unrendered) == he["steps"]
+    assert all("unrendered_numbering" in run["report"]["needs_person_because"] for stem, run in runs.items()
+               if any(x.get("num_unrendered") for x in run["doc"]["lines"]))
     assert he["img_only_flagged"] == he["img_only"] == 2
 
 

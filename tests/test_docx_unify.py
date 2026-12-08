@@ -17,7 +17,7 @@ import pytest
 from mainframe_rag.tools.docx_unify import extract as ex
 from mainframe_rag.tools.docx_unify import unified
 from mainframe_rag.tools.docx_unify.cli import main as cli
-from tests.helpers_docx_gen import NS, XML, build, package, picture, styles_xml, table, textbox
+from tests.helpers_docx_gen import NS, REL, XML, build, package, picture, styles_xml, table, textbox
 from tests.helpers_docx_oracle import run_pipeline
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -84,14 +84,17 @@ def test_numbering_inherited_from_the_paragraph_style(tmp_path: Path) -> None:
     assert [(x["num_label"], x["num_from_style"]) for x in got] == [("1.", True), ("2.", True)]
 
 
-def test_hebrew_letter_numbering_prints_the_letters_word_prints(tmp_path: Path) -> None:
+def test_hebrew_numerals_print_only_the_values_the_standard_settles(tmp_path: Path) -> None:
+    """hebrew1 (ECMA-376 17.18.59): one-letter values and 15, 16 print; 14 (two letters whose order
+    the standard's text and example disagree on) is a list item with no number, flagged."""
     levels = ('<w:lvl w:ilvl="0"><w:start w:val="14"/><w:numFmt w:val="hebrew1"/><w:lvlText w:val="%1."/>'
               "</w:lvl>")
     nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
     body = p(r("שלב"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>') * 3
     got = lines_of(tmp_path, body, numbering=nums)
-    assert [x["num_label"] for x in got] == ["יד.", "טו.", "טז."]
-    assert ex.format_number(1, "hebrew1") + ex.format_number(4, "hebrew1") == "אד"
+    assert [x["num_label"] for x in got] == ["", "טו.", "טז."]
+    assert [x["num_unrendered"] for x in got] == ["hebrew1_out_of_range", None, None]
+    assert ex.format_number(1, "hebrew1") + ex.format_number(400, "hebrew1") == "את"
     assert all(x["rtl"] for x in got)
 
 
@@ -173,7 +176,8 @@ def test_header_and_footer_lines_are_carried_and_page_numbers_dropped(tmp_path: 
     footer = XML + f"<w:ftr {NS}>" + p(r("Page ") + '<w:fldSimple w:instr=" PAGE ">' + r("1") + "</w:fldSimple>")
     footer += p(r("Owner: storage team")) + "</w:ftr>"
     extra = {"word/footer2.xml": footer}
-    doc = extracted(tmp_path, p(r("Body")), header=header, footer=footer, extra=extra)
+    doc = extracted(tmp_path, p(r("Body")), header=header, footer=footer, extra=extra,
+                    rels=[("rIdF2", REL + "footer", "footer2.xml")])
     got = [(x["where"], x["text"]) for x in doc["lines"]]
     assert got == [("header", "Tape pool runbook"), ("header", "OPS-TAPE-0031"),
                    ("footer", "Owner: storage team"), ("body", "Body")]
@@ -525,6 +529,171 @@ def test_the_report_and_receipts_hold_no_document_text(tmp_path: Path, capsys) -
                 assert text not in report and text not in printed
 
 
+
+# ---- the census: every text element and picture carried or counted by name
+def test_the_census_balances_and_names_what_it_did_not_carry_by_kind_never_by_text(tmp_path: Path, capsys,
+                                                                                   monkeypatch) -> None:
+    """G7: a text element the reader neither carried nor counted fails the check, names the
+    element kind and the count, and marks the document as needing a person."""
+    body = p(r("Keep this line")) + p('<w:del w:id="1" w:author="a"><w:r><w:delText>gone words</w:delText></w:r></w:del>'
+                                        + r("and this one"))
+    run = _render(tmp_path, body)
+    census = run["doc"]["counts"]["census"]
+    assert census["balanced"] and census["text"] == {"total": 3, "carried": 2, "counted": {"deleted_text": 1}}
+    assert run["codes"] == [0, 0, 0, 0]
+    real_mark = ex.Census.mark
+    monkeypatch.setattr(ex.Census, "mark", lambda self, el, reason: None if reason == "deleted_text"
+                        else real_mark(self, el, reason))
+    run = run_pipeline(tmp_path / "in.docx", tmp_path / "broken", "SITE-TEST-01")
+    assert run["codes"] == [0, 0, 1, 1]  # render writes the document for a person; check fails
+    capsys.readouterr()
+    out = tmp_path / "broken"
+    assert cli(["check", str(out / "SITE-TEST-01.md"), "--lines", str(out / "in.lines.json"),
+                "--roles", str(out / "in.roles.txt")]) == 1
+    receipt = capsys.readouterr().out
+    assert json.loads(receipt)["census_unaccounted"] == {"text: w:delText": 1}
+    assert "census_unbalanced" in run["report"]["needs_person_because"]
+    assert "gone" not in receipt and "gone" not in json.dumps(run["report"])
+
+
+def test_a_part_nothing_references_is_counted_and_flagged_not_read(tmp_path: Path) -> None:
+    footer = XML + f"<w:ftr {NS}>" + p(r("Orphan footer words")) + "</w:ftr>"
+    run = _render(tmp_path, p(r("Body line")), extra={"word/footer9.xml": footer})
+    census = run["doc"]["counts"]["census"]
+    assert census["balanced"] and census["flagged"] == {"unknown_part_text": 1}
+    assert "Orphan" not in run["markdown"]
+    assert "text_not_carried" in run["report"]["needs_person_because"]
+
+
+def test_a_deleted_paragraph_mark_on_a_storys_last_paragraph_keeps_its_text(tmp_path: Path) -> None:
+    deleted_mark = '<w:rPr><w:del w:id="5" w:author="a"/></w:rPr>'
+    cell = table([[p(r("first cell")) + p(r("last words of the cell"), deleted_mark)]])
+    doc = extracted(tmp_path, p(r("Before")) + cell + p(r("End of the story"), deleted_mark))
+    assert [x["text"] if x["kind"] == "p" else x["rows"] for x in doc["lines"] if x["where"] == "body"] == [
+        "Before", [["first cell last words of the cell"]], "End of the story"]
+    assert doc["counts"]["census"]["balanced"]
+
+
+# ---- the word check compares identifiers exactly
+@pytest.mark.parametrize(("source", "edited"), [
+    ("Edit SYS1.PARMLIB(IEASYS00) first", "Edit SYS1.PARMLIB(IEASYS01) first"),
+    ("Edit SYS1.PARMLIB(IEASYS00) first", "Edit SYS1.PARMLIB.IEASYS00 first"),
+    ("Expect RC=0 from the step", "Expect RC=4 from the step"),
+    ("Expect RC=0 from the step", "Expect RC==0 from the step"),
+    ("Run S HALDEN,PARM='X' now", "Run S HALDEN,PARM='Y' now"),
+    ("Run S HALDEN,PARM='X' now", "Run S HALDEN.PARM='X' now"),
+])
+def test_a_changed_dataset_member_or_operand_fails_the_check(tmp_path: Path, capsys, source: str, edited: str) -> None:
+    _render(tmp_path, p(r(source)))
+    out = tmp_path / "out"
+    md = out / "SITE-TEST-01.md"
+    md.write_text(md.read_text(encoding="utf-8").replace(source, edited), encoding="utf-8")
+    capsys.readouterr()
+    assert cli(["check", str(md), "--lines", str(out / "in.lines.json"), "--roles", str(out / "in.roles.txt")]) == 1
+    receipt = json.loads(capsys.readouterr().out)
+    assert (receipt["missing"], receipt["extra"]) == (1, 1)
+
+
+def test_markdown_escapes_and_markers_are_not_words(tmp_path: Path) -> None:
+    body = p(r("# not a heading")) + p(r("&gt; not a quote")) + table([[p(r("Field")), p(r("Value"))], [p(r("a|b")), p(r("c"))],
+                                                                             [p(r("d")), p(r("e|f"))]])
+    body += p(r("See") + picture(1, "rIdimg1", "the panel (F3)"))
+    run = _render(tmp_path, body, media=1, rels=[("rIdimg1", REL + "image", "media/image1.png")])
+    assert run["codes"] == [0, 0, 0, 0]
+    assert "\\# not a heading" in run["markdown"] and "a\\|b" in run["markdown"]
+
+
+# ---- keeping corrected roles never moves a correction to another copy of its text
+def test_a_kept_correction_on_repeated_text_is_refused_when_the_copies_change(tmp_path: Path, capsys) -> None:
+    body = p(r("Restart"), '<w:pStyle w:val="Heading1"/>') + p(r("Press Enter")) + p(r("Check the log"))
+    run = _render(tmp_path, body)
+    roles_file = tmp_path / "out" / "in.roles.txt"
+    line = next(x for x in run["doc"]["lines"] if x["text"] == "Press Enter")
+    roles_file.write_text(roles_file.read_text(encoding="utf-8").replace(
+        f"{line['n']} {line['key']} TEXT explicit plain text", f"{line['n']} {line['key']} WARN explicit person"),
+        encoding="utf-8")
+    copy = package(tmp_path / "copy.docx", p(r("Restart"), '<w:pStyle w:val="Heading1"/>') + p(r("Press Enter"))
+                   + p(r("Look first")) + p(r("Press Enter")) + p(r("Check the log")))
+    lines_file = tmp_path / "copy.lines.json"
+    assert cli(["extract", str(copy), "--out", str(lines_file)]) == 0
+    err = _refused(capsys, ["propose", str(lines_file), "--out", str(tmp_path / "c.roles.txt"), "--keep", str(roles_file)])
+    assert f"lines {line['n']} hold text that occurs more than once" in err and "Press" not in err
+    same = package(tmp_path / "same.docx", p(r("Intro")) + body)  # one copy still: carried
+    assert cli(["extract", str(same), "--out", str(lines_file), "--replace"]) == 0
+    assert cli(["propose", str(lines_file), "--out", str(tmp_path / "s.roles.txt"), "--keep", str(roles_file)]) == 0
+    assert "WARN explicit person | Press Enter" in (tmp_path / "s.roles.txt").read_text(encoding="utf-8")
+
+
+# ---- malformed packages: bounded, refused with a fixed message, no traceback
+@pytest.mark.parametrize("part", [
+    XML + "<!--" + "x" * 5000 + '--><!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>',
+    ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>').encode("utf-16"),
+])
+def test_a_document_type_anywhere_in_a_part_is_refused(tmp_path: Path, capsys, part: str | bytes) -> None:
+    evil = package(tmp_path / "evil.docx", p(r("x")), extra={"word/numbering.xml": part})
+    assert "holds a document type declaration" in _refused(capsys, ["extract", str(evil), "--out", str(tmp_path / "y")])
+
+
+def test_deep_nesting_and_the_xml_caps_are_refused_not_crashed(tmp_path: Path, capsys, monkeypatch) -> None:
+    deep = package(tmp_path / "deep.docx", '<w:sdt><w:sdtContent>' * 400 + p(r("x")) + "</w:sdtContent></w:sdt>" * 400)
+    err = _refused(capsys, ["extract", str(deep), "--out", str(tmp_path / "y")])
+    assert "nested deeper than 200 elements" in err and "Traceback" not in err
+    many = package(tmp_path / "many.docx", p(r("Some text")) * 50)
+    monkeypatch.setattr(ex, "MAX_ELEMENTS", 100)
+    assert "more than 100 elements" in _refused(capsys, ["extract", str(many), "--out", str(tmp_path / "y")])
+    monkeypatch.setattr(ex, "MAX_ELEMENTS", 10**6)
+    monkeypatch.setattr(ex, "MAX_XML_BYTES", 2000)
+    assert "the XML parts are over the size cap" in _refused(capsys, ["extract", str(many), "--out", str(tmp_path / "y")])
+
+
+def test_an_unexpected_failure_has_its_own_exit_code_and_a_fixed_message(tmp_path: Path, capsys, monkeypatch) -> None:
+    docx = package(tmp_path / "in.docx", p(r("Hello there")))
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("Hello there")
+
+    monkeypatch.setattr("mainframe_rag.tools.docx_unify.cli.extract", broken)
+    capsys.readouterr()
+    assert cli(["extract", str(docx), "--out", str(tmp_path / "x.lines.json")]) == 3
+    assert capsys.readouterr().err == "docx_unify: internal error (RuntimeError)\n"
+
+
+# ---- the label check reads every printed label back, apart from the formatter
+def test_the_label_check_reads_labels_back_and_fails_a_wrong_one(tmp_path: Path, capsys) -> None:
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>'
+              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1.%2)"/></w:lvl>')
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
+
+    def item(text: str, level: int) -> str:
+        return p(r(text), f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr>')
+
+    run = _render(tmp_path, item("Stop", 0) + item("Drain", 1) + item("Wait", 1) + item("Start", 0), numbering=nums)
+    assert [x["num_label"] for x in run["doc"]["lines"] if x["where"] == "body"] == ["III.", "III.a)", "III.b)", "IV."]
+    assert run["codes"] == [0, 0, 0, 0]
+    out = tmp_path / "out"
+    lines_file = out / "in.lines.json"
+    doc = json.loads(lines_file.read_text(encoding="utf-8"))
+    doc["numbering"][3]["values"] = [5]
+    lines_file.write_text(json.dumps(doc), encoding="utf-8")
+    capsys.readouterr()
+    assert cli(["check", str(out / "SITE-TEST-01.md"), "--lines", str(lines_file), "--roles", str(out / "in.roles.txt")]) == 1
+    assert json.loads(capsys.readouterr().out)["labels_mismatched"] == 1
+
+
+def test_the_label_decoder_reads_back_every_value_the_formatter_prints() -> None:
+    from mainframe_rag.tools.docx_unify.numbering import format_number
+
+    hebrew1 = [*range(1, 11), *range(20, 100, 10), 100, 200, 300, 400, 15, 16]
+    for fmt, values in (("decimal", range(500)), ("decimalZero", range(1, 500)), ("lowerLetter", range(1, 781)),
+                        ("upperLetter", range(1, 781)), ("lowerRoman", range(1, 4000)), ("upperRoman", range(1, 4000)),
+                        ("hebrew1", hebrew1), ("hebrew2", range(1, 23))):
+        for n in values:
+            printed = format_number(n, fmt)
+            assert printed is not None and unified.decode_number(printed, fmt) == n, (fmt, n)
+    assert [format_number(n, f) for f, n in (("lowerLetter", 781), ("upperRoman", 4000), ("upperRoman", 0),
+                                              ("decimalZero", 0), ("hebrew1", 11), ("hebrew1", 17), ("hebrew2", 23),
+                                              ("ordinal", 1))] == [None] * 8
+
 # ---- boundaries
 def test_the_tool_loads_only_the_standard_library_and_no_pdf_or_model_library() -> None:
     probe = ("import importlib, json, sys\n"
@@ -535,6 +704,24 @@ def test_the_tool_loads_only_the_standard_library_and_no_pdf_or_model_library() 
                           env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stderr[-800:]
     assert json.loads(done.stdout.strip().splitlines()[-1]) == ["mainframe_rag"]
+
+
+def test_the_tool_never_loads_ingest_retrieve_or_the_agent() -> None:
+    """The launch boundary: the tool's command line loads no agent, ingest or retrieve module."""
+    probe = ("import importlib, json, sys\n"
+             "importlib.import_module('mainframe_rag.tools.docx_unify.cli')\n"
+             "print(json.dumps(sorted(m for m in sys.modules if m.split('.')[:2] in"
+             " (['mainframe_rag', 'agent'], ['mainframe_rag', 'ingest'], ['mainframe_rag', 'retrieve']))))\n")
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
+                          env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr[-800:]
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+
+
+def test_the_doc_id_stem_shape_is_the_citations_own() -> None:
+    from mainframe_rag.agent.cites import _GENERIC_STEM_LED_RE
+
+    assert unified.STEM_LED_RE.pattern == _GENERIC_STEM_LED_RE.pattern
 
 
 def test_nothing_in_ingest_retrieve_or_agent_imports_the_tool() -> None:

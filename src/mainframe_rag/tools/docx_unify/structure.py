@@ -195,8 +195,7 @@ def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
     def is_step(line: dict[str, Any]) -> bool:
         if line["kind"] == "tbl":
             return roles.get(line["n"], ("",))[0] == "T_STEPS"
-        return bool(line["num_label"] not in (None, "") or typed(line, step_re) or decimal_child(line)
-                    or typed(line, sub_re))
+        return bool(_numbered(line) or typed(line, step_re) or decimal_child(line) or typed(line, sub_re))
 
     for line in body_lines:
         if line["kind"] == "tbl" and line["n"] not in roles:
@@ -237,8 +236,10 @@ def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
             roles[n], mode = ("PRE_LABEL", "precondition label", True), "pre"
         elif _starts_with_label(t, s["warning_labels"]):
             roles[n] = ("WARN", "warning label", True)
-        elif line["num_label"] not in (None, ""):
+        elif _numbered(line):
             rule = "numbered list item" + (" (numbering from the style)" if line["num_from_style"] else "")
+            if line.get("num_unrendered"):
+                rule += " (number not printed)"
             roles[n], mode, last_step = ("STEP" if line["num_level"] == 0 else "SUB", rule, True), None, True
         elif typed(line, step_re):
             roles[n], mode, last_step = ("STEP", "typed step number", False), None, True
@@ -311,6 +312,11 @@ ROLES_HEADER = """# docx-unify roles 1
 # number and key. Roles: {roles}.
 # A table role fits a table line only; header, footer, property and note lines take TEXT or TITLE.
 """
+
+
+def _numbered(line: dict[str, Any]) -> bool:
+    """A list item Word numbers: a printed label, or a number the tool does not print."""
+    return line["num_label"] not in (None, "") or bool(line.get("num_unrendered"))
 
 
 def _preview(line: dict[str, Any]) -> str:
