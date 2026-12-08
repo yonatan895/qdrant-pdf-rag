@@ -304,15 +304,18 @@ async def retrieve_for_answer(
     source: AnswerCoreInput,
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
+    *,
+    on_step: Callable[[str, str], None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
     then neighbour expansion, each behind its flag. Neither selection nor expansion
     failures fail the turn (a research follow-up search failure does); `parent_span` gets
-    fixed labels and counts, never text."""
+    fixed labels and counts, never text. `on_step` (a chat stream) is handed to research
+    mode's stage."""
     found = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
         found, research = await answer_research.run_research(
-            plan, found, source, deps, parent_span, span_tracer=tracer,
+            plan, found, source, deps, parent_span, span_tracer=tracer, on_step=on_step,
         )
         found = replace(found, research_searches=research.searches)
     if not deps.settings.answer_expand_enabled:

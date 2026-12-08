@@ -258,9 +258,10 @@ class Settings(BaseSettings):
     research_plan_max_excerpts: int = Field(default=16, ge=1, le=32)
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
-    # Research-mode chat streams (ADR-0017 D6): keepalive comments until the first answer token
-    # and closed-vocabulary progress frames; off leaves a research-mode stream byte-identical.
-    # A tool-research stream gets both by its own mode switch, whatever this one says.
+    # Chat streams that are not tool research (ADR-0017 D6): closed-vocabulary progress frames
+    # as each step starts and ends; off, such a stream carries none. Every chat stream has the
+    # keepalive comments whatever this says, and a tool-research stream states its steps by its
+    # own mode switch.
     chat_stream_progress_enabled: bool = False
     # Bounded model-directed read stage (ADR-0017); off refuses the field with 422. A tool
     # runs only when the operator lists it here (comma-separated; closed set, see

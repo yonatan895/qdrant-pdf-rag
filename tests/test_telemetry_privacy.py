@@ -847,11 +847,23 @@ def test_attachment_failures_hide_canaries(
         else [failure]
     )
     assert calls == expected_calls
-    # The console retrieves before its stream opens, as /v1/chat does:
-    # the failure is the same JSON envelope, never a post-header error frame.
+    # The console retrieves before its stream opens: the failure is the JSON envelope, never
+    # a post-header error frame. A /v1/chat* stream has started its response before it
+    # retrieves: the same code and message are its one error frame, and everything recorded
+    # below (root span, RED labels, request count) is what the envelope's request records.
     if path == "/ui/chat":
         assert response.status_code == 502
         assert "The reasoning agent could not complete this request." in response.text
+    elif endpoint == "chat" and stream:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        frames = [json.loads(line[len("data: "):]) for line in response.text.splitlines()
+                  if line.startswith("data: {")]
+        assert frames == [{"error": {"code": "upstream_error", "message": "retrieval failed"},
+                           "verification_state": "generation_incomplete"}]
+        assert response.text.endswith("data: [DONE]\n\n") and ": keepalive" not in response.text
+        for canary in CANARIES:
+            assert canary not in response.text
     else:
         assert response.status_code == 502
         assert response.headers["content-type"].startswith("application/json")

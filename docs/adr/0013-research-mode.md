@@ -260,7 +260,11 @@ one answer call. Each decision names the alternative considered.
    answer uses the evidence held; no new client error and no fabricated query.
    A failed follow-up search is a retrieval fault like any other: the existing
    fixed `502 upstream_error`, identical on every path (C22); point 5 below keeps
-   that. A stage-budget expiry
+   that. On a streaming chat request the response has already started when
+   the search runs (ADR-0017 D6), so the same code and message are carried in
+   the stream's error frame; the buffered routes keep the 502. The request
+   deadline propagates the same way: `504` on a buffered route, the
+   `deadline_exceeded` frame on a stream. (Proposed 2026-12-08, pending maintainer approval.) A stage-budget expiry
    is never itself a failed search (D4). Cancellation and the
    request deadline propagate. The planning-call fallback is new under C18, so
    the build adds its row to the policy table with bounded Settings and
