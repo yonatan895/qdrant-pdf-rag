@@ -1,0 +1,54 @@
+{
+ "case": "n02-lvloverride-and-startoverride",
+ "construct": "one abstractNum (decimal \"%1.\" start 1); num 2 overrides level 0 with a whole w:lvl (upperLetter \"%1)\"); num 3 carries w:startOverride 5; the override num is used first, the startOverride num after it",
+ "spec": [
+  "17.9.5 lvl (Numbering Level Override Definition): \"This numbering definition instance overrides level 0 of the list with the specified numbering level override definition, replacing those in the abstract numbering level definition.\"",
+  "17.9.8 lvlOverride: \"This element specifies an optional override which shall be applied in place of zero or more levels from the abstract numbering definition for a given numbering definition instance.\"",
+  "17.9.26 startOverride: \"This element specifies the number that the specified level override shall begin with. This value is used to reset the numbering in a given level.\"; example: \"reset the numbering of the third paragraph to 1 by using numId 6\"",
+  "MS-OI29500 2.1.292 (17.9.25 start) b: \"Word ignores start if it is a child of lvl (Numbering Level Override Definition).\" (the override lvl here uses start 1, equal to the abstract level, so both readings give A)",
+  "17.18.59 ST_NumberFormat upperLetter: \"For English, the numbering for the items should be represented by the following pattern: A, B, C, ...\"",
+  "17.18.59 ST_NumberFormat decimal: \"The set of characters used by this numbering format for values 0-9 is U+0030-U+0039, respectively.\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\""
+ ],
+ "carried_in_order": [
+  "Tape library audit, west vault",
+  "Count cartridges in the north bay",
+  "Scan barcodes on the top shelf",
+  "Record mismatched slots on form TL-3",
+  "Seal the vault door with tag 118"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Count cartridges in the north bay",
+   "format": "upperLetter",
+   "word_label": "A)",
+   "expect": "label"
+  },
+  {
+   "text": "Scan barcodes on the top shelf",
+   "format": "upperLetter",
+   "word_label": "B)",
+   "expect": "label"
+  },
+  {
+   "text": "Record mismatched slots on form TL-3",
+   "format": "decimal",
+   "word_label": "5.",
+   "expect": "label"
+  },
+  {
+   "text": "Seal the vault door with tag 118",
+   "format": "decimal",
+   "word_label": "6.",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 5
+ }
+}

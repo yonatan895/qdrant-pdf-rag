@@ -1,0 +1,181 @@
+{
+ "case": "n04-hebrew1-values",
+ "construct": "hebrew1 level \"%1.\" with values 1..20 (start 1), 100 and 115 (separate abstractNums with w:start 100 and 115); right-to-left paragraphs",
+ "spec": [
+  "17.18.59 ST_NumberFormat hebrew1: \"To construct the text for any value, convert it from its decimal equivalent following these steps (writing right to left): 1. Replace the thousands digit ... 2. Replace the hundreds digit with the appropriate symbol: ... 1 (U+05E7) ... 3. If the remainder is 15 or 16, replace them as follows and stop: 15 (U+05D8, U+05D5) 16 (U+05D8, U+05D6) 4. Otherwise, replace the tens digit ... 1 (U+05d9) 2 (U+05DB) ... 5. Replace the ones digit ...\"",
+  "17.18.59 ST_NumberFormat hebrew1 step 6: \"Reordering a number group will not change its value. If a number spells out a Hebrew word with a negative or positive connotation, the number group can be rearranged.\"",
+  "17.18.59 ST_NumberFormat hebrew1 example (informative): pattern printed in the PDF as alef, bet, gimel, ... tet-zayin, then 17, 18, 19 and 21 with the ones letter on the right (ones first), against steps 4-5",
+  "MS-OI29500 2.1.548 (17.18.59): notes a-cc list no note for hebrew1",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\""
+ ],
+ "carried_in_order": [
+  "בדיקת ארונות תקשורת באולם המזרחי",
+  "בדוק את ארון התקשורת מספר 01",
+  "בדוק את ארון התקשורת מספר 02",
+  "בדוק את ארון התקשורת מספר 03",
+  "בדוק את ארון התקשורת מספר 04",
+  "בדוק את ארון התקשורת מספר 05",
+  "בדוק את ארון התקשורת מספר 06",
+  "בדוק את ארון התקשורת מספר 07",
+  "בדוק את ארון התקשורת מספר 08",
+  "בדוק את ארון התקשורת מספר 09",
+  "בדוק את ארון התקשורת מספר 10",
+  "בדוק את ארון התקשורת מספר 11",
+  "בדוק את ארון התקשורת מספר 12",
+  "בדוק את ארון התקשורת מספר 13",
+  "בדוק את ארון התקשורת מספר 14",
+  "בדוק את ארון התקשורת מספר 15",
+  "בדוק את ארון התקשורת מספר 16",
+  "בדוק את ארון התקשורת מספר 17",
+  "בדוק את ארון התקשורת מספר 18",
+  "בדוק את ארון התקשורת מספר 19",
+  "בדוק את ארון התקשורת מספר 20",
+  "סגור את דלת האולם המזרחי",
+  "רשום את סיום הבדיקה ביומן המשמרת"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "בדוק את ארון התקשורת מספר 01",
+   "format": "hebrew1",
+   "word_label": "א.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 02",
+   "format": "hebrew1",
+   "word_label": "ב.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 03",
+   "format": "hebrew1",
+   "word_label": "ג.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 04",
+   "format": "hebrew1",
+   "word_label": "ד.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 05",
+   "format": "hebrew1",
+   "word_label": "ה.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 06",
+   "format": "hebrew1",
+   "word_label": "ו.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 07",
+   "format": "hebrew1",
+   "word_label": "ז.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 08",
+   "format": "hebrew1",
+   "word_label": "ח.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 09",
+   "format": "hebrew1",
+   "word_label": "ט.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 10",
+   "format": "hebrew1",
+   "word_label": "י.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 11",
+   "format": "hebrew1",
+   "word_label": "יא.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 12",
+   "format": "hebrew1",
+   "word_label": "יב.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 13",
+   "format": "hebrew1",
+   "word_label": "יג.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 14",
+   "format": "hebrew1",
+   "word_label": "יד.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 15",
+   "format": "hebrew1",
+   "word_label": "טו.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 16",
+   "format": "hebrew1",
+   "word_label": "טז.",
+   "expect": "label"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 17",
+   "format": "hebrew1",
+   "word_label": "יז.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 18",
+   "format": "hebrew1",
+   "word_label": "יח.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 19",
+   "format": "hebrew1",
+   "word_label": "יט.",
+   "expect": "flag"
+  },
+  {
+   "text": "בדוק את ארון התקשורת מספר 20",
+   "format": "hebrew1",
+   "word_label": "כ.",
+   "expect": "label"
+  },
+  {
+   "text": "סגור את דלת האולם המזרחי",
+   "format": "hebrew1",
+   "word_label": "ק.",
+   "expect": "label"
+  },
+  {
+   "text": "רשום את סיום הבדיקה ביומן המשמרת",
+   "format": "hebrew1",
+   "word_label": "קטו.",
+   "expect": "flag"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 23
+ }
+}

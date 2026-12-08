@@ -1,0 +1,68 @@
+{
+ "case": "n12-num-instances-share-abstract",
+ "construct": "three w:num on one abstractNum (decimal \"%1.\"): num 1 items 1-2, num 2 (no override) continues 3-4 after an unnumbered paragraph, num 3 with startOverride 1 restarts at 1",
+ "spec": [
+  "17.9.15 num: example \"the last two both reference the abstract numbering definition with an abstractNumId of 4\"",
+  "17.9.26 startOverride example: \"number the first and the second paragraph as “1” and “2” respectively by using numId 5, and reset the numbering of the third paragraph to “1” by using numId 6. In turn, the numbering of the fourth paragraph becomes \"2\", because it is incremented based on the new reset value.\" (the fourth paragraph uses numId 5: the two instances share one count)",
+  "17.9.11 lvlText: \"the number shall be incremented for each subsequent paragraph of that level (sequential or not), until the restart level is seen\"",
+  "17.9.17 numFmt: \"This value shall be calculated by counting the number of paragraphs at this level since the last restart using the numbering system defined in the val attribute.\"",
+  "17.18.59 ST_NumberFormat decimal: \"The set of characters used by this numbering format for values 0-9 is U+0030-U+0039, respectively.\""
+ ],
+ "carried_in_order": [
+  "Rack decommission checklist",
+  "Drain workloads from rack K-4",
+  "Power off the rack distribution units",
+  "The second crew continues from here.",
+  "Remove the top-of-rack switch",
+  "Unbolt the rack from the raised floor",
+  "Transport team steps",
+  "Move the rack to the loading bay",
+  "Update the asset register entry"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Drain workloads from rack K-4",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Power off the rack distribution units",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Remove the top-of-rack switch",
+   "format": "decimal",
+   "word_label": "3.",
+   "expect": "label"
+  },
+  {
+   "text": "Unbolt the rack from the raised floor",
+   "format": "decimal",
+   "word_label": "4.",
+   "expect": "label"
+  },
+  {
+   "text": "Move the rack to the loading bay",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Update the asset register entry",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 9
+ }
+}
