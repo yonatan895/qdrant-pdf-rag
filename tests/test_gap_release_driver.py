@@ -225,6 +225,7 @@ def _table(proc: subprocess.CompletedProcess[str]) -> dict[str, tuple[str, str]]
     """The last gate table a run printed: check -> (status, evidence)."""
     lines = proc.stdout.splitlines()
     start = max(i for i, line in enumerate(lines) if line.startswith("GATE TABLE "))
+    assert lines[start].endswith(" (rows from the driver's own progress record)")
     assert lines[start + 1:start + 3] == ["| Check | Required | Status | Evidence / reason |", "|---|---|---|---|"]
     rows: dict[str, tuple[str, str]] = {}
     for line in lines[start + 3:]:
@@ -852,10 +853,32 @@ def test_a_step_that_exits_0_without_what_its_runbook_step_states_is_not_recorde
     assert _last(rehearsed) == rd.STOP_PROMOTE, rehearsed.stdout + rehearsed.stderr
     world.settings(world.promote_ws, LIVE_NS, LIVE_REG)
 
-    # The promotion pipeline: its closing line without the record the promotion deploy writes.
-    run = unmet("promote-pipeline", "run-task.sh:airgap:pipeline", live, "--promote", identity)
+    # The promotion pipeline as a dry run deployed nothing: not recorded, and a rerun may run it.
+    run = unmet("promote-pipeline", "run-task.sh:airgap:pipeline", f"   {rd.PIPELINE_DRYRUN}", "--promote", identity)
     assert _statuses(run)["promotion-identity"] == rd.NOT_RUN
+
+    # The promotion pipeline exited 0 as after a live deploy, without the record that deploy writes
+    # or without its closing line: the deploy may have been made, and only now can that be seen.
+    # It is recorded as made and the run stops for a person; no rerun starts the stage again,
+    # whatever the flag (without the stand-in a started stage would be the real one).
+    good = world.state_path().read_bytes()
+    for out in (live, ""):
+        world.state_path().write_bytes(good)
+        made = world.drive("--promote", identity, env=world.stand_in("run-task.sh:airgap:pipeline", out))
+        assert made.returncode == 1 and made.stderr.splitlines()[-1] == rd.PROMOTE_UNCONFIRMED, made.stderr
+        assert world.statuses()["promote-pipeline"] == "unconfirmed" and "PROMOTED" not in made.stdout
+        assert (rd.NOT_RUN, rd.NOTE_UNCONFIRMED) in _table(made).values()
+        kept, runs = world.state_path().read_bytes(), len(world.stage_runs())
+        for extra in (("--promote", identity), (), ("--promote", "0" * 64)):
+            _refused(world.drive(*extra), rd.PROMOTE_UNCONFIRMED)
+        assert world.state_path().read_bytes() == kept and len(world.stage_runs()) == runs
     assert not (world.promote_ws / rd.PROMOTION_MARKER).exists()
+    # Only the promotion can be recorded so.
+    state = world.state()
+    del state.steps["promote-pipeline"]
+    state.steps["promote-bootstrap"] = {"status": "unconfirmed"}
+    rd.save_state(world.state_path(), state)
+    _refused(world.drive(), rd.REFUSE_STATE)
 
 
 def test_a_recorded_step_is_checked_again_by_what_its_files_contain(world: World):
@@ -899,13 +922,12 @@ def test_a_promotion_goes_only_where_the_typed_production_values_point(world: Wo
     settings = world.promote_ws / "airgap.env"
     live, third = settings.read_text(encoding="utf-8"), "mfr-third"
     assert f"NAMESPACE='{LIVE_NS}'\n" in live and f"INTERNAL_REGISTRY='{LIVE_REG}'\n" in live
-    namespace, registry = ("NAMESPACE", "--prod-namespace"), ("INTERNAL_REGISTRY", "--prod-registry")
 
-    def held(line: str, named: tuple[str, str], text: str = live, env: dict[str, str] | None = None) -> None:
+    def held(text: str = live, env: dict[str, str] | None = None) -> None:
         settings.write_text(text, encoding="utf-8")
         good, runs = world.state_path().read_bytes(), len(world.stage_runs())
         for _ in range(2):  # a refusal leaves nothing that a rerun could take up
-            _refused(world.drive("--promote", identity, env=env), line.format(key=named[0], option=named[1]))
+            _refused(world.drive("--promote", identity, env=env), rd.REFUSE_PROMOTE_TARGET)
         assert world.state_path().read_bytes() == good and len(world.stage_runs()) == runs
         assert not (world.promote_ws / rd.PROMOTION_MARKER).exists()
 
@@ -913,27 +935,28 @@ def test_a_promotion_goes_only_where_the_typed_production_values_point(world: Wo
         # Another namespace or registry than the typed one, in the workspace's settings or exported
         # in the shell (the stage takes a non-empty export over the file): by hand each of these
         # deploys there. The driver refuses before verify, the stage or any record.
-        held(rd.REFUSE_PROMOTE_TARGET, namespace, env={"NAMESPACE": third})
-        held(rd.REFUSE_PROMOTE_TARGET, registry, env={"INTERNAL_REGISTRY": "reg.example/third"})
-        held(rd.REFUSE_PROMOTE_TARGET, namespace, live.replace(LIVE_NS, third))
-        held(rd.REFUSE_PROMOTE_TARGET, namespace, live + f"NAMESPACE={third}\n")  # the last assignment counts
+        held(env={"NAMESPACE": third})
+        held(env={"INTERNAL_REGISTRY": "reg.example/third"})
+        held(live.replace(LIVE_NS, third))
+        held(live + f"NAMESPACE={third}\n")  # the last assignment counts
         for spelled in (LIVE_REG + "/", LIVE_REG.upper(), "reg.example/third"):
-            held(rd.REFUSE_PROMOTE_TARGET, registry, live.replace(LIVE_REG, spelled))
+            held(live.replace(LIVE_REG, spelled))
         # Not set is not the stage's default namespace, and never the typed one.
-        held(rd.REFUSE_PROMOTE_TARGET, namespace, live.replace(f"NAMESPACE='{LIVE_NS}'\n", ""))
-        held(rd.REFUSE_PROMOTE_TARGET, registry, live.replace(f"INTERNAL_REGISTRY='{LIVE_REG}'\n", ""))
-        held(rd.REFUSE_PROMOTE_TARGET, namespace, env={"NAMESPACE": LIVE_NS + " "})
+        held(live.replace(f"NAMESPACE='{LIVE_NS}'\n", ""))
+        held(live.replace(f"INTERNAL_REGISTRY='{LIVE_REG}'\n", ""))
+        held(env={"NAMESPACE": LIVE_NS + " "})
 
     moved()
-    # Settings the stage would read otherwise than their text shows, or from another file.
-    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live.replace(f"NAMESPACE='{LIVE_NS}'", f"NS='{LIVE_NS}'\nNAMESPACE=\"$NS\""))
-    held(rd.REFUSE_PROMOTE_SETTINGS, registry, live + "INTERNAL_REGISTRY+=/x\n")
-    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live.replace("\n", "\r\n"))
-    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live + ". ./site.env\n")
-    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, live + "STORAGE_CLASS=block#don't\nNAMESPACE=x\nPULL_SECRET=p#won't\n")
+    # Settings the stage would read otherwise than their text shows, or from another file, are
+    # refused with the same line, not guessed.
+    held(live.replace(f"NAMESPACE='{LIVE_NS}'", f"NS='{LIVE_NS}'\nNAMESPACE=\"$NS\""))
+    held(live + "INTERNAL_REGISTRY+=/x\n")
+    held(live.replace("\n", "\r\n"))
+    held(live + ". ./site.env\n")
+    held(live + "STORAGE_CLASS=block#don't\nNAMESPACE=x\nPULL_SECRET=p#won't\n")
     elsewhere = world.root / "site.env"
     elsewhere.write_text(live, encoding="utf-8")
-    held(rd.REFUSE_PROMOTE_SETTINGS, namespace, env={"AIRGAP_ENV": str(elsewhere)})
+    held(env={"AIRGAP_ENV": str(elsewhere)})
 
     # The same after a promotion that started and failed: its record changes nothing.
     settings.write_text(live, encoding="utf-8")

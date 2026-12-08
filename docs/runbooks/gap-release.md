@@ -464,8 +464,10 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   record names this identity and this workspace. A recorded step is not
   repeated, except `verify`: it only reads, and it runs again in every run
   that executes bundle code. A step that failed or was interrupted runs
-  again. Ctrl-C ends the run with one `STOP:` line and exit 130, and the
-  step it interrupted is not recorded.
+  again. Ctrl-C ends the run with one `STOP:` line and exit 130, and a
+  closed output with one and exit 1: the step that was running is not
+  recorded as done and may have completed, and a rerun runs it again, so
+  look at the cluster before you rerun a promotion that ended this way.
 - **A recorded step counts only for the inputs it was done with.** With each
   step the file keeps digests (never the values) of what the step depended
   on, and every run compares them before it skips the step:
@@ -500,13 +502,12 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   stages will resolve them (a non-empty value exported in the shell,
   otherwise the workspace's `airgap.env`) and goes on only when they are
   exactly `--prod-namespace` and `--prod-registry`, spelled as typed.
-  Otherwise it refuses with one `STOP:` line that names the setting and the
-  option (never a value), before `verify` or any stage runs and with
-  nothing recorded. This is stricter than step 8 by hand, which deploys
+  Otherwise it refuses with one fixed `STOP:` line (no setting's value),
+  before `verify` or any stage runs and with nothing recorded. This is stricter than step 8 by hand, which deploys
   wherever the workspace points: what you typed is where the release goes.
   A `NAMESPACE` that is not set is refused, not defaulted. The two settings
-  must be readable from the file's own text, or the run is refused as well
-  (the line then names the file, whichever line of it is the cause):
+  must be readable from the file's own text, or the run is refused with the
+  same line (such settings are refused, not guessed):
   every line a comment or assignments only (after an optional `export`),
   the two keys assigned with `=` to a plain value (letters, digits and
   `. _ : / -`, quoted or not), and no line with a `$(`, a `${`, a
@@ -519,10 +520,13 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   `workspace`) and refuses when the stage would write another form (a
   release that changes the record is promoted by hand, step 8) or a
   directory sits where the record goes (remove it). What only the deploy
-  can show is checked
-  after it and, when it fails, follows a deploy that completed: that the
-  record was written, that it names this identity and this workspace, and
-  the pipeline's closing line.
+  can show is read after it: that the record was written, that it names
+  this identity and this workspace, and the pipeline's closing line. When
+  the promotion pipeline exited 0 without one of them (other than as a dry
+  run, which deployed nothing), the deploy may have been made: the driver
+  records it as made and stops with one `STOP:` line and exit 1, then and
+  on every rerun, and never deploys again. Confirm the promotion by hand
+  (step 8); the driver prints no `PROMOTED` line for that release.
 - **Settings.** After the rehearsal bootstrap, `rehearse-check` refuses
   until the rehearsal workspace's `airgap.env` holds the rehearsal settings:
   fill it and rerun. The two directories must be absent or empty before their
@@ -539,11 +543,14 @@ python3 -I scripts/gap/release_driver.py --tag gap-release-<n> --remote <read-on
   (table above). The driver never repairs a state file:
   move it aside and rerun with two new empty directories (after the
   rehearsal teardown, when the rehearsal had begun); each step then
-  converges or refuses by its own rule. The file is a progress record, not
-  an attestation: whoever can write `/work` can write it, so the stage
-  guards and the record still decide.
+  converges or refuses by its own rule. The driver's progress record is a
+  convenience, not evidence: whoever can write the work directory can
+  promote by hand. The evidence that a release was rehearsed is the release
+  record (D9).
 - **Gate table.** At each stop and after a failed step it prints the rows of
-  the [record template](../gap-release-record.md), ready to paste. It writes
+  the [record template](../gap-release-record.md), ready to paste, under a
+  first line that says the rows come from the driver's own progress record.
+  It writes
   `PASS` for four rows only (verify, the rehearsal bootstrap, the gateway
   probe, the promotion identity), `FAIL` when verify, the rehearsal bootstrap
   or the rehearsal pipeline failed, and `NOT RUN` for everything else. A row

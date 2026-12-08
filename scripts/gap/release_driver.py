@@ -46,7 +46,8 @@ BOOTSTRAPS: tuple[str, ...] = ("rehearsal-bootstrap", "promote-bootstrap")
 # that wrote (every other one) is refused instead: it is neither assumed nor repeated.
 READ_ONLY: tuple[str, ...] = ("verify", "rehearse-check")
 REHEARSAL: tuple[str, ...] = ("rehearsal-bootstrap", "rehearse-check", "rehearsal-pipeline")
-STATUSES = ("started", "done", "failed")
+# unconfirmed: the promotion pipeline only (PROMOTE_UNCONFIRMED).
+STATUSES = ("started", "done", "failed", "unconfirmed")
 
 # The two points where a person acts (exit 0), and the end of the release.
 STOP_SIGNATURE = "STOP signature-needed"
@@ -60,26 +61,32 @@ REFUSE_STATE = _REFUSED + ("the state file is not one this driver wrote (unreada
 REFUSE_TAG = _REFUSED + "the state file belongs to another tag; nothing was run"
 REFUSE_BASE = _REFUSED + "the state file belongs to another base release; nothing was run"
 REFUSE_STALE = _REFUSED + "the recorded step {step} no longer matches the release workspace; nothing was run"
-REFUSE_INPUTS = _REFUSED + ("the recorded step {step} was done for another bundle, workspace directory or target "
-                            "than this command line names; nothing was run")
+REFUSE_INPUTS = _REFUSED + ("the recorded step {step} was done with another bundle, workspace or target than this "
+                            "run has; nothing was run")
 REFUSE_POSTCONDITION = _REFUSED + "{step} exited 0 but its postcondition does not hold; the step was not recorded"
 REFUSE_EARLY_PROMOTE = _REFUSED + "--promote was given before the rehearsal completed; nothing was run"
 REFUSE_PROMOTED_IDENTITY = _REFUSED + ("--promote does not name the release identity that was promoted; "
                                        "nothing was run")
-# Before a promotion starts anything (Driver._check_promotion). {key} is a setting's name and {option}
-# the option that states it: never a value.
-REFUSE_PROMOTE_TARGET = _REFUSED + "{key} of the promotion workspace is not what {option} names; nothing was run"
-REFUSE_PROMOTE_SETTINGS = _REFUSED + ("{key} cannot be compared with {option}: the promotion workspace's airgap.env "
-                                      "is not plain assignments, or AIRGAP_ENV is exported; nothing was run")
+# Before a promotion starts anything (Driver._check_promotion). Settings that are not plain
+# assignments get the first line too: they are refused, not guessed.
+REFUSE_PROMOTE_TARGET = _REFUSED + ("the promotion workspace's settings do not name the namespace and registry this "
+                                    "command line gives; nothing was run")
 REFUSE_PROMOTE_RECORD = _REFUSED + ("the bundle's stage would not write the promotion record this driver reads "
                                     "(another form, or a directory at its path); nothing was run")
 REFUSE_BUSY = _REFUSED + "another run holds this release workspace; nothing was run"
 REFUSE_DIRS = _REFUSED + ("--rehearsal-dir and --promote-dir must be two directories of their own, absent or "
                           "empty before their bootstrap; nothing was run")
 REFUSE_PATH = _REFUSED + "a path in the release workspace is unreadable or unwritable"
-REFUSE_OUTPUT = _REFUSED + "its standard output was closed; rerun the same command line"
-# Ctrl-C (exit 130): the step in progress received it too and is left recorded as started.
-INTERRUPTED = "STOP: gap release driver interrupted: a step that had not completed is not recorded as done"
+# Two ends that leave a step recorded as started. A person reads them to decide whether to rerun a
+# promotion, so each says that the step may have finished. Ctrl-C is exit 130.
+_RUNNING = "the step that was running is not recorded as done and may have completed; a rerun runs it again"
+REFUSE_OUTPUT = "STOP: gap release driver stopped: its standard output was closed; " + _RUNNING
+INTERRUPTED = "STOP: gap release driver interrupted: " + _RUNNING
+# The promotion pipeline exited 0, so its deploy may have been made, without the record or the
+# closing line read after it (exit 1, then and on every rerun): a rerun must not deploy again.
+PROMOTE_UNCONFIRMED = ("STOP: gap release driver stopped: the promotion pipeline exited 0 without the record or "
+                       "closing line the driver reads; the deploy is recorded as made and a rerun does not deploy "
+                       "again: confirm the promotion by hand (runbook step 8)")
 
 # What the steps print when they complete (parity with their sources is pinned by test).
 PIPELINE_LIVE = "PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed"
@@ -165,6 +172,9 @@ NOTE_FULL_PIPELINE = ("rehearsal pipeline completed ({ingest}); the corpus kind 
 EVIDENCE_BOOTSTRAP = "bootstrap exit 0; workspace HEAD and dist/SHA256SUMS match the release identity"
 EVIDENCE_PROBE = "rehearsal pipeline completed live; it runs the probe after the rollout"
 EVIDENCE_PROMOTION = f"promotion deploy recorded this release identity in {PROMOTION_MARKER}"
+NOTE_UNCONFIRMED = "promotion pipeline exited 0; its record is not confirmed: confirm it by hand"
+# The table's first line says where its rows come from: the state file is no evidence of a rehearsal.
+TABLE_SOURCE = "rows from the driver's own progress record"
 
 
 class DriverRefusal(Exception):
@@ -173,6 +183,10 @@ class DriverRefusal(Exception):
 
 class _Unmet(Exception):
     """A step exited 0 without the result the runbook states for it."""
+
+
+class _Unconfirmed(Exception):
+    """The promotion pipeline exited 0 and may have deployed, without what is read after the deploy."""
 
 
 @dataclass
@@ -243,6 +257,8 @@ def load_state(path: Path) -> State | None:
     if not set(state.inputs) <= set(STEPS):
         raise DriverRefusal(REFUSE_STATE)
     if any(record.get("status") not in STATUSES for record in state.steps.values()):
+        raise DriverRefusal(REFUSE_STATE)
+    if any(record.get("status") == "unconfirmed" for step, record in state.steps.items() if step != ORDERED[-1]):
         raise DriverRefusal(REFUSE_STATE)
     open_seen = False
     for step in ORDERED:
@@ -591,10 +607,8 @@ class Driver:
         elsewhere = bool(self.env.get("AIRGAP_ENV"))
         for key, option in PROMOTE_TARGET:
             value = self.env.get(key) or (None if elsewhere else plain_setting(workspace / "airgap.env", key))
-            if value is None:
-                raise DriverRefusal(REFUSE_PROMOTE_SETTINGS.format(key=key, option=option))
-            if value != getattr(self.args, option[2:].replace("-", "_")):
-                raise DriverRefusal(REFUSE_PROMOTE_TARGET.format(key=key, option=option))
+            if value is None or value != getattr(self.args, option[2:].replace("-", "_")):
+                raise DriverRefusal(REFUSE_PROMOTE_TARGET)
         try:
             stage = (workspace / STAGE_SOURCE).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -656,6 +670,10 @@ class Driver:
             self.state.steps[name] = {"status": "failed", "exit": "0"}
             self._save()
             raise DriverRefusal(REFUSE_POSTCONDITION.format(step=name)) from None
+        except _Unconfirmed:
+            self.state.steps[name] = {"status": "unconfirmed"}
+            self._save()
+            raise DriverRefusal(PROMOTE_UNCONFIRMED) from None
         self.state.steps[name] = {"status": "done", **record}
         self._save()
         return 0
@@ -758,12 +776,16 @@ class Driver:
         def post(kept: list[str]) -> dict[str, str]:
             closed = [line for line in kept if line in closing]
             stages = [line for line in kept if line not in closing]
-            if not closed or PIPELINE_DRYRUN in closed:
+            if PIPELINE_DRYRUN in closed:
+                raise _Unmet  # a dry run deployed nothing
+            # A promotion that exited 0 otherwise may have deployed. What only the deploy shows (its
+            # record, its closing line) is then missing after it: never a reason to deploy again.
+            if name == "promote-pipeline" and (not closed or not self._promotion_holds()):
+                raise _Unconfirmed
+            if not closed:
                 raise _Unmet
             # Every writing stage of a rehearsal states the target it resolved: the typed one.
             if name == "rehearsal-pipeline" and (not stages or any(line != rehearsed for line in stages)):
-                raise _Unmet
-            if name == "promote-pipeline" and not self._promotion_holds():
                 raise _Unmet
             return {"ingest": "ran" if closed[-1] == PIPELINE_LIVE else "not-run"}
 
@@ -793,6 +815,8 @@ class Driver:
             raise DriverRefusal(REFUSE_BASE)
         self._recheck()
         self._check_dirs()
+        if state.status("promote-pipeline") == "unconfirmed":
+            raise DriverRefusal(PROMOTE_UNCONFIRMED)  # recorded as made: a person's, whatever this run asks
         self._reconcile()
         if self.args.promote and not all(state.done(step) for step in BEFORE_PROMOTION):
             raise DriverRefusal(REFUSE_EARLY_PROMOTE)
@@ -885,12 +909,14 @@ class Driver:
             cells["promotion-identity"] = (PASS, EVIDENCE_PROMOTION)
         elif state.status("promote-pipeline") == "failed":
             cells["promotion-identity"] = (NOT_RUN, exit_note("promote-pipeline"))
+        elif state.status("promote-pipeline") == "unconfirmed":
+            cells["promotion-identity"] = (NOT_RUN, NOTE_UNCONFIRMED)
         return [(row.check, row.required, *cells.get(row.key, (NOT_RUN, ""))) for row in GATE_ROWS]
 
     def print_gate_table(self) -> None:
         state = self.state
         print(f"GATE TABLE {state.tag} sha={state.sha or 'unknown'} "
-              f"release_identity={state.release_identity or 'unknown'}")
+              f"release_identity={state.release_identity or 'unknown'} ({TABLE_SOURCE})")
         print("| Check | Required | Status | Evidence / reason |")
         print("|---|---|---|---|")
         for check, required, status, evidence in self.gate_table():
