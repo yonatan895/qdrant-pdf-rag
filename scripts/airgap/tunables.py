@@ -155,7 +155,8 @@ TUNABLES: tuple[Tunable, ...] = (
             "Output tokens of research mode's planning call.",
             minimum=32, maximum=16384),
     Tunable("CHAT_STREAM_PROGRESS_ENABLED", "bool", False, _AGENT, "operational",
-            "Keepalive comments and progress frames on streaming research-mode chat requests."),
+            "Progress frames on streaming chat turns that are not tool research; the keepalive comment "
+            "does not depend on it."),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",
             "Seconds a tool-research turn may spend planning and reading before its one answer call.",
