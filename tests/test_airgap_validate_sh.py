@@ -2864,6 +2864,8 @@ DEPLOY_ONLY_PREFLIGHT = {
     "describe_openwebui": "a report line, not a check",
     "select_release_images": "names the roles for deploy's registry read-back and rollout check; "
                              "it sets two variables and cannot refuse",
+    "release_runs": "asks select_release_images' list whether this release runs a role, for the notice that "
+                    "names the two Team models; a predicate that reads one variable and cannot refuse",
 }
 DEPLOY_FIRST_CHANGE = 'echo "==> Namespace: $NAMESPACE"\n'
 

@@ -57,7 +57,9 @@ echo "==> Splunk gateway $(describe_splunk_gateway)"
 echo "==> GitLab gateway $(describe_gitlab_gateway)"
 # Both team gateways on: each tool set has its own Team model id (the chart's two connection
 # entries). Deploy does not see Open WebUI's model rows, so the admin step is named every time.
-if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "$GITLAB_GATEWAY_ENABLED" = "true" ]; then
+# Which gateways this release runs is select_release_images' answer, here as at each wait.
+select_release_images
+if release_runs splunk_gateway && release_runs gitlab_gateway; then
     echo "==> Notice: both team gateways are on, so each tool set has its own Team model: team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see model rows, so this line prints every time"
 fi
 echo "==> z/OS reads $(describe_zos_read)"
@@ -67,8 +69,7 @@ resolve_qdrant_release_inputs
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 
 # Registry image identity before any cluster change, on every entry path, for every image
-# the chart renders (select_release_images); RUNNING_IMAGES is checked after rollout.
-select_release_images
+# the chart renders (select_release_images, above); RUNNING_IMAGES is checked after rollout.
 # shellcheck disable=SC2086
 verify_registry_images $DEPLOY_IMAGES
 
