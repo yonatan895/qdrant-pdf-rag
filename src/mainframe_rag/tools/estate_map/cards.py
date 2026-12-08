@@ -1,0 +1,349 @@
+"""JCL records of one member as logical statements.
+
+Rules follow the MVS JCL Reference chapters on statement format (fields,
+continuation, comments) and on the DD statement (in-stream data). A record that
+is a comment, a JES control statement or in-stream data never becomes a
+statement, and neither does anything after a null statement.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+# Parameters end before column 72; column 72 marks a continued comments field.
+LAST_PARAMETER_COLUMN = 71
+# A continued parameter field resumes in columns 4-16; text in apostrophes resumes in column 16.
+CONTINUATION_FIRST_COLUMN = 4
+CONTINUATION_LAST_COLUMN = 16
+
+NO_PARAMETER_OPERATIONS = frozenset({"ELSE", "ENDIF", "PEND", "ENDCNTL", "ENDSET", "ENDGROUP"})
+_THEN_RE = re.compile(r"(?<![A-Z0-9#@$.])THEN(?![A-Z0-9#@$.])")
+_KEYWORD_RE = re.compile(r"([A-Z0-9#@$.]+)=(.*)", re.DOTALL)
+_DEFAULT_DELIMITER = "/*"
+_XMIT_DLM_RE = re.compile(r"\bDLM=('[^']*'|[^\s,]+)")
+
+
+@dataclass(frozen=True, slots=True)
+class Operand:
+    """One top-level operand: `key` is None for a positional one; `line` is the record that
+    holds the first character of `value`."""
+
+    key: str | None
+    value: str
+    line: int
+    lines: tuple[int, ...] = ()  # the record of each character of `value`, when it spans records
+
+
+@dataclass(frozen=True, slots=True)
+class Statement:
+    line: int
+    name: str
+    op: str
+    operands: tuple[Operand, ...]
+    in_stream: bool = False  # DD * or DD DATA: its data records were skipped
+    after_null: bool = False  # a JOB statement found after a null statement
+
+
+@dataclass(frozen=True, slots=True)
+class NotParsed:
+    line: int
+    what: str
+
+
+@dataclass(frozen=True, slots=True)
+class Member:
+    statements: tuple[Statement, ...]
+    not_parsed: tuple[NotParsed, ...]
+    records: int
+    in_stream_records: int  # data records skipped, with or without a DD statement before them
+
+
+def unquote(value: str) -> str:
+    """The value without its enclosing apostrophes; a doubled apostrophe inside is one."""
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def split_top(text: str) -> list[tuple[int, str]]:
+    """(offset, text) of each comma-separated part outside apostrophes and parentheses."""
+    parts: list[tuple[int, str]] = []
+    depth = 0
+    quoted = False
+    start = 0
+    for index, ch in enumerate(text):
+        if ch == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append((start, text[start:index]))
+            start = index + 1
+    parts.append((start, text[start:]))
+    return [(offset, part) for offset, part in parts if part]
+
+
+def sublist(value: str) -> list[str]:
+    """Subparameters of `(A,B)`; a value without parentheses is its own single subparameter.
+    Empty positions are kept, so `(,CATLG)` gives ["", "CATLG"]."""
+    if not (value.startswith("(") and value.endswith(")")):
+        return [value]
+    inner = value[1:-1]
+    out: list[str] = []
+    depth = 0
+    quoted = False
+    start = 0
+    for index, ch in enumerate(inner):
+        if ch == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(inner[start:index])
+            start = index + 1
+    out.append(inner[start:])
+    return out
+
+
+def _parameter_field(text: str, quoted: bool) -> tuple[str, bool]:
+    """Read a parameter field from `text`: (field, still inside apostrophes). A blank outside
+    apostrophes ends the field; what follows is the comments field."""
+    for index, ch in enumerate(text):
+        if ch == "'":
+            quoted = not quoted
+        elif ch == " " and not quoted:
+            return text[:index], False
+    return text, quoted
+
+
+class _Reader:
+    def __init__(self, records: list[str]) -> None:
+        self.records = records
+        self.index = 0
+        self.statements: list[Statement] = []
+        self.not_parsed: list[NotParsed] = []
+        self.in_stream_records = 0
+        self.broken_at = 0
+
+    def card(self, index: int) -> str:
+        return self.records[index][:LAST_PARAMETER_COLUMN]
+
+    def is_comment(self, index: int) -> bool:
+        return self.records[index].startswith("//*")
+
+    def is_jcl(self, index: int) -> bool:
+        record = self.records[index]
+        return record.startswith("//") and not record.startswith("//*")
+
+    def next_continuation(self, index: int) -> int | None:
+        """Index of the record that continues the statement at `index`: the next record that is
+        not a comment statement, when it is a JCL record with a blank in column 3."""
+        following = index + 1
+        while following < len(self.records) and self.is_comment(following):
+            following += 1
+        if following < len(self.records) and self.is_jcl(following) and self.card(following)[2:3] in ("", " "):
+            return following
+        return None
+
+    def skip_comment_continuation(self, index: int) -> int:
+        """A nonblank in column 72 continues the comments field on the next record."""
+        while self.records[index][LAST_PARAMETER_COLUMN : LAST_PARAMETER_COLUMN + 1].strip():
+            following = self.next_continuation(index)
+            if following is None:
+                break
+            index = following
+        return index
+
+    def read_parameters(self, first: int, rest: str) -> tuple[str, list[int], int] | None:
+        """The whole parameter field of the statement starting at record `first`, the record
+        number of each of its characters, and the index of its last record; None when a
+        continuation is missing or starts outside its columns (`broken_at` is then the last
+        record of the statement)."""
+        field, quoted = _parameter_field(rest, False)
+        lines = [first + 1] * len(field)
+        index = first
+        while True:
+            if quoted:
+                # Text in apostrophes runs through column 71 and resumes in column 16.
+                pad = LAST_PARAMETER_COLUMN - len(self.card(index))
+                field += " " * pad
+                lines += [index + 1] * pad
+                following = self.next_continuation(index)
+                if following is None:
+                    self.broken_at = index
+                    return None
+                if self.card(following)[2 : CONTINUATION_LAST_COLUMN - 1].strip():
+                    self.broken_at = following
+                    return None
+                more = self.card(following)[CONTINUATION_LAST_COLUMN - 1 :]
+            elif field.endswith(","):
+                following = self.next_continuation(index)
+                if following is None:
+                    self.broken_at = index
+                    return None
+                body = self.card(following)[2:]
+                more = body.lstrip(" ")
+                start_column = 3 + len(body) - len(more)
+                if not more or not CONTINUATION_FIRST_COLUMN <= start_column <= CONTINUATION_LAST_COLUMN:
+                    # The misplaced record belongs to the statement it fails to continue.
+                    self.broken_at = following
+                    return None
+            else:
+                return field, lines, self.skip_comment_continuation(index)
+            index = following
+            part, quoted = _parameter_field(more, quoted)
+            field += part
+            lines += [index + 1] * len(part)
+
+    def read_if(self, first: int, rest: str) -> tuple[str, int] | None:
+        """The relational expression of an IF statement, which may continue over records
+        until THEN."""
+        text = rest
+        index = first
+        while not _THEN_RE.search(text):
+            following = self.next_continuation(index)
+            if following is None:
+                return None
+            index = following
+            text += " " + self.card(index)[2:].strip()
+        return _THEN_RE.split(text)[0].strip(), index
+
+    def skip_data(self, first: int, operands: tuple[Operand, ...], slashes_end: bool) -> None:
+        """Skip records that are data: after DD * (ended by /* or the next // record), after
+        DD DATA and XMIT (ended by /*), or up to the DLM delimiter when one is coded. A coded
+        delimiter that never comes leaves the statement counted as not parsed."""
+        delimiter = next((unquote(o.value).replace("&&", "&") for o in operands if o.key == "DLM"), None)
+        while self.index < len(self.records):
+            record = self.records[self.index]
+            if delimiter is not None:
+                if record.startswith(delimiter):
+                    self.index += 1
+                    return
+            elif record.startswith(_DEFAULT_DELIMITER):
+                self.index += 1
+                return
+            elif slashes_end and record.startswith("//"):
+                return
+            self.in_stream_records += 1
+            self.index += 1
+        if delimiter is not None:
+            self.not_parsed.append(NotParsed(first + 1, "delimiter not found"))
+
+    def skip_until(self, prefix: str) -> None:
+        while self.index < len(self.records):
+            record = self.records[self.index]
+            self.index += 1
+            if record.startswith(prefix):
+                return
+            self.in_stream_records += 1
+
+    def head(self, index: int) -> tuple[str, str, str]:
+        """(name, operation, rest) of the JCL record at `index`."""
+        body = self.card(index)[2:]
+        if body[:1] == " ":
+            name, rest = "", body.lstrip(" ")
+        else:
+            name, _, rest = body.partition(" ")
+            rest = rest.lstrip(" ")
+        op, _, rest = rest.partition(" ")
+        return name, op, rest.lstrip(" ")
+
+    def after_null_statement(self) -> None:
+        """After a null statement only a JOB statement matters: it starts another job."""
+        while self.index < len(self.records):
+            if self.is_jcl(self.index):
+                name, op, _ = self.head(self.index)
+                if name and op == "JOB":
+                    self.statements.append(Statement(self.index + 1, name, "JOB", (), after_null=True))
+            self.index += 1
+
+    def operands(self, field: str, lines: list[int]) -> tuple[Operand, ...]:
+        out = []
+        for offset, part in split_top(field):
+            match = _KEYWORD_RE.fullmatch(part)
+            key, value = (match.group(1), match.group(2)) if match else (None, part)
+            start = offset + len(part) - len(value)
+            span = tuple(lines[start : start + len(value)])
+            first = span[0] if span else lines[offset]
+            out.append(Operand(key, value, first, span if len(set(span)) > 1 else ()))
+        return tuple(out)
+
+    def run(self) -> None:
+        in_control_group = False
+        while self.index < len(self.records):
+            first = self.index
+            record = self.records[first]
+            if record.startswith("//*DATASET"):
+                self.index += 1
+                self.skip_until("//*ENDDATASET")
+                continue
+            if record.startswith("/*XMIT"):
+                self.index += 1
+                coded = _XMIT_DLM_RE.search(record[:LAST_PARAMETER_COLUMN])
+                self.skip_data(first, (Operand("DLM", coded.group(1), first + 1),) if coded else (), False)
+                continue
+            if not record.startswith("//") or self.is_comment(first):
+                if record.strip() and not record.startswith(("//", "/*")):
+                    self.in_stream_records += 1
+                self.index += 1
+                continue
+            if not self.card(first)[2:].strip():
+                self.index += 1
+                self.after_null_statement()
+                return
+            name, op, rest = self.head(first)
+            if in_control_group:
+                # Records between CNTL and ENDCNTL are program control statements, not JCL.
+                in_control_group = op != "ENDCNTL"
+                self.index += 1
+                continue
+            if not op:
+                self.not_parsed.append(NotParsed(first + 1, "no operation"))
+                self.index += 1
+                continue
+            if op == "IF":
+                read = self.read_if(first, rest)
+                if read is None:
+                    self.not_parsed.append(NotParsed(first + 1, "IF without THEN"))
+                    self.index += 1
+                    continue
+                expression, last = read
+                self.statements.append(Statement(first + 1, name, op, (Operand(None, expression, first + 1),)))
+                self.index = last + 1
+                continue
+            if op in NO_PARAMETER_OPERATIONS:
+                self.statements.append(Statement(first + 1, name, op, ()))
+                self.index = self.skip_comment_continuation(first) + 1
+                continue
+            parameters = self.read_parameters(first, rest)
+            if parameters is None:
+                self.not_parsed.append(NotParsed(first + 1, "broken continuation"))
+                self.index = self.broken_at + 1
+                continue
+            field, lines, last = parameters
+            operands = self.operands(field, lines)
+            self.index = last + 1
+            in_stream = op == "DD" and bool(operands) and operands[0].key is None and operands[0].value in ("*", "DATA")
+            if in_stream:
+                self.skip_data(first, operands, operands[0].value == "*")
+            elif op == "XMIT":
+                self.skip_data(first, operands, False)
+            elif op == "CNTL":
+                in_control_group = True
+            self.statements.append(Statement(first + 1, name, op, operands, in_stream=in_stream))
+
+
+def read_member(records: list[str]) -> Member:
+    """Statements of one member, in order, with what could not be read."""
+    reader = _Reader(records)
+    reader.run()
+    return Member(tuple(reader.statements), tuple(reader.not_parsed), len(records), reader.in_stream_records)
