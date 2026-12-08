@@ -330,6 +330,18 @@ def tree_layer_entries(
     return tuple(sorted(entries, key=lambda e: e.name.split("/")))
 
 
+def code_tree_entries(repo: Path, commit: str, env: Mapping[str, str] | None = None) -> tuple[TreeEntry, ...]:
+    """Every entry the COPY steps put at and under their image directories for commit, by the
+    commit's own .dockerignore: the file selection of the code layers, without the shared parents."""
+    patterns = parse_dockerignore(_read_dockerignore(repo, commit, env).decode("utf-8", "replace"))
+    return tuple(
+        entry
+        for spec in LAYER_SPECS
+        for entry in tree_layer_entries(repo, commit, spec, patterns, env)
+        if entry.name == spec.dest or entry.name.startswith(spec.dest + "/")
+    )
+
+
 # --- tar writer (Go archive/tar USTAR, as the factory's builder writes it) --------------------
 
 

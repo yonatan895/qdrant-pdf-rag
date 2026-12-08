@@ -92,6 +92,38 @@ verify_registry_role() {
     echo "==> registry image verified: $_vr_ref@$_vr_digest"
 }
 
+# A caller sets this after sourcing (prove.sh) to keep the listing verify_running_images judged;
+# it is cleared here so that it never comes from the environment.
+RUNNING_INVENTORY=""
+
+# Every image the application release renders, from the resolve_* selections: OpenObserve with
+# bundled tracing (ADR-0006), otelcol when also metrics on. Sets DEPLOY_IMAGES (registry
+# read-back), RUNNING_IMAGES (workloads bound to those digests after rollout) and LATE_IMAGES
+# (the gateways and the bridge: they run the agent image and deploy binds each after its own,
+# later rollout). The feedback pod runs the agent image: no extra registry read-back, but its
+# own StatefulSet is bound to the verified agent digest.
+select_release_images() {
+    DEPLOY_IMAGES="qdrant agent"
+    [ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
+    [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
+    [ "$AGENT_ROUTE" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES oauth_proxy"
+    [ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
+    RUNNING_IMAGES=$DEPLOY_IMAGES
+    [ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
+    LATE_IMAGES=""
+    [ "$SPLUNK_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES splunk_gateway"
+    [ "$GITLAB_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES gitlab_gateway"
+    [ "$ZOS_READ_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES zos_bridge"
+}
+
+# $1 = a role of LATE_IMAGES: whether this release runs it.
+release_runs() {
+    case " $LATE_IMAGES " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
 # $@ = roles to verify before any cluster change.
 verify_registry_images() {
     # Digests only ever come from this verification, never from the caller's environment.
@@ -124,6 +156,7 @@ verify_running_images() {
     done
     _vp_tmp=$(mktemp) || die "cannot create a temporary file"
     $KC -n "$NAMESPACE" get deployments,statefulsets,replicasets,pods -o json > "$_vp_tmp" || { rm -f "$_vp_tmp"; die "cannot read workloads and pods to verify the running image identity"; }
+    [ -z "$RUNNING_INVENTORY" ] || cp "$_vp_tmp" "$RUNNING_INVENTORY"
     _vp_rc=0
     # shellcheck disable=SC2086
     python3 -I scripts/airgap/check_pod_images.py "$NAMESPACE" "$QDRANT_RELEASE" $_vp_pairs < "$_vp_tmp" || _vp_rc=$?
