@@ -74,7 +74,7 @@ def build(args: argparse.Namespace) -> int:
     print(json.dumps({
         "snapshot": cover.date, "libraries": len(cover.libraries), "members": cover.members,
         "relations": sum(len(rows) for rows in snapshot.rows.values()), "unresolved": cover.unresolved,
-        "not_parsed": cover.not_parsed, "documents": len(documents),
+        "not_parsed": cover.not_parsed, "not_expanded": cover.not_expanded, "documents": len(documents),
         "parts": sum(len(d.parts) for d in documents), "retire": len(retire),
     }, sort_keys=True))
     return 0

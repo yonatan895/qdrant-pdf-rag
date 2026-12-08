@@ -1164,10 +1164,18 @@ writes, for one snapshot, a relations file, a cross-reference listing, a
 coverage report and a retire list. It reads local files only: no network
 connection, no z/OS call, no model. It reports what the exported members
 state, not what ran. A name the members do not settle (a symbol given at
-submission, a procedure in a library that was not exported) is printed as
-`UNRESOLVED` with its reason and the member line; it is never guessed. An
-empty answer reads `NOT FOUND IN THE SNAPSHOT OF <date> COVERING <libraries>`,
-which is a statement about the exported libraries and nothing else.
+submission, a procedure in a library that was not exported, a scheduler
+variable, a procedure library a JES statement selects) is printed as
+`UNRESOLVED` with its reason and the member line; it is never guessed. A DD's
+status and dispositions are printed as coded (`DISP NOT CODED` when there
+is none): the listing never says whether a program reads or writes a data
+set. A statement no exported job reaches (a procedure nobody calls, a member
+without a JOB statement) is still listed, as its member names it. Every
+header counts the members read but not expanded, and an empty answer reads
+`NOT FOUND IN THE SNAPSHOT OF <date> COVERING <libraries read>; <n> MEMBERS
+READ BUT NOT EXPANDED, <m> IN-STREAM RECORDS NOT READ`, followed by
+`NOT READ: <libraries>` for libraries with role `other`. It is a statement
+about what was read and nothing else.
 
 **Licensing:** the relations file and the listing hold names and lines of
 site library members, so the licensing rule above applies to them and to the
@@ -1192,9 +1200,13 @@ jobs search, and the system procedure libraries where they can be exported.
 }
 ```
 
-- `role`: `jobs` (each member is one job and is expanded), `procs`
-  (procedures and INCLUDE groups, read when a job names them) or `other`
-  (counted in the coverage report, not read).
+- `role`: `jobs` (each JOB statement starts a job, which is expanded; a
+  member holding several jobs gives one job `LIB(MEMBER)#n` per JOB statement,
+  and a member without one is listed as read and not expanded), `procs`
+  (procedures and INCLUDE groups, expanded where a job names them; one no
+  exported job reaches is listed as read and not expanded, with its DD and
+  program names as coded) or `other` (counted in the coverage report, not
+  read).
 - `exported`: the day the library was downloaded. The newest date is the
   snapshot date. When the dates differ, every part says so.
 - `folder`: the folder under `--src`, when it is not the library name.
@@ -1208,6 +1220,14 @@ jobs search, and the system procedure libraries where they can be exported.
   printed `UNRESOLVED SYSTEM_SYMBOL`.
 - `exec_keywords` (optional): EXEC keyword parameters used at the site
   beyond the standard ones, so that they are not read as symbols.
+- `jes_proclib_selections` (optional): the procedure library concatenation
+  of each JES selection the jobs code, for example
+  `{"JOBPARM PROCLIB=PROC02": ["PROD.PROCLIB2", "SYS1.PROCLIB"]}`. A job that
+  codes `/*JOBPARM PROCLIB=` (JES2) or `//*MAIN PROC=` (JES3) does not search
+  `default_order`; a procedure it does not find in-stream or through JCLLIB is
+  printed `UNRESOLVED JES_PROCLIB_SELECTION <selection>` until the selection
+  is declared here. Copy the selection as that line prints it. Any other key
+  is refused.
 
 **3. Build.**
 
@@ -1244,9 +1264,10 @@ The same input always gives the same bytes. Options:
 - `--encoding` sets the member encoding; the default is UTF-8.
 - `--replace` writes over the last build in `--out`.
 
-Read `coverage.txt` before going on. `NOT PARSED` lines and
-`UNRESOLVED ... SEARCH_LIBRARY_NOT_IN_SNAPSHOT` usually mean a library still
-to export or a manifest entry to correct.
+Read `coverage.txt` before going on. `NOT PARSED` lines,
+`UNRESOLVED ... SEARCH_LIBRARY_NOT_IN_SNAPSHOT`, `UNRESOLVED ...
+JES_PROCLIB_SELECTION` and `MEMBER ... READ, NOT EXPANDED` lines usually mean
+a library still to export or a manifest entry to correct.
 
 **4. Ask.** The relations file answers exact-name questions offline:
 
@@ -1259,7 +1280,7 @@ The forms are `dataset`, `proc`, `program`, `include`, `symbol` and `job`,
 each followed by an exact name. A member name finds the member in every
 library; `LIB(MEMBER)` names one. A job is found by its member name or its
 job name. The answer starts with the header lines of the listing (snapshot
-date, counts of what was not resolved or parsed, totals) and then lists every
+date, counts of what was not resolved, parsed or expanded, totals) and then lists every
 entry with its member lines.
 
 **5. Audit.** Before a new snapshot is relied on, print a sample and compare
@@ -1274,6 +1295,33 @@ Each relation is printed with the records that establish it, as they were
 read. `--seed N` selects another sample. A relation that a member line does
 not support is a defect: report it with the relation type and the rule, not
 with the site lines.
+
+**Site check (read-only, once per site).** One reading is a convention no
+reference text settles: a DD coded after the last data set a procedure's DD
+concatenates is read as added at the end of that concatenation. The listing
+prints such a row with `A CONVENTION NOT YET CHECKED AT THE SITE`. Settle it
+with one job that only scans, in a personal library (nothing runs and no data
+set is allocated, so the names need not exist):
+
+```text
+//ESTSCAN  JOB (ACCT),'ESTATE CHECK',CLASS=A,MSGCLASS=X,
+//             MSGLEVEL=(1,1),TYPRUN=SCAN
+//CHKP     PROC
+//PA       EXEC PGM=IEFBR14
+//HLBS     DD DSN=ESTATE.CHECK.ONE,DISP=SHR
+//         DD DSN=ESTATE.CHECK.TWO,DISP=SHR
+//         PEND
+//HRN1     EXEC CHKP
+//PA.HLBS  DD
+//         DD
+//         DD DSN=ESTATE.CHECK.THREE,DISP=SHR
+```
+
+Use the site's account and class on the JOB statement. Record a receipt
+without site text: whether the scan reports a JCL error (yes or no, and the
+message id), and the number of data sets the JCL listing shows in the `HLBS`
+concatenation of step `HRN1.PA` (the convention holds when there is no error
+and the number is 3, the third being `ESTATE.CHECK.THREE`).
 
 **6. Convert and check.** Run the converter once per listing document, with
 the doc id and title from `documents.json`:

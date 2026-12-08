@@ -179,7 +179,7 @@ def test_two_libraries_hold_the_procedure_and_a_symbol_has_no_value(tmp_path):
     assert set(snapshot.rows["dd"]) == {
         (job, "RUN.PS1", "IN", 0, "CXD.ONE", "SHR", "proc"),
         (job, "RUN.PS1", "IN", 1, "CX.OVER.TWO", "SHR", "override"),
-        (job, "RUN.PS1", "OUT", 0, UNRESOLVED + "symbol_undefined:RUNID", "NEW", "proc"),
+        (job, "RUN.PS1", "OUT", 0, UNRESOLVED + "symbol_undefined:RUNID", "(NEW,CATLG)", "proc"),
     }
 
     def evidence(kind: str, row: tuple[Any, ...]) -> set[tuple[str, str, str, int]]:
@@ -193,19 +193,22 @@ def test_two_libraries_hold_the_procedure_and_a_symbol_has_no_value(tmp_path):
     assert evidence("dd", (job, "RUN.PS1", "IN", 1, "CX.OVER.TWO", "SHR", "override")) == {
         ("statement", "CX.JCLLIB", "CXJOB1", 6), ("disp", "CX.JCLLIB", "CXJOB1", 6),
         ("overrides", "CX.PROCA", "CXPROC", 4), ("call", "CX.JCLLIB", "CXJOB1", 4)}
-    unresolved = (job, "RUN.PS1", "OUT", 0, UNRESOLVED + "symbol_undefined:RUNID", "NEW", "proc")
+    unresolved = (job, "RUN.PS1", "OUT", 0, UNRESOLVED + "symbol_undefined:RUNID", "(NEW,CATLG)", "proc")
     assert ("statement", "CX.PROCA", "CXPROC", 5) in evidence("dd", unresolved)
 
     assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
     relations = tmp_path / "out" / "relations.sqlite"
     used = run_cli("query", "--relations", relations, "proc", "CXPROC")[1]
     assert "PROC CX.PROCA(CXPROC)" in used and "BY THE DECLARED ORDER" in used and job in used
-    assert "CX.PROCB" not in used.replace("COVERING CX.JCLLIB, CX.PROCA, CX.PROCB", "")
+    used_here, _, other_library = used.partition("PROC CX.PROCB(CXPROC)\n")
+    assert job in used_here and job not in other_library and "NO EXPANDED JOB REACHED IT" in other_library
+    # The same-named member of the later library is read and reached by no job: it is listed
+    # as such, and never as this job's procedure.
     other = run_cli("query", "--relations", relations, "proc", "CX.PROCB(CXPROC)")[1]
-    assert "NOT FOUND IN THE SNAPSHOT OF 2026-12-08 COVERING CX.JCLLIB, CX.PROCA, CX.PROCB" in other
+    assert "MEMBER CX.PROCB(CXPROC) READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT" in other
     assert job not in other
     parts = sorted((tmp_path / "out" / "listings").glob("*-PROCS-*/*"))
-    assert [p.name for p in parts] == ["CX_PROCA_CXPROC__P0001"]
+    assert [p.name for p in parts] == ["CX_PROCA_CXPROC__P0001", "CX_PROCB_CXPROC__P0001"]
     stated = (tmp_path / "out" / "listings" / "SITE-XREF-UNRESOLVED-20261208" / "SYMBOL_UNDEFINED_P0001").read_text()
     assert "SYMBOL_UNDEFINED RUNID" in stated and "AT CX.PROCA(CXPROC) LINE 5" in stated
 
@@ -334,11 +337,11 @@ def test_the_largest_part_and_the_worst_names_are_still_one_chunk_each(tmp_path)
     for number, name in enumerate(WORST_NAMES):
         entity = listing.Entity("DATASETS", name)
         for n in range(150 + number):
-            lines = (f"READ  JOB PROD.JCLLIB(J{n:05d}) STEP S{n % 7}.P{n % 3} DD IN{n % 9}+{n % 4}",
+            lines = (f"DD    JOB PROD.JCLLIB(J{n:05d}) STEP S{n % 7}.P{n % 3} DD IN{n % 9}+{n % 4}",
                      f"      NAME {name} DISP SHR ORIGIN PROC",
                      f"      AT PROD.PROCLIB(P{n:05d}) LINE {n + 1}",
                      f"      {'X' * (n % 61)} {n}")
-            entity.entries.append(listing.Entry("READ", lines, f"PROD.JCLLIB(J{n:05d})"))
+            entity.entries.append(listing.Entry("DD", lines, f"PROD.JCLLIB(J{n:05d})"))
         entities.append(entity)
     (document,) = listing.documents(entities, cover)
     costs = [listing.cost(part.lines) for part in document.parts]
@@ -357,11 +360,11 @@ def test_the_largest_part_and_the_worst_names_are_still_one_chunk_each(tmp_path)
 
 def test_part_size_document_size_and_name_collisions_are_refused(built, tmp_path):
     cover = listing.Cover("2026-12-08", "2026-12-08", ("L.A",), 1, 0, 0)
-    entry = listing.Entry("READ", ("READ  JOB L.A(J) STEP S DD D+0",), "L.A(J)")
+    entry = listing.Entry("DD", ("DD    JOB L.A(J) STEP S DD D+0",), "L.A(J)")
     pair = [listing.Entity("DATASETS", "A.B", [entry]), listing.Entity("DATASETS", "A_B", [entry])]
     with pytest.raises(cli.EstateError, match="same part file name"):
         listing.documents(pair, cover)
-    huge = listing.Entity("DATASETS", "A.C", [listing.Entry("READ", tuple("X" * 78 for _ in range(60)), "L.A(J)")])
+    huge = listing.Entity("DATASETS", "A.C", [listing.Entry("DD", tuple("X" * 78 for _ in range(60)), "L.A(J)")])
     with pytest.raises(cli.EstateError, match="one entry does not fit"):
         listing.documents([huge], cover)
     common = ("build", "--manifest", built["manifest"], "--src", built["root"] / "estate", "--out", tmp_path / "o")
@@ -574,9 +577,17 @@ def test_an_empty_answer_names_the_snapshot_and_its_libraries_and_never_says_not
     rc, answer, _ = run_cli("query", "--relations", built["relations"], "dataset", "NO.SUCH.DATA")
     lines = answer.rstrip("\n").split("\n")
     assert rc == 0 and lines[0] == "DATASET NO.SUCH.DATA" and lines[1].startswith("SNAPSHOT 2026-12-08  5 LIBRARIES")
-    assert " ".join(line.strip() for line in lines[2:]) == (
+    coverage = (built["out"] / "coverage.txt").read_text()
+    in_stream = re.search(r"^COUNT (\d+) IN-STREAM RECORDS NOT READ", coverage, re.MULTILINE).group(1)
+    not_expanded = built["summary"]["not_expanded"]
+    assert not_expanded == len(built["model"]["member_not_expanded"]) > 0
+    assert lines[2] == f"{not_expanded} MEMBERS READ BUT NOT EXPANDED  {in_stream} IN-STREAM RECORDS NOT READ"
+    counts = f"{not_expanded} MEMBERS READ BUT NOT EXPANDED, {in_stream} IN-STREAM RECORDS NOT READ"
+    # Absence is stated over the libraries read, beside what was read and not expanded and
+    # what was not read at all.
+    assert " ".join(line.strip() for line in lines[3:]) == (
         "NOT FOUND IN THE SNAPSHOT OF 2026-12-08 COVERING PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB, "
-        "SYS1.PARMLIB, TEST.PROCLIB")
+        f"TEST.PROCLIB; {counts}; NOT READ: SYS1.PARMLIB")
     printed = [answer, run_cli("audit", "--relations", built["relations"], "--sample", 50)[1],
                (built["out"] / "coverage.txt").read_text(), *(p.read_text() for p in part_files(built))]
     assert not any(re.search(r"not\s+used|unused", text, re.IGNORECASE) for text in printed)
@@ -586,7 +597,8 @@ def test_an_empty_answer_names_the_snapshot_and_its_libraries_and_never_says_not
 
 def test_every_unresolved_row_is_stated_in_the_listing_with_its_record(built):
     unresolved = [(kind, row) for kind, rows in built["model"].items() for row in rows if is_unresolved(row)]
-    assert {kind for kind, _ in unresolved} <= set(DERIVED) and len(unresolved) == built["summary"]["unresolved"]
+    assert {kind for kind, _ in unresolved} <= {*DERIVED, "member_dd", "member_program"}
+    assert len(unresolved) == built["summary"]["unresolved"]
     stated = [entry for text in (p.read_text() for p in part_files(built, "UNRESOLVED"))
               if not text.startswith("UNRESOLVED OVERRIDE_ORPHAN\n") for entry in _entries(text)]
     assert len(stated) == len(unresolved)
@@ -601,8 +613,8 @@ def test_audit_prints_sampled_relations_with_the_records_that_hold_them(built):
     rc, printed, _ = run_cli("audit", "--relations", built["relations"], "--sample", 12)
     assert rc == 0 and printed == run_cli("audit", "--relations", built["relations"], "--sample", 12)[1]
     lines = printed.rstrip("\n").split("\n")
-    assert lines[0].startswith("SNAPSHOT 2026-12-08") and re.fullmatch(
-        rf"AUDIT SAMPLE 12 OF {built['summary']['relations']} RELATIONS, SEED 0", lines[1])
+    assert lines[0].startswith("SNAPSHOT 2026-12-08") and lines[1].endswith(" IN-STREAM RECORDS NOT READ")
+    assert re.fullmatch(rf"AUDIT SAMPLE 12 OF {built['summary']['relations']} RELATIONS, SEED 0", lines[2])
     assert sum(line.startswith("RELATION ") for line in lines) == 12
     held = 0
     for at, line in enumerate(lines):
@@ -650,7 +662,7 @@ def test_libraries_exported_on_different_days_are_dated_in_every_part(tmp_path):
     for path in parts:
         assert "\nLIBRARY EXPORT DATES 2026-10-01 TO 2026-12-08\n" in path.read_text(), path.name
     answer = run_cli("query", "--relations", tmp_path / "out" / "relations.sqlite", "dataset", "OPS.DATA")[1]
-    assert "LIBRARY EXPORT DATES 2026-10-01 TO 2026-12-08" in answer and "UPDATE JOB OPS.JCLLIB(OPSJ1)" in answer
+    assert "LIBRARY EXPORT DATES 2026-10-01 TO 2026-12-08" in answer and "DD    JOB OPS.JCLLIB(OPSJ1)" in answer
 
 
 def test_a_build_is_written_whole_or_refused(tmp_path):
@@ -676,3 +688,100 @@ def test_a_build_is_written_whole_or_refused(tmp_path):
         rc, printed, err = run_cli("build", "--manifest", bad, "--src", tmp_path / "src", "--out", tmp_path / "o2")
         assert rc == 2 and printed == "" and err.startswith("estate_map: refused: "), text
         assert not (tmp_path / "o2").exists()
+
+
+# --- what an answer may state -----------------------------------------------------------
+PROBE = {
+    "RV.JCLLIB/PAYJ1": ("//PAYJ1    JOB (A),'PROBE'\n//S1       EXEC PGM=IEFBR14\n"
+                        "//OLD      DD DSN=RV.PAY.OLD,DISP=(MOD,DELETE,DELETE)\n"
+                        "//IN       DD DSN=RV.PAY.IN,DISP=OLD\n//NOD      DD DSN=RV.PAY.NODISP\n"
+                        "//S2       EXEC RVPRC54\n//PA.HLBS  DD\n//         DD DSN=RV.PAY.THIRD,DISP=SHR\n"),
+    "RV.JCLLIB/TWOJOBS": ("//TWOA     JOB (A)\n//S1       EXEC PGM=RVPGMA\n//IN       DD DSN=RV.TWO.A,DISP=SHR\n"
+                          "//TWOB     JOB (A)\n//S1       EXEC PGM=RVPGMB\n//IN       DD DSN=RV.TWO.B,DISP=SHR\n"),
+    "RV.JCLLIB/FRAGMENT": "%%SCHEDULER DIRECTIVE\n//F1       EXEC PGM=RVFRAG\n//IN       DD DSN=RV.FRAG.IN,DISP=SHR\n",
+    "RV.PROCLIB/STCPROC": "//STCPROC  PROC\n//P1       EXEC PGM=RVSTC\n//LOG      DD DSN=RV.STC.LOG,DISP=MOD\n",
+    "RV.PROCLIB/RVPRC54": "//RVPRC54  PROC\n//PA       EXEC PGM=RVP54\n//HLBS     DD DSN=RV.P54.ONE,DISP=SHR\n",
+}
+
+
+@pytest.fixture(scope="module")
+def probe(tmp_path_factory):
+    root = tmp_path_factory.mktemp("estate-probe")
+    manifest = G.write_libraries(root / "src", PROBE, order=("RV.PROCLIB",))
+    rc, printed, err = run_cli("build", "--manifest", manifest, "--src", root / "src", "--out", root / "out")
+    assert rc == 0, err
+    return {"out": root / "out", "summary": json.loads(printed), "relations": root / "out" / "relations.sqlite"}
+
+
+def ask(probe: dict[str, Any], kind: str, name: str) -> str:
+    rc, answer, _ = run_cli("query", "--relations", probe["relations"], kind, name)
+    assert rc == 0
+    return answer
+
+
+def test_a_name_in_a_member_no_job_reaches_is_found_and_an_absence_says_what_was_not_expanded(probe):
+    """A procedure no exported job calls, a job library member with no JOB statement (a
+    scheduler record first) and a member holding two jobs all name data sets: each is found,
+    and an empty answer counts the members read but not expanded beside the libraries read."""
+    assert probe["summary"]["not_expanded"] == 2
+    stc = ask(probe, "dataset", "RV.STC.LOG")
+    assert "MEMBER RV.PROCLIB(STCPROC) STEP P1 DD LOG+0\n      NAME RV.STC.LOG DISP MOD\n" in stc
+    assert listing.NOT_EXPANDED_NOTE in stc and "NOT FOUND" not in stc
+    assert "MEMBER RV.PROCLIB(STCPROC) READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT" in ask(probe, "proc", "STCPROC")
+    assert "MEMBER RV.PROCLIB(STCPROC) READ, NOT EXPANDED" in ask(probe, "include", "STCPROC")
+    assert "MEMBER RV.JCLLIB(FRAGMENT) STEP F1" in ask(probe, "program", "RVFRAG")
+    assert "NOTE  MEMBER READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT" in ask(probe, "job", "FRAGMENT")
+    second = ask(probe, "dataset", "RV.TWO.B")
+    assert "DD    JOB RV.JCLLIB(TWOJOBS)#2 STEP S1 DD IN+0\n      JOB NAME TWOB\n" in second
+    both = ask(probe, "job", "TWOJOBS")
+    assert {"JOB RV.JCLLIB(TWOJOBS)", "JOB RV.JCLLIB(TWOJOBS)#1", "JOB RV.JCLLIB(TWOJOBS)#2"} <= set(both.split("\n"))
+    assert "JOB RV.JCLLIB(TWOJOBS)#1" in ask(probe, "job", "TWOA") and "#2" not in ask(probe, "job", "TWOA")
+    absent = ask(probe, "dataset", "RV.NO.SUCH").rstrip("\n").split("\n")
+    assert absent[2] == "2 MEMBERS READ BUT NOT EXPANDED  1 IN-STREAM RECORDS NOT READ"
+    assert " ".join(line.strip() for line in absent[3:]) == (
+        "NOT FOUND IN THE SNAPSHOT OF 2026-12-08 COVERING RV.JCLLIB, RV.PROCLIB; "
+        "2 MEMBERS READ BUT NOT EXPANDED, 1 IN-STREAM RECORDS NOT READ")
+    for path in sorted((probe["out"] / "listings").glob("*/*")):
+        assert "\n2 MEMBERS READ BUT NOT EXPANDED  1 IN-STREAM RECORDS NOT READ\n" in path.read_text(), path.name
+    coverage = (probe["out"] / "coverage.txt").read_text()
+    assert "COUNT 2 MEMBERS READ BUT NOT EXPANDED" in coverage
+    assert "MEMBER RV.JCLLIB(FRAGMENT) READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT" in coverage
+
+
+def test_the_disposition_is_printed_as_coded_and_no_access_is_inferred_from_it(probe):
+    """The JCL states a status and dispositions, not what a program does with the data set:
+    no listing, answer or total says READ, WRITE or UPDATE."""
+    old = ask(probe, "dataset", "RV.PAY.OLD")
+    assert "DD    JOB RV.JCLLIB(PAYJ1) STEP S1 DD OLD+0\n      NAME RV.PAY.OLD DISP (MOD,DELETE,DELETE) ORIGIN JOB" in old
+    assert "TOTAL 1 ENTRIES IN 1 JOBS: 1 DD\n" in old
+    assert "NAME RV.PAY.NODISP DISP NOT CODED ORIGIN JOB" in ask(probe, "dataset", "RV.PAY.NODISP")
+    assert "S1 OLD+0 DISP (MOD,DELETE,DELETE) RV.PAY.OLD (JOB)" in ask(probe, "job", "PAYJ1")
+    texts = [path.read_text() for path in sorted((probe["out"] / "listings").glob("*/*"))]
+    texts += [ask(probe, "dataset", name) for name in ("RV.PAY.IN", "RV.PAY.OLD", "RV.STC.LOG")]
+    for text in texts:
+        assert not re.search(r"^(READ|WRITE|UPDATE)\b", text, re.MULTILINE), text[:80]
+        assert not re.search(r"\d+ (READ|WRITE|UPDATE)\b", text), text[:80]
+
+
+def test_a_dd_beyond_a_procedures_concatenation_is_printed_as_an_unchecked_convention(probe):
+    """A DD coded after the last data set a procedure concatenates is read as added at the
+    end; no reference text settles it, so the listing says so instead of stating it as fact."""
+    answer = ask(probe, "dataset", "RV.PAY.THIRD")
+    assert "NAME RV.PAY.THIRD DISP SHR ORIGIN ADDED\n" + "\n".join(listing.BEYOND_NOTE) + "\n" in answer
+    assert "(ADDED, UNVERIFIED CONVENTION)" in ask(probe, "job", "PAYJ1")
+    assert "CONVENTION" not in ask(probe, "dataset", "RV.P54.ONE")
+
+
+def test_a_jes_selection_is_stated_with_its_record_and_an_unknown_selection_key_is_refused(tmp_path):
+    members = {"RV.JCLLIB/SELJ": "//SELJ     JOB (A)\n/*JOBPARM PROCLIB=PROC02\n//S1       EXEC RVSEL\n",
+               "RV.PROCLIB/RVSEL": "//RVSEL    PROC\n//P1       EXEC PGM=RVSELP\n"}
+    manifest = G.write_libraries(tmp_path / "src", members, order=("RV.PROCLIB",))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    stated = (tmp_path / "out" / "listings" / "SITE-XREF-UNRESOLVED-20261208" / "JES_PROCLIB_SELECTION_P0001").read_text()
+    assert "PROC  JOB RV.JCLLIB(SELJ) STEP S1 PROC RVSEL\n      JES_PROCLIB_SELECTION JOBPARM PROCLIB=PROC02\n" in stated
+    assert "JES SELECTION AT RV.JCLLIB(SELJ) LINE 2" in stated
+    raw = json.loads(manifest.read_text())
+    for bad in ({"jes_proclib_selections": {"PROC02": ["RV.PROCLIB"]}}, {"proclib_selections": {}}):
+        manifest.write_text(json.dumps({**raw, **bad}))
+        rc, printed, err = run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "o2")
+        assert rc == 2 and printed == "" and err.startswith("estate_map: refused: manifest: "), bad

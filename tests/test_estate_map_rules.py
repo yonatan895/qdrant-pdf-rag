@@ -7,10 +7,18 @@ expectation was written from the rule, not from the parser's output.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
-from mainframe_rag.tools.estate_map.relations import UNRESOLVED, Snapshot, build_snapshot
+import pytest
+
+from mainframe_rag.tools.estate_map.relations import (
+    UNRESOLVED,
+    EstateError,
+    Snapshot,
+    build_snapshot,
+)
 from tests import helpers_estate as G
 
 JOB = "R.JCLLIB(J1)"
@@ -115,7 +123,7 @@ def test_columns_73_to_80_are_not_part_of_the_statement(tmp_path):
         + "//IN       DD DSN=R.DATA.SEQ".ljust(72) + "DISP=OLD\n"
         + "//OUT      DD DSN=R.DATA.S2,DISP=SHR".ljust(72) + "00000400\n")
     s = snap(tmp_path, job)
-    assert data_sets(s) == [("S1", "IN", 0, "R.DATA.SEQ", "NEW", "job"), ("S1", "OUT", 0, "R.DATA.S2", "SHR", "job")]
+    assert data_sets(s) == [("S1", "IN", 0, "R.DATA.SEQ", "", "job"), ("S1", "OUT", 0, "R.DATA.S2", "SHR", "job")]
 
 
 def test_a_null_statement_ends_the_job(tmp_path):
@@ -211,7 +219,7 @@ def test_a_period_ends_a_symbol_and_two_periods_leave_one(tmp_path):
     s = snap(tmp_path, job)
     assert [(r[1], r[3], r[4]) for r in data_sets(s)] == [
         ("A", "RSYS.DATA", "SHR"), ("B", "RSYSX.DATA", "SHR"), ("C", "R.DAYRSYS.Z", "SHR"),
-        ("D", "R.LIB(MEM1)", "SHR"), ("E", "R.DAY.G(+1)", "NEW")]
+        ("D", "R.LIB(MEM1)", "SHR"), ("E", "R.DAY.G(+1)", "(NEW,CATLG)")]
     assert evidence(s, "dd", ("S1", "C", 0, "R.DAYRSYS.Z", "SHR", "job")) == {
         ("statement", "J1", 6), ("disp", "J1", 6), ("symbol", "J1", 2)}
     assert sorted(s.rows["symbol_def"]) == [("R.JCLLIB", "J1", "HLQ", "SET", "RSYS"),
@@ -639,21 +647,26 @@ def test_steps_inside_if_and_else_carry_the_expression(tmp_path):
     assert [r[1] for r in rows(s, "job_step")] == ["S1", "S2", "S2A", "S3", "S4"]
 
 
-def test_disp_status_is_the_first_subparameter_and_new_when_omitted(tmp_path):
-    """Chapter 12 (DD statement), DISP parameter: the status is the first subparameter; NEW
-    is the default when DISP or its status is not coded."""
+def test_disp_is_stated_as_coded_and_empty_when_not_coded(tmp_path):
+    """Chapter 12 (DD statement), DISP parameter: the status and both dispositions are what
+    the statement codes. A row states them as coded and never infers an access from them or
+    a status the statement omits."""
     job = HEAD + (
         "//S1       EXEC PGM=RPGM1\n"
         "//A        DD DSN=R.D.A,UNIT=SYSDA,SPACE=(TRK,1)\n"
         "//B        DD DSN=R.D.B,DISP=(,CATLG,DELETE)\n"
         "//C        DD DSN=R.D.C,DISP=(OLD,DELETE)\n"
         "//D        DD DISP=MOD,DSN=R.D.D\n"
-        "//E        DD DSNAME=R.D.E,DISP=(SHR)\n")
+        "//E        DD DSNAME=R.D.E,DISP=(SHR)\n"
+        "//F        DD DSN=R.D.F,DISP=SHARE\n"
+        "//G        DD DSN=R.D.G,DISP=(MOD,DELETE,DELETE)\n"
+        "//H        DD DSN=R.D.H,DISP=(NEW,PASS)\n")
     s = snap(tmp_path, job)
     assert [(r[1], r[3], r[4]) for r in data_sets(s)] == [
-        ("A", "R.D.A", "NEW"), ("B", "R.D.B", "NEW"), ("C", "R.D.C", "OLD"), ("D", "R.D.D", "MOD"),
-        ("E", "R.D.E", "SHR")]
-    assert evidence(s, "dd", ("S1", "A", 0, "R.D.A", "NEW", "job")) == {("statement", "J1", 3)}
+        ("A", "R.D.A", ""), ("B", "R.D.B", "(,CATLG,DELETE)"), ("C", "R.D.C", "(OLD,DELETE)"),
+        ("D", "R.D.D", "MOD"), ("E", "R.D.E", "(SHR)"), ("F", "R.D.F", "SHARE"),
+        ("G", "R.D.G", "(MOD,DELETE,DELETE)"), ("H", "R.D.H", "(NEW,PASS)")]
+    assert evidence(s, "dd", ("S1", "A", 0, "R.D.A", "", "job")) == {("statement", "J1", 3)}
 
 
 def test_dd_statements_that_name_no_data_set_are_kept_apart(tmp_path):
@@ -676,10 +689,11 @@ def test_dd_statements_that_name_no_data_set_are_kept_apart(tmp_path):
     assert data_sets(s) == [("*JOB", "JOBLIB", 0, "R.JOB.LOADLIB", "SHR", "job")]
 
 
-def test_a_member_with_two_jobs_is_flagged_and_not_expanded(tmp_path):
-    """Chapter 21 (JOB statement): a JOB statement starts a job. A member that holds more
-    than one is not one job; its job names are recorded and nothing is expanded. A member of
-    a job library with no JOB statement is not a job."""
+def test_each_job_of_a_member_with_two_jobs_is_expanded_and_a_member_without_one_is_listed(tmp_path):
+    """Chapter 21 (JOB statement): a JOB statement starts a job, which runs to the next one.
+    A member that holds two is flagged and each job is expanded under its own id. A member of
+    a job library with no JOB statement is not a job: what it names is listed as coded there,
+    and the member is counted as read but not expanded."""
     two = (
         "//JA       JOB (A),'ONE'\n//S1       EXEC PGM=RPGM1\n"
         "//JB       JOB (A),'TWO'\n//S1       EXEC PGM=RPGM2\n")
@@ -688,6 +702,141 @@ def test_a_member_with_two_jobs_is_flagged_and_not_expanded(tmp_path):
     assert sorted(s.rows["job_card"]) == [("R.JCLLIB", "J1", "J1"), ("R.JCLLIB", "TWOJOBS", "JA"),
                                           ("R.JCLLIB", "TWOJOBS", "JB")]
     assert sorted(s.rows["multi_job_member"]) == [("R.JCLLIB", "TWOJOBS")]
-    assert sorted(s.rows["program_run"]) == [(JOB, "S1", 0, "RPGM0")]
-    assert s.counts["members_with_more_than_one_job"] == 1
-    assert s.counts["job_library_members_without_a_job_statement"] == 1
+    assert sorted(s.rows["program_run"]) == [(JOB, "S1", 0, "RPGM0"), ("R.JCLLIB(TWOJOBS)#1", "S1", 0, "RPGM1"),
+                                             ("R.JCLLIB(TWOJOBS)#2", "S1", 0, "RPGM2")]
+    assert s.counts["members_with_more_than_one_job"] == 1 and s.counts["jobs"] == 3
+    assert sorted(s.rows["member_not_expanded"]) == [("R.JCLLIB", "NOJOB", "no_job_statement")]
+    assert sorted(s.rows["member_program"]) == [("R.JCLLIB", "NOJOB", "S1", "NOTREAL")]
+    assert s.counts["members_not_expanded"] == 1
+
+
+# --- what a member states that no job's expansion reaches --------------------------------
+def test_a_record_that_is_not_jcl_before_the_job_statement_does_not_hide_it(tmp_path):
+    """Chapter 21 (JOB statement), Location in the JCL: the JOB statement is the first
+    statement of a job; a record before it that is not JCL (a scheduler directive left in the
+    exported member) belongs to no job and gives no rows."""
+    job = "%%SET %%ODATE=%%$ODATE\n" + HEAD + "//S1       EXEC PGM=RPGM1\n//IN       DD DSN=R.DATA.IN,DISP=SHR\n"
+    s = snap(tmp_path, job)
+    assert rows(s, "program_run") == [("S1", 0, "RPGM1")]
+    assert data_sets(s) == [("S1", "IN", 0, "R.DATA.IN", "SHR", "job")]
+    assert rows(s, "dd_other") == [] and "member_not_expanded" not in s.rows
+
+
+def test_statements_no_job_reaches_are_rows_of_their_member_as_coded(tmp_path):
+    """Chapter 5 (Procedures and symbols), Using cataloged and in-stream procedures: a
+    procedure runs only where an EXEC calls it. A procedure no exported job calls, an INCLUDE
+    group nobody includes, an in-stream procedure no EXEC calls and a job library member with
+    no JOB statement are still read: their DD and EXEC PGM statements are rows of the member,
+    as coded there, and never relations of a job."""
+    job = HEAD + (
+        "//LOCAL    PROC\n"
+        "//LS1      EXEC PGM=RLOCAL\n"
+        "//LOUT     DD DSN=R.LOCAL.OUT,DISP=(NEW,CATLG)\n"
+        "//         PEND\n"
+        "//S1       EXEC RUSED\n")
+    procs = {
+        "RUSED": "//RUSED    PROC\n//U1       EXEC PGM=RUSEDPGM\n//IN       DD DSN=R.USED.IN,DISP=SHR\n",
+        "RSTC": ("//RSTC     PROC HLQ=R\n//P1       EXEC PGM=RSTCPGM\n//LOG      DD DSN=R.STC.LOG,DISP=MOD\n"
+                 "//         DD DSN=&HLQ..STC.TWO,DISP=SHR\n//BACK     DD DSN=*.P1.LOG,DISP=SHR\n"
+                 "//OUT      DD SYSOUT=*\n"),
+        "RINCL": "//GRPDD    DD DSN=R.GROUP.DD\n",
+    }
+    s = snap(tmp_path, job, procs, more={"R.JCLLIB/FRAG": "//F1       EXEC PGM=RFRAG\n//FIN      DD DSN=R.FRAG.IN,DISP=OLD\n"})
+    assert rows(s, "program_run") == [("S1.U1", 0, "RUSEDPGM")]
+    assert sorted(s.rows["member_not_expanded"]) == [
+        ("R.JCLLIB", "FRAG", "no_job_statement"), ("R.PROCLIB", "RINCL", "not_reached"),
+        ("R.PROCLIB", "RSTC", "not_reached")]
+    assert sorted(s.rows["member_program"]) == [
+        ("R.JCLLIB", "FRAG", "F1", "RFRAG"), ("R.JCLLIB", "J1", "LS1", "RLOCAL"), ("R.PROCLIB", "RSTC", "P1", "RSTCPGM")]
+    assert sorted(s.rows["member_dd"]) == [
+        ("R.JCLLIB", "FRAG", "F1", "FIN", 0, "R.FRAG.IN", "OLD"),
+        ("R.JCLLIB", "J1", "LS1", "LOUT", 0, "R.LOCAL.OUT", "(NEW,CATLG)"),
+        ("R.PROCLIB", "RINCL", "", "GRPDD", 0, "R.GROUP.DD", ""),
+        ("R.PROCLIB", "RSTC", "P1", "BACK", 0, unresolved("referback"), "SHR"),
+        ("R.PROCLIB", "RSTC", "P1", "LOG", 0, "R.STC.LOG", "MOD"),
+        ("R.PROCLIB", "RSTC", "P1", "LOG", 1, unresolved("not_expanded:&HLQ..STC.TWO"), "SHR")]
+    refs = s.rows["member_dd"][("R.PROCLIB", "RSTC", "P1", "LOG", 0, "R.STC.LOG", "MOD")]
+    assert {(r.role, r.member, r.line) for r in refs} == {("statement", "RSTC", 3), ("disp", "RSTC", 3)}
+    assert s.counts["members_not_expanded"] == 3
+
+
+# --- JES procedure library selection -----------------------------------------------------
+SELECTED = "//RSEL     PROC\n//P1       EXEC PGM=RSELPGM\n"
+
+
+def test_a_jes_procedure_library_selection_leaves_a_declared_order_hit_unresolved(tmp_path):
+    """Chapter 30 (JES2 control statements), /*JOBPARM PROCLIB; Chapter 31 (JES3 control
+    statements), //*MAIN PROC: the job names the procedure library concatenation the system
+    searches, so the operator's declared order is not the one the job uses. JCLLIB comes
+    first either way."""
+    cases = {
+        "JOBPARM PROCLIB=PROC02": (HEAD + "/*JOBPARM SYSAFF=*,PROCLIB=PROC02\n//S1       EXEC RSEL\n", 2),
+        "JOBPARM PROCLIB=PROC03": (HEAD + "/*JOBPARM P=PROC03  COMMENT\n//S1       EXEC RSEL\n", 2),
+        "MAIN PROC=02": (HEAD + "//*MAIN CLASS=A,\n//*PROC=02\n//S1       EXEC RSEL\n", 3),
+    }
+    for number, (selection, (job, line)) in enumerate(cases.items()):
+        s = snap(tmp_path / str(number), job, {"RSEL": SELECTED})
+        assert rows(s, "proc_use") == [("S1", "RSEL", unresolved(f"jes_proclib_selection:{selection}"), "")], selection
+        assert rows(s, "program_run") == [], selection
+        assert ("selection", "J1", line) in evidence(s, "proc_use", rows(s, "proc_use")[0]), selection
+        assert sorted(s.rows["member_not_expanded"]) == [("R.PROCLIB", "RSEL", "not_reached")]
+    # A comment or a JOBPARM without PROCLIB selects nothing; JCLLIB still decides first.
+    s = snap(tmp_path / "plain", HEAD + "/*JOBPARM SYSAFF=*  P=X IS A COMMENT\n//*MAIN CLASS=A\n//S1       EXEC RSEL\n",
+             {"RSEL": SELECTED})
+    assert rows(s, "proc_use") == [("S1", "RSEL", "R.PROCLIB", "declared_order")]
+    s = snap(tmp_path / "jcllib", HEAD + "/*JOBPARM PROCLIB=PROC02\n// JCLLIB ORDER=R.PROCLIB\n//S1       EXEC RSEL\n",
+             {"RSEL": SELECTED}, order=())
+    assert rows(s, "proc_use") == [("S1", "RSEL", "R.PROCLIB", "jcllib")]
+
+
+def test_a_selection_the_site_declares_resolves_through_its_concatenation(tmp_path):
+    """The manifest key jes_proclib_selections names the libraries a selection stands for;
+    a job that codes two different selections stays unresolved whatever is declared."""
+    def build(root: Path, job: str, declared: dict[str, list[str]]) -> Snapshot:
+        members = {"R.JCLLIB/J1": job, "R.PROCLIB/RSEL": SELECTED, "R.PROC2/RSEL": SELECTED.replace("RSELPGM", "RSEL2")}
+        manifest = G.write_libraries(root, members, roles={"R.PROCLIB": "procs", "R.PROC2": "procs"}, order=("R.PROCLIB",))
+        raw = json.loads(manifest.read_text())
+        raw["jes_proclib_selections"] = declared
+        manifest.write_text(json.dumps(raw))
+        return build_snapshot(manifest, root)
+
+    job = HEAD + "/*JOBPARM PROCLIB=PROC02\n//S1       EXEC RSEL\n"
+    s = build(tmp_path / "a", job, {"JOBPARM PROCLIB=PROC02": ["R.PROC2"]})
+    assert rows(s, "proc_use") == [("S1", "RSEL", "R.PROC2", "declared_order")]
+    assert rows(s, "program_run") == [("S1.P1", 0, "RSEL2")]
+    assert ("selection", "J1", 2) in evidence(s, "proc_use", ("S1", "RSEL", "R.PROC2", "declared_order"))
+    two = HEAD + "/*JOBPARM PROCLIB=PROC02\n//*MAIN PROC=03\n//S1       EXEC RSEL\n"
+    s = build(tmp_path / "b", two, {"JOBPARM PROCLIB=PROC02": ["R.PROC2"], "MAIN PROC=03": ["R.PROC2"]})
+    assert rows(s, "proc_use") == [("S1", "RSEL", unresolved("jes_proclib_selection:JOBPARM PROCLIB=PROC02"), "")]
+    for bad in ({"JOBPARM PROCLIB=": ["R.PROC2"]}, {"PROCLIB=PROC02": ["R.PROC2"]}, {"MAIN PROC=02": "R.PROC2"}):
+        with pytest.raises(EstateError, match="jes_proclib_selections|not a selection"):
+            build(tmp_path / "c", job, bad)
+
+
+# --- names that are not names ------------------------------------------------------------
+def test_a_value_that_is_not_a_name_is_unresolved_and_never_a_data_set_or_a_program(tmp_path):
+    """Chapter 12 (DD statement), DSNAME parameter; Chapter 16 (EXEC statement), PGM
+    parameter: a data set name is qualifiers of 1-8 characters, 44 at most, with a member or
+    a generation; a program or member name is 1-8 characters. A scheduler variable left in a
+    member, or an empty value a nullified symbol leaves, is neither: it is stated unresolved
+    with its value."""
+    job = HEAD + (
+        "//S1       EXEC PGM=RPGM1\n"
+        "//A        DD DSN=R.PAY.D%%ODATE,DISP=SHR\n"
+        "//B        DD DSN=R.GDG(+1),DISP=(NEW,CATLG)\n"
+        "//C        DD DSN=&&TMP(MEM1),DISP=(NEW,PASS)\n"
+        "//D        DD DSN='R.QUOTED.NAME',DISP=SHR\n"
+        "//E        DD DSN=R.TOOLONGQUAL.X,DISP=SHR\n"
+        "//S2       EXEC PGM=%%PROG\n"
+        "//S3       EXEC RNULL,DS=\n")
+    procs = {"RNULL": "//RNULL    PROC DS=R.DEFAULT\n//P1       EXEC PGM=RPGM2\n//IN       DD DSN=&DS,DISP=SHR\n"}
+    s = snap(tmp_path, job, procs)
+    assert [(r[1], r[3]) for r in data_sets(s)] == [
+        ("A", unresolved("not_a_data_set_name:R.PAY.D%%ODATE")), ("B", "R.GDG(+1)"), ("C", "&&TMP(MEM1)"),
+        ("D", "R.QUOTED.NAME"), ("E", unresolved("not_a_data_set_name:R.TOOLONGQUAL.X")),
+        ("IN", unresolved("not_a_data_set_name:"))]
+    assert rows(s, "program_run") == [("S1", 0, "RPGM1"), ("S2", 1, unresolved("not_a_member_name:%%PROG")),
+                                      ("S3.P1", 2, "RPGM2")]
+    s = snap(tmp_path / "proc", HEAD + "//S1       EXEC PROC=R%%X\n// INCLUDE MEMBER=%%INC\n")
+    assert rows(s, "proc_use") == [("S1", "R%%X", unresolved("not_a_member_name:R%%X"), "")]
+    assert rows(s, "include_use") == [("S1", "%%INC", unresolved("not_a_member_name:%%INC"), "")]

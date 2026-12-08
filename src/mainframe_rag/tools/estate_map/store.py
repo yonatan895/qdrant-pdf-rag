@@ -19,7 +19,7 @@ from pathlib import Path
 from mainframe_rag.tools.estate_map.listing import Cover, Entity, cover_of
 from mainframe_rag.tools.estate_map.relations import EstateError, Row, Snapshot, is_unresolved
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _SCHEMA = (
     "CREATE TABLE snapshot (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE relation (id INTEGER PRIMARY KEY, type TEXT NOT NULL, fields TEXT NOT NULL, resolved INTEGER NOT NULL)",
@@ -71,6 +71,8 @@ def write(snapshot: Snapshot, entities: list[Entity], path: Path) -> None:
             "members": str(cover.members),
             "unresolved": str(cover.unresolved),
             "not_parsed": str(cover.not_parsed),
+            "not_expanded": str(cover.not_expanded),
+            "in_stream_not_read": str(cover.in_stream),
             "counts": json.dumps(snapshot.counts, sort_keys=True),
         }
         db.executemany("INSERT INTO snapshot VALUES (?, ?)", sorted(facts.items()))
@@ -114,9 +116,11 @@ def _open(path: Path) -> sqlite3.Connection:
 
 def read_cover(db: sqlite3.Connection) -> Cover:
     facts = dict(db.execute("SELECT key, value FROM snapshot"))
-    libraries = tuple(name for name, _, _ in json.loads(facts["libraries"]))
-    return Cover(facts["snapshot_date"], facts["oldest_library_date"], libraries, int(facts["members"]),
-                 int(facts["unresolved"]), int(facts["not_parsed"]))
+    libraries = json.loads(facts["libraries"])
+    return Cover(facts["snapshot_date"], facts["oldest_library_date"],
+                 tuple(name for name, role, _ in libraries if role != "other"), int(facts["members"]),
+                 int(facts["unresolved"]), int(facts["not_parsed"]), int(facts["not_expanded"]),
+                 int(facts["in_stream_not_read"]), tuple(name for name, role, _ in libraries if role == "other"))
 
 
 def lookup(path: Path, listing: str, name: str) -> tuple[Cover, list[tuple[str, str, list[str]]]]:

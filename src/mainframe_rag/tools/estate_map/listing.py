@@ -44,13 +44,20 @@ QUERY_KINDS = {
     "dataset": "DATASETS", "proc": "PROCS", "program": "PROGRAMS", "include": "INCLUDES",
     "symbol": "SYMBOLS", "job": "JOBS",
 }
-ACCESS = {"SHR": "READ", "NEW": "WRITE", "MOD": "WRITE", "OLD": "UPDATE"}
+INDENT = "      "
 RULE_WORDS = {"jcllib": "BY JCLLIB", "declared_order": "BY THE DECLARED ORDER", "instream": "IN-STREAM"}
 ROLE_WORDS = {
     "statement": "AT", "disp": "DISP AT", "overrides": "OVERRIDES", "call": "CALLED AT",
-    "include": "INCLUDED AT", "symbol": "SYMBOL", "target": "REFERS TO",
+    "include": "INCLUDED AT", "symbol": "SYMBOL", "target": "REFERS TO", "selection": "JES SELECTION AT",
 }
-INDENT = "      "
+# A statement of a read member that no job's expansion reached is listed as its member names it.
+NOT_EXPANDED_NOTE = f"{INDENT}AS CODED IN THE MEMBER: NO EXPANDED JOB REACHED THIS STATEMENT"
+# Hand-written expectation, not checked against a system: a DD coded after the last data set a
+# procedure concatenates is added at the end of that concatenation.
+BEYOND_NOTE = (f"{INDENT}ADDED AFTER THE LAST DATA SET THE PROCEDURE CONCATENATES:",
+               f"{INDENT}A CONVENTION NOT YET CHECKED AT THE SITE")
+NOT_REACHED = "READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT"
+NO_JOB_STATEMENT = "READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT"
 _FILE_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@#$")
 
 
@@ -60,20 +67,30 @@ class Cover:
 
     date: str
     oldest: str
-    libraries: tuple[str, ...]
+    libraries: tuple[str, ...]  # the libraries read: role jobs or procs
     members: int
     unresolved: int
     not_parsed: int
+    not_expanded: int = 0  # members read and reached by no job
+    in_stream: int = 0  # in-stream records not read
+    not_read: tuple[str, ...] = ()  # libraries with role other
 
     def lines(self) -> list[str]:
-        counts = f"{len(self.libraries)} LIBRARIES  {self.members} MEMBERS"
-        out = [f"SNAPSHOT {self.date}  {counts}  {self.unresolved} UNRESOLVED  {self.not_parsed} NOT PARSED"]
+        count = len(self.libraries) + len(self.not_read)
+        counts = f"{count} LIBRARIES  {self.members} MEMBERS"
+        out = wrap(f"SNAPSHOT {self.date}  {counts}  {self.unresolved} UNRESOLVED  {self.not_parsed} NOT PARSED")
+        out += wrap(f"{self.not_expanded} MEMBERS READ BUT NOT EXPANDED  {self.in_stream} IN-STREAM RECORDS NOT READ")
         if self.oldest != self.date:
             out.append(f"LIBRARY EXPORT DATES {self.oldest} TO {self.date}")
         return out
 
     def not_found(self) -> list[str]:
-        return wrap(f"NOT FOUND IN THE SNAPSHOT OF {self.date} COVERING {', '.join(self.libraries)}")
+        """Absence over what was read, with what was read and not expanded and what was not read."""
+        text = (f"NOT FOUND IN THE SNAPSHOT OF {self.date} COVERING {', '.join(self.libraries) or 'NO LIBRARY'};"
+                f" {self.not_expanded} MEMBERS READ BUT NOT EXPANDED, {self.in_stream} IN-STREAM RECORDS NOT READ")
+        if self.not_read:
+            text += f"; NOT READ: {', '.join(self.not_read)}"
+        return wrap(text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,8 +159,27 @@ def base_name(dataset: str) -> str:
 
 
 def cover_of(snapshot: Snapshot) -> Cover:
-    return Cover(snapshot.snapshot_date, snapshot.oldest_date, tuple(sorted(snapshot.manifest.libraries)),
-                 snapshot.counts.get("members", 0), snapshot.unresolved_rows(), len(snapshot.not_parsed))
+    libraries = snapshot.manifest.libraries
+    return Cover(snapshot.snapshot_date, snapshot.oldest_date,
+                 tuple(sorted(name for name, lib in libraries.items() if lib.role != "other")),
+                 snapshot.counts.get("members", 0), snapshot.unresolved_rows(), len(snapshot.not_parsed),
+                 snapshot.counts.get("members_not_expanded", 0), snapshot.counts.get("in_stream_records", 0),
+                 tuple(sorted(name for name, lib in libraries.items() if lib.role == "other")))
+
+
+def split_job(job: str) -> tuple[str, int]:
+    """("LIB(MEMBER)", n) of a job id; n is 0 when the member holds one job."""
+    base, mark, number = job.rpartition(")#")
+    return (base + ")", int(number)) if mark else (job, 0)
+
+
+def member_of(job: str) -> str:
+    key = split_job(job)[0]
+    return key[key.index("(") + 1 : -1]
+
+
+def disp_words(disp: str) -> str:
+    return shown(disp) if disp else "NOT CODED"
 
 
 def _where(ref: Ref) -> str:
@@ -188,9 +224,13 @@ class _Builder:
     def __init__(self, snapshot: Snapshot) -> None:
         self.snapshot = snapshot
         self.entities: dict[tuple[str, str], Entity] = {}
+        # Job names of each member in the order of their JOB statements.
         self.job_names: dict[str, list[str]] = {}
-        for row in sorted(snapshot.rows.get("job_card", {}), key=_sort_key):
+        cards = snapshot.rows.get("job_card", {})
+        for row in sorted(cards, key=lambda r: (str(r[0]), str(r[1]), cards[r][0].line)):
             self.job_names.setdefault(f"{row[0]}({row[1]})", []).append(str(row[2]))
+        # (job, step, ddname) of procedure DDs: an "added" row there lies beyond the concatenation.
+        self.beyond = {row[:3] for row in snapshot.rows.get("dd", {}) if row[6] in ("proc", "override")}
 
     def entity(self, listing: str, name: str) -> Entity:
         return self.entities.setdefault((listing, name), Entity(listing, name))
@@ -199,20 +239,24 @@ class _Builder:
         table = self.snapshot.rows.get(kind, {})
         return [(row, table[row]) for row in sorted(table, key=_sort_key)]
 
+    def names(self, job: str) -> list[str]:
+        key, number = split_job(job)
+        names = self.job_names.get(key, [])
+        return names[number - 1 : number] if number else names
+
     def job(self, job: str) -> list[str]:
         """"JOB lib(member)", and the job name where it is not the member name."""
-        names = self.job_names.get(job, [])
-        member = job[job.index("(") + 1 : -1]
-        return [f"JOB {job}"] + ([f"JOB NAME {'/'.join(names)}"] if names != [member] else [])
+        names = self.names(job)
+        return [f"JOB {job}"] + ([f"JOB NAME {'/'.join(names)}"] if names != [member_of(job)] else [])
 
     def add(self, listing: str, name: str, kind: str, head: list[str], refs: tuple[Ref, ...], job: str = "",
             first_only: bool = False) -> None:
         lines = [line for item in head for line in wrap(item)] + evidence_lines(refs, first_only)
         self.entity(listing, name).entries.append(Entry(kind, tuple(lines), job))
 
-    def unresolved(self, word: str, job: str, what: str, value: str, refs: tuple[Ref, ...]) -> None:
+    def unresolved(self, word: str, job: str, what: str, value: str, refs: tuple[Ref, ...], who: str = "") -> None:
         reason, detail = _reason(value)
-        head = [f"{word:<5} {self.job(job)[0]} {what}", f"{INDENT}{reason}" + (f" {detail}" if detail else "")]
+        head = [f"{word:<5} {who or self.job(job)[0]} {what}", f"{INDENT}{reason}" + (f" {detail}" if detail else "")]
         self.add("UNRESOLVED", reason, word, head, refs, job)
 
     def build(self) -> list[Entity]:
@@ -236,10 +280,22 @@ class _Builder:
                 continue
             if disp.startswith(UNRESOLVED):
                 self.unresolved("DISP", job, what, disp, refs)
-            access = ACCESS.get(disp, "ACCESS UNRESOLVED")
-            head = [f"{access:<5} {self.job(job)[0]} {what}", *(INDENT + x for x in self.job(job)[1:]),
-                    f"{INDENT}NAME {dataset} DISP {shown(disp)} ORIGIN {origin.upper()}"]
-            self.add("DATASETS", base_name(dataset), access, head, refs, job)
+            head = [f"DD    {self.job(job)[0]} {what}", *(INDENT + x for x in self.job(job)[1:]),
+                    f"{INDENT}NAME {dataset} DISP {disp_words(disp)} ORIGIN {origin.upper()}"]
+            if origin == "added" and row[:3] in self.beyond:
+                head += BEYOND_NOTE
+            self.add("DATASETS", base_name(dataset), "DD", head, refs, job)
+        for row, refs in self.rows("member_dd"):
+            library, member, step, ddname, index, dataset, disp = (str(item) for item in row)
+            who = f"MEMBER {library}({member})"
+            what = f"STEP {step or '(NONE)'} DD {ddname or '(NO NAME)'}+{index}"
+            if dataset.startswith(UNRESOLVED):
+                self.unresolved("DD", "", what, dataset, refs, who)
+                continue
+            if dataset.startswith("&&"):
+                continue
+            head = [f"{who} {what}", f"{INDENT}NAME {dataset} DISP {disp_words(disp)}", NOT_EXPANDED_NOTE]
+            self.add("DATASETS", base_name(dataset), "MEMBER", head, refs)
 
     def procedures(self) -> None:
         overrides: dict[tuple[str, str], list[str]] = {}
@@ -262,6 +318,7 @@ class _Builder:
                     f"{INDENT}SYMBOLS GIVEN {given}"]
             self.add("PROCS", entity, "USE", head, refs, job)
             self.entity("PROCS", entity).aliases.add(name)
+        self.not_reached("PROCS")
         for row, refs in self.rows("override_orphan"):
             job, path, name = (str(item) for item in row)
             head = [f"DD    {self.job(job)[0]} STEP {path} OVERRIDING DD {name}",
@@ -277,6 +334,13 @@ class _Builder:
             head = [f"RUN   {self.job(job)[0]} STEP {path} SEQUENCE {int(sequence) + 1}",
                     *(INDENT + x for x in self.job(job)[1:])]
             self.add("PROGRAMS", program, "RUN", head, refs, job)
+        for row, refs in self.rows("member_program"):
+            library, member, step, program = (str(item) for item in row)
+            who, what = f"MEMBER {library}({member})", f"STEP {step or '(NONE)'}"
+            if program.startswith(UNRESOLVED):
+                self.unresolved("PGM", "", what, program, refs, who)
+                continue
+            self.add("PROGRAMS", program, "MEMBER", [f"{who} {what}", NOT_EXPANDED_NOTE], refs)
 
     def includes(self) -> None:
         for row, refs in self.rows("include_use"):
@@ -288,6 +352,16 @@ class _Builder:
             head = [f"USE   {self.job(job)[0]} {where} {RULE_WORDS[rule]}", *(INDENT + x for x in self.job(job)[1:])]
             self.add("INCLUDES", f"{library}({name})", "USE", head, refs, job)
             self.entity("INCLUDES", f"{library}({name})").aliases.add(name)
+        self.not_reached("INCLUDES")
+
+    def not_reached(self, listing: str) -> None:
+        """A procedures-library member no job reached: listed as a procedure and as an INCLUDE
+        group, since nothing that ran says which it is."""
+        for row, refs in self.rows("member_not_expanded"):
+            library, member, reason = (str(item) for item in row)
+            if reason == "not_reached":
+                self.add(listing, f"{library}({member})", "MEMBER", [f"MEMBER {library}({member}) {NOT_REACHED}"], refs)
+                self.entity(listing, f"{library}({member})").aliases.add(member)
 
     def symbols(self) -> None:
         for row, refs in self.rows("symbol_def"):
@@ -303,13 +377,17 @@ class _Builder:
         def add(job: str, kind: str, text: str, refs: tuple[Ref, ...]) -> None:
             self.add("JOBS", job, kind, [f"{kind:<5} {text}"], refs, first_only=True)
             entity = self.entity("JOBS", job)
-            entity.aliases.add(job[job.index("(") + 1 : -1])
-            entity.aliases.update(self.job_names.get(job, []))
+            entity.aliases.add(member_of(job))
+            entity.aliases.update(self.names(job))
 
         for row, refs in self.rows("job_card"):
             add(f"{row[0]}({row[1]})", "NAME", str(row[2]), refs)
         for row, refs in self.rows("multi_job_member"):
-            add(f"{row[0]}({row[1]})", "NOTE", "MORE THAN ONE JOB IN THIS MEMBER, NOT EXPANDED", refs)
+            add(f"{row[0]}({row[1]})", "NOTE", f"MORE THAN ONE JOB IN THIS MEMBER, EACH EXPANDED AS {row[0]}({row[1]})#n",
+                refs)
+        for row, refs in self.rows("member_not_expanded"):
+            if row[2] == "no_job_statement":
+                add(f"{row[0]}({row[1]})", "NOTE", f"MEMBER {NO_JOB_STATEMENT}", refs)
         for row, refs in self.rows("jcllib"):
             add(f"{row[0]}({row[1]})", "LIB", f"JCLLIB {int(row[2]) + 1} {row[3]}", refs)
         for row, refs in self.rows("job_step"):
@@ -324,7 +402,8 @@ class _Builder:
         for row, refs in self.rows("include_use"):
             add(str(row[0]), "INCL", f"{row[1] or '(BEFORE THE FIRST STEP)'} {row[2]} FROM {shown(row[3])}", refs)
         for row, refs in self.rows("dd"):
-            text = f"{row[1]} {row[2]}+{row[3]} {shown(row[5])} {shown(row[4])} ({str(row[6]).upper()})"
+            origin = str(row[6]).upper() + (", UNVERIFIED CONVENTION" if row[6] == "added" and row[:3] in self.beyond else "")
+            text = f"{row[1]} {row[2]}+{row[3]} DISP {disp_words(str(row[5]))} {shown(row[4])} ({origin})"
             add(str(row[0]), "DD", text, refs)
         for row, refs in self.rows("dd_other"):
             add(str(row[0]), "OTHER", f"{row[1]} {row[2]} {str(row[3]).upper()}", refs)
@@ -346,8 +425,8 @@ class _Builder:
 _JOB_ORDER = ["NAME", "NOTE", "LIB", "STEP", "RUN", "PROC", "GIVEN", "INCL", "DD", "OTHER", "COND", "ORPHN"]
 _COUNT_WORDS = (
     ("jobs", "JOBS EXPANDED"),
-    ("members_with_more_than_one_job", "MEMBERS WITH MORE THAN ONE JOB, NOT EXPANDED"),
-    ("job_library_members_without_a_job_statement", "JOB LIBRARY MEMBERS WITHOUT A JOB STATEMENT, NOT EXPANDED"),
+    ("members_with_more_than_one_job", "MEMBERS WITH MORE THAN ONE JOB, EACH JOB EXPANDED"),
+    ("members_not_expanded", "MEMBERS READ BUT NOT EXPANDED"),
     ("members_not_read", "MEMBERS OF LIBRARIES WITH ROLE OTHER, NOT READ"),
     ("records", "RECORDS READ"),
     ("statements", "STATEMENTS READ"),
@@ -365,6 +444,9 @@ def coverage_lines(snapshot: Snapshot) -> Iterator[tuple[str, str]]:
     yield "ORDER", f"DECLARED SEARCH ORDER {order}"
     for key, words in _COUNT_WORDS:
         yield "COUNT", f"COUNT {snapshot.counts.get(key, 0)} {words}"
+    for lib, member, reason in sorted(snapshot.rows.get("member_not_expanded", {}), key=_sort_key):
+        words = NO_JOB_STATEMENT if reason == "no_job_statement" else NOT_REACHED
+        yield "NOT EXPANDED", f"MEMBER {lib}({member}) {words}"
     reasons: dict[str, int] = {}
     relations = 0
     for rows in snapshot.rows.values():

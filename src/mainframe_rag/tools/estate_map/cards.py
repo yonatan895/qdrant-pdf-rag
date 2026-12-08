@@ -3,7 +3,9 @@
 Rules follow the MVS JCL Reference chapters on statement format (fields,
 continuation, comments) and on the DD statement (in-stream data). A record that
 is a comment, a JES control statement or in-stream data never becomes a
-statement, and neither does anything after a null statement.
+statement, and neither does anything after a null statement before the next JOB
+statement. A JES record that chooses the procedure library concatenation is kept as
+a statement of its own (JES_SELECTION), so the job's lookups can say so.
 """
 
 from __future__ import annotations
@@ -22,6 +24,11 @@ _THEN_RE = re.compile(r"(?<![A-Z0-9#@$.])THEN(?![A-Z0-9#@$.])")
 _KEYWORD_RE = re.compile(r"([A-Z0-9#@$.]+)=(.*)", re.DOTALL)
 _DEFAULT_DELIMITER = "/*"
 _XMIT_DLM_RE = re.compile(r"\bDLM=('[^']*'|[^\s,]+)")
+# A JES2 /*JOBPARM PROCLIB= (or P=) or a JES3 //*MAIN PROC= chooses the job's procedure library
+# concatenation; the library it names is the installation's, not a statement of this member.
+_JOBPARM_PROCLIB_RE = re.compile(r"(?:^|,)((?:PROCLIB|P)=([^,]*))")
+_MAIN_PROC_RE = re.compile(r"(?:^|,)(PROC=([^,]*))")
+JES_SELECTION = "JESPROCLIB"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +49,6 @@ class Statement:
     op: str
     operands: tuple[Operand, ...]
     in_stream: bool = False  # DD * or DD DATA: its data records were skipped
-    after_null: bool = False  # a JOB statement found after a null statement
     generated: str = ""  # a SYSIN DD * the system generates for data with no DD: the data's first word
 
 
@@ -124,6 +130,11 @@ def _parameter_field(text: str, quoted: bool) -> tuple[str, bool]:
         elif ch == " " and not quoted:
             return text[:index], False
     return text, quoted
+
+
+def _operand_field(record: str, start: int) -> str:
+    """The operand field of a JES record: from the first nonblank after `start` to the next blank."""
+    return record[start:LAST_PARAMETER_COLUMN].lstrip(" ").split(" ", 1)[0]
 
 
 class _Reader:
@@ -266,13 +277,38 @@ class _Reader:
         return name, op, rest.lstrip(" ")
 
     def after_null_statement(self) -> None:
-        """After a null statement only a JOB statement matters: it starts another job."""
+        """After a null statement only a JOB statement matters: it starts another job, read
+        as usual from there on."""
         while self.index < len(self.records):
             if self.is_jcl(self.index):
                 name, op, _ = self.head(self.index)
                 if name and op == "JOB":
-                    self.statements.append(Statement(self.index + 1, name, "JOB", (), after_null=True))
+                    return
             self.index += 1
+
+    def jes_selection(self, first: int) -> Statement | None:
+        """The procedure library selection a JES2 /*JOBPARM or JES3 //*MAIN record codes,
+        as a statement named "JOBPARM PROCLIB=x" or "MAIN PROC=x"; None when it codes none.
+        A JES3 statement whose operands end with a comma continues on the next //* record."""
+        record = self.records[first]
+        if record.startswith("/*JOBPARM "):
+            found = _JOBPARM_PROCLIB_RE.search(_operand_field(record, len("/*JOBPARM")))
+            if found:
+                return Statement(first + 1, f"JOBPARM PROCLIB={found.group(2)}", JES_SELECTION,
+                                 (Operand(None, found.group(1), first + 1),))
+            return None
+        if not record.startswith("//*MAIN "):
+            return None
+        index, field = first, _operand_field(record, len("//*MAIN"))
+        while True:
+            found = _MAIN_PROC_RE.search(field)
+            if found:
+                return Statement(first + 1, f"MAIN PROC={found.group(2)}", JES_SELECTION,
+                                 (Operand(None, found.group(1), index + 1),))
+            index += 1
+            if not (field.endswith(",") and index < len(self.records) and self.records[index].startswith("//*")):
+                return None
+            field = _operand_field(self.records[index], 3)
 
     def operands(self, field: str, lines: list[int]) -> tuple[Operand, ...]:
         out = []
@@ -290,6 +326,11 @@ class _Reader:
         while self.index < len(self.records):
             first = self.index
             record = self.records[first]
+            selection = self.jes_selection(first)
+            if selection is not None:
+                self.statements.append(selection)
+                self.index += 1
+                continue
             if record.startswith("//*DATASET"):
                 self.index += 1
                 self.skip_until("//*ENDDATASET")
@@ -312,7 +353,8 @@ class _Reader:
             if not self.card(first)[2:].strip():
                 self.index += 1
                 self.after_null_statement()
-                return
+                in_control_group = False
+                continue
             name, op, rest = self.head(first)
             if in_control_group:
                 # Records between CNTL and ENDCNTL are program control statements, not JCL.

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from mainframe_rag.tools.estate_map.cards import (
+    JES_SELECTION,
     Member,
     Operand,
     Statement,
@@ -34,6 +35,7 @@ ROLES = ("jobs", "procs", "other")
 # Procedures and INCLUDE groups nest 15 levels at most.
 MAX_NESTING = 15
 IN_STREAM_LIBRARY = "*INSTREAM"
+JES_REASON = UNRESOLVED + "jes_proclib_selection:"
 JOB_LEVEL_STEP = "*JOB"
 
 # EXEC keyword parameters; any other NAME=value on an EXEC that calls a procedure assigns a symbol.
@@ -48,8 +50,11 @@ IGNORED_OPERATIONS = frozenset({
     "AFTER", "BEFORE", "CNTL", "COMMAND", "CONCURRENT", "ENDCNTL", "ENDGROUP", "ENDSET", "EXPORT",
     "GJOB", "JOBGROUP", "JOBSET", "NOTIFY", "OUTPUT", "SCHEDULE", "SJOB", "XMIT",
 })
-KNOWN_OPERATIONS = IGNORED_OPERATIONS | {
-    "DD", "ELSE", "ENDIF", "EXEC", "IF", "INCLUDE", "JCLLIB", "JOB", "PEND", "PROC", "SET",
+# A command statement ("// command") carries a system command in the input stream; it names
+# nothing this slice reads.
+COMMAND_VERBS = frozenset({"CANCEL", "DISPLAY", "MODIFY", "SEND", "START", "STOP", "VARY"})
+KNOWN_OPERATIONS = IGNORED_OPERATIONS | COMMAND_VERBS | {
+    "DD", "ELSE", "ENDIF", "EXEC", "IF", "INCLUDE", "JCLLIB", "JOB", "PEND", "PROC", "SET", JES_SELECTION,
 }
 DD_KINDS = {"SYSOUT": "sysout", "DDNAME": "ddname_ref", "PATH": "path", "SUBSYS": "subsys"}
 
@@ -59,6 +64,14 @@ _LONE_AMPERSAND_RE = re.compile(r"(?<!&)&(?!&)")
 _MEMBER_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$]{0,7}")
 _LIBRARY_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7}){0,21}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# A data set name: qualifiers of 1-8 characters joined by periods, 44 characters at most, with
+# a member or a generation number; or a temporary name. Anything else (a scheduler variable, an
+# empty value left by a nullified symbol) is not a name and is never stated as a data set.
+_QUALIFIED_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7}){0,21}")
+_DATASET_SUFFIX_RE = re.compile(r"\((?:[A-Z@#$][A-Z0-9@#$]{0,7}|0|[+-]\d{1,3})\)")
+_TEMPORARY_RE = re.compile(r"&&[A-Z@#$][A-Z0-9@#$]{0,7}(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?")
+_SELECTION_KEY_RE = re.compile(r"(?:JOBPARM PROCLIB|MAIN PROC)=[A-Z0-9@#$]{1,8}")
+MANIFEST_KEYS = ("libraries", "default_order", "system_symbols", "exec_keywords", "jes_proclib_selections")
 
 Row = tuple[str | int, ...]
 
@@ -104,6 +117,8 @@ class Manifest:
     default_order: tuple[str, ...]
     system_symbols: frozenset[str]
     exec_keywords: frozenset[str]
+    # The concatenation each JES procedure library selection stands for, as the site declares it.
+    jes_proclib_selections: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -142,8 +157,29 @@ def _unique(refs: tuple[Ref, ...] | list[Ref]) -> tuple[Ref, ...]:
     return tuple(dict.fromkeys(refs))
 
 
-def job_id(library: str, member: str) -> str:
-    return f"{library}({member})"
+def job_id(library: str, member: str, number: int = 0) -> str:
+    """"LIB(MEMBER)"; a member holding more than one job gives "LIB(MEMBER)#n" for its n-th job."""
+    return f"{library}({member})" + (f"#{number}" if number else "")
+
+
+def is_dataset_name(text: str) -> bool:
+    if text.startswith("&&"):
+        return bool(_TEMPORARY_RE.fullmatch(text))
+    base, paren, rest = text.partition("(")
+    if not _QUALIFIED_RE.fullmatch(base) or len(base) > 44:
+        return False
+    return not paren or bool(_DATASET_SUFFIX_RE.fullmatch(paren + rest))
+
+
+def is_member_name(text: str) -> bool:
+    return bool(_MEMBER_NAME_RE.fullmatch(text))
+
+
+def checked(value: Value, valid: Callable[[str], bool], reason: str) -> Value:
+    """A resolved value that is not a name of its kind becomes unresolved, with the value."""
+    if value.unresolved or valid(value.text):
+        return value
+    return Value(f"{UNRESOLVED}{reason}:{value.text}", value.refs)
 
 
 def load_manifest(path: Path) -> Manifest:
@@ -152,10 +188,8 @@ def load_manifest(path: Path) -> Manifest:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise EstateError(f"{path.name}: not readable as JSON") from exc
-    if not isinstance(raw, dict) or set(raw) - {"libraries", "default_order", "system_symbols", "exec_keywords"}:
-        raise EstateError(
-            "manifest: expected the keys libraries, default_order, system_symbols and exec_keywords only"
-        )
+    if not isinstance(raw, dict) or set(raw) - set(MANIFEST_KEYS):
+        raise EstateError(f"manifest: expected the keys {', '.join(MANIFEST_KEYS)} only")
     libraries: dict[str, Library] = {}
     entries = raw.get("libraries")
     if not isinstance(entries, dict) or not entries:
@@ -183,8 +217,18 @@ def load_manifest(path: Path) -> Manifest:
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
             raise EstateError(f"manifest: {key} must be a list of names")
         names[key] = tuple(value)
+    selections = raw.get("jes_proclib_selections", {})
+    if not isinstance(selections, dict):
+        raise EstateError("manifest: jes_proclib_selections maps a selection to a list of libraries")
+    declared: dict[str, tuple[str, ...]] = {}
+    for selection, order in selections.items():
+        if not _SELECTION_KEY_RE.fullmatch(selection):
+            raise EstateError(f"manifest: {selection!r} is not a selection; write JOBPARM PROCLIB=name or MAIN PROC=name")
+        if not isinstance(order, list) or not all(isinstance(item, str) and item for item in order):
+            raise EstateError(f"manifest: jes_proclib_selections {selection} must be a list of library names")
+        declared[selection] = tuple(order)
     return Manifest(libraries, names["default_order"], frozenset(names["system_symbols"]),
-                    frozenset(names["exec_keywords"]))
+                    frozenset(names["exec_keywords"]), declared)
 
 
 def member_name(file_name: str) -> str:
@@ -225,6 +269,22 @@ def _token(operand: Operand, offset: int = 0, text: str | None = None) -> tuple[
     while end < offset + len(part) and operand.lines[end] == line:
         end += 1
     return line, operand.value[offset:end].rstrip()
+
+
+def _as_coded(text: str, valid: Callable[[str], bool], reason: str) -> str:
+    """A name as a member that was not expanded codes it: with a symbol it is not a name yet."""
+    if _LONE_AMPERSAND_RE.search(text):
+        return f"{UNRESOLVED}not_expanded:{text}"
+    return text if valid(text) else f"{UNRESOLVED}{reason}:{text}"
+
+
+def _token_of(statement: Statement) -> str:
+    """Text the first record of a statement holds: its name, or its operation."""
+    if statement.generated:
+        return statement.generated
+    if statement.op == JES_SELECTION:
+        return statement.operands[0].value
+    return statement.name or statement.op
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,7 +346,12 @@ class _Step:
 class _Job:
     library: str
     member: str
-    order: list[tuple[str, str]]
+    number: int = 0  # n of "LIB(MEMBER)#n" when the member holds more than one job
+    # The search order after JCLLIB: the declared order, the concatenation the site declared for
+    # the job's JES selection, or one UNRESOLVED entry naming a selection nobody declared.
+    base: list[tuple[str, str]] = field(default_factory=list)
+    order: list[tuple[str, str]] = field(default_factory=list)
+    selection: Ref | None = None
     in_stream: dict[str, list[Statement]] = field(default_factory=dict)
     sequence: int = 0
     ordinal: int = 0
@@ -294,7 +359,13 @@ class _Job:
 
     @property
     def id(self) -> str:
-        return job_id(self.library, self.member)
+        return job_id(self.library, self.member, self.number)
+
+    def chosen(self, found: str, rule: str) -> tuple[Ref, ...]:
+        """The JES selection record, as evidence of a lookup that went past JCLLIB."""
+        if self.selection is None or not (rule == "declared_order" or found.startswith(JES_REASON)):
+            return ()
+        return (self.selection,)
 
 
 @dataclass(slots=True)
@@ -345,6 +416,8 @@ class Estate:
         self.members: dict[tuple[str, str], Member] = {}
         self.records: dict[tuple[str, str], list[str]] = {}
         self.keywords = EXEC_KEYWORDS | manifest.exec_keywords
+        # (library, member, line) of every statement some job's expansion reached.
+        self.reached: set[tuple[str, str, int]] = set()
 
     # ------------------------------------------------------------------ loading and facts
     def load(self) -> None:
@@ -404,7 +477,6 @@ class Estate:
         lib = library.name
         statements = parsed.statements
         job_cards = [s for s in statements if s.op == "JOB"]
-        is_job = library.role == "jobs" and bool(statements) and statements[0].op == "JOB"
         if library.role == "jobs":
             for card in job_cards:
                 snap.add("job_card", (lib, member, card.name), (Ref("statement", lib, member, card.line, card.name),))
@@ -412,16 +484,12 @@ class Estate:
                 snap.add("multi_job_member", (lib, member),
                          tuple(Ref("statement", lib, member, c.line, c.name) for c in job_cards))
                 snap.count("members_with_more_than_one_job")
-            elif not is_job:
-                snap.count("job_library_members_without_a_job_statement")
         for statement in statements:
             op = statement.op
-            if statement.after_null:
-                continue
             if op not in KNOWN_OPERATIONS:
                 snap.not_parsed.append((lib, member, statement.line, "unknown operation"))
                 continue
-            if op != "IF":
+            if op not in ("IF", JES_SELECTION):
                 for operand in statement.operands:
                     for symbol, offset in self.symbols_in(operand):
                         line, _ = _token(operand, offset)
@@ -495,6 +563,8 @@ class Estate:
         """(library, rule) of the member a PROC or INCLUDE name resolves to, walking JCLLIB and
         then the declared order; or (UNRESOLVED reason, "")."""
         for library, rule in job.order:
+            if library.startswith(UNRESOLVED):
+                return library, ""
             known = self.manifest.libraries.get(library)
             if known is None or known.role == "other":
                 return f"{UNRESOLVED}search_library_not_in_snapshot:{library}", ""
@@ -503,18 +573,94 @@ class Estate:
         return "", ""
 
     # ------------------------------------------------------------------ one job
+    def select(self, job: _Job, statements: list[Statement]) -> None:
+        """The search order after JCLLIB for one job. A JES record that chooses the procedure
+        library concatenation makes the declared order the wrong one to walk, unless the site
+        declared that selection's concatenation in the manifest."""
+        chosen = [statement for statement in statements if statement.op == JES_SELECTION]
+        if not chosen:
+            job.base = [(library, "declared_order") for library in self.manifest.default_order]
+            return
+        first = chosen[0]
+        job.selection = Ref("selection", job.library, job.member, first.operands[0].line, first.operands[0].value)
+        declared = self.manifest.jes_proclib_selections.get(first.name)
+        if declared is not None and len({statement.name for statement in chosen}) == 1:
+            job.base = [(library, "declared_order") for library in declared]
+        else:
+            job.base = [(JES_REASON + first.name, "")]
+
+    def not_expanded(self) -> None:
+        """Rows for what was read and reached by no job: a DD or EXEC PGM statement as named in
+        its member, and each read member none of whose statements a job reached."""
+        snap = self.snapshot
+        for (lib, member), parsed in sorted(self.members.items()):
+            role = self.manifest.libraries[lib].role
+            reached = False
+            step, outer, ddname, index = "", [], "", -1
+            for statement in parsed.statements:
+                here = (lib, member, statement.line) in self.reached
+                reached = reached or here
+                op = statement.op
+                if op == "JOB":
+                    step, ddname, index = "", "", -1
+                elif op == "PROC":
+                    outer.append(step)
+                    step = ""
+                elif op == "PEND":
+                    step = outer.pop() if outer else ""
+                elif op == "EXEC":
+                    step, ddname, index = statement.name, "", -1
+                    first = statement.operands[0] if statement.operands else None
+                    if not here and first is not None and first.key == "PGM":
+                        program = (UNRESOLVED + "referback_program" if first.value.startswith("*.")
+                                   else _as_coded(unquote(first.value), is_member_name, "not_a_member_name"))
+                        line, token = _token(first)
+                        snap.add("member_program", (lib, member, step, program),
+                                 (Ref("statement", lib, member, line, token),))
+                elif op == "DD":
+                    ddname, index = (statement.name, 0) if statement.name else (ddname, index + 1)
+                    if not here:
+                        self.member_dd(lib, member, step, ddname, max(index, 0), statement)
+            if not reached and parsed.statements:
+                first_statement = parsed.statements[0]
+                reason = "no_job_statement" if role == "jobs" else "not_reached"
+                snap.add("member_not_expanded", (lib, member, reason),
+                         (Ref("statement", lib, member, first_statement.line, _token_of(first_statement)),))
+                snap.count("members_not_expanded")
+
+    def member_dd(self, lib: str, member: str, step: str, ddname: str, index: int, statement: Statement) -> None:
+        operands = statement.operands
+        dsn = next((o for o in operands if o.key in ("DSN", "DSNAME") and o.value), None)
+        if statement.in_stream or dsn is None or unquote(dsn.value) == "NULLFILE":
+            return
+        if any(o.key == "SYSOUT" or (o.key is None and o.value == "DUMMY") for o in operands):
+            return
+        text = unquote(dsn.value)
+        dataset = (UNRESOLVED + "referback" if text.startswith("*.")
+                   else _as_coded(text, is_dataset_name, "not_a_data_set_name"))
+        disp = next((o for o in operands if o.key == "DISP"), None)
+        line, token = _token(dsn)
+        refs = (Ref("statement", lib, member, line, token),
+                *((Ref("disp", lib, member, disp.line, "DISP="),) if disp else ()))
+        self.snapshot.add("member_dd", (lib, member, step, ddname, index, dataset, disp.value if disp else ""), refs)
+
     def run(self) -> Snapshot:
         self.load()
         for (library, member), parsed in sorted(self.members.items()):
-            role = self.manifest.libraries[library].role
-            statements = parsed.statements
-            if role != "jobs" or not statements or statements[0].op != "JOB":
+            if self.manifest.libraries[library].role != "jobs":
                 continue
-            if sum(1 for s in statements if s.op == "JOB") > 1:
-                continue
-            self.snapshot.count("jobs")
-            job = _Job(library, member, [(lib, "declared_order") for lib in self.manifest.default_order])
-            self.stream(job, list(statements), library, member, {}, _Call())
+            statements = list(parsed.statements)
+            # Each JOB statement starts a job that runs to the next one; what stands before the
+            # first JOB statement belongs to no job.
+            starts = [index for index, statement in enumerate(statements) if statement.op == "JOB"]
+            for number, start in enumerate(starts, 1):
+                end = starts[number] if number < len(starts) else len(statements)
+                self.snapshot.count("jobs")
+                job = _Job(library, member, number if len(starts) > 1 else 0)
+                self.select(job, statements[start:end])
+                job.order = list(job.base)
+                self.stream(job, statements[start:end], library, member, {}, _Call())
+        self.not_expanded()
         snap = self.snapshot
         snap.not_parsed.sort()
         for rows in snap.rows.values():
@@ -539,13 +685,14 @@ class Estate:
                 self.snapshot.not_parsed.append((library, member, statement.line, "INCLUDE without MEMBER"))
                 continue
             ref = Ref("include", library, member, operand.line, operand.value)
-            name = self.substitute(operand.value, env)
+            name = checked(self.substitute(operand.value, env), is_member_name, "not_a_member_name")
             chain = (ref, *includes)
             evidence = (Ref("statement", *ref[1:]), *includes, *calls, *name.refs)
             if name.unresolved:
                 self.snapshot.add("include_use", (job.id, where(), operand.value, name.text, ""), evidence)
                 continue
             found, rule = self.lookup(job, name.text)
+            evidence = (*evidence, *job.chosen(found, rule))
             if not rule:
                 reason = found or UNRESOLVED + "include_not_in_snapshot"
                 self.snapshot.add("include_use", (job.id, where(), name.text, reason, ""), evidence)
@@ -587,14 +734,14 @@ class Estate:
                     row.dsn, row.back_reference = Value(text), True
                 elif raw.startswith("'"):
                     lone = _LONE_AMPERSAND_RE.search(text)
-                    row.dsn = Value(UNRESOLVED + "residual_symbol" if lone else text)
+                    row.dsn = checked(Value(UNRESOLVED + "residual_symbol" if lone else text),
+                                      is_dataset_name, "not_a_data_set_name")
                 else:
-                    row.dsn = self.substitute(text, env)
+                    row.dsn = checked(self.substitute(text, env), is_dataset_name, "not_a_data_set_name")
             elif key == "DISP":
-                status = sublist(operand.value)[0] or "NEW"
-                row.disp = self.substitute(status, env)
-                if row.disp.text == "SHARE":
-                    row.disp = Value("SHR", row.disp.refs)
+                # As coded, status and dispositions alike: the JCL states the disposition, not
+                # what the program does with the data set.
+                row.disp = self.substitute(operand.value, env)
                 row.disp_ref = Ref("disp", lib, member, operand.line, "DISP=")
         if sysout:
             # A DSNAME on a sysout DD only names the data set the system creates for it.
@@ -703,8 +850,6 @@ class Estate:
             statement = located.statement
             op = statement.op
             lib, mem = located.library, located.member
-            if statement.after_null:
-                continue
             held = collecting[0]
             if held is not None:
                 if op == "PEND":
@@ -712,6 +857,7 @@ class Estate:
                 else:
                     held.append(statement)
                 continue
+            self.reached.add((lib, mem, statement.line))
             if op == "PROC":
                 if top and statement.name:
                     # An in-stream procedure counts for the EXEC statements after it only.
@@ -727,7 +873,7 @@ class Estate:
                         for part in sublist(operand.value):
                             value = self.substitute(unquote(part), env)
                             order.append((unquote(part) if value.unresolved else value.text, "jcllib"))
-                job.order = order + [(lib_, "declared_order") for lib_ in self.manifest.default_order]
+                job.order = order + job.base
             elif op == "SET":
                 before = dict(env)
                 for operand in statement.operands:
@@ -769,7 +915,7 @@ class Estate:
                     if first.value.startswith("*."):
                         program = Value(UNRESOLVED + "referback_program")
                     else:
-                        program = self.substitute(unquote(first.value), env)
+                        program = checked(self.substitute(unquote(first.value), env), is_member_name, "not_a_member_name")
                     snap.add("program_run", (job.id, path, job.sequence, program.text), _unique((*refs, *program.refs)))
                     job.sequence += 1
                     cond = next((o.value for o in statement.operands[1:] if o.key == "COND"), "")
@@ -822,8 +968,7 @@ class Estate:
         assert operand is not None
         located = step.located
         statement = located.statement
-        name = self.substitute(step.procedure, step.env)
-        evidence = _unique((*step.refs, *name.refs))
+        name = checked(self.substitute(step.procedure, step.env), is_member_name, "not_a_member_name")
         body: list[Statement] | None = None
         found, rule = "", ""
         body_library, body_member = "", ""
@@ -840,7 +985,10 @@ class Estate:
                 body_library, body_member = found, name.text
             else:
                 found = found or UNRESOLVED + "proc_not_in_snapshot"
+        if body:
+            self.reached.add((body_library, body_member, body[0].line))
         shown = step.procedure if name.unresolved else name.text
+        evidence = _unique((*step.refs, *name.refs, *job.chosen(found, rule)))
         snap.add("proc_use", (job.id, step.path, shown, found, rule), evidence)
         new: Env = dict(step.env)
         if body and body[0].op == "PROC":
@@ -917,7 +1065,7 @@ class Estate:
     def dd(self, job: _Job, path: str, name: str, index: int, row: _Row, value: Value,
            base: tuple[Ref, ...]) -> tuple[Ref, ...]:
         """Add one data set row; the first of a DD is what later backward references find."""
-        disp = row.disp or Value("NEW")
+        disp = row.disp or Value("")
         evidence = _unique((*base, *value.refs, *disp.refs))
         self.snapshot.add("dd", (job.id, path, name, index, value.text, disp.text, row.origin), evidence)
         if index == 0:

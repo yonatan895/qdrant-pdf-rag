@@ -5,7 +5,9 @@ Every name is invented here. Three layers, kept apart on purpose:
   2. the oracle: rows and their evidence computed from the model only, never from rendered text;
   3. a renderer that writes the model as members with seeded surface variety (continuations,
      comments, sequence columns, in-stream data that looks like JCL, operand order, DISP forms)
-     and records on which record each model element landed.
+     and records on which record each model element landed. The DISP form it chooses is
+     recorded on the model element ("form"), since rows state the DISP as coded: the oracle
+     reads that choice, so the model must be rendered before the oracle runs.
 Strings holding FAKE or NOTREAL appear only in comments and in-stream data: a row naming one is
 a leak. The oracle shares no code with the parser.
 """
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import shutil
 from collections import defaultdict
 from pathlib import Path
@@ -56,6 +59,31 @@ PARMLIB_MEMBERS = {
 
 Model = dict[str, Any]
 Rows = dict[str, set[tuple[Any, ...]]]
+
+# The name rules of the row schema, written again here so that the oracle shares nothing with
+# the parser: qualifiers of 1-8 characters, 44 in all, with a member or a generation; a
+# temporary name; a member name.
+_MEMBER = r"[A-Z@#$][A-Z0-9@#$]{0,7}"
+_QUALIFIER = r"[A-Z@#$][A-Z0-9@#$-]{0,7}"
+
+
+def is_dsname(text: str) -> bool:
+    if text.startswith("&&"):
+        return bool(re.fullmatch(rf"&&{_MEMBER}(\({_MEMBER}\))?", text))
+    base, _, rest = text.partition("(")
+    return (len(base) <= 44 and bool(re.fullmatch(rf"{_QUALIFIER}(\.{_QUALIFIER})*", base))
+            and (not rest or bool(re.fullmatch(rf"({_MEMBER}|0|[+-][0-9]{{1,3}})\)", rest))))
+
+
+def is_member(text: str) -> bool:
+    return bool(re.fullmatch(_MEMBER, text))
+
+
+def as_coded(text: str, valid: Any, reason: str) -> str:
+    """A name as a member no job reached codes it: one holding a symbol is not a name yet."""
+    if symbols_of(text):
+        return f"UNRESOLVED:not_expanded:{text}"
+    return text if valid(text) else f"UNRESOLVED:{reason}:{text}"
 
 
 def ds(dsn: str | None, disp: str | None = None) -> Model:
@@ -396,6 +424,7 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
     rows: Rows = defaultdict(set)
     evidence: dict[tuple[str, tuple[Any, ...]], Supply] = {}
     procs, incs = estate["procs"], estate["includes"]
+    reached: set[str] = set()  # "LIB/MEMBER" of every procedure and INCLUDE group a job reached
 
     def add(kind: str, row: tuple[Any, ...], items: Any = ()) -> None:
         rows[kind].add(row)
@@ -432,6 +461,7 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
                 if LIBRARIES.get(lib, "other") == "other":
                     return f"UNRESOLVED:search_library_not_in_snapshot:{lib}", ""
                 if f"{lib}/{name}" in members:
+                    reached.add(f"{lib}/{name}")
                     return lib, rule
             return "", ""
 
@@ -461,12 +491,15 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
                 elif t.startswith("*."):
                     value = ("*", tuple(t[2:].split(".")))
                 else:
-                    value = substitute(t, env)
+                    text, supply = substitute(t, env)
+                    if not text.startswith("UNRESOLVED:") and not is_dsname(text):
+                        text = f"UNRESOLVED:not_a_data_set_name:{text}"
+                    value = (text, supply)
                 out.append({"value": value, "disp": it["disp"], "item": it, "disp_item": it, "orig": it,
                             "origin": origin, "where": where, "base": None})
             return {"name": d["name"], "kind": d["kind"], "rows": out}
 
-        def emit(path: str, eff: list[Model], calls: Supply, prefix: str, uncoded: str = "NEW") -> None:
+        def emit(path: str, eff: list[Model], calls: Supply, prefix: str, uncoded: str = "") -> None:
             for e in eff:
                 if e["kind"] != "ds":
                     rows["dd_other"].add((jid, path, e["name"], e["kind"]))
@@ -490,7 +523,8 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
                         items.add(("disp", ("disp", id(r["disp_item"]))))
                     if r["base"] is not None:
                         items.add(("overrides", ("dd", id(r["base"]))))
-                    row = (jid, path, e["name"], n, text, r["disp"] or uncoded, r["origin"])
+                    coded = r["disp_item"]["form"] if r["disp"] is not None else uncoded
+                    row = (jid, path, e["name"], n, text, coded, r["origin"])
                     add("dd", row, items)
                     if n == 0:
                         table.setdefault((path, e["name"]), (text, evidence[("dd", row)]))
@@ -506,6 +540,8 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
                     prog, supply = "UNRESOLVED:referback_program", NONE
                 else:
                     prog, supply = substitute(st["pgm"], env)
+                    if not prog.startswith("UNRESOLVED:") and not is_member(prog):
+                        prog = f"UNRESOLVED:not_a_member_name:{prog}"
                 add("program_run", (jid, path, state["seq"], prog), {("statement", here)} | calls | supply)
                 state["seq"] += 1
                 base: list[Any] = [(d, "job" if not calls else "proc", NONE) for d in st["dds"]]
@@ -589,6 +625,37 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
 
     for member, job in estate["jobs"].items():
         expand(member, job)
+
+    # Procedures and INCLUDE groups no job reached: their DD and EXEC PGM statements as coded.
+    def member_dds(lib: str, name: str, step_name: str, dds: list[tuple[str, Model]]) -> None:
+        for prefix, d in dds:
+            if d["kind"] != "ds":
+                continue
+            for n, it in enumerate(d["items"]):
+                if it["dsn"] is None:
+                    continue
+                value = ("UNRESOLVED:referback" if it["dsn"].startswith("*.")
+                         else as_coded(it["dsn"], is_dsname, "not_a_data_set_name"))
+                coded = it["form"] if it["disp"] is not None else ""
+                items = {("statement", ("dsn", id(it)))} | ({("disp", ("disp", id(it)))} if it["disp"] else set())
+                add("member_dd", (lib, name, step_name, prefix + d["name"], n, value, coded), items)
+
+    for key, p in procs.items():
+        if key in reached:
+            continue
+        lib, name = key.split("/")
+        rows["member_not_expanded"].add((lib, name, "not_reached"))
+        for st in p["steps"]:
+            if st["pgm"]:
+                program = as_coded(st["pgm"], is_member, "not_a_member_name")
+                add("member_program", (lib, name, st["name"], program), {("statement", ("exec", id(st)))})
+            member_dds(lib, name, st["name"], [("", d) for d in st["dds"]]
+                       + [((target + ".") if target else "", d) for target, d in st["ddover"]])
+    for key, inc in incs.items():
+        if key not in reached:
+            lib, name = key.split("/")
+            rows["member_not_expanded"].add((lib, name, "not_reached"))
+            member_dds(lib, name, "", [("", d) for d in inc.get("dds", [])])
     return {k: sorted(v, key=repr) for k, v in rows.items()}, evidence
 
 
@@ -693,7 +760,8 @@ def render_dd(w: Writer, d: Model, prefix: str = "") -> None:
         if it["dsn"] is not None:
             ops.append((rng.choice(["DSN=", "DSN=", "DSNAME="]) + it["dsn"], ("dsn", id(it))))
         if it["disp"] is not None:
-            ops.append(("DISP=" + rng.choice(DISP_FORMS[it["disp"]]), ("disp", id(it))))
+            it["form"] = rng.choice(DISP_FORMS[it["disp"]])
+            ops.append(("DISP=" + it["form"], ("disp", id(it))))
         if it["disp"] in ("NEW", None) and it["dsn"] and not it["dsn"].startswith("*."):
             extra = rng.sample(["UNIT=SYSDA", "SPACE=(CYL,(5,1),RLSE)", "DCB=(RECFM=FB,LRECL=80,BLKSIZE=0)"],
                                rng.randint(1, 3))

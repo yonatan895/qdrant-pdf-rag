@@ -3,7 +3,9 @@
 Each case is a small estate about one JCL rule, with the rows and evidence records a
 correct reading produces. Members are original and synthetic; expectations were written
 from the JCL reference chapter each case names and from the row schema, before the parser
-read them. Every row type a case lists is compared exactly, in both directions.
+read them. Every row type a case lists is compared exactly, in both directions; the types in
+ALWAYS and the statements not parsed are compared in every case, a case that lists none
+expecting none.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ import pytest
 from mainframe_rag.tools.estate_map.relations import build_snapshot
 
 CASES = sorted(path for path in (Path(__file__).parent / "fixtures" / "estate" / "hand").iterdir() if path.is_dir())
+ALWAYS = ("program_run", "proc_use", "dd", "dd_other", "include_use", "proc_override", "override_orphan", "job_card",
+          "member_dd", "member_program", "member_not_expanded")
 
 
 def differences(case: Path, scratch: Path) -> list[str]:
@@ -31,8 +35,8 @@ def differences(case: Path, scratch: Path) -> list[str]:
         (src / library).mkdir(exist_ok=True)
     snapshot = build_snapshot(src / "manifest.json", src)
     found: list[str] = []
-    for kind, wanted in sorted(expected["rows"].items()):
-        want = {tuple(row) for row in wanted}
+    for kind in sorted(set(expected["rows"]) | set(ALWAYS)):
+        want = {tuple(row) for row in expected["rows"].get(kind, [])}
         got = set(snapshot.rows.get(kind, {}))
         found += [f"{kind}: missing {row}" for row in sorted(want - got, key=repr)]
         found += [f"{kind}: not expected {row}" for row in sorted(got - want, key=repr)]
@@ -45,11 +49,10 @@ def differences(case: Path, scratch: Path) -> list[str]:
         if want_items != got_items:
             found.append(f"evidence of {item['type']} {item['row']}: missing {sorted(want_items - got_items)}, "
                          f"not expected {sorted(got_items - want_items)}")
-    if "not_parsed" in expected:
-        want_lines = sorted(tuple(entry) for entry in expected["not_parsed"])
-        got_lines = sorted((library, member, line) for library, member, line, _ in snapshot.not_parsed)
-        if want_lines != got_lines:
-            found.append(f"not parsed: expected {want_lines}, got {got_lines}")
+    want_lines = sorted(tuple(entry) for entry in expected.get("not_parsed", []))
+    got_lines = sorted((library, member, line) for library, member, line, _ in snapshot.not_parsed)
+    if want_lines != got_lines:
+        found.append(f"not parsed: expected {want_lines}, got {got_lines}")
     for rows in snapshot.rows.values():
         for row, refs in rows.items():
             for ref in refs:
