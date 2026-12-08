@@ -50,9 +50,16 @@ IGNORED_OPERATIONS = frozenset({
     "AFTER", "BEFORE", "CNTL", "COMMAND", "CONCURRENT", "ENDCNTL", "ENDGROUP", "ENDSET", "EXPORT",
     "GJOB", "JOBGROUP", "JOBSET", "NOTIFY", "OUTPUT", "SCHEDULE", "SJOB", "XMIT",
 })
-# A command statement ("// command") carries a system command in the input stream; it names
-# nothing this slice reads.
-COMMAND_VERBS = frozenset({"MODIFY"})
+# A JCL command statement ("// command operands", blank name field) carries a system command in
+# the input stream; it names nothing this slice reads. The verbs and their abbreviations are
+# written from memory of the MVS System Commands and JCL Reference, not checked against them:
+# a site TYPRUN=SCAN job settles any doubt. SET is the JCL SET statement, so the SET command
+# is recognised only by its abbreviation T.
+COMMAND_VERBS = frozenset({
+    "C", "CANCEL", "CD", "CHNGDUMP", "D", "DISPLAY", "DUMP", "E", "F", "G", "HALT", "L", "LOG", "M", "MN",
+    "MODE", "MODIFY", "MONITOR", "MOUNT", "P", "PM", "RESET", "S", "SE", "SEND", "SLIP", "START", "STOP",
+    "STOPMN", "SWAP", "T", "TRACE", "U", "UNLOAD", "V", "VARY", "W", "WRITELOG", "Z",
+})
 KNOWN_OPERATIONS = IGNORED_OPERATIONS | COMMAND_VERBS | {
     "DD", "ELSE", "ENDIF", "EXEC", "IF", "INCLUDE", "JCLLIB", "JOB", "PEND", "PROC", "SET", JES_SELECTION,
 }
@@ -130,6 +137,8 @@ class Snapshot:
     not_parsed: list[tuple[str, str, int, str]] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
     lines: dict[tuple[str, str, int], str] = field(default_factory=dict)
+    # (library, member) of every member read: libraries with role jobs or procs.
+    members_read: set[tuple[str, str]] = field(default_factory=set)
 
     def add(self, kind: str, row: Row, refs: tuple[Ref, ...]) -> None:
         self.rows.setdefault(kind, {}).setdefault(row, _unique(refs))
@@ -285,6 +294,140 @@ def _token_of(statement: Statement) -> str:
     if statement.op == JES_SELECTION:
         return statement.operands[0].value
     return statement.name or statement.op
+
+
+Emitted = list[tuple[str, Row, tuple[Ref, ...]]]
+
+
+@dataclass(slots=True)
+class _Walk:
+    """Where a statement of one member stands, read in record order: the name field of the
+    last EXEC before it (inside an in-stream definition, the last EXEC of that definition),
+    and the named DD a concatenated DD follows."""
+
+    lib: str
+    member: str
+    role: str
+    step: str = ""
+    outer: list[str] = field(default_factory=list)
+    ddname: str = ""
+    index: int = -1
+
+    def ref(self, line: int, token: str) -> tuple[Ref, ...]:
+        return (Ref("statement", self.lib, self.member, line, token),)
+
+    def coded(self, statement: Statement, operand: Operand, kind: str, text: str, offset: int = 0,
+              part: str | None = None) -> Emitted:
+        """The name_coded row of a value that is a name as coded; none for any other value
+        (a symbol, a backward reference, NULLFILE, a scheduler variable)."""
+        valid = is_dataset_name if kind == "dataset" else is_member_name
+        if text == "NULLFILE" or _LONE_AMPERSAND_RE.search(text) or not valid(text):
+            return []
+        line, token = _token(operand, offset, part)
+        return [("name_coded", (self.lib, self.member, line, statement.op, kind, text), self.ref(line, token))]
+
+    def name_field(self, statement: Statement, kind: str) -> Emitted:
+        if not is_member_name(statement.name):
+            return []
+        return [("name_coded", (self.lib, self.member, statement.line, statement.op, kind, statement.name),
+                 self.ref(statement.line, statement.name))]
+
+
+def _visit_nothing(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    return []
+
+
+def _visit_job(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    walk.step, walk.ddname, walk.index = "", "", -1
+    return walk.name_field(statement, "job")
+
+
+def _visit_proc(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    walk.outer.append(walk.step)
+    walk.step = ""
+    # An in-stream definition names a procedure; a cataloged procedure is looked up by its
+    # member name, whatever its PROC statement's name field says.
+    return walk.name_field(statement, "proc") if walk.role == "jobs" else []
+
+
+def _visit_pend(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    walk.step = walk.outer.pop() if walk.outer else ""
+    return []
+
+
+def _visit_exec(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    walk.step, walk.ddname, walk.index = statement.name, "", -1
+    first = statement.operands[0] if statement.operands else None
+    if first is None or first.key not in (None, "PGM", "PROC"):
+        return []
+    text = unquote(first.value)
+    kind = "program" if first.key == "PGM" else "proc"
+    out = walk.coded(statement, first, kind, text)
+    if not here:
+        if first.key == "PGM" and first.value.startswith("*."):
+            value = UNRESOLVED + "referback_program"
+        else:
+            value = _as_coded(text, is_member_name, "not_a_member_name")
+        line, token = _token(first)
+        out.append(("member_program" if kind == "program" else "member_proc",
+                    (walk.lib, walk.member, walk.step, value), walk.ref(line, token)))
+    return out
+
+
+def _visit_dd(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    walk.ddname, walk.index = (statement.name, 0) if statement.name else (walk.ddname, walk.index + 1)
+    out: Emitted = []
+    for operand in statement.operands:
+        if operand.key in ("DSN", "DSNAME") and operand.value:
+            out += walk.coded(statement, operand, "dataset", unquote(operand.value))
+    if here:
+        return out
+    operands = statement.operands
+    dsn = next((o for o in operands if o.key in ("DSN", "DSNAME") and o.value), None)
+    if statement.in_stream or dsn is None or unquote(dsn.value) == "NULLFILE":
+        return out
+    if any(o.key == "SYSOUT" or (o.key is None and o.value == "DUMMY") for o in operands):
+        return out
+    text = unquote(dsn.value)
+    dataset = (UNRESOLVED + "referback" if text.startswith("*.")
+               else _as_coded(text, is_dataset_name, "not_a_data_set_name"))
+    disp = next((o for o in operands if o.key == "DISP"), None)
+    line, token = _token(dsn)
+    refs = (*walk.ref(line, token), *((Ref("disp", walk.lib, walk.member, disp.line, "DISP="),) if disp else ()))
+    row = (walk.lib, walk.member, walk.step, walk.ddname, max(walk.index, 0), dataset, disp.value if disp else "")
+    return [*out, ("member_dd", row, refs)]
+
+
+def _visit_include(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    operand = next((o for o in statement.operands if o.key == "MEMBER"), None)
+    if operand is None:
+        return []
+    out = walk.coded(statement, operand, "include", unquote(operand.value))
+    if not here:
+        line, token = _token(operand)
+        group = _as_coded(unquote(operand.value), is_member_name, "not_a_member_name")
+        out.append(("member_include", (walk.lib, walk.member, walk.step, group), walk.ref(line, token)))
+    return out
+
+
+def _visit_jcllib(walk: _Walk, statement: Statement, here: bool) -> Emitted:
+    out: Emitted = []
+    for operand in statement.operands:
+        if operand.key == "ORDER":
+            for offset, part in _sublist_offsets(operand.value):
+                out += walk.coded(statement, operand, "dataset", unquote(part), offset, part)
+    return out
+
+
+# What each statement the parser recognises names, by operation. Every known operation has an
+# entry (tests/test_estate_map.py checks it), so a new one cannot be added without saying what
+# it names. The others name nothing a query reads: their operands are symbols, conditions,
+# output or scheduling options, command text, or nothing.
+_VISITS: dict[str, Callable[[_Walk, Statement, bool], Emitted]] = {
+    "DD": _visit_dd, "EXEC": _visit_exec, "INCLUDE": _visit_include, "JCLLIB": _visit_jcllib, "JOB": _visit_job,
+    "PEND": _visit_pend, "PROC": _visit_proc,
+    **dict.fromkeys(("ELSE", "ENDIF", "IF", "SET", JES_SELECTION, *IGNORED_OPERATIONS, *COMMAND_VERBS), _visit_nothing),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,10 +586,11 @@ class Estate:
                     continue
                 records = read_records(entry, self.encoding)
                 parsed = read_member(records)
+                snap.members_read.add((name, member))
                 self.members[(name, member)] = parsed
                 self.records[(name, member)] = records
                 snap.count("records", parsed.records)
-                snap.count("statements", len(parsed.statements))
+                snap.count("statements", len(parsed.every))
                 snap.count("in_stream_records", parsed.in_stream_records)
                 for item in parsed.not_parsed:
                     snap.not_parsed.append((name, member, item.line, item.what))
@@ -484,9 +628,10 @@ class Estate:
                 snap.add("multi_job_member", (lib, member),
                          tuple(Ref("statement", lib, member, c.line, c.name) for c in job_cards))
                 snap.count("members_with_more_than_one_job")
-        for statement in statements:
+        for statement in parsed.every:
             op = statement.op
-            if op not in KNOWN_OPERATIONS:
+            if op not in KNOWN_OPERATIONS or (op in COMMAND_VERBS and statement.name):
+                # A command statement has a blank name field: a named one is no statement.
                 snap.not_parsed.append((lib, member, statement.line, "unknown operation"))
                 continue
             if op not in ("IF", JES_SELECTION):
@@ -590,59 +735,32 @@ class Estate:
             job.base = [(JES_REASON + first.name, "")]
 
     def not_expanded(self) -> None:
-        """Rows for what was read and reached by no job: a DD or EXEC PGM statement as named in
-        its member, and each read member none of whose statements a job reached."""
+        """One walk over every statement of every read member: the names each statement codes
+        (name_coded), and for a statement no job's expansion reached, its member-level row as
+        coded. Counts each read member as expanded, not expanded or holding no statement."""
         snap = self.snapshot
         for (lib, member), parsed in sorted(self.members.items()):
             role = self.manifest.libraries[lib].role
+            walk = _Walk(lib, member, role)
             reached = False
-            step, outer, ddname, index = "", [], "", -1
-            for statement in parsed.statements:
+            for statement in parsed.every:
                 here = (lib, member, statement.line) in self.reached
                 reached = reached or here
-                op = statement.op
-                if op == "JOB":
-                    step, ddname, index = "", "", -1
-                elif op == "PROC":
-                    outer.append(step)
-                    step = ""
-                elif op == "PEND":
-                    step = outer.pop() if outer else ""
-                elif op == "EXEC":
-                    step, ddname, index = statement.name, "", -1
-                    first = statement.operands[0] if statement.operands else None
-                    if not here and first is not None and first.key == "PGM":
-                        program = (UNRESOLVED + "referback_program" if first.value.startswith("*.")
-                                   else _as_coded(unquote(first.value), is_member_name, "not_a_member_name"))
-                        line, token = _token(first)
-                        snap.add("member_program", (lib, member, step, program),
-                                 (Ref("statement", lib, member, line, token),))
-                elif op == "DD":
-                    ddname, index = (statement.name, 0) if statement.name else (ddname, index + 1)
-                    if not here:
-                        self.member_dd(lib, member, step, ddname, max(index, 0), statement)
-            if not reached and parsed.statements:
-                first_statement = parsed.statements[0]
+                visit = _VISITS.get(statement.op)
+                if visit is None:
+                    continue  # an unknown operation: listed as not parsed
+                for kind, row, refs in visit(walk, statement, here):
+                    snap.add(kind, row, refs)
+            if not parsed.every:
+                snap.count("members_without_statement")
+            elif reached:
+                snap.count("members_expanded")
+            else:
+                first_statement = parsed.every[0]
                 reason = "no_job_statement" if role == "jobs" else "not_reached"
                 snap.add("member_not_expanded", (lib, member, reason),
                          (Ref("statement", lib, member, first_statement.line, _token_of(first_statement)),))
                 snap.count("members_not_expanded")
-
-    def member_dd(self, lib: str, member: str, step: str, ddname: str, index: int, statement: Statement) -> None:
-        operands = statement.operands
-        dsn = next((o for o in operands if o.key in ("DSN", "DSNAME") and o.value), None)
-        if statement.in_stream or dsn is None or unquote(dsn.value) == "NULLFILE":
-            return
-        if any(o.key == "SYSOUT" or (o.key is None and o.value == "DUMMY") for o in operands):
-            return
-        text = unquote(dsn.value)
-        dataset = (UNRESOLVED + "referback" if text.startswith("*.")
-                   else _as_coded(text, is_dataset_name, "not_a_data_set_name"))
-        disp = next((o for o in operands if o.key == "DISP"), None)
-        line, token = _token(dsn)
-        refs = (Ref("statement", lib, member, line, token),
-                *((Ref("disp", lib, member, disp.line, "DISP="),) if disp else ()))
-        self.snapshot.add("member_dd", (lib, member, step, ddname, index, dataset, disp.value if disp else ""), refs)
 
     def run(self) -> Snapshot:
         self.load()
@@ -680,6 +798,7 @@ class Estate:
             if statement.op != "INCLUDE" or held():
                 yield _Located(statement, library, member, includes)
                 continue
+            self.reached.add((library, member, statement.line))
             operand = next((o for o in statement.operands if o.key == "MEMBER"), None)
             if operand is None:
                 self.snapshot.not_parsed.append((library, member, statement.line, "INCLUDE without MEMBER"))
@@ -857,14 +976,16 @@ class Estate:
                 else:
                     held.append(statement)
                 continue
+            if op == "PROC" and top and statement.name:
+                # An in-stream procedure counts for the EXEC statements after it only. Its
+                # definition is expanded when an EXEC calls it, not when the job reads past it.
+                close_step()
+                body = [statement]
+                collecting[0] = body
+                job.in_stream.setdefault(statement.name, body)
+                continue
             self.reached.add((lib, mem, statement.line))
             if op == "PROC":
-                if top and statement.name:
-                    # An in-stream procedure counts for the EXEC statements after it only.
-                    close_step()
-                    body = [statement]
-                    collecting[0] = body
-                    job.in_stream.setdefault(statement.name, body)
                 continue
             if op == "JCLLIB" and top:
                 order: list[tuple[str, str]] = []

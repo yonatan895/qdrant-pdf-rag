@@ -19,7 +19,7 @@ from pathlib import Path
 from mainframe_rag.tools.estate_map.listing import Cover, Entity, cover_of
 from mainframe_rag.tools.estate_map.relations import EstateError, Row, Snapshot, is_unresolved
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _SCHEMA = (
     "CREATE TABLE snapshot (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE relation (id INTEGER PRIMARY KEY, type TEXT NOT NULL, fields TEXT NOT NULL, resolved INTEGER NOT NULL)",
@@ -72,6 +72,9 @@ def write(snapshot: Snapshot, entities: list[Entity], path: Path) -> None:
             "unresolved": str(cover.unresolved),
             "not_parsed": str(cover.not_parsed),
             "not_expanded": str(cover.not_expanded),
+            "expanded": str(cover.expanded),
+            "without_statement": str(cover.without_statement),
+            "not_exported": json.dumps(list(cover.not_exported)),
             "in_stream_not_read": str(cover.in_stream),
             "counts": json.dumps(snapshot.counts, sort_keys=True),
         }
@@ -89,7 +92,7 @@ def write(snapshot: Snapshot, entities: list[Entity], path: Path) -> None:
                        [(*key, text) for key, text in sorted(snapshot.lines.items())])
         db.executemany("INSERT INTO not_parsed VALUES (?, ?, ?, ?)", snapshot.not_parsed)
         for entity in entities:
-            db.execute("INSERT INTO entity VALUES (?, ?, ?)", (entity.listing, entity.name, entity.total()))
+            db.execute("INSERT INTO entity VALUES (?, ?, ?)", (entity.listing, entity.name, "\n".join(entity.summary())))
             db.executemany("INSERT INTO alias VALUES (?, ?, ?)",
                            [(entity.listing, alias, entity.name) for alias in sorted(entity.aliases | {entity.name})])
             db.executemany("INSERT INTO entry VALUES (?, ?, ?, ?)",
@@ -120,7 +123,8 @@ def read_cover(db: sqlite3.Connection) -> Cover:
     return Cover(facts["snapshot_date"], facts["oldest_library_date"],
                  tuple(name for name, role, _ in libraries if role != "other"), int(facts["members"]),
                  int(facts["unresolved"]), int(facts["not_parsed"]), int(facts["not_expanded"]),
-                 int(facts["in_stream_not_read"]), tuple(name for name, role, _ in libraries if role == "other"))
+                 int(facts["in_stream_not_read"]), tuple(name for name, role, _ in libraries if role == "other"),
+                 int(facts["expanded"]), int(facts["without_statement"]), tuple(json.loads(facts["not_exported"])))
 
 
 def lookup(path: Path, listing: str, name: str) -> tuple[Cover, list[tuple[str, str, list[str]]]]:
@@ -160,7 +164,7 @@ def sample(path: Path, count: int, seed: int) -> list[str]:
                 text = db.execute("SELECT text FROM line WHERE library = ? AND member = ? AND line = ?",
                                   (library, member, line)).fetchone()
                 out.append(f"  {role.upper()} {library}({member}) LINE {line} HOLDS {token}")
-                out.append(f"    {text[0] if text else '(RECORD NOT FOUND)'}")
+                out.append(f"    {text[0] if text else '(RECORD NOT STORED)'}")
         return out
 
 

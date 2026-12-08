@@ -3,9 +3,11 @@
 Rules follow the MVS JCL Reference chapters on statement format (fields,
 continuation, comments) and on the DD statement (in-stream data). A record that
 is a comment, a JES control statement or in-stream data never becomes a
-statement, and neither does anything after a null statement before the next JOB
-statement. A JES record that chooses the procedure library concatenation is kept as
-a statement of its own (JES_SELECTION), so the job's lookups can say so.
+statement. Records after a null statement and before the next JOB statement are read
+by the same rules but kept apart (Member.after_end): they belong to no job, and are
+read only so that the names they code can still be listed. A JES record that chooses
+the procedure library concatenation is kept as a statement of its own (JES_SELECTION),
+so the job's lookups can say so.
 """
 
 from __future__ import annotations
@@ -60,10 +62,19 @@ class NotParsed:
 
 @dataclass(frozen=True, slots=True)
 class Member:
-    statements: tuple[Statement, ...]
+    statements: tuple[Statement, ...]  # what the system reads as JCL
     not_parsed: tuple[NotParsed, ...]
     records: int
     in_stream_records: int  # data records skipped, with or without a DD statement before them
+    # Statements after a null statement and before the next JOB statement: part of no job.
+    after_end: tuple[Statement, ...] = ()
+
+    @property
+    def every(self) -> tuple[Statement, ...]:
+        """Every statement of the member, in record order, those after the end of a job included."""
+        if not self.after_end:
+            return self.statements
+        return tuple(sorted((*self.statements, *self.after_end), key=lambda statement: statement.line))
 
 
 def unquote(value: str) -> str:
@@ -142,9 +153,24 @@ class _Reader:
         self.records = records
         self.index = 0
         self.statements: list[Statement] = []
+        self.after_end: list[Statement] = []
+        self.ended = False  # after a null statement, until the next JOB statement
         self.not_parsed: list[NotParsed] = []
         self.in_stream_records = 0
         self.broken_at = 0
+
+    def emit(self, statement: Statement) -> None:
+        if statement.op == "JOB" and statement.name:
+            self.ended = False
+        (self.after_end if self.ended else self.statements).append(statement)
+
+    def starts_job(self, index: int) -> bool:
+        """After the end of a job, only a JOB statement matters to the system: it starts the
+        next job wherever it stands, data or not."""
+        if not (self.ended and self.is_jcl(index)):
+            return False
+        name, op, _ = self.head(index)
+        return bool(name) and op == "JOB"
 
     def card(self, index: int) -> str:
         return self.records[index][:LAST_PARAMETER_COLUMN]
@@ -240,6 +266,8 @@ class _Reader:
         delimiter = next((unquote(o.value).replace("&&", "&") for o in operands if o.key == "DLM"), None)
         while self.index < len(self.records):
             record = self.records[self.index]
+            if self.starts_job(self.index):
+                return
             if delimiter is not None:
                 if record.startswith(delimiter):
                     self.index += 1
@@ -251,7 +279,7 @@ class _Reader:
                 # A JES2 statement ends DD * data and is still a JES2 statement.
                 selection = self.jes_selection(self.index)
                 if selection is not None:
-                    self.statements.append(selection)
+                    self.emit(selection)
                 self.index += 1
                 return
             elif slashes_end and record.startswith("//"):
@@ -259,10 +287,12 @@ class _Reader:
             self.in_stream_records += 1
             self.index += 1
         if delimiter is not None:
-            self.not_parsed.append(NotParsed(first + 1, "delimiter not found"))
+            self.not_parsed.append(NotParsed(first + 1, "delimiter missing"))
 
     def skip_until(self, prefix: str) -> None:
         while self.index < len(self.records):
+            if self.starts_job(self.index):
+                return
             record = self.records[self.index]
             self.index += 1
             if record.startswith(prefix):
@@ -279,16 +309,6 @@ class _Reader:
             rest = rest.lstrip(" ")
         op, _, rest = rest.partition(" ")
         return name, op, rest.lstrip(" ")
-
-    def after_null_statement(self) -> None:
-        """After a null statement only a JOB statement matters: it starts another job, read
-        as usual from there on."""
-        while self.index < len(self.records):
-            if self.is_jcl(self.index):
-                name, op, _ = self.head(self.index)
-                if name and op == "JOB":
-                    return
-            self.index += 1
 
     def jes_selection(self, first: int) -> Statement | None:
         """The procedure library selection a JES2 /*JOBPARM or JES3 //*MAIN record codes,
@@ -332,7 +352,7 @@ class _Reader:
             record = self.records[first]
             selection = self.jes_selection(first)
             if selection is not None:
-                self.statements.append(selection)
+                self.emit(selection)
                 self.index += 1
                 continue
             if record.startswith("//*DATASET"):
@@ -350,17 +370,19 @@ class _Reader:
                     # Data with no DD statement before it: the system generates //SYSIN DD *.
                     self.in_stream_records += 1
                     word = record.split()[0][:LAST_PARAMETER_COLUMN]
-                    self.statements.append(Statement(first + 1, "SYSIN", "DD", (Operand(None, "*", first + 1),),
-                                                     in_stream=True, generated=word))
+                    self.emit(Statement(first + 1, "SYSIN", "DD", (Operand(None, "*", first + 1),),
+                                        in_stream=True, generated=word))
                     self.skip_data(first, (), True)
                 continue
             if not self.card(first)[2:].strip():
+                # A null statement ends the job; what follows up to the next JOB statement is
+                # read, as part of no job.
                 self.index += 1
-                self.after_null_statement()
+                self.ended = True
                 in_control_group = False
                 continue
             name, op, rest = self.head(first)
-            if in_control_group:
+            if in_control_group and not self.starts_job(first):
                 # Records between CNTL and ENDCNTL are program control statements, not JCL.
                 in_control_group = op != "ENDCNTL"
                 self.index += 1
@@ -376,11 +398,12 @@ class _Reader:
                     self.index += 1
                     continue
                 expression, last = read
-                self.statements.append(Statement(first + 1, name, op, (Operand(None, expression, first + 1),)))
+                self.emit(Statement(first + 1, name, op, (Operand(None, expression, first + 1),)))
                 self.index = last + 1
                 continue
+            in_control_group = False
             if op in NO_PARAMETER_OPERATIONS:
-                self.statements.append(Statement(first + 1, name, op, ()))
+                self.emit(Statement(first + 1, name, op, ()))
                 self.index = self.skip_comment_continuation(first) + 1
                 continue
             parameters = self.read_parameters(first, rest)
@@ -398,11 +421,12 @@ class _Reader:
                 self.skip_data(first, operands, False)
             elif op == "CNTL":
                 in_control_group = True
-            self.statements.append(Statement(first + 1, name, op, operands, in_stream=in_stream))
+            self.emit(Statement(first + 1, name, op, operands, in_stream=in_stream))
 
 
 def read_member(records: list[str]) -> Member:
     """Statements of one member, in order, with what could not be read."""
     reader = _Reader(records)
     reader.run()
-    return Member(tuple(reader.statements), tuple(reader.not_parsed), len(records), reader.in_stream_records)
+    return Member(tuple(reader.statements), tuple(reader.not_parsed), len(records), reader.in_stream_records,
+                  tuple(reader.after_end))

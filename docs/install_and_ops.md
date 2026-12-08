@@ -1170,12 +1170,22 @@ variable, a procedure library a JES statement selects) is printed as
 status and dispositions are printed as coded (`DISP NOT CODED` when there
 is none): the listing never says whether a program reads or writes a data
 set. A statement no exported job reaches (a procedure nobody calls, a member
-without a JOB statement) is still listed, as its member names it. Every
-header counts the members read but not expanded, and an empty answer reads
-`NOT FOUND IN THE SNAPSHOT OF <date> COVERING <libraries read>; <n> MEMBERS
-READ BUT NOT EXPANDED, <m> IN-STREAM RECORDS NOT READ`, followed by
-`NOT READ: <libraries>` for libraries with role `other`. It is a statement
-about what was read and nothing else.
+without a JOB statement, the records after a job's null statement) is still
+listed, as its member codes it. Every name a statement codes in a naming
+field (a DSN, a PGM, a procedure an EXEC calls, an INCLUDE member, a JCLLIB
+library, a JOB or in-stream PROC name) can be queried: one no other entry
+carries, such as a data set on a DD that every call overrides or on a DUMMY
+DD, is listed as `CODED`. A procedure or INCLUDE group is one entry under its
+name holding every call of it: the resolved ones with the library the call
+found, and the unresolved ones as `UNRESOLVED` with the reason, so its total
+counts both. Every header counts the members read, expanded and not
+expanded, and names the libraries not read (role `other`, or named in a
+search order and not exported). An empty answer reads `NOT FOUND IN THE
+SNAPSHOT OF <date>: NO STATEMENT OF THE <n> MEMBERS READ (...) OF <libraries
+read> NAMES IT. NOT SEARCHED: <m> IN-STREAM RECORDS, <k> STATEMENTS NOT
+PARSED, COMMENTS, PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL;
+LIBRARIES NOT READ: <libraries>.` No other text of the tool says NOT FOUND,
+and this one claims what was searched and nothing more.
 
 **Licensing:** the relations file and the listing hold names and lines of
 site library members, so the licensing rule above applies to them and to the
@@ -1204,9 +1214,8 @@ jobs search, and the system procedure libraries where they can be exported.
   member holding several jobs gives one job `LIB(MEMBER)#n` per JOB statement,
   and a member without one is listed as read and not expanded), `procs`
   (procedures and INCLUDE groups, expanded where a job names them; one no
-  exported job reaches is listed as read and not expanded, with its DD and
-  program names as coded) or `other` (counted in the coverage report, not
-  read).
+  exported job reaches is listed as read and not expanded, with the names its
+  statements code) or `other` (counted in the coverage report, not read).
 - `exported`: the day the library was downloaded. The newest date is the
   snapshot date. When the dates differ, every part says so.
 - `folder`: the folder under `--src`, when it is not the library name.
@@ -1324,6 +1333,14 @@ message id if yes), and the data set names the JCL listing prints under
 own). The convention holds when there is no error and the listing shows
 `ESTATE.CHECK.ONE`, `ESTATE.CHECK.TWO` and `ESTATE.CHECK.THREE` in that
 order; report anything else as a defect of the listing, with the receipt.
+
+A second reading is written from memory: the system command verbs, in full
+and abbreviated form, that a JCL command statement (`// S name`, blank name
+field) may hold. Such a statement gives no relation; one whose verb is not
+on the list is counted as not parsed. Check the list in
+`src/mainframe_rag/tools/estate_map/relations.py` (`COMMAND_VERBS`) against
+the site's MVS System Commands manual by reading it; never submit a command
+statement to test it, since the system issues the command.
 
 **6. Convert and check.** Run the converter once per listing document, with
 the doc id and title from `documents.json`:

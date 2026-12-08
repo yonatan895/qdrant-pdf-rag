@@ -65,7 +65,7 @@ def build(args: argparse.Namespace) -> int:
                           "folder": f"{LISTINGS_DIR}/{document.doc_id}", "parts": len(document.parts)})
     (out / DOCUMENTS_FILE).write_text(json.dumps(described, indent=1) + "\n", encoding="utf-8")
     coverage = next(e for e in entities if e.listing == "COVERAGE")
-    report = [*coverage.head(), *cover.lines(), *listing.wrap(coverage.total()), ""]
+    report = [*coverage.head(), *cover.lines(), *coverage.summary(), ""]
     report += [line for entry in coverage.entries for line in entry.lines]
     (out / COVERAGE_FILE).write_text("\n".join(report) + "\n", encoding="utf-8")
     current = {document.doc_id for document in documents}

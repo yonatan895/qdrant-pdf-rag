@@ -20,6 +20,7 @@ from mainframe_rag.tools.estate_map.relations import (
     Ref,
     Row,
     Snapshot,
+    is_member_name,
     is_unresolved,
 )
 
@@ -33,6 +34,8 @@ PART_BUDGET_MIN = 800
 DOCUMENT_PARTS = 10_000
 DOCUMENT_PARTS_MAX = 20_000
 EVIDENCE_LINES_MAX = 24
+# Libraries not read that a part's header names; the coverage report and an empty answer name all.
+UNREAD_SHOWN = 4
 FILE_NAME_MAX = 52
 NAME_PREFIX = "SITE-XREF"
 TITLE = "Generated cross-reference of site libraries - snapshot {date} (not IBM documentation)"
@@ -56,6 +59,12 @@ NOT_EXPANDED_NOTE = f"{INDENT}AS CODED IN THE MEMBER: NO EXPANDED JOB REACHED TH
 # procedure concatenates is added at the end of that concatenation.
 BEYOND_NOTE = (f"{INDENT}ADDED AFTER THE LAST DATA SET THE PROCEDURE CONCATENATES:",
                f"{INDENT}A CONVENTION NOT YET CHECKED AT THE SITE")
+# A name a statement codes that no other entry of that name cites (a DD overridden in every
+# call, a DUMMY or SYSOUT DD, a JCLLIB library, a procedure library member's JOB statement).
+CODED_NOTE = f"{INDENT}AS CODED IN THE MEMBER: NO OTHER ENTRY OF THIS NAME CITES THIS LINE"
+CODED_LISTINGS = {"dataset": "DATASETS", "program": "PROGRAMS", "proc": "PROCS", "include": "INCLUDES", "job": "JOBS"}
+# The only words that state an absence, always with what was and was not searched (Cover.not_found).
+NOT_FOUND = "NOT FOUND"
 NOT_REACHED = "READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT"
 NO_JOB_STATEMENT = "READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT"
 _FILE_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@#$")
@@ -68,29 +77,45 @@ class Cover:
     date: str
     oldest: str
     libraries: tuple[str, ...]  # the libraries read: role jobs or procs
-    members: int
+    members: int  # members of the libraries read
     unresolved: int
     not_parsed: int
     not_expanded: int = 0  # members read and reached by no job
     in_stream: int = 0  # in-stream records not read
     not_read: tuple[str, ...] = ()  # libraries with role other
+    expanded: int = 0  # members some job's expansion reached
+    without_statement: int = 0  # members read that hold no statement
+    not_exported: tuple[str, ...] = ()  # libraries a search order names that the manifest does not list
+
+    def unread(self, limit: int = 0) -> str:
+        """The libraries not read; past `limit` of them, how many more the coverage report names."""
+        names = [f"{name} (ROLE OTHER)" for name in self.not_read]
+        names += [f"{name} (NOT EXPORTED)" for name in self.not_exported]
+        if limit and len(names) > limit:
+            names = [*names[:limit], f"{len(names) - limit} MORE IN THE COVERAGE REPORT"]
+        return ", ".join(names) or "NONE"
 
     def lines(self) -> list[str]:
-        count = len(self.libraries) + len(self.not_read)
-        counts = f"{count} LIBRARIES  {self.members} MEMBERS"
-        out = wrap(f"SNAPSHOT {self.date}  {counts}  {self.unresolved} UNRESOLVED  {self.not_parsed} NOT PARSED")
-        out += wrap(f"{self.not_expanded} MEMBERS READ BUT NOT EXPANDED  {self.in_stream} IN-STREAM RECORDS NOT READ")
+        out = wrap(f"SNAPSHOT {self.date}  {len(self.libraries)} LIBRARIES READ  {self.members} MEMBERS READ")
+        out += wrap(f"{self.expanded} MEMBERS EXPANDED  {self.not_expanded} MEMBERS READ BUT NOT EXPANDED"
+                    f"  {self.without_statement} WITH NO STATEMENT")
+        out += wrap(f"{self.unresolved} UNRESOLVED  {self.not_parsed} NOT PARSED  {self.in_stream} IN-STREAM RECORDS NOT READ")
+        if self.not_read or self.not_exported:
+            out += wrap(f"LIBRARIES NOT READ: {self.unread(UNREAD_SHOWN)}")
         if self.oldest != self.date:
             out.append(f"LIBRARY EXPORT DATES {self.oldest} TO {self.date}")
         return out
 
     def not_found(self) -> list[str]:
-        """Absence over what was read, with what was read and not expanded and what was not read."""
-        text = (f"NOT FOUND IN THE SNAPSHOT OF {self.date} COVERING {', '.join(self.libraries) or 'NO LIBRARY'};"
-                f" {self.not_expanded} MEMBERS READ BUT NOT EXPANDED, {self.in_stream} IN-STREAM RECORDS NOT READ")
-        if self.not_read:
-            text += f"; NOT READ: {', '.join(self.not_read)}"
-        return wrap(text)
+        """The one sentence an empty answer states: what was searched and what was not. Every
+        name a statement of a member read codes in a naming field has an entry (a CODED one
+        at the least), so this is all an absence can claim."""
+        return wrap(
+            f"{NOT_FOUND} IN THE SNAPSHOT OF {self.date}: NO STATEMENT OF THE {self.members} MEMBERS READ"
+            f" ({self.expanded} EXPANDED IN JOBS, {self.not_expanded} NOT EXPANDED,"
+            f" {self.without_statement} WITH NO STATEMENT) OF {', '.join(self.libraries) or 'NO LIBRARY'} NAMES IT."
+            f" NOT SEARCHED: {self.in_stream} IN-STREAM RECORDS, {self.not_parsed} STATEMENTS NOT PARSED, COMMENTS,"
+            f" PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL; LIBRARIES NOT READ: {self.unread()}.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +123,7 @@ class Entry:
     kind: str
     lines: tuple[str, ...]
     job: str = ""
+    cites: frozenset[tuple[str, str, int]] = frozenset()  # (library, member, line) of its statement records
 
 
 @dataclass(slots=True)
@@ -106,6 +132,7 @@ class Entity:
     name: str
     entries: list[Entry] = field(default_factory=list)
     aliases: set[str] = field(default_factory=set)
+    note: str = ""
 
     def total(self) -> str:
         counts: dict[str, int] = {}
@@ -114,6 +141,10 @@ class Entity:
         jobs = len({entry.job for entry in self.entries if entry.job})
         text = f"TOTAL {len(self.entries)} ENTRIES" + (f" IN {jobs} JOBS" if jobs else "")
         return text + ": " + ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items()))
+
+    def summary(self) -> list[str]:
+        """The total line, and the note when there is one."""
+        return [*wrap(self.total()), *(wrap(self.note) if self.note else [])]
 
     def head(self) -> list[str]:
         return wrap(f"{LISTINGS[self.listing]} {self.name}")
@@ -159,12 +190,19 @@ def base_name(dataset: str) -> str:
 
 
 def cover_of(snapshot: Snapshot) -> Cover:
-    libraries = snapshot.manifest.libraries
+    manifest = snapshot.manifest
+    libraries = manifest.libraries
+    counts = snapshot.counts
+    # Libraries a search order names that were not exported: a member there was never read.
+    named = {*manifest.default_order, *(lib for order in manifest.jes_proclib_selections.values() for lib in order)}
+    named |= {str(row[3]) for row in snapshot.rows.get("jcllib", {})}
+    not_exported = tuple(sorted(name for name in named if name not in libraries and "&" not in name))
     return Cover(snapshot.snapshot_date, snapshot.oldest_date,
                  tuple(sorted(name for name, lib in libraries.items() if lib.role != "other")),
-                 snapshot.counts.get("members", 0), snapshot.unresolved_rows(), len(snapshot.not_parsed),
-                 snapshot.counts.get("members_not_expanded", 0), snapshot.counts.get("in_stream_records", 0),
-                 tuple(sorted(name for name, lib in libraries.items() if lib.role == "other")))
+                 counts.get("members", 0) - counts.get("members_not_read", 0), snapshot.unresolved_rows(),
+                 len(snapshot.not_parsed), counts.get("members_not_expanded", 0), counts.get("in_stream_records", 0),
+                 tuple(sorted(name for name, lib in libraries.items() if lib.role == "other")),
+                 counts.get("members_expanded", 0), counts.get("members_without_statement", 0), not_exported)
 
 
 def split_job(job: str) -> tuple[str, int]:
@@ -223,6 +261,7 @@ def shown(value: object) -> str:
 class _Builder:
     def __init__(self, snapshot: Snapshot) -> None:
         self.snapshot = snapshot
+        self.cover = cover_of(snapshot)
         self.entities: dict[tuple[str, str], Entity] = {}
         # Job names of each member in the order of their JOB statements.
         self.job_names: dict[str, list[str]] = {}
@@ -252,12 +291,33 @@ class _Builder:
     def add(self, listing: str, name: str, kind: str, head: list[str], refs: tuple[Ref, ...], job: str = "",
             first_only: bool = False) -> None:
         lines = [line for item in head for line in wrap(item)] + evidence_lines(refs, first_only)
-        self.entity(listing, name).entries.append(Entry(kind, tuple(lines), job))
+        cites = frozenset((ref.library, ref.member, ref.line) for ref in refs if ref.role == "statement")
+        self.entity(listing, name).entries.append(Entry(kind, tuple(lines), job, cites))
 
     def unresolved(self, word: str, job: str, what: str, value: str, refs: tuple[Ref, ...], who: str = "") -> None:
         reason, detail = _reason(value)
         head = [f"{word:<5} {who or self.job(job)[0]} {what}", f"{INDENT}{reason}" + (f" {detail}" if detail else "")]
         self.add("UNRESOLVED", reason, word, head, refs, job)
+
+    def call(self, listing: str, name: str, job: str, what: str, value: str, refs: tuple[Ref, ...]) -> None:
+        """A job's call whose lookup is unresolved, filed under the name it calls beside the
+        calls that were resolved, so a query by that name lists every caller."""
+        if not is_member_name(name):
+            return  # not a name: the UNRESOLVED listing states it
+        reason, detail = _reason(value)
+        head = [f"UNRESOLVED {self.job(job)[0]} {what}", *(INDENT + x for x in self.job(job)[1:]),
+                f"{INDENT}{reason}" + (f" {detail}" if detail else "")]
+        self.add(listing, name, "UNRESOLVED", head, refs, job)
+
+    def member_calls(self, listing: str, kind: str, word: str) -> None:
+        """A procedure call or INCLUDE statement no expanded job reached, as its member codes it."""
+        for row, refs in self.rows(kind):
+            library, member, step, name = (str(item) for item in row)
+            who, what = f"MEMBER {library}({member})", f"STEP {step or '(NONE)'}"
+            if name.startswith(UNRESOLVED):
+                self.unresolved(word, "", what, name, refs, who)
+                continue
+            self.add(listing, name, "MEMBER", [f"{who} {what}", NOT_EXPANDED_NOTE], refs)
 
     def build(self) -> list[Entity]:
         self.datasets()
@@ -266,6 +326,11 @@ class _Builder:
         self.includes()
         self.symbols()
         self.jobs()
+        self.coded()
+        self.notes()
+        for (listing, _), entity in self.entities.items():
+            if listing == "JOBS":
+                entity.entries.sort(key=lambda e: _JOB_ORDER.index(e.kind))
         self.coverage()
         return [self.entities[key] for key in sorted(self.entities, key=lambda k: (list(LISTINGS).index(k[0]), k[1]))]
 
@@ -275,8 +340,6 @@ class _Builder:
             what = f"STEP {path} DD {ddname}+{index}"
             if dataset.startswith(UNRESOLVED):
                 self.unresolved("DD", job, what, dataset, refs)
-                continue
-            if dataset.startswith("&&"):
                 continue
             if disp.startswith(UNRESOLVED):
                 self.unresolved("DISP", job, what, disp, refs)
@@ -292,8 +355,6 @@ class _Builder:
             if dataset.startswith(UNRESOLVED):
                 self.unresolved("DD", "", what, dataset, refs, who)
                 continue
-            if dataset.startswith("&&"):
-                continue
             head = [f"{who} {what}", f"{INDENT}NAME {dataset} DISP {disp_words(disp)}", NOT_EXPANDED_NOTE]
             self.add("DATASETS", base_name(dataset), "MEMBER", head, refs)
 
@@ -308,17 +369,17 @@ class _Builder:
             job, path, name, library, rule = (str(item) for item in row)
             if library.startswith(UNRESOLVED):
                 self.unresolved("PROC", job, f"STEP {path} PROC {name}", library, refs)
+                self.call("PROCS", name, job, f"STEP {path}", library, refs)
                 continue
-            if library == IN_STREAM_LIBRARY:
-                entity = f"{name} IN-STREAM IN {job}"
-            else:
-                entity = f"{library}({name})"
+            found = RULE_WORDS[rule] if library == IN_STREAM_LIBRARY else f"FROM {library} {RULE_WORDS[rule]}"
             given = " ".join(overrides.get((job, path), [])) or "NONE"
-            head = [f"USE   {self.job(job)[0]} STEP {path} {RULE_WORDS[rule]}", *(INDENT + x for x in self.job(job)[1:]),
-                    f"{INDENT}SYMBOLS GIVEN {given}"]
-            self.add("PROCS", entity, "USE", head, refs, job)
-            self.entity("PROCS", entity).aliases.add(name)
+            head = [f"USE   {self.job(job)[0]} STEP {path}", *(INDENT + x for x in self.job(job)[1:]),
+                    f"{INDENT}{found}", f"{INDENT}SYMBOLS GIVEN {given}"]
+            self.add("PROCS", name, "USE", head, refs, job)
+            if library != IN_STREAM_LIBRARY:
+                self.entity("PROCS", name).aliases.add(f"{library}({name})")
         self.not_reached("PROCS")
+        self.member_calls("PROCS", "member_proc", "PROC")
         for row, refs in self.rows("override_orphan"):
             job, path, name = (str(item) for item in row)
             head = [f"DD    {self.job(job)[0]} STEP {path} OVERRIDING DD {name}",
@@ -348,11 +409,14 @@ class _Builder:
             where = f"STEP {path}" if path else "BEFORE THE FIRST STEP"
             if library.startswith(UNRESOLVED):
                 self.unresolved("INCL", job, f"{where} INCLUDE {name}", library, refs)
+                self.call("INCLUDES", name, job, where, library, refs)
                 continue
-            head = [f"USE   {self.job(job)[0]} {where} {RULE_WORDS[rule]}", *(INDENT + x for x in self.job(job)[1:])]
-            self.add("INCLUDES", f"{library}({name})", "USE", head, refs, job)
-            self.entity("INCLUDES", f"{library}({name})").aliases.add(name)
+            head = [f"USE   {self.job(job)[0]} {where}", *(INDENT + x for x in self.job(job)[1:]),
+                    f"{INDENT}FROM {library} {RULE_WORDS[rule]}"]
+            self.add("INCLUDES", name, "USE", head, refs, job)
+            self.entity("INCLUDES", name).aliases.add(f"{library}({name})")
         self.not_reached("INCLUDES")
+        self.member_calls("INCLUDES", "member_include", "INCL")
 
     def not_reached(self, listing: str) -> None:
         """A procedures-library member no job reached: listed as a procedure and as an INCLUDE
@@ -360,8 +424,8 @@ class _Builder:
         for row, refs in self.rows("member_not_expanded"):
             library, member, reason = (str(item) for item in row)
             if reason == "not_reached":
-                self.add(listing, f"{library}({member})", "MEMBER", [f"MEMBER {library}({member}) {NOT_REACHED}"], refs)
-                self.entity(listing, f"{library}({member})").aliases.add(member)
+                self.add(listing, member, "MEMBER", [f"MEMBER {library}({member}) {NOT_REACHED}"], refs)
+                self.entity(listing, member).aliases.add(f"{library}({member})")
 
     def symbols(self) -> None:
         for row, refs in self.rows("symbol_def"):
@@ -412,9 +476,36 @@ class _Builder:
             add(str(row[0]), "COND", f"{row[1]} {text}", refs)
         for row, refs in self.rows("override_orphan"):
             add(str(row[0]), "ORPHN", f"{row[1]} OVERRIDING DD {row[2]} NAMES NO STEP OF THE PROCEDURE", refs)
-        for (listing, _), entity in self.entities.items():
-            if listing == "JOBS":
-                entity.entries.sort(key=lambda e: _JOB_ORDER.index(e.kind))
+
+    def coded(self) -> None:
+        """Every name a statement codes, in the listing of its kind: when no entry reached by
+        that name cites the statement's record (a DD every call overrides, a DUMMY or SYSOUT
+        DD, a JCLLIB library, a JOB statement in a procedures library), a CODED entry does."""
+        reach: dict[tuple[str, str], list[Entity]] = {}
+        for (listing, name), entity in self.entities.items():
+            for key in {name, *entity.aliases}:
+                reach.setdefault((listing, key), []).append(entity)
+        for row, refs in self.rows("name_coded"):
+            library, member, operation, kind, coded = (str(row[i]) for i in (0, 1, 3, 4, 5))
+            target = CODED_LISTINGS[kind]
+            key = base_name(coded) if target == "DATASETS" else coded
+            record = (library, member, int(row[2]))
+            entities = reach.setdefault((target, key), [])
+            if any(record in entry.cites for entity in entities for entry in entity.entries):
+                continue
+            self.add(target, key, "CODED", [f"CODED {operation} STATEMENT", CODED_NOTE], refs)
+            if self.entity(target, key) not in entities:
+                entities.append(self.entity(target, key))
+
+    def notes(self) -> None:
+        """A procedure or INCLUDE name no call found and no library read holds as a member:
+        its entity says so, and names the libraries that were not read."""
+        held = {member for _, member in self.snapshot.members_read}
+        for (listing, name), entity in self.entities.items():
+            if listing not in ("PROCS", "INCLUDES") or name in held:
+                continue
+            if not any(entry.kind == "USE" for entry in entity.entries):
+                entity.note = f"NO LIBRARY READ HOLDS A MEMBER {name}; LIBRARIES NOT READ: {self.cover.unread(UNREAD_SHOWN)}"
 
     def coverage(self) -> None:
         entity = self.entity("COVERAGE", "COVERAGE")
@@ -422,7 +513,7 @@ class _Builder:
             entity.entries.append(Entry(kind, tuple(wrap(text))))
 
 
-_JOB_ORDER = ["NAME", "NOTE", "LIB", "STEP", "RUN", "PROC", "GIVEN", "INCL", "DD", "OTHER", "COND", "ORPHN"]
+_JOB_ORDER = ["NAME", "NOTE", "LIB", "STEP", "RUN", "PROC", "GIVEN", "INCL", "DD", "OTHER", "COND", "ORPHN", "CODED"]
 _COUNT_WORDS = (
     ("jobs", "JOBS EXPANDED"),
     ("members_with_more_than_one_job", "MEMBERS WITH MORE THAN ONE JOB, EACH JOB EXPANDED"),
@@ -440,6 +531,8 @@ def coverage_lines(snapshot: Snapshot) -> Iterator[tuple[str, str]]:
     for name in sorted(manifest.libraries):
         library = manifest.libraries[name]
         yield "LIBRARY", f"LIBRARY {name} ROLE {library.role.upper()} EXPORTED {library.exported}"
+    for name in cover_of(snapshot).not_exported:
+        yield "LIBRARY", f"LIBRARY {name} NOT EXPORTED, NAMED IN A SEARCH ORDER"
     order = ", ".join(manifest.default_order) or "NONE"
     yield "ORDER", f"DECLARED SEARCH ORDER {order}"
     for key, words in _COUNT_WORDS:
@@ -483,7 +576,7 @@ def parts(entity: Entity, cover: Cover, budget: int = PART_BUDGET, cap: int = 0)
     """The lines of each part of an entity. A capped entity shows its first `cap` entries and
     says so in every part."""
     shown = entity.entries[:cap] if cap else entity.entries
-    head = [*entity.head(), *cover.lines(), "PART 00000 OF 00000", *wrap(entity.total())]
+    head = [*entity.head(), *cover.lines(), "PART 00000 OF 00000", *entity.summary()]
     if len(shown) < len(entity.entries):
         head.append(f"FIRST {len(shown)} OF {len(entity.entries)} ENTRIES, FULL LIST IN THE RELATIONS FILE")
     room = budget - cost(head)
@@ -550,5 +643,6 @@ def answer(listing: str, name: str, found: list[tuple[str, str, list[str]]], cov
     for entity, total, lines in found:
         if out:
             out.append("")
-        out += [*wrap(f"{label} {entity}"), *cover.lines(), *wrap(total), "", *lines]
+        summary = [line for text in total.split("\n") for line in wrap(text)]
+        out += [*wrap(f"{label} {entity}"), *cover.lines(), *summary, "", *lines]
     return out

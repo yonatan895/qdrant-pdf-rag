@@ -16,6 +16,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -29,8 +30,9 @@ from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, make_chunks
 from mainframe_rag.ingest.ibm_pdf import _extract_page_texts, parse_pdf
 from mainframe_rag.ingest.rules_version import rule_module_paths
 from mainframe_rag.tools import text_to_pdf as t2p
-from mainframe_rag.tools.estate_map import cli, listing, store
+from mainframe_rag.tools.estate_map import cli, listing, relations, store
 from mainframe_rag.tools.estate_map.relations import (
+    KNOWN_OPERATIONS,
     UNRESOLVED,
     Snapshot,
     build_snapshot,
@@ -42,7 +44,7 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "mainframe_rag"
 PACKAGE = SRC / "tools" / "estate_map"
 SEEDS = (1, 2, 3, 4, 5)
 DERIVED = ("dd", "program_run", "proc_use", "proc_override", "include_use")
-JOB_RE = re.compile(r"JOB ([A-Z0-9@#$.]+\([A-Z0-9@#$]+\))")
+JOB_RE = re.compile(r"JOB ([A-Z0-9@#$.]+\([A-Z0-9@#$]+\)(?:#\d+)?)")
 
 
 def run_cli(*argv: object) -> tuple[int, str, str]:
@@ -90,7 +92,8 @@ def test_generated_estate_rows_and_evidence_equal_the_model(tmp_path, seed):
     want, evidence = G.oracle(estate)
     snapshot = build_snapshot(manifest, tmp_path / "estate")
     got = rows_of(snapshot)
-    assert set(got) == set(want)
+    # name_coded holds every name as coded; the model checks it below by its records, not row by row.
+    assert set(got) - {"name_coded"} == set(want)
     for kind in sorted(want):
         missed, extra = set(want[kind]) - got[kind], got[kind] - set(want[kind])
         assert not missed and not extra, (kind, sorted(missed, key=repr)[:3], sorted(extra, key=repr)[:3])
@@ -102,7 +105,11 @@ def test_generated_estate_rows_and_evidence_equal_the_model(tmp_path, seed):
     for kind, rows in snapshot.rows.items():
         for row, refs in rows.items():
             assert refs, (kind, row)
-            assert not any("FAKE" in str(item) or "NOTREAL" in str(item) for item in row), (kind, row)
+            if any("FAKE" in str(item) or "NOTREAL" in str(item) for item in row):
+                # Only what stands after a null statement, as its member codes it.
+                assert kind in ("member_dd", "member_program", "name_coded"), (kind, row)
+                cited = {snapshot.lines[(r.library, r.member, r.line)][:71].rstrip() for r in refs}
+                assert cited <= set(G.AFTER_NULL), (kind, row)
             if kind in DERIVED and not is_unresolved(row):
                 assert not any(re.search(r"(?<!&)&[A-Z@#$]", str(item)) for item in row), (kind, row)
             for ref in refs:
@@ -112,13 +119,20 @@ def test_generated_estate_rows_and_evidence_equal_the_model(tmp_path, seed):
                 checked += 1
                 assert {(r.role, r.library, r.member, r.line) for r in refs} == located[(kind, row)], (kind, row)
     assert checked > 1000
+    assert {(str(row[4]), str(row[5])) for row in snapshot.rows["name_coded"]} == G.coded_names(estate)
 
 
 @pytest.fixture(scope="module")
 def baseline(tmp_path_factory):
     root = tmp_path_factory.mktemp("estate-edits")
     estate, manifest, _ = generated(root, 77, 24)
-    return rows_of(build_snapshot(manifest, root / "estate")), G.oracle(estate)[0], G.render(estate)[0]
+    model = {**G.oracle(estate)[0], "name_coded": sorted(G.coded_names(estate))}
+    return named(rows_of(build_snapshot(manifest, root / "estate"))), model, G.render(estate)[0]
+
+
+def named(rows: dict[str, set[tuple[Any, ...]]]) -> dict[str, set[tuple[Any, ...]]]:
+    """name_coded rows as (kind, name): the model places names, not records."""
+    return {**rows, "name_coded": {(row[4], row[5]) for row in rows.get("name_coded", set())}}
 
 
 @pytest.mark.parametrize("number", range(len(G.EDITS)), ids=[name.replace(" ", "-") for name in G.EDITS])
@@ -128,8 +142,8 @@ def test_seeded_edit_changes_exactly_the_rows_the_model_changes(tmp_path, baseli
     G.apply_edit(estate, number)
     files, _ = G.render(estate)
     manifest = G.write_estate(files, tmp_path / "estate")
-    after = rows_of(build_snapshot(manifest, tmp_path / "estate"))
-    model_after = G.oracle(estate)[0]
+    after = named(rows_of(build_snapshot(manifest, tmp_path / "estate")))
+    model_after = {**G.oracle(estate)[0], "name_coded": sorted(G.coded_names(estate))}
     assert files != files_before
     changed = False
     for kind in sorted(set(before) | set(after) | set(model_before) | set(model_after)):
@@ -199,16 +213,16 @@ def test_two_libraries_hold_the_procedure_and_a_symbol_has_no_value(tmp_path):
     assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
     relations = tmp_path / "out" / "relations.sqlite"
     used = run_cli("query", "--relations", relations, "proc", "CXPROC")[1]
-    assert "PROC CX.PROCA(CXPROC)" in used and "BY THE DECLARED ORDER" in used and job in used
-    used_here, _, other_library = used.partition("PROC CX.PROCB(CXPROC)\n")
-    assert job in used_here and job not in other_library and "NO EXPANDED JOB REACHED IT" in other_library
-    # The same-named member of the later library is read and reached by no job: it is listed
-    # as such, and never as this job's procedure.
-    other = run_cli("query", "--relations", relations, "proc", "CX.PROCB(CXPROC)")[1]
-    assert "MEMBER CX.PROCB(CXPROC) READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT" in other
-    assert job not in other
+    assert used.startswith("PROC CXPROC\n") and "TOTAL 2 ENTRIES IN 1 JOBS: 1 MEMBER, 1 USE\n" in used
+    assert f"USE   JOB {job} STEP RUN\n      FROM CX.PROCA BY THE DECLARED ORDER\n" in used
+    assert "MEMBER CX.PROCB(CXPROC) READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT" in used
+    assert run_cli("query", "--relations", relations, "proc", "CX.PROCB(CXPROC)")[1] == used
+    # The same-named member of the later library is read and reached by no job: its entry says
+    # so, and the job's entry names the library its call found.
+    member_entry = used.split("\n\n")[-1]
+    assert member_entry.startswith("MEMBER CX.PROCB(CXPROC) READ, NOT EXPANDED") and job not in member_entry
     parts = sorted((tmp_path / "out" / "listings").glob("*-PROCS-*/*"))
-    assert [p.name for p in parts] == ["CX_PROCA_CXPROC__P0001", "CX_PROCB_CXPROC__P0001"]
+    assert [p.name for p in parts] == ["CXPROC_P0001"]
     stated = (tmp_path / "out" / "listings" / "SITE-XREF-UNRESOLVED-20261208" / "SYMBOL_UNDEFINED_P0001").read_text()
     assert "SYMBOL_UNDEFINED RUNID" in stated and "AT CX.PROCA(CXPROC) LINE 5" in stated
 
@@ -222,13 +236,22 @@ def built(tmp_path_factory):
     assert rc == 0, err
     documents = json.loads((root / "out" / "documents.json").read_text())
     return {"root": root, "out": root / "out", "manifest": manifest, "summary": json.loads(printed),
-            "documents": documents, "model": G.oracle(estate)[0], "relations": root / "out" / "relations.sqlite"}
+            "documents": documents, "model": G.oracle(estate)[0], "coded": G.coded_names(estate),
+            "relations": root / "out" / "relations.sqlite"}
 
 
 @pytest.fixture(scope="module")
 def converted(built, tmp_path_factory):
     pdfs = tmp_path_factory.mktemp("estate-pdf")
     return pdfs, [convert(built["out"] / d["folder"], d["doc_id"], d["title"], pdfs) for d in built["documents"]]
+
+
+def unread(built: dict[str, Any]) -> str:
+    """The libraries the model's members name or the manifest lists and that are not read."""
+    named = {row[3] for row in built["model"]["jcllib"]} | set(G.DEFAULT_ORDER)
+    other = sorted(lib for lib, role in G.LIBRARIES.items() if role == "other")
+    return ", ".join([f"{lib} (ROLE OTHER)" for lib in other]
+                     + [f"{lib} (NOT EXPORTED)" for lib in sorted(named - set(G.LIBRARIES))])
 
 
 def part_files(built: dict[str, Any], kind: str | None = None) -> list[Path]:
@@ -246,8 +269,9 @@ def test_build_writes_relations_listings_coverage_and_the_retire_list(built):
     assert {d["title"] for d in built["documents"]} == {
         "Generated cross-reference of site libraries - snapshot 2026-12-08 (not IBM documentation)"}
     stored = store.relations(built["relations"])
-    assert {kind: {tuple(row) for row in rows} for kind, rows in stored.items()} == {
+    assert {kind: {tuple(row) for row in rows} for kind, rows in stored.items() if kind != "name_coded"} == {
         kind: set(rows) for kind, rows in built["model"].items() if rows}
+    assert {(row[4], row[5]) for row in stored["name_coded"]} == built["coded"]
     assert summary["relations"] == sum(len(rows) for rows in stored.values())
     coverage = (built["out"] / "coverage.txt").read_text()
     assert "LIBRARY SYS1.PARMLIB ROLE OTHER EXPORTED 2026-12-08" in coverage
@@ -266,10 +290,13 @@ def test_every_part_is_80_columns_and_says_what_it_does_not_show(built):
         head = lines[: lines.index("")]
         assert head[0].split(" ")[0] in listing.LISTINGS.values()
         snap = [line for line in head if line.startswith("SNAPSHOT ")]
-        assert len(snap) == 1 and re.fullmatch(
-            r"SNAPSHOT 2026-12-08  5 LIBRARIES  \d+ MEMBERS  \d+ UNRESOLVED  \d+ NOT PARSED", snap[0])
-        snapshot_line = snapshot_line or snap[0]
-        assert snap[0] == snapshot_line
+        assert len(snap) == 1 and re.fullmatch(r"SNAPSHOT 2026-12-08  4 LIBRARIES READ  \d+ MEMBERS READ", snap[0])
+        at = head.index(snap[0])
+        assert re.fullmatch(r"\d+ MEMBERS EXPANDED  \d+ MEMBERS READ BUT NOT EXPANDED  \d+ WITH NO STATEMENT", head[at + 1])
+        assert re.fullmatch(r"\d+ UNRESOLVED  \d+ NOT PARSED  \d+ IN-STREAM RECORDS NOT READ", head[at + 2])
+        assert head[at + 3] == f"LIBRARIES NOT READ: {unread(built)}"
+        snapshot_line = snapshot_line or "\n".join(head[at : at + 4])
+        assert "\n".join(head[at : at + 4]) == snapshot_line
         part = [line for line in head if re.fullmatch(r"PART \d+ OF \d+", line)]
         assert len(part) == 1
         number, total = (int(x) for x in re.findall(r"\d+", part[0]))
@@ -277,7 +304,7 @@ def test_every_part_is_80_columns_and_says_what_it_does_not_show(built):
         assert (path.parent / f"{path.name[:-4]}{total:04d}").is_file()
         assert not (path.parent / f"{path.name[:-4]}{total + 1:04d}").exists()
         assert sum(line.startswith("TOTAL ") for line in head) == 1
-    assert f"{built['summary']['unresolved']} UNRESOLVED" in snapshot_line
+    assert f"\n{built['summary']['unresolved']} UNRESOLVED  " in snapshot_line
 
 
 def test_listing_goes_through_the_converter_as_one_chunk_a_part(built, converted):
@@ -293,7 +320,7 @@ def test_listing_goes_through_the_converter_as_one_chunk_a_part(built, converted
             text = (built["out"] / document["folder"] / chunk.heading_path).read_text()
             for line in text.split("\n")[: text.split("\n").index("")]:
                 assert " ".join(line.split()) in " ".join(chunk.text.split()), (chunk.heading_path, line)
-            assert re.search(r"SNAPSHOT 2026-12-08 +5 LIBRARIES", chunk.text)
+            assert re.search(r"SNAPSHOT 2026-12-08 +4 LIBRARIES READ", chunk.text)
             assert re.search(r"PART \d+ OF \d+", chunk.text) and "TOTAL " in chunk.text
     converted_lines = built["root"] / "converted.jsonl"
     converted_lines.write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -522,17 +549,21 @@ def test_ten_questions_get_the_model_answer_by_query_and_by_exact_search_of_the_
     programs = sorted({row[3] for row in model["program_run"] if not row[3].startswith(UNRESOLVED)})
     procs = sorted({(row[3], row[2]) for row in model["proc_use"] if row[4] in ("jcllib", "declared_order")})
     includes = sorted({(row[3], row[2]) for row in model["include_use"] if row[4]})
+    # A procedure or INCLUDE group is one entity under its name: every call of that name, the
+    # resolved ones in any library and the unresolved ones, is listed there.
     questions: list[tuple[str, str, set[str]]] = []
     for name in (by_size[0], by_size[len(by_size) // 2], by_size[-1]):
         questions.append(("dataset", name, {row[0] for row in datasets[name]}))
     for name in (programs[0], programs[-1]):
         questions.append(("program", name, {row[0] for row in model["program_run"] if row[3] == name}))
     for library, name in (procs[0], procs[-1]):
-        jobs = {row[0] for row in model["proc_use"] if (row[3], row[2]) == (library, name)}
-        questions.append(("proc", f"{library}({name})", jobs))
+        jobs = {row[0] for row in model["proc_use"] if row[2] == name}
+        questions.append(("proc", name, jobs))
+        assert run_cli("query", "--relations", built["relations"], "proc", f"{library}({name})")[1] == (
+            run_cli("query", "--relations", built["relations"], "proc", name)[1])
     library, name = includes[0]
-    jobs = {row[0] for row in model["include_use"] if (row[3], row[2]) == (library, name)}
-    questions.append(("include", f"{library}({name})", jobs))
+    jobs = {row[0] for row in model["include_use"] if row[2] == name}
+    questions.append(("include", name, jobs))
     job = sorted({row[0] for row in model["program_run"]})[3]
     questions.append(("job", job, {job}))
     assert len(questions) == 9
@@ -570,24 +601,29 @@ def test_query_takes_a_member_name_a_job_name_and_a_data_set_with_its_member(bui
     assert with_member == run_cli("query", "--relations", built["relations"], "dataset", listing.base_name(row[4]))[1]
     assert f"NAME {row[4]} DISP" in with_member
     library, name = next((row[3], row[2]) for row in model["proc_use"] if row[4] == "declared_order")
-    assert f"PROC {library}({name})\n" in run_cli("query", "--relations", built["relations"], "proc", name)[1]
+    used = run_cli("query", "--relations", built["relations"], "proc", name)[1]
+    assert used.startswith(f"PROC {name}\n") and f"\n      FROM {library} BY THE DECLARED ORDER\n" in used
 
 
 def test_an_empty_answer_names_the_snapshot_and_its_libraries_and_never_says_not_used(built):
     rc, answer, _ = run_cli("query", "--relations", built["relations"], "dataset", "NO.SUCH.DATA")
     lines = answer.rstrip("\n").split("\n")
-    assert rc == 0 and lines[0] == "DATASET NO.SUCH.DATA" and lines[1].startswith("SNAPSHOT 2026-12-08  5 LIBRARIES")
+    assert rc == 0 and lines[0] == "DATASET NO.SUCH.DATA" and lines[1].startswith("SNAPSHOT 2026-12-08  4 LIBRARIES")
     coverage = (built["out"] / "coverage.txt").read_text()
     in_stream = re.search(r"^COUNT (\d+) IN-STREAM RECORDS NOT READ", coverage, re.MULTILINE).group(1)
     not_expanded = built["summary"]["not_expanded"]
     assert not_expanded == len(built["model"]["member_not_expanded"]) > 0
-    assert lines[2] == f"{not_expanded} MEMBERS READ BUT NOT EXPANDED  {in_stream} IN-STREAM RECORDS NOT READ"
-    counts = f"{not_expanded} MEMBERS READ BUT NOT EXPANDED, {in_stream} IN-STREAM RECORDS NOT READ"
-    # Absence is stated over the libraries read, beside what was read and not expanded and
-    # what was not read at all.
-    assert " ".join(line.strip() for line in lines[3:]) == (
-        "NOT FOUND IN THE SNAPSHOT OF 2026-12-08 COVERING PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB, "
-        f"TEST.PROCLIB; {counts}; NOT READ: SYS1.PARMLIB")
+    # Counted from the files written, not from the build: every member of a library read.
+    read = sorted(p for lib in ("PROD.INCLLIB", "PROD.JCLLIB", "PROD.PROCLIB", "TEST.PROCLIB")
+                  for p in (built["root"] / "estate" / lib).iterdir())
+    expanded = len(read) - not_expanded
+    assert lines[2] == f"{expanded} MEMBERS EXPANDED  {not_expanded} MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT"
+    # Absence is stated over the statements of the members read, beside what was not searched.
+    assert " ".join(line.strip() for line in lines[5:]) == (
+        f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {len(read)} MEMBERS READ ({expanded} EXPANDED"
+        f" IN JOBS, {not_expanded} NOT EXPANDED, 0 WITH NO STATEMENT) OF PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB,"
+        f" TEST.PROCLIB NAMES IT. NOT SEARCHED: {in_stream} IN-STREAM RECORDS, 0 STATEMENTS NOT PARSED, COMMENTS,"
+        f" PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL; LIBRARIES NOT READ: {unread(built)}.")
     printed = [answer, run_cli("audit", "--relations", built["relations"], "--sample", 50)[1],
                (built["out"] / "coverage.txt").read_text(), *(p.read_text() for p in part_files(built))]
     assert not any(re.search(r"not\s+used|unused", text, re.IGNORECASE) for text in printed)
@@ -597,7 +633,7 @@ def test_an_empty_answer_names_the_snapshot_and_its_libraries_and_never_says_not
 
 def test_every_unresolved_row_is_stated_in_the_listing_with_its_record(built):
     unresolved = [(kind, row) for kind, rows in built["model"].items() for row in rows if is_unresolved(row)]
-    assert {kind for kind, _ in unresolved} <= {*DERIVED, "member_dd", "member_program"}
+    assert {kind for kind, _ in unresolved} <= {*DERIVED, "member_dd", "member_program", "member_proc", "member_include"}
     assert len(unresolved) == built["summary"]["unresolved"]
     stated = [entry for text in (p.read_text() for p in part_files(built, "UNRESOLVED"))
               if not text.startswith("UNRESOLVED OVERRIDE_ORPHAN\n") for entry in _entries(text)]
@@ -613,8 +649,8 @@ def test_audit_prints_sampled_relations_with_the_records_that_hold_them(built):
     rc, printed, _ = run_cli("audit", "--relations", built["relations"], "--sample", 12)
     assert rc == 0 and printed == run_cli("audit", "--relations", built["relations"], "--sample", 12)[1]
     lines = printed.rstrip("\n").split("\n")
-    assert lines[0].startswith("SNAPSHOT 2026-12-08") and lines[1].endswith(" IN-STREAM RECORDS NOT READ")
-    assert re.fullmatch(rf"AUDIT SAMPLE 12 OF {built['summary']['relations']} RELATIONS, SEED 0", lines[2])
+    assert lines[0].startswith("SNAPSHOT 2026-12-08") and lines[2].endswith(" IN-STREAM RECORDS NOT READ")
+    assert re.fullmatch(rf"AUDIT SAMPLE 12 OF {built['summary']['relations']} RELATIONS, SEED 0", lines[4])
     assert sum(line.startswith("RELATION ") for line in lines) == 12
     held = 0
     for at, line in enumerate(lines):
@@ -737,12 +773,14 @@ def test_a_name_in_a_member_no_job_reaches_is_found_and_an_absence_says_what_was
     assert {"JOB RV.JCLLIB(TWOJOBS)", "JOB RV.JCLLIB(TWOJOBS)#1", "JOB RV.JCLLIB(TWOJOBS)#2"} <= set(both.split("\n"))
     assert "JOB RV.JCLLIB(TWOJOBS)#1" in ask(probe, "job", "TWOA") and "#2" not in ask(probe, "job", "TWOA")
     absent = ask(probe, "dataset", "RV.NO.SUCH").rstrip("\n").split("\n")
-    assert absent[2] == "2 MEMBERS READ BUT NOT EXPANDED  1 IN-STREAM RECORDS NOT READ"
-    assert " ".join(line.strip() for line in absent[3:]) == (
-        "NOT FOUND IN THE SNAPSHOT OF 2026-12-08 COVERING RV.JCLLIB, RV.PROCLIB; "
-        "2 MEMBERS READ BUT NOT EXPANDED, 1 IN-STREAM RECORDS NOT READ")
+    assert absent[2] == "3 MEMBERS EXPANDED  2 MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT"
+    assert " ".join(line.strip() for line in absent[4:]) == (
+        "NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE 5 MEMBERS READ (3 EXPANDED IN JOBS,"
+        " 2 NOT EXPANDED, 0 WITH NO STATEMENT) OF RV.JCLLIB, RV.PROCLIB NAMES IT. NOT SEARCHED: 1 IN-STREAM RECORDS,"
+        " 0 STATEMENTS NOT PARSED, COMMENTS, PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL;"
+        " LIBRARIES NOT READ: NONE.")
     for path in sorted((probe["out"] / "listings").glob("*/*")):
-        assert "\n2 MEMBERS READ BUT NOT EXPANDED  1 IN-STREAM RECORDS NOT READ\n" in path.read_text(), path.name
+        assert "\n3 MEMBERS EXPANDED  2 MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT\n" in path.read_text(), path.name
     coverage = (probe["out"] / "coverage.txt").read_text()
     assert "COUNT 2 MEMBERS READ BUT NOT EXPANDED" in coverage
     assert "MEMBER RV.JCLLIB(FRAGMENT) READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT" in coverage
@@ -805,3 +843,205 @@ def test_a_value_that_is_not_a_name_gets_no_entity_and_no_part_file(tmp_path):
     assert "NOT_A_DATA_SET_NAME RV.PAY.D%%ODATE\n      AT RV.JCLLIB(NAMES) LINE 3" in names
     assert "DD    JOB RV.JCLLIB(NAMES) STEP S2.P1 DD IN+0\n      NOT_A_DATA_SET_NAME\n      AT RV.PROCLIB(RVNULL) LINE 3" in names
     assert "NOT_A_MEMBER_NAME %%PGM\n      AT RV.JCLLIB(NAMES) LINE 2" in texts["NOT_A_MEMBER_NAME_P0001"]
+
+
+# --- no answer states an absence for a name a member that was read codes -----------------
+# Each statement kind names one thing; {t} makes the name unique to the place it stands in.
+KINDS = {
+    "dd": ("//DD{t}    DD DSN=RV.K{t}.DS,DISP=SHR", "dataset", "RV.K{t}.DS"),
+    "concatenated dd": ("//CC{t}    DD DSN=RV.CA{t}.DS,DISP=SHR\n//         DD DSN=RV.CB{t}.DS,DISP=SHR",
+                        "dataset", "RV.CB{t}.DS"),
+    "dummy dd": ("//DM{t}    DD DUMMY,DSN=RV.DM{t}.DS", "dataset", "RV.DM{t}.DS"),
+    "sysout dd": ("//SO{t}    DD SYSOUT=A,DSN=RV.SO{t}.DS", "dataset", "RV.SO{t}.DS"),
+    "in-stream dd": ("//IS{t}    DD *,DSN=RV.IS{t}.DS\n DATA RECORD", "dataset", "RV.IS{t}.DS"),
+    "temporary dd": ("//TM{t}    DD DSN=&&TM{t},DISP=(NEW,PASS)", "dataset", "&&TM{t}"),
+    "exec pgm": ("//S{t}      EXEC PGM=PG{t}", "program", "PG{t}"),
+    "exec procedure": ("//C{t}      EXEC PR{t}", "proc", "PR{t}"),
+    "exec proc=": ("//W{t}      EXEC PROC=PW{t}", "proc", "PW{t}"),
+    "include": ("//         INCLUDE MEMBER=IN{t}", "include", "IN{t}"),
+    "jcllib": ("//         JCLLIB ORDER=(RV.JL{t})", "dataset", "RV.JL{t}"),
+}
+# Every place a statement can stand, as (member, text around the statements).
+PLACES = {
+    "A": ("RV.JCLLIB/PJOBA", "//PJOBA    JOB (A)\n//S0       EXEC PGM=RVP0\n{body}"),
+    "B": ("RV.JCLLIB/PINSB", "//PINSB    JOB (A)\n//IPB      PROC\n{body}\n//         PEND\n//S0       EXEC PGM=RVP0"),
+    "C": ("RV.JCLLIB/PINSC", "//PINSC    JOB (A)\n//IPC      PROC\n{body}\n//         PEND\n//S0       EXEC IPC"),
+    "D": ("RV.PROCLIB/PCATD", "//PCATD    PROC\n{body}"),
+    "E": ("RV.PROCLIB/PCATE", "//PCATE    PROC\n//P0       EXEC PGM=RVP0\n{body}"),
+    "F": ("RV.PROCLIB/PINCF", "{body}"),
+    "G": ("RV.PROCLIB/PINCG", "{body}"),
+    "H": ("RV.JCLLIB/PNOJH", "{body}"),
+    "I": ("RV.JCLLIB/PPREI", "{body}\n//PPREI    JOB (A)\n//S0       EXEC PGM=RVP0"),
+    "J": ("RV.JCLLIB/PNULJ", "//PNULJ    JOB (A)\n//S0       EXEC PGM=RVP0\n//\n{body}"),
+    "K": ("RV.PROCLIB/PSELK", "//PSELK    PROC\n//P0       EXEC PGM=RVP0\n{body}"),
+}
+PLACE_WORDS = {"A": "a job", "B": "an in-stream procedure no EXEC calls", "C": "an in-stream procedure a job calls",
+               "D": "a procedure no job calls", "E": "a procedure a job calls", "F": "an INCLUDE group no job uses",
+               "G": "an INCLUDE group a job uses", "H": "a member with no JOB statement",
+               "I": "records before the first JOB statement", "J": "records after a null statement",
+               "K": "a procedure only a job with an unresolved lookup calls"}
+CALLERS = {"RV.JCLLIB/CALLS": ("//CALLS    JOB (A)\n//S1       EXEC PCATE\n//         INCLUDE MEMBER=PINCG\n"
+                               "//S2       EXEC PGM=RVP1"),
+           "RV.JCLLIB/CALLSK": "//CALLSK   JOB (A)\n/*JOBPARM PROCLIB=PROC09\n//S1       EXEC PSELK",
+           "RV.OTHER/NOTREAD": "//NOTREAD  JOB (A)"}
+
+
+@pytest.fixture(scope="module")
+def places(tmp_path_factory):
+    root = tmp_path_factory.mktemp("estate-places")
+    members = dict(CALLERS)
+    for place, (member, text) in PLACES.items():
+        statements = [KINDS[kind][0].format(t=f"{place}{number}") for number, kind in enumerate(KINDS)]
+        members[member] = text.format(body="\n".join(statements))
+    manifest = G.write_libraries(root / "src", members, roles={"RV.OTHER": "other"},
+                                 order=("RV.PROCLIB", "VEND.PROCLIB"))
+    rc, printed, err = run_cli("build", "--manifest", manifest, "--src", root / "src", "--out", root / "out")
+    assert rc == 0, err
+    return {"out": root / "out", "relations": root / "out" / "relations.sqlite", "members": members,
+            "summary": json.loads(printed)}
+
+
+def test_every_statement_kind_in_every_place_is_found_by_the_name_it_codes(places):
+    """Every kind of statement that names a data set, a program, a procedure or an INCLUDE
+    group, in every place a statement can stand, expanded or not: a query by the name finds an
+    entry that cites that member's line, and never says NOT FOUND."""
+    assert sorted(relations._VISITS) == sorted(KNOWN_OPERATIONS)
+    missed = []
+    for place, (key, _) in PLACES.items():
+        library, member = key.split("/")
+        lines = places["members"][key].split("\n")
+        for number, (kind, (_, query, name)) in enumerate(KINDS.items()):
+            coded = name.format(t=f"{place}{number}")
+            line = next(n for n, text in enumerate(lines, 1) if coded in text)
+            answer = ask(places, query, coded)
+            if "NOT FOUND" in answer or f"{library}({member}) LINE {line}\n" not in answer:
+                missed.append(f"{kind} in {PLACE_WORDS[place]}")
+    assert missed == []
+    assert len(PLACES) * len(KINDS) == 121
+
+
+def test_an_absence_is_stated_only_by_the_one_sentence_of_what_was_searched(places):
+    """The words NOT FOUND are written in one place, and every output of the tool that holds
+    them is an answer with no entry that ends with the whole sentence: what was searched and
+    what was not."""
+    package = Path(listing.__file__).parent
+    sources = {path.name: path.read_text() for path in package.glob("*.py")}
+    assert [name for name, text in sources.items() if "NOT FOUND" in text] == ["listing.py"]
+    assert sources["listing.py"].count("NOT FOUND") == 1 and sources["listing.py"].count("NOT_FOUND") == 2
+    # Any other text that says "not found" is a refusal of the input, which goes to stderr.
+    said = []
+    for text in sources.values():
+        tree = ast.parse(text)
+        refusals = {id(node) for call in ast.walk(tree) if isinstance(call, ast.Call)
+                    and getattr(call.func, "id", "") == "EstateError" for node in ast.walk(call)}
+        said += [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                 and isinstance(node.value, str) and "not found" in node.value.lower() and id(node) not in refusals]
+    assert said == ["NOT FOUND"]
+    with contextlib.closing(sqlite3.connect(places["relations"])) as db:
+        cover = store.read_cover(db)
+    sentence = " ".join(line.strip() for line in cover.not_found())
+    read = len([key for key in places["members"] if not key.startswith("RV.OTHER/")])
+    assert sentence.startswith(f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {read} MEMBERS READ")
+    unread = ["RV.OTHER (ROLE OTHER)", *(f"RV.JL{place}10 (NOT EXPORTED)" for place in PLACES), "VEND.PROCLIB (NOT EXPORTED)"]
+    assert sentence.endswith(f"LIBRARIES NOT READ: {', '.join(unread)}.")
+    # A part names the first few, and how many more the coverage report names.
+    coverage = (places["out"] / "coverage.txt").read_text()
+    flat = " ".join(line.strip() for line in coverage.split("\n"))
+    assert f" LIBRARIES NOT READ: {', '.join(unread[:4])}, {len(unread) - 4} MORE IN THE COVERAGE REPORT " in flat
+    assert all(f"\nLIBRARY {name.split()[0]} NOT EXPORTED, NAMED IN A SEARCH ORDER\n" in coverage for name in unread[1:])
+    texts = [path.read_text() for path in sorted((places["out"]).rglob("*")) if path.is_file()
+             and path.suffix != ".sqlite"]
+    texts.append(run_cli("audit", "--relations", places["relations"], "--sample", 100000)[1])
+    texts.append(json.dumps(places["summary"]))
+    names = store.relations(places["relations"])["name_coded"]
+    for kind, query in (("dataset", "dataset"), ("program", "program"), ("proc", "proc"), ("include", "include"),
+                        ("job", "job")):
+        texts += [ask(places, query, str(row[5])) for row in names if row[4] == kind]
+    absent = [ask(places, query, "RV.NOWHERE" if query == "dataset" else "NOWHERE") for query in listing.QUERY_KINDS]
+    for text in texts + absent:
+        if "NOT FOUND" not in text:
+            continue
+        flat = " ".join(line.strip() for line in text.rstrip("\n").split("\n"))
+        assert flat.endswith(" " + sentence) and flat.count("NOT FOUND") == 1 and "\n\n" not in text, text[:200]
+    assert all("NOT FOUND" in text for text in absent)
+    assert not any("NOT FOUND" in text for text in texts)
+
+
+JES_CALLERS = 21
+JES_SELECTIONS = ("/*JOBPARM PROCLIB=PROC02", "/*JOBPARM P=PROC02", "//*MAIN PROC=02", "/*JOBPARM SYSAFF=*,P=PROC02",
+                  "//*MAIN CLASS=A,PROC=02")
+
+
+def test_every_caller_of_a_procedure_is_listed_under_its_name_and_the_unresolved_ones_are_counted(tmp_path):
+    """Twenty-one jobs call one procedure and fifteen of them select a procedure library
+    through JES: the procedure's entry lists all twenty-one, the fifteen marked unresolved
+    with their reason, and its total counts both. Counts come from the member text."""
+    members = {"RV.PROCLIB/RVPRC02": "//RVPRC02  PROC\n//P1       EXEC PGM=RVPGM02\n//IN       DD DSN=RV.P02.IN,DISP=SHR",
+               "RV.ALT.PROCLIB/RVPRC02": "//RVPRC02  PROC\n//P1       EXEC PGM=RVPGM02\n//IN       DD DSN=RV.P02.ALT,DISP=SHR"}
+    for number in range(1, JES_CALLERS + 1):
+        lines = [f"//J{number:02d}      JOB (A)", "//S1       EXEC RVPRC02"]
+        if number <= 15:
+            lines.insert(1 + number % 2, JES_SELECTIONS[number % len(JES_SELECTIONS)])
+        members[f"RV.JCLLIB/J{number:02d}"] = "\n".join(lines)
+    manifest = G.write_libraries(tmp_path / "src", members, order=("RV.ALT.PROCLIB", "RV.PROCLIB"))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    # Independent of the tool: who calls the procedure, and who codes a selection.
+    callers = {f"RV.JCLLIB({key.split('/')[1]})" for key, text in members.items()
+               if re.search(r"^//\S+ +EXEC +RVPRC02\b", text, re.MULTILINE)}
+    selecting = {f"RV.JCLLIB({key.split('/')[1]})" for key, text in members.items()
+                 if re.search(r"^(/\*JOBPARM .*\b(PROCLIB|P)=|//\*MAIN .*\bPROC=)", text, re.MULTILINE)}
+    assert (len(callers), len(selecting)) == (21, 15)
+    relations_file = tmp_path / "out" / "relations.sqlite"
+    answer = run_cli("query", "--relations", relations_file, "proc", "RVPRC02")[1]
+    assert run_cli("query", "--relations", relations_file, "proc", "RV.PROCLIB(RVPRC02)")[1] == answer
+    total = f"TOTAL {len(callers) + 1} ENTRIES IN {len(callers)} JOBS: 1 MEMBER, {len(selecting)} UNRESOLVED, "
+    assert f"\n{total}{len(callers - selecting)} USE\n" in answer
+    entries = _entries(answer)
+    unresolved = {JOB_RE.search(e).group(1) for e in entries if e.startswith("UNRESOLVED JOB ")}
+    used = {JOB_RE.search(e).group(1) for e in entries if e.startswith("USE   JOB ")}
+    assert unresolved == selecting and used == callers - selecting
+    assert all("\n      JES_PROCLIB_SELECTION " in e for e in entries if e.startswith("UNRESOLVED JOB "))
+    assert all("\n      FROM RV.ALT.PROCLIB BY THE DECLARED ORDER\n" in e for e in entries if e.startswith("USE "))
+    assert [e.split("\n")[0] for e in entries if e.startswith("MEMBER ")] == [
+        "MEMBER RV.PROCLIB(RVPRC02) READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT"]
+    # The listing parts say the same as the answer, and each part carries the total.
+    parts = [p.read_text() for p in sorted((tmp_path / "out" / "listings" / "SITE-XREF-PROCS-20261208").glob("RVPRC02_P*"))]
+    assert all(f"\n{total}" in part for part in parts) and [e for part in parts for e in _entries(part)] == entries
+
+
+def test_a_name_no_library_read_holds_is_listed_with_its_callers_and_the_libraries_not_read(tmp_path):
+    members = {"RV.JCLLIB/MISS": "//MISS     JOB (A)\n//S1       EXEC MISSPRC\n//         INCLUDE MEMBER=MISSINC",
+               "RV.PROCLIB/OTHERP": "//OTHERP   PROC\n//P1       EXEC PGM=RVP1", "RV.PARMLIB/X": "TEXT"}
+    manifest = G.write_libraries(tmp_path / "src", members, roles={"RV.PARMLIB": "other"},
+                                 order=("RV.PROCLIB", "VEND.PROCLIB"))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    relations_file = tmp_path / "out" / "relations.sqlite"
+    for kind, name, word in (("proc", "MISSPRC", "STEP S1"), ("include", "MISSINC", "STEP S1")):
+        answer = run_cli("query", "--relations", relations_file, kind, name)[1]
+        assert "NOT FOUND" not in answer and f"UNRESOLVED JOB RV.JCLLIB(MISS) {word}\n" in answer
+        assert "TOTAL 1 ENTRIES IN 1 JOBS: 1 UNRESOLVED\n" in answer
+        flat = " ".join(line.strip() for line in answer.split("\n"))
+        assert (f"NO LIBRARY READ HOLDS A MEMBER {name}; LIBRARIES NOT READ: RV.PARMLIB (ROLE OTHER),"
+                " VEND.PROCLIB (NOT EXPORTED)") in flat
+
+
+COMMANDS = ("C", "CANCEL", "CD", "CHNGDUMP", "D", "DISPLAY", "DUMP", "E", "F", "G", "HALT", "L", "LOG", "M", "MN",
+            "MODE", "MODIFY", "MONITOR", "MOUNT", "P", "PM", "RESET", "S", "SE", "SEND", "SLIP", "START", "STOP",
+            "STOPMN", "SWAP", "T", "TRACE", "U", "UNLOAD", "V", "VARY", "W", "WRITELOG", "Z")
+
+
+def test_a_command_statement_is_recognised_in_full_and_abbreviated_form_and_a_typo_is_not(tmp_path):
+    """Every system command verb of the input stream, with a blank name field, is a command
+    statement and gives nothing; the same verb with a name, or an unknown verb, is not parsed.
+    The verb list is written from memory (see relations.COMMAND_VERBS)."""
+    lines = ["//CMDS     JOB (A)", "//         SET HSYM=PRD", "//         COMMAND 'D A,L'"]
+    lines += [f"//         {verb} HTSK01,PGM=HPGMX,DSN=RV.CMD.NOROW" for verb in COMMANDS]
+    lines += ["//         EXCE PGM=HPGMY", "//NAMED    MODIFY HTSK02", "//S1       EXEC PGM=RVCMD"]
+    manifest = G.write_libraries(tmp_path / "src", {"RV.JCLLIB/CMDS": "\n".join(lines)})
+    snapshot = build_snapshot(manifest, tmp_path / "src")
+    assert frozenset(COMMANDS) == relations.COMMAND_VERBS
+    assert [(line, what) for _, _, line, what in snapshot.not_parsed] == [
+        (len(lines) - 2, "unknown operation"), (len(lines) - 1, "unknown operation")]
+    assert set(snapshot.rows["symbol_def"]) == {("RV.JCLLIB", "CMDS", "HSYM", "SET", "PRD")}
+    assert set(snapshot.rows["program_run"]) == {("RV.JCLLIB(CMDS)", "S1", 0, "RVCMD")}
+    assert not any("CMD.NOROW" in str(row) or "HPGMX" in str(row) for rows in snapshot.rows.values() for row in rows)

@@ -8,8 +8,9 @@ Every name is invented here. Three layers, kept apart on purpose:
      and records on which record each model element landed. The DISP form it chooses is
      recorded on the model element ("form"), since rows state the DISP as coded: the oracle
      reads that choice, so the model must be rendered before the oracle runs.
-Strings holding FAKE or NOTREAL appear only in comments and in-stream data: a row naming one is
-a leak. The oracle shares no code with the parser.
+Strings holding FAKE or NOTREAL appear only in comments, in-stream data and the records after a
+job's null statement (AFTER_NULL): a row naming one is a leak, unless it is a member-level row
+of an AFTER_NULL record. The oracle shares no code with the parser.
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ DATA_TRAPS = ["//FAKESTEP EXEC PGM=NOTREAL", "//FAKEDD   DD DSN=FAKE.INSTREAM.DS
               "//FAKEJOB  JOB (FAKE),CLASS=A"]
 TRAP_COMMENTS = ["WAS DSN=FAKE.OLD.DS,DISP=SHR", "SEE PROC FAKEPROC", "EXEC PGM=NOTREAL REMOVED",
                  "INCLUDE MEMBER=FAKEINC LATER", "USES &FAKESYM", "DON'T CHANGE"]
+# Records after a job's null statement: read, part of no job, listed only as their member codes them.
+AFTER_NULL = ("//TRAILER  EXEC PGM=NOTREAL", "//FAKEDD   DD DSN=FAKE.AFTER.NULL,DISP=SHR")
 COMMENT_CARDS = ["//* NIGHTLY CYCLE", "//*STEP999 EXEC PGM=NOTREAL",
                  "//*OLDDD   DD DSN=FAKE.COMMENTED.DS,DISP=SHR", "//* &FAKESYM IS NOT USED",
                  "//*        SET HLQ=FAKE", "//*", "//* CALLS FAKEPROC,HLQ=FAKE"]
@@ -646,17 +649,84 @@ def oracle(estate: Model) -> tuple[dict[str, list[tuple[Any, ...]]], dict[tuple[
         lib, name = key.split("/")
         rows["member_not_expanded"].add((lib, name, "not_reached"))
         for st in p["steps"]:
-            if st["pgm"]:
-                program = as_coded(st["pgm"], is_member, "not_a_member_name")
-                add("member_program", (lib, name, st["name"], program), {("statement", ("exec", id(st)))})
+            called = as_coded(st["pgm"] or st["proc"], is_member, "not_a_member_name")
+            add("member_program" if st["pgm"] else "member_proc", (lib, name, st["name"], called),
+                {("statement", ("exec", id(st)))})
             member_dds(lib, name, st["name"], [("", d) for d in st["dds"]]
                        + [((target + ".") if target else "", d) for target, d in st["ddover"]])
+            for n, group in enumerate(st["includes"]):
+                add("member_include", (lib, name, st["name"], as_coded(group, is_member, "not_a_member_name")),
+                    {("statement", ("sinc", id(st), n))})
     for key, inc in incs.items():
         if key not in reached:
             lib, name = key.split("/")
             rows["member_not_expanded"].add((lib, name, "not_reached"))
             member_dds(lib, name, "", [("", d) for d in inc.get("dds", [])])
+            for n, group in enumerate(inc.get("includes", [])):
+                add("member_include", (lib, name, "", as_coded(group, is_member, "not_a_member_name")),
+                    {("statement", ("ginc", id(inc), n))})
+    # Statements after a null statement belong to no job: listed as their member codes them.
+    for member, job in estate["jobs"].items():
+        if job["null_end"]:
+            rows["member_program"].add((JOBLIB, member, "TRAILER", "NOTREAL"))
+            rows["member_dd"].add((JOBLIB, member, "TRAILER", "FAKEDD", 0, "FAKE.AFTER.NULL", "SHR"))
     return {k: sorted(v, key=repr) for k, v in rows.items()}, evidence
+
+
+def coded_names(estate: Model) -> set[tuple[str, str]]:
+    """(kind, name) of every name the members of the read libraries code in a naming field, as
+    coded (apostrophes removed, nothing substituted): what the name_coded rows must hold. A value
+    holding a symbol, a backward reference or NULLFILE is not a name as coded."""
+    out: set[tuple[str, str]] = set()
+
+    def name(kind: str, text: str | None) -> None:
+        if text is None:
+            return
+        text = text[1:-1] if len(text) > 1 and text[0] == text[-1] == "'" else text
+        valid = is_dsname if kind == "dataset" else is_member
+        if text != "NULLFILE" and not re.search(r"(?<!&)&(?!&)", text) and valid(text):
+            out.add((kind, text))
+
+    def dds(items: list[Model]) -> None:
+        for d in items:
+            for it in d["items"] if d["kind"] == "ds" else []:
+                name("dataset", it["dsn"])
+
+    def steps(items: list[Model]) -> None:
+        for st in items:
+            name("program", st["pgm"]) if st["pgm"] else name("proc", st["proc"])
+            dds([*st["dds"], *(d for _, d in st["ddover"])])
+            for group in st["includes"]:
+                name("include", group)
+
+    def body(items: list[Model]) -> None:
+        for it in items:
+            if it["t"] == "include":
+                name("include", it["name"])
+            elif it["t"] == "iproc":
+                name("proc", it["name"])
+                steps(it["proc"]["steps"])
+            elif it["t"] == "if":
+                body(it["then"])
+                body(it["else"] or [])
+            elif it["t"] == "step":
+                steps([it])
+
+    for proc in estate["procs"].values():
+        steps(proc["steps"])
+    for inc in estate["includes"].values():
+        dds(inc.get("dds", []))
+        for group in inc.get("includes", []):
+            name("include", group)
+    for job in estate["jobs"].values():
+        name("job", job["jobname"])
+        for lib in job["jcllib"]:
+            name("dataset", lib)
+        body(job["body"])
+        if job["null_end"]:
+            name("program", "NOTREAL")
+            name("dataset", "FAKE.AFTER.NULL")
+    return out
 
 
 # ---------------------------------------------------------------- renderer (surface variety)
@@ -851,7 +921,7 @@ def render_job(w: Writer, job: Model) -> None:
         w.stmt("OUT1", "OUTPUT", ["CLASS=A", "DEST=LOCAL"])
     render_items(w, job["body"])
     if job["null_end"]:
-        w.raw("//", "//TRAILER  EXEC PGM=NOTREAL", "//FAKEDD   DD DSN=FAKE.AFTER.NULL,DISP=SHR")
+        w.raw("//", *AFTER_NULL)
 
 
 def render(estate: Model) -> tuple[dict[str, list[str]], Marks]:
