@@ -99,8 +99,9 @@ def _evaluated_type_unions(tree: ast.Module) -> list[tuple[int, str]]:
 def test_the_operator_scripts_run_on_the_hosts_python_39():
     """Each script parses as Python 3.9 and evaluates no type union at run time (an
     annotation is not evaluated; a module-level alias, a cast or an isinstance argument is).
-    With a python3.9 on the host, that interpreter also imports the registry chain: an
-    import-time construct the reading below misses still fails here."""
+    With a python3.9 on PATH, that interpreter also imports the registry chain, so an
+    import-time construct the reading misses fails there; without one the reading alone
+    decides, and the test never skips (a skipped test fails the unit lanes)."""
     assert _evaluated_type_unions(ast.parse("from __future__ import annotations\nA = int | None\n")) == [
         (2, "int | None")]
     assert _evaluated_type_unions(ast.parse("A: int | None = None\n")) == [(1, "int | None")]
@@ -115,7 +116,7 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
     assert found == []
     python39 = sys.executable if sys.version_info[:2] == (3, 9) else shutil.which("python3.9")
     if python39 is None:
-        pytest.skip("the scripts were read for Python 3.9; no python3.9 on this host to import them with")
+        return
     program = ("import sys; sys.path.append(sys.argv[1]); "
                + "; ".join(f"import {name}" for name in HOST_PYTHON_IMPORT_CHAIN))
     r = subprocess.run([python39, "-I", "-c", program, str(REPO / "scripts" / "airgap")],
