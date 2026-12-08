@@ -1178,6 +1178,58 @@ jobs:
           # second push — same flag an operator re-running pipeline uses.
           sh scripts/airgap/pipeline.sh --skip-load
 
+      # The applied release is the serving release (docs/deploy.md#prove). The agent's root
+      # filesystem is read-only, so the changed file is mounted over one served file: same
+      # image and digests, other code. Check c must refuse it, and the next ordinary run
+      # must prove the release again once the mount is gone.
+      - name: airgap prove LIVE (the applied release is serving; a changed served file is refused)
+        if: matrix.lane == 'pipeline'
+        env:
+          IMAGE_SHA: ${{ env.SHA }}
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          set -o pipefail
+          cd gapbox/qdrant-pdf-rag
+          NS="$(grep '^NAMESPACE=' airgap.env | cut -d= -f2)"
+          sh scripts/airgap/prove.sh 2>&1 | tee "$RUNNER_TEMP/prove.log"
+          grep -q "^PROVED $SHA [0-9a-f]\{64\} code=[0-9a-f]\{64\}$" "$RUNNER_TEMP/prove.log"
+          grep -q "ingest: image id only" "$RUNNER_TEMP/prove.log"
+          # kubectl may pick a pod that is still terminating for deploy/rag-agent: wait until no
+          # pod of the revision before a rollout is left, so each run reads the revision meant.
+          replaced() {
+            for _ in $(seq 60); do
+              kubectl -n "$NS" get pods -l app=rag-agent -o name > "$RUNNER_TEMP/agent-now"
+              grep -qxF -f "$1" "$RUNNER_TEMP/agent-now" || return 0
+              sleep 3
+            done
+            return 1
+          }
+          served=/app/src/mainframe_rag/__init__.py
+          printf '# changed\n' > "$RUNNER_TEMP/changed.py"
+          kubectl -n "$NS" create configmap prove-changed --from-file=changed.py="$RUNNER_TEMP/changed.py"
+          kubectl -n "$NS" get pods -l app=rag-agent -o name > "$RUNNER_TEMP/agent-signed"
+          kubectl -n "$NS" patch deploy rag-agent --type=json -p "[
+            {\"op\":\"add\",\"path\":\"/spec/template/spec/volumes/-\",\"value\":{\"name\":\"prove-changed\",\"configMap\":{\"name\":\"prove-changed\"}}},
+            {\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts/-\",\"value\":{\"name\":\"prove-changed\",\"mountPath\":\"$served\",\"subPath\":\"changed.py\"}}]"
+          kubectl -n "$NS" rollout status deploy/rag-agent --timeout=300s
+          replaced "$RUNNER_TEMP/agent-signed"
+          if sh scripts/airgap/prove.sh > "$RUNNER_TEMP/prove-changed.log" 2>&1; then
+            cat "$RUNNER_TEMP/prove-changed.log"
+            echo "::error::prove passed while the pod served a changed file"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/prove-changed.log"
+          grep -q "running images match the verified registry digests" "$RUNNER_TEMP/prove-changed.log"
+          grep -q "FAIL: served code differs from the signed commit (changed 1, extra 0, missing 0 of " "$RUNNER_TEMP/prove-changed.log"
+          grep -q "^NOT PROVED: stopped at check c (served code)$" "$RUNNER_TEMP/prove-changed.log"
+          kubectl -n "$NS" get pods -l app=rag-agent -o name > "$RUNNER_TEMP/agent-changed"
+          kubectl -n "$NS" rollout undo deploy/rag-agent
+          kubectl -n "$NS" rollout status deploy/rag-agent --timeout=300s
+          replaced "$RUNNER_TEMP/agent-changed"
+          kubectl -n "$NS" delete configmap prove-changed
+          sh scripts/airgap/prove.sh
+
       # The site's literal command; the Secret has no admin-api-key yet (site procedure step 3).
       - name: airgap:pipeline LIVE with Open WebUI on (operator lane, first pass)
         if: matrix.lane == 'openwebui-operator'
