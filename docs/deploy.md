@@ -2716,8 +2716,9 @@ release value or script output changes.
   strictly below that deadline instead, and the refusal names that key. A sum of 299 s or
   more fits under no deadline that can be set, so its refusal names the two keys of the sum
   and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
-  (no request deadline), the refusal asks for a request deadline above 0, which is all the
-  agent then needs.
+  (no request deadline), the refusal asks for a request deadline above 0; when
+  `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
+  names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
