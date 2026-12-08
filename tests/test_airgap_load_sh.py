@@ -354,8 +354,10 @@ def test_load_refuses_a_signed_checksum_list_the_release_reader_refuses(load_tre
     (lambda text: text.replace(f"sha: {IMAGE_SHA}\n", f"sha: {IMAGE_SHA}\nsha: {IMAGE_SHA}\n"), _SHA_REFUSED),
     (lambda text: text.replace("image_format: oci-archive\n", "image_format: oci-archive\nimage_format: oci-archive\n"),
      _FORMAT_REFUSED),
+    (lambda text: text.replace("image_format: oci-archive\n", "image_format: oci-archive: x\n"), _FORMAT_REFUSED),
     (lambda text: text + "note\n", _ORIGIN_REFUSED),
-], ids=["sha-then-a-word", "sha-two-spaces", "sha-twice", "image-format-twice", "line-without-separator"])
+], ids=["sha-then-a-word", "sha-two-spaces", "sha-twice", "image-format-twice", "value-then-a-second-separator",
+        "line-without-separator"])
 def test_load_refuses_a_signed_manifest_the_release_reader_refuses(load_tree, change, line):
     """The signature and every checksum hold; the fact load asks first is refused, so load prints
     the line it already has for that fact and pushes nothing."""

@@ -1230,6 +1230,24 @@ def test_rehearse_check_refuses_a_shared_registry_when_a_fixed_tag_changes(
     assert sites.run(rehearsal_registry=rehearsal_registry).returncode == 0
 
 
+def test_rehearse_check_reads_the_fixed_tag_digests_as_the_release_reader_does(sites: RehearsalSites):
+    """A digest a MANIFEST names twice is no fact for any stage, so the rehearsal check does not
+    pick one of the two lines (the last one used to win), and carriage returns are not dropped."""
+    sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=LIVE_REG)
+    shared = {"rehearsal_registry": LIVE_REG}
+    assert sites.run(**shared).returncode == 0
+    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_C}\nqdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
+    _refused(sites.run(**shared), "STOP: rehearsal refused: the candidate MANIFEST is unreadable")
+    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
+    sites.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\nqdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
+    _refused(sites.run(**shared), "STOP: rehearsal refused: the installed MANIFEST is unreadable")
+    sites.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
+    sites.candidate.write_bytes(f"qdrant_digest: {_DIGEST_A}\r\n".encode())
+    _refused(sites.run(**shared), "fixed-tag third-party image")
+    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
+    assert sites.run(**shared).returncode == 0
+
+
 def test_rehearse_check_refuses_the_installed_workspace_itself(sites: RehearsalSites):
     _refused(
         sites.run(rehearsal_workspace=str(sites.installed), rehearsal_namespace=LIVE_NS,
