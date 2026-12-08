@@ -1688,15 +1688,25 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     assert verdict.ok, verdict.detail
     # The Docs-path caller is outside the agent and the bridge: the agent admits it, the bridge must not.
     assert pod["metadata"]["labels"]["app"] not in ("rag-agent", "rag-mcp-ftp")
-    # It holds the Pipe's secret as Open WebUI does: Secret rag-zos-pipe's one key, a read-only file
-    # at acceptance.py's ZOS_PIPE_SECRET_FILE, readable by the pod's group 0 only (no fsGroup, not optional).
-    (volume,) = pod["spec"]["volumes"]
-    assert volume == {"name": "zos-pipe", "secret": {"secretName": "rag-zos-pipe", "defaultMode": 0o440,
-                                                     "items": [{"key": "pipe-secret", "path": "pipe-secret"}]}}
-    (mount,) = pod["spec"]["containers"][0]["volumeMounts"]
-    assert mount["name"] == "zos-pipe" and mount["readOnly"] is True
+    # It holds the Pipe's two secrets as Open WebUI does, each its own Secret's one key: the z/OS
+    # read's (rag-zos-pipe) and tool research's own (rag-tools-pipe), read-only files at
+    # acceptance.py's ZOS_PIPE_SECRET_FILE and TOOLS_PIPE_SECRET_FILE, readable by the pod's group 0
+    # only (no fsGroup, not optional).
+    volumes, mounts = pod["spec"]["volumes"], pod["spec"]["containers"][0]["volumeMounts"]
+    assert volumes == [
+        {"name": name, "secret": {"secretName": secret, "defaultMode": 0o440,
+                                  "items": [{"key": "pipe-secret", "path": "pipe-secret"}]}}
+        for name, secret in (("zos-pipe", "rag-zos-pipe"), ("tools-pipe", "rag-tools-pipe"))]
+    assert [(m["name"], m["readOnly"]) for m in mounts] == [("zos-pipe", True), ("tools-pipe", True)]
     acceptance_py = (DIR / "acceptance.py").read_text()
-    assert f'ZOS_PIPE_SECRET_FILE = "{mount["mountPath"]}/pipe-secret"' in acceptance_py
+    assert f'ZOS_PIPE_SECRET_FILE = "{mounts[0]["mountPath"]}/pipe-secret"' in acceptance_py
+    assert f'TOOLS_PIPE_SECRET_FILE = "{mounts[1]["mountPath"]}/pipe-secret"' in acceptance_py
+    assert mounts[0]["mountPath"] != mounts[1]["mountPath"]
+    # A tool-research turn straight to the agent sends tool research's secret, every z/OS chat the read's.
+    assert acceptance_py.count('"secret_file": TOOLS_PIPE_SECRET_FILE') == 1
+    assert acceptance_py.count('"secret_file": ZOS_PIPE_SECRET_FILE') == 1
+    probe_turn = acceptance_py[acceptance_py.index("    def stream_probe("):]
+    assert '"secret_file": TOOLS_PIPE_SECRET_FILE' in probe_turn[:probe_turn.index("\n    def ", 1)]
     assert pod["spec"]["securityContext"]["runAsGroup"] == 0 and "fsGroup" not in pod["spec"]["securityContext"]
     probe = next(d for d in docs if d["kind"] == "NetworkPolicy")
     assert probe["spec"]["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
@@ -1791,16 +1801,21 @@ prepare_state; zos_read
         "Deployment/rag-mcp-ftp", "NetworkPolicy/rag-mcp-ftp", "Service/rag-mcp-ftp"]
     text = (state / "render-zos" / "bridge.yaml").read_text()
     assert "--mock" not in text and "MCP_MOCK_DIR" not in text
-    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
+    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret", "tools-pipe-secret"):
         value = (state / "zos" / name).read_text()
         assert len(value) >= 32 and value not in text and value not in proc.stdout + proc.stderr
-        assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value), name  # the bridge bearer's and the Pipe secret's shape
-    # The Pipe's Secret (key pipe-secret, from the file) exists before the client pod that mounts it is applied.
+        assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value), name  # the bridge bearer's and the Pipe secrets' shape
+    assert (state / "zos" / "pipe-secret").read_text() != (state / "zos" / "tools-pipe-secret").read_text()
+    # The Pipe's two Secrets (each key pipe-secret, from its own file) exist before the client pod that
+    # mounts them is applied.
     calls = (state / "k.log").read_text().splitlines()
     pipe = [i for i, c in enumerate(calls) if c.startswith(f"-n rag-kind-x create secret generic rag-zos-pipe "
                                                            f"--from-file={state}/zos/pipe-secret ")]
+    tools_pipe = [i for i, c in enumerate(calls) if c.startswith(
+        f"-n rag-kind-x create secret generic rag-tools-pipe --from-file=pipe-secret={state}/zos/tools-pipe-secret ")]
     kind_apply = [i for i, c in enumerate(calls) if c == f"apply -f {state}/render/zos.yaml"]
     assert len(pipe) == 1 and len(kind_apply) == 1 and pipe[0] < kind_apply[0], calls
+    assert len(tools_pipe) == 1 and tools_pipe[0] < kind_apply[0], calls
     assert not any(c.startswith("-n rag-kind-x create secret") for c in calls[kind_apply[0]:])
     mock = json.loads((state / "patched-rag-mcp-ftp.json").read_text())
     (container,) = mock["spec"]["template"]["spec"]["containers"]
@@ -2557,9 +2572,12 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
     prepare = script[script.index("operator_tools_prepare() {"):]
     prepare = prepare[:prepare.index("\n}\n")]
     secrets_named = [values[k] for k in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET",
-                                         "ZOS_READ_AUDIT_SECRET")]
-    assert len(set(secrets_named)) == 4
+                                         "ZOS_READ_AUDIT_SECRET", "TOOL_RESEARCH_PIPE_SECRET")]
+    assert len(set(secrets_named)) == 5
     assert all(f"create secret generic {name} " in prepare for name in secrets_named)
+    # Tool research's Secret holds its own generated value under the key the chart reads.
+    assert (f'create secret generic {values["TOOL_RESEARCH_PIPE_SECRET"]} '
+            '--from-file=pipe-secret="$zos_dir/tools-pipe-secret"') in prepare
     model_config = _model_config()
     model_config.validate_operator_booleans(values)
     assert model_config.openwebui_config(values)["enabled"] is True
@@ -2575,8 +2593,8 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
 
 
 def test_operator_tool_research_prepares_before_the_deploy_and_mocks_the_deployed_bridge_after(tmp_path):
-    """tools-prepare: the four operator Secrets from mode-600 files, then the stand-ins (the
-    client pod mounts the Pipe's Secret), the client Ready. paced-tools, after the operator's
+    """tools-prepare: the five operator Secrets from mode-600 files, then the stand-ins (the
+    client pod mounts the Pipe's two Secrets), the client Ready. paced-tools, after the operator's
     deploy: the deployed bridge Ready, the lane's mock patch (the chart's container plus only
     the mock args and the fixture volume), the bridge Ready again, the agent restarted and
     Ready, the Route admitted, the entry granted, then the phase."""
@@ -2609,15 +2627,17 @@ operator_paced_tools
     proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     state = tmp_path / "state"
-    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
+    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret", "tools-pipe-secret"):
         value = (state / "zos" / name).read_text()
         assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value) and value not in proc.stdout + proc.stderr, name
         assert (state / "zos" / name).stat().st_mode & 0o077 == 0
+    assert (state / "zos" / "pipe-secret").read_text() != (state / "zos" / "tools-pipe-secret").read_text()
     calls = (state / "k.log").read_text().splitlines()
     ns = "-n rag-kind-x "
     expected = [
         f"{ns}get deploy rag-agent -o jsonpath={{.spec.template.spec.containers[0].image}}",
-        *(f"{ns}create secret generic {name} " for name in ("rag-mcp-ftp", "rag-zos-bridge", "rag-zos-audit", "rag-zos-pipe")),
+        *(f"{ns}create secret generic {name} " for name in ("rag-mcp-ftp", "rag-zos-bridge", "rag-zos-audit", "rag-zos-pipe",
+                                                            "rag-tools-pipe")),
         f"apply -f {state}/render/zos.yaml",
         f"{ns}wait --for=condition=Ready pod/zos-read-client",
         "DEPLOY",

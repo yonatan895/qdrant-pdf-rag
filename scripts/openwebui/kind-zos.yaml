@@ -3,7 +3,8 @@
 #   zos-mock-fixtures            synthetic mock members: OPSNOTE is on the rendered allowlist, HIDDEN is not
 #   kind-kubelet-probes-mcp-ftp  Kind only: kubelet probes come from the node address, which OpenShift's SDN admits without a policy
 #   zos-read-client              the Docs-path caller outside the agent, which the bridge's NetworkPolicy
-#                                must refuse; holds the Pipe secret as a read-only file, like Open WebUI
+#                                must refuse; holds the Pipe's two secrets (the z/OS read's and tool
+#                                research's own) as read-only files, like Open WebUI
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: zos-mock-fixtures, namespace: @APP_NS@}
@@ -53,11 +54,18 @@ spec:
         readOnlyRootFilesystem: true
         capabilities: {drop: [ALL]}
       resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
-      # acceptance.py ZOS_PIPE_SECRET_FILE; readable through the pod's group 0.
-      volumeMounts: [{name: zos-pipe, mountPath: /etc/mainframe-rag/zos-pipe, readOnly: true}]
+      # acceptance.py ZOS_PIPE_SECRET_FILE and TOOLS_PIPE_SECRET_FILE; readable through the pod's group 0.
+      volumeMounts:
+        - {name: zos-pipe, mountPath: /etc/mainframe-rag/zos-pipe, readOnly: true}
+        - {name: tools-pipe, mountPath: /etc/mainframe-rag/tools-pipe, readOnly: true}
   volumes:
     - name: zos-pipe
       secret:
         secretName: rag-zos-pipe
+        items: [{key: pipe-secret, path: pipe-secret}]
+        defaultMode: 288  # 0440
+    - name: tools-pipe
+      secret:
+        secretName: rag-tools-pipe
         items: [{key: pipe-secret, path: pipe-secret}]
         defaultMode: 288  # 0440

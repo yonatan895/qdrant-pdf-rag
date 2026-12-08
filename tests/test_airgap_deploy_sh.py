@@ -4080,11 +4080,16 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     lane's model lines from the workflow, `acceptance.sh operator site-env`, then
     `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
     passes every guard of z/OS reads and tool research at the chart's request deadline and
-    renders the bridge with the lane's member, both tools and research mode. The agent's
-    own start-up rules accept the environment the pod is given."""
+    renders the bridge with the lane's member, both tools and research mode, and gives the
+    agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
+    start-up rules accept the environment the pod is given."""
     from mainframe_rag.config import Settings
 
     root, _log = tree
+    # The cluster stand-in answers for tool research's Secret under the lane's name for it.
+    kubectl = root / "bin" / "kubectl"
+    assert "'get secret tools-pipe '" in kubectl.read_text()
+    kubectl.write_text(kubectl.read_text().replace("'get secret tools-pipe '", "'get secret rag-tools-pipe '"))
     text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns", "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
         "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci", "DENSE_DIM": "1024",
@@ -4100,6 +4105,7 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
         "OWUI_ROUTE_LIVE_FILE": _write_json(tree, "owui-route.json", _owui_route(host=site["OPENWEBUI_HOST"])),
         "OWUI_ADMIN_KEY_B64": b64(OWUI_ADMIN_KEY),
         "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
+        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET),
     }
     connected_checkout(env)
     r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
@@ -4113,6 +4119,14 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     assert agent["RESEARCH_MODE_ENABLED"] == "true" and agent["REQUEST_DEADLINE_S"] == "270"
     assert "LANEZOS.NOTES(OPSNOTE)" in rendered and "docs Pipe installed" in r.stdout
     _assert_token_never_shown(tree, r)
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # Each side holds both Pipe secrets, each from the lane's own Secret for it.
+    tools_ref = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
+    read_ref = {"secretKeyRef": {"name": "rag-zos-pipe", "key": "pipe-secret"}}
+    agent_refs = _deployment_secret_refs(tree, "rag-agent", "agent")
+    owui_refs = _deployment_secret_refs(tree, "rag-openwebui", "openwebui")
+    assert (agent_refs["TOOL_RESEARCH_ENTRY_SECRET"], agent_refs["ZOWE_MCP_PIPE_SECRET"]) == (tools_ref, read_ref)
+    assert (owui_refs["RAG_TOOL_RESEARCH_ENTRY_SECRET"], owui_refs["RAG_ZOS_PIPE_SECRET"]) == (tools_ref, read_ref)
     # The pod's environment through the agent's own Settings: every literal value as rendered,
     # a stand-in for each Secret reference. Both modes together start at the chart's deadline.
     given = {name.lower(): value if isinstance(value, str) else "S" * 44 for name, value in agent.items()}

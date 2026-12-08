@@ -21,8 +21,9 @@
 #   ... operator copy-later|restored   acceptance.py checks after the copy-out's next deploy /
 #                                      after the restore
 #   ... operator paced     CI stand-in models only: browser, API-chat and API-stream paths at once
-#   ... operator tools-prepare|tools-env   the z/OS read's operator Secrets and the lane's bridge
-#                          stand-ins (kind-zos.yaml); the airgap.env lines that turn tool research on
+#   ... operator tools-prepare|tools-env   the operator Secrets of the z/OS read and of tool research
+#                          and the lane's bridge stand-ins (kind-zos.yaml); the airgap.env lines that
+#                          turn tool research on
 #   ... operator paced-tools   after that deploy: mock mode on the deployed bridge, the entry's grant,
 #                          then the slow model for a tool-research turn and the agent's own streams
 #                          against mock_vllm.py MOCK_PACED_*
@@ -341,7 +342,7 @@ with open(f"{d}/chart.yaml", encoding="utf-8") as fh:
 docs = [x for x in yaml.safe_load_all(text) if x]
 kinds = sorted(f"{x['kind']}/{x['metadata']['name']}" for x in docs)
 assert kinds == ["Deployment/rag-agent", "Deployment/rag-mcp-ftp", "NetworkPolicy/rag-mcp-ftp", "Service/rag-mcp-ftp"], kinds
-for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
+for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret", "tools-pipe-secret"):
     with open(f"{zos}/{name}", encoding="utf-8") as fh:
         assert fh.read().strip() not in text, f"the {name} value is in the render"
 assert "--mock" not in text and "MCP_MOCK_DIR" not in text, "the chart rendered mock mode"
@@ -389,7 +390,7 @@ zos_read() {
     [ -n "$AGENT_IMAGE" ] || die "cannot read the image of deploy/rag-agent"
     # Operator Secret files (mode 600, never argv). A rerun keeps the values: pods read them only at start.
     ( umask 077
-      for f in bridge-token ftp-password audit-key pipe-secret; do
+      for f in bridge-token ftp-password audit-key pipe-secret tools-pipe-secret; do
           [ -s "$zos_dir/$f" ] || $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$zos_dir/$f"
       done
       printf 'LANEUSR' > "$zos_dir/ftp-user" )
@@ -402,8 +403,11 @@ zos_read() {
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
-    # Before kind-zos.yaml: its client pod mounts this Secret (the Pipe's secret).
+    # Before kind-zos.yaml: its client pod mounts these two Secrets (the Pipe's read secret and
+    # tool research's own, each key pipe-secret; this phase sends the read's only).
     k -n "$APP_NS" create secret generic rag-zos-pipe --from-file="$zos_dir/pipe-secret" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-tools-pipe --from-file=pipe-secret="$zos_dir/tools-pipe-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     set -- $(kind_net)
     sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
@@ -603,8 +607,9 @@ operator_restore() {
 }
 
 # Tool research under the slow model. Before the deploy, as a site does: the operator Secrets the
-# z/OS read keys name (files, never argv) and, Kind only, the fixtures, the kubelet-probe policy the
-# bridge needs to turn Ready, and the client pod that calls the agent as the docs Pipe does.
+# z/OS read keys and TOOL_RESEARCH_PIPE_SECRET name (files, never argv; the two Pipe secrets are two
+# values, as validate requires) and, Kind only, the fixtures, the kubelet-probe policy the bridge
+# needs to turn Ready, and the client pod that calls the agent as the docs Pipe does.
 operator_tools_prepare() {
     prepare_state
     require_workspace
@@ -613,7 +618,7 @@ operator_tools_prepare() {
     AGENT_IMAGE=$(k -n "$APP_NS" get deploy rag-agent -o 'jsonpath={.spec.template.spec.containers[0].image}')
     [ -n "$AGENT_IMAGE" ] || die "cannot read the image of deploy/rag-agent"
     ( umask 077
-      for f in bridge-token ftp-password audit-key pipe-secret; do
+      for f in bridge-token ftp-password audit-key pipe-secret tools-pipe-secret; do
           [ -s "$zos_dir/$f" ] || $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$zos_dir/$f"
       done
       printf 'LANEUSR' > "$zos_dir/ftp-user" )
@@ -624,6 +629,8 @@ operator_tools_prepare() {
     k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-pipe --from-file="$zos_dir/pipe-secret" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-tools-pipe --from-file=pipe-secret="$zos_dir/tools-pipe-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     set -- $(kind_net)
     sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
@@ -651,6 +658,7 @@ ZOS_FTP_TRANSPORT_MODE=plain
 ZOS_FTP_PLAIN_ACCEPTED=true
 TOOL_RESEARCH_ENABLED=true
 TOOL_RESEARCH_TOOLS=dataset_read,manuals_search
+TOOL_RESEARCH_PIPE_SECRET=rag-tools-pipe
 RESEARCH_MODE_ENABLED=true
 EOF
 }

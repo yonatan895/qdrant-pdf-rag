@@ -2817,7 +2817,8 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     file: validate accepts it and its summary has the line the lane then looks for in the
     validate log (the workflow's own pattern), with both tools."""
     _openwebui_tree(tree)
-    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp"}
+    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp",
+             "tools-pipe": "rag-tools-pipe"}
     stub = ZOS_KUBECTL
     for fixture, lane in names.items():
         stub = stub.replace(f"get secret {fixture}", f"get secret {lane}")
@@ -2827,13 +2828,14 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
         "IMAGE_SHA": IMAGE_SHA, "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci",
         "DENSE_DIM": "1024", "CORPUS_PVC": "corpus"})
     for line in (f"ZOS_READ_SECRET={names['zos-read']}", f"ZOS_BRIDGE_TOKEN_SECRET={names['zos-bridge']}",
-                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}"):
+                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}", f"TOOL_RESEARCH_PIPE_SECRET={names['tools-pipe']}"):
         assert f"\n{line}\n" in text, line
     env_file = tree / "lane-airgap.env"
     env_file.write_text(text)
     r = _run(tree, {"AIRGAP_ENV": str(env_file), "OPENWEBUI_ENABLED": None, "EMBED_MODEL": None, "DENSE_DIM": None,
                     "EMBED_MODEL_REVISION": None, "EMBED_BASE_URL": None,
-                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode())})
+                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()),
+                    "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode())})
     assert r.returncode == 0, r.stderr
     assert "z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
     workflow = (REPO / ".github/workflows/e2e.yml").read_text()
