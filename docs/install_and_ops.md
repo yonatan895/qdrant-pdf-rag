@@ -936,7 +936,8 @@ Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. 
 (`ZOS_READ_PIPE_SECRET`, key `pipe-secret`, at least 32 characters of `A-Z a-z 0-9 _ -` with no
 newline, e.g. `openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`)
 holds the docs Pipe's secret, which validate and deploy require whenever reads are on: the agent
-reads z/OS only for requests that carry it. Validate and deploy
+makes the ordinary Docs read only for requests that carry it (a read made in tool-directed
+research is admitted by that mode's own secret, §4.4.5). Validate and deploy
 refuse unless every Open WebUI sign-in and admin role is in
 `ZOS_READ_APPROVED_ROLES`. They also refuse with `AGENT_ROUTE=true`,
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is

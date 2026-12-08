@@ -10,6 +10,9 @@
   the Docs path (D10's "tools beyond search"). It is exclusive with this
   mode per request, and this stage's prompt, bounds and measurements are
   unchanged.
+  **Amended 2026-12-08 (maintainer):** on a streaming chat request a failed
+  follow-up search and an expired request deadline are the stream's error
+  frame, with the code and message of the HTTP error (D6).
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
@@ -259,12 +262,15 @@ one answer call. Each decision names the alternative considered.
    transport error, timeout, empty or malformed reply ends the loop, and the
    answer uses the evidence held; no new client error and no fabricated query.
    A failed follow-up search is a retrieval fault like any other: the existing
-   fixed `502 upstream_error`, identical on every path (C22); point 5 below keeps
+   fixed `502 upstream_error`, identical on every buffered path (C22); point 5 below keeps
    that. On a streaming chat request the response has already started when
    the search runs (ADR-0017 D6), so the same code and message are carried in
    the stream's error frame; the buffered routes keep the 502. The request
    deadline propagates the same way: `504` on a buffered route, the
-   `deadline_exceeded` frame on a stream. (Proposed 2026-12-08, pending maintainer approval.) A stage-budget expiry
+   `deadline_exceeded` frame on a stream. A search that the deadline
+   stopped and that fails on its own within the 1 s the agent waits for it
+   is the turn's one failure, `upstream_error`, on a stream as on a
+   buffered route. (Decided 2026-12-08, maintainer.) A stage-budget expiry
    is never itself a failed search (D4). Cancellation and the
    request deadline propagate. The planning-call fallback is new under C18, so
    the build adds its row to the policy table with bounded Settings and
@@ -412,7 +418,7 @@ remains.
 | 2 | A fixed search-only stage is not an "orchestration layer" in ADR-0010's sense; the reading is not stretched to tools | D1; C2, C7 |
 | 3 | At most 2 follow-up rounds and 3 searches per request, ceilings in code; the other values come from the stand-in measurement | D4 |
 | 4 | Research and candidate selection are exclusive per request in the first release; combined only after both have results | D1; C11 |
-| 5 | A failed follow-up search stays the existing `502 upstream_error` | D6; C22 |
+| 5 | A failed follow-up search stays the existing `502 upstream_error` (since 2026-12-08, on a streaming chat request, the same code in the stream's error frame: D6) | D6; C22 |
 | 6 | Chat routes and the docs Pipe only; no field on `/v1/answer` or the console in the first release | D5 |
 | 7 | The user does not see the follow-up queries in the first release: a fixed status with the search count only | D8 |
 | 8 | The planning call runs at the lowest offered effort, recorded in D9's runs | D6 |
