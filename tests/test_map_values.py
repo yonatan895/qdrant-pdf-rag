@@ -3660,8 +3660,9 @@ def test_the_start_up_rule_reads_the_keyed_numbers_the_agent_pod_will_hold(
     seconds in effect and writes no values."""
     from pydantic import ValidationError
 
-    _zos_env(monkeypatch, tmp_path, REQUEST_DEADLINE_S=deadline, **keys)
-    wanted = {**mapped(mapper_env), "toolResearch": {"enabled": True, "tools": ["manuals_search"]}}
+    _zos_env(monkeypatch, tmp_path, REQUEST_DEADLINE_S=deadline, TOOL_RESEARCH_PIPE_SECRET="tools-pipe", **keys)
+    wanted = {**mapped(mapper_env), "toolResearch": {
+        "enabled": True, "tools": ["manuals_search"], "pipeSecret": {"secretName": "tools-pipe"}}}
     rendered = tmp_path / "wanted-values.yaml"
     rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
     agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")

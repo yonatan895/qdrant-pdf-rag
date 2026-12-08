@@ -3084,6 +3084,7 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
     monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
     for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": PIPE_SECRET,
+                        "tool_research_entry_secret": ENTRY_SECRET,
                         "tool_research_enabled": True, "tool_research_tools": ",".join(catalogue),
                         "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",
                         "llm_reasoning_effort_simple": "medium",

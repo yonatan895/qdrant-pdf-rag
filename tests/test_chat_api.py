@@ -2950,7 +2950,14 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     assert ("dataset_read" in tools_shown, "manuals_search" in tools_shown) == (named, searched)
     assert final["tool_research"]["source_calls"] == len(retrs)
     assert final["tool_research"]["searches"] == int(searched)
-    assert final["tool_research"]["stop_reason"] == ("model_done" if named else "unknown_tool")
+    # How the turn ends. A tool the deployment does not offer ends it at the model's request for
+    # it. With dataset_read alone offered, step 0 and the model-named read are the turn's two
+    # z/OS calls, its ceiling: nothing is left to offer, so no further planning call is made
+    # (ADR-0017 D2). With the search still on offer the model is asked once more and ends the
+    # stage itself. The reads are the same either way (`retrs` above).
+    stop = "unknown_tool" if not named else "model_done" if searched else "source_call_limit"
+    assert final["tool_research"]["stop_reason"] == stop
+    assert len(searching.plans) == int(searched) + 1 + (stop == "model_done")
     # Every call of the turn is logged under the one tag the request carried.
     made = [*(["dataset_read"] if step0 else []), *(["manuals_search"] if searched else []),
             *(["dataset_read"] if named else [])]
@@ -3329,7 +3336,7 @@ def test_tool_research_stream_at_a_ceiling_states_the_steps_made_and_no_other(
     searching.plan(*replies)
     payload = {"messages": [{"role": "user", "content": question}], "stream": True,
                "tool_research": True}
-    res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
     assert res.status_code == 200, res.text
     expected = [f"{number} {kind} {state}"
                 for number, kind in enumerate(["search", *stated], start=1)

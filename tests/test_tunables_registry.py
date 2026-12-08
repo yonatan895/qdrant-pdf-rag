@@ -555,7 +555,8 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",
-        "zowe_mcp_pipe_secret", "embed_api_key", "llm_api_key", "rerank_api_key", "context_llm_api_key",
+        "zowe_mcp_pipe_secret", "tool_research_entry_secret", "embed_api_key", "llm_api_key", "rerank_api_key",
+        "context_llm_api_key",
     ),
     ("not viable", "stored content or the identity of what is stored; changing it needs a re-embed"): (
         "qdrant_collection", "bm25_model", "bm25_weights_revision", "context_max_chars",
