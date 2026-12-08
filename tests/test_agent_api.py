@@ -652,6 +652,23 @@ def test_livez_makes_no_upstream_call_but_healthz_does(client, monkeypatch):
     assert client.get("/livez").json() == {"status": "alive"}
 
 
+def test_openapi_document_is_served_with_the_version_a_gap_rehearsal_marks(client):
+    """The Kind gap rehearsal proves a replaced src/ layer runs by reading info.version of
+    GET /openapi.json from the running agent: the route answers without a credential, and its
+    version is the one line of the agent module that lane changes."""
+    from pathlib import Path
+
+    from tests.helpers_gap_images import rehearsal_checks
+
+    checks = rehearsal_checks()
+    _, base, _ = checks.apply_marker(Path(app_mod.__file__).read_text(encoding="utf-8"), "0123456789ab")
+
+    resp = client.get("/openapi.json")
+
+    assert resp.status_code == 200
+    assert checks.openapi_version(resp.json()) == base == app_mod.app.version
+
+
 def test_healthz_representation_drift_degrades(client, monkeypatch):
     """A drifted stored embed revision degrades /healthz to a 503 (async Qdrant double)."""
     from types import SimpleNamespace
