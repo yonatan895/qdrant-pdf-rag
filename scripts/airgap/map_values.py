@@ -35,6 +35,7 @@ try:
         require_in_place_retired,
         require_no_retired_keys,
         require_one_follow_up_mode,
+        require_research_mode_starts,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -64,6 +65,7 @@ except ModuleNotFoundError:
         require_in_place_retired,
         require_no_retired_keys,
         require_one_follow_up_mode,
+        require_research_mode_starts,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -301,6 +303,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         die(str(exc))
     if generations_args:
         tunable_values = {}
+
+    # ADR-0013 research mode: a stage budget the agent would refuse to start with, against the
+    # request deadline, stops here too. After the tunables, whose own refusal comes first.
+    try:
+        require_research_mode_starts(os.environ)
+    except ValueError as exc:
+        die(str(exc))
 
     agent_route = env("AGENT_ROUTE") == "true"
     route_ca = ""

@@ -285,3 +285,46 @@ unhandled fault before the answer is an error frame in a 200 stream, no
 longer a 502, 504 or 500 ([metric contract](metric-contract.md#error-attribution-split-verified)).
 
 - Operators: an alert or dashboard keyed on the HTTP status of `/v1/chat*` (a router or ingress 5xx rate, an access-log 5xx count, uvicorn's "Exception in ASGI application" line) no longer sees these failures; key it on `rag_requests_total{outcome!="ok"}` or on the agent's own log lines, which are unchanged.
+
+## 2026-12-08 Site tunables: seventeen application Settings get operator keys
+
+Seventeen bounded application Settings are now operator keys, the
+[site tunables](deploy.md#site-tunables). Each key is the Setting's
+environment name, is set in `airgap.env` or the environment, and is rendered
+into the pods that read it only when it is set: `CHAT_STREAM_PROGRESS_ENABLED`,
+`HTTP_CONNECT_RETRIES`, `RESEARCH_MAX_PACKED_EXCERPTS`, `RESEARCH_MAX_ROUNDS`,
+`RESEARCH_MAX_SEARCHES`, `RESEARCH_PLAN_EXCERPT_CHARS`,
+`RESEARCH_PLAN_MAX_EXCERPTS`, `RESEARCH_PLAN_MAX_TOKENS`,
+`RESEARCH_STAGE_BUDGET_S`, `TOOL_RESEARCH_ANSWER_RESERVE_S`,
+`TOOL_RESEARCH_DEADLINE_S`, `TOOL_RESEARCH_MAX_SEARCHES`,
+`TOOL_RESEARCH_MAX_STEPS`, `TOOL_RESEARCH_MAX_ZOS_CALLS`,
+`TOOL_RESEARCH_PLAN_MAX_TOKENS`, `TOOL_RESEARCH_STAGE_BUDGET_S`,
+`ZOWE_MCP_TIMEOUT_S`. With none of them set, no values file, manifest or
+output of validate, deploy, ingest or the dry run differs, apart from the
+research-mode refusal in the last point below.
+
+What an operator may notice:
+
+- A value already present for one of these names in `airgap.env` or the
+  environment was inert in earlier releases: nothing read it. It now applies.
+  Validate and deploy refuse it with a fixed message when it is outside the
+  key's range, and otherwise render it into the pod and list it under
+  `Site tunables set:`. Before the first deploy of this release, look for
+  these names in `airgap.env` and in the deploy shell's environment, and remove
+  any that is not meant.
+- `airgap:config -- show` gains one section,
+  `[Site tunables (bounded; unset keeps the application default)]`, with one
+  row per key: 19 lines with nothing set (a blank line, the heading and 17
+  default rows). Nothing is removed from its output.
+- A tunable given as `KEY=value` on an `airgap:*` task command line is refused
+  with a fixed message that names the key; the command line never carried these
+  names.
+- With `RESEARCH_MODE_ENABLED=true`, validate and deploy now refuse, before
+  any change, a request deadline the agent would refuse to start with:
+  `REQUEST_DEADLINE_S` must be above the research stage budget plus the timeouts
+  of one search (above 120 at the defaults, 125 with rerank on). Earlier
+  releases accepted such a selection and the agent pods then exited at start-up.
+  The chart's 270 s (the key unset) passes with every stage budget
+  ([research mode](deploy.md#owui-research-mode)).
+
+Nothing is removed from the extension surface.

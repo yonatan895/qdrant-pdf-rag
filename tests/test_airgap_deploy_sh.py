@@ -4642,3 +4642,24 @@ def test_deploy_names_the_site_tunables_that_are_set_and_says_nothing_when_none_
     off = _run(tree)
     assert off.returncode == 0 and off.stdout == plain.stdout
     assert not set(chosen) & set(rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent"))
+
+
+def test_a_research_stage_budget_the_agent_would_not_start_with_fails_before_any_mutation(tree):
+    """ADR-0013 D4: with research mode on the agent refuses to start unless its stage budget
+    plus the timeouts of one search is strictly below the request deadline. The deploy stops
+    before the release, so no rollout waits for a pod that exits; the next deploy inside the
+    bound is accepted and the pod gets the three values."""
+    keys = {"RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "120"}
+    r = _run(tree, *keys.items(), ("REQUEST_DEADLINE_S", "210"))
+    assert r.returncode != 0
+    assert ("FAIL: RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above 210: the agent refuses to start unless "
+            "its research stage budget (120 s) plus the timeouts of one search (90 s) is strictly below the request "
+            "deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+            "RESEARCH_MODE_ENABLED=false\n") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    r = _run(tree, *keys.items(), ("REQUEST_DEADLINE_S", "211"))
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    agent = rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent")
+    assert {name: agent[name] for name in (*keys, "REQUEST_DEADLINE_S")} == {**keys, "REQUEST_DEADLINE_S": "211"}
