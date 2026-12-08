@@ -8,8 +8,9 @@ USER root
 COPY requirements.lock.txt /opt/rag-locks/requirements.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/rag-locks/locks/cp314-linux-x86_64.json
 COPY scripts/dependency_lock.py /opt/rag-tools/dependency_lock.py
-COPY --from=wheelhouse / /wheelhouse/
-RUN python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks wheelhouse --profile runtime --directory /wheelhouse \
+# The wheelhouse is bind-mounted for this step only, so the image holds no copy of the wheels.
+RUN --mount=type=bind,from=wheelhouse,target=/wheelhouse \
+    python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks wheelhouse --profile runtime --directory /wheelhouse \
     && PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes --find-links /wheelhouse -r /opt/rag-locks/requirements.lock.txt \
     && python3 -m pip check \
     && python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks installed --profile runtime --image --output /opt/rag-locks/installed-inventory.json \
