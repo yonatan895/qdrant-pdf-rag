@@ -112,6 +112,9 @@
      an exact dataset, the ADR-0012 planner makes that read first, unchanged,
      and it counts as the first z/OS call. A model that plans nothing useful
      therefore leaves the same evidence as today's answer.
+     *The build's reading, pending the maintainer's approval (2026-12-08):*
+     only while `dataset_read` is listed (D4 (2)); with `manuals_search`
+     alone no step 0 is made.
    - *Then the loop:* plan, validate, call, record; repeat. One action per
      step, one call in flight, no parallel calls, no retries.
    - *What the model chooses:* a tool name from the catalogue and that

@@ -477,6 +477,6 @@ unchanged and still refuse at validate, render and deploy: the approved roles,
 no agent Route, the agent NetworkPolicy with no extra namespace, and the audit
 key. The ordinary Docs read is unchanged and still needs
 `ZOS_READ_PIPE_SECRET`. With `manuals_search` alone listed, a tool-research
-turn reads no dataset, also with z/OS reads on.
+turn reads no dataset, also with z/OS reads on. This rule is the build's, pending the maintainer's approval (ADR-0017 D4).
 
 Nothing is removed from the extension surface.

@@ -2960,7 +2960,7 @@ release value or script output changes, whatever the keys below hold.
   TOOL_RESEARCH_TOOLS". The guards and the tag stay as they were; what stops a
   tool-research read changes (above), and with `manuals_search` alone listed a
   tool-research turn no longer makes the read the ordinary entry makes: it reads a dataset
-  only while `dataset_read` is listed. During that deploy, between the agent's
+  only while `dataset_read` is listed. This rule is the build's, pending the maintainer's approval (ADR-0017 D4). During that deploy, between the agent's
   rollout and the install of the new docs Pipe, the entry answers its fixed text ("Tool
   research is not available in this deployment. Choose another Rosetta model and retry."):
   the stored Pipe still sends the z/OS read's secret, which the agent now refuses on a
