@@ -1611,7 +1611,7 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
                         messages=[{"role": "user", "content": _ZOS_QUESTION}],
                         body_extra={"model": "mainframe_rag_docs.tool_research"})
 
-    tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    tools.plan(_tool_ask("BIG.DATA.SET"))
     with caplog.at_level(logging.INFO):
         content, events = ask()
     (request,) = seen
@@ -1621,8 +1621,12 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     assert request.headers["x-zos-pipe-secret"] == _PIPE_SECRET
     assert request.headers["x-zos-audit-tag"] == _PIPE_TAG
     assert _retrs(tools) == ["RETR 'SYS1.PARMLIB'(IEASYS00)", "RETR 'BIG.DATA.SET'"]
+    # The read is the only tool listed: after the last permitted read nothing is left to
+    # offer, so the loop ends there, without another planning call, and says so.
     assert content.startswith(
-        f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n\nFollow the")
+        f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n"
+        "The investigation ended early: the limit on live reads was reached.\n\nFollow the")
+    assert len(tools.plans) == 1
     assert [(a["step"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
         (0, _PIPE_TAG), (1, _PIPE_TAG)]
     (final,) = [e["data"]["description"] for e in events
@@ -1631,8 +1635,9 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     # ADR-0017 D6, producer to consumer: every progress frame of the agent's stream is one
     # status of the Pipe, in order and with no gap in the step numbers: the first retrieval,
     # step 0's read, each planning call and the read it asked for, each as it starts and as
-    # it ends, then the answer call. The Pipe's own first status, shown before the request,
-    # is the first step's, and the frame that repeats it is not shown twice.
+    # it ends, then the answer call. A planning call that is not made is not shown. The
+    # Pipe's own first status, shown before the request, is the first step's, and the frame
+    # that repeats it is not shown twice.
     assert [e["data"]["description"] for e in events
             if e["type"] == "status" and not e["data"]["done"]] == [
         "Step 1: Searching the documentation…",
@@ -1643,9 +1648,7 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
         "Step 3: Planned the next step",
         "Step 4: Reading a live source…",
         "Step 4: Live read finished",
-        "Step 5: Planning the next step…",
-        "Step 5: Planned the next step",
-        "Step 6: Writing the answer…",
+        "Step 5: Writing the answer…",
     ]
     assert "Answer reference" not in content and tools.feedback.records == []
     for identity in (*user.values(), key, _PIPE_SECRET):
@@ -1660,13 +1663,13 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     assert [(e["data"]["description"], e["data"]["done"]) for e in events
             if e["type"] == "status"] == [
         ("Step 1: Searching the documentation…", False), ("Request failed", True)]
-    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+    assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 1
 
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     refused, events = ask()
     assert refused == ("Tool research is not available in this deployment. "
                        "Choose another Rosetta model and retry.")
-    assert len(seen) == 3 and len(_retrs(tools)) == 2 and len(tools.plans) == 2
+    assert len(seen) == 3 and len(_retrs(tools)) == 2 and len(tools.plans) == 1
 
 
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])
@@ -2041,10 +2044,13 @@ def _tool_audits(caplog) -> list[dict]:
     return [json.loads(r.getMessage()) for r in caplog.records if '"live_fetch"' in r.getMessage()]
 
 
-def test_tool_research_follows_a_read_and_states_every_call_in_the_ledger(tools, caplog):
+def test_tool_research_follows_a_read_and_states_every_call_in_the_ledger(searching, caplog):
     """ADR-0017 D1, D4, D6: step 0 is the deterministic read, the model names the next one, and
-    the agent writes the ledger before the first model token."""
+    the agent writes the ledger before the first model token. The search is listed too, so a
+    planning call follows the last permitted read."""
     import logging
+
+    tools = searching
 
     tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
     history = [{"role": "user", "content": f"earlier turn {_TOOL_CANARY}"},
@@ -2163,14 +2169,15 @@ def test_tool_research_a_bad_action_stops_the_loop_with_no_bridge_request_and_no
 
 
 def test_tool_research_the_zos_ceiling_covers_step_zero_and_the_loop_together(tools):
-    tools.plan(_tool_ask("BIG.DATA.SET"), _tool_ask("GONE.DATA(MEMBER)"), _tool_ask("BIG.DATA(MEMBER)"))
+    tools.plan(_tool_ask("BIG.DATA.SET"))
     text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
     assert tools.ftp.logons == 2
     assert _retrs(tools) == ["RETR 'SYS1.PARMLIB'(IEASYS00)", "RETR 'BIG.DATA.SET'"]
     assert "\nThe investigation ended early: the limit on live reads was reached.\n\n" in text
+    # The read is the only tool listed: at its ceiling no second planning call is made.
     assert final["tool_research"] == {
-        "stop_reason": "source_call_limit", "steps": 2, "source_calls": 2, "searches": 0}
-    assert len(tools.plans) == 2
+        "stop_reason": "source_call_limit", "steps": 1, "source_calls": 2, "searches": 0}
+    assert len(tools.plans) == 1
 
 
 def test_tool_research_done_at_once_without_a_read_is_an_ordinary_recorded_answer(tools):
@@ -2341,13 +2348,14 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
     (the first retrieval, step 0, each planning call and the read it asked for), then the
     answer call, by the mode alone: the stream-progress switch changes no frame, text or
     terminal metadata. A turn that never waits an interval carries no comment. Its loop stays
-    within the configured ceilings."""
+    within the configured ceilings: after the last permitted read of the one listed tool it
+    ends without a planning call, and the stream states none."""
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     noise = {"request_id", "id", "created", "usage", "timings", "elapsed_ms", "llm_ms"}
     runs = {}
     for progress in (False, True):
         monkeypatch.setattr(app_mod.settings, "chat_stream_progress_enabled", progress)
-        tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+        tools.plan(_tool_ask("BIG.DATA.SET"))
         payload = {"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
                    "tool_research": True}
         res = tools.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
@@ -2362,10 +2370,10 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
     assert runs[True][2] == [
         "1 search started", "1 search done", "2 read started", "2 read done",
         "3 planning started", "3 planning done", "4 read started", "4 read done",
-        "5 planning started", "5 planning done", "6 answering started"]
+        "5 answering started"]
     loop = runs[True][1]["tool_research"]
     assert loop == {
-        "stop_reason": "model_done", "steps": 2, "source_calls": 2, "searches": 0}
+        "stop_reason": "source_call_limit", "steps": 1, "source_calls": 2, "searches": 0}
     assert loop["steps"] <= app_mod.settings.tool_research_max_steps
     assert loop["source_calls"] <= app_mod.settings.tool_research_max_zos_calls
 
@@ -2531,11 +2539,11 @@ def _search_ask(query: str, **extra) -> str:
     return json.dumps({"tool": "manuals_search", "args": {"query": query, **extra}})
 
 
-def _search_line(index: int, found: int, new: int, packed: int) -> str:
-    """A search as the answer's ledger states it: `packed` of its new excerpts are in the
-    answer prompt."""
+def _search_line(index: int, found: int, added: int, packed: int) -> str:
+    """A search as the answer's ledger states it: `packed` of the excerpts it added are in
+    the answer prompt."""
     return (f"{index}. Follow-up search of the manuals, outcome: complete "
-            f"(excerpts found: {found}, new: {new}, in the answer: {packed}).")
+            f"(excerpts found: {found}, added: {added}, in the answer: {packed}).")
 
 
 def _plan_search_line(index: int, found: int, added: int) -> str:
@@ -2877,8 +2885,222 @@ def test_tool_research_searches_add_no_more_excerpts_than_research_mode_would_pa
         "\n\nFollow the")
     assert final["tool_research"] == {
         "stop_reason": "packed_cap", "steps": 2, "source_calls": 0, "searches": 1}
+    # At the cap the second planning prompt offered the read only; this model asked for the
+    # search anyway.
+    before, after = (plan[1].content for plan in searching.plans)
+    assert "\n- manuals_search: " in before and "\n- dataset_read: " in after
+    assert "\n- manuals_search: " not in after and _plan_search_line(1, 5, 2) in after
     assert len(_tool_audits(caplog)) == 1  # the refused search is not a call
     assert _QUERY_CANARY not in text + json.dumps(final) + caplog.text
+
+
+def _nth(steps: list[str], kind: str, number: int) -> int:
+    """Index in `steps` of the `number`-th step of `kind` (from 1)."""
+    return [index for index, step in enumerate(steps) if step == kind][number - 1]
+
+
+_CAP_STOP = ("The investigation ended early: the limit on excerpts that follow-up searches of "
+             "the manuals can add was reached.")
+_SEARCH_STOP = ("The investigation ended early: the limit on follow-up searches of the manuals "
+                "was reached.")
+_READ_STOP = "The investigation ended early: the limit on live reads was reached."
+_READ_AND_SEARCH = ["dataset_read", "manuals_search"]
+# Turns that reach a ceiling: (the tools listed, Settings lowered, the question, the planning
+# replies, the steps the stage made after the first retrieval, the stop reason, the ledger,
+# the tools each planning prompt offered).
+_AT_A_CEILING = {
+    # The first round fills the cap and the search is the only tool: no planning call.
+    "cap, search alone, full first round": (
+        ("manuals_search",), {"research_max_packed_excerpts": 1}, "What is IEA500I?", [],
+        [], "packed_cap", _CAP_STOP, []),
+    # One search fills the cap: no second planning call.
+    "cap, search alone, filled by a search": (
+        ("manuals_search",), {"research_max_packed_excerpts": 2}, "What is IEA500I?",
+        [_search_ask("follow-up query 1")],
+        ["planning", "search"], "packed_cap",
+        f"{_TOOL_HEADER}\n{_search_line(1, 3, 1, 1)}\n{_CAP_STOP}", [["manuals_search"]]),
+    # The cap is full and a read is still on offer: the next planning call is made, lists the
+    # read only, and the read it asks for runs.
+    "cap, a read still offered": (
+        ("dataset_read", "manuals_search"), {"research_max_packed_excerpts": 2},
+        "What is IEA500I?",
+        [_search_ask("follow-up query 1"), _tool_ask("BIG.DATA.SET"), '{"done": true}'],
+        ["planning", "search", "planning", "read", "planning"], "model_done",
+        f"{_TOOL_HEADER}\n{_search_line(1, 3, 1, 1)}\n{_read_line(2, 'BIG.DATA.SET')}",
+        [["dataset_read", "manuals_search"], ["dataset_read"], ["dataset_read"]]),
+    # The search ceiling, the search listed alone: no third planning call.
+    "search ceiling, search alone": (
+        ("manuals_search",), {}, "What is IEA500I?",
+        [_search_ask("follow-up query 1"), _search_ask("follow-up query 2")],
+        ["planning", "search", "planning", "search"], "search_limit",
+        f"{_TOOL_HEADER}\n{_search_line(1, 3, 2, 2)}\n{_search_line(2, 3, 2, 2)}\n{_SEARCH_STOP}",
+        [["manuals_search"], ["manuals_search"]]),
+    # The search ceiling with a read still on offer: the planning prompt lists the read only.
+    "search ceiling, a read still offered": (
+        ("dataset_read", "manuals_search"), {}, "What is IEA500I?",
+        [_search_ask("follow-up query 1"), _search_ask("follow-up query 2"),
+         _tool_ask("BIG.DATA.SET"), '{"done": true}'],
+        ["planning", "search", "planning", "search", "planning", "read", "planning"], "model_done",
+        (f"{_TOOL_HEADER}\n{_search_line(1, 3, 2, 2)}\n{_search_line(2, 3, 2, 2)}\n"
+         f"{_read_line(3, 'BIG.DATA.SET')}"),
+        [_READ_AND_SEARCH, _READ_AND_SEARCH, ["dataset_read"], ["dataset_read"]]),
+    # The z/OS call ceiling (step 0 and one read), the read listed alone: no second planning
+    # call.
+    "read ceiling, read alone": (
+        ("dataset_read",), {}, _ZOS_QUESTION, [_tool_ask("BIG.DATA.SET")],
+        ["read", "planning", "read"], "source_call_limit",
+        f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n{_READ_STOP}",
+        [["dataset_read"]]),
+    # The z/OS call ceiling with the search still on offer: the prompt lists the search only.
+    "read ceiling, the search still offered": (
+        ("dataset_read", "manuals_search"), {}, _ZOS_QUESTION,
+        [_tool_ask("BIG.DATA.SET"), _search_ask("follow-up query 1"), '{"done": true}'],
+        ["read", "planning", "read", "planning", "search", "planning"], "model_done",
+        (f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n"
+         f"{_search_line(3, 3, 2, 2)}"),
+        [_READ_AND_SEARCH, ["manuals_search"], ["manuals_search"]]),
+    # Every ceiling reached: the stop is the one the last call reached.
+    "every ceiling, a read last": (
+        ("dataset_read", "manuals_search"), {"tool_research_max_searches": 1}, _ZOS_QUESTION,
+        [_search_ask("follow-up query 1"), _tool_ask("BIG.DATA.SET")],
+        ["read", "planning", "search", "planning", "read"], "source_call_limit",
+        (f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_search_line(2, 3, 2, 2)}\n"
+         f"{_read_line(3, 'BIG.DATA.SET')}\n{_READ_STOP}"),
+        [_READ_AND_SEARCH, ["dataset_read"]]),
+    "every ceiling, a search last": (
+        ("dataset_read", "manuals_search"), {"tool_research_max_searches": 1}, _ZOS_QUESTION,
+        [_tool_ask("BIG.DATA.SET"), _search_ask("follow-up query 1")],
+        ["read", "planning", "read", "planning", "search"], "search_limit",
+        (f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n"
+         f"{_search_line(3, 3, 2, 2)}\n{_SEARCH_STOP}"),
+        [_READ_AND_SEARCH, ["manuals_search"]]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_AT_A_CEILING))
+def test_tool_research_stream_at_a_ceiling_states_the_steps_made_and_no_other(
+    searching, monkeypatch, case,
+):
+    """ADR-0017 D2, D6: at a ceiling (the packed cap, the search ceiling, a source's call
+    ceiling) the tool that cannot run is not offered, and with nothing left to offer no
+    planning call is made. The stream states exactly the steps made: no
+    planning frame for a call that is not made, each step `started` then `done` under one
+    number, the answer call last, and nothing after the terminal chunk but `[DONE]`."""
+    catalogue, lowered, question, replies, stated, stop, ledger, offered = _AT_A_CEILING[case]
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(catalogue))
+    monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    for name, value in lowered.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    for index in (1, 2):  # each scripted search finds the first-round hit and two new ones
+        searching.mock_search.by_query[f"follow-up query {index}"] = [_hit(), *(
+            agent_hit(text=f"Reason code {index}{n}.", page_label=f"4-{index}{n}",
+                      chunk_id=f"new{index}{n}") for n in range(2))]
+    searching.plan(*replies)
+    payload = {"messages": [{"role": "user", "content": question}], "stream": True,
+               "tool_research": True}
+    res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    assert res.status_code == 200, res.text
+    expected = [f"{number} {kind} {state}"
+                for number, kind in enumerate(["search", *stated], start=1)
+                for state in ("started", "done")]
+    assert _progress(res) == [*expected, f"{len(stated) + 2} answering started"]
+    assert len(searching.plans) == stated.count("planning") == len(replies)
+    data = [line for line in res.text.splitlines() if line.startswith("data: ")]
+    assert data[-1] == "data: [DONE]" and ": keepalive" not in res.text
+    frames = chat_frames(res.text)
+    assert frames[-1]["choices"][0]["finish_reason"] == "stop", "the terminal chunk is the last frame"
+    content = [index for index, frame in enumerate(frames) if frame["choices"]]
+    assert all("progress" not in frame for frame in frames[content[0]:]), "no frame after the answer began"
+    text = "".join(frames[index]["choices"][0]["delta"].get("content") or "" for index in content)
+    assert text.startswith(f"{ledger}\n\nFollow the")
+    assert ("ended early" in text) is (stop != "model_done")
+    final = frames[-1]["choices"][0]
+    assert final["tool_research"]["stop_reason"] == stop
+    assert final["tool_research"]["steps"] == stated.count("planning")
+    assert final["tool_research"]["searches"] == stated.count("search")
+    assert len(searching.mock_search.calls) == 1 + stated.count("search")
+    # A tool that could no longer be called was in no later planning prompt, and its earlier
+    # calls stayed among the calls made.
+    listed = [plan[1].content.split("\n\nTools:\n")[1].split("\n\n")[0] for plan in searching.plans]
+    assert [[line.split(":")[0].removeprefix("- ") for line in tools.split("\n")]
+            for tools in listed] == offered
+    for number, plan in enumerate(searching.plans, start=1):
+        assert plan[1].content.count("Follow-up search of the manuals, outcome: complete") == (
+            stated[:_nth(stated, "planning", number)].count("search"))
+        assert plan[1].content.count("[z/OS observation]") == (
+            stated[:_nth(stated, "planning", number)].count("read"))
+
+
+@pytest.mark.parametrize(("cap", "mode", "expand"), [
+    (25, "tool_research", False), (40, "tool_research", False), (40, "tool_research", True),
+    (25, "research_mode", False), (40, "research_mode", False),
+])
+def test_an_excerpt_a_follow_up_search_put_in_the_prompt_keeps_its_evidence_text(
+    searching, monkeypatch, cap, mode, expand,
+):
+    """The response's supplied evidence is sized from the hits offered to packing whenever a
+    stage that appends hits is on: neighbour expansion, research mode or tool research, one
+    rule for the three. With 4,000-character excerpts and the packed cap above its default,
+    every excerpt the turn's searches put in the answer prompt keeps its whole text in
+    `supplied_evidence`, with expansion off as well: none is listed with empty text while
+    `evidence_omitted` is 0. Only the mode under test is on. The whole grid of caps, stages
+    and windows is in tests/test_prompt_packing_units.py."""
+    from mainframe_rag.agent import answer_expand, answer_research
+    from mainframe_rag.retrieve.query import NeighbourHit
+
+    _ask(searching, "What is IEA500I?", True)
+    first_query = searching.mock_search.calls[-1]["query"]
+    def long_hit(name: str, index: int, doc_id: str) -> SearchHit:
+        hit = _long_hit(name, index, doc_id)  # one sentence a line, as manual text is laid out
+        return hit.model_copy(update={"text": hit.text.replace(". ", ".\n")})
+
+    first = [long_hit("FIRSTROUND", index, "SA22-0000-00") for index in range(16)]
+    added = [long_hit("FOLLOWUP", index, "SA22-0000-01") for index in range(cap - 16)]
+    half = (len(added) + 1) // 2
+    near = [NeighbourHit(**long_hit("NEIGHBOUR", index, "SA22-0000-02").model_dump(),
+                         neighbour_of=first[0].chunk_id) for index in range(4 if expand else 0)]
+    searching.mock_search.by_query[first_query] = first
+    searching.mock_search.by_query["follow-up query 1"] = [first[0], *added[:half]]
+    searching.mock_search.by_query["follow-up query 2"] = [first[1], *added[half:]]
+
+    async def expand_hits(reader, settings, hits, **scope):
+        return [*hits, *near], answer_expand.ExpandOutcome("expanded", added=len(near), expanded=1)
+
+    monkeypatch.setattr(answer_expand, "expand_hits", expand_hits)
+    tool_mode = mode == "tool_research"
+    for name, value in {"research_max_packed_excerpts": cap, "answer_expand_enabled": expand,
+                        "tool_research_enabled": tool_mode, "research_mode_enabled": not tool_mode,
+                        "request_deadline_s": 270.0}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    if tool_mode:
+        searching.plan(_search_ask("follow-up query 1"), _search_ask("follow-up query 2"),
+                       '{"done": true}')
+    else:
+        monkeypatch.setattr(app_mod, "tool_catalogue", ())
+        rounds = ['{"query": "follow-up query 1"}', '{"query": "follow-up query 2"}']
+        answering = searching.fake_llm.chat
+
+        def chat(messages, **kwargs):
+            if messages[0].content == answer_research.PLAN_SYSTEM_PROMPT:
+                return ChatResult(content=rounds.pop(0), finish_reason="stop")
+            return answering(messages, **kwargs)
+
+        monkeypatch.setattr(searching.fake_llm, "chat", chat)
+    _text, final = _ask(searching, "What is IEA500I?", True, **{mode: True})
+    offered = {hit.chunk_id: hit for hit in (*first, *near, *added)}
+    assert sorted(hit["chunk_id"] for hit in final["hits"]) == sorted(offered)
+    by_index = {index: offered[hit["chunk_id"]] for index, hit in enumerate(final["hits"], start=1)}
+    supplied = final["supplied_evidence"]
+    prompt = _final_prompt(searching, True)[-1].content
+    in_prompt = [index for index, hit in by_index.items() if hit.text[:13] in prompt]
+    assert [entry["index"] for entry in supplied] == in_prompt
+    assert len(supplied) + final["evidence_omitted"] == len(offered)
+    for entry in supplied:
+        source = by_index[entry["index"]].text.strip()
+        assert entry["text"] and not entry["text_clipped"], entry["index"]
+        assert entry["text"] == source[entry["start_char"]:entry["end_char"]]
+        assert entry["text"] in prompt
+    assert final["evidence_omitted"] == 0 and len(supplied) == len(offered) == cap + len(near)
 
 
 def test_tool_research_neighbours_from_expansion_take_no_room_from_the_searches(

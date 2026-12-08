@@ -27,6 +27,7 @@ from mainframe_rag.agent.answer_research import (
     StepNotes,
     _planning_prompt_fits_sync,
     normalize_query,
+    packed_room,
     screen_followup_query,
 )
 from mainframe_rag.agent.live_state import (
@@ -98,8 +99,9 @@ type ToolStopReason = Literal[
 ]
 
 _QUERY_REFUSED: Final = "the model asked for a manuals search with a query that is not permitted"
-# The ledger's last line when the loop did not end on the model's own "done". Stops that
-# happen before any planning call say nothing: no investigation was started.
+# The ledger's last line when the loop did not end on the model's own "done". The pre-loop
+# stops (a trap, no hits, no usable excerpt) say nothing: no investigation was started. A
+# ceiling that leaves no tool to offer states its sentence, also before any planning call.
 STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "step_limit": "the step limit was reached",
     "source_call_limit": "the limit on live reads was reached",
@@ -177,7 +179,8 @@ class ManualsSearch:
     def ledger_line(self, in_answer: int | None = None) -> str:
         """The fixed line stating this search: counts only. The answer's ledger gives
         `in_answer`, how many of the excerpts this search added are in the answer prompt
-        (ADR-0017 D7); a planning prompt is built before packing and states what was added."""
+        (ADR-0017 D7); a planning prompt is built before packing and states what was added.
+        Both say "added" for the same number: the hits appended, after the packed cap."""
         if self.outcome != "complete":
             return (
                 "Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
@@ -190,7 +193,7 @@ class ManualsSearch:
             )
         return (
             "Follow-up search of the manuals, outcome: complete "
-            f"(excerpts found: {self.hits}, new: {self.new_hits}, in the answer: {in_answer})."
+            f"(excerpts found: {self.hits}, added: {self.new_hits}, in the answer: {in_answer})."
         )
 
 
@@ -389,7 +392,9 @@ def build_plan_messages(
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
     observation text sits inside delimiters it cannot close or reopen. A search is listed
-    among the calls made with its counts only, never its query."""
+    among the calls made with its counts only, never its query. `catalogue` is what this
+    step offers: the loop passes the request's catalogue less every tool that can no longer
+    be called, whose earlier calls stay among the calls made."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(_TOOL_LINES[name] for name in catalogue))
     if observations or searches:
@@ -440,7 +445,14 @@ async def run_tool_research(
     ledger, up to research mode's packed cap; a search that adds none ends the loop
     (ADR-0013 D4). No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
-    deadline. Cancelling the stage cancels the call in flight and starts no further step.
+    deadline. A tool that can no longer be called is not offered to the next planning call:
+    the manuals search once its ceiling is reached or the packed cap leaves no room, a
+    source's tools once its call ceiling or the source-call total is reached. When no listed
+    tool is left to offer the loop ends without a planning call, under the stop reason of the
+    ceiling its last call reached (the first listed tool's when it made none). A reply is
+    still validated against the whole catalogue, so asking for a tool that is no longer
+    offered is refused under the ceiling's reason, not as an unknown tool, and ends the loop.
+    Cancelling the stage cancels the call in flight and starts no further step.
     `on_step(kind, state)` is told each planning call, read and search as it starts and, when
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
     name, a query, an argument or an outcome."""
@@ -478,18 +490,36 @@ async def run_tool_research(
         "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
     }
     max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
-    # Research mode's packed cap (ADR-0013 D4; the rule of `answer_research.run_research`, on
-    # its own Setting): retrieved hits, the first round's and the searches', never exceed it.
-    # That stage runs before neighbour expansion and this one after it, so the neighbours
-    # expansion appended are not counted, and a turn's searches add as many hits either way.
+    # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
+    # research mode's own Setting): retrieved hits, the first round's and the searches', never
+    # exceed it. That stage runs before neighbour expansion and this one after it, so the
+    # neighbours expansion appended are not counted, and a turn's searches add as many hits
+    # either way.
     retrieved = sum(1 for hit in hits if not isinstance(hit, NeighbourHit))
-    packed_cap = max(retrieved, settings.research_max_packed_excerpts)
+
+    def _room() -> int:
+        return packed_room(settings.research_max_packed_excerpts, retrieved, len(added))
+
     calls: dict[str, int] = {"zos": len(observations)}
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
     plan_effort = settings.reasoning_depth_effort("quick")
+    last_called: tuple[str, ...] = ()
+
+    def _ceiling(tool: str) -> ToolStopReason | None:
+        """The ceiling that leaves `tool` no further call, None while it may be called. The
+        one rule for what a planning prompt offers and for what a reply may ask for."""
+        source = SOURCE_TOOLS[tool]
+        if source == "manuals":
+            # The search ceiling before the cap, in research mode's order.
+            if len(searches) >= max_searches:
+                return "search_limit"
+            return "packed_cap" if _room() <= 0 else None
+        if calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:
+            return "source_call_limit"
+        return None
 
     def _left() -> float:
         """Time a step may still take: the stage budget, or less when the answer reserve
@@ -504,8 +534,18 @@ async def run_tool_research(
         remaining = _left()
         if remaining <= 0:
             return _finish("stage_budget")
+        offered = [tool for tool in catalogue if _ceiling(tool) is None]
+        # With nothing left to offer no planning call is spent on a tool that cannot run. The
+        # stop is the ceiling the loop's last call reached; the first listed tool's when the
+        # loop made no call.
+        reached = next(
+            (stop for tool in (*last_called, *catalogue) if (stop := _ceiling(tool)) is not None),
+            None,
+        )
+        if not offered and reached is not None:
+            return _finish(reached)
         messages = build_plan_messages(
-            searched=searched, catalogue=catalogue, observations=observations, hits=held,
+            searched=searched, catalogue=offered, observations=observations, hits=held,
             searches=searches,
         )
         try:
@@ -570,22 +610,20 @@ async def run_tool_research(
                 # The user-query screens of ADR-0013 D3, unchanged: a query that fails one, or
                 # repeats a text this request already searched, is dropped, never repaired.
                 refusal = screen_followup_query(target, searched_keys, settings)
-                if refusal is None and len(searches) >= max_searches:
-                    refusal = "search_limit"
-                if refusal is None and retrieved + len(added) >= packed_cap:
-                    refusal = "packed_cap"
             elif (tool, target) in asked:
                 refusal = "repeated_action"
-            elif calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:
-                refusal = "source_call_limit"
             else:
                 refusal = None
+            if refusal is None:
+                # A tool that is no longer offered: refused under its ceiling's reason.
+                refusal = _ceiling(tool)
             if refusal is not None:
                 step_span.set_attribute("rag.tool_step_action", "refused")
                 return _finish(refusal)
             if _left() <= 0:
                 return _finish("stage_budget")
 
+            last_called = (tool,)
             if source == "manuals":
                 searched_keys.add(normalize_query(target))
                 notes.started("search")
@@ -603,7 +641,7 @@ async def run_tool_research(
                         raise
                     made = ManualsSearch(len(observations), "unavailable")
                 else:
-                    room = packed_cap - retrieved - len(added)
+                    room = _room()
                     new_hits: list[SearchHit] = []
                     for hit in found.hits:
                         if hit.chunk_id not in seen_ids and len(new_hits) < room:
