@@ -55,25 +55,23 @@ fi
 echo "==> Open WebUI front end $(describe_openwebui)"
 echo "==> Splunk gateway $(describe_splunk_gateway)"
 echo "==> GitLab gateway $(describe_gitlab_gateway)"
+# Both team gateways on: each tool set has its own Team model id (the chart's two connection
+# entries). Deploy does not see Open WebUI's model rows, so the admin step is named every time.
+# Which gateways this release runs is select_release_images' answer, here as at each wait.
+select_release_images
+if release_runs splunk_gateway && release_runs gitlab_gateway; then
+    echo "==> Notice: both team gateways are on, so each tool set has its own Team model: team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see model rows, so this line prints every time"
+fi
 echo "==> z/OS reads $(describe_zos_read)"
 
 refuse_nfs_storage
 resolve_qdrant_release_inputs
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 
-# Registry image identity before any cluster change, on every entry path; every image
-# the chart renders: OpenObserve with bundled tracing (ADR-0006), otelcol when also metrics on.
-DEPLOY_IMAGES="qdrant agent"
-[ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
-[ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
-[ "$AGENT_ROUTE" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES oauth_proxy"
-[ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
+# Registry image identity before any cluster change, on every entry path, for every image
+# the chart renders (select_release_images, above); RUNNING_IMAGES is checked after rollout.
 # shellcheck disable=SC2086
 verify_registry_images $DEPLOY_IMAGES
-# The feedback pod runs the agent image: no extra registry read-back, but its
-# own StatefulSet is bound to the verified agent digest after rollout.
-RUNNING_IMAGES=$DEPLOY_IMAGES
-[ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
 
 KC=${KC:-$(kc)}
 # The read-only preflight shared with airgap:validate (preflight.sh); dist keeps
@@ -213,7 +211,7 @@ fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
 # The Splunk gateway is waited for after the docs platform: it serves only once its start-up backend check
 # passes (startup probe 300 s) and may restart on a first enable until the site config is right.
-if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs splunk_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout=330s; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-splunk-gateway --tail=20 2>/dev/null || true
@@ -222,7 +220,7 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
     verify_running_images splunk_gateway
 fi
 # The GitLab gateway likewise: it serves only once its start-up token scope check passes.
-if [ "$GITLAB_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-gitlab-gateway --timeout=330s; then
         echo "==> Diagnostic: GitLab gateway start-up (the gitlab_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-gitlab-gateway --tail=20 2>/dev/null || true
@@ -232,7 +230,7 @@ if [ "$GITLAB_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
 fi
 # The z/OS bridge connects per call, never at start: not Ready is a pod or config
 # fault (a refused setting exits 2 with a fixed line).
-if [ "$ZOS_READ_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=180s; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-mcp-ftp --tail=20 2>/dev/null || true

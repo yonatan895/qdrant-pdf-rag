@@ -237,7 +237,8 @@ openwebui:
 # Team tools (ADR-0010): read-only gateways for Team models only; the Docs model
 # stays tool-free. All off: nothing below renders, other objects byte-identical.
 # Enabling one adds an Open WebUI LiteLLM connection limited to
-# models.reasoning.model; see docs/deploy.md (Team tools).
+# models.reasoning.model; with two on, one connection entry and Team model id
+# per gateway (one Team model per tool set); see docs/deploy.md (Team tools).
 teamTools:
   # Open WebUI group UUID (not the name: v0.13.4 matches grants by id); empty: admin-only.
   groupId: ""
@@ -258,6 +259,11 @@ teamTools:
     # Operator Secret: splunk-mcp-token; bearer-secret (bearer mode); optional
     # token-exchange-client-secret (oidc mode).
     secretName: ""
+    # Bearer mode (ADR-0015 D7, ADR-0014 D4 guard (b)): refused at render unless
+    # every Open WebUI admin role is listed here (exact names) and, unless groupId
+    # above names the team group, every sign-in role as well. This gateway's own
+    # list: gitlab.approvedRoles and zosRead.approvedRoles do not count.
+    approvedRoles: []
     # Gateway config JSON (templates, allowed_indexes, macros).
     config: ""
     # PEM of the CA behind the Splunk management port.
@@ -370,19 +376,33 @@ zosRead:
       cpu: 500m
       memory: 512Mi
 
-# Tool-directed research (ADR-0017 D10); see docs/deploy.md (Tool-directed research).
+# Tool-directed research (ADR-0017 D4, D10); see docs/deploy.md (Tool-directed research).
 # Off: nothing renders. enabled sets the agent's mode switch and tools its tool
 # list. With Open WebUI on, the docs Pipe lists its tool-research entry only when
 # a tool is listed and every listed z/OS tool is also registered by the bridge
 # (dataset_read in zosRead.enabledTools); manuals_search is the agent's own
-# retrieval and needs no registration. Refused at render: a tool without enabled,
-# a name outside the catalogue, any tool without zosRead.enabled (dataset_read's
-# approved-roles and caller-path guards are the z/OS read's, and so are the Pipe
-# secret and audit tag without which the agent answers no tool-research request).
+# retrieval and needs no registration, no bridge and no z/OS read. Refused at
+# render: a tool without enabled, a name outside the catalogue, a tool without
+# pipeSecret, dataset_read without zosRead.enabled (its approved-roles and
+# caller-path guards are the z/OS read's, and they and this list are all a read
+# in the mode needs: the mode's secret admits the request), and a tool with
+# Open WebUI on, zosRead off and no auditKey.
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search.
   tools: []
+  pipeSecret:
+    # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
+    # required with a tool listed; never a zosRead Secret, never the value of
+    # zosRead.pipeSecret's. Both pods reference it.
+    # Rotation: change it, then restart rag-agent and Open WebUI.
+    secretName: ""
+  # The entry's audit key (>= 32 random bytes, printable), used only while zosRead
+  # is off; required then with Open WebUI on. With zosRead on the tag is keyed by
+  # zosRead.auditKey: leave this empty, or name that same Secret and key.
+  auditKey:
+    secretName: ""
+    key: audit-key
 
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.

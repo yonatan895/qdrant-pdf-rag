@@ -18,6 +18,9 @@
   the default-off chart objects, NetworkPolicy and Open WebUI registration
   for this gateway ([deploy](../deploy.md#splunk-gateway-deploy)). The
   decisions above are unchanged.
+  Status note 2026-12-08: D7 gains its closing sentences on guard (b), marked
+  "Amended 2026-12-08", decided 2026-12-08 by the coordinator under the
+  maintainer's delegation, on design advice.
 - **Context:**
   - The original build plan was a gateway that calls Splunk REST (`/services/search/jobs`)
     with a read-only service token and no Splunk-side install.
@@ -156,6 +159,13 @@ documentation.
    `oidc` mode keeps the runtime's per-user defaults. Both modes also apply
    D10's gateway-wide caps. The tool timeout defaults to 60 seconds for this
    gateway, and the backend timeout must be below it.
+   *(Amended 2026-12-08.)*
+   Guard (b) reads this gateway's own list, `SPLUNK_GATEWAY_APPROVED_ROLES`: a
+   role is listed after E1 has been confirmed for every holder, and a role
+   approved for another source (GitLab, z/OS reads) does not count. In bearer
+   mode every Open WebUI admin role must be on the list as well, also when a
+   team group is set, because an admin passes the tool-server and model access
+   checks whatever the grants.
 8. **D8, results are untrusted data.** `isError` results, including Splunk's
    one-minute and 1000-event failures, become the fixed code
    `search_refused`; a result whose rows cannot be found is

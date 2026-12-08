@@ -13,6 +13,7 @@ removes files. A manifest update is a dedicated PR.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -185,6 +186,9 @@ def _owned_cache(cache: Path, members: set[str]) -> None:
 
 
 def _acquire(model: str, cache: Path) -> None:
+    # This script runs without the package. FastEmbed loads onnxruntime, which reads this then and
+    # otherwise writes a queue of usage events under the home directory and sends it.
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     from fastembed import SparseTextEmbedding
 
     SparseTextEmbedding(model_name=model, cache_dir=str(cache))
@@ -228,7 +232,16 @@ def prepare(cache: Path, manifest: Path, model: str = MODEL) -> None:
             recorded = None
         if valid and recorded == receipt:
             return
-        with tempfile.TemporaryDirectory(prefix=f".{cache.name}.prepare-", dir=cache.parent) as temp:
+        # The hashes are the check and the receipt a convenience: a cache that verified on entry
+        # keeps the receipt it has when it, or the directory beside it, cannot be written.
+        unwritable = (errno.EACCES, errno.EPERM, errno.EROFS) if valid else ()
+        try:
+            staging = tempfile.TemporaryDirectory(prefix=f".{cache.name}.prepare-", dir=cache.parent)
+        except OSError as exc:
+            if exc.errno in unwritable:
+                return
+            raise
+        with staging as temp:
             stage = Path(temp)
             if not valid:
                 _acquire(model, stage)
@@ -252,7 +265,11 @@ def prepare(cache: Path, manifest: Path, model: str = MODEL) -> None:
             verify_manifest(cache, manifest)
             staged_marker = stage / ".task-complete"
             staged_marker.write_text(receipt)
-            staged_marker.replace(marker)
+            try:
+                staged_marker.replace(marker)
+            except OSError as exc:
+                if exc.errno not in unwritable:
+                    raise
 
 
 def prepared_bm25_cache(root: Path) -> Path:

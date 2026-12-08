@@ -51,6 +51,110 @@ works. Run the gateway probe before ingesting when using the
 modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
 console/answer checks in the operator runbook to verify the user experience.
 
+<a id="prove"></a>
+**After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
+release that was applied is the release that is serving. It runs from the verified checkout
+(the [executing-checkout guard](#4-signing-and-provenance) first) and takes its settings from
+`airgap.env` alone. It writes nothing to the cluster, the registry or the checkout: no
+bytecode beside the programs it runs, and nothing left in the temporary directory.
+
+Credential: the namespace login that ran the deploy. prove reads Deployments, StatefulSets,
+ReplicaSets and Pods; it starts processes in the agent pods (`pods/exec`, which a view-only
+role does not have); and it reads Secrets, for one reason: Helm keeps its record of the release
+in Secrets of the namespace. `helm get metadata` lists the release's Secrets (labels
+`owner=helm,name=mainframe-rag`) and `helm get manifest --revision` gets the deployed revision's
+by name, so the login needs `list` and `get` on Secrets. Kubernetes cannot limit a `list` grant
+to named Secrets, so this login can read every Secret of the namespace, as the login that
+deploys already can. prove takes the agent Deployment out of that record and prints none of it. With bundled tracing and no `TRACE_QUERY_*` set, the
+unchanged smoke also reads Secret `openobserve-credentials`, as `airgap:smoke` does. The
+registry is read with the credential in `SKOPEO_ARGS` (inspect only). `helm` and Python's
+`yaml` module are needed on the bastion, as for deploy.
+
+Five checks run in this order and the first failure stops the run:
+
+| Check | What must hold | Owner |
+|---|---|---|
+| a. registry images | every role the release renders, and the ingest image, has the signed config digest at its registry tag | `image_identity.sh`, as deploy |
+| b. running images | every current replica of every enabled workload reports those digests; the agent's rollout is complete, and its pods are named | `check_pod_images.py`, as deploy; `check_agent_rollout.py` |
+| c. served code | in each named agent pod, `/app` holds exactly the signed commit's code and a process starts in the image's working directory with its `PYTHONPATH`; the agent pod template is the one Helm recorded | `code_tree.py`; `check_agent_rollout.py` |
+| d. gateway probe | `probe_gateway.py` from the first named agent pod, with `GATEWAY_PROBE_MAX_TOKENS` | as the pipeline |
+| e. smoke | `smoke.sh` unchanged, and it must have searched; the agent pods are then still the pods named at b | `smoke.sh`; `check_agent_rollout.py` |
+
+- **Which pods answer (b, e).** Deploy's check reads the pods of each current ReplicaSet that
+  are Running. prove asks more of the agent before it names a pod: the Deployment's generation
+  is observed, its desired, updated, ready and total replica counts are equal and not 0, and
+  every pod its selector matches belongs to the current ReplicaSet, is not being deleted and is
+  Ready. A rollout in progress, an agent scaled to 0 (deploy's check refuses it), a pod of an
+  earlier revision (terminating or not) and a current pod that is not Ready each stop the run
+  at check b. Checks c and d then run in those pods by name,
+  never in a pod the client picks. The smoke asks `deploy/rag-agent`, so after it the pods are
+  read again: they must be the same pods (name and uid), still the only agent pods and Ready,
+  or the run stops at check e. PROVED therefore speaks for the time between those two reads.
+  The other workloads are held to deploy's rule: image digest and Running.
+- **Served code (c).** `code_tree.py` is sent on stdin into the agent container of each named
+  pod. It reports the working directory and `PYTHONPATH` its process starts with, then lists
+  `/app` and every entry under it as path, kind (`dir`, `file`, `link`, `other`),
+  owner-execute bit and the sha256 of its bytes: no times, no owners, nothing followed. The
+  agent starts as `python3 -m` in `/app` with `PYTHONPATH=/app/src`, so those two directories
+  come first on its import path; the bastion requires them, and compares the listing with
+  `/app` holding exactly the commit's git objects after the code layers' own file selection
+  (`scripts/gap/image_layers.py`, by the commit's `.dockerignore`), read with replace refs
+  ignored. One changed byte, one extra entry anywhere under `/app` (a package beside `src`,
+  bytecode), one missing entry or a changed execute bit fails with the counts and the first
+  three paths of each kind, escaped and cut; no file content is printed. Every replica must
+  pass. The ingest role runs as a Job, so no ingest pod exists at this point: its image is
+  covered by check a only, and the output says `ingest: image id only`. The reference is the
+  layer tool's model of the image, so a commit that tool refuses to model (an image path over
+  100 bytes or not plain ASCII, a link or submodule under `src/` or `scripts/`, a
+  `.dockerignore` form it does not read) fails this check as unreadable, never as equal.
+- **Pod template (c).** Helm's latest revision of release `mainframe-rag` must be `deployed`.
+  The live `rag-agent` Deployment's pod template is compared with that revision's recorded
+  manifest in these fields: for each container and init container (the same set of names) the
+  `image`, `command`, `args`, `workingDir`, `env` (names, values, and the references of
+  values taken from a Secret or ConfigMap, never such a value), `envFrom` and `volumeMounts`;
+  and the pod's `volumes`. A difference stops the run with the field's path, such as
+  `containers[agent].env[PYTHONPATH]` or `spec.volumes[extra]`; no value is printed. Only
+  what the API server adds is ignored, each only at the value it adds: `defaultMode: 420` on a
+  ConfigMap, Secret, projected or downward-API volume (the file mode when none is given),
+  `apiVersion: v1` in a `fieldRef` (the version when none is given) and `expirationSeconds:
+  3600` on a projected service-account token (the lifetime when none is given); and an empty
+  value (`""`, `false`, `[]`) equals an absent one, since the API server does not store it.
+  The list is `CLUSTER_ADDED` in `check_agent_rollout.py`.
+- **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
+  short, a Helm record that cannot be read and a smoke that skipped its search (nothing
+  ingested yet) each end the run non-zero.
+- **Output.** The last line is the verdict. On success it is `PROVED <commit> <release
+  identity> code=<tree hash>`, and the receipt lines to copy out stand above it: commit,
+  release identity and origin, the registry manifest digest of each role, the count of roles
+  bound, the agent pods, the code tree hash and file count, the Helm revision the pod template
+  equals, the seconds of each check, then `receipt: not checked: ...` and `receipt: left to a
+  person: ...`. They hold hashes, counts and durations only. The tree hash is the sha256 of
+  the lines `path<TAB>kind<TAB>exec<TAB>sha256<LF>` sorted by path, `app` included. On any
+  failure the last line is `NOT PROVED: stopped at <check>` on stderr, after that check's own
+  message, and an interrupted run ends the same way. `AIRGAP_DRYRUN=1` prints what would run,
+  reads nothing and proves nothing.
+- **Not checked**, and named in the receipt so that PROVED is not read for more than it says:
+  that Helm's record is this checkout's render of `airgap.env` (a release applied by hand with
+  another chart or setting is proved as applied); pod template fields other than those above
+  (security context, probes, resources, service account, labels); the content of the Secrets
+  and ConfigMaps the template names; changes an admission controller makes to a pod after the
+  template; the interpreter and the installed packages, which the image id of checks a and b
+  covers; and the pods of every other workload beyond image id and Running.
+- **Left to a person**, each with its command:
+
+  - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
+  - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
+  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - A saved chat: in the same browser session (no command).
+  - A rating: in the same browser session (no command).
+  - The eval session: the commands of [the site eval](eval.md#at-a-site).
+
+Evidence: `tests/test_airgap_prove_sh.py` runs the real listing program over a stand-in
+tree behind a stand-in client, registry and Helm, and the rollout and pod-template rules over
+workload listings and a recorded manifest written by hand. In a running pod and against a
+real API server, the checks are evidence only where a cluster lane or a site has run
+`prove.sh`.
+
 Production transfer additionally requires [the manual release gate](release-verification.md)
 and its [completed evidence record](release-record.md). The existing scripts
 do not enforce that record; their success banner is pipeline acceptance only.
@@ -689,6 +793,23 @@ checksums **after**.
   construction) — the ref line carries the requested pin, the digest line
   carries the bundled bytes that load re-verifies. Confusing the two is the
   classic digest-mismatch false alarm.
+- **One reader.** `scripts/airgap/release_facts.py` reads the two formats for every stage.
+  `MANIFEST.txt` holds `key: value` lines: a line ends at a newline, and a fact is a key that
+  occurs once. `SHA256SUMS` holds `<64 lowercase hex><two spaces><member name>` lines, each
+  member once. A control character (U+0000 to U+001F, U+007F to U+009F), U+2028 or U+2029 in a
+  MANIFEST line that is not blank, or anywhere in `SHA256SUMS`, refuses the file: another
+  reader of the same bytes would end a line or a field there, or drop the character.
+  Validate, load, deploy, ingest, the checkout guard and the release import ask the reader
+  through `release_fact` in `common.sh` (it needs `python3`; the import says so when the host
+  has none), and `scripts/gap/release.py` imports it; each prints its own fixed line, and a
+  reader failure is a refusal, never a second parser. Readers left: `bootstrap.sh`, which runs
+  before a checkout exists (`tests/test_airgap_release_facts.py` gives it and the reader the
+  same files and requires the same verdict); `task_check_manifest` in
+  `scripts/tools/task-artifact.sh`, which bootstrap and load source to compare the six
+  `task_*` lines with the approved pin and whose bytes are a dev kit key input;
+  `scripts/release_archive.py`, which runs on the connected side only, checks a whole signed
+  bundle before it stores or after it fetches one and hands no fact to a stage; and the
+  packed-bundle checks of `.github/workflows/e2e.yml`. `pack.sh` writes both files.
 - <a id="bundle-image-format"></a>**Image format.** Image members are
   `oci-archive` tars under the unchanged member names (`qdrant-image.tar`,
   `app-<role>-<SHA>.tar`, ...), and the signed MANIFEST declares
@@ -793,7 +914,7 @@ checksums **after**.
   archive's image config before any push. Deploy and ingest repeat the registry
   read-back and render by digest (see the image identity section below).
 - Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
-  deploy, ingest, validate and `retire_legacy.sh`, before any cluster or
+  deploy, ingest, validate, `prove.sh` and `retire_legacy.sh`, before any cluster or
   Qdrant contact). Outside dry-run the checkout must be a
   verified signed release (ADR-0009 §1): a packed MANIFEST must be
   reachable, and:
@@ -1683,14 +1804,27 @@ and CI tooling have different owners and pull credentials.
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
 | Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
 | Dev workspace RPM image (ADR-0009 §8) | `qdrant-pdf-rag-devkit-rpms:<RPM key>` | its reference by digest in `images/devkit-rpms-pin.txt` and in the `FROM` of `images/Containerfile.devkit`, both recorded in one pin PR after the factory pushes the image for that key; the key tag is set once, and main builds nothing while it exists | `.github/workflows/devkit-rpm-image.yml` from `images/Containerfile.devkit-rpms`, on the connected side only | the dev workspace image build; never transferred on its own, since the kit image contains its layers |
-| CI Qdrant service | `qdrant/qdrant@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner (`sim`, `gate-l1`) |
+| CI job services | `qdrant/qdrant@sha256:<images.txt digest>` and `openobserve/openobserve@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner: Qdrant for `sim`, `gate-l1`, `load` and `agent-probes`; OpenObserve for `agent-probes` |
 
-The CI Qdrant service is a different role from the runtime Qdrant image. `load.sh`
-pushes the single platform image from an OCI archive: its registry manifest digest
-is the platform digest, never the `images.txt` manifest-list pin (see above), so a
-digest reference to the pin only resolves for a copy made registry to registry. Prove it with `skopeo inspect` against the `images.txt`
-digest before relying on it; a repository shared by both roles must satisfy both
-forms. Registry-side tag immutability, retention and scanning remain Quay policy,
+The CI job services are a different role from the runtime Qdrant and OpenObserve
+images. `load.sh` pushes the single platform image of each from an OCI archive,
+by tag: its registry manifest digest is the platform digest, never the
+`images.txt` manifest-list pin (see above), so a digest reference to the pin
+only resolves for a copy made registry to registry. The load procedure does not
+put these digests in the registry; the CI services come from the mirror step.
+For each of the two images, before the first pipeline that names it (OpenObserve
+arrives with `agent-probes`) and whenever its pin changes: mirror the
+`images.txt` digest by a registry-to-registry copy that preserves it into the
+CI path (`CI_APPROVED_REGISTRY`), where the CI pull-only robot can read it and
+the runner's `allowed_services` covers it. Prove it with `skopeo inspect`
+against the `images.txt` digest before relying on it; a repository shared by
+both roles must satisfy both forms. `tests/test_ci_gitlab_parity.py` keeps
+every service reference equal to its `images.txt` pin in that form and refuses
+a tag. [ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1
+("Job services"), says when this step is due before an import is pushed and
+what fails without it; its step 2 is the order that proves the jobs before
+they gate.
+Registry-side tag immutability, retention and scanning remain Quay policy,
 not repository behavior.
 
 Release pipelines run from a protected tag: the tag pipeline runs the same jobs as
@@ -1733,7 +1867,8 @@ introduced after 17.0. `tests/test_ci_gitlab_parity.py` refuses
 | `workflow:auto_cancel:on_new_commit`, `workflow:rules:auto_cancel` | `.gitlab-ci.yml` | GA in 16.10 | `ci/yaml/index.md#workflowauto_cancelon_new_commit` |
 | `interruptible`, also on trigger jobs | every job, `lanes` | trigger jobs from 16.8 | `ci/yaml/index.md#interruptible` |
 | `default` (`image`, `interruptible`, `tags`), `extends`, `stages`, `variables`, `GIT_DEPTH` | `.gitlab-ci.yml` | documented, no later note | `ci/yaml/index.md#default` |
-| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias` | all jobs, `sim`, `gate-l1` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
+| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias`; two services in one job | all jobs, `sim`, `gate-l1`, `load`, `agent-probes` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
+| Job `variables` passed to the job's service containers; a variable value that references `CI_COMMIT_SHA` (no persisted variable) | `agent-probes` (OpenObserve settings; no `services:variables`, `command` or `entrypoint`) | documented, no later note | `ci/services/index.md#passing-cicd-variables-to-services`, `ci/variables/index.md#use-cicd-variables-in-other-variables` |
 | `parallel: N`, `needs`, `timeout`, `artifacts` (`paths`, `when`, `reports:junit`) | `test`, `lanes`, every job | documented, no later note | `ci/yaml/index.md#parallel`, `#timeout`, `#artifactsreportsjunit` |
 | `trigger:include:artifact`, `trigger:strategy: depend`, `trigger:forward:yaml_variables` | `lanes` | `forward` GA in 15.1 | `ci/yaml/index.md#triggerforward`, `ci/pipelines/downstream_pipelines.md` |
 | Draft detection by title (`Draft:`, `[Draft]`, `(Draft)`, any case) through `CI_MERGE_REQUEST_TITLE` | `workflow:rules` | documented, no later note | `user/project/merge_requests/drafts.md`; `lib/gitlab/regex/merge_requests.rb` (`merge_request_draft`), read by `MergeRequest#draft?` in `app/models/merge_request.rb` |
@@ -1772,14 +1907,39 @@ default per-leg data keys. The API key value never enters Helm values or `airgap
 GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
 lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
-in four shards, hazards, the sim tier and gate-l1 only (no e2e, load, deploy,
-multi-peer docker, GHCR, or PDFs/tokens/hostnames in file). Merge request and
+in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
+probes only (no e2e, deploy, multi-peer docker, browser, GHCR, or
+PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
+`agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
+GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
+at the `images.txt` digests in place of local Docker containers; the site
+registry paths are `qdrant/qdrant` and `openobserve/openobserve`, which the
+CI pull robot and the runner's `allowed_services` must cover
+([image roles](#quay-image-roles) has the mirror step). Job variables reach
+every container of a job pod: the Qdrant service receives the `ZO_*` settings,
+and the OpenObserve service every project or group variable the job gets.
+Each of the two jobs takes about two minutes on GitHub's hosted runners; their
+time on one CPU of the `gate` slot is not measured here: the branch pipeline
+of an import runs both on `wip`, and their durations from it are written in
+the release record
+([ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 2).
+`scripts/gitlab_lanes.py` is the one map from classifier lane to GitLab job:
+`eval_retrieval` is produced by `gate-l1`, as on GitHub, and `ha` and
+`packaging` are NOT RUN. Merge request and
 tag pipelines run every GitLab lane on the `gate` runner tag, a draft merge
 request (by its title) every lane on `wip`; branch pipelines
 run on `wip` and select lanes with the fail-closed classifier through a child
-pipeline; a newer commit cancels the older pipeline on the same ref, never a
-tag pipeline (ADR-0009 section 2). GitLab unit/sim
-reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`);
+pipeline (`agent-probes` also for the inputs GitHub's own selector names in
+`agent-probes.yml`, read from that file); a newer commit cancels the older
+pipeline on the same ref, never a tag pipeline (ADR-0009 section 2). GitLab
+unit, sim, load and probe
+reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`).
+`test`, `load` and `agent-probes` refuse an ambient `PYTEST_ADDOPTS` or
+`PYTEST_PLUGINS`, no job sets a pytest option as a variable, and no job
+retries. The `load` and `agent-probes` reports must also hold exactly the
+tests that an independent collection of the job's selection yields, and the
+probe report the named witnesses GitHub's acceptance requires of that lane
+(`LANE_WITNESSES` in `scripts/acceptance_evidence.py` owns the names);
 `tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
 live in `.github/workflows/e2e.yml`.
 
@@ -2035,6 +2195,9 @@ Implemented, as one chain bound to the signed MANIFEST:
 5. Dry-run and runs without a reachable packed MANIFEST (connected
    development) keep tag-only references and print a notice; they are not
    release-verified.
+6. `prove.sh` repeats steps 2 and 4 after the deploy, read-only, for every enabled
+   role and the ingest image, and refuses to run them without a packed MANIFEST
+   ([prove](#prove)).
 
 Not covered: signature/provenance of images beyond the signed MANIFEST, and any
 registry-side tag immutability (a platform control).
@@ -2066,6 +2229,13 @@ read-only caller corpus and three agent replicas. Qdrant chart IDs are explicitl
 null; OpenObserve uses project-assigned IDs and `Recreate` for its single local-mode writer.
 Agent and ingest image roots (source and baked BM25 snapshot included) are
 read-only; only `/tmp` and ingest's existing `/work` mount accept writes.
+The embedding runtime's usage telemetry is forced off: importing `mainframe_rag`
+sets `ORT_DISABLE_TELEMETRY=1` (`src/mainframe_rag/__init__.py`) before onnxruntime
+can load, whatever the environment says, so no agent, ingest or tool process writes
+its device id or usage-event queue and none is sent. That holds for every process
+that imports the package first (`python -m`, the console script, the scripts that
+import it); a package module started by its file path is not covered, and nothing
+in the repository starts one that way.
 Never repair admission with `anyuid`. Verify an old trace survives replacement.
 
 The agent's unauthenticated HTTP port is namespace-scoped by default through
@@ -2188,7 +2358,10 @@ in the trial records), and every pin import re-runs the ADR-0007 conditions
 (ADR-0008 item 2). The environment variable
 names, uvicorn TLS arguments, Functions API used by the Pipe installer and chat table layout
 used by the purge are those of the pinned v0.13.4 build (re-read for that pin; the tables the purge
-reads did not change from v0.12.3).
+reads did not change from v0.12.3). The `openwebui` container also sets `ORT_DISABLE_TELEMETRY=1`,
+unconditionally: it is onnxruntime's opt-out from usage telemetry, set because the image carries its
+own Python packages and whether its onnxruntime loads, and at which version, has not been inspected
+(the init container and the purge sidecar on that image run repository scripts that import neither).
 
 **Enabling it at a site (default).** A site that does nothing gets Open WebUI, so the deploy
 refuses until the site supplies every required input. Both layers refuse before any cluster change:
@@ -2673,7 +2846,7 @@ deploy are unchanged.
   through research mode alone, and the ledger's "in the answer" count is out of reach there.
 
 <a id="owui-tool-research"></a>
-**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
+**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read` and `manuals_search`
@@ -2682,15 +2855,56 @@ fail when the three differ). One chart block
 sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
 contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
 the Open WebUI pod, which makes the docs Pipe list one more entry, last:
-`mainframe_rag_docs.tool_research` "Rosetta – tool research". With neither key set no manifest,
-release value or script output changes.
+`mainframe_rag_docs.tool_research` "Rosetta – tool research". With the mode off no manifest,
+release value or script output changes, whatever the keys below hold.
+- **The mode's own secret.** The agent takes a tool-research request only with the mode's
+  secret and one audit tag, and that secret is not the z/OS read's: `TOOL_RESEARCH_PIPE_SECRET`
+  (chart `toolResearch.pipeSecret.secretName`) names an operator-created Secret with data key
+  `pipe-secret`, at least 32 of A-Z a-z 0-9 _ - with no newline, required whenever a tool is
+  listed. The agent pod reads it as `TOOL_RESEARCH_ENTRY_SECRET` while the mode is on, and the
+  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while the entry is listed. The docs
+  Pipe sends it in the header pair the z/OS read uses (`X-Zos-Pipe-Secret` beside the audit
+  tag), on this entry's calls only and in the read secret's place; the agent compares a
+  tool-research request with this secret alone, so the read's secret on such a request is
+  refused as a wrong one is (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). So `manuals_search` needs nothing of the z/OS read: no bridge,
+  no z/OS service user, `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads
+  on with every guard, and those guards and the tool list are all a read in the mode needs:
+  the mode's secret admits the request, and a z/OS read inside the turn asks for no second
+  secret.
+- **What stops a tool-research read.** Revoking the z/OS Pipe secret no longer stops a
+  tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
+  list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
+  ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
+  `dataset_read` is off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
+  `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
+  mode. Revoking the mode's own secret stops the whole entry, its searches included.
+- **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
+  key is the read's (`ZOS_READ_AUDIT_SECRET`), so a user has the same tag on both paths:
+  leave `TOOL_RESEARCH_AUDIT_SECRET` empty (naming the read's Secret and data key again is
+  accepted; any other is refused). With z/OS reads off and Open WebUI on,
+  `TOOL_RESEARCH_AUDIT_SECRET` (chart `toolResearch.auditKey.secretName`; data key
+  `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`) is required: printable ASCII from at
+  least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
+  `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
+  header.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  `dataset_read` without `ZOS_READ_ENABLED=true`; any other tool without it too, because the
-  agent answers a tool-research request only with the docs Pipe's secret and audit tag, which
-  are the z/OS read's, and accepts them only while its z/OS read switch is on (an entry listed
-  without them could never answer). The mode alone, with no tool, is still accepted without
-  z/OS reads and lists no entry. The z/OS tool's guards are the z/OS read's own, so
+  `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;
+  that Secret named as any z/OS read Secret or as the audit-key Secret; with z/OS reads on,
+  a `TOOL_RESEARCH_AUDIT_SECRET` that is not the read's; with z/OS reads off and Open WebUI
+  on, a tool without `TOOL_RESEARCH_AUDIT_SECRET`. Validate and deploy also read the Secrets
+  before any change: a missing or empty key, a `pipe-secret` value outside the shape
+  (`E_TOOL_RESEARCH_PIPE_SECRET`), and the value of the z/OS read's Pipe secret
+  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`) are refused; no value is shown. The two values are
+  compared on live runs with the mode on (`TOOL_RESEARCH_ENABLED=true`; not in a dry run), whenever both
+  `TOOL_RESEARCH_PIPE_SECRET` and `ZOS_READ_PIPE_SECRET` are set,
+  with z/OS reads on or off, because both travel in one header: two named Secrets that hold
+  one value are refused with reads off too, not only once reads are switched on. While
+  `ZOS_READ_PIPE_SECRET` is unset, or names a Secret that does not exist yet, there is no
+  value to compare, and the first run that has both values is the one that refuses an equal
+  pair. The mode alone, with
+  no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
+  z/OS read's own, so
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
   `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
@@ -2700,8 +2914,8 @@ release value or script output changes.
   registration. The mode alone, or a list with a tool the bridge does not register, is accepted
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
-- **Before turning it on.** z/OS reads are deployed and their probes pass
-  ([z/OS reads](#zos-read-deploy)); the manuals search needs them too (above). The agent
+- **Before turning it on.** For `dataset_read` only: z/OS reads are deployed and their probes
+  pass ([z/OS reads](#zos-read-deploy)). The manuals search needs none of that. The agent
   refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
   the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
   Validate, and deploy before any change, refuse a selection outside that bound with a fixed
@@ -2731,33 +2945,71 @@ release value or script output changes.
   cut. A search whose embed or Qdrant call fails or times out before that point still ends
   the turn with the fixed retrieval failure, as a failed first search does
   ([agent contract](agent.md#tool-directed-research)).
-- **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS` to
-  `dataset_read`, `manuals_search` or both, comma-separated
+- **Turning it on.** Create the entry's Secret, without the trailing newline that the
+  preflight refuses:
+  `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin`,
+  and set `TOOL_RESEARCH_PIPE_SECRET=tools-pipe`. With z/OS reads off, also create the
+  audit-tag key
+  (`openssl rand -hex 32 | oc -n <ns> create secret generic tools-audit --from-file=audit-key=/dev/stdin`)
+  and set `TOOL_RESEARCH_AUDIT_SECRET=tools-audit`. Set `TOOL_RESEARCH_ENABLED=true` and
+  `TOOL_RESEARCH_TOOLS` to `dataset_read`, `manuals_search` or both, comma-separated
   (`TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`), run `airgap:validate` (the summary
   gains a "Tool research" line with the tool list) and `airgap:deploy`.
+- **A deployment that already lists a tool.** It must add one thing: the mode's
+  Secret (the first command above) and `TOOL_RESEARCH_PIPE_SECRET`. Until then validate and
+  deploy stop before any change with "TOOL_RESEARCH_TOOLS lists a tool without
+  TOOL_RESEARCH_PIPE_SECRET: ... Create the Secret (key pipe-secret) and set it, or clear
+  TOOL_RESEARCH_TOOLS". The guards and the tag stay as they were; what stops a
+  tool-research read changes (above), and with `manuals_search` alone listed a
+  tool-research turn no longer makes the read the ordinary entry makes: it reads a dataset
+  only while `dataset_read` is listed. This rule is the build's, pending the maintainer's approval (ADR-0017 D4). During that deploy, between the agent's
+  rollout and the install of the new docs Pipe, the entry answers its fixed text ("Tool
+  research is not available in this deployment. Choose another Rosetta model and retry."):
+  the stored Pipe still sends the z/OS read's secret, which the agent now refuses on a
+  tool-research request. Every other entry is unaffected.
 - **Check after.** In this order:
   1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
      that does not start names the refused Setting in its log.
   2. Both sides carry the switch:
-     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode
-     and the tool list, and the same command on `deploy/rag-openwebui` shows
-     `RAG_TOOL_RESEARCH=true`.
+     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode,
+     the tool list and `TOOL_RESEARCH_ENTRY_SECRET` as a reference to the Secret (never its
+     value), and the same command on `deploy/rag-openwebui` shows `RAG_TOOL_RESEARCH=true`
+     and `RAG_TOOL_RESEARCH_ENTRY_SECRET` as the same reference.
   3. The agent's start-up log line `tool_research_catalogue` has `tools` equal to `listed`.
-     `tools=0` means the bridge's tool list could not be read when the agent started, or does
-     not register a listed tool; the mode stays refused until the agent restarts
-     (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp` is Ready).
+     With a z/OS tool listed, `tools=0` means the bridge's tool list could not be read when
+     the agent started, or does not register a listed tool; the mode stays refused until the
+     agent restarts (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp`
+     is Ready). With `manuals_search` alone no bridge is asked.
   4. Grant the entry. Open WebUI shows a model only with its own read grant: an admin grants
      `mainframe_rag_docs.tool_research` to the docs group, as for the depth entries
      ([answer depth](#owui-answer-depth)); no tools, no knowledge, `citations` on.
   5. A signed-in user picks the entry and asks about an allowlisted dataset. The answer starts
      with the agent's list of calls, and the final status carries the z/OS observation part.
+     With `manuals_search` alone, a question the first search answers only in part: the
+     answer starts with the list when the model asked for a follow-up search, and the agent
+     logs one `live_fetch` line per search with `source: manuals` and an `audit_tag`.
      The fixed text "Tool research is not available in this deployment" means the agent refused
-     the mode: repeat checks 1 to 3. The wording is pending maintainer approval.
+     the mode, or the Open WebUI pod has no usable entry secret or audit-tag key: repeat checks
+     1 to 3. The wording is pending maintainer approval.
+- **Rotating the entry's secret.** Both pods read it from their environment at start. Replace
+  the value (same shape, no newline; never the z/OS read's value):
+  `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`,
+  then `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui` and wait for both.
+  Between the two restarts the values differ: the entry returns the fixed "not available"
+  text after one call and makes no tool call; every other entry, and the ordinary z/OS read,
+  is untouched, because neither uses this secret. Run `airgap:validate` after replacing the
+  value: it refuses the z/OS read's value here. Rotating the z/OS read's Pipe secret
+  ([z/OS reads](#zos-read-deploy)) does not touch this entry: a tool-research turn does not
+  use that secret, so it keeps reading z/OS through that window (above).
+  Rotating the entry's audit-tag key (z/OS reads off) breaks the link to earlier tags; restart
+  `deploy/rag-openwebui` only.
 - **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
   `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The entry disappears and the agent refuses
   the field. A chat that names the entry falls back to `DEFAULT_MODELS` on opening, as for
   research mode above. The grant row stays unused. Turning z/OS reads off needs
-  `TOOL_RESEARCH_TOOLS` cleared first; validate refuses otherwise.
+  `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first, and, when `manuals_search` stays
+  listed, `TOOL_RESEARCH_AUDIT_SECRET` set; validate refuses otherwise. Naming the read's
+  former audit Secret and data key there keeps each user's tag; a new key starts new tags.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
@@ -2984,9 +3236,10 @@ a test IdP and the docs Pipe.
 ## Team tools: Splunk gateway (ADR-0015)
 
 The [Splunk gateway](team-tools.md#splunk-gateway) is a read-only team tool
-offered only through a Team model on the Open WebUI instance
+offered by default through its own Team model on the Open WebUI instance
 ([ADR-0010](adr/0010-team-tools-on-open-webui.md) TD1; the Docs models stay
-tool-free). It is **off by default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
+tool-free; [a default, not a lock](#team-models-both-gateways)). It is **off by
+default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
 (strict boolean, `teamTools.splunk.enabled`). With it off, none of the objects
 or settings below render, and every other object is byte-identical to a render
 without them.
@@ -3018,7 +3271,9 @@ without them.
   connection and a tool server (ADR-0010's amendments to ADR-0007 V2):
   - `ENABLE_OPENAI_API=true` with one LiteLLM connection, `models.reasoning.baseUrl`
     (`LLM_BASE_URL`, or `GATEWAY_BASE_URL`), limited to `LLM_MODEL_REASONING` with the
-    prefix `team`: the one model id `team.<LLM_MODEL_REASONING>`. A connection model
+    prefix `team`: the one model id `team.<LLM_MODEL_REASONING>`. With the GitLab
+    gateway on as well, each gateway has its own connection entry and model id instead
+    ([both gateways on](#team-models-both-gateways)). A connection model
     without a database row is visible to admins only (step 9). Its key is Open WebUI's
     own per-leg key, data key `openwebui-llm-api-key` in the Secret
     `GATEWAY_API_KEY_SECRET` (TD3), always: the shared key `GATEWAY_API_KEY_SECRET_KEY`
@@ -3072,6 +3327,13 @@ message that names keys and never values:
   an empty or null port or `teamTools.model.apiKeySecretKey` is refused too. The
   missing-inputs message also names the off switch. The gateway checks the rest of
   its configuration at start (exit 2, step 7).
+- Both layers, bearer mode only: a configuration that does not meet guard (b) as
+  enforced here (caller mode, below): an admin role that is not approved, or neither
+  form established. `airgap:validate`, `airgap:config check`, `map_values.py` and so
+  `airgap:deploy` refuse it before any cluster change
+  (`model_config.team_tools_config`); the chart repeats the refusal for a direct
+  `helm` render (`mainframe-rag.teamBearerGuard`). The message names the keys, never a
+  role or the group id.
 
 **Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`;
 the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
@@ -3079,8 +3341,53 @@ explicitly in `airgap.env` (step 7).
 - `bearer` (named exception B2, the pilot posture): Open WebUI presents one shared
   secret ([bearer mode](team-tools.md#service-bearer)). The gateway sees one caller,
   `service:openwebui`: its limits cover the whole instance, and per-person
-  attribution is only Open WebUI's chat history. Guard (a) is the NetworkPolicy
-  above. Guard (b) is an operator step the chart cannot check (step 9).
+  attribution is only Open WebUI's chat history. In this mode the gateway knows no
+  user, so the two guards of ADR-0014 D4, which ADR-0015 D7 applies to this gateway,
+  decide who reaches the Splunk token; validate, deploy and render enforce both.
+  - Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
+  - Guard (b): bearer mode is refused unless every admin role is an approved team role
+    and one of the guard's two forms holds. The rule is the
+    [GitLab gateway's](#gitlab-gateway-deploy); the approved list is this gateway's own.
+    - *Every admin role is a team role, in both forms.* Every value of
+      `OPENWEBUI_OIDC_ADMIN_ROLES` is listed in `SPLUNK_GATEWAY_APPROVED_ROLES`
+      (`teamTools.splunk.approvedRoles`; comma-separated, exact names). An Open WebUI
+      admin reaches a tool server and the Team model whatever is granted, so an admin
+      role held outside the team would search Splunk through the team's token.
+    - *First form: only team members sign in.* `TEAM_TOOLS_GROUP_ID` is empty, and
+      every value of `OPENWEBUI_OIDC_ALLOWED_ROLES` is listed in
+      `SPLUNK_GATEWAY_APPROVED_ROLES` as well. The tool server stays admin-only.
+    - *Second form: other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID`
+      (`teamTools.groupId`) is set, so the only grant on the tool-server entry is that
+      one group, never everyone; the sign-in roles may then be wider than the team and
+      need not be listed. A site satisfies it with steps 6 and 9: the id is the team
+      group's, and the Team model is granted to the same group only. This form is
+      weaker: Open WebUI is then the only control in front of Splunk, and an admin can
+      widen either grant. It is the pilot posture.
+
+    A site lists a role in `SPLUNK_GATEWAY_APPROVED_ROLES` after the E1 premise review
+    (ADR-0015's open site check 5) has confirmed that every holder is a team member who
+    can search the same indexes with their own account. A role approved for the GitLab
+    gateway (`GITLAB_GATEWAY_APPROVED_ROLES`) or for z/OS reads
+    (`ZOS_READ_APPROVED_ROLES`) does not count: each approval rests on another premise.
+    A site with both gateways writes its role names in both lists, because each list
+    attests a different premise.
+
+    Refused: bearer mode with an admin role that is not in
+    `SPLUNK_GATEWAY_APPROVED_ROLES` (an empty list approves nothing), whether or not
+    `TEAM_TOOLS_GROUP_ID` is set; and, with `TEAM_TOOLS_GROUP_ID` empty, a sign-in role
+    that is not in the list. What the refusal cannot see stays a site record: that the
+    listed roles are team roles, that the group id is the team group's and who is in
+    it, and the Team model's own grant, which is set in Open WebUI (step 9) and not
+    rendered. oidc mode and a gateway that is off are not subject to guard (b).
+
+    *A site that already runs this gateway in bearer mode* must add
+    `SPLUNK_GATEWAY_APPROVED_ROLES` to `airgap.env` before its next
+    `airgap:validate` or `airgap:deploy`: every `OPENWEBUI_OIDC_ADMIN_ROLES` value,
+    and every `OPENWEBUI_OIDC_ALLOWED_ROLES` value too when `TEAM_TOOLS_GROUP_ID` is
+    empty. Until then both refuse before any cluster change, with a message that names
+    the key; the running release is not touched. An admin role held outside the team
+    cannot be approved: narrow `OPENWEBUI_OIDC_ADMIN_ROLES` to team roles, or run the
+    gateway in oidc mode.
 - `oidc`: the gateway verifies each user's own token
   ([caller verification](team-tools.md#caller-verification)). It needs these
   identity inputs: single-audience gateway tokens (ADR-0010 TD6) through RFC 8693
@@ -3155,9 +3462,13 @@ is the site procedure for the service-account role.
 6. **Open WebUI group.** In Admin > Users > Groups, create the team group with the
    same name as the IdP group claim value, so that OAuth group sync fills it at each
    sign-in. Copy its id into `TEAM_TOOLS_GROUP_ID`: v0.13.4 matches grants by group
-   id, never by name. Empty leaves the tool server admin-only.
+   id, never by name. Empty leaves the tool server admin-only, which bearer mode
+   accepts only when every sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES`;
+   with the group set, bearer mode still needs every admin role there (guard (b), caller
+   mode above).
 7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`
-   (B2, the pilot; unset means `oidc`) or `oidc`, then run `sh scripts/tools/run-task.sh airgap:validate` and
+   (B2, the pilot; unset means `oidc`) or `oidc`; in bearer mode also set
+   `SPLUNK_GATEWAY_APPROVED_ROLES` (guard (b), caller mode above). Then run `sh scripts/tools/run-task.sh airgap:validate` and
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
    the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
@@ -3214,14 +3525,39 @@ is the site procedure for the service-account role.
    it stays at the site. Repeat steps 5, 7 and 8 until the probe passes.
 9. **Team model (admin UI).** Open WebUI cannot create a model from the environment
    or a file, so an admin does this once. In Admin > Settings > Models, edit the
-   connection model `team.<LLM_MODEL_REASONING>` itself, which stores an override row:
+   connection model `team.<LLM_MODEL_REASONING>` itself, which stores an override row
+   (with the GitLab gateway on as well the model is `team-splunk.<LLM_MODEL_REASONING>`:
+   [both gateways on](#team-models-both-gateways)):
    - name, for example "Team – Splunk", and a description;
-   - tools: Splunk (`server:mcp:splunk`);
+   - tools: Splunk (`server:mcp:splunk`) and no other tool server, because each tool
+     set has its own Team model (ADR-0010 TD1, ADR-0011 D4);
    - Advanced Params, Function Calling: Native (TD8);
+   - Features: Builtin Tools off (stored as `capabilities.builtin_tools: false`; the
+     labels are those of v0.13.4's English interface, a source reading);
    - access: the team group only.
 
    Do not build a separate custom model on top of it: that would need a read grant
    on the base model, which lets team users chat with the bare model id.
+
+   <a id="team-model-builtin-tools"></a>
+   Builtin Tools off removes Open WebUI's own tools from a Team model's browser turns.
+   With the switch on, which is Open WebUI's default, v0.13.4 adds its own tools to every
+   browser turn of a native-mode model (`utils/tools.py`, `get_builtin_tools`; a
+   source reading, and no lane runs a browser turn). With this chart's settings they
+   are: `search_chats` and `view_chat`, which read the titles, questions and answers
+   of the user's other chats, the other Team model's included (not the raw tool
+   output); `search_users` (names and e-mail addresses of this instance's users); the
+   knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
+   chat's own row; the calendar tools, which create, change and delete the user's Open
+   WebUI calendar events (the chart does not turn the calendar off); and, for an admin,
+   skill and automation tools. Turned off, the gateway's tools are unaffected (they come
+   from the chat's tool ids, not from this switch), and a Team model no longer knows the
+   current time unless the user gives it; Splunk time ranges are relative to now, so the
+   templates do not need it. A file attached to a Team chat no longer reaches the model
+   (read for files that are not images; only an admin can attach one: upload is off for
+   users). It is an admin step because no environment setting does it
+   for Team models only: `DEFAULT_MODEL_METADATA` applies to every model, the Docs
+   entries included, and a stored row's own value wins over it.
 
    Native function calling is the model's default, not a lock (accepted by the
    maintainer, 2026-11-25): in v0.13.4 a request's `params.function_calling` wins over
@@ -3253,17 +3589,23 @@ is the site procedure for the service-account role.
      a tool for the Pipe): what that chat does is a site check.
 
    Any other result means a grant is wrong: fix the group id (step 6) or the
-   model's access, and check again. The Kind `openwebui` lane runs the same checks
+   model's access, and check again. Then, signed in as an admin, whose `/api/models`
+   lists every model, check that the Team model's `info.meta.capabilities.builtin_tools`
+   is `false`. The Kind `openwebui` lane runs the same checks
    with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
-   ADR-0014 D4 guard (b) in bearer mode: either every value of
-   `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is a team role, or
-   the Team model and the tool-server entry are granted to the team group only
-   (`TEAM_TOOLS_GROUP_ID` and this step). The second is weaker, because an admin can
-   widen either grant; it is the pilot posture. Record which one holds.
+   The lane's checks never run at a site: there, these listings are the check.
+   Guard (b) in bearer mode (caller mode above): validate, deploy and the chart have
+   already refused an admin role that is not approved, and a configuration with
+   neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second form:
+   grant the Team model to that group only, never to everyone, and check the
+   tool-server entry as above. With the group empty, only approved team roles sign
+   in. Record which form holds.
 10. **Rollback.** Set `SPLUNK_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the gateway objects, and Open WebUI loses the connection and the tool
     server. The Team model row stays in the database but cannot answer (no
     connection); delete it in the admin UI if wanted. The Docs models are unaffected.
+    With the GitLab gateway still on, the model ids change as well
+    ([both gateways on](#team-models-both-gateways)).
 11. **Go-live checklist.** Before team members use it:
     - ADR-0010 go-live inputs 1 (identity, oidc mode only), 2 (Open WebUI's LiteLLM
       key and tool-call parsing), 3 as amended by ADR-0015 (steps 1 to 5 and 8), 5
@@ -3279,8 +3621,9 @@ is the site procedure for the service-account role.
 
 The [GitLab gateway](team-tools.md#gitlab-gateway) reads the site GitLab's REST v4 API
 with one read-only team token ([ADR-0014](adr/0014-gitlab-team-token-gateway.md) E4). It is
-offered the way the [Splunk gateway](#splunk-gateway-deploy) is: only through the Team
-model on Open WebUI, never the Docs models. It is **off by default**:
+offered the way the [Splunk gateway](#splunk-gateway-deploy) is: by default through its own
+Team model on Open WebUI, and no Docs model has a tool attached
+([a default, not a lock](#team-models-both-gateways)). It is **off by default**:
 `GITLAB_GATEWAY_ENABLED` in `airgap.env` (strict boolean, `teamTools.gitlab.enabled`).
 With it off, none of the objects or settings below render, and every other object is
 byte-identical to a render without them. Either gateway can be on alone, or both.
@@ -3302,19 +3645,70 @@ for this gateway:
   cluster DNS, `GITLAB_GATEWAY_EGRESS_CIDRS` on `GITLAB_GATEWAY_EGRESS_PORT` (default 443)
   and, in oidc mode, `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` on `GITLAB_GATEWAY_IDP_EGRESS_PORT`
   (default 443). No Vault egress (ADR-0014 D5).
-- Open WebUI side: the same single LiteLLM connection, key and settings as for Splunk
-  ([above](#splunk-gateway-deploy)), and one more `TOOL_SERVER_CONNECTIONS` entry,
+- Open WebUI side: the LiteLLM connection, model id `team.<LLM_MODEL_REASONING>`, key and
+  settings that the Splunk gateway has alone ([above](#splunk-gateway-deploy)), and this
+  gateway's `TOOL_SERVER_CONNECTIONS` entry,
   `http://rag-gitlab-gateway:8080/mcp`, id `gitlab` (tool id `server:mcp:gitlab`). In bearer
   mode its key is `$(MFR_GITLAB_GATEWAY_KEY)`, filled from the Secret by the kubelet; in
   oidc mode it is `system_oauth`. `NetworkPolicy/rag-openwebui` adds egress to the gateway
   pods on 8080.
 
-**Both gateways on.** Open WebUI keeps one LiteLLM connection and lists two tool servers,
-Splunk first. Both entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and both tools go
-on the one Team model (step 9). So ADR-0015 E1 (Splunk) and ADR-0014 E4 (GitLab) must
-hold for the same group: every member of it can read the Splunk indexes and the
-allowlisted GitLab projects with their own accounts. Each gateway's objects are those it
-renders alone.
+<a id="team-models-both-gateways"></a>
+**Both gateways on: one Team model per tool set.** Each tool set has its own Team model
+(ADR-0010 TD1), and step 9 attaches one tool server to each. ADR-0011 D4 gives the reason
+for separate models: tool output is untrusted. A new chat with a Team model then starts
+with that model's tools only, which is a default and not a lock (below).
+- *What renders.* Open WebUI lists two tool servers, Splunk first, and one connection
+  entry per gateway instead of the single one. Both entries go to the same LiteLLM
+  endpoint (`OPENAI_API_BASE_URLS` names it twice) with the same own key
+  `openwebui-llm-api-key`, each limited to `LLM_MODEL_REASONING`. v0.13.4 pairs keys with
+  URLs by position and gives a missing key the empty string, so the one Secret key is
+  repeated through the dependent variable `MFR_TEAM_MODEL_KEY`; a key that held `;`
+  would be split and LiteLLM would refuse it. The model ids are
+  `team-splunk.<LLM_MODEL_REASONING>` (the Splunk Team model) and
+  `team-gitlab.<LLM_MODEL_REASONING>` (the GitLab Team model);
+  `team.<LLM_MODEL_REASONING>` exists only while exactly one gateway is on. Each
+  gateway's objects are those it renders alone. *(The two entries are a source reading of
+  v0.13.4, `routers/openai.py`, pinned by the chart's tests; not yet exercised live.)*
+- *Grants.* Both tool-server entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and
+  step 9 grants each Team model to that same group only, so the two models have the same
+  users, and each of them holds both grants. ADR-0015 E1 (Splunk) and ADR-0014 E4
+  (GitLab) must therefore hold for the same group: every member of it can read the Splunk indexes and the allowlisted GitLab
+  projects with their own accounts. In bearer mode each gateway's guard (b) is its own
+  (the caller mode of each section).
+- *A default, not a lock (accepted by the maintainer, 2026-12-08).*
+  Two Team models separate the tool sets by default: a new chat with one Team model starts
+  with that model's tools only. The server enforces only the grant on each tool server, and
+  every team user holds both grants, so a team user can bring the two sets together. They
+  meet in one chat in at least four ways: the chat's tool menu (ticking the other tool server); both
+  Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
+  the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
+  one, in a chat whose history holds the other tool's output (the tools are swapped, the
+  stored output is replayed to the new model). Nothing refuses these, and text injected
+  through one tool's output can then steer the other tool set, within what its gateway
+  allows. This is accepted because both tool sets are read-only, bounded by their gateways,
+  and return only what that user may already read (ADR-0015 E1 and ADR-0014 E4, which the
+  site attests for the team group). A lock is to be revisited before any tool that writes.
+- *Why nothing refuses them.* In v0.13.4 the browser chooses a chat's tool ids, the server
+  takes them from the request and checks each tool server's grant, and tools are listed by
+  grant, not by model (`Chat.svelte`, `utils/middleware.py`; a source reading). The chart
+  does not set `USER_PERMISSIONS_CHAT_MULTIPLE_MODELS` (on by default), and the allow-list
+  proxy does not inspect request bodies. With Builtin Tools off
+  ([step 9](#team-model-builtin-tools)) a Team model does not, by default, read the user's
+  other chats itself. Tell team members to keep each tool set in its own chat, with one Team model;
+  that is advice, and nothing enforces it.
+- *Going from one gateway to two, or back.* The model ids change at that deploy, so
+  repeat step 9 for the new ids. With both gateways on, `airgap:deploy` prints one fixed
+  line that names the two ids and this section; it prints at every such deploy, because
+  deploy does not see model rows. A row stored under an id that is no longer a connection
+  model stays in the database and v0.13.4 does not list it (`utils/models.py` applies an
+  override row only to a connection model of the same id); it is applied again, tools and
+  grant as stored, when that id returns, so check it then. A chat stored under an old id
+  no longer finds its model: it opens on the user's default model (the pinned default is
+  a Docs entry) and keeps its stored tool output, which is replayed to whichever Team
+  model the user picks next (the fourth way above). A chat on the earlier single Team
+  model with both tool servers holds both tools' output. Tell team members to start new
+  chats.
 
 **Refused combinations.** As for Splunk, both layers refuse before any cluster change with
 fixed messages that name keys, never values:
@@ -3375,7 +3769,8 @@ validate, deploy and render enforce both:
 
   A site lists a role in `GITLAB_GATEWAY_APPROVED_ROLES` after the E4 premise review
   (step 1) has confirmed that every holder is a team member. A role approved for z/OS
-  reads (`ZOS_READ_APPROVED_ROLES`) does not count: that approval rests on another
+  reads (`ZOS_READ_APPROVED_ROLES`) or for the Splunk gateway
+  (`SPLUNK_GATEWAY_APPROVED_ROLES`) does not count: each approval rests on another
   premise.
 
   Refused: bearer mode with an admin role that is not in `GITLAB_GATEWAY_APPROVED_ROLES`
@@ -3468,24 +3863,44 @@ validate, deploy and render enforce both:
    Exit codes: 0 when no check failed (read every `inconclusive` line), 1 when one failed,
    2 on a configuration or target error, 3 on an unexpected error. Repeat steps 5, 7
    and 8 until the probe passes.
-9. **Team model (admin UI).** Edit the connection model `team.<LLM_MODEL_REASONING>` as in
-   Splunk's step 9 and add the tool GitLab (`server:mcp:gitlab`); with both gateways on,
-   the model's tools are `server:mcp:splunk` and `server:mcp:gitlab`. Verify who sees the
-   tool as there, with `server:mcp:gitlab` in place of (or beside) `server:mcp:splunk`.
+9. **Team model (admin UI).** One Team model per tool set
+   ([both gateways on](#team-models-both-gateways)); never attach both tool servers to
+   one model.
+   - *This gateway alone.* Edit the connection model `team.<LLM_MODEL_REASONING>` as in
+     Splunk's step 9, with the name "Team – GitLab" and the tool GitLab
+     (`server:mcp:gitlab`) and no other tool server.
+   - *Both gateways on.* Do Splunk's step 9 once for each connection model:
+     `team-splunk.<LLM_MODEL_REASONING>` is "Team – Splunk" with the tool Splunk
+     (`server:mcp:splunk`) only, and `team-gitlab.<LLM_MODEL_REASONING>` is
+     "Team – GitLab" with the tool GitLab (`server:mcp:gitlab`) only. Each has native
+     function calling, Builtin Tools off and access for the team group only.
+
+   Verify who sees the tools as in Splunk's step 9. The team user lists each Team model,
+   and its `info.meta.toolIds` is exactly that model's one tool server
+   (`["server:mcp:splunk"]` or `["server:mcp:gitlab"]`). The non-team user lists no
+   Team model and no tool server. Signed in as an admin, whose `/api/models` lists every
+   model, check that no entry lists both tool servers and that each Team model's
+   `info.meta.capabilities.builtin_tools` is `false`. At a site this look is the whole
+   check, and nothing refuses an admin who attaches both tool servers to one model. The
+   Kind `openwebui` lane's `team-model-one-tool-set` and `team-model-builtin-tools-off`
+   checks run in the lane only, on the lane's own one-gateway row: they fail a listing in
+   which any model carries more than one tool server, or a Team model has Builtin Tools on
+   ([team tools](openwebui-dev.md#team-tools-lane)).
    ADR-0014 D4 guard (b) in bearer mode (caller mode above): validate, deploy and the
    chart have already refused an admin role that is not approved, and a configuration
    with neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second
-   form: grant the Team model to that group only, never to everyone, and check both
+   form: grant each Team model to that group only, never to everyone, and check both
    tool-server entries as above. With the group empty, only approved team roles sign in.
    Record which form holds.
 10. **Rollback.** Set `GITLAB_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the four gateway objects and Open WebUI loses the GitLab tool server; the
-    Splunk gateway, when on, and the Docs models are unaffected. Remove the tool from the
-    Team model in the admin UI. With Splunk off too, Open WebUI also loses the LiteLLM
-    connection, as in Splunk's step 10.
+    Splunk gateway's objects, when on, and the Docs models are unaffected. With Splunk
+    still on, its Team model id returns to `team.<LLM_MODEL_REASONING>`: do Splunk's step 9
+    for that id ([both gateways on](#team-models-both-gateways)). With Splunk off too, Open
+    WebUI also loses the LiteLLM connection, as in Splunk's step 10.
 11. **Go-live checklist.** ADR-0014's open site checks 1 to 5 with the probe receipt;
     the E4 premise record (step 1); guard (b)'s form (step 9); and the Splunk procedure's
-    TD8 acceptance and go-live item 6, which the Team model shares.
+    TD8 acceptance and go-live item 6, which apply to each Team model.
 
 <a id="configuration-contract"></a>
 <a id="zos-read-deploy"></a>
@@ -3678,8 +4093,15 @@ environment at start, so a new value takes effect only after a restart:
    for both (`oc -n <ns> rollout status deploy/rag-agent` and
    `oc -n <ns> rollout status deploy/rag-openwebui`).
 
-Between the two restarts the values differ, so no read is planned: Docs
-answers continue as with reads off, and nothing is refused or logged. In that
+Run `airgap:validate` after replacing the value: with tool research on it refuses
+the [tool-research entry](#owui-tool-research)'s value here
+(`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`); the pods themselves start with one value
+in both.
+
+Between the two restarts the values differ, so no ordinary read is planned: Docs
+answers continue as with reads off, and nothing is refused or logged. The
+[tool-research entry](#owui-tool-research) does not use this secret: with
+`dataset_read` listed its turns read through the window. In that
 window a follow-up in a chat that already carries a z/OS observation also
 gets the reads-off answer, without the observation marker line; such a turn
 is still kept out of the feedback store while its history holds the marker,

@@ -305,6 +305,8 @@ Real PDFs → real ingest into a docker Qdrant (`images.txt` pin, or `QDRANT_SIM
 
 The sim composition plus a real uvicorn agent (`LLM_STREAM=true`) asserting **absolute** contracts under threaded load — zero errors, zero missing `Server-Timing`, per-stream SSE integrity (tokens → exactly one `final`, no `error`), citation parity stream/search/JSON, fixed error envelopes with no leaked internals, determinism after load, abort-storm survival (complete XOR aborted per stream, one `stream_truncated` alert per abort), and a TTFT floor under a paced mock. Never cross-environment comparisons. Fail-closed like sim (no skips; agent stdout goes to a file, never a pipe — an unread pipe wedges every request under load). This lane selects only `tests/test_load_tier.py`; it is the single owner of those nodes.
 
+A streaming chat turn (`/v1/chat`, `/v1/chat/completions`) is read by one reader in that file, which `tests/live_agent_probes.py` uses too. `: keepalive` lines and progress frames from the agent's closed vocabulary before the final chunk change no verdict. An error frame under HTTP 200 fails the test and names its code; any other line or frame fails it as malformed. A turn with no answer chunk within the request's own read timeout (the `timeout=` of each call: 30 s in the load tier; 30 s and 10 s in the probes) fails with a fixed line, whether its headers never come or its stream only sends keepalives: a keepalive resets the transport's timeout, so the reader counts the time itself. `tests/test_chat_stream_reader.py` proves this in the unit tier on streams recorded from two agents (`tests/fixtures/chat-streams-recorded.json`): one that fails before the answer with an HTTP status, and one whose streams carry keepalives, progress frames and an error frame under 200. Neither lane runs against the second agent here.
+
 <a id="evaluation"></a>
 ### Eval (`sh scripts/tools/run-task.sh eval:retrieval`)
 
@@ -652,7 +654,19 @@ path, so the proof holds with a worktree's own `.venv` and still reports a
 plugin that loads only from the checkout. It runs the sim tier against the mirrored Qdrant
 service. Every shard and sim reject skipped and xfailed tests
 through their JUnit report, and sim omits only `tests/test_qdrant_auth.py` and
-`tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. The
+`tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. Its
+`load` job runs `qa:load` against the same mirrored Qdrant service
+(`QDRANT_SIM_URL`), and its `agent-probes` job runs
+`tests/live_agent_probes.py` with a mirrored OpenObserve as a second service
+(`OPENOBSERVE_PROBE_URL`; the suite reads the service's root user from the
+`ZO_ROOT_USER_*` job variables and never falls back to Docker or skips). Both
+reject skipped and xfailed tests through their JUnit report, refuse an ambient
+`PYTEST_ADDOPTS` or `PYTEST_PLUGINS` as the unit lane does, and pass only when
+the report holds exactly the tests their selection collects:
+`check_junit_clean.py --selection` collects it in a fresh pytest that inherits
+neither variable. The probe gate also requires the named witnesses of
+GitHub's acceptance (`--witnesses=agent_probes`, the same
+`require_witnesses` in `scripts/acceptance_evidence.py`). The
 kit image has no dash, so the dash cases of the job-step shell proofs are
 collected only where dash exists and always on GitHub
 (`tests/helpers_posix_shells.py`). Merge

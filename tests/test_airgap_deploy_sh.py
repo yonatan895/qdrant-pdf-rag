@@ -125,6 +125,8 @@ case "$*" in
     printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
     printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
+  *'get secret tools-pipe '*"jsonpath={{.data['pipe-secret']}}"*)
+    printf '%s' "${{FAKE_ENTRY_SECRET_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['pipe-secret']}}"*)
     printf '%s' "${{FAKE_PIPE_SECRET_B64:-}}" ;;
   *'exec deploy/rag-openwebui '*)
@@ -682,6 +684,25 @@ def test_chart_identity_failure_then_fix_passes_on_next_run(tree):
     assert "verified against packed MANIFEST" in result.stdout
     assert str(_chart(tree).relative_to(tree[0])) in _helm_log(tree)
     assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize(("packed", "message"), [
+    (lambda right: right + " x", "does not match the packed MANIFEST chart_sha256"),
+    (lambda right: right + "\nchart_sha256: " + right, "has no chart_sha256"),
+], ids=["checksum-then-a-word", "named-twice"])
+def test_chart_identity_is_the_whole_value_of_a_fact_named_once(tree, packed, message):
+    """The packed chart checksum is read through the release reader: more text after the checksum
+    is part of the value, and a key named twice is no fact. The chart as packed deploys next."""
+    right = sha256_bytes(_chart(tree).read_bytes())
+    _manifest(tree, packed(right))
+    refused = _run(tree)
+    assert refused.returncode != 0 and message in refused.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _manifest(tree, right)
+    _write_pods(tree, _load_all(tree))
+    result = _run(tree)
+    assert result.returncode == 0, result.stderr
+    assert "verified against packed MANIFEST" in result.stdout
 
 
 def test_dry_run_with_manifest_is_noticed_not_verified(tree):
@@ -3555,6 +3576,8 @@ SPLUNK_OBJECTS = [
 
 
 def _splunk_env(tree, *, auth=None, **env):
+    """An enabled bearer-mode Splunk gateway with every sign-in and admin role approved (the
+    bearer-mode guard's first form; the fixture sets no team group)."""
     root = tree[0]
     config = root / "site-splunk-gateway.json"
     doc = {"gateway": "splunk", "backend": {
@@ -3570,7 +3593,8 @@ def _splunk_env(tree, *, auth=None, **env):
         "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_CA_FILE": str(ca),
         "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
         "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1",
-        "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER), **env,
+        "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER),
+        "SPLUNK_GATEWAY_APPROVED_ROLES": "staff,docs-admins", **env,
     }
     return tuple(selected.items())
 
@@ -3779,6 +3803,120 @@ def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree,
         assert f"pod {name}-0 container {container} runs {other}, expected {agent}" in r.stderr
 
 
+# The Splunk gateway's bearer-mode guard (ADR-0015 D7: the deployment guards of ADR-0014 D4 applied
+# to this gateway): the GitLab gateway's rule and message family, with this gateway's own list.
+_SPLUNK_GUARD_B = ("SPLUNK_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
+                   "listed in SPLUNK_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
+                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0015 D7, ADR-0014 D4 guard (b)); role names are not "
+                   "shown. Approve the roles after the premise review, or keep SPLUNK_GATEWAY_ENABLED=false")
+SPLUNK_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+# People outside the team sign in, and an admin role is not a team role.
+_SPLUNK_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_SPLUNK_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+_MUTATING_VERBS = ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
+                   "annotate", "label", "scale", "rollout", "set")
+
+
+def _assert_nothing_changed(tree):
+    log = _helm_log(tree).split()
+    for verb in _MUTATING_VERBS:
+        assert verb not in log, verb
+    for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml"):
+        assert not (tree[0] / "dist" / name).exists(), name
+
+
+@pytest.mark.parametrize("env", [
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    _SPLUNK_WIDER_SIGN_IN,
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": "staff"},
+    {"OPENWEBUI_OIDC_ALLOWED_ROLES": "staff,zq-contractors"},
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins"},
+], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-sign-in-role",
+        "approved-for-the-gitlab-gateway-only"])
+def test_splunk_bearer_mode_without_approved_roles_or_the_team_group_fails_before_any_mutation(tree, env):
+    """In bearer mode people outside the team must not reach the tool: refused before the release
+    changes, naming the key an operator adds and no role."""
+    r = _splunk_deploy(tree, **env)
+    assert r.returncode != 0
+    assert _SPLUNK_GUARD_B in r.stderr
+    for role in ("staff", "docs-admins", "zq-"):
+        assert role not in r.stderr
+    _assert_nothing_changed(tree)
+
+
+@pytest.mark.parametrize("env", [
+    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
+    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
+    {**_SPLUNK_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+     "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
+        "sign-in-role-approved-admin-role-not", "second-admin-role-not-approved",
+        "approved-for-the-gitlab-gateway-only"])
+def test_splunk_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
+        tree, env):
+    """With the team group set, an Open WebUI admin still reaches the tool without a grant:
+    refused before the release changes, showing no role and no group id."""
+    r = _splunk_deploy(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **env)
+    assert r.returncode != 0
+    assert _SPLUNK_GUARD_B in r.stderr
+    for shown in ("staff", "docs-admins", "zq-", SPLUNK_TEAM_GROUP, SPLUNK_TEAM_GROUP[:8]):
+        assert shown not in r.stderr
+    _assert_nothing_changed(tree)
+
+
+def test_a_splunk_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
+    """Lifecycle: after an accepted deploy, the refused one leaves the release and its files
+    alone, and the next ordinary deploy with the admin role approved upgrades again."""
+    chosen = {"TEAM_TOOLS_GROUP_ID": SPLUNK_TEAM_GROUP}
+    first = _splunk_deploy(tree, **chosen, **_SPLUNK_TEAM_ADMINS, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert first.returncode == 0, first.stderr
+    upgrades = _helm_log(tree).split().count("upgrade")
+    assert upgrades
+    files = {name: (tree[0] / "dist" / name).read_bytes()
+             for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml")}
+    refused = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert refused.returncode != 0 and _SPLUNK_GUARD_B in refused.stderr
+    assert _helm_log(tree).split().count("upgrade") == upgrades
+    for name, content in files.items():
+        assert (tree[0] / "dist" / name).read_bytes() == content, name
+    again = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-it-admins")
+    assert again.returncode == 0, again.stderr
+    assert _helm_log(tree).split().count("upgrade") > upgrades
+
+
+def test_splunk_bearer_mode_deploys_under_each_form_of_the_guard(tree):
+    """Second form: the team group is the only grant and every admin role is approved, whoever
+    signs in. First form: only approved team roles sign in, and without a group the tool server
+    stays admin-only."""
+    def tool_server_grants():
+        docs = [d for d in yaml.safe_load_all((tree[0] / "dist" / "agent-rendered.yaml").read_text()) if d]
+        (owui,) = [d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-openwebui")]
+        env = {e["name"]: e for c in owui["spec"]["template"]["spec"]["containers"] if c["name"] == "openwebui"
+               for e in c["env"]}
+        return {c["info"]["id"]: c["config"]["access_grants"]
+                for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
+
+    group = _splunk_deploy(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **_SPLUNK_TEAM_ADMINS,
+                           SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+    assert group.returncode == 0, group.stderr
+    assert tool_server_grants() == {"splunk": [
+        {"principal_type": "group", "principal_id": SPLUNK_TEAM_GROUP, "permission": "read"}]}
+    roles = _splunk_deploy(tree, SPLUNK_GATEWAY_APPROVED_ROLES="docs-admins,staff")
+    assert roles.returncode == 0, roles.stderr
+    assert tool_server_grants() == {"splunk": []}
+
+
+def test_splunk_oidc_mode_deploys_without_approved_roles_or_a_group(tree):
+    r = _splunk_deploy(tree, auth={"allowed_groups": ["splunk-users"]}, SPLUNK_GATEWAY_AUTH_MODE="oidc",
+                       SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="",
+                       SPLUNK_GATEWAY_APPROVED_ROLES="", **_SPLUNK_WIDER_SIGN_IN)
+    assert r.returncode == 0, r.stderr
+    assert "oidc mode" in r.stdout
+
+
 
 # ------------------------------------------- GitLab gateway (ADR-0014)
 
@@ -3796,7 +3934,9 @@ GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
 def _gitlab_env(tree, *, auth=None, splunk=False, **env):
     """An enabled bearer-mode GitLab gateway granted to the team group with the admin role
     approved (ADR-0014 D4 guard (b), second form; the fake cluster answers every bearer-secret
-    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too."""
+    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too. That gateway keeps
+    its own approved list: unless `env` sets it, the list holds every role the test signs in or
+    administers with, so the GitLab gateway's rule is the one that answers."""
     root = tree[0]
     config = root / "site-gitlab-gateway.json"
     doc = {"gateway": "gitlab", "backend": {
@@ -3817,6 +3957,11 @@ def _gitlab_env(tree, *, auth=None, splunk=False, **env):
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
         "GITLAB_GATEWAY_APPROVED_ROLES": "docs-admins", **env,
     })
+    if splunk and "SPLUNK_GATEWAY_APPROVED_ROLES" not in env:
+        in_use = [role for key, stock in (("OPENWEBUI_OIDC_ALLOWED_ROLES", "staff"),
+                                          ("OPENWEBUI_OIDC_ADMIN_ROLES", "docs-admins"))
+                  for role in env.get(key, stock).split(",") if role]
+        selected["SPLUNK_GATEWAY_APPROVED_ROLES"] = ",".join(dict.fromkeys(in_use))
     return tuple(selected.items())
 
 
@@ -3867,6 +4012,53 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     for name in ("deploy/rag-splunk-gateway", "deploy/rag-gitlab-gateway"):
         assert log.index(name) > log.index("upgrade"), name
     _assert_bearer_never_shown(tree, r)
+
+
+TEAM_MODELS_NOTICE = (
+    "==> Notice: both team gateways are on, so each tool set has its own Team model: "
+    "team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with "
+    "its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see "
+    "model rows, so this line prints every time")
+
+
+def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_one_fixed_line(tree):
+    """Deploy cannot see Open WebUI's model rows, so with both gateways on it names the admin step at
+    every deploy: one fixed line, before any cluster change, whose two ids are the chart's own."""
+    r = _gitlab_deploy(tree, splunk=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
+    assert [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line] == [TEAM_MODELS_NOTICE]
+    assert r.stdout.index("==> GitLab gateway on:") < r.stdout.index(TEAM_MODELS_NOTICE) < r.stdout.index(
+        "==> z/OS reads ")
+    # The ids are the rendered connection entries' prefixes over the reasoning model, nothing else.
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    value = re.search(r"- name: OPENAI_API_CONFIGS\n\s+value: (.+)\n", rendered)
+    assert value, "no OPENAI_API_CONFIGS in the render"
+    configs = json.loads(json.loads(value.group(1)))
+    assert sorted(c["prefix_id"] for c in configs.values()) == ["team-gitlab", "team-splunk"]
+    reasoning = dict(_gitlab_env(tree, splunk=True))["LLM_MODEL_REASONING"]
+    assert reasoning not in TEAM_MODELS_NOTICE
+    for config in configs.values():
+        assert config["model_ids"] == [reasoning]
+        assert f"{config['prefix_id']}.<LLM_MODEL_REASONING>" in TEAM_MODELS_NOTICE
+    assert re.findall(r"team[a-z-]*\.<[A-Z_]+>", TEAM_MODELS_NOTICE) == [
+        "team-splunk.<LLM_MODEL_REASONING>", "team-gitlab.<LLM_MODEL_REASONING>"]
+    # The next ordinary deploy prints it again: nothing records that the step was done.
+    again = _gitlab_deploy(tree, splunk=True)
+    assert again.returncode == 0, again.stderr
+    assert again.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
+
+
+@pytest.mark.parametrize("gateways", ["none", "splunk", "gitlab"])
+def test_one_team_gateway_or_none_prints_no_team_models_line(tree, gateways):
+    """With one gateway the Team model id is the single `team.<model>` as before, and the deploy's
+    output keeps its lines: the both-gateways line is for both gateways only."""
+    r = {"none": lambda: _owui_deploy(tree), "splunk": lambda: _splunk_deploy(tree),
+         "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
+    assert r.returncode == 0, r.stderr
+    assert "both team gateways" not in r.stdout + r.stderr
+    assert "team-splunk." not in r.stdout + r.stderr and "team-gitlab." not in r.stdout + r.stderr
+    assert not [line for line in r.stdout.splitlines() if line.startswith("==> Notice:") and "Team model" in line]
 
 
 def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
@@ -4056,6 +4248,7 @@ def test_disabling_the_gitlab_gateway_leaves_removal_to_the_release(tree):
 
 ZOS_TOKEN = "Zq7_-" * 8  # 40 characters of the allowed set
 ZOS_PIPE_SECRET = "Pq4-_" * 9  # 45 characters of the allowed set
+TOOLS_ENTRY_SECRET = "Te9_-" * 9  # the tool-research entry's own secret (Secret tools-pipe): another 45
 ZOS_OBJECTS = [
     ("apps/v1", "Deployment", "rag-mcp-ftp"),
     ("v1", "Service", "rag-mcp-ftp"),
@@ -4076,7 +4269,8 @@ def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
         "ZOS_READ_PIPE_SECRET": "zos-pipe",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
-        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), **env,
+        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
+        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), **env,
     }
     return _owui_deploy(tree, *selected.items(), *extra, pipe_text=pipe_text)
 
@@ -4091,11 +4285,16 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     lane's model lines from the workflow, `acceptance.sh operator site-env`, then
     `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
     passes every guard of z/OS reads and tool research at the chart's request deadline and
-    renders the bridge with the lane's member, both tools and research mode. The agent's
-    own start-up rules accept the environment the pod is given."""
+    renders the bridge with the lane's member, both tools and research mode, and gives the
+    agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
+    start-up rules accept the environment the pod is given."""
     from mainframe_rag.config import Settings
 
     root, _log = tree
+    # The cluster stand-in answers for tool research's Secret under the lane's name for it.
+    kubectl = root / "bin" / "kubectl"
+    assert "'get secret tools-pipe '" in kubectl.read_text()
+    kubectl.write_text(kubectl.read_text().replace("'get secret tools-pipe '", "'get secret rag-tools-pipe '"))
     text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns", "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
         "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci", "DENSE_DIM": "1024",
@@ -4111,6 +4310,7 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
         "OWUI_ROUTE_LIVE_FILE": _write_json(tree, "owui-route.json", _owui_route(host=site["OPENWEBUI_HOST"])),
         "OWUI_ADMIN_KEY_B64": b64(OWUI_ADMIN_KEY),
         "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
+        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET),
     }
     connected_checkout(env)
     r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
@@ -4124,6 +4324,14 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     assert agent["RESEARCH_MODE_ENABLED"] == "true" and agent["REQUEST_DEADLINE_S"] == "270"
     assert "LANEZOS.NOTES(OPSNOTE)" in rendered and "docs Pipe installed" in r.stdout
     _assert_token_never_shown(tree, r)
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # Each side holds both Pipe secrets, each from the lane's own Secret for it.
+    tools_ref = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
+    read_ref = {"secretKeyRef": {"name": "rag-zos-pipe", "key": "pipe-secret"}}
+    agent_refs = _deployment_secret_refs(tree, "rag-agent", "agent")
+    owui_refs = _deployment_secret_refs(tree, "rag-openwebui", "openwebui")
+    assert (agent_refs["TOOL_RESEARCH_ENTRY_SECRET"], agent_refs["ZOWE_MCP_PIPE_SECRET"]) == (tools_ref, read_ref)
+    assert (owui_refs["RAG_TOOL_RESEARCH_ENTRY_SECRET"], owui_refs["RAG_ZOS_PIPE_SECRET"]) == (tools_ref, read_ref)
     # The pod's environment through the agent's own Settings: every literal value as rendered,
     # a stand-in for each Secret reference. Both modes together start at the chart's deadline.
     given = {name.lower(): value if isinstance(value, str) else "S" * 44 for name, value in agent.items()}
@@ -4497,26 +4705,78 @@ def _deployment_env(tree, name, container):
     return {e["name"]: e.get("value") for e in next(c for c in containers if c["name"] == container)["env"]}
 
 
+# The mode with one tool listed, as an operator selects it: the entry has its own Secret.
+_TOOLS_ON = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+             "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}
+_TOOLS_PIPE_REF = {"secretKeyRef": {"name": "tools-pipe", "key": "pipe-secret"}}
+
+
+def _tools_alone_deploy(tree, *extra, **env):
+    """Open WebUI on, z/OS reads off and no z/OS key set, the manuals search listed."""
+    selected = {**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+                "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), **env}
+    return _owui_deploy(tree, *selected.items(), *extra)
+
+
+def _deployment_secret_refs(tree, name, container):
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    doc = next(d for d in yaml.safe_load_all(rendered)
+               if d and d["kind"] == "Deployment" and d["metadata"]["name"] == name)
+    containers = doc["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e["valueFrom"] for e in next(c for c in containers if c["name"] == container)["env"]
+            if "valueFrom" in e}
+
+
 def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
-    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false")):
+    """Off, the deploy renders and says what it did before the mode existed, also with the
+    entry's Secret references kept in airgap.env: no Secret of the entry is read."""
+    shown = []
+    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false"),
+              _zos_deploy(tree, TOOL_RESEARCH_PIPE_SECRET="tools-pipe", TOOL_RESEARCH_AUDIT_SECRET="tools-audit",
+                          TOOL_RESEARCH_AUDIT_SECRET_KEY="tag-key")):
         assert r.returncode == 0, r.stderr
         assert "ool research" not in r.stdout + r.stderr
-        assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-        assert "toolResearch" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+        rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+        values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+        assert "TOOL_RESEARCH" not in rendered and "toolResearch" not in values
+        assert "tools-pipe" not in _helm_log(tree) and "tools-audit" not in _helm_log(tree)
+        shown.append((r.stdout, r.stderr, rendered, values))
+    assert shown[0] == shown[1] == shown[2]
 
 
 def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tree):
     """One selection sets the agent's mode and tool list and the docs Pipe's entry switch;
     the next ordinary deploy without it renders neither."""
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    off = _zos_deploy(tree)
+    assert off.returncode == 0, off.stderr
+    logged = len(_helm_log(tree))
+    r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
-    assert "==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in r.stdout
+    (summary,) = [line for line in r.stdout.splitlines() if "Tool research" in line]
+    assert summary.startswith("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; ")
+    # With the read listed the deploy says what the reads-on deploy says, plus that one line.
+    assert (r.stdout.replace(summary + "\n", ""), r.stderr) == (off.stdout, off.stderr)
     agent = _deployment_env(tree, "rag-agent", "agent")
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
     values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
-    assert values["toolResearch"] == {"enabled": True, "tools": ["dataset_read"]}
+    assert values["toolResearch"] == {
+        "enabled": True, "tools": ["dataset_read"], "pipeSecret": {"secretName": "tools-pipe"}}
+    # The entry's own Secret: key and shape read before the release; both pods reference it,
+    # beside the read's own, and the audit-tag key stays the read's.
+    flat = _helm_log(tree)[logged:].replace("\n", " ")
+    assert 'get secret tools-pipe -o go-template={{if index .data "pipe-secret"}}' in flat
+    assert "get secret tools-pipe -o jsonpath={.data['pipe-secret']}" in flat
+    assert flat.index("get secret tools-pipe -o jsonpath") < flat.index("upgrade")
+    agent_refs = _deployment_secret_refs(tree, "rag-agent", "agent")
+    owui_refs = _deployment_secret_refs(tree, "rag-openwebui", "openwebui")
+    assert agent_refs["TOOL_RESEARCH_ENTRY_SECRET"] == owui_refs["RAG_TOOL_RESEARCH_ENTRY_SECRET"] == _TOOLS_PIPE_REF
+    assert agent_refs["ZOWE_MCP_PIPE_SECRET"] == owui_refs["RAG_ZOS_PIPE_SECRET"] == {
+        "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
+    assert owui_refs["RAG_ZOS_AUDIT_KEY"] == {"secretKeyRef": {"name": "zos-audit", "key": "audit-key"}}
+    assert "RAG_TOOL_RESEARCH_AUDIT_KEY" not in owui_refs
     _assert_token_never_shown(tree, r)
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
     off = _zos_deploy(tree)
     assert off.returncode == 0, off.stderr
     assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
@@ -4529,21 +4789,33 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     ({"TOOL_RESEARCH_TOOLS": "zq_write"},
      "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
     ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    # What an operator of the read-only selection must add: the refusal names the key and the Secret's data key.
+    ({"TOOL_RESEARCH_PIPE_SECRET": ""},
+     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
+      "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
+      "clear TOOL_RESEARCH_TOOLS")),
+    ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
+     ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
+      "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET")),
+    ({"TOOL_RESEARCH_AUDIT_SECRET": "tools-audit"},
+     ("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the same data key, while "
+      "ZOS_READ_ENABLED=true: a user has one audit tag on every audit line (ADR-0017 D4)")),
     ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-     ("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
-      "only with the docs Pipe's secret and audit tag")),
+     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false: the docs "
+      "Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call without its "
+      "key")),
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED must be true/false"),
     # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
     ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
 ])
 def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, message):
-    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r = _zos_deploy(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert message in r.stderr
     assert "upgrade" not in _helm_log(tree) and "zq_write" not in r.stderr
     # The next ordinary deploy after the refusal is accepted.
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
 
@@ -4555,7 +4827,7 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
     """The refusal says tool names are not shown. A value the mapper refuses, which may be a
     pasted secret, appears in no output of the deploy: the summary line that shows the tool
     list is printed only for a selection the mapper accepted."""
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS=raw)
+    r = _zos_deploy(tree, **{**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": raw})
     assert r.returncode != 0
     assert "tool names are not shown" in r.stderr
     shown = r.stdout + r.stderr + _helm_log(tree)
@@ -4564,7 +4836,7 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
     assert "Tool research" not in r.stdout
     assert "upgrade" not in _helm_log(tree)
     # An accepted selection is still summarised, tool list included.
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
     assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; the docs Pipe "
                           "lists its tool-research entry only with a listed tool that its source registers") == 1
@@ -4581,7 +4853,7 @@ def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_muta
     and its answer reserve fit strictly below the request deadline, whatever tools are listed.
     The deploy stops before the release, so no rollout waits for a pod that exits and no Open
     WebUI pod gets the entry switch while the serving agent refuses the mode."""
-    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r = _zos_deploy(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
             "its stage budget (20 s) plus its answer reserve (232 s) is strictly below the request deadline "
@@ -4591,7 +4863,7 @@ def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_muta
     assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
     _assert_token_never_shown(tree, r)
     # The next deploy inside the bound is accepted and both pods get the switch.
-    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="253")
+    r = _zos_deploy(tree, **_TOOLS_ON, REQUEST_DEADLINE_S="253")
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
     assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "253"
@@ -4606,7 +4878,7 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     """The manuals search is switched on with the two keys, alone or beside the read, at the
     chart's request deadline or one the operator sets below the route timeout: the agent gets
     the list and the deadline it starts with, and the Open WebUI pod gets the entry switch."""
-    env = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": tools}
+    env = {**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": tools}
     if deadline is not None:
         env["REQUEST_DEADLINE_S"] = deadline
     r = _zos_deploy(tree, **env)
@@ -4618,6 +4890,109 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
     assert agent["REQUEST_DEADLINE_S"] == (deadline or "270")
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy_takes_it_off(tree):
+    """ADR-0017 D4: the manuals search needs nothing of the z/OS read. With no z/OS key set the
+    deploy reads the entry's two Secrets before the release and no other, renders no bridge and
+    no z/OS variable, and gives both pods the entry's secret and the Pipe the entry's own
+    audit-tag key. The next ordinary deploy without the selection renders none of it."""
+    r = _tools_alone_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools manuals_search; ") == 1
+    flat = _helm_log(tree).replace("\n", " ")
+    assert 'get secret tools-pipe -o go-template={{if index .data "pipe-secret"}}' in flat
+    assert 'get secret tools-audit -o go-template={{if index .data "audit-key"}}' in flat
+    assert flat.index("get secret tools-pipe -o jsonpath={.data['pipe-secret']}") < flat.index("upgrade")
+    assert "zos-" not in flat and "bridge-token" not in flat and "ftp-user" not in flat
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "rag-mcp-ftp" not in rendered and "ZOWE_MCP" not in rendered
+    values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
+    assert "zosRead" not in values and values["toolResearch"] == {
+        "enabled": True, "tools": ["manuals_search"], "pipeSecret": {"secretName": "tools-pipe"},
+        "auditKey": {"secretName": "tools-audit", "key": "audit-key"}}
+    agent = _deployment_env(tree, "rag-agent", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "manuals_search")
+    assert _deployment_secret_refs(tree, "rag-agent", "agent")["TOOL_RESEARCH_ENTRY_SECRET"] == _TOOLS_PIPE_REF
+    owui = _deployment_env(tree, "rag-openwebui", "openwebui")
+    assert owui["RAG_TOOL_RESEARCH"] == "true" and not [name for name in owui if name.startswith("RAG_ZOS")]
+    refs = _deployment_secret_refs(tree, "rag-openwebui", "openwebui")
+    assert refs["RAG_TOOL_RESEARCH_ENTRY_SECRET"] == _TOOLS_PIPE_REF
+    assert refs["RAG_TOOL_RESEARCH_AUDIT_KEY"] == {"secretKeyRef": {"name": "tools-audit", "key": "audit-key"}}
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    off = _owui_deploy(tree)
+    assert off.returncode == 0, off.stderr
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "TOOL_RESEARCH" not in rendered and "ool research" not in off.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
+    ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
+    ({"FAKE_ENTRY_SECRET_B64": b64("short-entry-7731")},
+     ("E_TOOL_RESEARCH_PIPE_SECRET: Secret tools-pipe key pipe-secret must be at least 32 characters, each A-Z, "
+      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
+    ({"FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET + "\n")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({"FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET + " x")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({"FAKE_ENTRY_SECRET_B64": ""}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({"TOOL_RESEARCH_PIPE_SECRET": ""}, "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET"),
+    ({"TOOL_RESEARCH_AUDIT_SECRET": ""},
+     "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"},
+     "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+])
+def test_an_unusable_entry_secret_refuses_before_any_mutation_without_showing_it(tree, env, message):
+    """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret, and the
+    read stays refused without its own switch. The next deploy with the Secret in place runs."""
+    r = _tools_alone_deploy(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    shown = r.stdout + r.stderr + _helm_log(tree)
+    assert TOOLS_ENTRY_SECRET not in shown and "short-entry-7731" not in shown
+    r = _tools_alone_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+def test_one_value_in_both_pipe_secrets_refuses_before_any_mutation(tree):
+    """The entry's secret is never the z/OS read's: one value in both Secrets stops the deploy
+    before the release, and neither is shown."""
+    r = _zos_deploy(tree, **_TOOLS_ON, FAKE_ENTRY_SECRET_B64=b64(ZOS_PIPE_SECRET))
+    assert r.returncode != 0
+    assert ("E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret "
+            "zos-pipe key pipe-secret: the tool-research entry has a secret of its own, rotated apart from the "
+            "z/OS read's (ADR-0017 D4); neither value is shown") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_token_never_shown(tree, r)
+
+
+def test_one_value_in_both_pipe_secrets_refuses_with_zos_reads_off_then_on(tree):
+    """The two secrets travel in one header, so they are compared whenever both Secrets are
+    named: with z/OS reads off one value in both stops the deploy before the release; two
+    values deploy; and the deploy that switches reads on with one value is refused then."""
+    reused = "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret zos-pipe"
+    r = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # The read's Secret not named while reads are off: nothing to compare, the deploy runs.
+    r = _tools_alone_deploy(tree, FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
+    assert r.returncode == 0, r.stderr
+    upgrades = _helm_log(tree).count("upgrade")
+    assert upgrades
+    # Reads switched on with the entry's value in the read's Secret: refused, nothing released.
+    r = _zos_deploy(tree, **_TOOLS_ON, FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
+    assert r.returncode != 0
+    assert reused in r.stderr
+    assert _helm_log(tree).count("upgrade") == upgrades
+    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # Two values with reads off and the read's Secret named: deploys.
+    r = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", FAKE_PIPE_SECRET_B64=b64(ZOS_PIPE_SECRET))
+    assert r.returncode == 0, r.stderr
+    assert _helm_log(tree).count("upgrade") > upgrades
 
 
 def _two_site_tunables() -> tuple[dict[str, str], list[str], object]:

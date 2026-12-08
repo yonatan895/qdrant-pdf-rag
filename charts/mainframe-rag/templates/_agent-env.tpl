@@ -164,6 +164,16 @@
 - name: TOOL_RESEARCH_TOOLS
   value: {{ join "," . | quote }}
 {{- end }}
+{{- with (.Values.toolResearch.pipeSecret | default dict).secretName }}
+# A tool-research request is taken only when its X-Zos-Pipe-Secret header
+# equals this value (the mode's secret, which the docs Pipe's entry sends
+# there in the z/OS read's place); the z/OS read's secret is refused on it.
+- name: TOOL_RESEARCH_ENTRY_SECRET
+  valueFrom:
+    secretKeyRef:
+      key: pipe-secret
+      name: {{ . }}
+{{- end }}
 {{- end }}
 {{- if .Values.gateway.caConfigMapName }}
 - name: SSL_CERT_FILE

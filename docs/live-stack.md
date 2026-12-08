@@ -299,11 +299,17 @@ the run id and GHCR tags in the PR.
 running `tests/live_agent_probes.py`. With the approved dev
 wheelhouse, Task/Helm tools and those images already prepared, the local entry is
 `ALLOW_HASH_MODE=1 sh scripts/tools/run-task.sh qa:unit -- -m integration tests/live_agent_probes.py -v`.
+Where no Docker daemon exists (the offline GitLab `agent-probes` job), `QDRANT_SIM_URL` and
+`OPENOBSERVE_PROBE_URL` name already-running disposable services at the same pinned digests, and
+`ZO_ROOT_USER_EMAIL`/`ZO_ROOT_USER_PASSWORD` the OpenObserve root user it was started with.
 Verification uses `--pull=never`, original synthetic PDFs, actual agent HTTP and
 fresh OpenObserve traces. The model stand-in scripts grounded text and trap refusal;
 this proves application transport, citation labeling and cleanup, not semantic
 model quality. A waiting upstream must observe the actual downstream disconnect,
-and the next ordinary answer must succeed. The dedicated filename avoids adding
+and the next ordinary answer must succeed. Its streaming chat turns go through
+the load tier's reader ([load tier](testing.md#load-tier)), so keepalives and
+progress frames change no verdict and an error frame under HTTP 200 fails the
+probe. The dedicated filename avoids adding
 these service prerequisites to ordinary unit/simulation collection. Native
 acceptance validates the witness records named in `scripts/acceptance_evidence.py` in addition to normal provenance
 and failure/skip checks. Semantic evaluation still needs an approved venue.
