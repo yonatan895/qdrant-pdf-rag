@@ -1109,8 +1109,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
 
     # --- Scheduled site evaluation (default OFF) ---
-    # The five load values (start, window, ceiling, pause, rows) are as built and await the
-    # maintainer's decision.
+    # The load defaults (start 01:30, a 240-minute window, 600 calls, a 2 s pause, one call at a
+    # time, the stop after three failed calls in a row) are the maintainer's (2026-12-08), each a
+    # site key; the bounds, the 100 floor and the row count are as built and await his decision.
     OperatorKey(
         "SITE_EVAL_ENABLED", _SEC_SITE_EVAL, "bool", False,
         "Render the CronJob and the kept 1Gi claim rag-site-eval: each night the agent image measures "
@@ -1137,7 +1138,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,
-        "Seconds between two calls (0..60); never two calls in flight.",
+        "Seconds a call slot waits after each of its calls (0..60).",
         _EX_CHART, helm_path="siteEval.pauseSeconds", chart_env=("SITE_EVAL_PAUSE_S",),
         min_value=0, max_value=60,
     ),
@@ -1146,6 +1147,20 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Generated questions per comparison (48..400).",
         _EX_CHART, helm_path="siteEval.rows", chart_env=("SITE_EVAL_ROWS",),
         min_value=48, max_value=400,
+    ),
+    OperatorKey(
+        "SITE_EVAL_CONCURRENCY", _SEC_SITE_EVAL, "int", 1,
+        "Answers in flight at once (1..4), each followed by the pause and each counted against the "
+        "ceiling before it is asked; question generation stays one call at a time.",
+        _EX_CHART, helm_path="siteEval.concurrency", chart_env=("SITE_EVAL_CONCURRENCY",),
+        min_value=1, max_value=4,
+    ),
+    OperatorKey(
+        "SITE_EVAL_STOP_AFTER_FAILURES", _SEC_SITE_EVAL, "int", 3,
+        "Failed model calls in a row, generation and answers alike, that end the night as "
+        "endpoint_pressure (1..10).",
+        _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
+        min_value=1, max_value=10,
     ),
 
     # --- Prod agent extras ---

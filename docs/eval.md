@@ -1397,8 +1397,11 @@ the design below is as built and awaits his decision.
   with those switches applied, or the night fails as `config_mismatch` (as does a
   configuration that does not load). One derivation clears each switch and everything
   that depends on it (its tool list, endpoint and keys), so a site with any of them on
-  still runs. One call at a time, a pause after each, no retry; three failed calls in a
-  row end the night as `endpoint_pressure`, whether they are generator calls or answers.
+  still runs. At the defaults one call at a time, a pause after each, no retry; three
+  failed calls in a row end the night as `endpoint_pressure`, whether they are generator
+  calls or answers. `SITE_EVAL_CONCURRENCY` (answers only, 1..4) and
+  `SITE_EVAL_STOP_AFTER_FAILURES` (1..10) are site keys
+  ([deploy](deploy.md#scheduled-site-evaluation)).
 - **Questions** are generated through the functions of
   [7.1](#71-generated-gold-candidates) in small parts until the row count is reached.
   Each part is a new file with a manifest beside it; a part without a matching manifest

@@ -92,12 +92,25 @@
       batch. Every read is a recorded use, and
       after the registered number of uses the set is spent. Without a reviewed set no
       recommendation is labelled *confirmed*.
-  11. **Load** *(the defaults decided by the maintainer, 2026-12-08)*: one model call at a
-      time, a 2-second pause after each, 600 model calls a night, a 4-hour window from 01:30
-      on the cluster clock, and an end to the night after three failed calls in a row. He
-      decided each is a site key; as built, the start, window, ceiling and pause are keys,
-      and one call at a time and the three in a row are fixed in code (a key for them is a
-      registry change still to make). Question generation and asking pass the same gate: every call
+  11. **Load** *(the defaults decided by the maintainer, 2026-12-08, each a site key)*: one
+      model call at a time (`SITE_EVAL_CONCURRENCY=1`), a 2-second pause after each
+      (`SITE_EVAL_PAUSE_S`), 600 model calls a night (`SITE_EVAL_MAX_CALLS`), a 4-hour
+      window (`SITE_EVAL_WINDOW_MINUTES`) from 01:30 on the cluster clock
+      (`SITE_EVAL_START`), and an end to the night after three failed calls in a row
+      (`SITE_EVAL_STOP_AFTER_FAILURES=3`). *As built in this change; awaits the
+      maintainer's decision:* the bounds. `SITE_EVAL_CONCURRENCY` is 1..4 and applies to
+      answers only: above 1 the night asks a batch of at most that many answers, counts every
+      answer of the batch against the ceiling before it asks any, pauses in each answer's
+      slot after its call, and writes the units and counts their failures in row order, so up
+      to that number less one answers of the batch in which a stop falls were already made.
+      Four is the cap because the night shares the model and its gateway key with the serving
+      users. Question generation stays one call at a time at every value: its sample order,
+      de-duplication and stop at the wanted rows are sequential in the shared generator. A
+      value above the night's own agent's `REQUEST_MAX_CONCURRENT` (when that is set) does
+      not load: the agent would refuse the extra answers, and each refusal would count as a
+      failed call. `SITE_EVAL_STOP_AFTER_FAILURES` is 1..10: 1 ends the night at the first
+      failed call; above 10 a model that fails every call would be asked ten times, each a
+      full timeout and a pause, first. Question generation and asking pass the same gate: every call
       of either step is paused after, counted against the ceiling as an upper bound before
       it is made, and counted toward the three in a row, whatever step they fall in. No
       call is retried. Keys and ranges:

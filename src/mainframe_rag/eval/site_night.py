@@ -41,6 +41,7 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -74,7 +75,17 @@ PART_PASSAGES = 10
 SAMPLES_PER_ROW = 12
 REHEARSAL_PASSAGES = 20
 REHEARSAL_ROWS = 2
+# The defaults are the maintainer's (2026-12-08): one answer at a time, and the night ends
+# after three failed calls in a row. Both are site keys; the bounds are as built.
+# At most four answers in flight: the night shares the model and its gateway key with the
+# serving users, and a batch is counted against the ceiling before it is asked, so a larger
+# batch only adds calls made after a stop. Question generation stays one call at a time at
+# every value: its sample order, de-duplication and stop at the wanted rows are sequential.
+MAX_CONCURRENCY = 4
 PRESSURE_STOP = 3
+# 1 ends the night at the first failed call; above 10 a model that fails every call would be
+# asked ten times, each a full timeout plus the pause, before the night ends.
+MAX_STOP_AFTER_FAILURES = 10
 # After two comparisons in a row end too small, nights wait idle; after this many idle nights
 # the next night opens one probe comparison, which is closed too small again as soon as
 # PROBE_PASSAGES answered passages have kept no row (at most PROBE_PASSAGES x the passage
@@ -148,7 +159,7 @@ class ModelNotListed(Exception):
 
 
 class EndpointPressure(Exception):
-    """PRESSURE_STOP model calls in a row failed, in whatever step: the night ends. Its own
+    """The plan's number of model calls in a row failed, in whatever step: the night ends. Its own
     class, so neither the generator's per-passage catch nor a service-error catch takes it."""
 
 
@@ -159,20 +170,25 @@ class PlanError(Exception):
 @dataclass
 class CallGate:
     """The load envelope every model call of a night passes, generation and asking alike:
-    calls are made one at a time by the caller; after each one the pause, and the count of
-    failed calls in a row, which raises EndpointPressure at PRESSURE_STOP."""
+    after each call the pause, and the count of failed calls in a row, which raises
+    EndpointPressure at `stop`. A call made in a batch of answers pauses in its own slot and
+    is counted by the night in row order (count)."""
 
     pause_s: float
     sleep: Callable[[float], None]
+    stop: int = PRESSURE_STOP
     failed_in_row: int = 0
 
     def after(self, ok: bool) -> None:
         self.sleep(self.pause_s)
+        self.count(ok)
+
+    def count(self, ok: bool) -> None:
         if ok:
             self.failed_in_row = 0
             return
         self.failed_in_row += 1
-        if self.failed_in_row >= PRESSURE_STOP:
+        if self.failed_in_row >= self.stop:
             raise EndpointPressure
 
 
@@ -244,6 +260,8 @@ class Plan:
     pause_s: float = 2.0
     unit_calls: int = 3        # model calls one answer can make, at most
     passage_calls: int = 2     # model calls one sampled passage can make, at most
+    concurrency: int = 1       # answers in flight at once; generation is always one at a time
+    stop_after_failures: int = PRESSURE_STOP
 
     @property
     def passage_budget(self) -> int:
@@ -348,12 +366,15 @@ class Night:
     spent: int = 0
     anchor: float = 0.0
     errors: Counter[str] = field(default_factory=Counter)
+    # Runs one batch of answers, each call in its own slot, results in the batch's order. None:
+    # inline for one, a thread per slot above one. Tests inject a runner on the fake clock.
+    batch: Callable[[list[Callable[[], Any]]], list[Any]] | None = None
     gate: CallGate = field(init=False)
 
     def __post_init__(self) -> None:
         # One gate for the whole night: a failed generator call and a failed answer count
-        # toward the same three in a row.
-        self.gate = CallGate(self.plan.pause_s, self.sleep)
+        # toward the same failures in a row.
+        self.gate = CallGate(self.plan.pause_s, self.sleep, self.plan.stop_after_failures)
 
     @property
     def by_hand(self) -> bool:
@@ -706,31 +727,66 @@ class Night:
 
     def _ask_run(self, comparison: int, run: str, todo: Sequence[dict[str, Any]],
                  ident: Identity) -> str | None:
-        """One agent process asks every row of one run, one call at a time, each through the
-        night's gate. Returns the reason that ends the night, or None when the run's rows are
-        all on file."""
+        """One agent process asks every row of one run through the night's gate, in batches of
+        at most plan.concurrency answers: every answer of a batch is counted against the
+        ceiling before the batch is asked, each slot pauses after its call, and the units are
+        written and their failures counted in row order. Up to concurrency - 1 answers of the
+        batch in which the stop is reached have already been made. Returns the reason that
+        ends the night, or None when the run's rows are all on file."""
         agent = self.agents.start(run)
         if agent is None:
             return "agent_not_started"
         try:
             if tuple(agent.settings) != tuple(ident.settings):
                 return "config_mismatch"
-            for row in todo:
-                stop = self._stop(self.plan.unit_calls)
-                if stop:
+            rows = list(todo)
+            at = 0
+            while at < len(rows):
+                width, stop = 0, None
+                for k in range(min(self.plan.concurrency, len(rows) - at)):
+                    stop = self._stop(self.plan.unit_calls * (k + 1))
+                    if stop:
+                        break
+                    width = k + 1
+                if not width:
                     return stop
-                unit = self._unit(comparison, row, run, ident, agent.ask(row))
-                append_line(self.units_path, unit)
-                self.spent += unit["calls"]
-                if unit["error"] is not None:
-                    self.errors[unit["error"]] += 1
-                try:
-                    self.gate.after(unit["error"] is None)
-                except EndpointPressure:
-                    return "endpoint_pressure"
+                batch = rows[at:at + width]
+                at += width
+                answers = self._ask_batch(agent, batch)
+                for row, answer in zip(batch, answers, strict=True):
+                    unit = self._unit(comparison, row, run, ident, answer)
+                    append_line(self.units_path, unit)
+                    self.spent += unit["calls"]
+                    if unit["error"] is not None:
+                        self.errors[unit["error"]] += 1
+                    try:
+                        if self.plan.concurrency == 1:
+                            self.gate.after(unit["error"] is None)
+                        else:
+                            self.gate.count(unit["error"] is None)
+                    except EndpointPressure:
+                        return "endpoint_pressure"
         finally:
             agent.stop()
         return None
+
+    def _ask_batch(self, agent: AgentProcess, batch: list[dict[str, Any]]) -> list[Any]:
+        if self.plan.concurrency == 1:
+            return [agent.ask(row) for row in batch]      # the gate pauses after the record
+
+        def slot(row: dict[str, Any]) -> Callable[[], Any]:
+            def call() -> Any:
+                answer = agent.ask(row)
+                self.gate.sleep(self.gate.pause_s)        # this slot's pause after its call
+                return answer
+            return call
+
+        calls = [slot(row) for row in batch]
+        if self.batch is not None:
+            return self.batch(calls)
+        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            futures = [pool.submit(call) for call in calls]
+            return [f.result() for f in futures]
 
     def _unit(self, comparison: int, row: dict[str, Any], run: str, ident: Identity,
               answer: dict[str, Any]) -> dict[str, Any]:
@@ -1370,11 +1426,19 @@ def _bounded(env: dict[str, str], name: str, low: float, high: float, default: f
 
 def plan_from_env(env: dict[str, str], settings: Any) -> Plan:
     unit, passage = call_bounds(settings)
+    concurrency = int(_bounded(env, "SITE_EVAL_CONCURRENCY", 1, MAX_CONCURRENCY, 1))
+    admitted = int(getattr(settings, "request_max_concurrent", 0) or 0)
+    if admitted and concurrency > admitted:
+        # The night's own agent would refuse the extra answers, and a refusal counts as a
+        # failed call: a night that could only ever end as endpoint pressure.
+        raise PlanError
     return Plan(rows=int(_bounded(env, "SITE_EVAL_ROWS", 48, 400, 200)),
                 window_minutes=int(_bounded(env, "SITE_EVAL_WINDOW_MINUTES", 30, 720, 240)),
                 max_calls=int(_bounded(env, "SITE_EVAL_MAX_CALLS", MIN_CALLS, MAX_CALLS, 600)),
                 pause_s=_bounded(env, "SITE_EVAL_PAUSE_S", 0, 60, 2, integer=False),
-                unit_calls=unit, passage_calls=passage)
+                unit_calls=unit, passage_calls=passage, concurrency=concurrency,
+                stop_after_failures=int(_bounded(env, "SITE_EVAL_STOP_AFTER_FAILURES", 1,
+                                                 MAX_STOP_AFTER_FAILURES, PRESSURE_STOP)))
 
 
 def job_name(env: dict[str, str]) -> str:

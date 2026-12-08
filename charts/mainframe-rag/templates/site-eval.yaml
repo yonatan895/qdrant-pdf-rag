@@ -135,6 +135,10 @@ spec:
                   value: {{ .Values.siteEval.pauseSeconds | toString | quote }}
                 - name: SITE_EVAL_ROWS
                   value: {{ .Values.siteEval.rows | int64 | toString | quote }}
+                - name: SITE_EVAL_CONCURRENCY
+                  value: {{ .Values.siteEval.concurrency | int64 | toString | quote }}
+                - name: SITE_EVAL_STOP_AFTER_FAILURES
+                  value: {{ .Values.siteEval.stopAfterFailures | int64 | toString | quote }}
                 # A night is a Job; a Job the CronJob created is named after its
                 # scheduled minute, any other name was started by hand.
                 - name: SITE_EVAL_JOB

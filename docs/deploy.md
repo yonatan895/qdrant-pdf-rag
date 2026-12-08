@@ -4356,9 +4356,8 @@ on a schedule ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed). The
 maintainer decided on 2026-12-08 that the product may run scheduled evaluation at a site
 on its own and recommend key values there, and on the same day decided the load defaults
 below: one call at a time, a 2-second pause, 600 model calls a night, a 4-hour window from
-01:30 on the cluster clock, and the night ends after three failed calls in a row. He decided
-each is a site key; the start, window, ceiling and pause are the keys in the table, and one
-call at a time and the three in a row are fixed in code for now. The row count, the call ceiling's floor of 100, the commands and the records
+01:30 on the cluster clock, and the night ends after three failed calls in a row, each a
+site key in the table. Their bounds, the row count, the call ceiling's floor of 100, the commands and the records
 below are as built and await his decision. Six operator keys on the classic registry path
 (`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses a
 value outside its range with a fixed message that does not show the value. Chart values:
@@ -4372,6 +4371,8 @@ value outside its range with a fixed message that does not show the value. Chart
 | `SITE_EVAL_MAX_CALLS` | int 100..20000 | 600 | model calls per night (question generation and answers), over every pod of the night |
 | `SITE_EVAL_PAUSE_S` | number 0..60 | 2 | pause after every model call |
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
+| `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once; question generation stays one call at a time; above the night's agent's `REQUEST_MAX_CONCURRENT` (when set) the night does not load |
+| `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed model calls in a row, generation and answers alike, that end the night as `endpoint_pressure` |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
@@ -4389,8 +4390,9 @@ command below is the supported way to start a run. The deploy starts no run.
 **Credentials.** Of the agent environment's Secret references the pod keeps an
 allow-list only: `QDRANT_API_KEY` (the read-only key) and, when
 `GATEWAY_API_KEY_SECRET` is set, `LLM_API_KEY`, `EMBED_API_KEY` and `RERANK_API_KEY`.
-The feedback token, the z/OS bridge token and Pipe secret, the trace-export headers and
-any reference added to the agent's list later are not rendered into it. Plain values stay:
+The feedback token, the z/OS bridge token and Pipe secret, the tool-research entry secret,
+the trace-export headers and any reference added to the agent's list later are not rendered
+into it. Plain values stay:
 they are the serving settings the night compares.
 
 **Check (read-only).** `sh scripts/airgap/site_eval.sh status` prints the schedule, the
@@ -4408,10 +4410,16 @@ reason, or the cluster's reason for no pod. Rehearse again after a fix. It is th
 command that starts a run by hand; no command starts a full night by hand.
 
 <a id="site-eval-disposal"></a>
-**Load.** One model call at a time, the pause after each, no retry; three failed calls in
-a row end the night as `endpoint_pressure`. Question generation and answers pass the same
-gate: the pause follows every generator call too, and the three in a row count across
-generation, both runs and the boundary between them. The ceiling is counted before a call
+**Load.** At the defaults one model call at a time, the pause after each, no retry; three
+failed calls in a row (`SITE_EVAL_STOP_AFTER_FAILURES`) end the night as
+`endpoint_pressure`. Question generation and answers pass the same gate: the pause follows
+every generator call too, and the failures in a row count across generation, both runs and
+the boundary between them. With `SITE_EVAL_CONCURRENCY` above 1 the night asks answers in
+batches of at most that many: every answer of a batch is counted against the ceiling before
+any is asked, each answer's slot pauses after its call, and the units are written and their
+failures counted in row order, so up to that number less one answers of the batch in which
+a stop falls were already made, and a pod killed mid-batch loses the record of at most one
+batch. Generation stays one call at a time at every value. The ceiling is counted before a call
 is made, as an upper bound: an answer counts the selection call when selection is on, the
 streamed answer and its one permitted recovery request; a part of generated questions is
 debited at two generator calls per sampled passage (four with `LLM_STREAM`) before it is asked, and settled at the

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import itertools
 import json
 import os
 import shutil
@@ -189,10 +188,25 @@ PLAN = sn.Plan(rows=48, window_minutes=240, max_calls=5000, pause_s=1.0, unit_ca
 PART_S = sn.PART_PASSAGES * 2 * (6 + PLAN.pause_s)
 
 
+def sim_batch(world: World) -> Any:
+    """A batch of answers on the fake clock: every call of the batch arrives at the batch's
+    start, each in its own slot (its answer, then its pause), and the batch ends with its
+    slowest slot. Calls run one after another, so the fakes need no lock."""
+    def run_batch(calls: list[Any]) -> list[Any]:
+        start, ends, out = world.clock.t, [], []
+        for call in calls:
+            world.clock.t = start
+            out.append(call())
+            ends.append(world.clock.t)
+        world.clock.t = max(ends)
+        return out
+    return run_batch
+
+
 def night(root: Path, world: World, name: str, plan: sn.Plan = PLAN) -> sn.Night:
     return sn.Night(root=root, job=name, plan=plan, identity=FakeIdentity(world),
                     generator=FakeGenerator(world), agents=FakeAgents(world),
-                    now=world.clock.now, sleep=world.clock.sleep)
+                    now=world.clock.now, sleep=world.clock.sleep, batch=sim_batch(world))
 
 
 def run(root: Path, world: World, name: str, plan: sn.Plan = PLAN, late_s: float = 0.0) -> int:
@@ -288,14 +302,16 @@ def _closing(root: Path) -> list[dict[str, Any]]:
     return [{k: v for k, v in c.items() if k != "night"} for c in comparisons(root)]
 
 
+@pytest.mark.parametrize("width", [1, 2])
 def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
+    plan = sn.Plan(**{**PLAN.__dict__, "concurrency": width})
     seed_root = tmp_path / "seed"
     rehearsed(seed_root, World(), 0)
     clean = tmp_path / "clean"
     shutil.copytree(seed_root, clean)
     counter = _arm_kill(monkeypatch, at=10**9)
-    assert run(clean, World(), job(1)) == 0
+    assert run(clean, World(), job(1), plan) == 0
     writes = counter[0]
     expected = _closing(clean)
     assert writes > 40 and expected
@@ -306,10 +322,10 @@ def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
         world = World()
         _arm_kill(monkeypatch, at)
         with pytest.raises(Kill):
-            run(root, world, job(1))
+            run(root, world, job(1), plan)
         monkeypatch.undo()
         world.asks = 0
-        assert run(root, world, job(1)) == 0, at   # the replacement pod, same Job, same window
+        assert run(root, world, job(1), plan) == 0, at   # the replacement pod, same Job, same window
         assert _closing(root) == expected, at
         assert last(root)["reason"] == "complete", at
 
@@ -327,10 +343,13 @@ def test_a_lost_night_is_marked_interrupted_by_the_next(tmp_path: Path, monkeypa
     assert last(tmp_path)["night"] == job(2)
 
 
+@pytest.mark.parametrize("width", [1, 2])
 def test_model_calls_of_one_night_over_every_pod_stay_within_the_ceiling_plus_one_unit(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
+    """A killed pod loses the record of at most the batch it was asking: one unit per answer
+    in flight."""
     plan = sn.Plan(rows=48, window_minutes=720, max_calls=400, pause_s=0, unit_calls=3,
-                   passage_calls=2)
+                   passage_calls=2, concurrency=width)
     seed_root = tmp_path / "seed"
     world = World()
     rehearsed(seed_root, world)
@@ -344,7 +363,7 @@ def test_model_calls_of_one_night_over_every_pod_stay_within_the_ceiling_plus_on
         monkeypatch.undo()
         run(root, world, job(1), plan)
         assert last(root)["reason"] == "call_ceiling"
-        assert world.real_calls <= plan.max_calls + plan.unit_calls, at
+        assert world.real_calls <= plan.max_calls + width * plan.unit_calls, at
 
 
 def _arm_kill_mode(monkeypatch: pytest.MonkeyPatch, at: int, mode: str) -> list[int]:
@@ -657,6 +676,103 @@ def test_three_failed_calls_in_a_row_end_the_night_across_the_two_runs(tmp_path:
     assert not comparisons(tmp_path)    # the comparison stays open
 
 
+@pytest.mark.parametrize("stop", [1, 3, 5])
+def test_failed_answers_in_a_row_end_the_night_at_the_key_two_at_a_time(tmp_path: Path, stop: int) -> None:
+    """Two answers at a time: failures are counted in row order, so the night ends at the
+    key's count; at most the one other answer of the last batch was already made."""
+    plan = sn.Plan(**{**PLAN.__dict__, "concurrency": 2, "stop_after_failures": stop})
+    world = World()
+    rehearsed(tmp_path, world)
+    first = 11
+    world.asks, world.error_asks = 0, set(range(first, first + 20))
+    assert run(tmp_path, world, job(1), plan) == 0
+    record = last(tmp_path)
+    assert (record["reason"], record["errors"]) == ("endpoint_pressure", {"upstream_error": stop})
+    assert first + stop - 1 <= world.asks <= first + stop       # the stop's own batch, no more
+    units = sn.read_lines(tmp_path / "nights" / job(1) / "units.jsonl")[0]
+    assert len(units) == first - 1 + stop                       # written in row order up to the stop
+
+
+def test_two_answers_at_a_time_on_real_threads_close_the_comparison_as_one_at_a_time(
+        tmp_path: Path) -> None:
+    """Real threads at two: never more than two answers in flight, both slots used, and the
+    comparison closes with the same numbers as the same nights one at a time."""
+    import threading
+    import time as real_time
+
+    class Threaded(FakeAgents):
+        def __init__(self, world: World) -> None:
+            super().__init__(world)
+            self.lock = threading.Lock()
+            self.busy = 0
+            self.most = 0
+
+        def start(self, run: str) -> FakeAgent | None:
+            agent = super().start(run)
+            if agent is not None:
+                inner = agent.ask
+
+                def ask(row: dict[str, Any]) -> dict[str, Any]:
+                    with self.lock:
+                        self.busy += 1
+                        self.most = max(self.most, self.busy)
+                    real_time.sleep(0.01)
+                    with self.lock:
+                        self.busy -= 1
+                        return inner(row)
+
+                agent.ask = ask  # type: ignore[method-assign]
+            return agent
+
+    closings = {}
+    for width in (1, 2):
+        root = tmp_path / f"w{width}"
+        world = World()
+        plan = sn.Plan(**{**PLAN.__dict__, "concurrency": width, "pause_s": 0.0})
+        agents = Threaded(world)
+        for day in range(3):
+            world.clock.at_job(job(day))
+            sn.Night(root=root, job=job(day), plan=plan, identity=FakeIdentity(world),
+                     generator=FakeGenerator(world), agents=agents, now=world.clock.now,
+                     sleep=world.clock.sleep).run()
+            if comparisons(root):
+                break
+        assert agents.most == width
+        _one_terminal_per_night_and_no_duplicate_unit(root)
+        closings[width] = [{k: v for k, v in c.items() if k not in ("night", "at")}
+                           for c in comparisons(root)]
+    assert closings[1] and closings[1] == closings[2]
+
+
+@pytest.mark.parametrize("raw", [{"SITE_EVAL_CONCURRENCY": "0"}, {"SITE_EVAL_CONCURRENCY": "5"},
+                                 {"SITE_EVAL_CONCURRENCY": "2.0"}, {"SITE_EVAL_STOP_AFTER_FAILURES": "0"},
+                                 {"SITE_EVAL_STOP_AFTER_FAILURES": "11"}])
+def test_the_two_load_keys_are_bounded(raw: dict[str, str]) -> None:
+    from types import SimpleNamespace
+
+    plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True, request_max_concurrent=0)
+    with pytest.raises(sn.PlanError):
+        sn.plan_from_env(raw, plain)
+    assert sn.plan_from_env({}, plain) == sn.Plan()
+    got = sn.plan_from_env({"SITE_EVAL_CONCURRENCY": "4", "SITE_EVAL_STOP_AFTER_FAILURES": "10"}, plain)
+    assert (got.concurrency, got.stop_after_failures) == (4, 10)
+
+
+def test_more_answers_in_flight_than_the_agent_admits_is_refused() -> None:
+    """The night's own agent would refuse an answer beyond REQUEST_MAX_CONCURRENT, and a
+    refusal counts as a failed call: such a plan does not load (0 admits any number)."""
+    from types import SimpleNamespace
+
+    def settings(admitted: int) -> Any:
+        return SimpleNamespace(llm_stream=False, answer_select_enabled=True,
+                               request_max_concurrent=admitted)
+
+    with pytest.raises(sn.PlanError):
+        sn.plan_from_env({"SITE_EVAL_CONCURRENCY": "3"}, settings(2))
+    assert sn.plan_from_env({"SITE_EVAL_CONCURRENCY": "2"}, settings(2)).concurrency == 2
+    assert sn.plan_from_env({"SITE_EVAL_CONCURRENCY": "4"}, settings(0)).concurrency == 4
+
+
 def test_the_receipt_and_the_page_tell_ran_failed_skipped_and_idle_apart(tmp_path: Path) -> None:
     world = World()
     rehearsed(tmp_path, world)
@@ -948,6 +1064,8 @@ def test_the_switch_families_name_settings_and_the_start_up_line_is_read_back() 
     {"REQUEST_MAX_BODY_BYTES": "200", "REQUEST_BODY_BUDGET_BYTES": "100"},   # Settings refuses
     {"SITE_EVAL_MAX_CALLS": "99"}, {"SITE_EVAL_MAX_CALLS": "0"}, {"SITE_EVAL_ROWS": "1e2"},
     {"SITE_EVAL_WINDOW_MINUTES": "240.5"}, {"SITE_EVAL_PAUSE_S": "x"}, {"SITE_EVAL_PAUSE_S": "61"},
+    {"SITE_EVAL_CONCURRENCY": "7"}, {"SITE_EVAL_STOP_AFTER_FAILURES": "13"},
+    {"SITE_EVAL_CONCURRENCY": "3", "REQUEST_MAX_CONCURRENT": "2"},        # more than its agent admits
 ])
 def test_a_configuration_that_does_not_load_ends_the_night_with_a_record_and_a_receipt(
         tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: dict[str, str]) -> None:
@@ -1084,32 +1202,53 @@ def _real_generator_nights(root: Path, world: World, model: ArrivalModel, days: 
                         generator=sn.SiteGenerator(_gen_settings(), per_call=1, client=client,
                                                    model=model),
                         agents=TimedAgents(world, answers), now=world.clock.now,
-                        sleep=world.clock.sleep).run()
+                        sleep=world.clock.sleep, batch=sim_batch(world)).run()
         calls = sorted(model.log[start_gen:] + answers)
         out.append({"code": code, "record": last(root), "calls": calls,
                     "real": len(model.log) - start_gen + world.real_calls - start_real})
     return out
 
 
+def _in_flight(calls: list[tuple[float, float, bool]], pause_s: float) -> list[int]:
+    """At each call's arrival: the other calls still running or within their pause."""
+    return [sum(1 for j, (other, seconds, _) in enumerate(calls)
+                if j != i and other <= arrival < other + seconds + pause_s - 1e-9)
+            for i, (arrival, _, _) in enumerate(calls)]
+
+
 def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
     calls = night["calls"]
-    for (arrival, seconds, _), (following, _, _) in itertools.pairwise(calls):
-        assert following >= arrival + seconds + plan.pause_s - 1e-9      # one at a time, the pause
+    # Never more than plan.concurrency slots busy, and a slot's pause follows each of its calls
+    # (at one: one at a time, the pause after every call).
+    assert max(_in_flight(calls, plan.pause_s), default=0) < plan.concurrency
     assert night["real"] <= plan.max_calls                                # counted before it is made
     assert night["record"]["calls"] <= plan.max_calls
     in_row = 0
     for _, _, failed in calls:
         in_row = in_row + 1 if failed else 0
-        assert in_row <= sn.PRESSURE_STOP
+        # The stop is counted in row order; the rest of the batch it fell in was already made.
+        assert in_row <= plan.stop_after_failures + plan.concurrency - 1
 
 
+ENVELOPE_PLANS = {
+    "defaults": sn.Plan(),
+    "two at a time": sn.Plan(concurrency=2),
+    "two at a time, stop after one": sn.Plan(concurrency=2, stop_after_failures=1),
+    "stop after five": sn.Plan(stop_after_failures=5),
+}
+
+
+@pytest.mark.parametrize("plan_name", list(ENVELOPE_PLANS))
 @pytest.mark.parametrize("fails", ["a third", "two thirds"])
-def test_generation_obeys_the_load_envelope_at_the_defaults(tmp_path: Path, fails: str) -> None:
-    """At the default plan, the real generator under a model that fails a third (every third
-    call) or two thirds (two of every three) of its calls: one call at a time, the pause after
-    every call, the night within its ceiling, failed calls never counted toward a comparison
-    being too small, and the same comparison completes once the model is healthy."""
-    plan = sn.Plan()
+def test_generation_obeys_the_load_envelope_at_the_defaults(
+        tmp_path: Path, fails: str, plan_name: str) -> None:
+    """The real generator under a model that fails a third (every third call) or two thirds
+    (two of every three) of its calls, at the default plan and at other values of the two load
+    keys: never more answers in flight than the key allows and the pause after every call in
+    its slot (generation always one at a time), the night within its ceiling, failed calls
+    never counted toward a comparison being too small, and the same comparison completes once
+    the model is healthy."""
+    plan = ENVELOPE_PLANS[plan_name]
     world = World()
     state = {"failing": False}
 
@@ -1131,30 +1270,36 @@ def test_generation_obeys_the_load_envelope_at_the_defaults(tmp_path: Path, fail
     if fails == "two thirds":   # every passage has a failed call: nothing is answered
         assert all(n["record"].get("answered") == 0 for n in degraded)
     state["failing"] = False
-    healthy = _real_generator_nights(tmp_path, world, model, range(5, 12), plan)
+    healthy = _real_generator_nights(tmp_path, world, model, range(5, 14), plan)
     for night in healthy:
         _assert_envelope(night, plan)
     assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
     assert any(n["record"]["reason"] == "complete" for n in degraded + healthy)
+    generated = [c for n in degraded + healthy for c in n["calls"] if c[1] == ArrivalModel.GEN_CALL_S]
+    assert max(_in_flight(generated, plan.pause_s)) == 0           # generation: one at a time
+    busy = max(_in_flight([c for n in degraded + healthy for c in n["calls"]], plan.pause_s))
+    assert busy == plan.concurrency - 1                             # the key's width is used
 
 
+@pytest.mark.parametrize("stop", [sn.PRESSURE_STOP, 1, 5])
 def test_three_failed_generator_calls_in_a_row_end_the_night_and_leave_the_comparison_open(
-        tmp_path: Path) -> None:
-    plan = sn.Plan()
+        tmp_path: Path, stop: int) -> None:
+    """The default three, and the key's other values: the night ends at exactly that many."""
+    plan = sn.Plan(stop_after_failures=stop)
     world = World()
     state = {"from": 10**9}
-    model = ArrivalModel(world, lambda n: state["from"] <= n < state["from"] + sn.PRESSURE_STOP)
+    model = ArrivalModel(world, lambda n: state["from"] <= n < state["from"] + stop)
     _real_generator_nights(tmp_path, world, model, range(1), plan)
     state["from"] = model.n + 25
     [night] = _real_generator_nights(tmp_path, world, model, range(1, 2), plan)
     _assert_envelope(night, plan)
     assert (night["code"], night["record"]["state"], night["record"]["reason"]) == (
         0, "ran", "endpoint_pressure")
-    assert model.n == state["from"] + sn.PRESSURE_STOP - 1       # no call after the third
-    assert night["record"]["errors"] == {"model_error": sn.PRESSURE_STOP}
+    assert model.n == state["from"] + stop - 1                   # no call after the last
+    assert night["record"]["errors"] == {"model_error": stop}
     assert not comparisons(tmp_path)
     settled = [r for r in sn.read_lines(tmp_path / sn.LEDGER)[0] if r.get("kind") == "settled"]
-    assert settled and settled[-1]["calls"] >= sn.PRESSURE_STOP
+    assert settled and settled[-1]["calls"] >= stop
     healthy = _real_generator_nights(tmp_path, world, model, range(2, 9), plan)
     assert any(n["record"]["reason"] == "complete" for n in healthy)
 

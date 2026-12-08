@@ -1418,11 +1418,12 @@ def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper
     monkeypatch.setenv("SITE_EVAL_START", "08:09")
     assert mapped(mapper_env)["siteEval"] == {"start": "08:09"}
     for key, value in {"SITE_EVAL_ENABLED": "TRUE", "SITE_EVAL_WINDOW_MINUTES": "30", "SITE_EVAL_MAX_CALLS": "100",
-                       "SITE_EVAL_PAUSE_S": "0.5", "SITE_EVAL_ROWS": "400"}.items():
+                       "SITE_EVAL_PAUSE_S": "0.5", "SITE_EVAL_ROWS": "400", "SITE_EVAL_CONCURRENCY": "2",
+                       "SITE_EVAL_STOP_AFTER_FAILURES": "5"}.items():
         monkeypatch.setenv(key, value)
     values = mapped(mapper_env)
     assert values["siteEval"] == {"enabled": True, "start": "08:09", "windowMinutes": 30, "maxCalls": 100,
-                                  "pauseSeconds": 0.5, "rows": 400}
+                                  "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5}
     assert {k: v for k, v in values.items() if k != "siteEval"} == default
     monkeypatch.setenv("SITE_EVAL_ENABLED", "no")
     monkeypatch.setenv("SITE_EVAL_PAUSE_S", "60")
@@ -1448,6 +1449,10 @@ def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper
     ({"SITE_EVAL_PAUSE_S": "1e1"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
     ({"SITE_EVAL_ROWS": "47"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
     ({"SITE_EVAL_ROWS": "401"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
+    ({"SITE_EVAL_CONCURRENCY": "5"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
+    ({"SITE_EVAL_CONCURRENCY": "2.5"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
+    ({"SITE_EVAL_STOP_AFTER_FAILURES": "11"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
+    ({"SITE_EVAL_STOP_AFTER_FAILURES": "-3"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
     # Checked while the switch is on and while it is off: a typo fails today.
     ({"SITE_EVAL_ENABLED": "true", "SITE_EVAL_ROWS": "1000000"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
 ])
@@ -1467,7 +1472,8 @@ def test_site_eval_mapper_to_helm_round_trip(monkeypatch, mapper_env):
     """The schedule and the four numbers the operator set reach the CronJob; the smallest
     ceiling and a zero pause render as set, not as the default."""
     for key, value in {"SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "08:09", "SITE_EVAL_WINDOW_MINUTES": "60",
-                       "SITE_EVAL_MAX_CALLS": "100", "SITE_EVAL_PAUSE_S": "0", "SITE_EVAL_ROWS": "48"}.items():
+                       "SITE_EVAL_MAX_CALLS": "100", "SITE_EVAL_PAUSE_S": "0", "SITE_EVAL_ROWS": "48",
+                       "SITE_EVAL_CONCURRENCY": "4", "SITE_EVAL_STOP_AFTER_FAILURES": "10"}.items():
         monkeypatch.setenv(key, value)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -1481,7 +1487,8 @@ def test_site_eval_mapper_to_helm_round_trip(monkeypatch, mapper_env):
     assert job["activeDeadlineSeconds"] == 60 * 60 + 900
     env = {e["name"]: e.get("value") for e in job["template"]["spec"]["containers"][0]["env"]}
     assert [env[k] for k in ("SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS", "SITE_EVAL_PAUSE_S",
-                             "SITE_EVAL_ROWS")] == ["60", "100", "0", "48"]
+                             "SITE_EVAL_ROWS", "SITE_EVAL_CONCURRENCY", "SITE_EVAL_STOP_AFTER_FAILURES")] == [
+        "60", "100", "0", "48", "4", "10"]
     assert docs["PersistentVolumeClaim", "rag-site-eval"]["spec"]["storageClassName"] == "standard"
 
 

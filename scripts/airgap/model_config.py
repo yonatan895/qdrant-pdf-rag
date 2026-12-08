@@ -306,13 +306,15 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
 
 
 # Scheduled site evaluation, default off: the chart's siteEval values (one CronJob and one
-# claim, both rag-site-eval). Unset keeps the chart default; the five load values (start,
-# window, call ceiling, pause, rows) are as built and await the maintainer's decision. Bounds match
+# claim, both rag-site-eval). Unset keeps the chart default; the load defaults are the
+# maintainer's (2026-12-08), the bounds as built and awaiting his decision. Bounds match
 # values.schema.json (operator_keys.py --check compares them).
 SITE_EVAL_INTEGER_FIELDS = {
     "SITE_EVAL_WINDOW_MINUTES": ("windowMinutes", 30, 720),
     "SITE_EVAL_MAX_CALLS": ("maxCalls", 100, 20000),
     "SITE_EVAL_ROWS": ("rows", 48, 400),
+    "SITE_EVAL_CONCURRENCY": ("concurrency", 1, 4),
+    "SITE_EVAL_STOP_AFTER_FAILURES": ("stopAfterFailures", 1, 10),
 }
 SITE_EVAL_SECONDS_FIELDS = {
     "SITE_EVAL_PAUSE_S": ("pauseSeconds", 0, 60),

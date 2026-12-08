@@ -5006,7 +5006,7 @@ def test_tool_research_switch_renders_with_the_shipped_pipe():
 
 SITE_EVAL_OBJECTS = {("CronJob", "rag-site-eval"), ("PersistentVolumeClaim", "rag-site-eval")}
 SITE_EVAL_ENV = ("SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS", "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS",
-                 "SITE_EVAL_JOB")
+                 "SITE_EVAL_CONCURRENCY", "SITE_EVAL_STOP_AFTER_FAILURES", "SITE_EVAL_JOB")
 
 
 def _pod_spec(doc: dict) -> dict:
@@ -5046,7 +5046,7 @@ def test_site_eval_off_by_default_renders_nothing_and_changes_nothing(zos_chart)
         assert "rag-site-eval" not in default.stdout and "SITE_EVAL" not in default.stdout
         off = merge_values(json.loads(json.dumps(values)), {"siteEval": {
             "enabled": False, "start": "23:59", "windowMinutes": 720, "maxCalls": 100, "pauseSeconds": 0.5,
-            "rows": 48}})
+            "rows": 48, "concurrency": 4, "stopAfterFailures": 10}})
         explicit = _helm_template_with_values(off, chart=chart)
         assert explicit.returncode == 0, explicit.stderr
         assert explicit.stdout == default.stdout
@@ -5123,7 +5123,8 @@ def test_site_eval_job_env_is_the_agent_env_in_order_without_unlisted_secrets(zo
     for name in ("FEEDBACK_ENABLED", "ZOWE_MCP_ENABLED", "TOOL_RESEARCH_ENABLED", "SSL_CERT_FILE",
                  "LLM_API_KEY", "RESEARCH_MAX_ROUNDS"):
         assert name in every, name
-    for name in ("FEEDBACK_API_KEY", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_PIPE_SECRET", "OTEL_EXPORTER_OTLP_HEADERS"):
+    for name in ("FEEDBACK_API_KEY", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_PIPE_SECRET", "OTEL_EXPORTER_OTLP_HEADERS",
+                 "TOOL_RESEARCH_ENTRY_SECRET"):
         assert name not in every, name
 
 
@@ -5149,8 +5150,22 @@ def test_site_eval_pod_holds_only_the_secrets_its_agent_process_calls_with(zos_c
     held = {(e["valueFrom"]["secretKeyRef"]["name"], e["valueFrom"]["secretKeyRef"]["key"])
             for e in agent_env.values() if "secretKeyRef" in e.get("valueFrom", {})}
     assert held > allowed       # the serving agent still holds its integration credentials
-    for name in ("fb-secret", "zos-bridge", "zos-pipe", "zos-audit", "zos-read"):
+    for name in ("fb-secret", "zos-bridge", "zos-pipe", "zos-audit", "zos-read", "rag-tools-pipe",
+                 "openobserve-credentials", "owui-secrets"):
         assert name not in {n for n, _ in _secret_refs(docs["CronJob", "rag-site-eval"])}
+    # The tool-research entry's own Secret is in the agent's list, and only there filtered out.
+    assert ("rag-tools-pipe", "pipe-secret") in held
+
+
+def test_site_eval_pod_holds_only_the_qdrant_key_with_tool_research_alone(zos_chart):
+    """Tool research on with z/OS reads off: the entry's Secret (agent) and its audit key (Open
+    WebUI only) stay with the serving pods; without a gateway key the pod holds the read-only
+    Qdrant key alone."""
+    docs = run_new_template({**_tools_alone_values(), "siteEval": {"enabled": True}}, chart=zos_chart)
+    qdrant = env_map(docs["Deployment", "rag-agent"])["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"]["name"]
+    assert _secret_refs(docs["CronJob", "rag-site-eval"]) == {(qdrant, "read-only-api-key")}
+    assert ("rag-tools-pipe", "pipe-secret") in _secret_refs(docs["Deployment", "rag-agent"])
+    assert ("rag-tools-audit", "audit-key") in _secret_refs(docs["Deployment", "rag-openwebui"])
 
 
 def _night_env(container: dict) -> dict:
@@ -5176,6 +5191,7 @@ SITE_EVAL_SWITCH_VALUES = {
     "console": {"ui": {"enabled": True}},
     "zos_reads": _zos_values(),
     "tool_research": _tools_values({"tools": ["dataset_read", "manuals_search"]}),
+    "tool_research_alone": _tools_alone_values(),
     "research_mode": {"requestDeadlineSeconds": 270, "models": {"reasoning": {"researchModeEnabled": True}}},
 }
 
@@ -5195,7 +5211,9 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 """
 
 
-@pytest.mark.parametrize("switches", [(name,) for name in SITE_EVAL_SWITCH_VALUES] + [tuple(SITE_EVAL_SWITCH_VALUES)],
+# "all": every switch together; tool research alone means z/OS reads off, so it is not among them.
+@pytest.mark.parametrize("switches", [(name,) for name in SITE_EVAL_SWITCH_VALUES] + [
+    tuple(name for name in SITE_EVAL_SWITCH_VALUES if name != "tool_research_alone")],
                          ids=[*SITE_EVAL_SWITCH_VALUES, "all"])
 def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_path, monkeypatch, switches):
     """The rendered pod environment, each serving integration on alone and all together (trace
@@ -5255,12 +5273,13 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
 
 
 @pytest.mark.parametrize(("site", "schedule", "deadline", "numbers"), [
-    ({}, "30 1 * * *", 240 * 60 + 900, ("240", "600", "2", "200")),
-    ({"start": "08:09", "windowMinutes": 30, "maxCalls": 100, "pauseSeconds": 0, "rows": 48},
-     "9 8 * * *", 30 * 60 + 900, ("30", "100", "0", "48")),
-    ({"start": "23:59", "windowMinutes": 720, "maxCalls": 20000, "pauseSeconds": 0.5, "rows": 400},
-     "59 23 * * *", 720 * 60 + 900, ("720", "20000", "0.5", "400")),
-    ({"start": "00:00"}, "0 0 * * *", 240 * 60 + 900, ("240", "600", "2", "200")),
+    ({}, "30 1 * * *", 240 * 60 + 900, ("240", "600", "2", "200", "1", "3")),
+    ({"start": "08:09", "windowMinutes": 30, "maxCalls": 100, "pauseSeconds": 0, "rows": 48, "concurrency": 2,
+      "stopAfterFailures": 1}, "9 8 * * *", 30 * 60 + 900, ("30", "100", "0", "48", "2", "1")),
+    ({"start": "23:59", "windowMinutes": 720, "maxCalls": 20000, "pauseSeconds": 0.5, "rows": 400,
+      "concurrency": 4, "stopAfterFailures": 10}, "59 23 * * *", 720 * 60 + 900,
+     ("720", "20000", "0.5", "400", "4", "10")),
+    ({"start": "00:00"}, "0 0 * * *", 240 * 60 + 900, ("240", "600", "2", "200", "1", "3")),
 ])
 def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
     resources = {"requests": {"cpu": "300m", "memory": "600Mi"}, "limits": {"cpu": "3", "memory": "3Gi"}}
@@ -5300,7 +5319,7 @@ def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
     assert container["resources"] == resources == agent["resources"]
     assert "ports" not in container and "readinessProbe" not in container
     env = {e["name"]: e.get("value") for e in container["env"]}
-    assert tuple(env[name] for name in SITE_EVAL_ENV[:4]) == numbers
+    assert tuple(env[name] for name in SITE_EVAL_ENV[:6]) == numbers
     _assert_app_read_only_paths(pod, "site-eval", {"/tmp", "/lab"})
     mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
     volumes = {v["name"]: v for v in pod["volumes"]}
@@ -5356,6 +5375,8 @@ def test_site_eval_never_renders_in_the_ingest_or_generations_render(tmp_path):
     {"arms": "x"}, {"storageSize": "2Gi"}, {"resources": {}},
     # An explicit null drops the value; the key must not render a zero or "<nil>".
     {"start": None}, {"windowMinutes": None}, {"maxCalls": None}, {"pauseSeconds": None}, {"rows": None},
+    {"concurrency": 0}, {"concurrency": 5}, {"concurrency": 1.5}, {"concurrency": None},
+    {"stopAfterFailures": 0}, {"stopAfterFailures": 11}, {"stopAfterFailures": None},
 ])
 def test_site_eval_schema_refuses_invalid_selection(site):
     values = merge_values(base_values(), {"siteEval": {"enabled": True, **site}})
