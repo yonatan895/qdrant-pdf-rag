@@ -313,19 +313,45 @@ def source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str,
     """(word, line number) for every word the unified document must hold, in order: carried
     header lines first, then the body. List labels count as words of their line (the label
     check proves what they say)."""
-    marginal: list[tuple[str, int]] = []
-    body: list[tuple[str, int]] = []
+    return [(w, n) for w, n, _ in _tagged_source_words(doc, roles)]
+
+
+def _template_chunks(template: str) -> list[str]:
+    """A level text's words as a printed label's words: a chunk holding a number always counts."""
+    return [c for c in template.split() if _WORDLIKE.search(re.sub(r"%[1-9]", "1", c))]
+
+
+def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str, int, int | None]]:
+    """source_words, each word tagged with the numbering record whose printed label it is part of."""
+    recs: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for i, rec in enumerate(doc.get("numbering", [])):
+        if isinstance(rec.get("n"), int):
+            recs.setdefault(rec["n"], []).append((i, rec))
+    marginal: list[tuple[str, int, int | None]] = []
+    body: list[tuple[str, int, int | None]] = []
     for line in doc["lines"]:
-        if roles[line["n"]][0] == "TITLE":
+        n = line["n"]
+        if roles[n][0] == "TITLE":
             continue
+        words: list[tuple[str, int, int | None]] = []
         if line["kind"] == "tbl":
-            parts = [p for r, row in enumerate(line["rows"]) for i, c in enumerate(row)
-                     for p in [c, *(a or "" for a in line["cell_images"][r][i])]]
+            for r, row in enumerate(line["rows"]):
+                for c, text in enumerate(row):
+                    here = [(i, rec) for i, rec in recs.get(n, []) if rec.get("cell") == [r, c]]
+                    chunks = [(m.group(), m.start()) for m in re.finditer(r"\S+", text) if _WORDLIKE.search(m.group())]
+                    tags: dict[int, int] = {}
+                    for i, rec in here:  # the label's words: the template's count, from where it starts
+                        first = next((k for k, (_, at) in enumerate(chunks) if at >= rec.get("at", -1)), len(chunks))
+                        for k in range(first, min(first + len(_template_chunks(rec["template"] or "")), len(chunks))):
+                            tags[k] = i
+                    words += [(w, n, tags.get(k)) for k, (w, _) in enumerate(chunks)]
+                    words += [(w, n, None) for a in line["cell_images"][r][c] for w in _chunks(a or "")]
         elif line["where"] == "property":
-            parts = [f"{line['name']}: {line['text']}"]
+            words = [(w, n, None) for w in _chunks(f"{line['name']}: {line['text']}")]
         else:
-            parts = [line["num_label"] or "", line["text"], *(a or "" for a in line["images"])]
-        words = [(w, line["n"]) for p in parts for w in _chunks(p)]
+            own = next((i for i, rec in recs.get(n, []) if "cell" not in rec), None)
+            words = [(w, n, own) for w in _chunks(line["num_label"] or "")]
+            words += [(w, n, None) for p in [line["text"], *(a or "" for a in line["images"])] for w in _chunks(p)]
         (marginal if line["where"] in ("property", "header", "footer") else body).extend(words)
     return marginal + body
 
@@ -393,13 +419,20 @@ def decode_number(piece: str, fmt: str) -> int | None:
             return None
         return letters.index(piece[0]) + 1 + 26 * (len(piece) - 1)
     if fmt == "hebrew1":
-        if piece in ("טו", "טז"):
-            return 9 + _HEBREW_VALUE[piece[1]]
-        return _HEBREW_VALUE.get(piece) if len(piece) == 1 else None
+        # Hebrew numerals: the letters' values, largest first; 15 and 16 are tet-vav and tet-zayin
+        if not piece or any(c not in _HEBREW_VALUE for c in piece) or piece in ("יה", "יו"):
+            return None
+        values = [_HEBREW_VALUE[c] for c in piece]
+        if piece not in ("טו", "טז") and values != sorted(values, reverse=True):
+            return None
+        return sum(values)
     if fmt == "hebrew2":
+        # U+200F, then one tav for every 22 taken away, then the letter of what is left (1 to 22)
         letters = "".join(_HEBREW_VALUE)
-        mark, letter = piece[:1], piece[1:]
-        return letters.index(letter) + 1 if ord(mark or "a") == 0x200F and len(letter) == 1 and letter in letters else None
+        body = piece[1:] if piece[:1] and ord(piece[0]) == 0x200F else None
+        if not body or body[-1] not in letters or body[:-1] != "ת" * (len(body) - 1):
+            return None
+        return 22 * (len(body) - 1) + letters.index(body[-1]) + 1
     if fmt in ("lowerRoman", "upperRoman"):
         upper = piece.upper()
         if not piece or piece != (piece.lower() if fmt == "lowerRoman" else upper) or not _ROMAN_RE.fullmatch(upper):
@@ -409,16 +442,27 @@ def decode_number(piece: str, fmt: str) -> int | None:
     return None
 
 
-def label_check(doc: dict[str, Any]) -> dict[str, int]:
-    """Every printed list label, read back against its level text, gives the numbers the
-    extraction counted. A label that does not read back is a mismatch."""
+def label_check(doc: dict[str, Any], printed: dict[int, list[str] | None]) -> dict[str, int]:
+    """Every list label as the Markdown prints it, read back against its level text with a
+    decoder that shares nothing with the formatter, gives the numbers the extraction counted.
+    `printed` holds, per numbering record, the Markdown's words where the source has the label
+    (None when they are not there: a word check failure). A label that does not read back is a
+    mismatch. The numbers themselves are the extraction's count, which this check does not redo."""
     checked = mismatched = 0
-    for rec in doc.get("numbering", []):
+    records = doc.get("numbering", [])
+    for i, words in sorted(printed.items()):
+        rec = records[i]
         checked += 1
-        pieces = re.split(r"%([1-9])", rec["template"] or "")
-        pattern = "".join(re.escape(p) if i % 2 == 0 else "(.*?)" for i, p in enumerate(pieces))
-        m = re.fullmatch(r"\s*" + pattern.strip() + r"\s*", rec["label"]) if pattern.strip() else None
-        groups = list(m.groups()) if m else None
+        template = _template_chunks(rec["template"] or "")
+        groups: list[str] | None = [] if words is not None and len(words) == len(template) else None
+        for chunk, word in zip(template, words or [], strict=False):
+            pieces = re.split(r"%([1-9])", chunk)
+            pattern = "".join(re.escape(p) if j % 2 == 0 else "(.*?)" for j, p in enumerate(pieces))
+            m = re.fullmatch(pattern, word)
+            if m is None or groups is None:
+                groups = None
+                break
+            groups += m.groups()
         ok = (groups is not None and len(groups) == len(rec["values"]) == len(rec["formats"])
               and all(decode_number(g, f) == v for g, f, v in zip(groups, rec["formats"], rec["values"], strict=True)))
         mismatched += not ok
@@ -432,7 +476,8 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
     fails the check."""
     title, got, problems, sha = document_words(markdown)
     doc_id = md_name.removesuffix(".md")
-    want = source_words(doc, roles)
+    tagged = _tagged_source_words(doc, roles)
+    want = [(w, n) for w, n, _ in tagged]
     if title != title_of(doc, roles, doc_id)[0]:
         problems.append(1)
     if not markdown.startswith(f"# {title}\nDocument: {doc_id}   "):
@@ -442,14 +487,23 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
     missing: list[int] = []
     extra: list[int] = []
     a, b = [w for w, _ in want], [w for w, _ in got]
-    if a != b:
-        for op, i1, i2, j1, j2 in SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
-            if op in ("delete", "replace"):
-                missing += [want[k][1] for k in range(i1, i2)]
-            if op in ("insert", "replace"):
-                extra += [got[k][1] for k in range(j1, j2)]
+    shown: dict[int, int] = {}  # source word -> the Markdown word aligned with it
+    for op, i1, i2, j1, j2 in SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+        if op == "equal":
+            shown.update(zip(range(i1, i2), range(j1, j2), strict=True))
+        if op in ("delete", "replace"):
+            missing += [want[k][1] for k in range(i1, i2)]
+        if op in ("insert", "replace"):
+            extra += [got[k][1] for k in range(j1, j2)]
+    printed: dict[int, list[str] | None] = {}
+    for k, (_, _, rec) in enumerate(tagged):
+        if rec is None:
+            continue
+        words = printed.setdefault(rec, [])
+        if words is not None:
+            printed[rec] = words + [b[shown[k]]] if k in shown else None
     census = doc["counts"]["census"]
-    labels = label_check(doc)
+    labels = label_check(doc, printed)
     passed = not (missing or extra or problems) and census["balanced"] and not labels["mismatched"]
     return {"file": md_name, "result": "pass" if passed else "fail",
             "source_words": len(a), "document_words": len(b), "missing": len(missing), "extra": len(extra),

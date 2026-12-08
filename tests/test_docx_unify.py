@@ -85,15 +85,17 @@ def test_numbering_inherited_from_the_paragraph_style(tmp_path: Path) -> None:
 
 
 def test_hebrew_numerals_print_only_the_values_the_standard_settles(tmp_path: Path) -> None:
-    """hebrew1 (ECMA-376 17.18.59): one-letter values and 15, 16 print; 14 (two letters whose order
-    the standard's text and example disagree on) is a list item with no number, flagged."""
-    levels = ('<w:lvl w:ilvl="0"><w:start w:val="14"/><w:numFmt w:val="hebrew1"/><w:lvlText w:val="%1."/>'
+    """hebrew1 (ECMA-376 17.18.59): 13 and 14 (tens letter then ones letter, as the steps give),
+    15 and 16 (step 3) print; 17, which the standard's enumeration example writes with the ones
+    letter first against its own steps, is a list item with no number, flagged."""
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="13"/><w:numFmt w:val="hebrew1"/><w:lvlText w:val="%1."/>'
               "</w:lvl>")
     nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
-    body = p(r("שלב"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>') * 3
+    body = p(r("שלב"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>') * 5
     got = lines_of(tmp_path, body, numbering=nums)
-    assert [x["num_label"] for x in got] == ["", "טו.", "טז."]
-    assert [x["num_unrendered"] for x in got] == ["hebrew1_out_of_range", None, None]
+    yod, gimel, dalet, tet, vav, zayin = (chr(c) for c in (0x5D9, 0x5D2, 0x5D3, 0x5D8, 0x5D5, 0x5D6))
+    assert [x["num_label"] for x in got] == [yod + gimel + ".", yod + dalet + ".", tet + vav + ".", tet + zayin + ".", ""]
+    assert [x["num_unrendered"] for x in got] == [None, None, None, None, "hebrew1_out_of_range"]
     assert ex.format_number(1, "hebrew1") + ex.format_number(400, "hebrew1") == "את"
     assert all(x["rtl"] for x in got)
 
@@ -697,16 +699,347 @@ def test_the_label_check_reads_labels_back_and_fails_a_wrong_one(tmp_path: Path,
 def test_the_label_decoder_reads_back_every_value_the_formatter_prints() -> None:
     from mainframe_rag.tools.docx_unify.numbering import format_number
 
-    hebrew1 = [*range(1, 11), *range(20, 100, 10), 100, 200, 300, 400, 15, 16]
+    hebrew1 = [*range(1, 17), *range(20, 100, 10), 100, 200, 300, 400, 123]
     for fmt, values in (("decimal", range(500)), ("decimalZero", range(1, 500)), ("lowerLetter", range(1, 781)),
                         ("upperLetter", range(1, 781)), ("lowerRoman", range(1, 4000)), ("upperRoman", range(1, 4000)),
-                        ("hebrew1", hebrew1), ("hebrew2", range(1, 23))):
+                        ("hebrew1", hebrew1), ("hebrew2", [*range(1, 23), 123])):
         for n in values:
             printed = format_number(n, fmt)
             assert printed is not None and unified.decode_number(printed, fmt) == n, (fmt, n)
     assert [format_number(n, f) for f, n in (("lowerLetter", 781), ("upperRoman", 4000), ("upperRoman", 0),
-                                              ("decimalZero", 0), ("hebrew1", 11), ("hebrew1", 17), ("hebrew2", 23),
-                                              ("ordinal", 1))] == [None] * 8
+                                              ("decimalZero", 0), ("hebrew1", 17), ("hebrew1", 21), ("hebrew1", 101),
+                                              ("hebrew2", 23), ("ordinal", 1))] == [None] * 9
+    # the general formatting switch examples (ECMA-376 17.16.4.3), in reading order
+    assert format_number(123, "hebrew1") == "".join(map(chr, (0x5E7, 0x5DB, 0x5D2)))
+    assert format_number(123, "hebrew2") == chr(0x200F) + chr(0x5EA) * 5 + chr(0x5DE)
+
+
+# ---- fields: the census reason of any text in or around a field comes from the field-kind table
+def _instr(text: str) -> str:
+    return f'<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>'
+
+
+def _fld(kind: str, inner: str = "") -> str:
+    return f'<w:r><w:fldChar w:fldCharType="{kind}">{inner}</w:fldChar></w:r>'
+
+
+_FFDATA = {
+    "FORMTEXT": '<w:ffData><w:name w:val="F1"/><w:enabled/><w:textInput><w:default w:val="zqdefault"/></w:textInput></w:ffData>',
+    "FORMDROPDOWN": ('<w:ffData><w:name w:val="F2"/><w:enabled/><w:ddList><w:result w:val="1"/><w:listEntry w:val="zqentry"/>'
+                     '<w:listEntry w:val="zqchosen"/><w:listEntry w:val="zqother"/></w:ddList></w:ffData>'),
+    "FORMCHECKBOX": '<w:ffData><w:name w:val="F3"/><w:enabled/><w:checkBox><w:sizeAuto/><w:checked/></w:checkBox></w:ffData>',
+}
+_FIELD_TOKENS = ("zqarg", "zqshown", "zqresult", "zqdefault", "zqentry", "zqchosen", "zqother", "check box")
+_HEADING = '<w:pStyle w:val="Heading1"/>'
+
+
+def _field_parts(kind: str, result: bool) -> tuple[str, str]:
+    """(begin and instruction, then result and end) of one complex field of a kind."""
+    head = _fld("begin", _FFDATA.get(kind, "")) + _instr(f" {kind} zqarg zqshown ")
+    return head, (_fld("separate") + r("zqresult") if result else "") + _fld("end")
+
+
+_POSITIONS = {
+    "own_paragraph": lambda h, t: p(r("zqbefore")) + p(h + t) + p(r("zqafter")),
+    "start_of_heading": lambda h, t: p(r("zqbefore")) + p(h + t + r(" zqafter"), _HEADING),
+    "mid_paragraph": lambda h, t: p(r("zqbefore ") + h + t + r(" zqafter")),
+    "nested_in_instruction": lambda h, t: p(r("zqbefore ") + _fld("begin") + _instr(" IF ") + h + t + _instr(' = 1 "x" "y" ')
+                                            + _fld("separate") + r(" zqouter") + _fld("end") + r(" zqafter")),
+    "nested_in_result": lambda h, t: p(r("zqbefore ") + _fld("begin") + _instr(" HYPERLINK zqtarget ") + _fld("separate")
+                                       + h + t + _fld("end") + r(" zqafter")),
+    "spanning_paragraphs": lambda h, t: p(r("zqbefore ") + h) + p(t + r(" zqafter"), _HEADING),
+    "unterminated": lambda h, t: p(r("zqbefore ") + h + r(" zqafter")),
+}
+
+
+def _field_expectation(kind: str, result: bool, position: str) -> tuple[set[str], set[str]]:
+    """(tokens carried, flagged census reasons), by class, written from the field contract:
+    ECMA-376 17.16.5 for what each kind shows, 17.16.18 for a field that never ends."""
+    cls = ex.FIELD_KINDS.get(kind, "unknown")
+    if position == "unterminated":
+        return set(), {"unterminated_field_text"}
+    if position == "nested_in_instruction":  # inside an IF's instruction: never shown
+        return {"zqouter"}, set()
+    carried: set[str] = set()
+    flags: set[str] = set()
+    if cls in ("result", "computed") and result:
+        carried.add("zqresult")
+    if cls == "computed":
+        flags.add("field_shown_not_carried")
+    if cls == "unknown":
+        flags.add("unknown_field_text")
+    if cls == "instruction":
+        if result or position == "spanning_paragraphs":
+            flags.add("field_shown_not_carried")
+        else:
+            carried.add("zqshown")
+    if kind == "FORMTEXT" and result:
+        carried.add("zqresult")
+    if kind == "FORMDROPDOWN":
+        carried.add("zqchosen")
+    if kind == "FORMCHECKBOX":
+        carried.add("check box")
+    if kind in ("FORMDROPDOWN", "FORMCHECKBOX") and result:
+        flags.add("field_shown_not_carried")
+    return carried, flags
+
+
+@pytest.mark.parametrize("kind", [*sorted(ex.FIELD_KINDS), "ZQUNLISTED", ""])
+def test_every_field_kind_in_every_position_carries_or_counts_each_word(kind: str, tmp_path: Path) -> None:
+    """No word Word shows in or around a field is lost without a flag: words before and after the
+    field are carried in every position (a heading that starts with a field mark too), and the
+    field's own text is carried, counted, or counted and flagged as its kind's class says."""
+    for position, build_body in _POSITIONS.items():
+        for result in (True, False):
+            body = build_body(*_field_parts(kind, result))
+            doc = ex.extract(package(tmp_path / f"{position}-{result}.docx", body))
+            lines = [x for x in doc["lines"] if x["where"] == "body"]
+            text = "\n".join(x["text"] for x in lines)
+            census = doc["counts"]["census"]
+            carried, flags = _field_expectation(kind, result, position)
+            where = (kind, position, result)
+            assert census["balanced"], (where, census["unaccounted"], census["counted_twice"])
+            assert "zqbefore" in text and "zqafter" in text, where
+            assert {t for t in (*_FIELD_TOKENS, "zqouter") if t in text} == carried, where
+            assert set(census["flagged"]) == flags, where
+            if position in ("start_of_heading", "spanning_paragraphs"):
+                heading = [x for x in lines if x["heading_level"] == 1]
+                assert len(heading) == 1 and heading[0]["text"].endswith("zqafter"), where
+
+
+def test_simple_fields_follow_the_same_table(tmp_path: Path) -> None:
+    """w:fldSimple: the instruction is an attribute (a value unit of the census)."""
+    def simple(instr: str, result: str = "") -> str:
+        return f'<w:fldSimple w:instr="{instr}">{r(result) if result else ""}</w:fldSimple>'
+
+    body = (p(r("zqa ") + simple(" MACROBUTTON NoMacro zqbutton ") + r(" zqb"))
+            + p(r("zqc ") + simple(" GOTOBUTTON zqmark zqjump ", "zqcopy") + r(" zqd"))
+            + p(r("zqe ") + simple(" PAGE ", "zqpage") + simple(" XE zqindex ", "zqhidden") + simple(" ZQUNLISTED ", "zqodd"))
+            + p(r("zqf ") + simple(" FORMTEXT ", "zqtyped")))
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["zqa zqbutton zqb", "zqc zqd", "zqe zqpage", "zqf zqtyped"]
+    census = doc["counts"]["census"]
+    assert census["balanced"] and census["value"]["total"] == 6 and census["value"]["carried"] == 1
+    assert set(census["flagged"]) == {"field_shown_not_carried", "unknown_field_text"}
+
+
+def test_form_fields_and_content_controls_show_their_values(tmp_path: Path) -> None:
+    """Legacy form fields (ECMA-376 17.16.17): a drop-down list shows the entry its result (else
+    default) names, a check box its state; the values not shown are counted. A content control
+    shows its content; its list items, date and check box state are counted."""
+    def form(kind: str, ffdata: str) -> str:
+        return _fld("begin", f"<w:ffData>{ffdata}</w:ffData>") + _instr(f" {kind} ") + _fld("end")
+
+    dd = '<w:ddList><w:default w:val="2"/><w:listEntry w:val="zqone"/><w:listEntry w:val="zqtwo"/><w:listEntry w:val="zqthree"/></w:ddList>'
+    off = '<w:checkBox><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>'
+    on_by_default = '<w:checkBox><w:default/></w:checkBox>'
+    control = ('<w:sdt><w:sdtPr><w:dropDownList><w:listItem w:displayText="zqitem" w:value="1"/>'
+               '<w:listItem w:displayText="zqpick" w:value="2"/></w:dropDownList></w:sdtPr>'
+               '<w:sdtContent>' + r("zqpick ") + '</w:sdtContent></w:sdt>'
+               '<w:sdt><w:sdtPr><w:date w:fullDate="2026-01-02T00:00:00Z"/></w:sdtPr><w:sdtContent>' + r("zqday")
+               + '</w:sdtContent></w:sdt>')
+    body = p(r("Pick ") + form("FORMDROPDOWN", dd) + r(" then ") + form("FORMCHECKBOX", off) + r(" and ")
+             + form("FORMCHECKBOX", on_by_default)) + p(control)
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["Pick zqthree then [check box: not checked] and [check box: checked]",
+                                   "zqpick zqday"]
+    census = doc["counts"]["census"]
+    assert census["balanced"] and not census["flagged"]
+    assert census["value"]["counted"] == {"control_list_entries": 2, "control_values": 1, "form_list_entries": 2}
+
+
+def test_a_table_of_contents_ending_in_a_heading_keeps_the_heading_and_the_words_around_it(tmp_path: Path) -> None:
+    body = (p(r("Contents follow ") + _fld("begin") + _instr(' TOC \\o "1-3" ') + _fld("separate") + r("zqentry\t2"))
+            + p(r("zqsecond\t3")) + p(_fld("end") + r("Restart the scheduler"), _HEADING) + p(r("Step text")))
+    doc = extracted(tmp_path, body)
+    assert [(x["text"], x["heading_level"]) for x in doc["lines"]] == [
+        ("Contents follow", None), ("Restart the scheduler", 1), ("Step text", None)]
+    assert doc["counts"]["census"]["text"]["counted"] == {"field_codes": 1, "toc_cached_text": 2}
+    assert doc["counts"]["dropped"]["toc_cached_paragraphs"] == 1
+
+
+def test_field_data_and_picture_bullets_are_no_false_alarm(tmp_path: Path) -> None:
+    body = p(r("Total ") + _fld("begin", "<w:fldData>AAECAwQ=</w:fldData>") + _instr(" = 1+1 ") + _fld("separate")
+             + r("2") + _fld("end"))
+    nums = (XML + f'<w:numbering {NS}><w:numPicBullet w:numPicBulletId="0"><w:pict><v:shape><v:imagedata r:id="rIdB"/>'
+            '</v:shape></w:pict></w:numPicBullet></w:numbering>')
+    doc = extracted(tmp_path, body, numbering=nums)
+    census = doc["counts"]["census"]
+    assert texts(doc["lines"]) == ["Total 2"] and census["balanced"] and not census["flagged"]
+
+
+# ---- numbering at every level: ECMA-376 17.9.10, 17.9.25, 17.9.26 with MS-OI29500 2.1.282, 2.1.292
+def _nine_levels(fmt: str = "decimal", text: str = "own", restart: dict[int, str] | None = None) -> str:
+    out = ""
+    for k in range(9):
+        own = f"%{k + 1}." if text == "own" else ".".join(f"%{j + 1}" for j in range(k + 1)) + "."
+        extra = f'<w:lvlRestart w:val="{restart[k]}"/>' if restart and k in restart else ""
+        out += (f'<w:lvl w:ilvl="{k}"><w:start w:val="1"/><w:numFmt w:val="{fmt}"/>{extra}'
+                f'<w:lvlText w:val="{own}"/></w:lvl>')
+    return out
+
+
+def _items(levels: list[int], nid: int | list[int] = 1) -> str:
+    nids = nid if isinstance(nid, list) else [nid] * len(levels)
+    return "".join(p(r(f"item {i}"), f'<w:numPr><w:ilvl w:val="{lv}"/><w:numId w:val="{n}"/></w:numPr>')
+                   for i, (lv, n) in enumerate(zip(levels, nids, strict=True)))
+
+
+def _labels(tmp_path: Path, levels_xml: str, nums: str, body: str) -> list[tuple[str | None, str | None]]:
+    got = lines_of(tmp_path, body, numbering=numbering(nums, levels=levels_xml))
+    return [(x["num_label"], x["num_unrendered"]) for x in got]
+
+
+def _walk(level: int) -> list[int]:
+    """Down to the level, the level again, its parent, the level (a restart), a deeper level,
+    the level (not restarted by a deeper one)."""
+    if level == 0:
+        return [0, 0, 1, 0]
+    return [*range(level + 1), level, level - 1, level, *([level + 1] if level < 8 else []), level]
+
+
+def _walk_labels(level: int, first: str, second: str) -> list[str]:
+    if level == 0:
+        return [first, second, "1.", "3." if first == "1." else _next(second)]
+    return ["1."] * level + [first, second, "2.", first, *(["1."] if level < 8 else []), second]
+
+
+def _next(label: str) -> str:
+    return {"6.": "7.", "B)": "C)"}[label]
+
+
+@pytest.mark.parametrize("level", range(9))
+def test_every_level_counts_restarts_and_takes_its_overrides(level: int, tmp_path: Path) -> None:
+    plain = '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    assert _labels(tmp_path, _nine_levels(), plain, _items(_walk(level))) == [
+        (x, None) for x in _walk_labels(level, "1.", "2.")]
+    started = (f'<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="{level}">'
+               '<w:startOverride w:val="5"/></w:lvlOverride></w:num>')
+    want = ["1."] * level + ["5.", "6.", "2.", "5.", *(["1."] if level < 8 else []), "6."] if level else ["5.", "6.", "1.", "7."]
+    assert _labels(tmp_path, _nine_levels(), started, _items(_walk(level))) == [(x, None) for x in want]
+    redefined = (f'<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="{level}"><w:lvl w:ilvl="{level}">'
+                 f'<w:start w:val="1"/><w:numFmt w:val="upperLetter"/><w:lvlText w:val="%{level + 1})"/></w:lvl>'
+                 '</w:lvlOverride></w:num>')
+    want = ["1."] * level + ["A)", "B)", "2.", "A)", *(["1."] if level < 8 else []), "B)"] if level else ["A)", "B)", "1.", "C)"]
+    assert _labels(tmp_path, _nine_levels(), redefined, _items(_walk(level))) == [(x, None) for x in want]
+    # a start written in a level override is ignored by Word (MS-OI29500 2.1.292 b): not settled
+    moved = redefined.replace('<w:start w:val="1"/><w:numFmt', '<w:start w:val="3"/><w:numFmt')
+    got = _labels(tmp_path, _nine_levels(), moved, _items(_walk(level)))
+    assert [g for g, lv in zip(got, _walk(level), strict=True) if lv == level] == [("", "override_level_start")] * (
+        _walk(level).count(level))
+
+
+def test_a_start_override_below_the_top_level_holds_at_every_restart(tmp_path: Path) -> None:
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>')
+    nums = '<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride></w:num>'
+    assert [x for x, _ in _labels(tmp_path, levels, nums, _items([0, 1, 1, 0, 1]))] == ["1.", "e)", "f)", "2.", "e)"]
+
+
+@pytest.mark.parametrize(("rule", "want"), [
+    ("1", ["1.", "1.", "1.", "1.", "2.", "2.", "3.", "2.", "4.", "2.", "1."]),
+    ("2", ["1.", "1.", "1.", "1.", "2.", "2.", "3.", "2.", "1.", "2.", "1."]),
+    ("3", ["1.", "1.", "1.", "1.", "2.", "2.", "1.", "2.", "1.", "2.", "1."]),
+    ("0", ["1.", "1.", "1.", "1.", "2.", "2.", "3.", "2.", "4.", "2.", "5."]),
+])
+def test_level_restart_names_the_level_that_restarts_it(rule: str, want: list[str], tmp_path: Path) -> None:
+    """17.9.10 with MS-OI29500 2.1.282 c: lvlRestart r restarts the level whenever a level up to
+    r - 1 is used; 0 never; no element: any higher level."""
+    got = _labels(tmp_path, _nine_levels(restart={3: rule}), '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>',
+                  _items([0, 1, 2, 3, 3, 2, 3, 1, 3, 0, 3]))
+    assert got == [(x, None) for x in want]
+
+
+def test_a_restart_rule_naming_a_level_not_higher_is_flagged(tmp_path: Path) -> None:
+    got = _labels(tmp_path, _nine_levels(restart={3: "4", 8: "8"}), '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>',
+                  _items([0, 1, 2, 3, 3, 2, 8]))
+    assert got[:3] == [("1.", None)] * 3 and got[5] == ("2.", None)
+    assert [got[3], got[4], got[6]] == [("", "level_restart_rule")] * 3
+
+
+def test_a_list_that_continues_another_shares_the_count_and_takes_its_own_overrides(tmp_path: Path) -> None:
+    nums = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/>'
+            '<w:lvlOverride w:ilvl="2"><w:startOverride w:val="7"/></w:lvlOverride></w:num>')
+    got = _labels(tmp_path, _nine_levels(text="path"), nums,
+                  _items([0, 1, 2, 2, 2, 1, 2, 2], [1, 1, 1, 2, 2, 2, 2, 1]))
+    assert [x for x, _ in got] == ["1.", "1.1.", "1.1.1.", "1.1.7.", "1.1.8.", "1.2.", "1.2.7.", "1.2.8."]
+
+
+def test_a_count_mixing_a_redefined_level_with_another_list_is_flagged(tmp_path: Path) -> None:
+    nums = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/>'
+            '<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/>'
+            '<w:lvlText w:val="%1."/></w:lvl></w:lvlOverride></w:num>')
+    got = _labels(tmp_path, _nine_levels(), nums, _items([0, 0, 0], [1, 1, 2]))
+    assert got == [("1.", None), ("2.", None), ("", "override_shared_count")]
+
+
+# ---- the label check reads the labels the Markdown prints
+def _numbered_doc(tmp_path: Path) -> dict[str, Any]:
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="Step %1:"/></w:lvl>'
+              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1.%2)"/></w:lvl>')
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
+
+    def item(text: str, level: int) -> str:
+        return p(r(text), f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr>')
+
+    cell = table([[p(r("Who")), p(r("What"))], [p(r("Operator")), item("Halt the reader", 1)]])
+    return _render(tmp_path, item("Stop", 0) + item("Drain", 1) + item("Start", 0) + cell, numbering=nums)
+
+
+def _check(tmp_path: Path, capsys) -> dict[str, Any]:
+    out = tmp_path / "out"
+    capsys.readouterr()
+    code = cli(["check", str(out / "SITE-TEST-01.md"), "--lines", str(out / "in.lines.json"), "--roles", str(out / "in.roles.txt")])
+    return {"exit": code, **json.loads(capsys.readouterr().out)}
+
+
+def test_the_label_check_reads_the_printed_label_not_the_record(tmp_path: Path, capsys) -> None:
+    run = _numbered_doc(tmp_path)
+    assert run["codes"] == [0, 0, 0, 0]
+    got = _check(tmp_path, capsys)
+    assert (got["exit"], got["labels_checked"], got["labels_mismatched"]) == (0, 4, 0)
+    # a label changed the same way in the lines file and the Markdown, its record untouched
+    out = tmp_path / "out"
+    lines_file, md = out / "in.lines.json", out / "SITE-TEST-01.md"
+    doc = json.loads(lines_file.read_text(encoding="utf-8"))
+    for line in doc["lines"]:
+        if line["kind"] == "p" and line["num_label"] == "I.a)":
+            line["num_label"] = "I.b)"
+        if line["kind"] == "tbl":
+            line["rows"] = [[c.replace("II.a)", "II.b)") for c in row] for row in line["rows"]]
+    lines_file.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    md.write_text(md.read_text(encoding="utf-8").replace("I.a)", "I.b)"), encoding="utf-8")  # II.a) too
+    got = _check(tmp_path, capsys)
+    assert (got["exit"], got["missing"], got["extra"], got["labels_mismatched"]) == (1, 0, 0, 2)
+
+
+def test_a_formatter_wrong_the_same_way_everywhere_fails_render(tmp_path: Path, monkeypatch) -> None:
+    from mainframe_rag.tools.docx_unify import numbering as nb
+
+    real = nb.format_number
+    monkeypatch.setattr(nb, "format_number", lambda n, fmt: "III" if (fmt, n) == ("upperRoman", 2) else real(n, fmt))
+    run = _numbered_doc(tmp_path)
+    assert run["codes"][2] != 0 and run["report"] == {}
+
+
+# ---- bounded time
+def test_many_vml_pictures_in_one_drawing_take_linear_time(tmp_path: Path) -> None:
+    import time
+
+    def seconds(n: int) -> float:
+        shapes = "".join(f'<v:shape alt="p{i}"><v:imagedata r:id="rId1"/></v:shape>' for i in range(n))
+        path = package(tmp_path / f"v{n}.docx", p(f"<w:r><w:pict>{shapes}</w:pict></w:r>"))
+        best = float("inf")
+        for _ in range(2):
+            start = time.perf_counter()
+            doc = ex.extract(path)
+            best = min(best, time.perf_counter() - start)
+        assert doc["counts"]["images"]["total"] == n
+        return best
+
+    small, large = seconds(500), seconds(4000)
+    assert large / small < 20  # linear: about 8; the quadratic lookup it replaces: about 64
+
 
 # ---- boundaries
 def test_the_tool_loads_only_the_standard_library_and_no_pdf_or_model_library() -> None:

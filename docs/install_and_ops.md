@@ -1171,7 +1171,13 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    named reason, and the two sums equal the package's total. A difference is
    a failed check that names element kinds and counts, never text.
    - *Carried:* paragraphs and runs, hyperlinks, field results, tracked
-     insertions; tables with rows and cells inside content controls or custom
+     insertions; the words before and after a field mark in the same
+     paragraph (no paragraph is dropped whole for a mark: a heading that
+     starts with a table of contents' end mark keeps its words); what a
+     button field shows (`MACROBUTTON`, `GOTOBUTTON`: the instruction after
+     its first argument); a form field's shown value (a text field's
+     result, a drop-down list's chosen entry, a check box as
+     `[check box: checked]` or `[check box: not checked]`); tables with rows and cells inside content controls or custom
      XML at any level; content controls and custom XML at block, row, cell
      and run level; every text box of a drawing or group (DrawingML or VML)
      in the order the file holds them, after the paragraph that anchors them;
@@ -1179,8 +1185,12 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
      line that refers to them; running heads and feet (the parts the document
      references); every picture, as one image marker (a group of a picture and
      a callout gives one marker and the callout's text).
-   - *Counted, not carried:* deleted and moved-from tracked text, field codes,
-     a table of contents' cached lines, the fallback copy of alternate content,
+   - *Counted, not carried:* deleted and moved-from tracked text, field codes
+     (and anything inside another field's instruction), a table of contents'
+     cached lines, the result of a field Word does not show (`XE`, `TC`,
+     `SET` and the others in the table), a form field's default text and the
+     list entries not chosen, a content control's list items, date and check
+     box state (its content is what it shows), the fallback copy of alternate content,
      hidden text (direct, or from a character, paragraph or table style through
      its basedOn chain; `w:vanish` toggles across style levels as ECMA-376
      17.7.3 says), comments, content-control placeholder text, page-number and
@@ -1190,9 +1200,20 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    - *Counted and flagged for a person* (`needs_person`, reason
      `text_not_carried`): SmartArt text, imported chunks (`altChunk`), chart
      text, equations, WordArt, an element the reader does not know, a part
-     nothing references, and the instruction of a field that never ends (such
+     nothing references, the instruction of a field that never ends (such
      a field is no field, ECMA-376 17.16.18, so what follows it is carried as
-     text). Their order in the body is not well defined, so the tool does not
+     text), a field kind not in the table (`unknown_field_text`), and what a
+     field shows that the file does not hold or the tool cannot place
+     (`field_shown_not_carried`: `AUTONUM`, `LISTNUM`, `EQ`, `SYMBOL` and
+     the others the table names computed; a button whose instruction holds a
+     quote, a backslash or a nested field, spans paragraphs or has a result; a
+     drop-down list whose index names no entry).
+   The census reason of any text inside a field comes from one table of field
+   kinds (`FIELD_KINDS` in `extract.py`): result shown, table of contents,
+   instruction shown, form, computed by Word, not shown; the census also
+   counts values held in attributes (a simple field's instruction, form field
+   defaults, entries and check boxes, content-control list items, dates and
+   check boxes). Their order in the body is not well defined, so the tool does not
      place them; a person who adds their words by hand after the check sees
      them as extra words, reviewed in the merge request.
    **Numbers.** A list label is printed only when the tool can prove from
@@ -1202,6 +1223,15 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    omitted format is decimal and an omitted start is 0; every numbered
    paragraph Word numbers advances the count, an empty one too (counted as
    `empty_numbered_items` and flagged, because the Markdown skips its number).
+   Counts belong to the abstract definition, shared by every list instance
+   that uses it. A start override, on any level, restarts that level and the
+   deeper ones at the instance's first paragraph and is the level's start
+   whenever it restarts for that instance. A whole level override replaces
+   the level's format, text and `isLgl`; Word ignores its start and restart
+   rule (MS-OI29500 2.1.292 b, 2.1.282 b), so a different value there, or a
+   count mixing it with another instance, is flagged. A level restarts when
+   any higher level is used, or as `lvlRestart` names (17.9.10 with MS-OI29500
+   2.1.282 c, d; 0 never); a rule naming a level not higher is flagged.
 
    | Format | Printed for | Example |
    |---|---|---|
@@ -1209,15 +1239,17 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    | `decimalZero` | 1 and up | 01, 09, 10 |
    | `lowerLetter`, `upperLetter` | 1 to 780 | a, z, aa, zz, aaa |
    | `lowerRoman`, `upperRoman` | 1 to 3999 | iv, xl, mcmxciv |
-   | `hebrew1` | values one letter writes (1-10, tens, hundreds to 400), and 15, 16 | א, י, כ, ק, טו, טז |
-   | `hebrew2` | 1 to 22 | U+200F then one letter (Word adds the mark) |
+   | `hebrew1` | 1 to 16, the round tens, the round hundreds to 400, and 123 | א, יא, טו, טז, כ, ק, קכג |
+   | `hebrew2` | 1 to 22, and 123 | U+200F then one letter (Word adds the mark) |
    | `bullet` | always | `-` |
    | `none` | always | nothing (not a list item) |
    | a level with `isLgl` | every number of its text in decimal | 1.1 |
 
-   Any other format or value (the other `hebrew1` values, whose letter order
-   the standard's text and example disagree on; a level restart rule other
-   than the default or "never"; a level or definition that does not resolve)
+   Any other format or value (the other `hebrew1` and `hebrew2` values, whose
+   letter order the standard's enumeration example writes against its own
+   steps, ECMA-376 17.18.59; 123 is the field-switch example of 17.16.4.3;
+   an unsettled override or restart rule as above; a level or definition
+   that does not resolve)
    is carried as a `-` list item with no number of the tool's own and counted
    in `unrendered_numbering` by format name or reason; the document needs a
    person.
@@ -1321,9 +1353,13 @@ what was unaccounted or counted twice by element kind) and the label check
 text. Words are compared as written, whitespace-separated with their
 punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
 `RC=0`) is a changed word; a run of punctuation alone is not compared. The
-label check reads every printed list label back against its level text, with
+label check reads every list label as the Markdown prints it (the words the
+word check aligns with the source's label) back against its level text, with
 a decoder that shares nothing with the formatter, and compares it with the
-number the extraction counted. Exit 0 pass, 1 fail, 2 refused, 3 an internal
+number the extraction counted. It does not recount: a count that is wrong
+the same way in the lines file and the document is not caught by the check;
+the numbering rules above are tested against expectations written from the
+standard. Exit 0 pass, 1 fail, 2 refused, 3 an internal
 error (a fixed message, no traceback). It proves the migration lost and added
 no word; later edits show as extra or missing words, and their review is the
 merge request.

@@ -51,6 +51,7 @@ A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
 DC = "{http://purl.org/dc/elements/1.1/}"
 CP = "{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}"
 CUSTOM = "{http://schemas.openxmlformats.org/officeDocument/2006/custom-properties}"
@@ -72,12 +73,66 @@ EXPECTED_REASONS = (
     "deleted_text", "moved_from_text", "field_codes", "toc_cached_text", "fallback_copies",
     "hidden_text", "comments", "placeholder_text", "header_footer_pattern", "header_footer_repeats",
     "header_footer_images", "unreferenced_notes", "glossary_building_blocks", "smartart_drawing_copy",
-    "smartart_definitions")
+    "smartart_definitions", "hidden_field_result", "form_field_default", "form_list_entries",
+    "control_list_entries", "control_values", "numbering_definitions")
 FLAGGED_REASONS = (
     "smartart_text", "imported_chunks", "chart_text", "math_text", "wordart_text",
-    "unknown_element_text", "unknown_part_text", "unterminated_field_text")
-# Elements whose character data is a number or a formula, never document text.
-NOT_TEXT = {WP + "posOffset", WP + "align", WP14 + "pctWidth", WP14 + "pctHeight", C + "f", C + "formatCode"}
+    "unknown_element_text", "unknown_part_text", "unterminated_field_text", "field_shown_not_carried",
+    "unknown_field_text")
+# Elements whose character data is a number, a formula or field data, never document text.
+NOT_TEXT = {WP + "posOffset", WP + "align", WP14 + "pctWidth", WP14 + "pctHeight", C + "f", C + "formatCode",
+            W + "fldData"}
+
+# ---- fields: what Word shows of a field depends on its kind, the first word of its instruction
+# (ECMA-376 Part 1, 17.16.5, and the fields Word adds). The census reason of any text inside a field
+# comes from this table; a kind not in it is counted and flagged.
+RESULT, TOC, INSTRUCTION, FORM, COMPUTED, HIDDEN, UNKNOWN = (
+    "result", "toc", "instruction", "form", "computed", "hidden", "unknown")
+FIELD_KINDS: dict[str, str] = {
+    # the cached result is shown, the instruction is not
+    **dict.fromkeys((
+        "ADDRESSBLOCK", "AUTHOR", "AUTOTEXT", "AUTOTEXTLIST", "BARCODE", "BIBLIOGRAPHY", "CITATION",
+        "COMMENTS", "COMPARE", "CREATEDATE", "DATABASE", "DATE", "DDE", "DDEAUTO", "DISPLAYBARCODE",
+        "DOCPROPERTY", "DOCVARIABLE", "EDITTIME", "EMBED", "FILENAME", "FILESIZE", "FILLIN", "GREETINGLINE",
+        "HYPERLINK", "IF", "INCLUDEPICTURE", "INCLUDETEXT", "INDEX", "INFO", "KEYWORDS", "LASTSAVEDBY",
+        "LINK", "MERGEBARCODE", "MERGEFIELD", "MERGEREC", "MERGESEQ", "NOTEREF", "NUMCHARS", "NUMPAGES",
+        "NUMWORDS", "PAGE", "PAGEREF", "PRINTDATE", "QUOTE", "REF", "REVNUM", "SAVEDATE", "SECTION",
+        "SECTIONPAGES", "SEQ", "SHAPE", "STYLEREF", "SUBJECT", "TEMPLATE", "TIME", "TITLE", "TOA",
+        "USERADDRESS", "USERINITIALS", "USERNAME", "="), RESULT),
+    # a table of contents: its cached lines are counted, not carried
+    "TOC": TOC,
+    # field-argument-2 of the instruction is what Word shows (17.16.5.23, 17.16.5.34)
+    "MACROBUTTON": INSTRUCTION, "GOTOBUTTON": INSTRUCTION,
+    # legacy form fields: the shown value comes from the field's ffData (17.16.17)
+    "FORMTEXT": FORM, "FORMDROPDOWN": FORM, "FORMCHECKBOX": FORM,
+    # Word computes what it shows; the file need not hold it
+    **dict.fromkeys(("AUTONUM", "AUTONUMLGL", "AUTONUMOUT", "BIDIOUTLINE", "EQ", "LISTNUM", "SYMBOL"), COMPUTED),
+    # Word shows nothing
+    **dict.fromkeys(("ADDIN", "ADVANCE", "ASK", "DATA", "NEXT", "NEXTIF", "PRINT", "PRIVATE", "RD", "SET",
+                     "SKIPIF", "TA", "TC", "XE"), HIDDEN),
+}
+CHECK_BOX = {True: "[check box: checked]", False: "[check box: not checked]"}
+PLAIN: dict[str, Any] = {"b": None, "sz": None, "caps": None, "u": False}
+
+
+def field_kind(instruction: str) -> str:
+    """The kind of a field: the leading letters of its instruction, or '=' for a formula."""
+    m = re.match(r"\s*(=|[A-Za-z]+)", instruction)
+    return m.group(1).upper() if m else ""
+
+
+def field_class(instruction: str) -> str:
+    return FIELD_KINDS.get(field_kind(instruction), UNKNOWN)
+
+
+def button_text(instruction: str) -> str | None:
+    """What a MACROBUTTON or GOTOBUTTON shows: field-argument-2, the instruction after the kind
+    and the first argument, blanks collapsed. None when the tool cannot settle it (a quote or a
+    backslash in the instruction)."""
+    if '"' in instruction or "\\" in instruction:
+        return None
+    words = instruction.split()
+    return " ".join(words[2:])
 PICTURES = (PIC + "pic", V + "imagedata")
 _PREFIXES = {
     W: "w", MC: "mc", WP: "wp", WP14: "wp14", V: "v", O: "o", PIC: "pic", A: "a", C: "c", M: "m", R: "r",
@@ -96,6 +151,7 @@ _PART_REASONS = {
     "diagramData": "smartart_text", "diagramDrawing": "smartart_drawing_copy",
     "diagramLayout": "smartart_definitions", "diagramQuickStyle": "smartart_definitions",
     "diagramColors": "smartart_definitions", "chart": "chart_text", "chartUserShapes": "chart_text",
+    "numbering": "numbering_definitions",  # picture bullets; level texts are attributes
 }
 _IGNORED_BLOCK = {W + t for t in (
     "pPr", "sectPr", "tcPr", "tblPr", "tblGrid", "trPr", "tblPrEx", "proofErr", "bookmarkStart",
@@ -151,12 +207,33 @@ def kind_of(tag: str) -> str:
 
 
 def _units(el: ET.Element) -> Iterator[tuple[ET.Element, str]]:
-    """The census units under el (el included): text elements and pictures."""
+    """The census units under el (el included): text elements, pictures, and values Word may show
+    that sit in attributes (a simple field's instruction, a form field's default text, list entries
+    and check box, a content control's list items, date and check box)."""
     for x in el.iter():
-        if x.tag in PICTURES:
+        tag = x.tag
+        if tag in PICTURES:
             yield x, "picture"
-        elif x.tag == W + "altChunk" or (x.tag == V + "textpath" and (x.get("string") or "").strip()) or isinstance(x.tag, str) and x.tag not in NOT_TEXT and x.text and x.text.strip():
+        elif tag in _VALUE_UNITS:
+            yield from ((v, "value") for v in _VALUE_UNITS[tag](x))
+        elif tag == W + "altChunk" or (x.tag == V + "textpath" and (x.get("string") or "").strip()) or isinstance(x.tag, str) and x.tag not in NOT_TEXT and x.text and x.text.strip():
             yield x, "text"
+
+
+def _given(el: ET.Element | None, *attrs: str) -> bool:
+    return el is not None and any((el.get(a) or "").strip() for a in attrs)
+
+
+_VALUE_UNITS: dict[str, Callable[[ET.Element], list[ET.Element]]] = {
+    W + "fldSimple": lambda x: [x] if _given(x, W + "instr") else [],
+    W + "textInput": lambda x: [d for d in x.findall(W + "default") if _given(d, W + "val")],
+    W + "ddList": lambda x: [e for e in x.findall(W + "listEntry") if _given(e, W + "val")],
+    W + "checkBox": lambda x: [x],
+    W + "dropDownList": lambda x: [i for i in x.findall(W + "listItem") if _given(i, W + "displayText", W + "value")],
+    W + "comboBox": lambda x: [i for i in x.findall(W + "listItem") if _given(i, W + "displayText", W + "value")],
+    W + "date": lambda x: [x] if _given(x, W + "fullDate") else [],
+    W14 + "checkbox": lambda x: [x],
+}
 
 
 class Census:
@@ -185,7 +262,7 @@ class Census:
     def result(self, parts: list[tuple[str, ET.Element]]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         unaccounted: Counter[str] = Counter()
-        for kind in ("text", "picture"):
+        for kind in ("text", "picture", "value"):
             total, carried = 0, 0
             counted: Counter[str] = Counter()
             for _, root in parts:
@@ -202,12 +279,12 @@ class Census:
                         counted[reason] += 1
             out[kind] = {"total": total, "carried": carried, "counted": dict(sorted(counted.items()))}
         flagged: Counter[str] = Counter()
-        for kind in ("text", "picture"):
+        for kind in ("text", "picture", "value"):
             for reason, n in out[kind]["counted"].items():
                 if reason in FLAGGED_REASONS:
                     flagged[reason] += n
         balanced = not unaccounted and not self.double and all(
-            v["total"] == v["carried"] + sum(v["counted"].values()) for v in (out["text"], out["picture"]))
+            v["total"] == v["carried"] + sum(v["counted"].values()) for v in (out["text"], out["picture"], out["value"]))
         out.update({"balanced": balanced, "unaccounted": dict(sorted(unaccounted.items())),
                     "counted_twice": dict(sorted(self.double.items())), "flagged": dict(sorted(flagged.items()))})
         return out
@@ -216,14 +293,30 @@ class Census:
 class _Acc:
     """What one paragraph's inline content collects."""
 
-    def __init__(self, fields: list[dict[str, Any]], pstyle: str | None, tstyle: str | None) -> None:
+    def __init__(self, fields: list[_Field], pstyle: str | None, tstyle: str | None) -> None:
         self.runs: list[tuple[str, dict[str, Any], ET.Element | None]] = []
         self.images: list[str | None] = []
         self.pics: list[ET.Element] = []
         self.notes: list[tuple[str, str]] = []
         self.fields = fields  # complex fields may span paragraphs
-        self.toc_end = False
+        self.toc_seen = False  # a table of contents' cached text was met (and not carried)
         self.pstyle, self.tstyle = pstyle, tstyle
+
+
+class _Field:
+    """One open field. Units inside its instruction (its own instruction text, and anything of a
+    field nested in that instruction) wait in `units` until its kind is known."""
+
+    def __init__(self, ffdata: ET.Element | None = None, instruction: str = "") -> None:
+        self.instr = instruction
+        self.phase = "instr"
+        self.cls = ""
+        self.units: list[tuple[ET.Element, bool]] = []  # (unit holder, own instruction text)
+        self.nested = False  # a field begins inside its instruction
+        self.result_seen = False  # its result holds text or a picture
+        self.ffdata = ffdata
+        self.accs: list[_Acc] = []  # the paragraphs its marks and instruction are in
+        self.open = True
 
 
 def _parse(data: bytes, where: str, budget: dict[str, int]) -> ET.Element:
@@ -285,11 +378,10 @@ class Reader:
         self.links = self._relationships("word/document.xml")
         self.styles, self.default_size, self.default_vanish = self._styles()
         self.numbering = Numbering(self._part(self._linked("numbering", "word/numbering.xml")), self.styles)
-        self.in_toc = False
         self.notes = {"footnote": self._notes(self._linked("footnotes", "word/footnotes.xml"), "footnote"),
                       "endnote": self._notes(self._linked("endnotes", "word/endnotes.xml"), "endnote")}
         self.note_numbers: dict[tuple[str, str], int] = {}
-        self.all_fields: list[dict[str, Any]] = []
+        self.all_fields: list[_Field] = []
         self.orphans: set[int] = set()
         self.orphan_open = False
 
@@ -435,8 +527,9 @@ class Reader:
             elif tag == W + "moveFrom":
                 self.dropped["moved_from_runs"] += len(ch.findall(".//" + W + "r"))
                 self.census.mark(ch, "moved_from_text")
-            elif tag in (W + "hyperlink", W + "smartTag", W + "fldSimple", W + "customXml",
-                         W + "dir", W + "bdo"):
+            elif tag == W + "fldSimple":
+                self._simple_field(ch, acc, boxes)
+            elif tag in (W + "hyperlink", W + "smartTag", W + "customXml", W + "dir", W + "bdo"):
                 self.inline(ch, acc, boxes)
             elif tag == W + "sdt":
                 self.content_control(ch, lambda c: self.inline(c, acc, boxes))
@@ -448,7 +541,15 @@ class Reader:
             elif tag not in _IGNORED_INLINE:
                 self._unknown(ch)
 
+    def control_values(self, sdt: ET.Element) -> None:
+        """A content control's list items, date and check box state (in its properties) are
+        counted: what it shows is its content."""
+        props = sdt.find(W + "sdtPr")
+        for unit, kind in _units(props) if props is not None else ():
+            self.census.set(unit, kind, "control_list_entries" if unit.tag == W + "listItem" else "control_values")
+
     def content_control(self, sdt: ET.Element, descend: Callable[[ET.Element], None]) -> None:
+        self.control_values(sdt)
         content = sdt.find(W + "sdtContent")
         if content is None:
             return
@@ -477,7 +578,11 @@ class Reader:
 
         if self.hidden(rpr, acc):
             self.dropped["hidden_runs"] += 1
-            self.census.mark(r, "hidden_text")
+            for ch in r:  # a field's marks and instruction hold in hidden text too
+                if ch.tag in (W + "fldChar", W + "instrText", W + "delInstrText"):
+                    self._content(ch, acc, boxes, PLAIN)
+                else:
+                    self.census.mark(ch, "hidden_text")
             return
         under = get("u")
         fmt = {"b": on(get("b")) if get("b") is not None else None, "sz": _int(get("sz")),
@@ -487,66 +592,218 @@ class Reader:
 
     def _run_content(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element], fmt: dict[str, Any]) -> None:
         for ch in el:
-            tag = ch.tag
-            if tag == W + "fldChar" and id(ch) in self.orphans:
-                # a field that never ends is no field (ECMA-376 17.16.18): what follows is text;
-                # its instruction is counted as unterminated_field_text
-                self.orphan_open = ch.get(W + "fldCharType") == "begin"
-                self.dropped["unterminated_fields"] += self.orphan_open
-            elif tag == W + "fldChar":
-                self.orphan_open = False
-                kind = ch.get(W + "fldCharType")
-                if kind == "begin":
-                    acc.fields.append({"instr": "", "phase": "instr", "skipped": [], "open": True})
-                    self.all_fields.append(acc.fields[-1])
-                elif kind == "separate" and acc.fields:
-                    field = acc.fields[-1]
-                    field["phase"] = "result"
-                    self._codes(field)
-                    if field["instr"].strip().upper().startswith("TOC"):
-                        self.in_toc = True
-                elif kind == "end" and acc.fields:
-                    closed = acc.fields.pop()
-                    closed["open"] = False
-                    self._codes(closed)
-                    if closed["instr"].strip().upper().startswith("TOC"):
-                        self.in_toc, acc.toc_end = False, True
-            elif tag in (W + "instrText", W + "delInstrText"):
-                self.dropped["field_codes"] += 1
-                self.census.mark(ch, "unterminated_field_text" if self.orphan_open else "field_codes")
-                if acc.fields:
-                    acc.fields[-1]["instr"] += ch.text or ""
-            elif acc.fields and acc.fields[-1]["phase"] == "instr":
-                acc.fields[-1]["skipped"].append(ch)  # field code; unterminated if no end follows
-            elif tag == W + "t":
-                acc.runs.append((ch.text or "", fmt, ch))
-            elif tag == W + "delText":
-                self.census.mark(ch, "deleted_text")
-            elif tag in (W + "tab", W + "ptab"):
-                acc.runs.append(("\t", fmt, None))
-            elif tag in (W + "br", W + "cr"):
-                if ch.get(W + "type") in (None, "textWrapping"):
-                    acc.runs.append(("\n", fmt, None))
-            elif tag == W + "noBreakHyphen":
-                acc.runs.append(("-", fmt, None))
-            elif tag == W + "sym":
-                self.dropped["symbol_characters"] += 1  # a font symbol, no Unicode text
-            elif tag in (W + "drawing", W + "pict", W + "object"):
-                self.graphic(ch, acc, boxes)
-            elif tag == MC + "AlternateContent":
-                self.alternate(ch, lambda c: self._run_content(c, acc, boxes, fmt))
-            elif tag in (W + "footnoteReference", W + "endnoteReference"):
-                kind = "footnote" if tag == W + "footnoteReference" else "endnote"
-                acc.notes.append((kind, ch.get(W + "id") or ""))
-            elif tag == W + "commentReference":
-                self.read["comment_references"] += 1
-            elif tag not in _IGNORED_RUN:
-                self._unknown(ch)
+            self._content(ch, acc, boxes, fmt)
 
-    def _codes(self, field: dict[str, Any]) -> None:
-        for skipped in field["skipped"]:
-            self.census.mark(skipped, "field_codes")
-        field["skipped"] = []
+    def _content(self, ch: ET.Element, acc: _Acc, boxes: list[ET.Element], fmt: dict[str, Any]) -> None:
+        tag = ch.tag
+        if tag == W + "fldChar":
+            self._field_mark(ch, acc, fmt)
+            return
+        if tag in (W + "instrText", W + "delInstrText"):
+            self.dropped["field_codes"] += 1
+            owner = self._instruction_owner(acc)
+            if tag == W + "delInstrText":
+                self.census.mark(ch, "deleted_text")
+            elif self.orphan_open or owner is None:
+                # the instruction of a field that never ends (no field, ECMA-376 17.16.18), or
+                # instruction text outside any field
+                self.census.mark(ch, "unterminated_field_text")
+            else:
+                inner = acc.fields[-1]
+                direct = inner is owner
+                if inner.phase == "instr":
+                    inner.instr += ch.text or ""
+                    inner.accs.append(acc)
+                owner.units.append((ch, direct))
+            return
+        if tag in _IGNORED_RUN:
+            return
+        fate = self._fate(acc, any(True for _ in _units(ch)))
+        if isinstance(fate, _Field):
+            fate.units.append((ch, False))
+            return
+        if fate is not None:
+            self.census.mark(ch, fate)
+            return
+        if tag == W + "t":
+            acc.runs.append((ch.text or "", fmt, ch))
+        elif tag == W + "delText":
+            self.census.mark(ch, "deleted_text")
+        elif tag in (W + "tab", W + "ptab"):
+            acc.runs.append(("\t", fmt, None))
+        elif tag in (W + "br", W + "cr"):
+            if ch.get(W + "type") in (None, "textWrapping"):
+                acc.runs.append(("\n", fmt, None))
+        elif tag == W + "noBreakHyphen":
+            acc.runs.append(("-", fmt, None))
+        elif tag == W + "sym":
+            self.dropped["symbol_characters"] += 1  # a font symbol, no Unicode text
+        elif tag in (W + "drawing", W + "pict", W + "object"):
+            self.graphic(ch, acc, boxes)
+        elif tag == MC + "AlternateContent":
+            self.alternate(ch, lambda c: self._run_content(c, acc, boxes, fmt))
+        elif tag in (W + "footnoteReference", W + "endnoteReference"):
+            kind = "footnote" if tag == W + "footnoteReference" else "endnote"
+            acc.notes.append((kind, ch.get(W + "id") or ""))
+        elif tag == W + "commentReference":
+            self.read["comment_references"] += 1
+        else:
+            self._unknown(ch)
+
+    # ---- fields
+    @staticmethod
+    def _instruction_owner(acc: _Acc) -> _Field | None:
+        """The outermost open field whose instruction is being read: whatever comes now is part
+        of that instruction (a field nested in it included)."""
+        return next((f for f in acc.fields if f.phase == "instr"), None)
+
+    def _fate(self, acc: _Acc, shows: bool) -> _Field | str | None:
+        """Where content met now goes: the field whose instruction holds it (decided when that
+        field's kind is known), the reason it is counted, or None (carried). Inside a field's
+        result, the outermost field decides first: a table of contents' lines, a field Word does not
+        show, a kind not in the table, and the result of a field whose shown value is not its result."""
+        owner = self._instruction_owner(acc)
+        if owner is not None:
+            return owner
+        reason = None
+        for f in acc.fields:
+            if f.cls == TOC:
+                acc.toc_seen = acc.toc_seen or shows
+                return "toc_cached_text"
+            if f.cls == HIDDEN:
+                return "hidden_field_result"
+            if f.cls == UNKNOWN:
+                return "unknown_field_text"
+            if f.cls == INSTRUCTION or (f.cls == FORM and field_kind(f.instr) != "FORMTEXT"):
+                f.result_seen = f.result_seen or shows
+                reason = reason or "field_shown_not_carried"
+        return reason
+
+    def _field_mark(self, ch: ET.Element, acc: _Acc, fmt: dict[str, Any]) -> None:
+        kind = ch.get(W + "fldCharType")
+        if id(ch) in self.orphans:
+            # a field that never ends is no field (ECMA-376 17.16.18): what follows is text; its
+            # instruction and form data are counted as unterminated_field_text
+            self.orphan_open = kind == "begin"
+            self.dropped["unterminated_fields"] += self.orphan_open
+            for ff in ch.findall(W + "ffData"):
+                self.census.mark(ff, "unterminated_field_text")
+            return
+        self.orphan_open = False
+        if kind == "begin":
+            owner = self._instruction_owner(acc)
+            field = _Field(ch.find(W + "ffData"))
+            field.accs.append(acc)
+            if owner is not None:  # a field inside another field's instruction belongs to it
+                owner.nested = True
+                if field.ffdata is not None:
+                    owner.units.append((field.ffdata, False))
+                field.ffdata = None
+            acc.fields.append(field)
+            self.all_fields.append(field)
+        elif kind == "separate" and acc.fields:
+            field = acc.fields[-1]
+            if field.phase == "instr":
+                field.phase, field.cls = "result", field_class(field.instr)
+        elif kind == "end" and acc.fields:
+            field = acc.fields.pop()
+            field.open = False
+            field.accs.append(acc)
+            if field.phase == "instr":
+                field.phase, field.cls = "result", field_class(field.instr)
+            self._settle(field, acc, fmt)
+
+    def _simple_field(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element]) -> None:
+        """w:fldSimple: the instruction is an attribute, the content is the result."""
+        owner = self._instruction_owner(acc)
+        if owner is not None:
+            owner.nested = True
+            owner.units.append((el, False))
+            return
+        field = _Field(instruction=el.get(W + "instr") or "")
+        field.phase, field.cls = "result", field_class(field.instr)
+        field.accs.append(acc)
+        field.units.append((el, True))
+        acc.fields.append(field)
+        self.inline(el, acc, boxes)
+        acc.fields.pop()
+        field.open = False
+        self._settle(field, acc, PLAIN)
+
+    def _mark_instruction(self, field: _Field, reason: str) -> None:
+        for unit, own in field.units:
+            if own and unit.tag == W + "fldSimple":
+                self.census.set(unit, "value", reason)  # its content is the result, fated on its own
+            else:
+                self.census.mark(unit, reason)
+
+    def _mark_field_units(self, field: _Field, reason: str) -> None:
+        self._mark_instruction(field, reason)
+        if field.ffdata is not None:
+            self.census.mark(field.ffdata, reason)
+
+    def _settle(self, field: _Field, acc: _Acc, fmt: dict[str, Any]) -> None:
+        """A field's instruction units get their fate once its kind is known, by the table."""
+        outer = self._fate(acc, bool(field.units) or field.ffdata is not None)
+        if isinstance(outer, _Field):
+            return  # nested in an instruction: its units are the outer field's
+        if outer is not None:
+            self._mark_field_units(field, outer)
+            return
+        if field.cls == INSTRUCTION:
+            shown = button_text(field.instr)
+            placeable = (shown is not None and not field.nested and not field.result_seen
+                         and all(a is acc for a in field.accs))
+            if not placeable:
+                self._mark_field_units(field, "field_shown_not_carried")
+            elif not shown:
+                self._mark_field_units(field, "field_codes")
+            else:
+                own = [u for u, direct in field.units if direct]
+                acc.runs.append((shown, fmt, own[0]))
+                acc.runs += [("", fmt, u) for u in own[1:]]
+                if field.ffdata is not None:
+                    self.census.mark(field.ffdata, "field_codes")
+        elif field.cls == FORM:
+            self._mark_instruction(field, "field_codes")
+            self._form(field, acc, fmt)
+        elif field.cls == COMPUTED:
+            self._mark_field_units(field, "field_shown_not_carried")
+        elif field.cls == UNKNOWN:
+            self._mark_field_units(field, "unknown_field_text")
+        else:
+            self._mark_field_units(field, "field_codes")
+
+    def _form(self, field: _Field, acc: _Acc, fmt: dict[str, Any]) -> None:
+        """A legacy form field's shown value (ECMA-376 17.16.17): a text field shows its result
+        (carried as read); a drop-down list the entry its result (else default) index names; a
+        check box its state, carried as a closed marker. Values not shown are counted."""
+        ff, kind = field.ffdata, field_kind(field.instr)
+        if ff is None:
+            return
+        fated: set[int] = set()
+        if kind == "FORMDROPDOWN" and (dd := ff.find(W + "ddList")) is not None:
+            entries = [e for e in dd.findall(W + "listEntry") if _given(e, W + "val")]
+            index = _int(dd.find(W + "result"))
+            index = _int(dd.find(W + "default"), 0) if index is None else index
+            if entries and index is not None and 0 <= index < len(dd.findall(W + "listEntry")):
+                chosen = dd.findall(W + "listEntry")[index]
+                if _given(chosen, W + "val"):
+                    acc.runs.append((chosen.get(W + "val") or "", fmt, chosen))
+                    fated.add(id(chosen))
+            else:
+                for e in entries:
+                    self.census.set(e, "value", "field_shown_not_carried")
+                    fated.add(id(e))
+        elif kind == "FORMCHECKBOX" and (box := ff.find(W + "checkBox")) is not None:
+            checked = box.find(W + "checked")
+            state = on(checked) if checked is not None else on(box.find(W + "default"))
+            acc.runs.append((CHECK_BOX[state], fmt, box))
+            fated.add(id(box))
+        for unit, _ in _units(ff):
+            if id(unit) not in fated:
+                self.census.set(unit, "value", {W + "listEntry": "form_list_entries",
+                                                W + "default": "form_field_default"}.get(unit.tag, "field_codes"))
 
     def graphic(self, el: ET.Element, acc: _Acc, boxes: list[ET.Element]) -> None:
         """Every text box (each box of a group, in XML order) and every picture of a drawing.
@@ -578,12 +835,15 @@ class Reader:
         if not pictures and el.tag == W + "object":
             acc.images.append(None)  # an embedded object with no preview picture
             return
+        shape_alt: dict[int, str | None] = {}  # a VML picture's text is its innermost shape's
+        if any(pic.tag == V + "imagedata" for pic in pictures):
+            for shape in el.iter(V + "shape"):
+                text = (shape.get("alt") or "").strip() or None
+                for x in shape.iter(V + "imagedata"):
+                    shape_alt[id(x)] = text
         for pic in pictures:
             if pic.tag == V + "imagedata":
-                alt = None
-                for shape in el.iter(V + "shape"):
-                    if any(x is pic for x in shape.iter(V + "imagedata")):
-                        alt = (shape.get("alt") or "").strip() or None
+                alt = shape_alt.get(id(pic))
             elif len(pictures) == 1 and doc_alt:
                 alt = doc_alt
             else:
@@ -602,7 +862,6 @@ class Reader:
         sid = style_el.get(W + "val") if style_el is not None else None
         acc = _Acc(ctx.setdefault("fields", []), sid, ctx.get("tstyle"))
         boxes: list[ET.Element] = []
-        was_toc = self.in_toc
         self.inline(p, acc, boxes)
         if carry is not None:
             prev = carry[0]
@@ -613,10 +872,9 @@ class Reader:
         if mark is not None and mark.find(W + "del") is not None:
             self.tracked["deleted_paragraph_marks"] += 1
             return self._boxes(boxes, ctx), (acc, p)
-        return self._build(p, acc, boxes, ctx, was_toc), None
+        return self._build(p, acc, boxes, ctx), None
 
-    def _build(self, p: ET.Element, acc: _Acc, boxes: list[ET.Element], ctx: dict[str, Any],
-               was_toc: bool) -> list[dict[str, Any]]:
+    def _build(self, p: ET.Element, acc: _Acc, boxes: list[ET.Element], ctx: dict[str, Any]) -> list[dict[str, Any]]:
         ppr = p.find(W + "pPr")
 
         def get(tag: str) -> ET.Element | None:
@@ -644,11 +902,15 @@ class Reader:
         styled = self._style_numpr(sid)
         label = fmt = unrendered = None
         num_level = None
-        toc = was_toc or self.in_toc or acc.toc_end
+        record = None
+        # a paragraph that held only a table of contents' cached text; words around a field mark
+        # in the same paragraph are carried, so no paragraph is dropped whole for a mark
+        toc = acc.toc_seen and not text and not acc.images
         if not toc:
             item = self.numbering.item(own, styled, sid, empty=not (text or acc.images))
             if item is not None:
                 label, fmt, unrendered, num_level = item.label, item.fmt, item.unrendered, item.level
+                record = item.record
         bidi = get("bidi")
         jc = get("jc")
         built: dict[str, Any] = {
@@ -665,7 +927,7 @@ class Reader:
             "rtl": on(bidi) if bidi is not None else False,
             "images": acc.images, "notes": [],
             "_els": [e for _, _, e in acc.runs if e is not None], "_pics": acc.pics,
-            "_pieces": [(t, e) for t, _, e in acc.runs],
+            "_pieces": [(t, e) for t, _, e in acc.runs], "_recs": [record] if record else [],
         }
         line: dict[str, Any] | None = built
         if toc:
@@ -729,7 +991,7 @@ class Reader:
                 continue
             if ch.tag == W + "tbl":
                 if carry is not None:  # a deleted paragraph mark before a table: its text stays
-                    out.extend(self._build(carry[1], carry[0], [], ctx, False))
+                    out.extend(self._build(carry[1], carry[0], [], ctx))
                     carry = None
                 out.extend(self.table(ch, ctx))
             elif ch.tag == W + "sdt":
@@ -751,7 +1013,7 @@ class Reader:
             elif ch.tag not in _IGNORED_BLOCK:
                 self._unknown(ch)
         if carry is not None:  # the story's last paragraph mark cannot join a next paragraph
-            out.extend(self._build(carry[1], carry[0], [], ctx, False))
+            out.extend(self._build(carry[1], carry[0], [], ctx))
         return out
 
     def _rows(self, el: ET.Element) -> Iterator[ET.Element]:
@@ -767,6 +1029,7 @@ class Reader:
             if ch.tag == tag:
                 yield ch
             elif ch.tag == W + "sdt":
+                self.control_values(ch)
                 content = ch.find(W + "sdtContent")
                 if content is None:
                     continue
@@ -824,6 +1087,12 @@ class Reader:
                 cells.append(cell)
             if cells:
                 rows.append(cells)
+        recs = []
+        for r, row in enumerate(rows):
+            for c, cell in enumerate(row):
+                for rec in cell["_recs"]:
+                    rec["cell"] = [r, c]
+                    recs.append(rec)
         borders = props is not None and (props.find(W + "tblBorders") is not None
                                          or props.find(W + "tblStyle") is not None)
         line = {"kind": "tbl", "where": ctx.get("where", "body"), "rows": [[c["text"] for c in r] for r in rows],
@@ -832,7 +1101,7 @@ class Reader:
                 "merged": bool(merged), "nested": nested,
                 "header_bold": bool(rows) and all(c["bold"] for c in rows[0] if c["text"]),
                 "notes": notes, "images": [a for r in rows for c in r for a in c["images"]],
-                "_els": els, "_pics": pics, "_cells": [[c["_pieces"] for c in r] for r in rows]}
+                "_els": els, "_pics": pics, "_cells": [[c["_pieces"] for c in r] for r in rows], "_recs": recs}
         return [line, *after]
 
     # ---- whole document
@@ -870,7 +1139,9 @@ class Reader:
         census = self.census.result(self._census_parts())
         for n, line in enumerate(lines, 1):
             line["n"] = n
-            for private in ("_els", "_pics", "_pieces", "_cells"):
+            for rec in line.get("_recs", ()):
+                rec["n"] = n  # the line that prints this label
+            for private in ("_els", "_pics", "_pieces", "_cells", "_recs"):
                 line.pop(private, None)
         _assign_keys(lines)
         found = secret_lines([_searchable(line) for line in lines])
@@ -915,10 +1186,9 @@ class Reader:
     def _close_fields(self) -> None:
         """A complex field with no end swallowed what followed its begin: counted, flagged."""
         for field in self.all_fields:
-            if field["open"]:
+            if field.open:
                 self.dropped["unterminated_fields"] += 1
-                for skipped in field["skipped"]:
-                    self.census.mark(skipped, "unterminated_field_text")
+                self._mark_field_units(field, "unterminated_field_text")
 
     def _unreferenced_notes(self) -> None:
         for kind in ("footnote", "endnote"):
@@ -1081,7 +1351,10 @@ def _numpr(el: ET.Element | None) -> tuple[str | None, int | None] | None:
 def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     """One table cell as text: its paragraphs with their list labels; a nested table's cells
     joined with ' ; ' and its rows with ' / '. Images stay apart (render adds the markers)."""
-    parts, images, bold = [], [], []
+    parts: list[str] = []
+    images: list[str | None] = []
+    bold: list[bool] = []
+    labelled: list[tuple[int, dict[str, Any]]] = []  # (part, numbering record of its label)
     els: list[ET.Element] = []
     pics: list[ET.Element] = []
     pieces: list[tuple[str, ET.Element | None]] = []
@@ -1090,6 +1363,7 @@ def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
         pics += b["_pics"]
         if b["kind"] == "p":
             label = (b["num_label"] + " ") if b.get("num_label") else ""
+            labelled += [(len(parts), rec) for rec in b.get("_recs", ())]
             parts.append(label + b["text"])
             pieces += [(label, None), *b["_pieces"], (" ", None)]
             images += b["images"]
@@ -1103,8 +1377,16 @@ def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
             pieces.append((" ", None))
             images += b["images"]
     text = " ".join(x for x in parts if x).replace("\n", " ")
+    starts, at = [], 0
+    for x in parts:
+        starts.append(at)
+        at += len(x) + 1 if x else 0
+    recs = []
+    for i, rec in labelled:  # where the label starts in the cell's text, for the label check
+        rec["at"] = starts[i]
+        recs.append(rec)
     return {"text": text, "images": images, "bold": bool(bold) and all(bold), "_els": els, "_pics": pics,
-            "_pieces": [(t.replace("\n", " "), e) for t, e in pieces]}
+            "_pieces": [(t.replace("\n", " "), e) for t, e in pieces], "_recs": recs}
 
 
 def _marginal(where: str, text: str, name: str | None) -> dict[str, Any]:

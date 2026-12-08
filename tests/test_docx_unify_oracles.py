@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from tests.helpers_docx_gen import generate
+from tests.helpers_docx_gen import HE_NUM, generate
 from tests.helpers_docx_oracle import model_of, run_pipeline, structure_score, text_presence
 
 HANDWRITTEN = Path(__file__).parent / "fixtures" / "docx_unify" / "handwritten"
@@ -69,13 +69,20 @@ def test_generated_english_procedures_file_every_text_step_and_flag_every_image_
 
 def test_generated_hebrew_families_meet_the_same_oracle(generated) -> None:
     """Every step number is the one Word prints, or is not printed and flagged: the generated
-    Hebrew lists use hebrew1, whose two-letter values (11-14, 17-19) the standard does not settle."""
+    Hebrew lists use hebrew1, which prints 1-16 and the round tens; the values the standard's own
+    enumeration example writes against its steps (17-19, the other two-letter values) are flagged,
+    exactly as many as the generator wrote."""
     runs, oracles = generated
     he = _score(runs, oracles)["he"]
     assert he["docs"] == 12
     assert (he["procs_found"], he["extra_procs"], he["steps_found"]) == (he["procs"], 0, he["steps"])
     unrendered = [x for stem, run in runs.items() if oracles[stem]["language"] == "he"
                   for x in run["doc"]["lines"] if x.get("num_unrendered")]
+    settled = {*range(1, 17), *range(20, 100, 10), 100, 200, 300, 400, 123}
+    unsettled_labels = {label for n, label in HE_NUM.items() if n not in settled}
+    want = sum(1 for stem in runs if oracles[stem]["language"] == "he" for proc in oracles[stem]["procedures"]
+               for step in proc["steps"] if step["label"] in unsettled_labels)
+    assert want > 0 and len(unrendered) == want
     assert {x["num_unrendered"] for x in unrendered} == {"hebrew1_out_of_range"}
     assert he["labels_ok"] + len(unrendered) == he["steps"]
     assert all("unrendered_numbering" in run["report"]["needs_person_because"] for stem, run in runs.items()
