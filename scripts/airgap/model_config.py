@@ -456,7 +456,7 @@ SPLUNK_AUTH_MODES = ("oidc", "bearer")
 # LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
 SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
 SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
-# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk on the same Team model.
+# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk with its own Team model.
 GITLAB_GATEWAY_CA_PATH = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
 GITLAB_TOKEN_EXCHANGE_SECRET_ENV = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
 GITLAB_AUTH_MODES = ("oidc", "bearer")
@@ -573,20 +573,49 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
-# ADR-0014 D4 guard (b), repeated by the chart (mainframe-rag.gitlabGatewayEnabled): in bearer mode
-# the gateway knows no user, so who signs in to Open WebUI, who administers it, and the team group's
-# grant are the only controls on who reaches the tools. The diagnostic names keys, never roles or
-# the group id.
-_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
-                   "must be listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in "
-                   "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
-                   "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
-                   "review, or keep GITLAB_GATEWAY_ENABLED=false")
+# ADR-0014 D4 guard (b), which ADR-0015 D7 applies to the Splunk gateway; repeated by the chart
+# (mainframe-rag.teamBearerGuard). In bearer mode a gateway knows no user, so who signs in to Open
+# WebUI, who administers it, and the team group's grant are the only controls on who reaches its
+# tools. One rule and one message family for every team gateway; each gateway has its own approved
+# list, because each list records another premise (ADR-0014 E4, ADR-0015 E1). The diagnostic names
+# keys, never roles or the group id.
+def _bearer_guard_message(gateway: str, decision: str) -> str:
+    return (f"{gateway}_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
+            f"must be listed in {gateway}_GATEWAY_APPROVED_ROLES, and every role in "
+            "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
+            f"({decision}); role names are not shown. Approve the roles after the premise "
+            f"review, or keep {gateway}_GATEWAY_ENABLED=false")
+
+
+_GITLAB_GUARD_B = _bearer_guard_message("GITLAB", "ADR-0014 D4 guard (b)")
+_SPLUNK_GUARD_B = _bearer_guard_message("SPLUNK", "ADR-0015 D7, ADR-0014 D4 guard (b)")
+
+
+def _approved_roles(key: str, values: Mapping[str, str]) -> list[str]:
+    """A gateway's approved team roles, first spelling kept once; the shape is checked whenever set."""
+    raw_roles = values.get(key, "")
+    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
+        raise ValueError(f"{key} must be a comma-separated list of role names")
+    return list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+
+
+def _require_bearer_guard(values: Mapping[str, str], approved: list[str], refusal: str) -> None:
+    """Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
+    tool server and the Team model whatever is granted. Form 2 is the team group's grant
+    (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
+    the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
+    sign-in role is approved too, and no role at all establishes nothing."""
+    team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
+    role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
+        "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+    team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
+    if (not team_group and not team_only) or any(role not in approved for role in team_only):
+        raise ValueError(refusal)
 
 
 def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
     """The chart's `teamTools.gitlab` values, or None while the GitLab gateway is off. The same rules as
-    the Splunk gateway's below, plus the bearer-mode guard (b) refusal; the Team model inputs are shared."""
+    the Splunk gateway's below, the bearer-mode guard (b) refusal included; the Team model inputs are shared."""
     enabled = parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False)
     mode = values.get("GITLAB_GATEWAY_AUTH_MODE", "") or "oidc"
     if mode not in GITLAB_AUTH_MODES:
@@ -599,27 +628,14 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     idp_cidrs = _cidr_list("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("GITLAB_GATEWAY_IDP_EGRESS_PORT", values.get("GITLAB_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "GITLAB_GATEWAY")
-    raw_roles = values.get("GITLAB_GATEWAY_APPROVED_ROLES", "")
-    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
-        raise ValueError("GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names")
-    approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+    approved = _approved_roles("GITLAB_GATEWAY_APPROVED_ROLES", values)
     if not enabled:
         return None
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
-    # Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
-    # tool server and the Team model whatever is granted. Form 2 is the team group's grant
-    # (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
-    # the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
-    # sign-in role is approved too, and no role at all establishes nothing.
     if mode == "bearer":
-        team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
-        role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
-            "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
-        team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
-        if (not team_group and not team_only) or any(role not in approved for role in team_only):
-            raise ValueError(_GITLAB_GUARD_B)
+        _require_bearer_guard(values, approved, _GITLAB_GUARD_B)
     config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
@@ -678,6 +694,7 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     idp_cidrs = _cidr_list("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", values.get("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("SPLUNK_GATEWAY_IDP_EGRESS_PORT", values.get("SPLUNK_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "SPLUNK_GATEWAY")
+    approved = _approved_roles("SPLUNK_GATEWAY_APPROVED_ROLES", values)
     if not enabled:
         gitlab = _gitlab_gateway(values, model_cidrs)
         if gitlab is None:
@@ -686,6 +703,8 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
+    if mode == "bearer":
+        _require_bearer_guard(values, approved, _SPLUNK_GUARD_B)
     config_file = values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("SPLUNK_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
@@ -721,6 +740,8 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "splunkEgress": {"cidrs": splunk_cidrs, "port": splunk_port},
             "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
             "resources": resources,
+            # Written only when set, so a site that names no approved role writes what it did.
+            **({"approvedRoles": approved} if approved else {}),
         },
         **({"gitlab": gitlab} if gitlab is not None else {}),
     }
@@ -1025,8 +1046,19 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     ADR-0017 D10 refuses a tool switch without the mode switch or without its render guards
     (D4); dataset_read's guards are the z/OS read's, which `zos_read_config` owns, so call
     that owner first. A name outside the closed list is refused whatever the switch says.
+    A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
+    one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
+    pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
+    if pipe_secret and (len(pipe_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(pipe_secret) is None):
+        raise ValueError("TOOL_RESEARCH_PIPE_SECRET must be a DNS-subdomain Secret name")
+    audit_secret = values.get("TOOL_RESEARCH_AUDIT_SECRET", "")
+    if audit_secret and (len(audit_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(audit_secret) is None):
+        raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be a DNS-subdomain Secret name")
+    audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
+    if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
+        raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
     tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
     if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
         raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
@@ -1039,16 +1071,37 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
                          "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
                          "or remove dataset_read from TOOL_RESEARCH_TOOLS")
-    # Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
-    # request only with the docs Pipe's secret and one audit tag, and it accepts those only
-    # while its z/OS read switch is on (app.require_tool_research, live_state.docs_read_tag).
-    if tools and not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a "
-                         "tool-research request only with the docs Pipe's secret and audit tag, which are the "
-                         "z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Set "
-                         "ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
     if not enabled:
         return None
+    # The mode's own secret and one audit tag are what the agent takes a tool-research request
+    # by (app.require_tool_research, live_state.tool_research_entry_tag), with z/OS reads on or
+    # off. A z/OS tool is the only tool that also needs the read's own switch and guards, and
+    # those are all a read in the mode needs: the refusal above is what keeps it behind them.
+    if tools:
+        zos_on = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
+        if not pipe_secret:
+            raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers "
+                             "a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). "
+                             "Create the Secret (key pipe-secret) and set it, or clear TOOL_RESEARCH_TOOLS")
+        others = [values.get(key, "") for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET",
+                                                 "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")]
+        if pipe_secret in (*others, audit_secret):
+            raise ValueError("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, "
+                             "ZOS_READ_PIPE_SECRET, ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the "
+                             "entry's secret has its own Secret, rotation and readers")
+        if zos_on:
+            # One audit tag for a user on every audit line: the read's key, named again or not.
+            zos_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
+            if audit_secret and (audit_secret, audit_key) != (values.get("ZOS_READ_AUDIT_SECRET", ""), zos_key):
+                raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the "
+                                 "same data key, while ZOS_READ_ENABLED=true: a user has one audit tag on every "
+                                 "audit line (ADR-0017 D4). Clear TOOL_RESEARCH_AUDIT_SECRET, or set it and "
+                                 "TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
+        elif not audit_secret and parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+            raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while "
+                             "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
+                             "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
+                             "and set it, or clear TOOL_RESEARCH_TOOLS")
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
     # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
@@ -1087,7 +1140,13 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
             f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
             f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
-    return {"enabled": True, "tools": tools}
+    # A Secret reference is written only when the operator names one, so a selection
+    # without one writes what it did.
+    return {
+        "enabled": True, "tools": tools,
+        **({"pipeSecret": {"secretName": pipe_secret}} if pipe_secret else {}),
+        **({"auditKey": {"secretName": audit_secret, "key": audit_key}} if audit_secret else {}),
+    }
 
 
 # The agent's start-up rule for research mode (config.Settings._research_mode_bounds, ADR-0013

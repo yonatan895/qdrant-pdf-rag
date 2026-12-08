@@ -3,9 +3,12 @@ import collections
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from fnmatch import fnmatch
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP = {".venv", "venv", ".git", "output", "wheelhouse", "bundles"}
@@ -76,6 +79,38 @@ def test_litellm_is_only_imported_by_the_gateway_only_hooks():
         line for line in lock.splitlines() if line.strip().lower().startswith("litellm")
     ]
     assert pins == [], f"litellm must not return to the lockfile: {pins}"
+
+
+ORT_OPT_OUT = "ORT_DISABLE_TELEMETRY"
+
+
+@pytest.mark.parametrize("ambient", [None, "0", ""], ids=["unset", "set-to-0", "set-empty"])
+@pytest.mark.parametrize(
+    "first_import", ["mainframe_rag.agent.app", "mainframe_rag.ingest.run_ingest", "tests.conftest"])
+def test_processes_that_load_the_embedding_runtime_leave_no_usage_files(tmp_path, first_import, ambient):
+    """The agent and ingest images start by importing their module and pytest by importing the
+    conftest; the first sparse embedding imports fastembed. onnxruntime loads with them and, unless
+    its opt-out is already in force, writes a device id and a usage-event queue under HOME that
+    longer-lived processes send. The opt-out is forced, so no ambient value brings the files back."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin",
+           "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(ROOT)))}
+    if ambient is not None:
+        env[ORT_OPT_OUT] = ambient
+    code = (
+        "import importlib, sys\n"
+        f"importlib.import_module({first_import!r})\n"
+        "from fastembed import SparseTextEmbedding\n"
+        "import mainframe_rag\n"
+        "print(mainframe_rag.__file__)\n"
+        "print('onnxruntime' in sys.modules)\n"
+    )
+    run = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, check=False,
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.splitlines() == [str(ROOT / "src/mainframe_rag/__init__.py"), "True"]
+    assert sorted(path.relative_to(home).as_posix() for path in home.rglob("*")) == []
 
 
 

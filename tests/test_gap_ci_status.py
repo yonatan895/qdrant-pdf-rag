@@ -122,7 +122,8 @@ def job(job_id: int, name: str, stage: str = 'test', status: str = 'success', *,
 def gate_jobs(**status: str) -> list[dict]:
     names = [('hygiene', 'hygiene'), ('lint', 'hygiene'), ('test 1/4', 'test'),
              ('test 2/4', 'test'), ('test 3/4', 'test'), ('test 4/4', 'test'),
-             ('hazards', 'test'), ('sim', 'test'), ('gate-l1', 'test')]
+             ('hazards', 'test'), ('sim', 'test'), ('gate-l1', 'test'), ('load', 'test'),
+             ('agent-probes', 'test')]
     return [job(1000 + i, name, stage, status.get(name, 'success'), junit=name.startswith('test'))
             for i, (name, stage) in enumerate(names)]
 
@@ -288,13 +289,17 @@ def test_selected_lane_missing_from_child_fails(stub: Stub, token: Path) -> None
     assert 'job test shard(s) 3 of 4 did not run' in result.stdout
 
 
-def test_manifest_lane_missing_from_lanes_yml_fails(stub: Stub, token: Path) -> None:
-    # The select job's lanes.yml and manifest disagree: hazards was required.
+@pytest.mark.parametrize('lane, job', [('hazards', 'hazards'), ('load', 'load'),
+                                       ('agent_probes', 'agent-probes'), ('eval_retrieval', 'gate-l1')])
+def test_manifest_lane_missing_from_lanes_yml_fails(stub: Stub, token: Path, lane: str, job: str) -> None:
+    # The select job's lanes.yml and manifest disagree: the lane was required and has a GitLab job,
+    # so its absence is a failure, never NOT RUN.
     branch_pipeline(stub, child_unit_jobs(), required=('context_check', 'lint_and_types',
-                                                       'unit_tests', 'hazards'))
+                                                       'unit_tests', lane))
     result = run(stub, token)
     assert result.returncode == 1, result.stdout
-    assert 'expected job hazards did not run' in result.stdout
+    assert f'expected job {job} did not run' in result.stdout
+    assert 'NOT RUN' not in result.stdout
 
 
 def test_unreadable_lane_selection_fails_closed(stub: Stub, token: Path) -> None:
@@ -334,11 +339,12 @@ def test_allow_failure_is_a_failure(stub: Stub, token: Path, status: str) -> Non
     assert 'sim: allow_failure is set' in result.stdout
 
 
-def test_merge_request_pipeline_missing_lane_fails(stub: Stub, token: Path) -> None:
-    mr_pipeline(stub, [j for j in gate_jobs() if j['name'] != 'gate-l1'])
+@pytest.mark.parametrize('missing', ['gate-l1', 'load', 'agent-probes'])
+def test_merge_request_pipeline_missing_lane_fails(stub: Stub, token: Path, missing: str) -> None:
+    mr_pipeline(stub, [j for j in gate_jobs() if j['name'] != missing])
     result = run(stub, token)
     assert result.returncode == 1
-    assert 'expected job gate-l1 did not run' in result.stdout
+    assert f'expected job {missing} did not run' in result.stdout
 
 
 def test_closed_merge_request_pipeline_does_not_hide_newer_branch_pipeline(
@@ -431,7 +437,7 @@ def test_pending_then_success_with_wait(stub: Stub, token: Path) -> None:
     stub.ok(f'{API}/pipelines/100/jobs', gate_jobs(sim='running'), gate_jobs())
     result = run(stub, token, '--wait', '--interval', '1', '--timeout', '30')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert 'waiting: pipeline 100 running, 8/9 jobs finished' in result.stderr
+    assert 'waiting: pipeline 100 running, 10/11 jobs finished' in result.stderr
     assert 'VERDICT: PASSED' in result.stdout
 
 

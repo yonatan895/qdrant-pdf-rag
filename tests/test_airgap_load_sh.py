@@ -267,7 +267,8 @@ def test_load_succeeds_from_the_parent_dir_and_an_explicit_bundle_dir(load_tree)
     subdir.mkdir()
     copy_task_tools(subdir)
     (subdir / "scripts" / "airgap").mkdir(parents=True)
-    for f in ("common.sh", "load.sh", "image_identity.sh", "image_manifest.py", "model_config.py", "tunables.py"):
+    for f in ("common.sh", "load.sh", "image_identity.sh", "image_manifest.py", "model_config.py",
+              "tunables.py", "release_facts.py"):
         shutil.copy(REPO / "scripts" / "airgap" / f, subdir / "scripts" / "airgap" / f)
     env = {"PATH": system_path(tmp_path / 'bin'), "SKOPEO_LOG": str(skopeo_log),
            "SKOPEO_STATE": str(tmp_path / "skopeo-state"), "IMAGE_SHA": IMAGE_SHA,
@@ -292,6 +293,90 @@ def test_load_tampered_sums_fails_signature(load_tree):
     r = _run_load(load_tree)
     assert r.returncode != 0
     assert "signature verification failed" in r.stderr
+
+
+_LIST_REFUSED = ("FAIL: SHA256SUMS is not the checksum list this release writes (each line: 64 lowercase hex "
+                 "characters, two spaces, one member name; each member once) — do not trust this bundle; nothing "
+                 "was pushed\n")
+_SHA_REFUSED = (f"FAIL: IMAGE_SHA={IMAGE_SHA} does not match the packed MANIFEST sha () — wrong SHA for this "
+                "sneakernet bundle\n")
+_ORIGIN_REFUSED = ("FAIL: packed MANIFEST declares its release origin more than once or with an unknown value — "
+                   "exactly one line, origin: upstream or origin: gap, is accepted; use the signed bundle's "
+                   "MANIFEST.txt\n")
+_FORMAT_REFUSED = ("FAIL: bundle image format is not oci-archive (a docker-archive bundle from an older release, or "
+                   "an unknown format) — load an older approved release with that release's own bootstrap.sh and "
+                   "load.sh in a separate workspace; nothing was pushed\n")
+
+
+@pytest.mark.parametrize("change", [
+    lambda text: text.replace("  sbom.json\n", " sbom.json\n"),
+    lambda text: text.replace("  sbom.json\n", "\tsbom.json\n"),
+    lambda text: text.replace("  sbom.json\n", "  sbom.json x\n"),
+    lambda text: text.replace("  sbom.json\n", " *sbom.json\n"),
+    lambda text: text.replace("  sbom.json\n", "  sbom.json\n\n"),
+    lambda text: "# checksums\n" + text,
+    lambda text: text + text.splitlines(keepends=True)[-1],
+    lambda text: text.replace("\n", "\r\n"),
+    lambda text: text.replace(text[:64], text[:64].upper()),
+], ids=["one-space", "tab", "third-field", "binary-marker", "blank-line", "comment-line", "member-twice",
+        "carriage-returns", "upper-case-hex"])
+def test_load_refuses_a_signed_checksum_list_the_release_reader_refuses(load_tree, change):
+    """A list in another form than the release writes is refused with one fixed line once its
+    signature holds, before any member is checked or pushed; unsigned, the same change still
+    reads as a failed signature; a dry-run refuses it too; the intact bundle loads next."""
+    tmp_path, skopeo_log = load_tree
+    dist = tmp_path / "dist"
+    _make_artifacts(dist)
+    listed = dist / "SHA256SUMS"
+    valid = listed.read_bytes()
+    changed = change(valid.decode()).encode()
+    assert changed != valid
+    listed.write_bytes(changed)
+    unsigned = _run_load(load_tree)
+    assert unsigned.returncode == 1
+    assert "signature verification failed" in unsigned.stderr and _LIST_REFUSED not in unsigned.stderr
+    _sign_artifacts(dist)
+    signed = _run_load(load_tree)
+    assert signed.returncode == 1 and signed.stderr.endswith(_LIST_REFUSED)
+    assert "FAILED" not in signed.stdout + signed.stderr and not skopeo_log.exists()
+    dry = _run_load(load_tree, ("AIRGAP_DRYRUN", "1"))
+    assert dry.returncode == 1 and dry.stderr.endswith(_LIST_REFUSED)
+    assert "skopeo copy" not in dry.stdout
+    listed.write_bytes(valid)
+    _sign_artifacts(dist)
+    ok = _run_load(load_tree)
+    assert ok.returncode == 0, ok.stderr
+
+
+@pytest.mark.parametrize(("change", "line"), [
+    (lambda text: text.replace(f"sha: {IMAGE_SHA}\n", f"sha: {IMAGE_SHA} x\n"), _SHA_REFUSED),
+    (lambda text: text.replace(f"sha: {IMAGE_SHA}\n", f"sha:  {IMAGE_SHA}\n"), _SHA_REFUSED),
+    (lambda text: text.replace(f"sha: {IMAGE_SHA}\n", f"sha: {IMAGE_SHA}\nsha: {IMAGE_SHA}\n"), _SHA_REFUSED),
+    (lambda text: text.replace("image_format: oci-archive\n", "image_format: oci-archive\nimage_format: oci-archive\n"),
+     _FORMAT_REFUSED),
+    (lambda text: text.replace("image_format: oci-archive\n", "image_format: oci-archive: x\n"), _FORMAT_REFUSED),
+    (lambda text: text + "note\n", _ORIGIN_REFUSED),
+    (lambda text: text + "note: a\rjunk\n", _ORIGIN_REFUSED),
+    (lambda text: text + "note: a\x00b\n", _ORIGIN_REFUSED),
+], ids=["sha-then-a-word", "sha-two-spaces", "sha-twice", "image-format-twice", "value-then-a-second-separator",
+        "line-without-separator", "value-carriage-return-then-text", "value-nul"])
+def test_load_refuses_a_signed_manifest_the_release_reader_refuses(load_tree, change, line):
+    """The signature and every checksum hold; the fact load asks first is refused, so load prints
+    the line it already has for that fact and pushes nothing."""
+    tmp_path, skopeo_log = load_tree
+    dist = tmp_path / "dist"
+    _make_artifacts(dist)
+    manifest = dist / "MANIFEST.txt"
+    changed = change(manifest.read_text())
+    assert changed != manifest.read_text()
+    manifest.write_bytes(changed.encode())  # as written: no newline translation
+    listed = dist / "SHA256SUMS"
+    listed.write_text("".join(f"{_sha256((dist / entry.split()[1]).read_bytes())}  {entry.split()[1]}\n"
+                              for entry in listed.read_text().splitlines()))
+    _sign_artifacts(dist)
+    r = _run_load(load_tree)
+    assert r.returncode == 1 and r.stderr.endswith(line)
+    assert not skopeo_log.exists()
 
 
 @pytest.mark.parametrize(("selection", "member", "key"), [
