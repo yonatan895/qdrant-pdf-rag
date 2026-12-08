@@ -25,8 +25,11 @@ from scripts.mock_vllm import Handler, _chat_content
 from tests.test_load_tier import (
     _spawn_agent,
     _stop_agent,
+    chat_answer_lines,
     corpus,
     ingested,
+    open_chat_stream,
+    post_chat_stream,
     qdrant_url,
 )
 
@@ -283,9 +286,11 @@ def test_live_citation_only_generation_is_not_accepted(
             response = client.post(path + ("?stream=true" if stream else ""),
                                    json={"query": query})
         else:
-            response = client.post(path, json={
-                "messages": [{"role": "user", "content": query}], "stream": stream,
-            })
+            body = {"messages": [{"role": "user", "content": query}], "stream": stream}
+            # A chat stream is read by the shared reader: keepalives and progress frames change
+            # nothing, an error frame, a stall before the answer or a malformed frame fail it.
+            response = (post_chat_stream(client.stream, path, json=body) if stream
+                        else client.post(path, json=body))
     assert response.status_code == 200
     if not stream:
         data = response.json()
@@ -294,10 +299,7 @@ def test_live_citation_only_generation_is_not_accepted(
         data = final_event(response.text)
         assert data["finish_reason"] == "stop"
     else:
-        packets = [json.loads(line[6:]) for line in response.text.splitlines()
-                   if line.startswith("data: ") and line != "data: [DONE]"]
-        terminals = [packet["choices"][0] for packet in packets
-                     if packet["choices"][0].get("finish_reason")]
+        terminals = [choice for choice in response.choices if choice.get("finish_reason")]
         assert len(terminals) == 1 and response.text.splitlines().count("data: [DONE]") == 1
         data = terminals[0]
         assert data["finish_reason"] == "stop"
@@ -358,16 +360,13 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
             return result
 
         before = counts()
-        with client.stream(
-            "POST",
-            path,
-            json=payload,
-            headers={
-                "traceparent": f"00-{trace_id}-{parent_id}-01",
-            },
-        ) as response:
+        request = {"json": payload, "headers": {"traceparent": f"00-{trace_id}-{parent_id}-01"}}
+        opened = (open_chat_stream(client.stream, path, **request) if endpoint == "chat"
+                  else client.stream("POST", path, **request))
+        with opened as response:
             assert response.status_code == 200
-            for line in response.iter_lines():
+            lines = chat_answer_lines(response) if endpoint == "chat" else response.iter_lines()
+            for line in lines:
                 if line.startswith("data:") and "Provisional " in line:
                     break
             else:
@@ -421,15 +420,13 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
         )
         if endpoint == "console":
             next_payload.pop("stream")
-        response = client.post(path, json=next_payload)
+        response = (post_chat_stream(client.stream, path, json=next_payload) if endpoint == "chat"
+                    else client.post(path, json=next_payload))
         assert response.status_code == 200
         if endpoint == "chat":
-            packets = [json.loads(line[6:]) for line in response.text.splitlines()
-                       if line.startswith("data: ") and line != "data: [DONE]"]
-            finals = [choice for packet in packets for choice in packet["choices"]
-                      if "verification_state" in choice]
+            finals = [choice for choice in response.choices if "verification_state" in choice]
             assert len(finals) == 1 and "data: [DONE]" in response.text
-            content = "".join(packet["choices"][0]["delta"].get("content", "") for packet in packets)
+            content = "".join(choice["delta"].get("content", "") for choice in response.choices)
             assert grounded({**finals[0], "answer": content})
         else:
             assert grounded(final_event(response.text))
