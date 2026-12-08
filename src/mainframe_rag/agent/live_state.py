@@ -234,6 +234,16 @@ def _audit(
     log.info(json.dumps(record))
 
 
+def audit_manuals_search(
+    request_id: str, audit_tag: str, *, step: int, degraded: str | None
+) -> None:
+    """The audit record of one model-written manuals search of a tool-research turn
+    (ADR-0017 D4): step, source, tool, outcome and the tag. It names no target and holds no
+    text: the query is never recorded."""
+    _audit(request_id, "live", ["manuals_search"], 0, degraded, audit_tag=audit_tag,
+           step=step, source="manuals")
+
+
 # Docs-path read gate (ADR-0012 D3): a read needs the docs Pipe's secret and one
 # audit tag. Refusals are silent (reads-off path, nothing logged) so a caller
 # never learns a read was possible.

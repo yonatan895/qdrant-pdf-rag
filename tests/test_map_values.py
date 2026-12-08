@@ -46,10 +46,12 @@ ZOS_KEYS = (
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
 )
+TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS")
 MAPPER_KEYS = [
     *OPENWEBUI_KEYS,
     *TEAM_TOOLS_KEYS,
     *ZOS_KEYS,
+    *TOOL_RESEARCH_KEYS,
     "INTERNAL_REGISTRY", "REGISTRY_INTERNAL", "NAMESPACE", "OPENSHIFT_NAMESPACE",
     "QDRANT_RELEASE", "IMAGE_SHA", "EMBED_BASE_URL", "VLLM_BASE_URL",
     "EMBED_MODEL", "DENSE_DIM", "EMBED_MODEL_REVISION",
@@ -960,6 +962,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("ANSWER_CODING_MODE_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGES_ENABLED", "unsupported-private-value"),
     ("RESEARCH_MODE_ENABLED", "unsupported-private-value"),
+    ("TOOL_RESEARCH_ENABLED", "unsupported-private-value"),
     ("ANSWER_SELECT_ENABLED", "unsupported-private-value"),
     ("ANSWER_EXPAND_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGE_MAX_BYTES", "1023"), ("CHAT_IMAGE_MAX_BYTES", "20971521"),
@@ -3033,3 +3036,323 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
         except ValueError:
             got = None
         assert got == want, raw
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
+                    "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); "
+                   "tool names are not shown")
+TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
+                   "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
+                   "dataset_read from TOOL_RESEARCH_TOOLS")
+TOOLS_NEED_ZOS_READS = (
+    "TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
+    "only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so "
+    "the entry could never answer. Set ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+
+
+def _rendered_deployment_env(output, template, container):
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
+         "--namespace", "ns", "--show-only", f"templates/{template}"],
+        capture_output=True, text=True, check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    containers = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"]
+    return {entry["name"]: entry.get("value")
+            for entry in next(c for c in containers if c["name"] == container)["env"]}
+
+
+def test_tool_research_off_emits_nothing_and_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
+    """Unset, an explicit false and an empty tool list write the same bytes, with z/OS reads
+    off and on."""
+    for zos in (False, True):
+        if zos:
+            _zos_env(monkeypatch, tmp_path)
+        for key in TOOL_RESEARCH_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        r, out = mapper_env()
+        assert r.returncode == 0, r.stderr
+        unset = out.read_bytes()
+        assert b"toolResearch" not in unset
+        for selected in ({"TOOL_RESEARCH_ENABLED": "false"}, {"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": ""},
+                         {"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": " , "}):
+            for key in TOOL_RESEARCH_KEYS:
+                monkeypatch.delenv(key, raising=False)
+            for key, value in selected.items():
+                monkeypatch.setenv(key, value)
+            r, out = mapper_env()
+            assert r.returncode == 0, r.stderr
+            assert out.read_bytes() == unset, selected
+
+
+@pytest.mark.parametrize("raw", ["dataset_read", " dataset_read ,dataset_read, ", "dataset_read\n"])
+def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_env, tmp_path, raw):
+    """Operator text -> values -> chart -> the agent's Settings and the docs Pipe's switch:
+    one list, across whitespace, a trailing comma and a repeated name; nothing else in the
+    release values changes."""
+    from mainframe_rag.config import Settings
+
+    _zos_env(monkeypatch, tmp_path)
+    off = mapped(mapper_env)
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", raw)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values.pop("toolResearch") == {"enabled": True, "tools": ["dataset_read"]}
+    assert values == off
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
+    owui = _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+    assert owui["RAG_TOOL_RESEARCH"] == "true" and owui["RAG_ZOS_AUDIT_TAG"] == "true"
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL",
+                 "REQUEST_DEADLINE_S"):
+        monkeypatch.setenv(name, agent[name])
+    settings = Settings(_env_file=None)
+    assert settings.tool_research_enabled is True
+    assert settings.tool_research_tool_names() == ("dataset_read",)
+
+
+def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch, mapper_env, tmp_path):
+    """The mode switch with no tool is accepted, with or without z/OS reads: the agent's
+    catalogue is empty, so the docs Pipe's switch is not rendered."""
+    _owui_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert load_values(out)["toolResearch"] == {"enabled": True, "tools": []}
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    assert agent["TOOL_RESEARCH_ENABLED"] == "true" and "TOOL_RESEARCH_TOOLS" not in agent
+    assert "RAG_TOOL_RESEARCH" not in _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+    # A listed tool the bridge does not register: accepted, and still no entry.
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED_TOOLS="job_status", ZOS_READ_JES_JOBNAME_PREFIXES="TEAM",
+             TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert _rendered_deployment_env(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_TOOLS"] == "dataset_read"
+    assert "RAG_TOOL_RESEARCH" not in _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+
+
+_TOOLS_REFUSALS = [
+    ({"TOOL_RESEARCH_ENABLED": None}, TOOLS_NEEDS_MODE),
+    ({"TOOL_RESEARCH_ENABLED": "false"}, TOOLS_NEEDS_MODE),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,job_status"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_TOOLS": "Dataset Read"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
+    ({"ZOS_READ_ENABLED": "false"}, TOOLS_NEEDS_ZOS),
+    ({"ZOS_READ_ENABLED": None}, TOOLS_NEEDS_ZOS),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"}, TOOLS_NEEDS_ZOS),
+    # Any tool needs z/OS reads on: the Pipe's secret and audit tag are the z/OS read's.
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"}, TOOLS_NEED_ZOS_READS),
+    ({"ZOS_READ_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search"}, TOOLS_NEED_ZOS_READS),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "299"},
+     TOOLS_NEED_ZOS_READS),
+    # The z/OS read's own guards, from their one owner (ADR-0017 D4): roles and caller paths.
+    ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
+    ({"ZOS_READ_PIPE_SECRET": None}, ZOS_PIPE_SECRET_MISSING),
+]
+
+
+@pytest.mark.parametrize("env,message", _TOOLS_REFUSALS, ids=[str(i) for i in range(len(_TOOLS_REFUSALS))])
+def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, message):
+    """ADR-0017 D10: a tool switch without the mode switch or without its render guards (D4)
+    is refused, as is a name outside the closed catalogue (D3)."""
+    _zos_env(monkeypatch, tmp_path, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert message in r.stderr
+    for value in ("zq_write", "zq-tools", "job_status", "Dataset Read", "zos-pipe"):
+        assert value not in r.stderr, value
+
+
+def test_tool_research_mapper_catalogue_is_the_agents():
+    """The mapper's list is the agent's closed tool table."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+
+    assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
+    assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
+
+
+# --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---
+
+def _tools_start_up(needed: int, stage: int, tool: int, reserve: int) -> str:
+    return (f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start unless "
+            f"its stage budget ({stage} s) plus the largest timeout of a tool in TOOL_RESEARCH_TOOLS ({tool} s) plus "
+            f"its answer reserve ({reserve} s) is strictly below the request deadline (ADR-0017 D2, D6), and "
+            "REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, remove a tool from TOOL_RESEARCH_TOOLS, "
+            "or set TOOL_RESEARCH_ENABLED=false")
+
+
+# Tools listed; the agent's Settings that differ from their defaults (by Setting name); the
+# request deadline; whether the agent starts. The sums are written out, not computed.
+_START_UP_TABLE = [
+    # dataset_read at the defaults: 20 + 15 + 232 = 267, so 268 and up.
+    (("dataset_read",), {}, 267.0, False),
+    (("dataset_read",), {}, 268.0, True),
+    (("dataset_read",), {}, 270.0, True),
+    (("dataset_read",), {}, 299.0, True),
+    (("dataset_read",), {}, 240.0, False),
+    (("dataset_read",), {}, 0.0, False),
+    (("dataset_read",), {"rerank_enabled": True}, 268.0, True),  # rerank lengthens a search only
+    # The mode with no tool: 20 + 0 + 232 = 252.
+    ((), {}, 252.0, False),
+    ((), {}, 253.0, True),
+    ((), {}, 0.0, False),
+    # manuals_search at the defaults: 20 + (60 + 30) + 232 = 342, so no deadline below 300.
+    (("manuals_search",), {}, 270.0, False),
+    (("manuals_search",), {}, 299.0, False),
+    (("manuals_search",), {}, 342.0, False),
+    (("manuals_search",), {}, 343.0, True),
+    (("manuals_search",), {"rerank_enabled": True}, 347.0, False),  # + rerank 5 = 347
+    (("manuals_search",), {"rerank_enabled": True}, 348.0, True),
+    (("manuals_search",), {"rerank_enabled": True, "rerank_timeout_s": 30.0}, 372.0, False),
+    (("dataset_read", "manuals_search"), {}, 299.0, False),  # the largest listed tool counts
+    (("manuals_search", "dataset_read"), {}, 343.0, True),
+    # Lower leg timeouts or a lower reserve let the search start.
+    (("manuals_search",), {"tool_research_stage_budget_s": 5.0, "embed_timeout_s": 20.0, "qdrant_timeout_s": 10},
+     270.0, True),  # 5 + 30 + 232 = 267
+    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 299.0, True),  # 20 + 40 + 232 = 292
+    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 292.0, False),
+    (("manuals_search",), {"tool_research_answer_reserve_s": 150.0}, 270.0, True),  # 20 + 90 + 150 = 260
+    (("manuals_search",), {"tool_research_answer_reserve_s": 180.0}, 270.0, False),  # 290
+    # The mode's own deadline, when set, is the one compared; the request deadline must still be set.
+    (("manuals_search",), {"tool_research_answer_reserve_s": 180.0, "tool_research_deadline_s": 299.9}, 270.0, True),
+    (("dataset_read",), {"tool_research_deadline_s": 267.0}, 299.0, False),
+    (("dataset_read",), {"tool_research_deadline_s": 268.0}, 100.0, True),
+    (("dataset_read",), {"tool_research_deadline_s": 268.0}, 0.0, False),
+    # A longer read.
+    (("dataset_read",), {"zowe_mcp_timeout_s": 47.0}, 299.0, False),  # 20 + 47 + 232 = 299
+    (("dataset_read",), {"zowe_mcp_timeout_s": 46.0}, 299.0, True),
+]
+
+
+@pytest.mark.parametrize("tools,overrides,deadline,starts", _START_UP_TABLE,
+                         ids=[str(i) for i in range(len(_START_UP_TABLE))])
+def test_the_mappers_start_up_rule_is_the_agents(tools, overrides, deadline, starts):
+    """The operator scripts run without the agent package, so they restate the agent's
+    start-up rule for the mode. One table drives the agent's own Settings and the mapper's
+    function: a configuration the agent refuses to start with is one the mapper refuses."""
+    from pydantic import ValidationError
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    try:
+        Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
+                 zowe_mcp_enabled=True, request_deadline_s=deadline, **overrides)
+        agent_starts = True
+    except ValidationError as exc:
+        agent_starts = False
+        assert "REQUEST_DEADLINE_S" in str(exc) or "TOOL_RESEARCH_DEADLINE_S" in str(exc)
+    assert agent_starts is starts
+    assert model_config.tool_research_starts(tools, deadline, **overrides) is starts
+
+
+def test_the_mappers_start_up_numbers_are_the_agents_defaults():
+    """The mapper's numbers are the agent's Settings defaults, by Setting name, and the request
+    deadline it assumes for an unset key is the chart's."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    assert set(model_config.TOOL_RESEARCH_AGENT_DEFAULTS) == {
+        "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s",
+        "zowe_mcp_timeout_s", "embed_timeout_s", "qdrant_timeout_s", "rerank_timeout_s", "rerank_enabled"}
+    for name, value in model_config.TOOL_RESEARCH_AGENT_DEFAULTS.items():
+        assert Settings.model_fields[name].default == value, name
+    assert CHART_VALUES["requestDeadlineSeconds"] == model_config.REQUEST_DEADLINE_DEFAULT_S
+    assert model_config.tool_research_needed_s(("dataset_read",)) == 267
+    assert model_config.tool_research_needed_s(("manuals_search",)) == 342
+    assert model_config.tool_research_needed_s(()) == 252
+
+
+def _agent_settings(monkeypatch, agent_env, **override):
+    """Settings as the agent pod builds them: every literal variable of the rendered container."""
+    from mainframe_rag.config import Settings
+
+    with monkeypatch.context() as scoped:
+        for name, value in {**agent_env, **override}.items():
+            if value is not None:
+                scoped.setenv(name, value)
+        return Settings(_env_file=None)
+
+
+# TOOL_RESEARCH_TOOLS, REQUEST_DEADLINE_S, RERANK_ENABLED (None leaves a key unset: the chart
+# default 270, rerank off); the seconds the agent needs below its deadline; whether it starts.
+_OPERATOR_START_UP = [
+    ("dataset_read", None, None, (267, 20, 15, 232), True),
+    ("dataset_read", "268", None, (267, 20, 15, 232), True),
+    ("dataset_read", "299", None, (267, 20, 15, 232), True),
+    ("dataset_read", "267", None, (267, 20, 15, 232), False),
+    ("dataset_read", "240", None, (267, 20, 15, 232), False),
+    ("dataset_read", "120", None, (267, 20, 15, 232), False),
+    ("dataset_read", "0", None, (267, 20, 15, 232), False),
+    ("dataset_read", "268", "true", (267, 20, 15, 232), True),
+    ("", None, None, (252, 20, 0, 232), True),
+    ("", "253", None, (252, 20, 0, 232), True),
+    ("", "252", None, (252, 20, 0, 232), False),
+    ("", "0", None, (252, 20, 0, 232), False),
+    # The manuals search is a name of the catalogue, and at the agent's defaults one search can
+    # take 60 + 30 s: no request deadline below 300 leaves room for it, alone or beside a read.
+    ("manuals_search", None, None, (342, 20, 90, 232), False),
+    ("manuals_search", "299", None, (342, 20, 90, 232), False),
+    ("dataset_read,manuals_search", "299", None, (342, 20, 90, 232), False),
+    ("manuals_search", "299", "true", (347, 20, 95, 232), False),
+    ("manuals_search", "299", "yes", (347, 20, 95, 232), False),
+    ("manuals_search", "299", "on", (342, 20, 90, 232), False),
+]
+
+
+@pytest.mark.parametrize("tools,deadline,rerank,sums,starts", _OPERATOR_START_UP,
+                         ids=[str(i) for i in range(len(_OPERATOR_START_UP))])
+def test_a_selection_the_agent_would_not_start_with_is_refused_and_writes_nothing(
+        monkeypatch, mapper_env, tmp_path, tools, deadline, rerank, sums, starts):
+    """Operator keys -> release values -> chart -> the agent pod's own variables -> Settings:
+    the mapper accepts a tool-research selection exactly when the agent would start with it,
+    with the same number of seconds, and a refusal names the keys and writes no values."""
+    from pydantic import ValidationError
+
+    _zos_env(monkeypatch, tmp_path, REQUEST_DEADLINE_S=deadline, RERANK_ENABLED=rerank)
+    # What the agent pod would get: the release values of the same keys with the mode off,
+    # plus the mode's block (the chart has no start-up rule of its own).
+    wanted = {**mapped(mapper_env), "toolResearch": {
+        "enabled": True, "tools": [name for name in tools.split(",") if name]}}
+    rendered = tmp_path / "wanted-values.yaml"
+    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
+    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
+    # None of the other numbers of the rule reaches the pod, so the agent uses its defaults.
+    for name in ("TOOL_RESEARCH_STAGE_BUDGET_S", "TOOL_RESEARCH_ANSWER_RESERVE_S", "TOOL_RESEARCH_DEADLINE_S",
+                 "ZOWE_MCP_TIMEOUT_S", "EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S", "RERANK_TIMEOUT_S"):
+        assert name not in agent, name
+    try:
+        _agent_settings(monkeypatch, agent)
+        agent_starts = True
+    except ValidationError as exc:
+        agent_starts = False
+        assert "REQUEST_DEADLINE_S" in str(exc)
+    assert agent_starts is starts
+    relaxed = _agent_settings(monkeypatch, agent, REQUEST_DEADLINE_S="3600")
+    assert (relaxed.tool_research_stage_budget_s + relaxed.tool_research_tool_timeout_s()
+            + relaxed.tool_research_answer_reserve_s) == sums[0]
+
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", tools)
+    r, out = mapper_env()
+    if starts:
+        assert r.returncode == 0, r.stderr
+        assert load_values(out) == wanted
+    else:
+        assert r.returncode != 0 and not out.exists()
+        assert _tools_start_up(*sums) in r.stderr
+        for value in ("zos-pipe", "zos-audit", "zos-read", "zos-bridge"):
+            assert value not in r.stderr

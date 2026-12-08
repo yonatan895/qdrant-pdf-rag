@@ -340,6 +340,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_tools": "",
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
+    "tool_research_max_searches": 2,
     "tool_research_stage_budget_s": 20.0,
     "tool_research_answer_reserve_s": 232.0,
     "tool_research_deadline_s": 0.0,

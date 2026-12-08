@@ -46,7 +46,7 @@ ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # Every tool the tool-research stage can offer (ADR-0017 D3); mirrors the stage's source
 # table (pinned by test). A new name is a new decision record.
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read",)
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read", "manuals_search")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -259,16 +259,19 @@ class Settings(BaseSettings):
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
     # Research-mode chat streams (ADR-0017 D6): keepalive comments until the first answer token
-    # and closed-vocabulary progress frames; off leaves every stream byte-identical.
+    # and closed-vocabulary progress frames; off leaves a research-mode stream byte-identical.
+    # A tool-research stream gets both by its own mode switch, whatever this one says.
     chat_stream_progress_enabled: bool = False
     # Bounded model-directed read stage (ADR-0017); off refuses the field with 422. A tool
     # runs only when the operator lists it here (comma-separated; closed set, see
-    # TOOL_RESEARCH_TOOL_NAMES) and its source registers it. The limits can only lower the
-    # ceilings in agent/answer_tools.py.
+    # TOOL_RESEARCH_TOOL_NAMES) and, for a z/OS tool, the bridge registers it. The limits can
+    # only lower the ceilings in agent/answer_tools.py.
     tool_research_enabled: bool = False
     tool_research_tools: str = ""
     tool_research_max_steps: int = Field(default=6, ge=1, le=6)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=2)
+    # Model-written manuals searches per answer, apart from the first retrieval.
+    tool_research_max_searches: int = Field(default=2, ge=1, le=2)
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=120.0, allow_inf_nan=False)
     # Time kept for the one answer call after the stage (start-up inequality only).
     tool_research_answer_reserve_s: float = Field(
@@ -474,11 +477,13 @@ class Settings(BaseSettings):
         return tuple(dict.fromkeys(names))
 
     def tool_research_tool_timeout_s(self) -> float:
-        """The largest timeout among the listed tools (0.0 with none listed)."""
+        """The largest timeout among the listed tools (0.0 with none listed): the bridge
+        timeout of a z/OS read, the worst case of one search for the manuals search."""
         timeouts = [
-            float(self.zowe_mcp_timeout_s)
+            float(self.zowe_mcp_timeout_s) if name == "dataset_read"
+            else self.research_search_overrun_s()
             for name in self.tool_research_tool_names()
-            if name == "dataset_read"
+            if name in ("dataset_read", "manuals_search")
         ]
         return max(timeouts, default=0.0)
 

@@ -897,6 +897,7 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         "ZOS_READ_JES_JOBNAME_PREFIXES",
         "ZOS_READ_JES_OWNER_PREFIXES",
         "ZOS_FTP_PASSIVE_PORTS",
+        "TOOL_RESEARCH_TOOLS",
         "INGEST_RETIRE_DOCS",
         "OPENOBSERVE_RUN_AS_ID",
         "SERVICEMONITOR_ENABLED",

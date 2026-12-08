@@ -653,7 +653,9 @@ def _answer_notice(
     if ledger is not None:
         # The ledger opens the answer; the single-read field keeps naming the first read
         # whose text reached the prompt, so a reader of that field never sees none.
-        text = ledger.text(prepared.zos_omitted_each)
+        # A search's line counts its excerpts in the final packed prompt, not the hits appended.
+        supplied = {e.chunk_id for e in prepared.evidence.entries if e.included_chars > 0}
+        text = ledger.text(prepared.zos_omitted_each, supplied)
         facts = ledger.facts(prepared.zos_omitted_each)
         if input_data.answer_notice is not None and not any(
             o.has_content for o in ledger.observations

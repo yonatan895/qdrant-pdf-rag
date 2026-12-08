@@ -2754,3 +2754,69 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
     r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))
     assert r.returncode == 0, r.stderr
     assert "stand-in CA" not in r.stdout
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+def test_validate_reports_tool_research_only_while_on(tree):
+    """Off, the summary has no new line; on, it names the switch and the listed tools."""
+    for off in (_run(tree, {}), _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")):
+        assert off.returncode == 0, off.stderr
+        assert "ool research" not in off.stdout + off.stderr
+    on = _zos_validate(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert on.returncode == 0, on.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in on.stdout
+    alone = _run(tree, {"TOOL_RESEARCH_ENABLED": "true"})
+    assert alone.returncode == 0, alone.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
+     "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+     ("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
+      "only with the docs Pipe's secret and audit tag")),
+    ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
+    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+])
+def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert message in r.stderr
+    # validate checks the selection (validate_model_config) before its summary, so a refused
+    # value is not printed there either.
+    assert "zq_write" not in r.stdout + r.stderr
+    assert "Tool research:" not in r.stdout
+
+
+@pytest.mark.parametrize(("env", "needed"), [
+    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "120"}, 267),
+    ({"REQUEST_DEADLINE_S": "0"}, 267),
+    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+])
+def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env, needed):
+    """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget,
+    the largest listed tool timeout and its answer reserve fit strictly below the request
+    deadline. validate says so, naming the keys, instead of a rollout that never completes."""
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert "Tool research:" not in r.stdout
+    for secret in (ZOS_GOOD_TOKEN, ZOS_GOOD_PIPE, "zos-pipe", "zos-audit"):
+        assert secret not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"REQUEST_DEADLINE_S": "268"}, {"REQUEST_DEADLINE_S": "299"},
+    {"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""},
+])
+def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env):
+    r = _zos_validate(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode == 0, r.stderr
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools " in r.stdout

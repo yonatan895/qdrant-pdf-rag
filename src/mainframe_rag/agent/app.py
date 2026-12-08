@@ -82,7 +82,12 @@ from mainframe_rag.agent.answer_core import (
     plan_search,
     retrieve_for_answer,
 )
-from mainframe_rag.agent.answer_tools import read_bound, run_tool_research, start_catalogue
+from mainframe_rag.agent.answer_tools import (
+    ToolLedger,
+    read_bound,
+    run_tool_research,
+    start_catalogue,
+)
 from mainframe_rag.agent.chat_turn import (
     InvalidChatTurn,
     PreparedChatTurn,
@@ -92,6 +97,7 @@ from mainframe_rag.agent.chat_turn import (
     prepare_chat_turn,
     too_large_message,
 )
+from mainframe_rag.agent.core_ports import RetrievalResult
 from mainframe_rag.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -117,6 +123,7 @@ from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
     ZosObservation,
+    audit_manuals_search,
     cut_short_read,
     docs_question_target,
     docs_read_tag,
@@ -894,16 +901,34 @@ async def _attach_zos_observation(
             core_input.zos = observation
 
 
+def _stage_progress(ledger: ToolLedger, *, step0: bool) -> tuple[str, ...]:
+    """What a finished tool-research stage did, as progress kinds in the order it ran (ADR-0017
+    D6): the deterministic read when one was made, then `planning` for each planning call,
+    followed by the `read` or `search` it asked for. The loop goes on only after a call, so
+    its n-th call belongs to its n-th planning call and at most the last planning call made
+    none. Kinds only: no name, query, argument or outcome."""
+    calls = ledger.call_kinds()
+    asked = calls[1:] if step0 else calls
+    kinds: list[str] = list(calls[:1]) if step0 else []
+    for step in range(ledger.steps):
+        kinds.append("planning")
+        kinds.extend(asked[step : step + 1])
+    return tuple(kinds)
+
+
 async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
-) -> None:
+) -> tuple[str, ...]:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0:
-    the loop's reads join the turn's ledger, and a turn that made any source call stays out
-    of the feedback store. Every count and check is the stage's own."""
+    the loop's reads join the turn's ledger, the hits of its manuals searches join the turn's
+    evidence after the first-round hits, and a turn that made any source call stays out of
+    the feedback store. Every count and check is the stage's own. Returns the stage's
+    progress kinds (`_stage_progress`) for the stream that follows."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:  # unreachable past require_tool_research; a read is never untagged
-        return
+        return ()
+    step0 = core_input.zos is not None
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
         if tool != "dataset_read":
@@ -914,20 +939,50 @@ async def _attach_tool_research(
                 settings, zowe_mcp, request.state.request_id, target, tag,
             )
 
+    async def search(query: str, step: int) -> RetrievalResult:
+        """One screened model-written query through the turn's own retrieval call: the
+        request's product and version, the server's limits, nothing from the model but the
+        text. A failure is the fixed retrieval failure of a first-round search."""
+        degraded: str | None = "timeout"  # the stage stopped waiting before the search ended
+        try:
+            with use_span(owner.span, end_on_exit=False):
+                found = await deps.retrieve(
+                    query, product=core_input.product, version=core_input.version,
+                    settings=deps.settings,
+                )
+            degraded = None
+            return found
+        except Exception as exc:
+            degraded = "upstream_error"
+            raise _retrieval_failed(
+                owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc
+            ) from exc
+        finally:
+            audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
+
     ledger = await run_tool_research(
         searched=core_input.searched_texts,
         hits=core_input.hits or [],
         step0=core_input.zos,
         catalogue=tool_catalogue,
         read=read,
+        search=search,
         deps=deps,
         parent_span=owner.span,
         deadline_left=owner.remaining,
     )
     core_input.tool_ledger = ledger
     core_input.zos = None
+    if ledger.searches:
+        # Ordinary retrieval hits (ADR-0013 D7): appended, first-round order untouched.
+        core_input.hits = [*(core_input.hits or []), *ledger.added]
+        timings = dict(core_input.timings or {})
+        for key, value in ledger.search_timings.items():
+            timings[key] = timings.get(key, 0) + value
+        core_input.timings = timings
     if ledger.observations:
         request.state.feedback_suppressed = True
+    return _stage_progress(ledger, step0=step0)
 
 
 async def _client_gone(request: Request) -> None:
@@ -939,18 +994,19 @@ async def _client_gone(request: Request) -> None:
 
 async def _tool_research_stage(
     owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
-) -> None:
+) -> tuple[str, ...]:
     """Step 0 and the loop of an opted-in turn (ADR-0017), which run before the response
     starts. No wait in it outlasts the answer reserve: step 0 is skipped when no time is left
     before it, and bounded by it otherwise. A client disconnect cancels the planning call or
-    read in flight, starts no further step, and ends the request as `client_disconnect`."""
+    read in flight, starts no further step, and ends the request as `client_disconnect`.
+    Returns the progress kinds of what it did, which the stream sends once it opens."""
 
-    async def stage() -> None:
+    async def stage() -> tuple[str, ...]:
         await _attach_zos_observation(
             owner, core_input, core_input.query,
             step=0, timeout_s=read_bound(settings, owner.remaining),
         )
-        await _attach_tool_research(owner, core_input, deps)
+        return await _attach_tool_research(owner, core_input, deps)
 
     work = asyncio.ensure_future(stage())
     gone = asyncio.ensure_future(_client_gone(owner.request))
@@ -970,7 +1026,7 @@ async def _tool_research_stage(
     if disconnected:
         owner.abort()
         raise AppError(422, "invalid_request", "request body failed validation")
-    work.result()
+    return work.result()
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
@@ -2983,8 +3039,11 @@ async def _chat_response(req, response, owner):
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
     is_stream = req.stream
     images = core_input.images
+    stage_progress = ()
     if tool_research:
-        await _tool_research_stage(owner, core_input, deps)
+        stage_progress = await _tool_research_stage(owner, core_input, deps)
+        # A manuals search of the stage may have added hits and retrieval time.
+        hits, timings = core_input.hits, core_input.timings
     else:
         await _attach_zos_observation(owner, core_input, core_input.query)
 
@@ -3053,14 +3112,22 @@ async def _chat_response(req, response, owner):
         ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
     chat_id = f"chatcmpl-{request_id}"
-    # A research-mode stream is the opted-in operation while the switch is on. Its search and
-    # planning stages ran before the headers; the answer call is next.
-    progress = settings.chat_stream_progress_enabled and req.research_mode is True
-    opening = (
-        format_openai_progress(chat_id, llm_model, 1, "search", "done"),
-        format_openai_progress(chat_id, llm_model, 2, "planning", "done"),
-        format_openai_progress(chat_id, llm_model, 3, "answering", "started"),
-    ) if progress else ()
+    # The opted-in operations: a tool-research stream, by its mode alone (ADR-0017 D6, "on mode
+    # requests only"), and a research-mode stream while the switch is on. Their stages ran
+    # before the headers, so each step is stated as done; the answer call is next.
+    if tool_research:
+        steps = ("search", *stage_progress, "answering")
+    elif settings.chat_stream_progress_enabled and req.research_mode is True:
+        steps = ("search", "planning", "answering")
+    else:
+        steps = ()
+    progress = bool(steps)
+    opening = tuple(
+        format_openai_progress(
+            chat_id, llm_model, number, step, "started" if step == "answering" else "done"
+        )
+        for number, step in enumerate(steps, start=1)
+    )
     return owner.stream(
         _stream_answer_core(
             core_input,

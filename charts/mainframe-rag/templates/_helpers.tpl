@@ -565,3 +565,58 @@ code; without it reads would be unattributed. */ -}}
 true
 {{- end -}}
 {{- end -}}
+
+{{/*
+The one owner of the chart's tool-research render refusals (ADR-0017 D10); messages name
+keys, never values. A tool switch is refused without the mode switch and without its render
+guards (D4). dataset_read's guards (approved roles, closed caller paths, the Pipe secret and
+audit tag) are the z/OS read's, so this helper asks that owner instead of repeating them.
+*/}}
+{{- define "mainframe-rag.toolResearchEnabled" -}}
+{{- $t := .Values.toolResearch | default dict -}}
+{{- $tools := $t.tools | default list -}}
+{{- $catalogue := list "dataset_read" "manuals_search" -}}
+{{- range $tools -}}
+{{- if not (has (toString .) $catalogue) -}}
+{{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $tools (not $t.enabled) -}}
+{{- fail "toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true in airgap.env, or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if and (has "dataset_read" $tools) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- /* Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
+       request only with the docs Pipe's secret and audit tag, and accepts those only while
+       its z/OS read switch is on. */ -}}
+{{- if and $tools (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools lists a tool without zosRead.enabled=true: the agent answers a tool-research request only with the docs Pipe's secret and audit tag, which are the z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or clear TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- if $t.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
+     entry only while the agent can run the mode. The agent offers the operator's whole list
+     when the bridge registers every z/OS tool on it, else nothing (D3,
+     answer_tools.start_catalogue), and with nothing to offer it refuses every turn; so the
+     entry needs the mode on, a tool listed, and every listed tool of $bridged among the
+     bridge's tools. The manuals search is the agent's own retrieval and needs no
+     registration. $bridged is the catalogue's z/OS names (a test pins it to the agent's
+     table); a tool added to the catalogue with a bridge source adds its name there. */}}
+{{- define "mainframe-rag.toolResearchEntry" -}}
+{{- $tools := (.Values.toolResearch).tools | default list -}}
+{{- $bridged := list "dataset_read" -}}
+{{- $registered := (.Values.zosRead).enabledTools | default list -}}
+{{- $offered := not (empty $tools) -}}
+{{- range $tools -}}
+{{- if and (has (toString .) $bridged) (not (has (toString .) $registered)) -}}
+{{- $offered = false -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) $offered -}}
+true
+{{- end -}}
+{{- end -}}

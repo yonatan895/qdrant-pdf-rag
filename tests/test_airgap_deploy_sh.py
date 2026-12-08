@@ -4419,3 +4419,109 @@ def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
     assert "openshift-service-ca.crt" in calls
     assert "Namespace service CA readable (PEM bundle)" in validated.stdout
     _assert_validate_left_no_trace(tree)
+
+
+# --- Tool-directed research (ADR-0017 D10): default off ---
+
+def _deployment_env(tree, name, container):
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    doc = next(d for d in yaml.safe_load_all(rendered)
+               if d and d["kind"] == "Deployment" and d["metadata"]["name"] == name)
+    containers = doc["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in next(c for c in containers if c["name"] == container)["env"]}
+
+
+def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
+    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false")):
+        assert r.returncode == 0, r.stderr
+        assert "ool research" not in r.stdout + r.stderr
+        assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+        assert "toolResearch" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+
+
+def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tree):
+    """One selection sets the agent's mode and tool list and the docs Pipe's entry switch;
+    the next ordinary deploy without it renders neither."""
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert "==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in r.stdout
+    agent = _deployment_env(tree, "rag-agent", "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+    values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
+    assert values["toolResearch"] == {"enabled": True, "tools": ["dataset_read"]}
+    _assert_token_never_shown(tree, r)
+    off = _zos_deploy(tree)
+    assert off.returncode == 0, off.stderr
+    assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "ool research" not in off.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    ({"TOOL_RESEARCH_TOOLS": "zq_write"},
+     "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+     ("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a tool-research request "
+      "only with the docs Pipe's secret and audit tag")),
+    ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED must be true/false"),
+    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+])
+def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, message):
+    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree) and "zq_write" not in r.stderr
+    # The next ordinary deploy after the refusal is accepted.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize("raw", [
+    "zq_write", "dataset_read,zq_write", "manuals_search,ZqSecretShaped0123456789abcdefABCDEF", "zq write; $(id)",
+])
+def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
+    """The refusal says tool names are not shown. A value the mapper refuses, which may be a
+    pasted secret, appears in no output of the deploy: the summary line that shows the tool
+    list is printed only for a selection the mapper accepted."""
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS=raw)
+    assert r.returncode != 0
+    assert "tool names are not shown" in r.stderr
+    shown = r.stdout + r.stderr + _helm_log(tree)
+    for part in ("zq_write", "ZqSecretShaped0123456789abcdefABCDEF", "zq write", "$(id)", raw):
+        assert part not in shown, part
+    assert "Tool research" not in r.stdout
+    assert "upgrade" not in _helm_log(tree)
+    # An accepted selection is still summarised, tool list included.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; the docs Pipe "
+                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+
+
+@pytest.mark.parametrize(("env", "needed"), [
+    ({"REQUEST_DEADLINE_S": "240"}, 267), ({"REQUEST_DEADLINE_S": "267"}, 267), ({"REQUEST_DEADLINE_S": "0"}, 267),
+    ({"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""}, 252),
+])
+def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env, needed):
+    """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget,
+    the largest listed tool timeout and its answer reserve fit strictly below the request
+    deadline. The deploy stops before the release, so no rollout waits for a pod that exits
+    and no Open WebUI pod gets the entry switch while the serving agent refuses the mode."""
+    r = _zos_deploy(tree, **{"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", **env})
+    assert r.returncode != 0
+    assert f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    _assert_token_never_shown(tree, r)
+    # The next deploy inside the bound is accepted and both pods get the switch.
+    r = _zos_deploy(tree, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", REQUEST_DEADLINE_S="268")
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "268"
+    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
