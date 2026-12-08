@@ -173,7 +173,8 @@ passphrase or a credential that can sign (D3).
   passphrase: every namespace admin. That is why Vault is preferred.
 - Either way: install `gap.pub` as `/work/anchors/gap.pub` (refuse to
   overwrite an existing one; rotation is a new record and a replaced file),
-  record its fingerprint in `gap/records/` through an ordinary MR, and carry
+  record its fingerprint in `gap/records/` through an MR (the named approver
+  must approve it, as for every path under `gap/records/`), and carry
   the fingerprint outside the bastion too: an upstream installed release has
   no `gap/` to read it from.
 
@@ -278,8 +279,11 @@ line; rerun the same command after fixing the cause.
    <identity>`. With `--remote` it also requires the tag to still name `sha:`.
 6. **Record.** Copy the [template](../gap-release-record.md) to
    `gap/records/YYYY-MM-DD-gap-release-<n>.md`, fill it from `request.txt`
-   and the pack, sign and verify output, and merge it through an ordinary
-   MR. It starts `Promotion decision: BLOCKED`.
+   and the pack, sign and verify output, and merge it through an MR. The
+   release record is the evidence that the release was rehearsed, so the
+   named approver must approve every merge request under `gap/records/`:
+   the generated `.gitlab/CODEOWNERS` lists that path on its protected list
+   (`scripts/gap_codeowners.py`). It starts `Promotion decision: BLOCKED`.
 7. **Rehearse** in the dedicated rehearsal namespace, never the production
    namespace or a second release in it (D6): a fresh workspace with both
    anchors and `NAMESPACE` set to the rehearsal namespace, the ordinary
