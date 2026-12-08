@@ -1803,7 +1803,8 @@ def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
 LANE = REPO / "scripts/ci/gap_rehearsal.sh"
 _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identity.sh", "scripts/airgap/image_manifest.py",
                        "scripts/airgap/map_values.py", "scripts/airgap/tunables.py",
-                       "scripts/airgap/release_facts.py", "scripts/airgap/model_config.py", "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
+                       "scripts/airgap/release_facts.py",
+                       "scripts/airgap/model_config.py", "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")
 _AGENT_APP = "src/mainframe_rag/agent/app.py"

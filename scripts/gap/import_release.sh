@@ -500,6 +500,39 @@ in_progress() {
     return 1
 }
 
+# The non-blank, non-comment lines of every `services:` block of
+# .gitlab-ci.yml at commit $1, without their indentation, sorted; nothing
+# when the commit has no such file. A list written at the key's own
+# indentation belongs to its block, and so does an inline value.
+job_services() {
+    git show "$1:.gitlab-ci.yml" 2>/dev/null | awk '
+        { indent = match($0, /[^ ]/) }
+        indent == 0 || substr($0, indent, 1) == "#" { next }
+        on && (indent > key || (indent == key && substr($0, indent, 1) == "-")) {
+            print substr($0, indent); next
+        }
+        { on = 0 }
+        substr($0, indent) ~ /^services:/ {
+            on = 1; key = indent
+            rest = substr($0, indent + 9); sub(/^[ \t]+/, "", rest)
+            if (rest != "" && substr(rest, 1, 1) != "#") print rest
+        }' | sort -u
+}
+
+# True when a services line of the release's .gitlab-ci.yml is not in the
+# last import's: the "Job services" follow-up of ADR-0009 §4 step 1 is due.
+# It only reads git, and anything unreadable reads as no line: it is called
+# as a condition, so it never stops a finished import.
+job_services_changed() {
+    last=${PREV:-$(git log -1 --format=%B --grep='^Upstream-Release: ' "${BASE:-}" 2>/dev/null \
+        | sed -n 's/^Upstream-Release: //p' | tail -n 1)}
+    [ -n "$last" ] || return 1
+    job_services "$SHA" | OLD_SERVICES=$(job_services "$last") awk '
+        BEGIN { n = split(ENVIRON["OLD_SERVICES"], had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1 }
+        !($0 in seen) { found = 1 }
+        END { exit !found }'
+}
+
 summary() {
     printf '%s\n' "Gap patches ($R/reapplied.txt):"
     sed 's/^/  /' "$R/reapplied.txt"
@@ -509,6 +542,9 @@ summary() {
     fi
     printf '%s\n' "Key changes for gap/config/: $R/env-keys.diff"
     printf '%s\n' "Release notes for the extension surface: $R/release-notes.diff"
+    if job_services_changed; then
+        printf '%s\n' "Job services: .gitlab-ci.yml has a services line the last import's did not; do the \"Job services\" follow-up (ADR-0009 §4, step 1) before the push"
+    fi
     printf '%s\n' "Next: finish the follow-ups in ADR-0009 §4, then push with:"
     printf '%s\n' "  $PUSH"
     printf '%s\n' "IMPORT READY $SHA"

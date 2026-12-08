@@ -3,8 +3,10 @@
 Template for one gap release ([runbook](runbooks/gap-release.md),
 [ADR-0009 §5](adr/0009-gap-fork.md#5-gap-releases)). Copy it to
 `gap/records/YYYY-MM-DD-gap-release-<n>.md` in the fork and merge it through
-an ordinary MR after the release; evidence rows are appended, never
-rewritten. Keep credentials, manual text, PDFs and private infrastructure
+an MR after the release; the named approver must approve it, because this
+record is the evidence that the release was rehearsed (`gap/records/` is on
+the protected list of the generated `.gitlab/CODEOWNERS`). Evidence rows are
+appended, never rewritten. Keep credentials, manual text, PDFs and private infrastructure
 coordinates out of it. The upstream gate keeps its own
 [release record](release-record.md).
 
@@ -37,6 +39,11 @@ upstream-owned delta, and `PASS` in the base release's record: cite it);
 in this record, never counted as `PASS`); `NOT RUN`; `FAIL`. Promotion
 needs every required row `PASS` or `INHERITED`. A `NOT RUN` required row
 blocks it.
+
+In the lanes row, the tag pipeline's `load`, `agent-probes` and `gate-l1`
+jobs produce `load`, `agent_probes` and `eval_retrieval`
+(`scripts/gitlab_lanes.py`): cite each job. `ha` has no GitLab job, so it is
+`INHERITED` or `WAIVED`, never `PASS` from the pipeline.
 
 | Check | Required | Status | Evidence / reason |
 |---|---|---|---|

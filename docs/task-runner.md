@@ -188,7 +188,8 @@ for authorization/rotation tests even with an external main server.
 
 These checks establish prerequisites, not application acceptance or an untested
 internal registry/runner's identity. GitLab's service provisioning stays runner
-owned; its internal mirror must serve the approved repository digest used by the gate-L1 service reference.
+owned; its internal mirror must serve the approved repository digest used by each job service reference
+(Qdrant for sim, gate-L1, load and the agent probes; OpenObserve for the agent probes).
 
 Discovery, doctor and verification never provision tools. Every refusal of the
 controlled entry and every non-ready doctor finding names its fix command, run

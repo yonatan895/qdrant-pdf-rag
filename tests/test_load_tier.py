@@ -10,14 +10,17 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx2
@@ -76,6 +79,144 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+# -- The chat stream reader of this tier and of tests/live_agent_probes.py ---------------------
+# A chat stream (`/v1/chat`, `/v1/chat/completions`, `stream: true`) may carry `: keepalive`
+# comment lines, progress frames (empty `choices`, one `progress` object from the agent's closed
+# vocabulary) before its final chunk, and one error frame under HTTP 200 when the turn fails after
+# its headers. The reader gives one verdict with or without the first two, names the third by its
+# code, and ends a turn that never answers at the request's own read timeout, which a keepalive
+# would otherwise reset for ever. The vocabulary is written out, not imported: a new kind fails here.
+CHAT_PROGRESS_KINDS = ("search", "planning", "answering", "read")
+CHAT_PROGRESS_STATES = ("started", "done")
+CHAT_STREAM_STALLED = "chat stream stalled: no answer chunk within the request's read timeout"
+CHAT_STREAM_MALFORMED = "chat stream malformed: a line or frame outside the chat stream contract"
+CHAT_STREAM_FAILED = "chat stream failed: error frame {code}"
+CHAT_STREAM_UNBOUNDED = "chat stream refused: the request has no read timeout to bound it"
+_CHAT_ERROR_CODE = re.compile(r"[a-z_]{1,64}")
+
+
+class ChatStreamError(AssertionError):
+    """A chat stream that failed, stalled or left its contract: one of the fixed lines above."""
+
+
+class ChatTurn(NamedTuple):
+    """One streaming chat turn read whole: `text` holds every line received, `choices` the choice
+    of each answer chunk. A turn refused before its stream has its status, its body and no choice."""
+
+    status_code: int
+    text: str
+    choices: list[dict[str, Any]]
+
+
+def _is_chat_progress(frame: dict[str, Any]) -> bool:
+    progress = frame.get("progress")
+    return (frame.get("choices") == [] and isinstance(progress, dict)
+            and type(progress.get("step")) is int and progress["step"] >= 1
+            and progress.get("kind") in CHAT_PROGRESS_KINDS
+            and progress.get("state") in CHAT_PROGRESS_STATES)
+
+
+def iter_chat_chunks(
+    lines: Iterable[str], first_within: float, clock: Callable[[], float] = time.monotonic,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Each answer chunk of a chat stream as (its `data:` line, its one choice), as it arrives.
+
+    Blank lines, `: keepalive` and a progress frame before the final chunk are read past. An error
+    frame, anything else (another comment or field, a frame that is not one choice with a `delta`,
+    a chunk after the final one, a line after `[DONE]`, an end without `[DONE]`) and a stream
+    whose first answer chunk has not come `first_within` seconds after reading began each raise
+    ChatStreamError with a fixed line. The time is checked on every line received and when the
+    transport's own read timeout fires, so neither a keepalive nor silence outlasts it."""
+    deadline = clock() + first_within
+    answered = final = done = False
+    source = iter(lines)
+    while True:
+        try:
+            line = next(source)
+        except StopIteration:
+            break
+        except httpx2.TimeoutException:
+            if answered:
+                raise
+            raise ChatStreamError(CHAT_STREAM_STALLED) from None
+        if not answered and clock() >= deadline:
+            raise ChatStreamError(CHAT_STREAM_STALLED)
+        if line == "" or (line == ": keepalive" and not done):
+            continue
+        if done or not line.startswith("data: "):
+            raise ChatStreamError(CHAT_STREAM_MALFORMED)
+        if line == "data: [DONE]":
+            done = True
+            continue
+        try:
+            frame = json.loads(line[len("data: "):])
+        except ValueError:
+            raise ChatStreamError(CHAT_STREAM_MALFORMED) from None
+        if not isinstance(frame, dict):
+            raise ChatStreamError(CHAT_STREAM_MALFORMED)
+        if "error" in frame:
+            error = frame["error"]
+            code = error.get("code") if isinstance(error, dict) else None
+            named = code if isinstance(code, str) and _CHAT_ERROR_CODE.fullmatch(code) else "?"
+            raise ChatStreamError(CHAT_STREAM_FAILED.format(code=named))
+        if not final and _is_chat_progress(frame):
+            continue
+        choices = frame.get("choices")
+        if (final or not isinstance(choices, list) or len(choices) != 1
+                or not isinstance(choices[0], dict) or not isinstance(choices[0].get("delta"), dict)):
+            raise ChatStreamError(CHAT_STREAM_MALFORMED)
+        answered = True
+        final = choices[0].get("finish_reason") is not None
+        yield line, choices[0]
+    if not done:
+        raise ChatStreamError(CHAT_STREAM_MALFORMED)
+
+
+def _read_timeout(response: httpx2.Response) -> float:
+    """The read timeout the request was sent with: the bound its client already puts on silence."""
+    read = response.request.extensions.get("timeout", {}).get("read")
+    if type(read) not in (int, float) or read <= 0:
+        raise ChatStreamError(CHAT_STREAM_UNBOUNDED)
+    return float(read)
+
+
+@contextmanager
+def open_chat_stream(send: Callable[..., Any], url: str, **request: Any) -> Iterator[httpx2.Response]:
+    """Open one streaming chat turn through `send` (`httpx2.stream` or a client's `stream`). An
+    agent that holds its headers until the first token is silent until then: the client's read
+    timeout ends that wait, and it is the same fixed line as a stream that never answers."""
+    with ExitStack() as stack:
+        try:
+            response = stack.enter_context(send("POST", url, **request))
+        except httpx2.ReadTimeout:
+            raise ChatStreamError(CHAT_STREAM_STALLED) from None
+        yield response
+
+
+def chat_answer_lines(response: httpx2.Response) -> Iterator[str]:
+    """The `data:` line of each answer chunk of a streaming chat response, as it arrives: what a
+    reader that leaves after the first token iterates in place of `response.iter_lines()`."""
+    for line, _choice in iter_chat_chunks(response.iter_lines(), _read_timeout(response)):
+        yield line
+
+
+def post_chat_stream(send: Callable[..., Any], url: str, **request: Any) -> ChatTurn:
+    """POST one streaming chat turn through `send` (`httpx2.stream` or a client's `stream`) and
+    read it to its end; a buffered post would wait on a stream that only sends keepalives."""
+    with open_chat_stream(send, url, **request) as response:
+        if response.status_code != 200:
+            return ChatTurn(response.status_code, response.read().decode("utf-8", "replace"), [])
+        seen: list[str] = []
+
+        def lines() -> Iterator[str]:
+            for line in response.iter_lines():
+                seen.append(line)
+                yield line
+
+        choices = [choice for _line, choice in iter_chat_chunks(lines(), _read_timeout(response))]
+        return ChatTurn(200, "\n".join(seen), choices)
 
 
 @pytest.fixture(scope="session")
@@ -578,10 +719,13 @@ def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory
             if endpoint == "chat":
                 payload["stream"] = True
             before = counts()
-            with httpx2.stream("POST", url + path, json=payload, timeout=30) as response:
+            opened = (open_chat_stream(httpx2.stream, url + path, json=payload, timeout=30) if endpoint == "chat"
+                      else httpx2.stream("POST", url + path, json=payload, timeout=30))
+            with opened as response:
                 assert response.status_code == 200
-                for line in response.iter_lines():
-                    # A chat turn that failed after its headers: the frame's fixed code and message.
+                lines = chat_answer_lines(response) if endpoint == "chat" else response.iter_lines()
+                for line in lines:
+                    # A turn that failed after its headers: the frame's fixed code and message.
                     assert not line.startswith('data: {"error"'), line
                     if line.startswith("data: ") and ('"delta"' in line or '"token"' in line):
                         break
@@ -595,7 +739,8 @@ def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory
             after = counts()
             assert sum(after.values()) == sum(before.values()) + 1
             # The next ordinary turn must finish and record independently.
-            completed = httpx2.post(url + path, json=payload, timeout=30)
+            completed = (post_chat_stream(httpx2.stream, url + path, json=payload, timeout=30)
+                         if endpoint == "chat" else httpx2.post(url + path, json=payload, timeout=30))
             assert completed.status_code == 200
             assert not [x for x in completed.text.splitlines() if x.startswith('data: {"error"')]
             assert '"accepted"' in completed.text
