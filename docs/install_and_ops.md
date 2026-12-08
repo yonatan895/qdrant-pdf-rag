@@ -1160,8 +1160,9 @@ instruction: without the retirement the publication refuses
 
 ```bash
 # After a deploy of a signed release, with a corpus ingested: one read-only
-# command for the image digests, the served code, the gateway probe and the
-# smoke (deploy.md#prove). Its last line is the verdict.
+# command for the image digests, the agent's rollout, the served code, the pod
+# template, the gateway probe and the smoke (deploy.md#prove). Its last line is
+# the verdict.
 sh scripts/airgap/prove.sh
 
 # Run in-cluster smoke search
@@ -1718,7 +1719,7 @@ MANIFEST sha`) before any change.
 sh scripts/tools/run-task.sh airgap:validate   # go/no-go line below
 sh scripts/tools/run-task.sh airgap:load
 sh scripts/tools/run-task.sh airgap:deploy
-sh scripts/airgap/prove.sh   # ends "PROVED ..." and the receipt, or "NOT PROVED: stopped at <check>"
+sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NOT PROVED: stopped at <check>"
 ```
 
 - **Go/no-go:** `airgap:validate` must exit 0 and print `==> Stored layout:
@@ -1727,13 +1728,25 @@ sh scripts/airgap/prove.sh   # ends "PROVED ..." and the receipt, or "NOT PROVED
   build binding only. That B's representation equals A's rests on the release
   notes, and the agent checks it again at startup, after deploy.
 - **After the deploy:** `prove.sh` is the one command for the registry and
-  running digests, the served code, the gateway probe (as `airgap:pipeline`
-  runs it) and the smoke ([deploy.md](deploy.md#prove)). It reads only
-  `airgap.env` and changes nothing. Go on its last line: `PROVED <commit>
-  <release identity> code=<tree hash>` is followed by the receipt lines to
-  copy out; `NOT PROVED: stopped at <check>` follows that check's own message.
-  Still a person's checks: no unexpected workload, the Open WebUI pod identity
-  (record it before the deploy), sign-in, a saved chat and a rating.
+  running digests, the agent's completed rollout, the served code, the agent
+  pod template against Helm's record, the gateway probe (as `airgap:pipeline`
+  runs it) and the smoke ([deploy.md](deploy.md#prove)). It takes its settings
+  from `airgap.env`, needs the namespace login that ran the deploy (it starts
+  processes in the agent pods and reads Helm's record, which Helm keeps in
+  Secrets) and changes nothing. Go on its last line: `PROVED <commit> <release
+  identity> code=<tree hash>` stands under the receipt lines to copy out, the
+  last two of which say what was not checked and what is left to a person;
+  `NOT PROVED: stopped at <check>` follows that check's own message. A rollout
+  that is still in progress is not proved: wait for it and run prove again.
+  Left to a person, each with its command:
+
+  - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
+  - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
+  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - A saved chat: in the same browser session (no command).
+  - A rating: in the same browser session (no command).
+  - The eval session: the commands of [the site eval](eval.md#at-a-site).
+
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe
@@ -1844,8 +1857,9 @@ A release whose checkout has no `prove.sh` runs `sh scripts/tools/run-task.sh
 airgap:smoke` instead. Then exact reads on every peer (not only the verifier
 verdict), the documented user-experience checks, and record downtime, the
 `PROVED` line with its receipt (commit, release identity, registry digests,
-code tree hash, seconds; without `prove.sh`: the bundle SHA and the `==>
-registry image verified` lines) and snapshot checksums in the approved venue.
+agent pods, code tree hash, Helm revision, seconds, what was not checked;
+without `prove.sh`: the bundle SHA and the `==> registry image verified`
+lines) and snapshot checksums in the approved venue.
 
 **Qdrant version upgrade.** Follow
 [qdrant-version-upgrade](../.agents/skills/qdrant-version-upgrade/SKILL.md):

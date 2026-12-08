@@ -54,52 +54,105 @@ console/answer checks in the operator runbook to verify the user experience.
 <a id="prove"></a>
 **After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
 release that was applied is the release that is serving. It runs from the verified checkout
-(the [executing-checkout guard](#4-signing-and-provenance) first), needs nothing beyond
-`airgap.env`, writes nothing to the cluster or the registry and uses no writer credential.
+(the [executing-checkout guard](#4-signing-and-provenance) first) and takes its settings from
+`airgap.env` alone. It writes nothing to the cluster, the registry or the checkout: no
+bytecode beside the programs it runs, and nothing left in the temporary directory.
+
+Credential: the namespace login that ran the deploy. prove reads Deployments, StatefulSets,
+ReplicaSets and Pods; it starts processes in the agent pods (`pods/exec`, which a view-only
+role does not have); and it reads Secrets, for one reason: Helm keeps its record of the release
+in Secrets of the namespace. `helm get metadata` lists the release's Secrets (labels
+`owner=helm,name=mainframe-rag`) and `helm get manifest --revision` gets the deployed revision's
+by name, so the login needs `list` and `get` on Secrets. prove takes the agent Deployment out of
+that record and prints none of it. With bundled tracing and no `TRACE_QUERY_*` set, the
+unchanged smoke also reads Secret `openobserve-credentials`, as `airgap:smoke` does. The
+registry is read with the credential in `SKOPEO_ARGS` (inspect only). `helm` and Python's
+`yaml` module are needed on the bastion, as for deploy.
+
 Five checks run in this order and the first failure stops the run:
 
 | Check | What must hold | Owner |
 |---|---|---|
 | a. registry images | every role the release renders, and the ingest image, has the signed config digest at its registry tag | `image_identity.sh`, as deploy |
-| b. running images | every current replica of every enabled workload reports those digests | `check_pod_images.py`, as deploy |
-| c. served code | every entry at and under `/app/src` and `/app/scripts` in the agent pod equals the signed commit | `code_tree.py` |
-| d. gateway probe | `probe_gateway.py` from the agent pod, with `GATEWAY_PROBE_MAX_TOKENS` | as the pipeline |
-| e. smoke | `smoke.sh` unchanged, and it must have searched | `smoke.sh` |
+| b. running images | every current replica of every enabled workload reports those digests; the agent's rollout is complete, and its pods are named | `check_pod_images.py`, as deploy; `check_agent_rollout.py` |
+| c. served code | in each named agent pod, `/app` holds exactly the signed commit's code and a process starts in the image's working directory with its `PYTHONPATH`; the agent pod template is the one Helm recorded | `code_tree.py`; `check_agent_rollout.py` |
+| d. gateway probe | `probe_gateway.py` from the first named agent pod, with `GATEWAY_PROBE_MAX_TOKENS` | as the pipeline |
+| e. smoke | `smoke.sh` unchanged, and it must have searched; the agent pods are then still the pods named at b | `smoke.sh`; `check_agent_rollout.py` |
 
-- **Served code (c).** `code_tree.py` is sent on stdin into the agent container and lists each
-  entry as path, kind (`dir`, `file`, `link`, `other`), owner-execute bit and the sha256 of its
-  bytes: no times, no owners, nothing followed. The bastion compares that listing with the
-  commit's git objects after the code layers' own file selection
+- **Which pods answer (b, e).** Deploy's check reads the pods of each current ReplicaSet that
+  are Running. prove asks more of the agent before it names a pod: the Deployment's generation
+  is observed, its desired, updated, ready and total replica counts are equal and not 0, and
+  every pod its selector matches belongs to the current ReplicaSet, is not being deleted and is
+  Ready. A rollout in progress, an agent scaled to 0 (deploy's check refuses it), a pod of an
+  earlier revision (terminating or not) and a current pod that is not Ready each stop the run
+  at check b. Checks c and d then run in those pods by name,
+  never in a pod the client picks. The smoke asks `deploy/rag-agent`, so after it the pods are
+  read again: they must be the same pods (name and uid), still the only agent pods and Ready,
+  or the run stops at check e. PROVED therefore speaks for the time between those two reads.
+  The other workloads are held to deploy's rule: image digest and Running.
+- **Served code (c).** `code_tree.py` is sent on stdin into the agent container of each named
+  pod. It reports the working directory and `PYTHONPATH` its process starts with, then lists
+  `/app` and every entry under it as path, kind (`dir`, `file`, `link`, `other`),
+  owner-execute bit and the sha256 of its bytes: no times, no owners, nothing followed. The
+  agent starts as `python3 -m` in `/app` with `PYTHONPATH=/app/src`, so those two directories
+  come first on its import path; the bastion requires them, and compares the listing with
+  `/app` holding exactly the commit's git objects after the code layers' own file selection
   (`scripts/gap/image_layers.py`, by the commit's `.dockerignore`), read with replace refs
-  ignored. One changed byte, one extra entry (bytecode included), one missing entry or a
-  changed execute bit fails, with counts only. The check sees the code layers, not the
-  runtime layers or the configuration: the image id of checks a and b covers those. One
-  agent pod is read, the one the client picks for `deploy/rag-agent`: the current replicas
-  share one pod template and a read-only root filesystem, so they hold the same files. While
-  a pod of the previous revision is still terminating the client may pick that one, so
-  check c speaks for the current revision once those pods are gone. The ingest role runs as a
-  Job, so no ingest pod exists at this point: its image is covered by check a only, and the
-  output says `ingest: image id only`. The reference is the layer tool's model of the
-  image, so a commit that tool refuses to model (an image path over 100 bytes or not plain
-  ASCII, a link or submodule under `src/` or `scripts/`, a `.dockerignore` form it does
-  not read) fails this check as unreadable, never as equal.
+  ignored. One changed byte, one extra entry anywhere under `/app` (a package beside `src`,
+  bytecode), one missing entry or a changed execute bit fails with the counts and the first
+  three paths of each kind, escaped and cut; no file content is printed. Every replica must
+  pass. The ingest role runs as a Job, so no ingest pod exists at this point: its image is
+  covered by check a only, and the output says `ingest: image id only`. The reference is the
+  layer tool's model of the image, so a commit that tool refuses to model (an image path over
+  100 bytes or not plain ASCII, a link or submodule under `src/` or `scripts/`, a
+  `.dockerignore` form it does not read) fails this check as unreadable, never as equal.
+- **Pod template (c).** Helm's latest revision of release `mainframe-rag` must be `deployed`.
+  The live `rag-agent` Deployment's pod template is compared with that revision's recorded
+  manifest in these fields: for each container and init container (the same set of names) the
+  `image`, `command`, `args`, `workingDir`, `env` (names, values, and the references of
+  values taken from a Secret or ConfigMap, never such a value), `envFrom` and `volumeMounts`;
+  and the pod's `volumes`. A difference stops the run with the field's path, such as
+  `containers[agent].env[PYTHONPATH]` or `spec.volumes[extra]`; no value is printed. Only
+  what the API server adds is ignored, each only at the value it adds: `defaultMode: 420` on a
+  ConfigMap, Secret, projected or downward-API volume (the file mode when none is given),
+  `apiVersion: v1` in a `fieldRef` (the version when none is given) and `expirationSeconds:
+  3600` on a projected service-account token (the lifetime when none is given); and an empty
+  value (`""`, `false`, `[]`) equals an absent one, since the API server does not store it.
+  The list is `CLUSTER_ADDED` in `check_agent_rollout.py`.
 - **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
-  short and a smoke that skipped its search (nothing ingested yet) each end the run non-zero.
-- **Output.** On success: `PROVED <commit> <release identity> code=<tree hash>`, then the
-  receipt lines to copy out: commit, release identity and origin, the registry manifest
-  digest of each role, the count of workloads bound, the code tree hash and file count, and
-  the seconds of each check. They hold hashes, counts and durations only. The tree hash is
-  the sha256 of the lines `path<TAB>kind<TAB>exec<TAB>sha256<LF>` sorted by path. On any
-  failure the last line is `NOT PROVED: stopped at <check>`, after that check's own message.
-  `AIRGAP_DRYRUN=1` prints what would run, reads nothing and proves nothing.
-- **Not proved here**, because each needs a person or a value from before the deploy: that
-  no unexpected workload exists (the list of expected workloads is the chart render's), the
-  Open WebUI pod identity before and after, sign-in, a saved chat, a rating and the eval
-  session.
+  short, a Helm record that cannot be read and a smoke that skipped its search (nothing
+  ingested yet) each end the run non-zero.
+- **Output.** The last line is the verdict. On success it is `PROVED <commit> <release
+  identity> code=<tree hash>`, and the receipt lines to copy out stand above it: commit,
+  release identity and origin, the registry manifest digest of each role, the count of roles
+  bound, the agent pods, the code tree hash and file count, the Helm revision the pod template
+  equals, the seconds of each check, then `receipt: not checked: ...` and `receipt: left to a
+  person: ...`. They hold hashes, counts and durations only. The tree hash is the sha256 of
+  the lines `path<TAB>kind<TAB>exec<TAB>sha256<LF>` sorted by path, `app` included. On any
+  failure the last line is `NOT PROVED: stopped at <check>` on stderr, after that check's own
+  message, and an interrupted run ends the same way. `AIRGAP_DRYRUN=1` prints what would run,
+  reads nothing and proves nothing.
+- **Not checked**, and named in the receipt so that PROVED is not read for more than it says:
+  that Helm's record is this checkout's render of `airgap.env` (a release applied by hand with
+  another chart or setting is proved as applied); pod template fields other than those above
+  (security context, probes, resources, service account, labels); the content of the Secrets
+  and ConfigMaps the template names; changes an admission controller makes to a pod after the
+  template; the interpreter and the installed packages, which the image id of checks a and b
+  covers; and the pods of every other workload beyond image id and Running.
+- **Left to a person**, each with its command:
+
+  - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
+  - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
+  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - A saved chat: in the same browser session (no command).
+  - A rating: in the same browser session (no command).
+  - The eval session: the commands of [the site eval](eval.md#at-a-site).
 
 Evidence: `tests/test_airgap_prove_sh.py` runs the real listing program over a stand-in
-tree behind a stand-in client and registry. In a running pod, check c is evidence only
-where a cluster lane or a site has run `prove.sh`.
+tree behind a stand-in client, registry and Helm, and the rollout and pod-template rules over
+workload listings and a recorded manifest written by hand. In a running pod and against a
+real API server, the checks are evidence only where a cluster lane or a site has run
+`prove.sh`.
 
 Production transfer additionally requires [the manual release gate](release-verification.md)
 and its [completed evidence record](release-record.md). The existing scripts

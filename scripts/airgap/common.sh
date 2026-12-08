@@ -279,7 +279,7 @@ check_secret_name() {
 resolve_observability() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for observability decisions"
     export OTEL_EXPORTER_OTLP_ENDPOINT SERVICEMONITOR_ENABLED METRICS_ENABLED
-    _decisions=$(python3 -I scripts/airgap/map_values.py --bundle-decisions) ||
+    _decisions=$(python3 -I -B scripts/airgap/map_values.py --bundle-decisions) ||
         die "observability configuration refused (see the message above)"
     eval "$_decisions"
     unset _decisions
