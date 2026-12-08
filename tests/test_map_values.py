@@ -3088,11 +3088,20 @@ def test_tool_research_off_emits_nothing_and_writes_byte_identical_values(monkey
             assert out.read_bytes() == unset, selected
 
 
-@pytest.mark.parametrize("raw", ["dataset_read", " dataset_read ,dataset_read, ", "dataset_read\n"])
-def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_env, tmp_path, raw):
+@pytest.mark.parametrize("raw,listed", [
+    ("dataset_read", ["dataset_read"]),
+    (" dataset_read ,dataset_read, ", ["dataset_read"]),
+    ("dataset_read\n", ["dataset_read"]),
+    # The manuals search, alone and beside the read, at the chart's request deadline.
+    ("manuals_search", ["manuals_search"]),
+    (" manuals_search , manuals_search,", ["manuals_search"]),
+    ("dataset_read,manuals_search", ["dataset_read", "manuals_search"]),
+    ("manuals_search, dataset_read", ["manuals_search", "dataset_read"]),
+])
+def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_env, tmp_path, raw, listed):
     """Operator text -> values -> chart -> the agent's Settings and the docs Pipe's switch:
     one list, across whitespace, a trailing comma and a repeated name; nothing else in the
-    release values changes."""
+    release values changes, and the agent starts with what it is given."""
     from mainframe_rag.config import Settings
 
     _zos_env(monkeypatch, tmp_path)
@@ -3102,10 +3111,11 @@ def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_en
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     values = load_values(out)
-    assert values.pop("toolResearch") == {"enabled": True, "tools": ["dataset_read"]}
+    assert values.pop("toolResearch") == {"enabled": True, "tools": listed}
     assert values == off
     agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
-    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", ",".join(listed))
+    assert agent["REQUEST_DEADLINE_S"] == "270"
     owui = _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
     assert owui["RAG_TOOL_RESEARCH"] == "true" and owui["RAG_ZOS_AUDIT_TAG"] == "true"
     for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL",
@@ -3113,7 +3123,7 @@ def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_en
         monkeypatch.setenv(name, agent[name])
     settings = Settings(_env_file=None)
     assert settings.tool_research_enabled is True
-    assert settings.tool_research_tool_names() == ("dataset_read",)
+    assert settings.tool_research_tool_names() == tuple(listed)
 
 
 def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch, mapper_env, tmp_path):
@@ -3185,54 +3195,95 @@ def test_tool_research_mapper_catalogue_is_the_agents():
 
 # --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---
 
-def _tools_start_up(needed: int, stage: int, tool: int, reserve: int) -> str:
+def _tools_start_up(needed: int, stage: int, reserve: int) -> str:
     return (f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start unless "
-            f"its stage budget ({stage} s) plus the largest timeout of a tool in TOOL_RESEARCH_TOOLS ({tool} s) plus "
-            f"its answer reserve ({reserve} s) is strictly below the request deadline (ADR-0017 D2, D6), and "
-            "REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, remove a tool from TOOL_RESEARCH_TOOLS, "
-            "or set TOOL_RESEARCH_ENABLED=false")
+            f"its stage budget ({stage} s) plus its answer reserve ({reserve} s) is strictly below the request "
+            "deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false")
 
+
+# The Settings a tool's own timeout is made of. None of them is in the start-up rule: no wait
+# of the stage outlasts the answer reserve at run time, whatever a tool's timeout is.
+_TOOL_TIMEOUT_SETTINGS = {"zowe_mcp_timeout_s", "embed_timeout_s", "qdrant_timeout_s", "rerank_timeout_s",
+                          "rerank_enabled"}
 
 # Tools listed; the agent's Settings that differ from their defaults (by Setting name); the
 # request deadline; whether the agent starts. The sums are written out, not computed.
 _START_UP_TABLE = [
-    # dataset_read at the defaults: 20 + 15 + 232 = 267, so 268 and up.
-    (("dataset_read",), {}, 267.0, False),
+    # At the defaults the sum is 20 + 232 = 252 for every tool list, so 252 is refused and
+    # anything above it starts.
+    (("dataset_read",), {}, 240.0, False),
+    (("dataset_read",), {}, 252.0, False),
+    (("dataset_read",), {}, 252.5, True),
+    (("dataset_read",), {}, 253.0, True),
+    (("dataset_read",), {}, 267.0, True),
     (("dataset_read",), {}, 268.0, True),
     (("dataset_read",), {}, 270.0, True),
     (("dataset_read",), {}, 299.0, True),
-    (("dataset_read",), {}, 240.0, False),
     (("dataset_read",), {}, 0.0, False),
-    (("dataset_read",), {"rerank_enabled": True}, 268.0, True),  # rerank lengthens a search only
-    # The mode with no tool: 20 + 0 + 232 = 252.
     ((), {}, 252.0, False),
     ((), {}, 253.0, True),
     ((), {}, 0.0, False),
-    # manuals_search at the defaults: 20 + (60 + 30) + 232 = 342, so no deadline below 300.
-    (("manuals_search",), {}, 270.0, False),
-    (("manuals_search",), {}, 299.0, False),
-    (("manuals_search",), {}, 342.0, False),
+    (("manuals_search",), {}, 240.0, False),
+    (("manuals_search",), {}, 252.0, False),
+    (("manuals_search",), {}, 253.0, True),
+    (("manuals_search",), {}, 267.0, True),
+    (("manuals_search",), {}, 268.0, True),
+    (("manuals_search",), {}, 270.0, True),
+    (("manuals_search",), {}, 299.0, True),
+    (("manuals_search",), {}, 342.0, True),
     (("manuals_search",), {}, 343.0, True),
-    (("manuals_search",), {"rerank_enabled": True}, 347.0, False),  # + rerank 5 = 347
-    (("manuals_search",), {"rerank_enabled": True}, 348.0, True),
-    (("manuals_search",), {"rerank_enabled": True, "rerank_timeout_s": 30.0}, 372.0, False),
-    (("dataset_read", "manuals_search"), {}, 299.0, False),  # the largest listed tool counts
+    (("manuals_search",), {}, 0.0, False),
+    (("dataset_read", "manuals_search"), {}, 240.0, False),
+    (("dataset_read", "manuals_search"), {}, 252.0, False),
+    (("dataset_read", "manuals_search"), {}, 253.0, True),
+    (("dataset_read", "manuals_search"), {}, 270.0, True),
+    (("dataset_read", "manuals_search"), {}, 299.0, True),
     (("manuals_search", "dataset_read"), {}, 343.0, True),
-    # Lower leg timeouts or a lower reserve let the search start.
+    (("manuals_search", "dataset_read"), {}, 0.0, False),
+    # No tool timeout is in the sum: a longer or shorter read or search leg, or rerank, moves
+    # no verdict in either direction.
+    (("dataset_read",), {"rerank_enabled": True}, 268.0, True),
+    (("dataset_read",), {"zowe_mcp_timeout_s": 47.0}, 299.0, True),
+    (("dataset_read",), {"zowe_mcp_timeout_s": 46.0}, 299.0, True),
+    (("dataset_read",), {"zowe_mcp_timeout_s": 120.0}, 253.0, True),
+    (("dataset_read",), {"zowe_mcp_timeout_s": 1.0}, 252.0, False),
+    (("manuals_search",), {"rerank_enabled": True}, 253.0, True),
+    (("manuals_search",), {"rerank_enabled": True}, 347.0, True),
+    (("manuals_search",), {"rerank_enabled": True}, 348.0, True),
+    (("manuals_search",), {"rerank_enabled": True, "rerank_timeout_s": 30.0}, 372.0, True),
+    (("manuals_search",), {"rerank_enabled": True, "rerank_timeout_s": 30.0}, 252.0, False),
+    (("manuals_search",), {"embed_timeout_s": 600.0, "qdrant_timeout_s": 600}, 253.0, True),
+    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 299.0, True),
+    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 292.0, True),
+    (("manuals_search",), {"embed_timeout_s": 1.0, "qdrant_timeout_s": 1}, 252.0, False),
+    # The stage budget and the answer reserve are the sum.
     (("manuals_search",), {"tool_research_stage_budget_s": 5.0, "embed_timeout_s": 20.0, "qdrant_timeout_s": 10},
-     270.0, True),  # 5 + 30 + 232 = 267
-    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 299.0, True),  # 20 + 40 + 232 = 292
-    (("manuals_search",), {"embed_timeout_s": 30.0, "qdrant_timeout_s": 10}, 292.0, False),
-    (("manuals_search",), {"tool_research_answer_reserve_s": 150.0}, 270.0, True),  # 20 + 90 + 150 = 260
-    (("manuals_search",), {"tool_research_answer_reserve_s": 180.0}, 270.0, False),  # 290
+     270.0, True),  # 5 + 232 = 237
+    (("manuals_search",), {"tool_research_stage_budget_s": 5.0}, 237.0, False),
+    (("manuals_search",), {"tool_research_stage_budget_s": 5.0}, 238.0, True),
+    (("manuals_search",), {"tool_research_stage_budget_s": 120.0}, 299.0, False),  # 120 + 232 = 352
+    (("manuals_search",), {"tool_research_stage_budget_s": 120.0}, 353.0, True),
+    (("manuals_search",), {"tool_research_stage_budget_s": 120.0, "tool_research_answer_reserve_s": 178.0},
+     299.0, True),  # 120 + 178 = 298
+    (("manuals_search",), {"tool_research_stage_budget_s": 120.0, "tool_research_answer_reserve_s": 179.0},
+     299.0, False),  # 299
+    (("manuals_search",), {"tool_research_answer_reserve_s": 150.0}, 270.0, True),  # 20 + 150 = 170
+    (("manuals_search",), {"tool_research_answer_reserve_s": 180.0}, 270.0, True),  # 200
+    (("manuals_search",), {"tool_research_answer_reserve_s": 250.0}, 270.0, False),  # 270
+    (("dataset_read",), {"tool_research_answer_reserve_s": 249.5}, 270.0, True),  # 269.5
+    (("dataset_read",), {"tool_research_answer_reserve_s": 250.0}, 270.0, False),
     # The mode's own deadline, when set, is the one compared; the request deadline must still be set.
     (("manuals_search",), {"tool_research_answer_reserve_s": 180.0, "tool_research_deadline_s": 299.9}, 270.0, True),
-    (("dataset_read",), {"tool_research_deadline_s": 267.0}, 299.0, False),
+    (("manuals_search",), {"tool_research_deadline_s": 252.0}, 299.0, False),
+    (("manuals_search",), {"tool_research_deadline_s": 253.0}, 100.0, True),
+    (("manuals_search",), {"tool_research_deadline_s": 253.0}, 0.0, False),
+    (("dataset_read",), {"tool_research_deadline_s": 252.0}, 299.0, False),
+    (("dataset_read",), {"tool_research_deadline_s": 267.0}, 299.0, True),
     (("dataset_read",), {"tool_research_deadline_s": 268.0}, 100.0, True),
     (("dataset_read",), {"tool_research_deadline_s": 268.0}, 0.0, False),
-    # A longer read.
-    (("dataset_read",), {"zowe_mcp_timeout_s": 47.0}, 299.0, False),  # 20 + 47 + 232 = 299
-    (("dataset_read",), {"zowe_mcp_timeout_s": 46.0}, 299.0, True),
+    (("dataset_read",), {"tool_research_deadline_s": 299.9, "tool_research_answer_reserve_s": 279.0}, 270.0, True),
+    (("dataset_read",), {"tool_research_deadline_s": 299.9, "tool_research_answer_reserve_s": 279.9}, 270.0, False),
 ]
 
 
@@ -3241,7 +3292,9 @@ _START_UP_TABLE = [
 def test_the_mappers_start_up_rule_is_the_agents(tools, overrides, deadline, starts):
     """The operator scripts run without the agent package, so they restate the agent's
     start-up rule for the mode. One table drives the agent's own Settings and the mapper's
-    function: a configuration the agent refuses to start with is one the mapper refuses."""
+    function: a configuration the agent refuses to start with is one the mapper refuses, and
+    one the agent starts with is one the mapper accepts. The agent gets every Setting of a
+    row; the mapper's rule takes the ones it reads, and the others are tool timeouts only."""
     from pydantic import ValidationError
     from scripts.airgap import model_config
 
@@ -3255,25 +3308,29 @@ def test_the_mappers_start_up_rule_is_the_agents(tools, overrides, deadline, sta
         agent_starts = False
         assert "REQUEST_DEADLINE_S" in str(exc) or "TOOL_RESEARCH_DEADLINE_S" in str(exc)
     assert agent_starts is starts
-    assert model_config.tool_research_starts(tools, deadline, **overrides) is starts
+    rule = {name: value for name, value in overrides.items() if name in model_config.TOOL_RESEARCH_AGENT_DEFAULTS}
+    assert set(overrides) - set(rule) <= _TOOL_TIMEOUT_SETTINGS
+    assert model_config.tool_research_starts(deadline, **rule) is starts
 
 
 def test_the_mappers_start_up_numbers_are_the_agents_defaults():
     """The mapper's numbers are the agent's Settings defaults, by Setting name, and the request
-    deadline it assumes for an unset key is the chart's."""
+    deadline it assumes for an unset key is the chart's. It holds no tool timeout: the rule
+    has none."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
 
     assert set(model_config.TOOL_RESEARCH_AGENT_DEFAULTS) == {
-        "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s",
-        "zowe_mcp_timeout_s", "embed_timeout_s", "qdrant_timeout_s", "rerank_timeout_s", "rerank_enabled"}
+        "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s"}
+    assert not set(model_config.TOOL_RESEARCH_AGENT_DEFAULTS) & _TOOL_TIMEOUT_SETTINGS
     for name, value in model_config.TOOL_RESEARCH_AGENT_DEFAULTS.items():
         assert Settings.model_fields[name].default == value, name
     assert CHART_VALUES["requestDeadlineSeconds"] == model_config.REQUEST_DEADLINE_DEFAULT_S
-    assert model_config.tool_research_needed_s(("dataset_read",)) == 267
-    assert model_config.tool_research_needed_s(("manuals_search",)) == 342
-    assert model_config.tool_research_needed_s(()) == 252
+    assert model_config.tool_research_needed_s() == 252
+    assert model_config.tool_research_needed_s(tool_research_stage_budget_s=5.0) == 237
+    with pytest.raises(TypeError):
+        model_config.tool_research_needed_s(zowe_mcp_timeout_s=47.0)  # not a number of the rule
 
 
 def _agent_settings(monkeypatch, agent_env, **override):
@@ -3288,28 +3345,41 @@ def _agent_settings(monkeypatch, agent_env, **override):
 
 
 # TOOL_RESEARCH_TOOLS, REQUEST_DEADLINE_S, RERANK_ENABLED (None leaves a key unset: the chart
-# default 270, rerank off); the seconds the agent needs below its deadline; whether it starts.
+# default 270, rerank off); the seconds the agent needs below its deadline (the sum, the stage
+# budget, the answer reserve); whether it starts. The tool list and rerank move no verdict.
 _OPERATOR_START_UP = [
-    ("dataset_read", None, None, (267, 20, 15, 232), True),
-    ("dataset_read", "268", None, (267, 20, 15, 232), True),
-    ("dataset_read", "299", None, (267, 20, 15, 232), True),
-    ("dataset_read", "267", None, (267, 20, 15, 232), False),
-    ("dataset_read", "240", None, (267, 20, 15, 232), False),
-    ("dataset_read", "120", None, (267, 20, 15, 232), False),
-    ("dataset_read", "0", None, (267, 20, 15, 232), False),
-    ("dataset_read", "268", "true", (267, 20, 15, 232), True),
-    ("", None, None, (252, 20, 0, 232), True),
-    ("", "253", None, (252, 20, 0, 232), True),
-    ("", "252", None, (252, 20, 0, 232), False),
-    ("", "0", None, (252, 20, 0, 232), False),
-    # The manuals search is a name of the catalogue, and at the agent's defaults one search can
-    # take 60 + 30 s: no request deadline below 300 leaves room for it, alone or beside a read.
-    ("manuals_search", None, None, (342, 20, 90, 232), False),
-    ("manuals_search", "299", None, (342, 20, 90, 232), False),
-    ("dataset_read,manuals_search", "299", None, (342, 20, 90, 232), False),
-    ("manuals_search", "299", "true", (347, 20, 95, 232), False),
-    ("manuals_search", "299", "yes", (347, 20, 95, 232), False),
-    ("manuals_search", "299", "on", (342, 20, 90, 232), False),
+    ("dataset_read", None, None, (252, 20, 232), True),
+    ("dataset_read", "299", None, (252, 20, 232), True),
+    ("dataset_read", "268", None, (252, 20, 232), True),
+    ("dataset_read", "267", None, (252, 20, 232), True),
+    ("dataset_read", "253", None, (252, 20, 232), True),
+    ("dataset_read", "252", None, (252, 20, 232), False),
+    ("dataset_read", "240", None, (252, 20, 232), False),
+    ("dataset_read", "120", None, (252, 20, 232), False),
+    ("dataset_read", "0", None, (252, 20, 232), False),
+    ("dataset_read", "268", "true", (252, 20, 232), True),
+    ("", None, None, (252, 20, 232), True),
+    ("", "253", None, (252, 20, 232), True),
+    ("", "252", None, (252, 20, 232), False),
+    ("", "0", None, (252, 20, 232), False),
+    # The manuals search starts at the same deadlines as a read, alone or beside it, with
+    # rerank on or off: one search may take 60 + 30 s (95 s with rerank), and that is cut at
+    # the answer's reserved time at run time instead of being counted here.
+    ("manuals_search", None, None, (252, 20, 232), True),
+    ("manuals_search", "299", None, (252, 20, 232), True),
+    ("manuals_search", "268", None, (252, 20, 232), True),
+    ("manuals_search", "267", None, (252, 20, 232), True),
+    ("manuals_search", "253", None, (252, 20, 232), True),
+    ("manuals_search", "252", None, (252, 20, 232), False),
+    ("manuals_search", "240", None, (252, 20, 232), False),
+    ("manuals_search", "0", None, (252, 20, 232), False),
+    ("dataset_read,manuals_search", None, None, (252, 20, 232), True),
+    ("dataset_read,manuals_search", "299", None, (252, 20, 232), True),
+    ("dataset_read,manuals_search", "252", None, (252, 20, 232), False),
+    ("manuals_search", "299", "true", (252, 20, 232), True),
+    ("manuals_search", "299", "yes", (252, 20, 232), True),
+    ("manuals_search", "299", "on", (252, 20, 232), True),
+    ("manuals_search", "252", "true", (252, 20, 232), False),
 ]
 
 
@@ -3342,8 +3412,8 @@ def test_a_selection_the_agent_would_not_start_with_is_refused_and_writes_nothin
         assert "REQUEST_DEADLINE_S" in str(exc)
     assert agent_starts is starts
     relaxed = _agent_settings(monkeypatch, agent, REQUEST_DEADLINE_S="3600")
-    assert (relaxed.tool_research_stage_budget_s + relaxed.tool_research_tool_timeout_s()
-            + relaxed.tool_research_answer_reserve_s) == sums[0]
+    assert (relaxed.tool_research_stage_budget_s, relaxed.tool_research_answer_reserve_s) == sums[1:]
+    assert relaxed.tool_research_stage_budget_s + relaxed.tool_research_answer_reserve_s == sums[0]
 
     monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
     monkeypatch.setenv("TOOL_RESEARCH_TOOLS", tools)

@@ -699,7 +699,7 @@ async def test_no_step_is_awaited_into_the_answer_reserve(slow, monkeypatch):
     at each step boundary: the stage returns with the whole reserve left of the deadline."""
     settings = _settings()
     assert (settings.tool_research_stage_budget_s, settings.tool_research_answer_reserve_s,
-            settings.tool_research_tool_timeout_s()) == (20.0, 232.0, 15.0)
+            float(settings.zowe_mcp_timeout_s)) == (20.0, 232.0, 15.0)
     release = threading.Event()
     if slow == "fits":
         monkeypatch.setattr(answer_tools, "_planning_prompt_fits_sync",
@@ -778,37 +778,46 @@ def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline()
         _settings(zowe_mcp_enabled=False)
     with pytest.raises(ValidationError, match="REQUEST_DEADLINE_S"):
         _settings(request_deadline_s=0.0)
-    # 20 s stage + 15 s bridge timeout + 232 s reserve = 267 s: strictly below the deadline.
+    # 20 s stage + 232 s reserve = 252 s: strictly below the deadline.
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _settings(request_deadline_s=267.0)
-    assert _settings(request_deadline_s=267.1).tool_research_tool_timeout_s() == 15.0
+        _settings(request_deadline_s=252.0)
+    assert _settings(request_deadline_s=252.1).tool_research_enabled
+    # The bridge timeout is not in the sum: the wait for a read is cut at the answer reserve
+    # at run time (`read_bound`), so a slower bridge refuses nothing and a faster one admits
+    # nothing.
+    for timeout in (15.0, 18.0, 120.0):
+        assert float(_settings(request_deadline_s=252.1, zowe_mcp_timeout_s=timeout).zowe_mcp_timeout_s) == timeout
+        assert _settings(request_deadline_s=270.0, zowe_mcp_timeout_s=timeout).tool_research_enabled
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _settings(request_deadline_s=270.0, zowe_mcp_timeout_s=18.0)
-    # With no tool listed the mode is on and offers nothing; no tool timeout is counted.
+        _settings(request_deadline_s=252.0, zowe_mcp_timeout_s=0.5)
+    # With no tool listed the mode is on and offers nothing; the rule is the same.
     bare = _settings(tool_research_tools="", zowe_mcp_enabled=False, request_deadline_s=252.1)
-    assert bare.tool_research_tool_names() == () and bare.tool_research_tool_timeout_s() == 0.0
+    assert bare.tool_research_tool_names() == ()
+    with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
+        _settings(tool_research_tools="", zowe_mcp_enabled=False, request_deadline_s=252.0)
     assert _settings(tool_research_tools=" dataset_read , dataset_read ").tool_research_tool_names() == (
         "dataset_read",)
 
 
 def test_the_mode_deadline_is_off_by_default_and_takes_over_the_start_up_inequality():
     """ADR-0017 D6: a mode request's own deadline. Unset (0) the start-up rule stays the request
-    deadline's; set, the stage, the slowest listed tool and the answer reserve must fit inside
-    it instead, and start-up is refused with a fixed message otherwise."""
+    deadline's; set, the stage and the answer reserve must fit inside it instead, and start-up
+    is refused with a fixed message otherwise."""
     assert Settings(_env_file=None).tool_research_deadline_s == 0.0
-    # 20 s stage + 15 s bridge timeout + 232 s reserve = 267 s: strictly below the mode deadline.
+    # 20 s stage + 232 s reserve = 252 s: strictly below the mode deadline.
     fixed = (
-        "TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-        "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below TOOL_RESEARCH_DEADLINE_S"
+        "TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly "
+        "below TOOL_RESEARCH_DEADLINE_S"
     )
-    for refused in (267.0, 200.0, 0.1):
+    for refused in (252.0, 200.0, 0.1):
         with pytest.raises(ValidationError) as failure:
             _settings(tool_research_deadline_s=refused)
         assert fixed in str(failure.value)
-    assert _settings(tool_research_deadline_s=267.1).tool_research_deadline_s == 267.1
+        assert "tool timeout" not in str(failure.value)
+    assert _settings(tool_research_deadline_s=252.1).tool_research_deadline_s == 252.1
     # The mode deadline replaces the request deadline in the rule: a request deadline the sum
     # does not fit under no longer refuses, and one it fits under no longer admits.
-    assert _settings(request_deadline_s=100.0, tool_research_deadline_s=267.1).tool_research_enabled
+    assert _settings(request_deadline_s=100.0, tool_research_deadline_s=252.1).tool_research_enabled
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_DEADLINE_S"):
         _settings(request_deadline_s=270.0, tool_research_deadline_s=200.0)
     # A request deadline is still required: it bounds a mode request until the mode is known.
@@ -1395,30 +1404,39 @@ def test_the_search_needs_no_bridge_registration_and_the_zos_tools_still_fail_cl
     assert answer_tools.start_catalogue(_settings(), ["dataset_read", "manuals_search"]) == _CATALOGUE
 
 
-def test_a_listed_search_counts_its_own_worst_case_timeout_at_start_up_only():
-    """ADR-0017 D2: stage budget + the largest listed tool timeout + the answer reserve must be
-    below the operation deadline. One search's own timeout is embed + Qdrant (+ rerank)."""
+def test_a_listed_search_starts_at_the_shipped_numbers_whatever_its_own_timeout_is():
+    """ADR-0017 D2: stage budget + the answer reserve must be below the operation deadline.
+    One search's own timeout (embed + Qdrant, + rerank) is not in the sum: at run time the
+    wait for a search is cut at the answer reserve, so it cannot take the answer's time."""
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="manuals_search")
-    fixed = ("TOOL_RESEARCH_STAGE_BUDGET_S plus the largest listed tool timeout plus "
-             "TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly below REQUEST_DEADLINE_S")
-    # The default embed (60 s) and Qdrant (30 s) timeouts do not fit beside the default reserve.
-    with pytest.raises(ValidationError) as failure:
-        _settings(tool_research_tools="manuals_search", zowe_mcp_enabled=False)
-    assert fixed in str(failure.value)
-    only = _settings(tool_research_tools="manuals_search", zowe_mcp_enabled=False,
-                     embed_timeout_s=5.0, qdrant_timeout_s=5)
-    assert only.tool_research_tool_timeout_s() == 10.0  # no bridge is needed for it
-    assert _search_settings().tool_research_tool_timeout_s() == 15.0  # the slower tool
-    slow = _search_settings(embed_timeout_s=10.0, qdrant_timeout_s=7, request_deadline_s=269.1)
-    assert slow.tool_research_tool_timeout_s() == 17.0
+    fixed = ("TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S must be strictly "
+             "below REQUEST_DEADLINE_S")
+    # The default embed (60 s) and Qdrant (30 s) timeouts, alone and beside the read, with no
+    # bridge needed for the search alone.
+    only = _settings(tool_research_tools="manuals_search", zowe_mcp_enabled=False)
+    assert (only.request_deadline_s, only.research_search_overrun_s()) == (270.0, 90.0)
+    for listed in ("manuals_search", "dataset_read,manuals_search", "manuals_search,dataset_read"):
+        for deadline in (252.1, 253.0, 267.0, 268.0, 270.0, 299.0):
+            started = _settings(tool_research_tools=listed, request_deadline_s=deadline)
+            assert started.tool_research_tool_names() == tuple(listed.split(","))
+        for refused in (252.0, 240.0):
+            with pytest.raises(ValidationError) as failure:
+                _settings(tool_research_tools=listed, request_deadline_s=refused)
+            assert fixed in str(failure.value)
+    # Slower legs and rerank refuse nothing; faster legs admit nothing.
+    slow = _search_settings(embed_timeout_s=600.0, qdrant_timeout_s=600, rerank_enabled=True,
+                            rerank_timeout_s=30.0, request_deadline_s=252.1)
+    assert slow.research_search_overrun_s() == 1230.0
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _search_settings(embed_timeout_s=10.0, qdrant_timeout_s=7, request_deadline_s=269.0)
-    with pytest.raises(ValidationError, match="TOOL_RESEARCH_STAGE_BUDGET_S"):
-        _search_settings(rerank_enabled=True, rerank_timeout_s=8.0)  # 5 + 5 + 8 = 18 s
+        _search_settings(embed_timeout_s=1.0, qdrant_timeout_s=1, request_deadline_s=252.0)
     # A read's own bound stays the bridge timeout, whatever a search may take.
     assert answer_tools.read_bound(slow, lambda: None) == 15.0
     assert answer_tools.read_bound(only, lambda: None) == float(only.zowe_mcp_timeout_s) == 15.0
+    # And the wait for either is what is left before the reserve, when that is less.
+    assert answer_tools.time_before_reserve(only, lambda: 270.0) == 37.0  # 270 - 232 - 1 s guard
+    assert answer_tools.time_before_reserve(only, lambda: 299.0) == 66.0
+    assert answer_tools.read_bound(slow, lambda: 240.0) == 7.0
 
 
 def test_the_most_hits_a_turn_can_offer_still_pack_and_trim_from_the_tail():

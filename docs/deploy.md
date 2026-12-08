@@ -2641,23 +2641,30 @@ release value or script output changes.
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
 - **Before turning it on.** z/OS reads are deployed and their probes pass
-  ([z/OS reads](#zos-read-deploy)). The agent refuses to start unless `REQUEST_DEADLINE_S` is
-  above zero and its stage budget (20 s), the largest timeout of a listed tool (the bridge
-  timeout, 15 s, for `dataset_read`) and the answer reserve (232 s) together stay strictly
-  below it. Validate, and deploy before any change, refuse a selection outside that bound with
-  a fixed message that names the keys, so the rollout is never started with it. With
-  `dataset_read` a `REQUEST_DEADLINE_S` from 268 to 299 passes, the chart's 270 s (the key
-  unset) included; the mode with no tool needs 253 or more. The stage budget, the tool
-  timeouts and the reserve have no operator key: the check uses the agent's defaults for
-  them, as the agent pod does (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this
-  rule and the agent's own with one table). **`manuals_search` cannot be switched on with the
-  shipped numbers:** one search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s
-  more with rerank on), so the agent needs 342 s (347 s) below a deadline that stays below
-  300 s, and validate refuses the selection, alone or beside `dataset_read`. Using it needs an
-  approved change to the answer reserve or the two leg timeouts, which have no operator key
+  ([z/OS reads](#zos-read-deploy)); the manuals search needs them too (above). The agent
+  refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
+  the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
+  Validate, and deploy before any change, refuse a selection outside that bound with a fixed
+  message that names the keys, so the rollout is never started with it. A
+  `REQUEST_DEADLINE_S` from 253 to 299 passes, the chart's 270 s (the key unset) included,
+  with `dataset_read`, `manuals_search`, both, or no tool. The stage budget and the reserve
+  have no operator key: the check uses the agent's defaults for them, as the agent pod does
+  (`model_config.TOOL_RESEARCH_AGENT_DEFAULTS`; tests drive this rule and the agent's own
+  with one table). This rule is pending the maintainer's approval (ADR-0017 D2).
+- **How long a turn investigates.** No tool timeout is counted at start-up, because a call
+  still running when the answer's reserved time begins is no longer awaited: the answer
+  lists it as not finished and is written from what is held. The investigation therefore has
+  `REQUEST_DEADLINE_S` less 233 s from the start of the request, the first retrieval
+  included: 37 s at 270, 66 s at 299, 20 s at 253. A read may take the bridge timeout (15 s). A
+  search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s more with rerank on),
+  longer than the investigation at any accepted deadline, so a search that slow is always
+  cut. A search whose embed or Qdrant call fails or times out before that point still ends
+  the turn with the fixed retrieval failure, as a failed first search does
   ([agent contract](agent.md#tool-directed-research)).
-- **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS=dataset_read`,
-  run `airgap:validate` (the summary gains a "Tool research" line) and `airgap:deploy`.
+- **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS` to
+  `dataset_read`, `manuals_search` or both, comma-separated
+  (`TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`), run `airgap:validate` (the summary
+  gains a "Tool research" line with the tool list) and `airgap:deploy`.
 - **Check after.** In this order:
   1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
      that does not start names the refused Setting in its log.
