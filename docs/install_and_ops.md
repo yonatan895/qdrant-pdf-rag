@@ -946,18 +946,22 @@ they need a release whose docs Pipe carries the audit tag. The procedure, the pr
 
 ### 4.4.5 Tool-directed research (optional, default off, ADR-0017)
 
-Two operator keys add one Docs-chat entry whose answers may read from the listed
+Operator keys add one Docs-chat entry whose answers may read from the listed
 tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, which needs
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherits its approvals and refusals, and
-`manuals_search`, which the agent's start-up rule leaves no room for at the
-shipped numbers. Validate and deploy refuse a tool without the mode, a name
-outside the catalogue, any tool without z/OS reads (the Pipe's secret and audit
-tag are the z/OS read's), and a selection the
-agent would not start with. Unset, nothing changes. The
-entry's listing rule, the checks after switching on, the model grant and the
-switch-off are in [deploy: tool-directed research](deploy.md#owui-tool-research).
+`manuals_search`, which needs nothing of the z/OS read: a site can offer it
+with z/OS reads off, no bridge and no z/OS service user. The entry has a secret
+of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
+key `pipe-secret`), required with any tool listed; with z/OS reads off,
+`TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. Validate and
+deploy refuse a tool without the mode, a name outside the catalogue, a tool
+without the entry's Secret or without an audit-tag key, `dataset_read` without
+z/OS reads, and a selection the agent would not start with. With the mode off,
+nothing changes. The Secrets' creation and rotation, the entry's listing rule,
+the checks after switching on, the model grant and the switch-off are in
+[deploy: tool-directed research](deploy.md#owui-tool-research).
 
 ### 4.5 Corpus Ingestion
 

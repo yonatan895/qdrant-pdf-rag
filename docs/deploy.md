@@ -2613,7 +2613,7 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   stays unused.
 
 <a id="owui-tool-research"></a>
-**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured. Two
+**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read` and `manuals_search`
@@ -2622,15 +2622,38 @@ fail when the three differ). One chart block
 sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
 contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
 the Open WebUI pod, which makes the docs Pipe list one more entry, last:
-`mainframe_rag_docs.tool_research` "Rosetta – tool research". With neither key set no manifest,
-release value or script output changes.
+`mainframe_rag_docs.tool_research` "Rosetta – tool research". With the mode off no manifest,
+release value or script output changes, whatever the keys below hold.
+- **The entry's own secret.** The agent takes a tool-research request only with the entry's
+  secret and one audit tag, and that secret is not the z/OS read's: `TOOL_RESEARCH_PIPE_SECRET`
+  (chart `toolResearch.pipeSecret.secretName`) names an operator-created Secret with data key
+  `pipe-secret`, at least 32 of A-Z a-z 0-9 _ - with no newline, required whenever a tool is
+  listed. The agent pod reads it as `TOOL_RESEARCH_ENTRY_SECRET` while the mode is on, and the
+  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while the entry is listed. So
+  `manuals_search` needs nothing of the z/OS read: no bridge, no z/OS service user,
+  `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads on with every guard,
+  and the agent reads z/OS in a tool-research turn only for a request that also carries the
+  read's own Pipe secret; the entry's secret never stands in for it.
+- **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
+  key is the read's (`ZOS_READ_AUDIT_SECRET`), so a user has the same tag on both paths:
+  leave `TOOL_RESEARCH_AUDIT_SECRET` empty (naming the read's Secret and data key again is
+  accepted; any other is refused). With z/OS reads off and Open WebUI on,
+  `TOOL_RESEARCH_AUDIT_SECRET` (chart `toolResearch.auditKey.secretName`; data key
+  `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`) is required: printable ASCII from at
+  least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
+  `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
+  header.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  `dataset_read` without `ZOS_READ_ENABLED=true`; any other tool without it too, because the
-  agent answers a tool-research request only with the docs Pipe's secret and audit tag, which
-  are the z/OS read's, and accepts them only while its z/OS read switch is on (an entry listed
-  without them could never answer). The mode alone, with no tool, is still accepted without
-  z/OS reads and lists no entry. The z/OS tool's guards are the z/OS read's own, so
+  `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;
+  that Secret named as any z/OS read Secret or as the audit-key Secret; with z/OS reads on,
+  a `TOOL_RESEARCH_AUDIT_SECRET` that is not the read's; with z/OS reads off and Open WebUI
+  on, a tool without `TOOL_RESEARCH_AUDIT_SECRET`. Validate and deploy also read the Secrets
+  before any change: a missing or empty key, a `pipe-secret` value outside the shape
+  (`E_TOOL_RESEARCH_PIPE_SECRET`), and the value of the z/OS read's Pipe secret
+  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`) are refused; no value is shown. The mode alone, with
+  no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
+  z/OS read's own, so
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
   `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
@@ -2640,8 +2663,8 @@ release value or script output changes.
   registration. The mode alone, or a list with a tool the bridge does not register, is accepted
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
-- **Before turning it on.** z/OS reads are deployed and their probes pass
-  ([z/OS reads](#zos-read-deploy)); the manuals search needs them too (above). The agent
+- **Before turning it on.** For `dataset_read` only: z/OS reads are deployed and their probes
+  pass ([z/OS reads](#zos-read-deploy)). The manuals search needs none of that. The agent
   refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
   the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
   Validate, and deploy before any change, refuse a selection outside that bound with a fixed
@@ -2661,33 +2684,63 @@ release value or script output changes.
   cut. A search whose embed or Qdrant call fails or times out before that point still ends
   the turn with the fixed retrieval failure, as a failed first search does
   ([agent contract](agent.md#tool-directed-research)).
-- **Turning it on.** Set `TOOL_RESEARCH_ENABLED=true` and `TOOL_RESEARCH_TOOLS` to
-  `dataset_read`, `manuals_search` or both, comma-separated
+- **Turning it on.** Create the entry's Secret, without the trailing newline that the
+  preflight refuses:
+  `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin`,
+  and set `TOOL_RESEARCH_PIPE_SECRET=tools-pipe`. With z/OS reads off, also create the
+  audit-tag key
+  (`openssl rand -hex 32 | oc -n <ns> create secret generic tools-audit --from-file=audit-key=/dev/stdin`)
+  and set `TOOL_RESEARCH_AUDIT_SECRET=tools-audit`. Set `TOOL_RESEARCH_ENABLED=true` and
+  `TOOL_RESEARCH_TOOLS` to `dataset_read`, `manuals_search` or both, comma-separated
   (`TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`), run `airgap:validate` (the summary
   gains a "Tool research" line with the tool list) and `airgap:deploy`.
+- **A deployment that already lists `dataset_read`.** It must add one thing: the entry's
+  Secret (the first command above) and `TOOL_RESEARCH_PIPE_SECRET`. Until then validate and
+  deploy stop before any change with "TOOL_RESEARCH_TOOLS lists a tool without
+  TOOL_RESEARCH_PIPE_SECRET: ... Create the Secret (key pipe-secret) and set it, or clear
+  TOOL_RESEARCH_TOOLS". Nothing else changes: the same guards, the same reads, the same tag.
 - **Check after.** In this order:
   1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
      that does not start names the refused Setting in its log.
   2. Both sides carry the switch:
-     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode
-     and the tool list, and the same command on `deploy/rag-openwebui` shows
-     `RAG_TOOL_RESEARCH=true`.
+     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode,
+     the tool list and `TOOL_RESEARCH_ENTRY_SECRET` as a reference to the Secret (never its
+     value), and the same command on `deploy/rag-openwebui` shows `RAG_TOOL_RESEARCH=true`
+     and `RAG_TOOL_RESEARCH_ENTRY_SECRET` as the same reference.
   3. The agent's start-up log line `tool_research_catalogue` has `tools` equal to `listed`.
-     `tools=0` means the bridge's tool list could not be read when the agent started, or does
-     not register a listed tool; the mode stays refused until the agent restarts
-     (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp` is Ready).
+     With a z/OS tool listed, `tools=0` means the bridge's tool list could not be read when
+     the agent started, or does not register a listed tool; the mode stays refused until the
+     agent restarts (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp`
+     is Ready). With `manuals_search` alone no bridge is asked.
   4. Grant the entry. Open WebUI shows a model only with its own read grant: an admin grants
      `mainframe_rag_docs.tool_research` to the docs group, as for the depth entries
      ([answer depth](#owui-answer-depth)); no tools, no knowledge, `citations` on.
   5. A signed-in user picks the entry and asks about an allowlisted dataset. The answer starts
      with the agent's list of calls, and the final status carries the z/OS observation part.
+     With `manuals_search` alone, a question the first search answers only in part: the
+     answer starts with the list when the model asked for a follow-up search, and the agent
+     logs one `live_fetch` line per search with `source: manuals` and an `audit_tag`.
      The fixed text "Tool research is not available in this deployment" means the agent refused
-     the mode: repeat checks 1 to 3. The wording is pending maintainer approval.
+     the mode, or the Open WebUI pod has no usable entry secret or audit-tag key: repeat checks
+     1 to 3. The wording is pending maintainer approval.
+- **Rotating the entry's secret.** Both pods read it from their environment at start. Replace
+  the value (same shape, no newline; never the z/OS read's value):
+  `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`,
+  then `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui` and wait for both.
+  Between the two restarts the values differ: the entry returns the fixed "not available"
+  text after one call and makes no tool call; every other entry, and the ordinary z/OS read,
+  is untouched, because neither uses this secret. Rotating the z/OS read's Pipe secret
+  ([z/OS reads](#zos-read-deploy)) does not move this one either; in its window a
+  tool-research turn runs without z/OS tools, or is refused when none other is listed.
+  Rotating the entry's audit-tag key (z/OS reads off) breaks the link to earlier tags; restart
+  `deploy/rag-openwebui` only.
 - **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
   `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The entry disappears and the agent refuses
   the field. A chat that names the entry falls back to `DEFAULT_MODELS` on opening, as for
   research mode above. The grant row stays unused. Turning z/OS reads off needs
-  `TOOL_RESEARCH_TOOLS` cleared first; validate refuses otherwise.
+  `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first, and, when `manuals_search` stays
+  listed, `TOOL_RESEARCH_AUDIT_SECRET` set; validate refuses otherwise. Naming the read's
+  former audit Secret and data key there keeps each user's tag; a new key starts new tags.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the

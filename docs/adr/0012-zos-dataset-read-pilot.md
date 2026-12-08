@@ -17,8 +17,11 @@
   no caller, and the pilot still needs the reactivation gate (D8).
   Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
   2026-12-03, enables nothing): in its stage only, the model may name a
-  target, which must still pass D2 (D1); the Pipe-held secret gates every
-  source read the agent makes (D3(e)); the audit line and the feedback
+  target, which must still pass D2 (D1); the Pipe-held secret still gates
+  dataset reads and nothing else, a read in that stage included, and the
+  stage is entered with a secret of its own (D3(e); proposed 2026-12-08,
+  pending maintainer approval, replacing "the Pipe-held secret gates every
+  source read the agent makes"); the audit line and the feedback
   suppression generalise to every tool call (D3(d), D6). The deterministic
   read of D1 is unchanged for every other request and runs first in that
   stage. *Accepted 2026-12-03:* that record's "Amendment:
