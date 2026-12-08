@@ -968,7 +968,7 @@ def test_an_absence_is_stated_only_by_the_one_sentence_of_what_was_searched(plac
     flat = " ".join(line.strip() for line in coverage.split("\n"))
     assert f" LIBRARIES NOT READ: {', '.join(unread[:4])}, {len(unread) - 4} MORE IN THE COVERAGE REPORT " in flat
     assert all(f"\nLIBRARY {name.split()[0]} NOT EXPORTED, NAMED IN A SEARCH ORDER\n" in coverage for name in unread[2:])
-    assert "\nCONCATENATION JOBPARM PROCLIB=PROC09 NOT DECLARED IN THE MANIFEST, SELECTED BY 1 JOBS\n" in coverage
+    assert " CONCATENATION JOBPARM PROCLIB=PROC09 NOT DECLARED IN THE MANIFEST, SELECTED BY 1 JOBS " in flat
     # PSELK is a member read, but the one job that calls it selects that concatenation: its
     # entity says the call searched a library not read, in every part.
     pselk = " ".join(line.strip() for line in ask(places, "proc", "PSELK").split("\n"))
@@ -1111,7 +1111,7 @@ def test_a_concatenation_a_job_selects_and_the_manifest_does_not_declare_is_a_li
     relations_file = tmp_path / "out" / "relations.sqlite"
 
     def flat(text: str) -> str:
-        return " ".join(line.strip() for line in text.split("\n"))
+        return " ".join(line.strip() for line in text.rstrip("\n").split("\n"))
 
     absent = flat(run_cli("query", "--relations", relations_file, "dataset", "D.IN.PROC09.ONLY")[1])
     assert absent.endswith(f" LIBRARIES NOT READ: {', '.join(unread)}.")
@@ -1121,9 +1121,9 @@ def test_a_concatenation_a_job_selects_and_the_manifest_does_not_declare_is_a_li
     texts.append((tmp_path / "out" / "coverage.txt").read_text())
     assert all(f" {header} " in flat(text) for text in texts)
     assert (tmp_path / "out" / "listings" / "SITE-XREF-UNRESOLVED-20261208" / "JES_PROCLIB_SELECTION_P0001").is_file()
-    coverage = texts[-1]
+    coverage = flat(texts[-1])
     for selection in undeclared:
-        assert f"\nCONCATENATION {selection} NOT DECLARED IN THE MANIFEST, SELECTED BY 1 JOBS\n" in coverage
+        assert f" CONCATENATION {selection} NOT DECLARED IN THE MANIFEST, SELECTED BY 1 JOBS " in coverage
     # The note of each procedure a selecting job calls names the concatenation that job selects
     # first, in full, in every part; a name a library read holds says the call searched it.
     for name, selection in (("PX9", "JOBPARM PROCLIB=PROC09"), ("PX8", "JOBPARM PROCLIB=PROC08"),
