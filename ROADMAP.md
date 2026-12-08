@@ -271,6 +271,8 @@ Decision evidence and reopening conditions: [docs/retrieval.md](docs/retrieval.m
   cross-references at ingest (deterministic, no LLM community summaries); 1-hop expansion
   at retrieval. Full GraphRAG out of scope unless this proves the direction.
 - **Depends on:** measured failure after #82, #86.
+- Not reopened by the estate map (see "Shipped after 2026-09-05 without an issue slot"): that tool reads
+  exported site JCL offline and writes a listing; it extracts nothing from manuals and adds no retrieval hop.
 
 ---
 
@@ -320,6 +322,17 @@ issue first — this section records what exists so agents stop re-proposing it.
   [ADR-0018](docs/adr/0018-retire-operator-console.md) retires the console,
   its OAuth Route and its tests in five ordered removal steps. Do not extend
   the console; the code stays until those steps ship.
+- **Estate map, slice 1 (offline tool):** `python -m mainframe_rag.tools.estate_map`
+  reads exported site JCL libraries and an operator manifest and writes a relations
+  file (each relation with the member records that establish it, or the reason it
+  could not be resolved), an 80-column cross-reference listing sized one part to
+  one chunk for the existing text converter, a coverage report and the retire
+  list of the previous snapshot; `query` answers exact-name questions offline.
+  What it covers is set by the manifest and flags. No ingest, retrieval, agent,
+  chart or prompt change, and the extraction rules version is unchanged.
+  Listing ingest is on hold until the retrieval check with the deployment's
+  encoders has passed. Procedure:
+  [install and operations](docs/install_and_ops.md#cross-reference-of-site-jcl-libraries).
 
 ---
 

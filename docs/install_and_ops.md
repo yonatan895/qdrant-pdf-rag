@@ -1008,8 +1008,9 @@ outside ingest, so the extraction rules and their version stay unchanged:
 | Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
+| Cross-reference of site JCL libraries | `python -m mainframe_rag.tools.estate_map build`, then the member-library converter with `--shop-names` ([below](#cross-reference-of-site-jcl-libraries)) | `SITE-XREF-<LISTING>-<yyyymmdd>` | from `documents.json` | part file name |
 
-Rules for all three:
+Rules for all of them:
 
 - **The file name is the doc id.** Citations start with it. Use letters and
   digits joined by `-`, `_` or `.`, with at least two parts and no IBM form
@@ -1155,6 +1156,157 @@ files are parsed and embedded.
 ingest run, then clear it. A file missing from the walk is not a removal
 instruction: without the retirement the publication refuses
 ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+
+##### Cross-reference of site JCL libraries
+
+`python -m mainframe_rag.tools.estate_map` reads exported JCL libraries and
+writes, for one snapshot, a relations file, a cross-reference listing, a
+coverage report and a retire list. It reads local files only: no network
+connection, no z/OS call, no model. It reports what the exported members
+state, not what ran. A name the members do not settle (a symbol given at
+submission, a procedure in a library that was not exported) is printed as
+`UNRESOLVED` with its reason and the member line; it is never guessed. An
+empty answer reads `NOT FOUND IN THE SNAPSHOT OF <date> COVERING <libraries>`,
+which is a statement about the exported libraries and nothing else.
+
+**Licensing:** the relations file and the listing hold names and lines of
+site library members, so the licensing rule above applies to them and to the
+PDFs made from them: inside the gap only, never in git, an issue, a release
+or a kit.
+
+**1. Export** each library into its own folder under one source folder, as
+in step 1 above: the job libraries, every procedure and INCLUDE library the
+jobs search, and the system procedure libraries where they can be exported.
+
+**2. Write the manifest.**
+
+```json
+{
+  "libraries": {
+    "PROD.JCLLIB":  {"role": "jobs",  "exported": "2026-12-08"},
+    "PROD.PROCLIB": {"role": "procs", "exported": "2026-12-08"},
+    "SYS1.PARMLIB": {"role": "other", "exported": "2026-12-01", "folder": "parmlib"}
+  },
+  "default_order": ["PROD.PROCLIB", "SYS1.PROCLIB"],
+  "system_symbols": ["SYSNAME", "SYSPLEX"]
+}
+```
+
+- `role`: `jobs` (each member is one job and is expanded), `procs`
+  (procedures and INCLUDE groups, read when a job names them) or `other`
+  (counted in the coverage report, not read).
+- `exported`: the day the library was downloaded. The newest date is the
+  snapshot date. When the dates differ, every part says so.
+- `folder`: the folder under `--src`, when it is not the library name.
+- `default_order`: the procedure libraries the system searches after any
+  JCLLIB statement, in their order. Name every library of that
+  concatenation, exported or not. A library that is searched before the one
+  holding a member and was not exported leaves the call unresolved, because
+  it could hold a member of the same name. A procedure found through this
+  list is printed `BY THE DECLARED ORDER`.
+- `system_symbols`: symbols the system defines. A name that uses one is
+  printed `UNRESOLVED SYSTEM_SYMBOL`.
+- `exec_keywords` (optional): EXEC keyword parameters used at the site
+  beyond the standard ones, so that they are not read as symbols.
+
+**3. Build.**
+
+```bash
+python3 -m mainframe_rag.tools.estate_map build \
+  --manifest /work/estate/manifest.json --src /work/export \
+  --out /work/estate/20261208 \
+  --previous /work/estate/20261117/documents.json   # not for the first snapshot
+```
+
+It prints one line of counts and writes into `--out`:
+
+- `relations.sqlite`: every relation with the member records that establish it;
+- `listings/<doc id>/`: one folder per listing document, one 80-column text
+  file per part;
+- `documents.json`: doc id, title, folder and part count of each listing document;
+- `coverage.txt`: libraries, counts, unresolved names by reason and each
+  statement that was not parsed, with its line;
+- `retire.txt`: the previous snapshot's doc ids that this snapshot replaces.
+
+The same input always gives the same bytes. Options:
+
+- `--listings` chooses the listings to write. The default is all of them:
+  `DATASETS`, `PROCS`, `PROGRAMS`, `INCLUDES`, `SYMBOLS`, `JOBS`,
+  `UNRESOLVED` and `COVERAGE`. The relations file is complete either way.
+- `--entity-cap N` lists at most N entries per entity. The default is no
+  cap. A capped part says `FIRST n OF total ENTRIES`.
+- `--part-chars` sets the size of a part; the default, 3400, is the largest.
+- `--document-parts` sets the parts per listing document; the default is
+  10000 and the converter's limit is 20,000. A larger listing is split into
+  `<doc id>-01`, `-02` and so on.
+- `--name-prefix` starts each doc id; the default is `SITE-XREF`. Use
+  `SITE-XREF-<SYSNAME>` when more than one estate is kept.
+- `--encoding` sets the member encoding; the default is UTF-8.
+- `--replace` writes over the last build in `--out`.
+
+Read `coverage.txt` before going on. `NOT PARSED` lines and
+`UNRESOLVED ... SEARCH_LIBRARY_NOT_IN_SNAPSHOT` usually mean a library still
+to export or a manifest entry to correct.
+
+**4. Ask.** The relations file answers exact-name questions offline:
+
+```bash
+python3 -m mainframe_rag.tools.estate_map query \
+  --relations /work/estate/20261208/relations.sqlite dataset PROD.PAY.MASTER
+```
+
+The forms are `dataset`, `proc`, `program`, `include`, `symbol` and `job`,
+each followed by an exact name. A member name finds the member in every
+library; `LIB(MEMBER)` names one. A job is found by its member name or its
+job name. The answer starts with the header lines of the listing (snapshot
+date, counts of what was not resolved or parsed, totals) and then lists every
+entry with its member lines.
+
+**5. Audit.** Before a new snapshot is relied on, print a sample and compare
+it with the members:
+
+```bash
+python3 -m mainframe_rag.tools.estate_map audit \
+  --relations /work/estate/20261208/relations.sqlite --sample 20
+```
+
+Each relation is printed with the records that establish it, as they were
+read. `--seed N` selects another sample. A relation that a member line does
+not support is a defect: report it with the relation type and the rule, not
+with the site lines.
+
+**6. Convert and check.** Run the converter once per listing document, with
+the doc id and title from `documents.json`:
+
+```bash
+cd /work/estate/20261208
+for id in $(ls listings); do
+  python3 -m mainframe_rag.tools.text_to_pdf library --shop-names \
+    --src listings/$id --name $id --out-dir pdf \
+    --title "Generated cross-reference of site libraries - snapshot 2026-12-08 (not IBM documentation)"
+done > converted.jsonl
+python3 -m mainframe_rag.tools.estate_map check --out . converted.jsonl
+```
+
+`check` exits 2 unless the converter reported, for every listing document, as
+many bookmarks and as many chunks as the build wrote parts. One part is then
+one chunk, and every chunk carries its own snapshot, part and totals lines.
+A snapshot that fails the check is not ingested. A citation of a part reads
+`<doc id> <title>, <part file name>, p. PDF n`.
+
+**7. Ingest.** Copy every listing PDF to
+`<corpus root>/site/xref/<yyyymmdd>/` and run the ordinary ingest, as in step 3
+above. Every listing document is ingested; none is left out by default.
+
+This step is on hold. The retrieval check with the deployment's encoders has
+not been run. Until it has passed, or retrieval can fetch the parts of an
+entity by its exact name, keep the listing PDFs out of the corpus and answer
+from step 4.
+
+**8. Retire the previous snapshot.** With the listing ingested, remove the
+previous snapshot's listing PDFs from the corpus volume and set
+`INGEST_RETIRE_DOCS` to the doc ids in `retire.txt` (comma- or
+newline-separated) for that one ingest run, as in step 4 above.
 
 ### 4.6 Verification & Smoke Testing
 
