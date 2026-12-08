@@ -2375,7 +2375,7 @@ def test_gitlab_gateway_alone_emits_the_exact_block(monkeypatch, mapper_env, tmp
     assert values["gateway"]["apiKeySecretName"] == "gw-keys"
 
 
-def test_both_gateways_emit_both_blocks_on_one_team_model(monkeypatch, mapper_env, tmp_path):
+def test_both_gateways_emit_both_blocks_and_the_shared_team_model_inputs(monkeypatch, mapper_env, tmp_path):
     _gitlab_env(monkeypatch, tmp_path, splunk=True, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
     team = mapped(mapper_env)["teamTools"]
     assert list(team) == ["groupId", "model", "splunk", "gitlab"]

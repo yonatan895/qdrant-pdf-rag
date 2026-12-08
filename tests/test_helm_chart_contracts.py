@@ -3056,7 +3056,8 @@ def test_team_tools_off_by_default_change_nothing(owui_chart):
     assert env["ENABLE_OPENAI_API"]["value"] == "false"
     assert env["ENABLE_TOOL_SERVERS"]["value"] == "false"
     assert env["ENABLE_TOOLS"]["value"] == "false"
-    for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"):
+    for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS",
+                 "MFR_TEAM_MODEL_KEY"):
         assert name not in env
     assert not any("splunk" in name for _, name in default)
     # The gateway's inputs alone, while it is off, render nothing either.
@@ -3363,8 +3364,8 @@ def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
     assert r.returncode != 0
 
 
-# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, on
-# the same Team model registration. Synthetic inputs only.
+# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, each
+# with its own Team model registration. Synthetic inputs only.
 
 GITLAB_KEYS = {
     ("ConfigMap", "rag-gitlab-gateway"), ("Deployment", "rag-gitlab-gateway"),
@@ -3516,9 +3517,25 @@ def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_c
     assert not purge & {"MFR_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
 
 
-def test_both_gateways_share_one_team_model_and_keep_their_own_objects(owui_chart):
+@pytest.mark.parametrize("values", [_splunk_values, _gitlab_values], ids=["splunk", "gitlab"])
+@pytest.mark.parametrize("mode", ["bearer", "oidc"])
+def test_one_gateway_keeps_the_one_team_connection(owui_chart, values, mode):
+    """One gateway on: the single connection entry, model id prefix and direct Secret reference
+    stay as they were; the per-gateway entries are for several gateways only."""
+    env = env_map(run_new_template(values(mode), chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
+    assert "MFR_TEAM_MODEL_KEY" not in env
+    assert env["OPENAI_API_BASE_URLS"] == {"name": "OPENAI_API_BASE_URLS", "value": "https://litellm.example.invalid/v1"}
+    assert env["OPENAI_API_KEYS"] == {"name": "OPENAI_API_KEYS", "valueFrom": {
+        "secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}}
+    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
+        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
+
+
+def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_chart):
     """Splunk and GitLab together: each gateway's objects are those it renders alone, Open WebUI
-    lists both tool servers (Splunk first) under one grant, and reaches both gateways."""
+    lists both tool servers (Splunk first) under one grant, and reaches both gateways. Each tool
+    set gets its own Team model id (ADR-0010 TD1, ADR-0011 D4): one connection entry per gateway
+    to the same LiteLLM endpoint, with the same own key and the reasoning model only."""
     both = _gitlab(owui_chart, splunk=True)
     splunk_alone = _splunk(owui_chart)
     gitlab_alone = _gitlab(owui_chart)
@@ -3533,6 +3550,22 @@ def test_both_gateways_share_one_team_model_and_keep_their_own_objects(owui_char
     assert order.count("OPENAI_API_KEYS") == 1 and order.count("TOOL_SERVER_CONNECTIONS") == 1
     for name in ("MFR_SPLUNK_GATEWAY_KEY", "MFR_GITLAB_GATEWAY_KEY"):
         assert order.index(name) < order.index("TOOL_SERVER_CONNECTIONS")
+    # v0.13.4 pairs keys with URLs by position and gives a missing key the empty string, so the
+    # own key is one Secret reference, defined first, and repeated by kubelet expansion.
+    assert env["MFR_TEAM_MODEL_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
+    assert order.index("MFR_TEAM_MODEL_KEY") < order.index("OPENAI_API_KEYS")
+    assert "valueFrom" not in env["OPENAI_API_KEYS"]
+    own_key = "sk-own-" + "k" * 32
+    urls = env["OPENAI_API_BASE_URLS"]["value"].split(";")
+    api_keys = _expand_k8s_env(env["OPENAI_API_KEYS"]["value"], {"MFR_TEAM_MODEL_KEY": own_key}).split(";")
+    configs = json.loads(env["OPENAI_API_CONFIGS"]["value"])
+    assert urls == ["https://litellm.example.invalid/v1"] * 2 and api_keys == [own_key] * 2
+    assert configs == {
+        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-splunk"},
+        "1": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-gitlab"}}
+    assert own_key not in json.dumps(both["Deployment", "rag-openwebui"])
+    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
+    assert not purge & {"MFR_TEAM_MODEL_KEY", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"}
     keys = {"MFR_SPLUNK_GATEWAY_KEY": "s" * 40, "MFR_GITLAB_GATEWAY_KEY": "g" * 40}
     conns = json.loads(_expand_k8s_env(env["TOOL_SERVER_CONNECTIONS"]["value"], keys))
     assert [(c["info"]["id"], c["url"], c["key"]) for c in conns] == [

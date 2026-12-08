@@ -327,4 +327,73 @@ What an operator may notice:
   The chart's 270 s (the key unset) passes with every stage budget
   ([research mode](deploy.md#owui-research-mode)).
 
+## 2026-12-08 ADR-0011 Both team gateways on: one Team model per tool set
+
+With `SPLUNK_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_ENABLED=true` together,
+the site procedure used to put both tool servers on the one Team model
+`team.<LLM_MODEL_REASONING>`. ADR-0010 TD1 and ADR-0011 D4 require one Team
+model per tool set, so that a new chat with one Team model starts with that
+model's tools only. With both gateways on, the chart now renders one
+LiteLLM connection entry per gateway (the same endpoint and the same
+`openwebui-llm-api-key`), and the model ids are
+`team-splunk.<LLM_MODEL_REASONING>` and `team-gitlab.<LLM_MODEL_REASONING>`.
+No `airgap.env` key or chart value is added. With one gateway or none, every
+render and script output is unchanged and `team.<LLM_MODEL_REASONING>` stays.
+
+A site that runs both gateways, at its next `airgap:deploy`:
+
+1. *What disappears.* The model id `team.<LLM_MODEL_REASONING>` leaves the
+   model menu for everyone: its row stays in the database, not listed and
+   applied to nothing. Until step 2 only admins see the two new connection
+   models, so team members have no Team model. The deploy points at the admin
+   step in one fixed line. It prints at every deploy with both gateways on,
+   whether or not the step is done, because deploy does not see Open WebUI's
+   model rows:
+
+   ```text
+   ==> Notice: both team gateways are on, so each tool set has its own Team model: team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see model rows, so this line prints every time
+   ```
+2. *What to create.* In Admin > Settings > Models, edit
+   `team-splunk.<LLM_MODEL_REASONING>` into "Team – Splunk" with the tool Splunk
+   only, and `team-gitlab.<LLM_MODEL_REASONING>` into "Team – GitLab" with the
+   tool GitLab only; each with native function calling, Builtin Tools off
+   (under Features) and access for the team group only
+   ([step 9](deploy.md#gitlab-gateway-deploy)).
+3. *What to check.* Signed in as an admin, whose `/api/models` lists every
+   model, check that no model lists both `server:mcp:splunk` and
+   `server:mcp:gitlab`, and that each Team model's
+   `info.meta.capabilities.builtin_tools` is `false`. No script checks this at a
+   site: the acceptance checks run in the Kind lane only.
+4. *Old chats.* A chat on `team.<LLM_MODEL_REASONING>` stays stored and opens
+   on the user's default model. It continues to hold both tools' output, which
+   is replayed to whichever model the user picks next. Tell team members to
+   start new chats with the new models.
+
+Two Team models separate the tool sets by default: a new chat with one Team model starts
+with that model's tools only. The server enforces only the grant on each tool server, and
+every team user holds both grants, so a team user can bring the two sets together. They
+meet in one chat in four ways: the chat's tool menu (ticking the other tool server); both
+Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
+the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
+one, in a chat whose history holds the other tool's output (the tools are swapped, the
+stored output is replayed to the new model). Nothing refuses these, and text injected
+through one tool's output can then steer the other tool set, within what its gateway
+allows. This is accepted because both tool sets are read-only, bounded by their gateways,
+and return only what that user may already read (ADR-0015 E1 and ADR-0014 E4, which the
+site attests for the team group). A lock is to be revisited before any tool that writes.
+Details: [both gateways on](deploy.md#team-models-both-gateways).
+
+Builtin Tools off is new in step 9 for a site with one gateway too: edit
+`team.<LLM_MODEL_REASONING>` once and turn it off. No deploy line says so with
+one gateway. With the switch on, Open WebUI's default, a Team model's browser
+turn also carries Open WebUI's own tools, among them readers of the user's
+other chats and tools that write the user's Open WebUI calendar and task
+list; off, the model also loses Open WebUI's clock tools
+([why](deploy.md#team-model-builtin-tools)).
+
+A site that runs one gateway and turns on the second later gets the same change
+of model ids at that deploy, and does steps 2 to 4 then. A row stored under
+`team.<LLM_MODEL_REASONING>` is applied again, tools and grant as stored, if
+the site returns to one gateway: check that it then names one tool server.
+
 Nothing is removed from the extension surface.

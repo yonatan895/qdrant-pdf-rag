@@ -2982,9 +2982,10 @@ a test IdP and the docs Pipe.
 ## Team tools: Splunk gateway (ADR-0015)
 
 The [Splunk gateway](team-tools.md#splunk-gateway) is a read-only team tool
-offered only through a Team model on the Open WebUI instance
+offered by default through its own Team model on the Open WebUI instance
 ([ADR-0010](adr/0010-team-tools-on-open-webui.md) TD1; the Docs models stay
-tool-free). It is **off by default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
+tool-free; [a default, not a lock](#team-models-both-gateways)). It is **off by
+default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
 (strict boolean, `teamTools.splunk.enabled`). With it off, none of the objects
 or settings below render, and every other object is byte-identical to a render
 without them.
@@ -3016,7 +3017,9 @@ without them.
   connection and a tool server (ADR-0010's amendments to ADR-0007 V2):
   - `ENABLE_OPENAI_API=true` with one LiteLLM connection, `models.reasoning.baseUrl`
     (`LLM_BASE_URL`, or `GATEWAY_BASE_URL`), limited to `LLM_MODEL_REASONING` with the
-    prefix `team`: the one model id `team.<LLM_MODEL_REASONING>`. A connection model
+    prefix `team`: the one model id `team.<LLM_MODEL_REASONING>`. With the GitLab
+    gateway on as well, each gateway has its own connection entry and model id instead
+    ([both gateways on](#team-models-both-gateways)). A connection model
     without a database row is visible to admins only (step 9). Its key is Open WebUI's
     own per-leg key, data key `openwebui-llm-api-key` in the Secret
     `GATEWAY_API_KEY_SECRET` (TD3), always: the shared key `GATEWAY_API_KEY_SECRET_KEY`
@@ -3212,14 +3215,38 @@ is the site procedure for the service-account role.
    it stays at the site. Repeat steps 5, 7 and 8 until the probe passes.
 9. **Team model (admin UI).** Open WebUI cannot create a model from the environment
    or a file, so an admin does this once. In Admin > Settings > Models, edit the
-   connection model `team.<LLM_MODEL_REASONING>` itself, which stores an override row:
+   connection model `team.<LLM_MODEL_REASONING>` itself, which stores an override row
+   (with the GitLab gateway on as well the model is `team-splunk.<LLM_MODEL_REASONING>`:
+   [both gateways on](#team-models-both-gateways)):
    - name, for example "Team – Splunk", and a description;
-   - tools: Splunk (`server:mcp:splunk`);
+   - tools: Splunk (`server:mcp:splunk`) and no other tool server, because each tool
+     set has its own Team model (ADR-0010 TD1, ADR-0011 D4);
    - Advanced Params, Function Calling: Native (TD8);
+   - Features: Builtin Tools off (stored as `capabilities.builtin_tools: false`; the
+     labels are those of v0.13.4's English interface, a source reading);
    - access: the team group only.
 
    Do not build a separate custom model on top of it: that would need a read grant
    on the base model, which lets team users chat with the bare model id.
+
+   <a id="team-model-builtin-tools"></a>
+   Builtin Tools off keeps a Team model's chats to its gateway's tools. With the
+   switch on, which is Open WebUI's default, v0.13.4 adds its own tools to every
+   browser turn of a native-mode model (`utils/tools.py`, `get_builtin_tools`; a
+   source reading, and no lane runs a browser turn). With this chart's settings they
+   are: `search_chats` and `view_chat`, which read the titles, questions and answers
+   of the user's other chats, the other Team model's included (not the raw tool
+   output); `search_users` (names and e-mail addresses of this instance's users); the
+   knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
+   chat's own row; the calendar tools, which create, change and delete the user's Open
+   WebUI calendar events (the chart does not turn the calendar off); and, for an admin,
+   skill and automation tools. Turned off, the gateway's tools are unaffected (they come
+   from the chat's tool ids, not from this switch), and a Team model no longer knows the
+   current time unless the user gives it; Splunk time ranges are relative to now, so the
+   templates do not need it. A file attached to a Team chat no longer reaches the model
+   (only an admin can attach one: upload is off for users). It is an admin step because no environment setting does it
+   for Team models only: `DEFAULT_MODEL_METADATA` applies to every model, the Docs
+   entries included, and a stored row's own value wins over it.
 
    Native function calling is the model's default, not a lock (accepted by the
    maintainer, 2026-11-25): in v0.13.4 a request's `params.function_calling` wins over
@@ -3251,8 +3278,11 @@ is the site procedure for the service-account role.
      a tool for the Pipe): what that chat does is a site check.
 
    Any other result means a grant is wrong: fix the group id (step 6) or the
-   model's access, and check again. The Kind `openwebui` lane runs the same checks
+   model's access, and check again. Then, signed in as an admin, whose `/api/models`
+   lists every model, check that the Team model's `info.meta.capabilities.builtin_tools`
+   is `false`. The Kind `openwebui` lane runs the same checks
    with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
+   The lane's checks never run at a site: there, these listings are the check.
    ADR-0014 D4 guard (b) in bearer mode: either every value of
    `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is a team role, or
    the Team model and the tool-server entry are granted to the team group only
@@ -3262,6 +3292,8 @@ is the site procedure for the service-account role.
     removes the gateway objects, and Open WebUI loses the connection and the tool
     server. The Team model row stays in the database but cannot answer (no
     connection); delete it in the admin UI if wanted. The Docs models are unaffected.
+    With the GitLab gateway still on, the model ids change as well
+    ([both gateways on](#team-models-both-gateways)).
 11. **Go-live checklist.** Before team members use it:
     - ADR-0010 go-live inputs 1 (identity, oidc mode only), 2 (Open WebUI's LiteLLM
       key and tool-call parsing), 3 as amended by ADR-0015 (steps 1 to 5 and 8), 5
@@ -3277,8 +3309,9 @@ is the site procedure for the service-account role.
 
 The [GitLab gateway](team-tools.md#gitlab-gateway) reads the site GitLab's REST v4 API
 with one read-only team token ([ADR-0014](adr/0014-gitlab-team-token-gateway.md) E4). It is
-offered the way the [Splunk gateway](#splunk-gateway-deploy) is: only through the Team
-model on Open WebUI, never the Docs models. It is **off by default**:
+offered the way the [Splunk gateway](#splunk-gateway-deploy) is: by default through its own
+Team model on Open WebUI, and no Docs model has a tool attached
+([a default, not a lock](#team-models-both-gateways)). It is **off by default**:
 `GITLAB_GATEWAY_ENABLED` in `airgap.env` (strict boolean, `teamTools.gitlab.enabled`).
 With it off, none of the objects or settings below render, and every other object is
 byte-identical to a render without them. Either gateway can be on alone, or both.
@@ -3300,19 +3333,70 @@ for this gateway:
   cluster DNS, `GITLAB_GATEWAY_EGRESS_CIDRS` on `GITLAB_GATEWAY_EGRESS_PORT` (default 443)
   and, in oidc mode, `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` on `GITLAB_GATEWAY_IDP_EGRESS_PORT`
   (default 443). No Vault egress (ADR-0014 D5).
-- Open WebUI side: the same single LiteLLM connection, key and settings as for Splunk
-  ([above](#splunk-gateway-deploy)), and one more `TOOL_SERVER_CONNECTIONS` entry,
+- Open WebUI side: the LiteLLM connection, model id `team.<LLM_MODEL_REASONING>`, key and
+  settings that the Splunk gateway has alone ([above](#splunk-gateway-deploy)), and this
+  gateway's `TOOL_SERVER_CONNECTIONS` entry,
   `http://rag-gitlab-gateway:8080/mcp`, id `gitlab` (tool id `server:mcp:gitlab`). In bearer
   mode its key is `$(MFR_GITLAB_GATEWAY_KEY)`, filled from the Secret by the kubelet; in
   oidc mode it is `system_oauth`. `NetworkPolicy/rag-openwebui` adds egress to the gateway
   pods on 8080.
 
-**Both gateways on.** Open WebUI keeps one LiteLLM connection and lists two tool servers,
-Splunk first. Both entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and both tools go
-on the one Team model (step 9). So ADR-0015 E1 (Splunk) and ADR-0014 E4 (GitLab) must
-hold for the same group: every member of it can read the Splunk indexes and the
-allowlisted GitLab projects with their own accounts. Each gateway's objects are those it
-renders alone.
+<a id="team-models-both-gateways"></a>
+**Both gateways on: one Team model per tool set.** Each tool set has its own Team model
+(ADR-0010 TD1), and step 9 attaches one tool server to each. ADR-0011 D4 gives the reason
+for separate models: tool output is untrusted. A new chat with a Team model then starts
+with that model's tools only, which is a default and not a lock (below).
+- *What renders.* Open WebUI lists two tool servers, Splunk first, and one connection
+  entry per gateway instead of the single one. Both entries go to the same LiteLLM
+  endpoint (`OPENAI_API_BASE_URLS` names it twice) with the same own key
+  `openwebui-llm-api-key`, each limited to `LLM_MODEL_REASONING`. v0.13.4 pairs keys with
+  URLs by position and gives a missing key the empty string, so the one Secret key is
+  repeated through the dependent variable `MFR_TEAM_MODEL_KEY`; a key that held `;`
+  would be split and LiteLLM would refuse it. The model ids are
+  `team-splunk.<LLM_MODEL_REASONING>` (the Splunk Team model) and
+  `team-gitlab.<LLM_MODEL_REASONING>` (the GitLab Team model);
+  `team.<LLM_MODEL_REASONING>` exists only while exactly one gateway is on. Each
+  gateway's objects are those it renders alone. *(The two entries are a source reading of
+  v0.13.4, `routers/openai.py`, pinned by the chart's tests; not yet exercised live.)*
+- *Grants.* Both tool-server entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and
+  step 9 grants each Team model to that same group only, so the two models have the same
+  users, and each of them holds both grants. ADR-0015 E1 (Splunk) and ADR-0014 E4
+  (GitLab) must therefore hold for the same group: every member of it can read the Splunk indexes and the allowlisted GitLab
+  projects with their own accounts. In bearer mode each gateway's guard (b) is its own
+  (the caller mode of each section).
+- *A default, not a lock (accepted by the maintainer, 2026-12-08).*
+  Two Team models separate the tool sets by default: a new chat with one Team model starts
+  with that model's tools only. The server enforces only the grant on each tool server, and
+  every team user holds both grants, so a team user can bring the two sets together. They
+  meet in one chat in four ways: the chat's tool menu (ticking the other tool server); both
+  Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
+  the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
+  one, in a chat whose history holds the other tool's output (the tools are swapped, the
+  stored output is replayed to the new model). Nothing refuses these, and text injected
+  through one tool's output can then steer the other tool set, within what its gateway
+  allows. This is accepted because both tool sets are read-only, bounded by their gateways,
+  and return only what that user may already read (ADR-0015 E1 and ADR-0014 E4, which the
+  site attests for the team group). A lock is to be revisited before any tool that writes.
+- *Why nothing refuses them.* In v0.13.4 the browser chooses a chat's tool ids, the server
+  takes them from the request and checks each tool server's grant, and tools are listed by
+  grant, not by model (`Chat.svelte`, `utils/middleware.py`; a source reading). The chart
+  does not set `USER_PERMISSIONS_CHAT_MULTIPLE_MODELS` (on by default), and the allow-list
+  proxy does not inspect request bodies. With Builtin Tools off
+  ([step 9](#team-model-builtin-tools)) a Team model does not itself read the user's other
+  chats. Tell team members to keep each tool set in its own chat, with one Team model;
+  that is advice, and nothing enforces it.
+- *Going from one gateway to two, or back.* The model ids change at that deploy, so
+  repeat step 9 for the new ids. With both gateways on, `airgap:deploy` prints one fixed
+  line that names the two ids and this section; it prints at every such deploy, because
+  deploy does not see model rows. A row stored under an id that is no longer a connection
+  model stays in the database and v0.13.4 does not list it (`utils/models.py` applies an
+  override row only to a connection model of the same id); it is applied again, tools and
+  grant as stored, when that id returns, so check it then. A chat stored under an old id
+  no longer finds its model: it opens on the user's default model (the pinned default is
+  a Docs entry) and keeps its stored tool output, which is replayed to whichever Team
+  model the user picks next (the fourth way above). A chat on the earlier single Team
+  model with both tool servers holds both tools' output. Tell team members to start new
+  chats.
 
 **Refused combinations.** As for Splunk, both layers refuse before any cluster change with
 fixed messages that name keys, never values:
@@ -3466,24 +3550,44 @@ validate, deploy and render enforce both:
    Exit codes: 0 when no check failed (read every `inconclusive` line), 1 when one failed,
    2 on a configuration or target error, 3 on an unexpected error. Repeat steps 5, 7
    and 8 until the probe passes.
-9. **Team model (admin UI).** Edit the connection model `team.<LLM_MODEL_REASONING>` as in
-   Splunk's step 9 and add the tool GitLab (`server:mcp:gitlab`); with both gateways on,
-   the model's tools are `server:mcp:splunk` and `server:mcp:gitlab`. Verify who sees the
-   tool as there, with `server:mcp:gitlab` in place of (or beside) `server:mcp:splunk`.
+9. **Team model (admin UI).** One Team model per tool set
+   ([both gateways on](#team-models-both-gateways)); never attach both tool servers to
+   one model.
+   - *This gateway alone.* Edit the connection model `team.<LLM_MODEL_REASONING>` as in
+     Splunk's step 9, with the name "Team – GitLab" and the tool GitLab
+     (`server:mcp:gitlab`) and no other tool server.
+   - *Both gateways on.* Do Splunk's step 9 once for each connection model:
+     `team-splunk.<LLM_MODEL_REASONING>` is "Team – Splunk" with the tool Splunk
+     (`server:mcp:splunk`) only, and `team-gitlab.<LLM_MODEL_REASONING>` is
+     "Team – GitLab" with the tool GitLab (`server:mcp:gitlab`) only. Each has native
+     function calling, Builtin Tools off and access for the team group only.
+
+   Verify who sees the tools as in Splunk's step 9. The team user lists each Team model,
+   and its `info.meta.toolIds` is exactly that model's one tool server
+   (`["server:mcp:splunk"]` or `["server:mcp:gitlab"]`). The non-team user lists no
+   Team model and no tool server. Signed in as an admin, whose `/api/models` lists every
+   model, check that no entry lists both tool servers and that each Team model's
+   `info.meta.capabilities.builtin_tools` is `false`. At a site this look is the whole
+   check, and nothing refuses an admin who attaches both tool servers to one model. The
+   Kind `openwebui` lane's `team-model-one-tool-set` and `team-model-builtin-tools-off`
+   checks run in the lane only, on the lane's own one-gateway row: they fail a listing in
+   which any model carries more than one tool server, or a Team model has Builtin Tools on
+   ([team tools](openwebui-dev.md#team-tools-lane)).
    ADR-0014 D4 guard (b) in bearer mode (caller mode above): validate, deploy and the
    chart have already refused an admin role that is not approved, and a configuration
    with neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second
-   form: grant the Team model to that group only, never to everyone, and check both
+   form: grant each Team model to that group only, never to everyone, and check both
    tool-server entries as above. With the group empty, only approved team roles sign in.
    Record which form holds.
 10. **Rollback.** Set `GITLAB_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the four gateway objects and Open WebUI loses the GitLab tool server; the
-    Splunk gateway, when on, and the Docs models are unaffected. Remove the tool from the
-    Team model in the admin UI. With Splunk off too, Open WebUI also loses the LiteLLM
-    connection, as in Splunk's step 10.
+    Splunk gateway's objects, when on, and the Docs models are unaffected. With Splunk
+    still on, its Team model id returns to `team.<LLM_MODEL_REASONING>`: do Splunk's step 9
+    for that id ([both gateways on](#team-models-both-gateways)). With Splunk off too, Open
+    WebUI also loses the LiteLLM connection, as in Splunk's step 10.
 11. **Go-live checklist.** ADR-0014's open site checks 1 to 5 with the probe receipt;
     the E4 premise record (step 1); guard (b)'s form (step 9); and the Splunk procedure's
-    TD8 acceptance and go-live item 6, which the Team model shares.
+    TD8 acceptance and go-live item 6, which apply to each Team model.
 
 <a id="configuration-contract"></a>
 <a id="zos-read-deploy"></a>

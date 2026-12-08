@@ -217,7 +217,8 @@ openwebui:
 # Team tools (ADR-0010): read-only gateways for Team models only; the Docs model
 # stays tool-free. All off: nothing below renders, other objects byte-identical.
 # Enabling one adds an Open WebUI LiteLLM connection limited to
-# models.reasoning.model; see docs/deploy.md (Team tools).
+# models.reasoning.model; with two on, one connection entry and Team model id
+# per gateway (one Team model per tool set); see docs/deploy.md (Team tools).
 teamTools:
   # Open WebUI group UUID (not the name: v0.13.4 matches grants by id); empty: admin-only.
   groupId: ""
