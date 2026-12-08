@@ -454,6 +454,20 @@ def test_backend_configuration_is_validated(tmp_path: Path, backend: dict[str, o
     assert str(caught.value) == message
 
 
+def test_the_shipped_example_configuration_loads_and_names_only_synthetic_targets():
+    """deploy/gateways/gitlab-gateway.example.json (also rendered by the chart tests) loads
+    as the gateway's own configuration and names only reserved example hosts."""
+    path = Path(__file__).resolve().parents[1] / "deploy" / "gateways" / "gitlab-gateway.example.json"
+    text = path.read_text(encoding="utf-8")
+    config = common.config_from_document(json.loads(text), "gitlab")
+    backend = gitlab.backend_from_config(config)
+    assert backend.allowed_groups or backend.allowed_projects
+    assert backend.ca_file == "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
+    assert backend.max_job_log_read_s < config.limits.tool_timeout_s
+    hosts = re.findall(r"https://([^\"/]+)", text)
+    assert hosts and all(host.endswith(".example.test") for host in hosts)
+
+
 # --- the project allowlist ---
 
 @pytest.mark.parametrize("project", ["team-other/app", "teamx/app", "other/team/app", "solo/tool2", "solo/tool/sub"])

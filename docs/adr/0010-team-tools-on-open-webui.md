@@ -10,7 +10,7 @@
   "Amendments" below. Accepting it enables nothing: until the registration PR
   (T4) merges, the chart keeps tool servers, tools and model connections off,
   and that PR stays default-off. Amended by
-  [ADR-0014](0014-gitlab-team-token-gateway.md) (proposed): the GitLab gateway
+  [ADR-0014](0014-gitlab-team-token-gateway.md) (accepted 2026-12-07): the GitLab gateway
   reads with one read-only team token instead of TD4's per-user tokens (named
   exception E4) and may run in a bearer-secret caller mode (B1). Amended by
   [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (approved by the

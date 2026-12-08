@@ -118,6 +118,7 @@ _SEC_NETPOL = "Agent ingress NetworkPolicy (default ON)"
 _SEC_FEEDBACK = "Answer-feedback service (ADR-0005, default OFF)"
 _SEC_OWUI = "Open WebUI docs front end (ADR-0007, default ON)"
 _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
+_SEC_TEAM_GITLAB = "Team tools: GitLab gateway (ADR-0014)"
 _SEC_ZOS = "Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, default OFF)"
 _SEC_AGENT_EXTRAS = "Prod agent extras"
 _SEC_INGEST = "Optional ingest (sh scripts/tools/run-task.sh airgap:ingest)"
@@ -145,6 +146,7 @@ SECTIONS: tuple[str, ...] = (
     _SEC_FEEDBACK,
     _SEC_OWUI,
     _SEC_TEAM,
+    _SEC_TEAM_GITLAB,
     _SEC_ZOS,
     _SEC_AGENT_EXTRAS,
     _SEC_INGEST,
@@ -860,6 +862,79 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SPLUNK_GATEWAY_MEMORY_LIMIT", _SEC_TEAM, "str", "512Mi",
         "Site sizing override for the gateway container memory limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.splunk.resources.limits.memory",
+    ),
+
+    # --- Team tools: GitLab gateway (default OFF; shares the Team model keys above) ---
+    OperatorKey(
+        "GITLAB_GATEWAY_ENABLED", _SEC_TEAM_GITLAB, "bool", False,
+        "Deploy the read-only GitLab gateway as an Open WebUI team tool (requires OPENWEBUI_ENABLED=true).",
+        _EX_MAP, helm_path="teamTools.gitlab.enabled",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_AUTH_MODE", _SEC_TEAM_GITLAB, "enum", "oidc",
+        "How Open WebUI callers authenticate to the gateway: oidc (user tokens) or bearer (ADR-0014 B1).",
+        _EX_MAP, helm_path="teamTools.gitlab.authMode", allowed_values=("oidc", "bearer"),
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_SECRET", _SEC_TEAM_GITLAB, "secret-ref", "",
+        "Operator-created Secret name: gitlab-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
+        _EX_MAP, helm_path="teamTools.gitlab.secretName",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_APPROVED_ROLES", _SEC_TEAM_GITLAB, "str", "",
+        "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
+        "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
+        _EX_MAP, helm_path="teamTools.gitlab.approvedRoles",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_CONFIG_FILE", _SEC_TEAM_GITLAB, "path", "",
+        "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
+        _EX_MAP, helm_path="teamTools.gitlab.config",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_CA_FILE", _SEC_TEAM_GITLAB, "path", "",
+        "PEM file of the CA that issued the GitLab HTTPS certificate (never committed).",
+        _EX_MAP, helm_path="teamTools.gitlab.caBundle",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_EGRESS_CIDRS", _SEC_TEAM_GITLAB, "str", "",
+        "Comma-separated IPv4 CIDRs of the GitLab HTTPS endpoint for the gateway egress (required when enabled).",
+        _EX_MAP, helm_path="teamTools.gitlab.gitlabEgress.cidrs",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_EGRESS_PORT", _SEC_TEAM_GITLAB, "int", 443,
+        "TCP port of the GitLab HTTPS endpoint for the gateway egress (1..65535).",
+        _EX_MAP, helm_path="teamTools.gitlab.gitlabEgress.port", min_value=1, max_value=65535,
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM_GITLAB, "str", "",
+        "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
+        _EX_MAP, helm_path="teamTools.gitlab.idpEgress.cidrs",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM_GITLAB, "int", 443,
+        "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
+        _EX_MAP, helm_path="teamTools.gitlab.idpEgress.port", min_value=1, max_value=65535,
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_CPU_REQUEST", _SEC_TEAM_GITLAB, "str", "50m",
+        "Site sizing override for the gateway container CPU request.",
+        _EX_MAP, helm_path="teamTools.gitlab.resources.requests.cpu",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_MEMORY_REQUEST", _SEC_TEAM_GITLAB, "str", "128Mi",
+        "Site sizing override for the gateway container memory request.",
+        _EX_MAP, helm_path="teamTools.gitlab.resources.requests.memory",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_CPU_LIMIT", _SEC_TEAM_GITLAB, "str", "500m",
+        "Site sizing override for the gateway container CPU limit (must be >= request).",
+        _EX_MAP, helm_path="teamTools.gitlab.resources.limits.cpu",
+    ),
+    OperatorKey(
+        "GITLAB_GATEWAY_MEMORY_LIMIT", _SEC_TEAM_GITLAB, "str", "512Mi",
+        "Site sizing override for the gateway container memory limit (must be >= request).",
+        _EX_MAP, helm_path="teamTools.gitlab.resources.limits.memory",
     ),
 
     # --- Read-only z/OS dataset reads (pilot, default OFF) ---

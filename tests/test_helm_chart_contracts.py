@@ -3363,6 +3363,515 @@ def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
     assert r.returncode != 0
 
 
+# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, on
+# the same Team model registration. Synthetic inputs only.
+
+GITLAB_KEYS = {
+    ("ConfigMap", "rag-gitlab-gateway"), ("Deployment", "rag-gitlab-gateway"),
+    ("Service", "rag-gitlab-gateway"), ("NetworkPolicy", "rag-gitlab-gateway"),
+}
+GITLAB_CA = "-----BEGIN CERTIFICATE-----\nR0lUTEFCLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
+GITLAB_MOUNT = "/etc/mainframe-rag/gitlab-gateway"
+
+
+def _gitlab_config(mode: str = "bearer", **backend) -> str:
+    """A GitLab gateway configuration in the documented shape (team-tools.md), synthetic names."""
+    cfg: dict = {
+        "gateway": "gitlab",
+        "backend": {
+            "base_url": "https://gitlab.example.test",
+            "ca_file": f"{GITLAB_MOUNT}/ca-bundle.crt",
+            "allowed_groups": ["team-example"],
+            **backend,
+        },
+    }
+    if mode == "oidc":
+        cfg["auth"] = {
+            "issuer": "https://idp.example.test/adfs", "audience": "urn:team-tools:gitlab",
+            "jwks_url": "https://idp.example.test/adfs/keys", "allowed_groups": ["team-example"],
+        }
+    return json.dumps(cfg, indent=2)
+
+
+GITLAB_ADMIN_ROLES = ["docs-admins", "docs-owners"]  # OWUI_ON's admin roles
+
+
+def _gitlab_values(mode: str = "bearer", gitlab: dict | None = None, splunk: bool = False, **top) -> dict:
+    """The GitLab gateway on, granted to the team group with every admin role approved (ADR-0014
+    D4 guard (b), second form); Splunk off unless `splunk` (then in bearer mode, as _splunk_values)."""
+    values = _splunk_values(splunk=None if splunk else {"enabled": False}, **top)
+    values["teamTools"]["gitlab"] = {
+        "enabled": True, "authMode": mode, "secretName": "gitlab-gw", "approvedRoles": list(GITLAB_ADMIN_ROLES),
+        "config": _gitlab_config(mode), "caBundle": GITLAB_CA,
+        "gitlabEgress": {"cidrs": ["203.0.113.30/32"], "port": 443},
+        "idpEgress": {"cidrs": ["192.0.2.64/26"], "port": 443},
+        **(gitlab or {}),
+    }
+    return values
+
+
+def _gitlab(chart, mode="bearer", gitlab=None, splunk=False, **top):
+    return run_new_template(_gitlab_values(mode, gitlab, splunk, **top), chart=chart)
+
+
+def test_gitlab_gateway_off_by_default_changes_nothing(owui_chart):
+    """Default off: an explicit off render equals the default, and the gateway's inputs
+    alone, while it is off, render nothing either (with Splunk off and with Splunk on)."""
+    default = _owui(owui_chart)
+    assert _owui(owui_chart, {"teamTools": {"gitlab": {"enabled": False}}}) == default
+    assert not any("gitlab" in name for _, name in default)
+    off = _gitlab_values(gitlab={"enabled": False})
+    bare = json.loads(json.dumps({**OWUI_ON, "models": off["models"], "gateway": off["gateway"]}))
+    assert _splunk_render(owui_chart, off).stdout == _splunk_render(owui_chart, bare).stdout
+    with_splunk = _gitlab_values(gitlab={"enabled": False}, splunk=True)
+    assert _splunk_render(owui_chart, with_splunk).stdout == _splunk_render(owui_chart, _splunk_values()).stdout
+
+
+def test_gitlab_gateway_alone_adds_its_objects_and_only_touches_open_webui(owui_chart):
+    on = _gitlab(owui_chart)
+    off = run_new_template(_gitlab_values(gitlab={"enabled": False}), chart=owui_chart)
+    assert set(on) - set(off) == GITLAB_KEYS
+    assert not SPLUNK_KEYS & set(on)
+    changed = {key for key, doc in off.items() if on[key] != doc}
+    assert changed == {("Deployment", "rag-openwebui"), ("NetworkPolicy", "rag-openwebui")}
+
+
+def test_gitlab_gateway_workload_contract(owui_chart):
+    docs = _gitlab(owui_chart)
+    dep = docs["Deployment", "rag-gitlab-gateway"]
+    spec = dep["spec"]
+    assert spec["replicas"] == 1 and spec["strategy"] == {"type": "Recreate"}
+    pod = spec["template"]["spec"]
+    assert _hardening_violations(pod) == []
+    assert pod["automountServiceAccountToken"] is False
+    (c,) = pod["containers"]
+    assert c["image"] == docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert c["command"] == ["python3", "-m", "mainframe_rag.gateways.gitlab"]
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
+                              "limits": {"cpu": "500m", "memory": "512Mi"}}
+    for probe in ("readinessProbe", "livenessProbe", "startupProbe"):
+        assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
+    env = env_map(dep, "gateway")
+    # The names the gateway reads (gitlab.py AUTH_MODE_ENV, TOKEN_ENV, BEARER_SECRET_ENV).
+    assert env["GATEWAY_CONFIG_FILE"]["value"] == f"{GITLAB_MOUNT}/config.json"
+    assert env["GITLAB_AUTH_MODE"]["value"] == "bearer"
+    assert env["GITLAB_TOKEN"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "gitlab-token"}}
+    assert env["GITLAB_GATEWAY_BEARER_SECRET"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
+    assert "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" not in env
+    assert {k for k, v in env.items() if "value" in v} == {"GATEWAY_CONFIG_FILE", "GITLAB_AUTH_MODE"}
+    mounts = {m["name"]: m for m in c["volumeMounts"]}
+    assert mounts["config"] == {"name": "config", "mountPath": GITLAB_MOUNT, "readOnly": True}
+    assert mounts["tmp"]["mountPath"] == "/tmp"
+    _assert_app_read_only_paths(pod, "gateway", {"/tmp"})
+    cm = docs["ConfigMap", "rag-gitlab-gateway"]
+    assert cm["data"] == {"config.json": _gitlab_config(), "ca-bundle.crt": GITLAB_CA}
+    svc = docs["Service", "rag-gitlab-gateway"]["spec"]
+    assert svc["type"] == "ClusterIP" and svc["selector"] == {"app": "rag-gitlab-gateway"}
+    assert [(p["port"], p["targetPort"]) for p in svc["ports"]] == [(8080, "http")]
+    assert not any(kind == "Route" and "gitlab" in name for kind, name in docs)
+
+
+def test_gitlab_gateway_config_change_rolls_the_pod(owui_chart):
+    a = _gitlab(owui_chart)["Deployment", "rag-gitlab-gateway"]
+    b = _gitlab(owui_chart, gitlab={"config": _gitlab_config(timeout_s=10)})["Deployment", "rag-gitlab-gateway"]
+    c = _gitlab(owui_chart, gitlab={"caBundle": GITLAB_CA + GITLAB_CA})["Deployment", "rag-gitlab-gateway"]
+    sums = {d["spec"]["template"]["metadata"]["annotations"]["checksum/config"] for d in (a, b, c)}
+    assert len(sums) == 3
+
+
+GITLAB_CONNECTION_INFO = {"id": "gitlab", "name": "GitLab",
+                          "description": "Read-only GitLab projects, merge requests, issues and pipelines (team gateway)"}
+
+
+def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_chart):
+    """ADR-0014 D6 and ADR-0010 TD1/TD3: the same Team model connection as Splunk's, with the
+    GitLab gateway as the one MCP tool server; bearer from the Secret via kubelet expansion."""
+    docs = _gitlab(owui_chart)
+    dep = docs["Deployment", "rag-openwebui"]
+    env = env_map(dep, "openwebui")
+    assert env["ENABLE_OPENAI_API"]["value"] == "true"
+    assert env["ENABLE_TOOL_SERVERS"]["value"] == "true"
+    assert env["ENABLE_TOOLS"]["value"] == "false"
+    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
+    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
+        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
+    assert env["TASK_MODEL_EXTERNAL"]["value"] == ""
+    assert "MFR_SPLUNK_GATEWAY_KEY" not in env
+    assert env["MFR_GITLAB_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
+    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
+    assert order.index("MFR_GITLAB_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
+    raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
+    secret = "fedcba9876543210" * 4
+    (conn,) = json.loads(_expand_k8s_env(raw, {"MFR_GITLAB_GATEWAY_KEY": secret}))
+    assert conn == {
+        "type": "mcp", "url": "http://rag-gitlab-gateway:8080/mcp", "path": "",
+        "auth_type": "bearer", "key": secret,
+        "config": {"enable": True, "access_grants": [
+            {"principal_type": "group", "principal_id": SPLUNK_GROUP, "permission": "read"}]},
+        "info": GITLAB_CONNECTION_INFO,
+    }
+    assert secret not in raw
+    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
+    assert not purge & {"MFR_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
+
+
+def test_both_gateways_share_one_team_model_and_keep_their_own_objects(owui_chart):
+    """Splunk and GitLab together: each gateway's objects are those it renders alone, Open WebUI
+    lists both tool servers (Splunk first) under one grant, and reaches both gateways."""
+    both = _gitlab(owui_chart, splunk=True)
+    splunk_alone = _splunk(owui_chart)
+    gitlab_alone = _gitlab(owui_chart)
+    for key in SPLUNK_KEYS:
+        assert both[key] == splunk_alone[key], key
+    for key in GITLAB_KEYS:
+        assert both[key] == gitlab_alone[key], key
+    assert set(both) - set(splunk_alone) == GITLAB_KEYS
+    dep = both["Deployment", "rag-openwebui"]
+    env = env_map(dep, "openwebui")
+    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
+    assert order.count("OPENAI_API_KEYS") == 1 and order.count("TOOL_SERVER_CONNECTIONS") == 1
+    for name in ("MFR_SPLUNK_GATEWAY_KEY", "MFR_GITLAB_GATEWAY_KEY"):
+        assert order.index(name) < order.index("TOOL_SERVER_CONNECTIONS")
+    keys = {"MFR_SPLUNK_GATEWAY_KEY": "s" * 40, "MFR_GITLAB_GATEWAY_KEY": "g" * 40}
+    conns = json.loads(_expand_k8s_env(env["TOOL_SERVER_CONNECTIONS"]["value"], keys))
+    assert [(c["info"]["id"], c["url"], c["key"]) for c in conns] == [
+        ("splunk", "http://rag-splunk-gateway:8080/mcp", "s" * 40),
+        ("gitlab", "http://rag-gitlab-gateway:8080/mcp", "g" * 40),
+    ]
+    assert conns[0]["config"] == conns[1]["config"]
+    owui = both["NetworkPolicy", "rag-openwebui"]
+    for app in ("rag-splunk-gateway", "rag-gitlab-gateway"):
+        assert _owui_egress_allows(owui, "ns", {"app": app}, "10.0.0.9", "TCP", 8080), app
+    assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.30", "TCP", 443)
+
+
+def test_gitlab_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
+    docs = _gitlab(owui_chart, mode="oidc")
+    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
+    assert "MFR_GITLAB_GATEWAY_KEY" not in owui
+    gw = env_map(docs["Deployment", "rag-gitlab-gateway"], "gateway")
+    assert gw["GITLAB_AUTH_MODE"]["value"] == "oidc"
+    assert "GITLAB_GATEWAY_BEARER_SECRET" not in gw
+    assert gw["GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"]["valueFrom"] == {"secretKeyRef": {
+        "name": "gitlab-gw", "key": "token-exchange-client-secret", "optional": True}}
+    policy = docs["NetworkPolicy", "rag-gitlab-gateway"]
+    assert _owui_egress_allows(policy, "ns", {}, "192.0.2.70", "TCP", 443)
+    bearer = _gitlab(owui_chart)["NetworkPolicy", "rag-gitlab-gateway"]
+    assert not _owui_egress_allows(bearer, "ns", {}, "192.0.2.70", "TCP", 443)
+
+
+def test_gitlab_gateway_policies_admit_open_webui_only_and_reach_gitlab_only(owui_chart):
+    docs = _gitlab(owui_chart)
+    gw = docs["NetworkPolicy", "rag-gitlab-gateway"]
+    assert gw["spec"]["podSelector"] == {"matchLabels": {"app": "rag-gitlab-gateway"}}
+    assert set(gw["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-openwebui"})
+    for labels in ({"app": "rag-agent"}, {"app": "rag-splunk-gateway"}, {}):
+        assert not policy_allows(gw, "ns", {}, 8080, labels)
+    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-openwebui"})
+    assert _owui_egress_allows(gw, "ns", {}, "203.0.113.30", "TCP", 443)
+    assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.31", "TCP", 443)
+    assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.30", "TCP", 22)
+    assert not _owui_egress_allows(gw, "ns", {}, "198.51.100.1", "TCP", 4443)
+    for ns in ("openshift-dns", "kube-system"):
+        assert _owui_egress_allows(gw, ns, {}, "10.0.0.10", "UDP", 53)
+    assert not _owui_egress_allows(gw, "ns", {}, "10.0.0.10", "UDP", 53)
+    owui = docs["NetworkPolicy", "rag-openwebui"]
+    assert _owui_egress_allows(owui, "ns", {"app": "rag-gitlab-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert not _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.30", "TCP", 443)
+    off = _gitlab(owui_chart, networkPolicy={"enabled": False, "allowedNamespaces": []})
+    assert ("NetworkPolicy", "rag-gitlab-gateway") in off
+
+
+GITLAB_REQUIRED = [
+    ("teamTools.gitlab.secretName", lambda v: v["teamTools"]["gitlab"].update(secretName="")),
+    ("teamTools.gitlab.config", lambda v: v["teamTools"]["gitlab"].update(config="")),
+    ("teamTools.gitlab.caBundle", lambda v: v["teamTools"]["gitlab"].update(caBundle="")),
+    ("teamTools.gitlab.gitlabEgress.cidrs", lambda v: v["teamTools"]["gitlab"]["gitlabEgress"].update(cidrs=[])),
+    ("teamTools.model.egress.cidrs", lambda v: v["teamTools"]["model"]["egress"].update(cidrs=[])),
+    ("models.reasoning.baseUrl, models.reasoning.model",
+     lambda v: v["models"]["reasoning"].update(baseUrl="", model="")),
+    ("gateway.apiKeySecretName", lambda v: v["gateway"].update(apiKeySecretName="")),
+]
+
+
+@pytest.mark.parametrize("key,mutate", GITLAB_REQUIRED, ids=[k for k, _ in GITLAB_REQUIRED])
+def test_gitlab_gateway_refuses_missing_inputs_naming_the_key(owui_chart, key, mutate):
+    values = _gitlab_values()
+    mutate(values)
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert (f"teamTools.gitlab.enabled=true but required inputs are missing: {key}. Set them, or leave the "
+            "gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env).") in r.stderr
+    for leaked in ("R0lUTEFCLVRFU1QtQ0E", "gitlab.example.test", "team-example", "litellm.example.invalid"):
+        assert leaked not in r.stderr
+
+
+@pytest.mark.parametrize("path", [
+    "teamTools.gitlab.gitlabEgress.port", "teamTools.model.egress.port", "teamTools.model.apiKeySecretKey"])
+def test_gitlab_gateway_refuses_null_ports_and_key_names(owui_chart, path):
+    r = _splunk_render(owui_chart, set_path(_gitlab_values(), path, None))
+    assert r.returncode != 0
+    assert "Team-tool settings must not be empty or null" in r.stderr and path in r.stderr
+
+
+def test_gitlab_gateway_needs_open_webui_and_the_idp_egress_in_oidc_mode(owui_chart):
+    values = _gitlab_values()
+    values["openwebui"] = {"enabled": False}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert "teamTools.gitlab.enabled=true requires openwebui.enabled=true" in r.stderr
+    values = _gitlab_values("oidc")
+    values["teamTools"]["gitlab"]["idpEgress"]["cidrs"] = []
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and "missing: teamTools.gitlab.idpEgress.cidrs" in r.stderr
+
+
+def test_gitlab_team_model_key_and_ca_rules_hold_without_splunk(owui_chart):
+    """The Team model rules (ADR-0010 TD3; one trust file for Open WebUI) apply to GitLab alone."""
+    values = _gitlab_values(gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": "api-key"})
+    values["teamTools"]["model"]["apiKeySecretKey"] = "api-key"
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and "must name Open WebUI's own LiteLLM key (ADR-0010 TD3)" in r.stderr
+    values = _gitlab_values()
+    values["gateway"]["caConfigMapName"] = "site-ca"
+    values["openwebui"]["oidc"] = {**values["openwebui"]["oidc"], "caBundle": FAKE_CA}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert "teamTools.gitlab.enabled=true with gateway.caConfigMapName" in r.stderr
+
+
+GITLAB_REFUSED = [
+    ("not-json", {"config": "{not json"}, "teamTools.gitlab.config must be one JSON object"),
+    ("other-gateway", {"config": _gitlab_config().replace('"gitlab"', '"splunk"', 1)},
+     'teamTools.gitlab.config: key gateway must be "gitlab"'),
+    ("ca-elsewhere", {"config": _gitlab_config(ca_file="/etc/pki/site-ca/ca.pem")},
+     "backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"),
+    ("ca-unset", {"config": json.dumps({"gateway": "gitlab", "backend": {"base_url": "https://gitlab.example.test"}})},
+     "backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"),
+    ("ca-not-pem", {"caBundle": "-----BEGIN PRIVATE KEY-----\nR0lUTEFC\n-----END PRIVATE KEY-----\n"},
+     "teamTools.gitlab.caBundle must hold only PEM certificates"),
+]
+
+
+@pytest.mark.parametrize("patch,want", [(p, w) for _, p, w in GITLAB_REFUSED], ids=[i for i, _, _ in GITLAB_REFUSED])
+def test_gitlab_gateway_refuses_inputs_that_do_not_fit_the_render(owui_chart, patch, want):
+    r = _splunk_render(owui_chart, _gitlab_values(gitlab=patch))
+    assert r.returncode != 0 and want in r.stderr
+    assert "R0lUTEFC" not in r.stderr and "team-example" not in r.stderr
+
+
+def test_gitlab_gateway_oidc_config_needs_auth_and_the_fixed_exchange_variable(owui_chart):
+    r = _splunk_render(owui_chart, _gitlab_values("oidc", {"config": _gitlab_config("bearer")}))
+    assert r.returncode != 0 and "teamTools.gitlab.config: key auth is required in oidc mode" in r.stderr
+    cfg = json.loads(_gitlab_config("oidc"))
+    cfg["token_exchange"] = {"token_endpoint": "https://idp.example.test/token", "client_id": "c",
+                             "client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET",
+                             "audience": "urn:team-tools:gitlab"}
+    r = _splunk_render(owui_chart, _gitlab_values("oidc", {"config": json.dumps(cfg)}))
+    assert r.returncode != 0 and "client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" in r.stderr
+    cfg["token_exchange"]["client_secret_env"] = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
+    assert _splunk_render(owui_chart, _gitlab_values("oidc", {"config": json.dumps(cfg)})).returncode == 0
+
+
+def test_the_shipped_gitlab_example_configuration_fits_the_chart(owui_chart):
+    """deploy/gateways/gitlab-gateway.example.json (also loaded in test_gateway_gitlab.py)
+    passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
+    text = (REPO / "deploy" / "gateways" / "gitlab-gateway.example.json").read_text(encoding="utf-8")
+    docs = _gitlab(owui_chart, "oidc", {"config": text})
+    assert docs["ConfigMap", "rag-gitlab-gateway"]["data"]["config.json"] == text
+
+
+@pytest.mark.parametrize("path,bad", [
+    ("teamTools.gitlab.authMode", "basic"),
+    ("teamTools.gitlab.gitlabEgress.port", 0),
+    ("teamTools.gitlab.gitlabEgress.cidrs", ["gitlab.example.test"]),
+    ("teamTools.gitlab.secretName", "Bad_Name"),
+    ("teamTools.gitlab.tokenScopes", ["api"]),
+    ("teamTools.gitlab.approvedRoles", "staff"),
+    ("teamTools.gitlab.approvedRoles", ["staff ", "docs-admins", "docs-owners"]),
+    ("teamTools.gitlab.approvedRoles", ["staff", "staff"]),
+])
+def test_gitlab_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
+    r = _splunk_render(owui_chart, set_path(_gitlab_values(), path, bad))
+    assert r.returncode != 0
+
+
+# ADR-0014 D4 guard (b) at render, as enforced: in bearer mode the gateway knows no user. Every
+# admin role is an approved team role, because an Open WebUI admin reaches the tools whatever is
+# granted; every sign-in role is one too (the z/OS role guard's rule) unless the tool servers
+# are granted to the team group.
+GITLAB_GUARD_B = ("teamTools.gitlab.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles "
+                  "must be listed in teamTools.gitlab.approvedRoles, and every role in "
+                  "openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (ADR-0014 D4 "
+                  "guard (b)); role names are not shown. Approve the roles after the premise review, or leave "
+                  "the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)")
+GITLAB_TEAM_ROLES = ["staff", "docs-admins", "docs-owners"]  # OWUI_ON's sign-in and admin roles
+
+
+def _gitlab_guard_values(mode="bearer", *, group="", approved=None, allowed=None, admins=None, splunk=False) -> dict:
+    """The GitLab gateway on with no team group unless `group` and no approved role unless
+    `approved`; `allowed`/`admins` replace Open WebUI's sign-in and admin role lists."""
+    values = _gitlab_values(mode, splunk=splunk)
+    values["teamTools"]["groupId"] = group
+    del values["teamTools"]["gitlab"]["approvedRoles"]
+    if approved is not None:
+        values["teamTools"]["gitlab"]["approvedRoles"] = approved
+    for key, roles in (("allowedRoles", allowed), ("adminRoles", admins)):
+        if roles is not None:
+            values["openwebui"]["oidc"][key] = roles
+    return values
+
+
+def _tool_server_grants(docs) -> dict:
+    env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    return {c["info"]["id"]: c["config"]["access_grants"] for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
+
+
+@pytest.mark.parametrize("allowed,admins,approved", [
+    ("all-employees", "it-admins", None),
+    (None, None, None),
+    (None, None, ["staff"]),
+    (None, None, ["docs-admins", "docs-owners"]),
+    ("staff,contractors", None, GITLAB_TEAM_ROLES),
+    (None, "docs-admins,docs-owners,site-admins", GITLAB_TEAM_ROLES),
+    (None, None, ["STAFF", "docs-admins", "docs-owners"]),
+], ids=["wider-sign-in", "nothing-approved", "admin-roles-not-approved", "sign-in-role-not-approved",
+        "extra-sign-in-role", "extra-admin-role", "case"])
+def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_is_refused(owui_chart, allowed, admins, approved):
+    for splunk in (False, True):
+        values = _gitlab_guard_values(approved=approved, allowed=allowed, admins=admins, splunk=splunk)
+        r = _splunk_render(owui_chart, values)
+        assert r.returncode != 0
+        assert GITLAB_GUARD_B in r.stderr
+        for name in ("all-employees", "it-admins", "contractors", "site-admins", "staff", "docs-admins", "docs-owners"):
+            assert name not in r.stderr
+
+
+def test_gitlab_bearer_mode_with_no_sign_in_role_never_renders(owui_chart):
+    """An empty role list is not 'every role approved': no render, whichever check answers first,
+    without the team group and with it (no admin role at all, or no role at all)."""
+    for group, allowed in (("", ""), (SPLUNK_GROUP, None), (SPLUNK_GROUP, "")):
+        values = _gitlab_guard_values(group=group, approved=GITLAB_TEAM_ROLES, allowed=allowed, admins="")
+        r = _splunk_render(owui_chart, values)
+        assert r.returncode != 0, (group, allowed)
+        assert "rag-gitlab-gateway" not in r.stdout
+
+
+def test_gitlab_bearer_mode_does_not_take_the_zos_read_approval(owui_chart):
+    """Approval for z/OS reads rests on another premise (ADR-0012 E3)."""
+    values = _gitlab_guard_values()
+    values["zosRead"] = {"approvedRoles": GITLAB_TEAM_ROLES}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and GITLAB_GUARD_B in r.stderr
+
+
+# The team group is set: an Open WebUI admin still reaches the tool server and the Team model
+# without a grant, so an admin role that is not an approved team role never renders. The match
+# is the exact name, as Open WebUI compares role names.
+@pytest.mark.parametrize("allowed,admins,approved", [
+    ("zq-all-employees", "zq-it-admins", None),
+    (None, None, None),
+    ("zq-all-employees", "zq-team-leads", []),
+    ("zq-all-employees", "zq-it-admins", ["zq-all-employees"]),
+    ("zq-all-employees", "zq-team-leads", ["ZQ-TEAM-LEADS"]),
+    ("zq-all-employees", "ZQ-TEAM-LEADS", ["zq-team-leads"]),
+    ("zq-all-employees", "zq-team", ["zq-team-leads"]),
+    ("zq-all-employees", "zq-team-leads", ["zq-team"]),
+    ("zq-all-employees", "zq-team-leads,zq-it-admins", ["zq-team-leads"]),
+    ("zq-all-employees", "zq-it-admins,zq-team-leads", ["zq-team-leads"]),
+    (None, None, ["docs-admins"]),
+], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved", "empty-list",
+        "sign-in-role-approved-admin-role-not", "approved-in-another-case", "admin-role-in-another-case",
+        "admin-role-is-a-prefix-of-the-approved", "approved-is-a-prefix-of-the-admin-role",
+        "second-admin-role-not-approved", "first-admin-role-not-approved", "one-of-the-stock-admin-roles"])
+def test_gitlab_bearer_mode_with_the_team_group_is_refused_while_an_admin_role_is_not_approved(
+        owui_chart, allowed, admins, approved):
+    for splunk in (False, True):
+        values = _gitlab_guard_values(group=SPLUNK_GROUP, approved=approved, allowed=allowed, admins=admins,
+                                      splunk=splunk)
+        r = _splunk_render(owui_chart, values)
+        assert r.returncode != 0
+        assert GITLAB_GUARD_B in r.stderr
+        for shown in ("zq-", "ZQ-", "staff", "docs-admins", "docs-owners", SPLUNK_GROUP, SPLUNK_GROUP[:8]):
+            assert shown not in r.stderr
+
+
+def test_gitlab_bearer_mode_with_the_team_group_does_not_take_the_zos_read_approval(owui_chart):
+    values = _gitlab_guard_values(group=SPLUNK_GROUP, allowed="zq-all-employees", admins="zq-team-leads")
+    values["zosRead"] = {"approvedRoles": ["zq-all-employees", "zq-team-leads"]}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and GITLAB_GUARD_B in r.stderr
+
+
+@pytest.mark.parametrize("approved", [["zq-team-leads "], [""], ["zq-team-leads,zq-team-owners"], "zq-team-leads",
+                                      ["zq-team-leads", "zq-team-leads"]],
+                         ids=["trailing-space", "empty-item", "comma-list-in-one-item", "string", "duplicate"])
+def test_gitlab_bearer_mode_with_the_team_group_refuses_a_malformed_approved_list(owui_chart, approved):
+    values = _gitlab_guard_values(group=SPLUNK_GROUP, approved=approved, allowed="zq-all-employees",
+                                  admins="zq-team-leads,zq-team-owners")
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert "rag-gitlab-gateway" not in r.stdout
+
+
+def test_gitlab_bearer_mode_with_the_team_group_and_every_admin_role_approved_renders_whoever_signs_in(owui_chart):
+    """Second form: the sign-in role is wider than the team and unapproved; the only grant on
+    each tool server is the team group, never everyone, and the approved list renders nowhere."""
+    grant = [{"principal_type": "group", "principal_id": SPLUNK_GROUP, "permission": "read"}]
+    chosen = {"group": SPLUNK_GROUP, "allowed": "zq-all-employees", "admins": "zq-team-leads,zq-team-owners",
+              "approved": ["zq-team-owners", "extra-approved", "zq-team-leads"]}
+    values = _gitlab_guard_values(**chosen)
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode == 0, r.stderr
+    assert "extra-approved" not in r.stdout
+    assert _tool_server_grants(run_new_template(values, chart=owui_chart)) == {"gitlab": grant}
+    both = _gitlab_guard_values(**chosen, splunk=True)
+    assert _tool_server_grants(run_new_template(both, chart=owui_chart)) == {"splunk": grant, "gitlab": grant}
+
+
+def test_the_splunk_gateway_alone_renders_as_before_with_admin_roles_outside_the_team(owui_chart):
+    """The admin-role rule is the GitLab gateway's: a bearer-mode Splunk gateway granted to the
+    team group still renders with an admin role outside the team, and renders the same bytes
+    with the GitLab block present but off."""
+    splunk = _splunk_values()
+    splunk["openwebui"]["oidc"].update({"allowedRoles": "all-employees", "adminRoles": "it-admins"})
+    plain = _splunk_render(owui_chart, splunk)
+    assert plain.returncode == 0, plain.stderr
+    off = _gitlab_guard_values(group=SPLUNK_GROUP, allowed="all-employees", admins="it-admins", splunk=True)
+    off["teamTools"]["gitlab"]["enabled"] = False
+    assert _splunk_render(owui_chart, off).stdout == plain.stdout
+
+
+def test_gitlab_bearer_mode_with_every_role_approved_renders_without_a_group(owui_chart):
+    """First form: only approved team roles sign in; the tool server is then admin-only, and the
+    approved list itself renders nowhere."""
+    values = _gitlab_guard_values(approved=["docs-owners", "extra-approved", "staff", "docs-admins"])
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode == 0, r.stderr
+    assert "extra-approved" not in r.stdout
+    assert _tool_server_grants(run_new_template(values, chart=owui_chart)) == {"gitlab": []}
+    with_group = _splunk_render(owui_chart, _gitlab_guard_values(group=SPLUNK_GROUP, approved=GITLAB_ADMIN_ROLES))
+    assert with_group.returncode == 0, with_group.stderr
+    assert _splunk_render(owui_chart, values).stdout != with_group.stdout
+
+
+def test_gitlab_oidc_mode_and_gateway_off_render_without_approved_roles_or_a_group(owui_chart):
+    """Guard (b) belongs to bearer mode; a gateway that is off renders nothing, whatever its inputs say."""
+    oidc = _gitlab_guard_values("oidc", allowed="all-employees", admins="it-admins")
+    assert _tool_server_grants(run_new_template(oidc, chart=owui_chart)) == {"gitlab": []}
+    off = _gitlab_guard_values(approved=["nobody"], allowed="all-employees", admins="it-admins")
+    off["teamTools"]["gitlab"]["enabled"] = False
+    bare = {key: val for key, val in off.items() if key != "teamTools"}
+    r = _splunk_render(owui_chart, off)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == _splunk_render(owui_chart, bare).stdout
+
+
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
 
 # A docs Pipe stand-in that carries the audit-tag marker (the string literal

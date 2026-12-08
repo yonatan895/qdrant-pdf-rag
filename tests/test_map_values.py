@@ -2274,6 +2274,442 @@ def test_team_tools_timeout_defaults_are_the_gateways_own():
     assert splunk.LIMIT_DEFAULTS["tool_timeout_s"] == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
 
 
+# --------------------------------------- Team tools: GitLab gateway (ADR-0014)
+
+GITLAB_CA_MOUNT = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
+
+
+def _gitlab_doc(**top) -> dict:
+    doc = {"gateway": "gitlab",
+           "backend": {"base_url": "https://gitlab.example.test", "ca_file": GITLAB_CA_MOUNT,
+                       "allowed_groups": ["team-" + PRIVATE_MARKER]}}
+    doc.update(top)
+    return doc
+
+
+def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca: str | bytes | None = None,
+                splunk: bool = False, **env) -> tuple[Path, Path]:
+    """Open WebUI on plus an enabled bearer-mode GitLab gateway granted to the team group, with
+    the admin role approved (ADR-0014 D4 guard (b), second form), and the Splunk one when
+    `splunk`; env overrides (None unsets)."""
+    if splunk:
+        _splunk_env(monkeypatch, tmp_path)
+    else:
+        _owui_env(monkeypatch, tmp_path)
+    config_file, ca_file = tmp_path / "gitlab-gateway.json", tmp_path / "gitlab-ca.pem"
+    raw = config if isinstance(config, bytes) else json.dumps(_gitlab_doc() if config is None else config).encode()
+    config_file.write_bytes(raw)
+    if ca is None:
+        ca = _real_ca(tmp_path, "gitlab-ca")[0]
+    ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
+    selected = {
+        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+        "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config_file),
+        "GITLAB_GATEWAY_CA_FILE": str(ca_file), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        "TEAM_TOOLS_GROUP_ID": TEAM_GROUP,
+        "GITLAB_GATEWAY_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"], **env,
+    }
+    for key, value in selected.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    return config_file, ca_file
+
+
+_GITLAB_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
+
+
+def test_gitlab_gateway_off_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
+    """An explicit false with every other GitLab key set (missing files included) writes the same
+    bytes as unset, with the Splunk gateway off and with it on."""
+    gitlab_keys = {
+        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+        "GITLAB_GATEWAY_CONFIG_FILE": str(tmp_path / "absent.json"), "GITLAB_GATEWAY_CA_FILE": str(tmp_path / "absent.pem"),
+        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "GITLAB_GATEWAY_EGRESS_PORT": "443",
+        "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28", "GITLAB_GATEWAY_CPU_REQUEST": "100m",
+        "GITLAB_GATEWAY_MEMORY_LIMIT": "1Gi", "GITLAB_GATEWAY_APPROVED_ROLES": "nobody",
+    }
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    unset = out.read_bytes()
+    for key, value in gitlab_keys.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert out.read_bytes() == unset
+    for key in gitlab_keys:
+        monkeypatch.delenv(key)
+    _splunk_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    splunk_only = out.read_bytes()
+    for key, value in gitlab_keys.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert out.read_bytes() == splunk_only
+
+
+def test_gitlab_gateway_alone_emits_the_exact_block(monkeypatch, mapper_env, tmp_path):
+    config_file, ca_file = _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    values = mapped(mapper_env)
+    assert values["teamTools"] == {
+        "groupId": TEAM_GROUP,
+        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}},
+        "gitlab": {
+            "enabled": True, "authMode": "bearer", "secretName": "gitlab-gw",
+            "config": config_file.read_text(), "caBundle": ca_file.read_text(),
+            "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
+            "idpEgress": {"cidrs": [], "port": 443},
+            "resources": _GITLAB_RESOURCES,
+            "approvedRoles": [OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]],
+        },
+    }
+    assert values["models"]["reasoning"]["model"] == "reasoner"
+    assert values["gateway"]["apiKeySecretName"] == "gw-keys"
+
+
+def test_both_gateways_emit_both_blocks_on_one_team_model(monkeypatch, mapper_env, tmp_path):
+    _gitlab_env(monkeypatch, tmp_path, splunk=True, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    team = mapped(mapper_env)["teamTools"]
+    assert list(team) == ["groupId", "model", "splunk", "gitlab"]
+    assert team["splunk"]["secretName"] == "splunk-gw" and team["gitlab"]["secretName"] == "gitlab-gw"
+    assert team["model"] == {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}}
+
+
+def test_gitlab_gateway_oidc_selection_carries_the_idp_egress_ports_and_sizing(monkeypatch, mapper_env, tmp_path):
+    doc = _gitlab_doc(auth={"allowed_groups": ["gitlab-users"]},
+                      token_exchange={"client_secret_env": "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"},
+                      limits={"tool_timeout_s": 45},
+                      backend={**_gitlab_doc()["backend"], "max_job_log_read_s": 40})
+    _gitlab_env(monkeypatch, tmp_path, config=doc, GITLAB_GATEWAY_AUTH_MODE="oidc",
+                GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", GITLAB_GATEWAY_IDP_EGRESS_PORT="8443",
+                GITLAB_GATEWAY_EGRESS_PORT="8443", GITLAB_GATEWAY_CPU_LIMIT="1", GITLAB_GATEWAY_MEMORY_REQUEST="256Mi")
+    gitlab = mapped(mapper_env)["teamTools"]["gitlab"]
+    assert gitlab["authMode"] == "oidc"
+    assert gitlab["idpEgress"] == {"cidrs": ["203.0.113.0/28"], "port": 8443}
+    assert gitlab["gitlabEgress"] == {"cidrs": ["192.0.2.30/32"], "port": 8443}
+    assert gitlab["resources"] == {"requests": {"cpu": "50m", "memory": "256Mi"},
+                                   "limits": {"cpu": "1", "memory": "512Mi"}}
+    monkeypatch.setenv("GITLAB_GATEWAY_AUTH_MODE", "")
+    assert mapped(mapper_env)["teamTools"]["gitlab"]["authMode"] == "oidc"
+
+
+_GL_BACKEND = _gitlab_doc()["backend"]
+_GL_MISSING = "GITLAB_GATEWAY_ENABLED=true (bearer mode) but required inputs are missing: {}. " \
+              "Set them, or keep GITLAB_GATEWAY_ENABLED=false"
+_GL_READ = ("GITLAB_GATEWAY_CONFIG_FILE backend.max_job_log_read_s must be above 0, at most 120 and below "
+            "limits.tool_timeout_s (defaults 20 and 30)")
+
+
+@pytest.mark.parametrize(("env", "config", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, None,
+     "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are reached only through Open WebUI"),
+    ({"GITLAB_GATEWAY_SECRET": None}, None, _GL_MISSING.format("GITLAB_GATEWAY_SECRET")),
+    ({"GITLAB_GATEWAY_CONFIG_FILE": None, "GITLAB_GATEWAY_CA_FILE": None}, None,
+     _GL_MISSING.format("GITLAB_GATEWAY_CONFIG_FILE, GITLAB_GATEWAY_CA_FILE")),
+    ({"GITLAB_GATEWAY_EGRESS_CIDRS": None, "TEAM_MODEL_EGRESS_CIDRS": None}, None,
+     _GL_MISSING.format("GITLAB_GATEWAY_EGRESS_CIDRS, TEAM_MODEL_EGRESS_CIDRS")),
+    ({"LLM_MODEL_REASONING": None, "LLM_BASE_URL": None, "GATEWAY_API_KEY_SECRET": None}, None,
+     _GL_MISSING.format("LLM_MODEL_REASONING, LLM_BASE_URL (or GATEWAY_BASE_URL), GATEWAY_API_KEY_SECRET")),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, _gitlab_doc(auth={"allowed_groups": ["g"]}),
+     ("GITLAB_GATEWAY_ENABLED=true (oidc mode) but required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS. "
+      "Set them, or keep GITLAB_GATEWAY_ENABLED=false")),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, None, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"GITLAB_GATEWAY_SECRET": "GitLab_GW"}, None, "GITLAB_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
+    ({"GITLAB_GATEWAY_EGRESS_CIDRS": "gitlab.example.test"}, None,
+     "GITLAB_GATEWAY_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/33"}, None,
+     "GITLAB_GATEWAY_IDP_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"GITLAB_GATEWAY_EGRESS_PORT": "0"}, None, "GITLAB_GATEWAY_EGRESS_PORT must be a TCP port from 1 to 65535"),
+    ({"GITLAB_GATEWAY_CPU_REQUEST": "600m"}, None,
+     "GITLAB_GATEWAY_CPU_LIMIT must not be below GITLAB_GATEWAY_CPU_REQUEST"),
+    # Shapes are checked while the gateway is off too.
+    ({"GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_EGRESS_PORT": "https"}, None,
+     "GITLAB_GATEWAY_EGRESS_PORT must be a TCP port from 1 to 65535"),
+    ({"GITLAB_GATEWAY_ENABLED": "maybe"}, None, "GITLAB_GATEWAY_ENABLED must be true/false"),
+    ({"GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team, zq-leads"}, None,
+     "GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names"),
+    ({}, PRIVATE_MARKER.encode(), "GITLAB_GATEWAY_CONFIG_FILE must hold one JSON object with unique, nonempty keys"),
+    ({}, _gitlab_doc(gateway="splunk"), 'GITLAB_GATEWAY_CONFIG_FILE must set "gateway" to "gitlab"'),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "ca_file": "/etc/" + PRIVATE_MARKER}),
+     ("GITLAB_GATEWAY_CONFIG_FILE backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt "
+      "(where the chart mounts GITLAB_GATEWAY_CA_FILE)")),
+    # The gateway itself trusts the system store without ca_file; the chart's mount is the site CA.
+    ({}, _gitlab_doc(backend={k: v for k, v in _GL_BACKEND.items() if k != "ca_file"}),
+     "GITLAB_GATEWAY_CONFIG_FILE backend.ca_file must be"),
+    # The gateway's own start-up rule: reading stops before the call is cancelled.
+    ({}, _gitlab_doc(limits={"tool_timeout_s": 20}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": 30}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": 0}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": 121}, limits={"tool_timeout_s": 200}), _GL_READ),
+    ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": True}), _GL_READ),
+    ({}, _gitlab_doc(limits={"tool_timeout_s": "60"}),
+     "GITLAB_GATEWAY_CONFIG_FILE limits.tool_timeout_s must be a positive number"),
+    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"}, None,
+     'GITLAB_GATEWAY_CONFIG_FILE must have an "auth" object in oidc mode (GITLAB_GATEWAY_AUTH_MODE)'),
+    ({}, _gitlab_doc(token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"}),
+     "GITLAB_GATEWAY_CONFIG_FILE token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"),
+])
+def test_gitlab_gateway_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, config, message):
+    config_file, ca_file = _gitlab_env(monkeypatch, tmp_path, config=config, **env)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert message in r.stderr
+    assert PRIVATE_MARKER not in r.stderr
+    assert str(config_file) not in r.stderr and str(ca_file) not in r.stderr
+    for value in env.values():
+        if value and value not in ("oidc", "false", "true"):
+            assert value not in r.stderr, value
+
+
+# ADR-0014 D4 guard (b) as enforced: in bearer mode the gateway knows no user. Every admin role
+# is an approved team role, because an Open WebUI admin reaches the tools whatever is granted;
+# every sign-in role is one too (the z/OS role guard's rule) unless the tool servers are
+# granted to the team group.
+_GL_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
+               "must be listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in "
+               "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
+               "(ADR-0014 D4 guard (b)); role names are not shown. Approve the roles after the premise "
+               "review, or keep GITLAB_GATEWAY_ENABLED=false")
+_GL_TEAM_ROLES = ",".join([OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"], OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]])
+# People outside the team sign in, and an admin role is not a team role.
+_GL_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+# People outside the team sign in for Docs, and the one admin role is a team role.
+_GL_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+# No team group and no approved list (the fixture sets both).
+_GL_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": None, "GITLAB_GATEWAY_APPROVED_ROLES": None}
+_GL_GUARD_B_REFUSED = [
+    ("nothing-approved", {}),
+    ("wider-sign-in", _GL_WIDER_SIGN_IN),
+    ("only-sign-in-roles-approved", {"GITLAB_GATEWAY_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}),
+    ("only-admin-roles-approved", {"GITLAB_GATEWAY_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]}),
+    ("extra-sign-in-role", {"GITLAB_GATEWAY_APPROVED_ROLES": _GL_TEAM_ROLES,
+                            "OPENWEBUI_OIDC_ALLOWED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"] + ",zq-contractors"}),
+    ("extra-admin-role", {"GITLAB_GATEWAY_APPROVED_ROLES": _GL_TEAM_ROLES,
+                          "OPENWEBUI_OIDC_ADMIN_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"] + ",zq-site-admins"}),
+    # Approval for z/OS reads rests on another premise (ADR-0012 E3) and does not count here.
+    ("approved-for-zos-reads-only", {"ZOS_READ_APPROVED_ROLES": _GL_TEAM_ROLES}),
+]
+
+
+@pytest.mark.parametrize("env", [e for _, e in _GL_GUARD_B_REFUSED], ids=[i for i, _ in _GL_GUARD_B_REFUSED])
+def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_is_refused(monkeypatch, mapper_env, tmp_path, env):
+    _gitlab_env(monkeypatch, tmp_path, **{**_GL_NO_GROUP, **env})
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert _GL_GUARD_B in r.stderr
+    for role in ("staff", "docs-admins", "zq-"):
+        assert role not in r.stderr
+
+
+_GL_APPROVED = "GITLAB_GATEWAY_APPROVED_ROLES"
+# The team group is set: an Open WebUI admin still reaches the tool server and the Team model
+# without a grant, so an admin role that is not an approved team role is refused. The match
+# is the exact name, as Open WebUI compares role names.
+_GL_GROUP_REFUSED = [
+    ("wider-sign-in-and-admin-nothing-approved", {**_GL_WIDER_SIGN_IN, _GL_APPROVED: None}),
+    ("stock-roles-nothing-approved", {_GL_APPROVED: None}),
+    ("empty-list", {**_GL_TEAM_ADMINS, _GL_APPROVED: ""}),
+    ("sign-in-role-approved-admin-role-not", {**_GL_WIDER_SIGN_IN, _GL_APPROVED: "zq-all-employees"}),
+    ("approved-in-another-case", {**_GL_TEAM_ADMINS, _GL_APPROVED: "ZQ-TEAM-LEADS"}),
+    ("admin-role-in-another-case", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "ZQ-TEAM-LEADS",
+                                    _GL_APPROVED: "zq-team-leads"}),
+    ("admin-role-is-a-prefix-of-the-approved", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team",
+                                                _GL_APPROVED: "zq-team-leads"}),
+    ("approved-is-a-prefix-of-the-admin-role", {**_GL_TEAM_ADMINS, _GL_APPROVED: "zq-team"}),
+    ("second-admin-role-not-approved", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
+                                        _GL_APPROVED: "zq-team-leads"}),
+    ("first-admin-role-not-approved", {**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins,zq-team-leads",
+                                       _GL_APPROVED: "zq-team-leads"}),
+    ("approved-for-zos-reads-only", {**_GL_TEAM_ADMINS, _GL_APPROVED: None,
+                                     "ZOS_READ_APPROVED_ROLES": "zq-all-employees,zq-team-leads"}),
+]
+
+
+@pytest.mark.parametrize("env", [e for _, e in _GL_GROUP_REFUSED], ids=[i for i, _ in _GL_GROUP_REFUSED])
+def test_gitlab_bearer_mode_with_the_team_group_is_refused_while_an_admin_role_is_not_approved(
+        monkeypatch, mapper_env, tmp_path, env):
+    """Second form, alone and beside the Splunk gateway: nothing is written, and neither a role
+    nor the group id is shown."""
+    for splunk in (False, True):
+        _gitlab_env(monkeypatch, tmp_path, splunk=splunk, **env)
+        r, out = mapper_env()
+        assert r.returncode != 0 and not out.exists()
+        assert _GL_GUARD_B in r.stderr
+        for shown in ("staff", "docs-admins", "zq-", "ZQ-", TEAM_GROUP, TEAM_GROUP[:8]):
+            assert shown not in r.stderr
+
+
+@pytest.mark.parametrize("approved", ["zq-team-leads, zq-team", " zq-team-leads", "zq-team-leads,,zq-team", ","],
+                         ids=["space-after-comma", "leading-space", "empty-item", "lone-comma"])
+def test_gitlab_bearer_mode_with_the_team_group_refuses_a_malformed_approved_list(
+        monkeypatch, mapper_env, tmp_path, approved):
+    _gitlab_env(monkeypatch, tmp_path, **_GL_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES=approved)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert "GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names" in r.stderr
+    assert "zq-" not in r.stderr
+
+
+def test_gitlab_bearer_mode_with_the_team_group_and_every_admin_role_approved_is_accepted_whoever_signs_in(
+        monkeypatch, mapper_env, tmp_path):
+    """Second form: the sign-in roles may be wider than the team and unapproved; the tool-server
+    grant is the team group, never everyone. A duplicate in the list is written once."""
+    _gitlab_env(monkeypatch, tmp_path, **{**_GL_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-team-owners"},
+                GITLAB_GATEWAY_APPROVED_ROLES="zq-team-owners,zq-team-leads,zq-team-owners")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    team = values["teamTools"]
+    assert team["groupId"] == TEAM_GROUP
+    assert team["gitlab"]["approvedRoles"] == ["zq-team-owners", "zq-team-leads"]
+    assert values["openwebui"]["oidc"]["allowedRoles"] == "zq-all-employees"
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
+    (conn,) = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert conn["info"]["id"] == "gitlab"
+    assert conn["config"]["access_grants"] == [
+        {"principal_type": "group", "principal_id": TEAM_GROUP, "permission": "read"}]
+
+
+def test_gitlab_bearer_mode_with_every_role_approved_is_accepted_without_a_group(monkeypatch, mapper_env, tmp_path):
+    """First form: only team roles sign in. The list is written in first-seen order, once each,
+    and the chart accepts it with an empty (admin-only) tool-server grant."""
+    _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=None,
+                GITLAB_GATEWAY_APPROVED_ROLES="docs-admins,zq-also-approved,staff,docs-admins")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    team = load_values(out)["teamTools"]
+    assert team["groupId"] == ""
+    assert team["gitlab"]["approvedRoles"] == ["docs-admins", "zq-also-approved", "staff"]
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
+    (conn,) = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert conn["info"]["id"] == "gitlab" and conn["config"]["access_grants"] == []
+    assert "zq-also-approved" not in rendered.stdout
+
+
+@pytest.mark.parametrize("group", [None, TEAM_GROUP], ids=["no-group", "team-group"])
+def test_gitlab_approved_roles_reach_the_chart_exactly_with_domain_qualified_names(
+        monkeypatch, mapper_env, tmp_path, group):
+    """Role names travel unchanged from airgap.env to the chart's comparison (AD FS names carry a
+    backslash); an admin role whose approval differs only in its separator is approved at
+    neither layer, with the team group and without it."""
+    sign_in = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users,CORP\\docs.readers",
+               "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins"}
+    approved = ["CORP\\docs-admins", "CORP\\docs-users", "CORP\\docs.readers"]
+    _gitlab_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=group, GITLAB_GATEWAY_APPROVED_ROLES=",".join(approved),
+                **sign_in)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values["teamTools"]["gitlab"]["approvedRoles"] == approved
+    assert values["openwebui"]["oidc"]["allowedRoles"] == sign_in["OPENWEBUI_OIDC_ALLOWED_ROLES"]
+
+    def render(path):
+        return subprocess.run(["helm", "template", "app", str(CHART), "-f", str(path), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+
+    assert render(out).returncode == 0, render(out).stderr
+    values["teamTools"]["gitlab"]["approvedRoles"] = ["CORP/docs-admins", *approved[1:]]
+    near_miss = tmp_path / "near-miss-values.yaml"
+    near_miss.write_text(yaml.safe_dump(values))
+    refused = render(near_miss)
+    assert refused.returncode != 0
+    assert "unless teamTools.groupId names the team group (ADR-0014 D4 guard (b))" in refused.stderr
+    assert "CORP" not in refused.stderr
+    monkeypatch.setenv("GITLAB_GATEWAY_APPROVED_ROLES", ",".join(["CORP/docs-admins", *approved[1:]]))
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert _GL_GUARD_B in r.stderr and "CORP" not in r.stderr
+
+
+def test_gitlab_oidc_mode_is_accepted_without_approved_roles_or_a_group(monkeypatch, mapper_env, tmp_path):
+    """Guard (b) belongs to bearer mode: in oidc mode the gateway verifies each user itself."""
+    _gitlab_env(monkeypatch, tmp_path, config=_gitlab_doc(auth={"allowed_groups": ["gitlab-users"]}),
+                GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
+                **_GL_NO_GROUP, **_GL_WIDER_SIGN_IN)
+    team = mapped(mapper_env)["teamTools"]
+    assert team["groupId"] == "" and team["gitlab"]["authMode"] == "oidc"
+    assert "approvedRoles" not in team["gitlab"]
+
+
+def test_gitlab_bearer_mode_with_no_sign_in_role_at_all_is_refused():
+    """No role list establishes neither form: an empty list is not 'every role approved'."""
+    from scripts.airgap import model_config
+
+    values = {"GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+              "GITLAB_GATEWAY_APPROVED_ROLES": _GL_TEAM_ROLES}
+    with pytest.raises(ValueError) as refused:
+        model_config.team_tools_config(values)
+    assert str(refused.value) == _GL_GUARD_B
+    with pytest.raises(ValueError) as other:
+        model_config.team_tools_config({**values, "TEAM_TOOLS_GROUP_ID": TEAM_GROUP})
+    assert "required inputs are missing" in str(other.value)
+
+
+def test_gitlab_gateway_private_key_as_ca_is_refused_without_echo(monkeypatch, mapper_env, tmp_path):
+    good, key = _real_ca(tmp_path, "gitlab-ca")
+    _gitlab_env(monkeypatch, tmp_path, ca=good + key)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert ("GITLAB_GATEWAY_CA_FILE must hold only PEM certificates that load "
+            "(-----BEGIN CERTIFICATE----- blocks, no key or other text)") in r.stderr
+    assert "PRIVATE" not in r.stderr and key.splitlines()[1] not in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
+    """Both gateways from airgap.env: each site file reaches its own ConfigMap byte-exact, each
+    Deployment references its own Secret, and Open WebUI lists both tool servers."""
+    ca_text = _real_ca(tmp_path, "gitlab-root")[0]
+    config_file, _ = _gitlab_env(monkeypatch, tmp_path, ca=ca_text, splunk=True, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    data = docs["ConfigMap", "rag-gitlab-gateway"]["data"]
+    assert data["config.json"] == config_file.read_text() and data["ca-bundle.crt"] == ca_text
+    pod = docs["Deployment", "rag-gitlab-gateway"]["spec"]["template"]["spec"]
+    env = {e["name"]: e for e in pod["containers"][0]["env"]}
+    assert env["GITLAB_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "gitlab-gw", "key": "gitlab-token"}
+    assert env["GITLAB_GATEWAY_BEARER_SECRET"]["valueFrom"]["secretKeyRef"] == {
+        "name": "gitlab-gw", "key": "bearer-secret"}
+    assert ("Deployment", "rag-splunk-gateway") in docs
+    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
+    conns = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert [c["info"]["id"] for c in conns] == ["splunk", "gitlab"]
+
+
+def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
+    from scripts.airgap import model_config
+    from scripts.airgap.model_config import SIZING_DEFAULTS
+
+    from mainframe_rag.gateways import common, gitlab
+
+    assert SIZING_DEFAULTS["GITLAB_GATEWAY"] == CHART_VALUES["teamTools"]["gitlab"]["resources"]
+    fields = gitlab.GitLabBackend.__dataclass_fields__
+    assert fields["max_job_log_read_s"].default == model_config.GITLAB_JOB_LOG_READ_DEFAULT
+    assert common.Limits.__dataclass_fields__["tool_timeout_s"].default == model_config.GITLAB_TOOL_TIMEOUT_DEFAULT
+    assert "tool_timeout_s" not in gitlab.LONG_TEXT_LIMIT_DEFAULTS
+    assert "tool_timeout_s" not in gitlab.BEARER_LIMIT_DEFAULTS
+
+
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
 
 ZOS_TRICKY_ALLOWLIST = "SYS1.PARMLIB(IEASYS00), team.a$b.jcl(#run@1),TEAM.NOTES,X.$(MCP)"

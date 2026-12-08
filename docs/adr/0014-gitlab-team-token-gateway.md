@@ -1,7 +1,8 @@
 # ADR-0014: GitLab gateway with one read-only team token, and a bearer-mode caller exception
 
-- **Status:** proposed. The maintainer approved the design on 2026-11-21 (in
-  session) and accepts this record by merging it. This record **amends**
+- **Status:** accepted by the maintainer on 2026-12-07 (in session: "I accept
+  ADR-0014 as written"). He approved the design on 2026-11-21 (in session).
+  This record **amends**
   [ADR-0010](0010-team-tools-on-open-webui.md) (TD4, TD4b's scope, the trust
   model's first bullet and its V2 tool-server row, for this gateway only) and
   [ADR-0011](0011-gateway-caller-classes.md) (the GitLab user-class cell of
