@@ -1,0 +1,172 @@
+{
+ "title": "A JOB statement in a procedures-library member is no job: its member is not reached, its program and DSN are member entries and its job name is found only as a CODED entry; names that stand only in a comment statement, a comment field, PARM text or in-stream data (JCL-looking records in DD DATA included) are in no naming field of a statement, so a query for them is not found",
+ "reference": "Chapter 21 (JOB statement), Location in the JCL; Chapter 10 (Comment statement), Location in the JCL; Chapter 3 (Format of statements), JCL statement fields; Chapter 16 (EXEC statement), PARM parameter; Chapter 12 (DD statement), DATA parameter",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVHIDE)",
+    "STEP1",
+    0,
+    "RVHPGM1"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(RVHIDE)",
+    "STEP1",
+    "OUTPUT",
+    0,
+    "RV.HIDE.OUT",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "RV.JCLLIB(RVHIDE)",
+    "STEP1",
+    "SYSIN",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVHIDE",
+    "RVHIDE"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.PROCLIB",
+    "RVPJOB",
+    "STEP1",
+    "INPUT",
+    0,
+    "RV.PJOB.INPUT",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.PROCLIB",
+    "RVPJOB",
+    "STEP1",
+    "RVPJPG1"
+   ]
+  ],
+  "member_proc": [],
+  "member_include": [],
+  "member_not_expanded": [
+   [
+    "RV.PROCLIB",
+    "RVPJOB",
+    "not_reached"
+   ]
+  ]
+ },
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "job",
+   "name": "RVPJOB1",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVPJOB",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVPJPG1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.PJOB.INPUT",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVHPGM1",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.HIDE.OUT",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVCMTPG",
+   "entries": {}
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.CMT.DSN",
+   "entries": {}
+  },
+  {
+   "kind": "include",
+   "name": "RVCMTIN",
+   "entries": {}
+  },
+  {
+   "kind": "program",
+   "name": "RVPRMPG",
+   "entries": {}
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.PRM.DSN",
+   "entries": {}
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.CMTFLD.DSN",
+   "entries": {}
+  },
+  {
+   "kind": "job",
+   "name": "RVDJOB",
+   "entries": {}
+  },
+  {
+   "kind": "program",
+   "name": "RVDATPG",
+   "entries": {}
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.DAT.DSN",
+   "entries": {}
+  },
+  {
+   "kind": "include",
+   "name": "RVDATIN",
+   "entries": {}
+  },
+  {
+   "kind": "proc",
+   "name": "RVDATPR",
+   "entries": {}
+  }
+ ]
+}

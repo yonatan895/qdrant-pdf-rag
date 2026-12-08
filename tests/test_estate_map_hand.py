@@ -5,7 +5,8 @@ correct reading produces. Members are original and synthetic; expectations were 
 from the JCL reference chapter each case names and from the row schema, before the parser
 read them. Every row type a case lists is compared exactly, in both directions; the types in
 ALWAYS and the statements not parsed are compared in every case, a case that lists none
-expecting none.
+expecting none. A case's "queries" give, for a query, how many entries of each kind the
+answer holds over every entity it finds ({} for an answer that finds nothing).
 """
 
 from __future__ import annotations
@@ -17,11 +18,31 @@ from typing import Any
 
 import pytest
 
-from mainframe_rag.tools.estate_map.relations import build_snapshot
+from mainframe_rag.tools.estate_map import listing
+from mainframe_rag.tools.estate_map.relations import Snapshot, build_snapshot
 
 CASES = sorted(path for path in (Path(__file__).parent / "fixtures" / "estate" / "hand").iterdir() if path.is_dir())
 ALWAYS = ("program_run", "proc_use", "dd", "dd_other", "include_use", "proc_override", "override_orphan", "job_card",
-          "member_dd", "member_program", "member_not_expanded")
+          "member_dd", "member_program", "member_proc", "member_include", "member_not_expanded")
+
+
+def answered(snapshot: Snapshot, queries: list[dict[str, Any]]) -> list[str]:
+    """Each query whose answer holds other entry counts than the case expects."""
+    entities = listing.entities(snapshot)
+    found: list[str] = []
+    for query in queries:
+        kind = listing.QUERY_KINDS[query["kind"]]
+        name = query["name"].upper()
+        if kind == "DATASETS":
+            name = listing.base_name(name)
+        counts: dict[str, int] = {}
+        for entity in entities:
+            if entity.listing == kind and name in {entity.name, *entity.aliases}:
+                for entry in entity.entries:
+                    counts[entry.kind] = counts.get(entry.kind, 0) + 1
+        if counts != query["entries"]:
+            found.append(f"query {query['kind']} {query['name']}: expected {query['entries']}, got {counts}")
+    return found
 
 
 def differences(case: Path, scratch: Path) -> list[str]:
@@ -59,7 +80,7 @@ def differences(case: Path, scratch: Path) -> list[str]:
                 record = snapshot.lines.get((ref.library, ref.member, ref.line), "")
                 if not ref.token or ref.token not in record[:71]:
                     found.append(f"evidence record {ref.library}({ref.member}) {ref.line} of {row} lacks {ref.token!r}")
-    return found
+    return found + answered(snapshot, expected.get("queries", []))
 
 
 def test_there_are_at_least_ninety_cases_and_each_names_its_chapter():

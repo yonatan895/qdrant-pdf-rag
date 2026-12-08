@@ -1,0 +1,296 @@
+{
+ "title": "Records after a null statement are read by the ordinary rules up to the next JOB statement: their EXEC PGM=, procedure call, INCLUDE and DSN DD are not expanded and give member rows and member facts, an unknown operation and a broken continuation among them are not parsed, and a /*JOBPARM PROCLIB= record among them applies to no job, so the next job still finds its procedure by the declared order",
+ "reference": "Chapter 22 (Null Statement), Location in the JCL; Chapter 21 (JOB statement), Description; Chapter 3 (Format of statements), Continuing JCL statements; Chapter 30 (JES2 control statements), Description",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVNULL)#1",
+    "STEP1.PS1",
+    0,
+    "RVNPGM2"
+   ],
+   [
+    "RV.JCLLIB(RVNULL)#2",
+    "STEP2.PS1",
+    0,
+    "RVNPGM2"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(RVNULL)#1",
+    "STEP1",
+    "RVNPRC1",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVNULL)#2",
+    "STEP2",
+    "RVNPRC1",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(RVNULL)#1",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.NULL.PIN",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVNULL)#2",
+    "STEP2.PS1",
+    "INPUT",
+    0,
+    "RV.NULL.PIN",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "RVNULL1"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "RVNULL2"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT1",
+    "INPUT",
+    0,
+    "RV.NULL.AFTER",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT1",
+    "RVNPGM1"
+   ]
+  ],
+  "member_proc": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT2",
+    "RVNPRC2"
+   ]
+  ],
+  "member_include": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT2",
+    "RVNINC1"
+   ]
+  ],
+  "member_not_expanded": [],
+  "multi_job_member": [
+   [
+    "RV.JCLLIB",
+    "RVNULL"
+   ]
+  ],
+  "job_step": [
+   [
+    "RV.JCLLIB(RVNULL)#1",
+    0,
+    "STEP1",
+    "PROC",
+    "RVNPRC1"
+   ],
+   [
+    "RV.JCLLIB(RVNULL)#2",
+    0,
+    "STEP2",
+    "PROC",
+    "RVNPRC1"
+   ]
+  ],
+  "proc_call": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "STEP1",
+    "RVNPRC1"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT2",
+    "RVNPRC2"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "STEP2",
+    "RVNPRC1"
+   ]
+  ],
+  "include": [
+   [
+    "RV.JCLLIB",
+    "RVNULL",
+    "RVNINC1"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "member_program",
+   "row": [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT1",
+    "RVNPGM1"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVNULL",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "member_proc",
+   "row": [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT2",
+    "RVNPRC2"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVNULL",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "member_include",
+   "row": [
+    "RV.JCLLIB",
+    "RVNULL",
+    "AFT2",
+    "RVNINC1"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVNULL",
+     7
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(RVNULL)#2",
+    "STEP2",
+    "RVNPRC1",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVNULL",
+     13
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [
+  [
+   "RV.JCLLIB",
+   "RVNULL",
+   8
+  ],
+  [
+   "RV.JCLLIB",
+   "RVNULL",
+   9
+  ]
+ ],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVNPRC1",
+   "entries": {
+    "USE": 2
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVNPRC2",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVNINC1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVNPGM1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVNPGM2",
+   "entries": {
+    "RUN": 2
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVNPGM8",
+   "entries": {}
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NULL.AFTER",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NULL.PIN",
+   "entries": {
+    "DD": 2
+   }
+  }
+ ]
+}

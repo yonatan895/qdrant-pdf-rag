@@ -1,0 +1,131 @@
+{
+ "title": "A procedure and an INCLUDE group that no library read holds are still filed under their names with every caller: each call is an UNRESOLVED entry with its reason, not in the snapshot when every library walked was exported, and at the library a JCLLIB names that was not exported when the walk reaches it first",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 19 (INCLUDE statement), Description (parameter field)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVMISS1)",
+    "STEP2",
+    0,
+    "RVMPGM1"
+   ],
+   [
+    "RV.JCLLIB(RVMISS1)",
+    "STEP3.PS1",
+    1,
+    "RVMPGM9"
+   ],
+   [
+    "RV.JCLLIB(RVMISS2)",
+    "STEP2",
+    0,
+    "RVMPGM2"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(RVMISS1)",
+    "STEP1",
+    "RVMPRC1",
+    "UNRESOLVED:proc_not_in_snapshot",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVMISS1)",
+    "STEP3",
+    "RVMPRC9",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVMISS2)",
+    "STEP1",
+    "RVMPRC1",
+    "UNRESOLVED:search_library_not_in_snapshot:RV.GONE.PROCLIB",
+    ""
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [
+   [
+    "RV.JCLLIB(RVMISS1)",
+    "STEP2",
+    "RVMINC1",
+    "UNRESOLVED:include_not_in_snapshot",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVMISS2)",
+    "STEP2",
+    "RVMINC1",
+    "UNRESOLVED:search_library_not_in_snapshot:RV.GONE.PROCLIB",
+    ""
+   ]
+  ],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVMISS1",
+    "RVMISS1"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVMISS2",
+    "RVMISS2"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_proc": [],
+  "member_include": [],
+  "member_not_expanded": [],
+  "jcllib": [
+   [
+    "RV.JCLLIB",
+    "RVMISS2",
+    0,
+    "RV.GONE.PROCLIB"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVMISS2",
+    1,
+    "RV.PROCLIB"
+   ]
+  ]
+ },
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVMPRC1",
+   "entries": {
+    "UNRESOLVED": 2
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVMINC1",
+   "entries": {
+    "UNRESOLVED": 2
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVMPRC9",
+   "entries": {
+    "USE": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVMPGM1",
+   "entries": {
+    "RUN": 1
+   }
+  }
+ ]
+}

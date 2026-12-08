@@ -1,0 +1,220 @@
+{
+ "title": "A cataloged procedure no job calls and an INCLUDE group no job inserts are read but not expanded: the procedure gives member rows for its EXEC PGM=, its two procedure calls, its INCLUDE and its DSN DD; the group gives member rows for its concatenated DSN DDs (step empty, no EXEC before them) and its INCLUDE; both members are listed as not reached and every name they code is filed under MEMBER",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (cataloged procedures); Chapter 19 (INCLUDE statement), Considerations for using INCLUDE groups; Chapter 16 (EXEC statement), PROC and procedure name parameters",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVCJOB)",
+    "STEP1",
+    0,
+    "RVCPGM9"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVCJOB",
+    "RVCJOB"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "PS1",
+    "INPUT",
+    0,
+    "RV.CPNC.INPUT",
+    "SHR"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVCING2",
+    "",
+    "HDD1",
+    0,
+    "RV.CING.ONE",
+    "SHR"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVCING2",
+    "",
+    "HDD1",
+    1,
+    "RV.CING.TWO",
+    "(OLD,KEEP)"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "PS1",
+    "RVCPGM1"
+   ]
+  ],
+  "member_proc": [
+   [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "PS2",
+    "RVCPRC2"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "PS3",
+    "RVCPRC3"
+   ]
+  ],
+  "member_include": [
+   [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "PS1",
+    "RVCINC1"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVCING2",
+    "",
+    "RVCINC3"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.PROCLIB",
+    "RVCING2",
+    "not_reached"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "not_reached"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "member_include",
+   "row": [
+    "RV.PROCLIB",
+    "RVCING2",
+    "",
+    "RVCINC3"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "RVCING2",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "member_proc",
+   "row": [
+    "RV.PROCLIB",
+    "RVCPNC",
+    "PS2",
+    "RVCPRC2"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.PROCLIB",
+     "RVCPNC",
+     5
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVCPNC",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVCPRC2",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVCPRC3",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVCING2",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVCINC1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVCINC3",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVCPGM1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVCPGM9",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.CPNC.INPUT",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.CING.ONE",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.CING.TWO",
+   "entries": {
+    "MEMBER": 1
+   }
+  }
+ ]
+}

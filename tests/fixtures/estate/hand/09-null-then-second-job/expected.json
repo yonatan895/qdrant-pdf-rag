@@ -1,5 +1,5 @@
 {
- "title": "A JOB statement after a null statement starts another job: the member holds two jobs, flagged as a multi-job member and each expanded on its own (#1 and #2), and the records between the null statement and that JOB statement give nothing",
+ "title": "A JOB statement after a null statement starts another job: the member holds two jobs, flagged as a multi-job member and each expanded on its own (#1 and #2), and the statements between the null statement and that JOB statement belong to no job: they are read but not expanded and give member rows only",
  "reference": "Chapter 22 (Null Statement), Location in the JCL; Chapter 21 (JOB statement), Description",
  "rows": {
   "program_run": [
@@ -73,6 +73,25 @@
     "HRN1",
     "PGM",
     "HPGM9R"
+   ]
+  ],
+  "member_dd": [
+   [
+    "HAND.JCLLIB",
+    "C09",
+    "SKIP",
+    "INB",
+    0,
+    "HAND.C09.IGNORED",
+    "OLD"
+   ]
+  ],
+  "member_program": [
+   [
+    "HAND.JCLLIB",
+    "C09",
+    "SKIP",
+    "HPGM96"
    ]
   ]
  },

@@ -1,0 +1,487 @@
+{
+ "title": "Twenty-one jobs call one procedure name held in two procedure libraries: the six jobs with no JES selection take the declared-order copy, the fifteen that code a selection (JOBPARM PROCLIB= or P=, MAIN PROC=, alone or among other operands, on a continuation, before or after the EXEC) are unresolved naming their selection, and the other copy no job reached is a member; a query by the name or by the other copy's LIB(NAME) reaches the one entity and counts every call, resolved and unresolved",
+ "reference": "Chapter 30 (JES2 control statements), Description; Chapter 31 (JES3 control statements), Description; Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVJ01)",
+    "STEP1.PS1",
+    0,
+    "RVPGM02"
+   ],
+   [
+    "RV.JCLLIB(RVJ04)",
+    "STEP1.PS1",
+    0,
+    "RVPGM02"
+   ],
+   [
+    "RV.JCLLIB(RVJ08)",
+    "STEP1.PS1",
+    0,
+    "RVPGM02"
+   ],
+   [
+    "RV.JCLLIB(RVJ12)",
+    "STEP1.PS1",
+    0,
+    "RVPGM02"
+   ],
+   [
+    "RV.JCLLIB(RVJ17)",
+    "STEP1.PS1",
+    0,
+    "RVPGM02"
+   ],
+   [
+    "RV.JCLLIB(RVJ21)",
+    "STEP1.PS1",
+    0,
+    "RVPGM02"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(RVJ01)",
+    "STEP1",
+    "RVPRC02",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVJ02)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ03)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ04)",
+    "STEP1",
+    "RVPRC02",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVJ05)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ06)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ07)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ08)",
+    "STEP1",
+    "RVPRC02",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVJ09)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ10)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ11)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ12)",
+    "STEP1",
+    "RVPRC02",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVJ13)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ14)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=02",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ15)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC00",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ16)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC01",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ17)",
+    "STEP1",
+    "RVPRC02",
+    "RV.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "RV.JCLLIB(RVJ18)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=ST",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ19)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC03",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ20)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=03",
+    ""
+   ],
+   [
+    "RV.JCLLIB(RVJ21)",
+    "STEP1",
+    "RVPRC02",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(RVJ01)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVJ04)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVJ08)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVJ12)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVJ17)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVJ21)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.PRC02.INPUT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVJ01",
+    "RVJ01"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ02",
+    "RVJ02"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ03",
+    "RVJ03"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ04",
+    "RVJ04"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ05",
+    "RVJ05"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ06",
+    "RVJ06"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ07",
+    "RVJ07"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ08",
+    "RVJ08"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ09",
+    "RVJ09"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ10",
+    "RVJ10"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ11",
+    "RVJ11"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ12",
+    "RVJ12"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ13",
+    "RVJ13"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ14",
+    "RVJ14"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ15",
+    "RVJ15"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ16",
+    "RVJ16"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ17",
+    "RVJ17"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ18",
+    "RVJ18"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ19",
+    "RVJ19"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ20",
+    "RVJ20"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVJ21",
+    "RVJ21"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.PROC02.PROCLIB",
+    "RVPRC02",
+    "PS1",
+    "INPUT",
+    0,
+    "RV.PRC02X.INPUT",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.PROC02.PROCLIB",
+    "RVPRC02",
+    "PS1",
+    "RVPGM2X"
+   ]
+  ],
+  "member_proc": [],
+  "member_include": [],
+  "member_not_expanded": [
+   [
+    "RV.PROC02.PROCLIB",
+    "RVPRC02",
+    "not_reached"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(RVJ06)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:JOBPARM PROCLIB=PROC02",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVJ06",
+     2
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "RVJ06",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "RV.JCLLIB(RVJ09)",
+    "STEP1",
+    "RVPRC02",
+    "UNRESOLVED:jes_proclib_selection:MAIN PROC=02",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVJ09",
+     2
+    ],
+    [
+     "selection",
+     "RV.JCLLIB",
+     "RVJ09",
+     3
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVPRC02",
+   "entries": {
+    "USE": 6,
+    "UNRESOLVED": 15,
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RV.PROC02.PROCLIB(RVPRC02)",
+   "entries": {
+    "USE": 6,
+    "UNRESOLVED": 15,
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVPGM02",
+   "entries": {
+    "RUN": 6
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.PRC02.INPUT",
+   "entries": {
+    "DD": 6
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVPGM2X",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.PRC02X.INPUT",
+   "entries": {
+    "MEMBER": 1
+   }
+  }
+ ]
+}

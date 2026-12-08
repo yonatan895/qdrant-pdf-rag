@@ -1,0 +1,149 @@
+{
+ "title": "A statement with a blank name field whose operation is a system command verb or its abbreviation is a JCL command statement: it is recognised, gives no rows and is not listed as not parsed; so is the COMMAND statement; SET with a blank name stays the JCL SET; a misspelt verb and a command verb with a name field are not parsed; names that stand only in command text are not found",
+ "reference": "Chapter 8 (JCL command statement), Description; Chapter 9 (COMMAND statement), Description; Chapter 27 (SET statement), Description; Chapter 3 (Format of statements), JCL statement fields",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVCMDS)",
+    "STEP1",
+    0,
+    "RVCPGM1"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(RVCMDS)",
+    "STEP1",
+    "INPUT",
+    0,
+    "RV.CMD.PROD",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVCMDS",
+    "RVCMDS"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_proc": [],
+  "member_include": [],
+  "member_not_expanded": [],
+  "symbol_def": [
+   [
+    "RV.JCLLIB",
+    "RVCMDS",
+    "RVLVL",
+    "SET",
+    "PROD"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "RV.JCLLIB",
+    "RVCMDS",
+    "RVLVL"
+   ]
+  ],
+  "job_step": [
+   [
+    "RV.JCLLIB(RVCMDS)",
+    0,
+    "STEP1",
+    "PGM",
+    "RVCPGM1"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(RVCMDS)",
+    "STEP1",
+    "INPUT",
+    0,
+    "RV.CMD.PROD",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVCMDS",
+     46
+    ],
+    [
+     "disp",
+     "RV.JCLLIB",
+     "RVCMDS",
+     46
+    ],
+    [
+     "symbol",
+     "RV.JCLLIB",
+     "RVCMDS",
+     42
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [
+  [
+   "RV.JCLLIB",
+   "RVCMDS",
+   43
+  ],
+  [
+   "RV.JCLLIB",
+   "RVCMDS",
+   44
+  ]
+ ],
+ "queries": [
+  {
+   "kind": "program",
+   "name": "RVCPGM1",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.CMD.PROD",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVTSK01",
+   "entries": {}
+  },
+  {
+   "kind": "program",
+   "name": "RVTSK01",
+   "entries": {}
+  },
+  {
+   "kind": "proc",
+   "name": "RVTSK02",
+   "entries": {}
+  },
+  {
+   "kind": "proc",
+   "name": "RVTSK03",
+   "entries": {}
+  }
+ ]
+}

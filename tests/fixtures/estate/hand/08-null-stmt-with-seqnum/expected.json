@@ -1,5 +1,5 @@
 {
- "title": "A record with // and blanks through column 72 is a null statement even with a sequence number in 73-80; the JCL-looking records after it give no rows",
+ "title": "A record with // and blanks through column 72 is a null statement even with a sequence number in 73-80; the statements after it belong to no job: they are read but not expanded, so they give member rows only (no derived rows)",
  "reference": "Chapter 22 (Null Statement), Description; Chapter 22 (Null Statement), Location in the JCL",
  "rows": {
   "program_run": [
@@ -31,6 +31,25 @@
     "HAND.JCLLIB",
     "C08",
     "C08"
+   ]
+  ],
+  "member_dd": [
+   [
+    "HAND.JCLLIB",
+    "C08",
+    "HRN2",
+    "INB",
+    0,
+    "HAND.C08.IGNORED",
+    "OLD"
+   ]
+  ],
+  "member_program": [
+   [
+    "HAND.JCLLIB",
+    "C08",
+    "HRN2",
+    "HPGM97"
    ]
   ]
  },

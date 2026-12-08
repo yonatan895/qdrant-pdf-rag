@@ -1,0 +1,225 @@
+{
+ "title": "A jobs-library member with no JOB statement, and the statements before the first JOB statement of another member, are not expanded: their procedure calls (by name and by PROC=) and INCLUDE statements are member rows as coded, stepped by the last EXEC before them, next to their programs and DSN DDs; a procedure that a job also calls is filed with its USE and its MEMBER entry, and a group member no job reached adds a MEMBER entry to the INCLUDE that names it",
+ "reference": "Chapter 21 (JOB statement), Location in the JCL; Chapter 16 (EXEC statement), PROC and procedure name parameters; Chapter 19 (INCLUDE statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVPREJ)",
+    "STEP1.PS1",
+    0,
+    "RVFPGM2"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(RVPREJ)",
+    "STEP1",
+    "RVFPRC1",
+    "RV.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(RVPREJ)",
+    "STEP1.PS1",
+    "INPUT",
+    0,
+    "RV.FRAG.PIN",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVPREJ",
+    "RVPREJ"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.JCLLIB",
+    "RVFRAG",
+    "STEPB",
+    "OUTPUT",
+    0,
+    "RV.FRAG.OUT",
+    "OLD"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVFINC1",
+    "",
+    "HINDD",
+    0,
+    "RV.FRAG.INC",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.JCLLIB",
+    "RVFRAG",
+    "STEPB",
+    "RVFPGM1"
+   ]
+  ],
+  "member_proc": [
+   [
+    "RV.JCLLIB",
+    "RVFRAG",
+    "STEPA",
+    "RVFPRC1"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVPREJ",
+    "PRE1",
+    "RVFPRC2"
+   ]
+  ],
+  "member_include": [
+   [
+    "RV.JCLLIB",
+    "RVFRAG",
+    "STEPB",
+    "RVFINC1"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVPREJ",
+    "PRE1",
+    "RVFINC2"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.JCLLIB",
+    "RVFRAG",
+    "no_job_statement"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVFINC1",
+    "not_reached"
+   ]
+  ],
+  "job_step": [
+   [
+    "RV.JCLLIB(RVPREJ)",
+    0,
+    "STEP1",
+    "PROC",
+    "RVFPRC1"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "member_proc",
+   "row": [
+    "RV.JCLLIB",
+    "RVPREJ",
+    "PRE1",
+    "RVFPRC2"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVPREJ",
+     1
+    ]
+   ]
+  },
+  {
+   "type": "member_include",
+   "row": [
+    "RV.JCLLIB",
+    "RVPREJ",
+    "PRE1",
+    "RVFINC2"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVPREJ",
+     2
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVFPRC1",
+   "entries": {
+    "USE": 1,
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVFPRC2",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVFINC1",
+   "entries": {
+    "MEMBER": 2
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVFINC2",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVFPGM1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVFPGM2",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.FRAG.OUT",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.FRAG.INC",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.FRAG.PIN",
+   "entries": {
+    "DD": 1
+   }
+  }
+ ]
+}

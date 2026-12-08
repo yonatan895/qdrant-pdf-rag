@@ -1,0 +1,522 @@
+{
+ "title": "Every name coded in a naming field of a statement of a read member is a name_coded row (JOB name, JCLLIB library, in-stream PROC name, PGM=, procedure called, DSN= on any DD, the cataloged procedure body included), and the listing files a coded name that no relation cites as its statement record under CODED: a DSN on a DUMMY, SYSOUT or DD * DD, a JCLLIB library, a procedure DSN replaced by an override (qualified, or naming no step after a qualified one) and an in-stream definition name; a DSN holding a symbol and DSN=NULLFILE give no row",
+ "reference": "Chapter 12 (DD statement), DSNAME parameter; Chapter 12 (DD statement), DUMMY parameter; Chapter 12 (DD statement), DSNAME parameter (data set name for in-stream or sysout data set); Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 25 (PROC statement), Description (name field); Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements); Chapter 21 (JOB statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP1.PI",
+    0,
+    "RVNCPG1"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2.PC",
+    1,
+    "RVNCPG2"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    2,
+    "RVNCPG3"
+   ]
+  ],
+  "proc_use": [
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP1",
+    "RVNCIP",
+    "*INSTREAM",
+    "instream"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2",
+    "RVNCPRC",
+    "RV.NC.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP1.PI",
+    "INI",
+    0,
+    "RV.NC.INSTREAM.IN",
+    "SHR",
+    "proc"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2.PC",
+    "INPUT",
+    0,
+    "RV.NC.OVR.INPUT",
+    "SHR",
+    "override"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2.PC",
+    "OUTPUT",
+    0,
+    "RV.NC.OVR.OUTPUT",
+    "OLD",
+    "override"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2.PC",
+    "NEWIN",
+    0,
+    "RV.NC.ADDED",
+    "SHR",
+    "added"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    "TMP",
+    0,
+    "&&RVNCTMP",
+    "(NEW,PASS)",
+    "job"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    "SYM",
+    0,
+    "RV.NC.PROD.DS",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    "DUM",
+    "dummy"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    "OUT",
+    "sysout"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    "NUL",
+    "dummy"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP3",
+    "CARDS",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    "RVNCJOB"
+   ]
+  ],
+  "member_dd": [],
+  "member_program": [],
+  "member_proc": [],
+  "member_include": [],
+  "member_not_expanded": [],
+  "jcllib": [
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    0,
+    "RV.NC.PROCLIB"
+   ]
+  ],
+  "job_step": [
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    0,
+    "STEP1",
+    "PROC",
+    "RVNCIP"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    1,
+    "STEP2",
+    "PROC",
+    "RVNCPRC"
+   ],
+   [
+    "RV.JCLLIB(RVNCJOB)",
+    2,
+    "STEP3",
+    "PGM",
+    "RVNCPG3"
+   ]
+  ],
+  "name_coded": [
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    1,
+    "JOB",
+    "job",
+    "RVNCJOB"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    2,
+    "JCLLIB",
+    "dataset",
+    "RV.NC.PROCLIB"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    4,
+    "PROC",
+    "proc",
+    "RVNCIP"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    5,
+    "EXEC",
+    "program",
+    "RVNCPG1"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    6,
+    "DD",
+    "dataset",
+    "RV.NC.INSTREAM.IN"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    8,
+    "EXEC",
+    "proc",
+    "RVNCIP"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    9,
+    "EXEC",
+    "proc",
+    "RVNCPRC"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    10,
+    "DD",
+    "dataset",
+    "RV.NC.OVR.INPUT"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    11,
+    "DD",
+    "dataset",
+    "RV.NC.OVR.OUTPUT"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    12,
+    "DD",
+    "dataset",
+    "RV.NC.ADDED"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    13,
+    "EXEC",
+    "program",
+    "RVNCPG3"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    14,
+    "DD",
+    "dataset",
+    "RV.NC.DUMMY.DS"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    15,
+    "DD",
+    "dataset",
+    "RV.NC.SYSOUT.DS"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    16,
+    "DD",
+    "dataset",
+    "&&RVNCTMP"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVNCJOB",
+    19,
+    "DD",
+    "dataset",
+    "RV.NC.CARDS.DS"
+   ],
+   [
+    "RV.NC.PROCLIB",
+    "RVNCPRC",
+    2,
+    "EXEC",
+    "program",
+    "RVNCPG2"
+   ],
+   [
+    "RV.NC.PROCLIB",
+    "RVNCPRC",
+    3,
+    "DD",
+    "dataset",
+    "RV.NC.PROC.INPUT"
+   ],
+   [
+    "RV.NC.PROCLIB",
+    "RVNCPRC",
+    4,
+    "DD",
+    "dataset",
+    "RV.NC.PROC.OUTPUT"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2.PC",
+    "INPUT",
+    0,
+    "RV.NC.OVR.INPUT",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVNCJOB",
+     10
+    ],
+    [
+     "disp",
+     "RV.NC.PROCLIB",
+     "RVNCPRC",
+     3
+    ],
+    [
+     "overrides",
+     "RV.NC.PROCLIB",
+     "RVNCPRC",
+     3
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "RVNCJOB",
+     9
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "RV.JCLLIB(RVNCJOB)",
+    "STEP2.PC",
+    "OUTPUT",
+    0,
+    "RV.NC.OVR.OUTPUT",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVNCJOB",
+     11
+    ],
+    [
+     "disp",
+     "RV.NC.PROCLIB",
+     "RVNCPRC",
+     4
+    ],
+    [
+     "overrides",
+     "RV.NC.PROCLIB",
+     "RVNCPRC",
+     4
+    ],
+    [
+     "call",
+     "RV.JCLLIB",
+     "RVNCJOB",
+     9
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVNCIP",
+   "entries": {
+    "USE": 1,
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVNCPRC",
+   "entries": {
+    "USE": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVNCPG1",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVNCPG2",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVNCPG3",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.PROCLIB",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.INSTREAM.IN",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.OVR.INPUT",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.PROC.INPUT",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.OVR.OUTPUT",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.PROC.OUTPUT",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.ADDED",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.DUMMY.DS",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.SYSOUT.DS",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.CARDS.DS",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "&&RVNCTMP",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.NC.PROD.DS",
+   "entries": {
+    "DD": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "NULLFILE",
+   "entries": {}
+  }
+ ]
+}

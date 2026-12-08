@@ -1,0 +1,202 @@
+{
+ "title": "An in-stream procedure that no EXEC of its job calls is not expanded: its EXEC PGM=, its procedure calls (by name and by PROC=), its INCLUDE and its DSN DD are member rows, stepped by the last EXEC inside the definition, while the job step after PEND is expanded; the listing files each name under MEMBER, the definition name under CODED, and a cataloged member of a called name that no job reached adds its own MEMBER entry",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (in-stream procedures); Chapter 25 (PROC statement), Location in the JCL; Chapter 24 (PEND statement), Description; Chapter 16 (EXEC statement), PROC and procedure name parameters; Chapter 19 (INCLUDE statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "RV.JCLLIB(RVISNC)",
+    "STEP1",
+    0,
+    "RVIPGM9"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "RV.JCLLIB(RVISNC)",
+    "STEP1",
+    "OUTPUT",
+    0,
+    "RV.ISNC.OUTPUT",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "RV.JCLLIB",
+    "RVISNC",
+    "RVISNC"
+   ]
+  ],
+  "member_dd": [
+   [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS1",
+    "INPUT",
+    0,
+    "RV.ISNC.INPUT",
+    "SHR"
+   ]
+  ],
+  "member_program": [
+   [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS1",
+    "RVIPGM1"
+   ],
+   [
+    "RV.PROCLIB",
+    "RVIPRC2",
+    "PS1",
+    "RVIPGM2"
+   ]
+  ],
+  "member_proc": [
+   [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS2",
+    "RVIPRC2"
+   ],
+   [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS3",
+    "RVIPRC3"
+   ]
+  ],
+  "member_include": [
+   [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS1",
+    "RVIINC1"
+   ]
+  ],
+  "member_not_expanded": [
+   [
+    "RV.PROCLIB",
+    "RVIPRC2",
+    "not_reached"
+   ]
+  ],
+  "job_step": [
+   [
+    "RV.JCLLIB(RVISNC)",
+    0,
+    "STEP1",
+    "PGM",
+    "RVIPGM9"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "member_proc",
+   "row": [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS3",
+    "RVIPRC3"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVISNC",
+     7
+    ]
+   ]
+  },
+  {
+   "type": "member_include",
+   "row": [
+    "RV.JCLLIB",
+    "RVISNC",
+    "PS1",
+    "RVIINC1"
+   ],
+   "items": [
+    [
+     "statement",
+     "RV.JCLLIB",
+     "RVISNC",
+     5
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [],
+ "queries": [
+  {
+   "kind": "proc",
+   "name": "RVISP1",
+   "entries": {
+    "CODED": 1
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVIPRC2",
+   "entries": {
+    "MEMBER": 2
+   }
+  },
+  {
+   "kind": "proc",
+   "name": "RVIPRC3",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "include",
+   "name": "RVIINC1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVIPGM1",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVIPGM2",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "program",
+   "name": "RVIPGM9",
+   "entries": {
+    "RUN": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.ISNC.INPUT",
+   "entries": {
+    "MEMBER": 1
+   }
+  },
+  {
+   "kind": "dataset",
+   "name": "RV.ISNC.OUTPUT",
+   "entries": {
+    "DD": 1
+   }
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+  "libraries": {
+    "RV.JCLLIB": {
+      "role": "jobs",
+      "exported": "2026-12-08"
+    },
+    "RV.NC.PROCLIB": {
+      "role": "procs",
+      "exported": "2026-12-08"
+    }
+  },
+  "default_order": [],
+  "system_symbols": [
+    "SYSUID"
+  ]
+}
