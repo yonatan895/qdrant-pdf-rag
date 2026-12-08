@@ -2496,6 +2496,321 @@ def test_failed_tool_research_stream_is_the_http_errors_code_message_and_record(
     _run(main)
 
 
+# The Open WebUI lane's slow-model check (scripts/openwebui: stream_probe.py times a stream on the
+# client's side of the socket, checks.py judges it) on the handler's own streams.
+
+
+def _lane(name: str):
+    """A module of the Open WebUI lane, loaded from its file as the lane runs it."""
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "openwebui" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"paced_lane_{name}", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _as_read(call: _TimedCall) -> tuple[float, list[tuple[float, bytes]]]:
+    """A timed call as the lane's probe reads a stream: the seconds from the request to the
+    headers, and (seconds, line) for each line of each send."""
+    assert call.requested_at is not None and call.started_at is not None
+    zero = call.requested_at
+    return call.started_at - zero, [
+        (at - zero, line) for at, chunk in call.chunks for line in chunk.splitlines() if line]
+
+
+def _line(lines: list[tuple[float, bytes]], part: bytes) -> int:
+    """Index of the first line that holds `part`."""
+    return next(i for i, (_, line) in enumerate(lines) if part in line)
+
+
+def _frame_line(payload: dict) -> bytes:
+    return b"data: " + json.dumps(payload).encode()
+
+
+LANE_STREAM_S = 4 * KEEPALIVE_INTERVAL_S
+
+
+def test_the_lanes_slow_model_check_passes_the_handlers_tool_stream_and_names_each_broken_one(env):
+    """The lane's probe and checks, given the lines and send times of the handler's own
+    tool-research stream (planning calls of 6 s, a model that thinks 4 minutes and pauses a
+    minute mid-answer, compressed clock): the response start, the silence, the steps and the
+    answer all pass. Each way the product could be wrong, made by changing that recording
+    alone, fails the check that states it and no other: a late start; no comment after the
+    agent's ledger, none at all, one after the first model token, a comment that is not the
+    keepalive; the steps replayed just before the answer, a step that never ends, a progress
+    frame that carries a text; a stream without [DONE], without its final frame, without the
+    validated citations, with the answer in one burst, or with an error frame."""
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+    probe, checks = _lane("stream_probe"), _lane("checks")
+    assert (probe.KEEPALIVE + b"\n\n").decode() == sse_mod.KEEPALIVE_FRAME
+    assert checks.KEEPALIVE_INTERVAL_S == sse_mod.KEEPALIVE_INTERVAL_S == KEEPALIVE_INTERVAL_S
+    assert (probe.KINDS, probe.STATES) == (sse_mod.PROGRESS_KINDS, sse_mod.PROGRESS_STATES)
+
+    async def main():
+        llm = _PacedToolLLM(TOOL_THINK_S, plan_s=TOOL_PLAN_S, pause_s=LANE_STREAM_S)
+        async with _serving(env, InstantSearch(), llm):
+            headers = _tools_on(env, progress_switch=False)
+            call = _TimedCall(*_tool_body(TOOL_QUESTION), headers=headers).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200, call.body
+        headers_s, lines = _as_read(call)
+        kinds = tuple(p["kind"] for p in _tool_progress(_chat_frames(call.body)) if p["state"] == "started")
+        good = {"start": True, "silence": True, "steps": True, "answer": True}
+
+        def judged(read: list[tuple[float, bytes]], started_s: float = headers_s) -> dict[str, bool]:
+            turn = {"status": 200, **probe.summarize(started_s, read)}
+            made = [checks.check_stream_start("t", turn), checks.check_stream_silence("t", turn, TOOL_THINK_S),
+                    checks.check_stream_steps("t", turn, kinds, TOOL_PLAN_S),
+                    checks.check_stream_answer("t", turn, LANE_STREAM_S, "tool")]
+            return {verdict.name.removeprefix("paced-t-"): verdict.ok for verdict in made}
+
+        assert judged(lines) == good
+        ledger, token = _line(lines, b"Live reads for this answer"), _line(lines, b"Reissue the command")
+        token_at, comment = lines[token][0], KEEPALIVE.strip()
+        before, after = lines[:token], lines[token:]
+        stated = [line for line in before if b'"progress"' in line[1]]
+        step_one = json.loads(stated[0][1].removeprefix(b"data: "))
+        step_one["progress"]["query"] = "IEA500I"
+        broken = [
+            ("start", lines, 5.0),
+            ("silence", [w for i, w in enumerate(lines) if not (ledger < i < token and w[1] == comment)], headers_s),
+            ("silence", [w for w in lines if w[1] != comment], headers_s),
+            ("silence", [*lines[:token + 1], (token_at + 1.0, comment), *lines[token + 1:]], headers_s),
+            ("silence", [*before, (token_at - 0.01, b": still thinking"), *after], headers_s),
+            ("steps", [*(w for w in before if w not in stated), *((token_at - 0.01, w[1]) for w in stated), *after],
+             headers_s),
+            ("steps", [w for i, w in enumerate(lines) if i != _line(lines, b'"state": "done"')], headers_s),
+            ("steps", [(w[0], _frame_line(step_one)) if w is stated[0] else w for w in lines], headers_s),
+            ("answer", lines[:-1], headers_s),
+            ("answer", [w for w in lines if b'"finish_reason": "stop"' not in w[1]], headers_s),
+            ("answer", [w for w in lines if b"**Citations:**" not in w[1]], headers_s),
+            ("answer", [*before, *((token_at, line) for _, line in after)], headers_s),
+            ("answer", [*lines[:-1], (lines[-1][0], _frame_line({"error": UPSTREAM})), lines[-1]], headers_s),
+        ]
+        for number, (failing, read, started_s) in enumerate(broken):
+            assert lines[-1][1] == b"data: [DONE]" and read != lines or started_s != headers_s
+            assert judged(read, started_s) == {**good, failing: False}, (number, failing)
+
+    _run_compressed(main)
+
+
+def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_search_fails(env):
+    """The lane's own tool-research turn through the handler (real clock): the question names
+    a dataset, the planner asks for one search and then ends the stage. The checks find
+    exactly those steps, one complete read and one search, and the docs Pipe shows the texts
+    the lane expects in Open WebUI. The same turn with the model-written search failing is
+    the lane's failed turn: one error frame with the fixed code and message, then [DONE];
+    the Pipe shows the steps up to that search. Neither passes as the other, and a failed
+    stream with a second error frame, answer text, a frame after the error, no [DONE],
+    another code or message, or the failed step stated as ended does not pass."""
+    from tests.test_openwebui_docs_pipe import docs_pipe
+
+    env.setenv("REQUEST_DEADLINE_S", "30")
+    probe, checks = _lane("stream_probe"), _lane("checks")
+    assert checks.STREAM_FAILURE == UPSTREAM
+    assert checks.PIPE_FAILED == docs_pipe.FAILED and checks.PIPE_STEP == docs_pipe.PROGRESS
+    assert docs_pipe.ERROR_MESSAGES["upstream_error"] == checks.PIPE_FAILURE_TEXT
+    shown_texts = {key: text for key, text in docs_pipe.PROGRESS_TEXTS.items() if key != ("answering", "done")}
+    assert shown_texts == checks.PIPE_STEP_TEXTS
+
+    async def shown_by_the_pipe(call: _TimedCall) -> list[str]:
+        async def wire():
+            for line in call.body.decode().splitlines():
+                yield line
+
+        shown: list[str] = []
+
+        async def status(text: str) -> None:
+            shown.append(text)
+
+        with contextlib.suppress(docs_pipe._Failure):
+            async for _ in docs_pipe._deltas(wire(), {}, [], status):
+                pass
+        return shown
+
+    async def main():
+        async with _serving(env, InstantSearch()):
+            headers = _tools_on(env, progress_switch=False)
+
+            async def ask(search) -> tuple[_TimedCall, dict]:
+                env.setattr(app_mod, "retrieve_search", search)
+                env.setattr(app_mod, "llm", _ScriptLLM(SEARCH_ASK, '{"done": true}'))
+                call = await _TimedCall(*_tool_body(TOOL_QUESTION), headers=headers).start().done()
+                assert call.status == 200, call.body
+                return call, {"status": 200, **probe.summarize(*_as_read(call))}
+
+            call, answered = await ask(_PhasedSearch())
+            steps = checks.check_stream_steps("t", answered, checks.TOOL_TURN_STEPS)
+            assert steps.ok and steps.detail["steps"] == list(checks.TOOL_TURN_STEPS), steps.detail
+            calls = checks.check_stream_calls("t", answered)
+            assert calls.ok and calls.detail["tool_research"]["stop_reason"] == "model_done", calls.detail
+            assert answered["ledger"] is True and answered["cited_lines"] == answered["citations"] == 1
+            assert await shown_by_the_pipe(call) == checks.pipe_step_texts(checks.TOOL_TURN_STEPS)
+            assert not checks.check_stream_failed("t", answered).ok
+            assert not checks.check_stream_steps("t", answered, checks.TOOL_FAILED_STEPS).ok
+            assert checks.tool_turn_steps(answered) == checks.TOOL_TURN_STEPS
+
+            # A search that returns only what the turn already holds ends the stage itself:
+            # no second planning call, and the final frame's stop reason names the steps.
+            call, nothing_new = await ask(InstantSearch())
+            fewer = checks.tool_turn_steps(nothing_new)
+            assert fewer == checks.TOOL_STEPS_BY_STOP["no_new_hits"] != checks.TOOL_TURN_STEPS
+            steps = checks.check_stream_steps("t", nothing_new, fewer)
+            assert steps.ok and steps.detail["steps"] == list(fewer), steps.detail
+            calls = checks.check_stream_calls("t", nothing_new)
+            assert calls.ok and calls.detail["tool_research"]["stop_reason"] == "no_new_hits", calls.detail
+            assert await shown_by_the_pipe(call) == checks.pipe_step_texts(fewer)
+            assert not checks.check_stream_steps("t", nothing_new, checks.TOOL_TURN_STEPS).ok
+            assert not checks.check_stream_steps("t", answered, fewer).ok
+
+            call, failed = await ask(_PhasedSearch(at=2, then="fail"))
+            verdict = checks.check_stream_failed("t", failed)
+            assert verdict.ok, verdict.detail
+            assert await shown_by_the_pipe(call) == checks.pipe_step_texts(checks.TOOL_FAILED_STEPS)
+            assert not checks.check_stream_calls("t", failed).ok
+            assert not checks.check_stream_answer("t", failed, 2.0, "tool").ok
+            assert not checks.check_stream_steps("t", failed, checks.TOOL_TURN_STEPS).ok
+
+            started_s, lines = _as_read(call)
+            error = _line(lines, b'"error"')
+            assert [line for _, line in lines[error:]] == [_frame_line({
+                "error": UPSTREAM, "verification_state": "generation_incomplete"}), b"data: [DONE]"]
+            at = lines[error][0]
+            text = _frame_line({"choices": [{"index": 0, "delta": {"content": "IEA500I"}, "finish_reason": None}]})
+            ended = _frame_line({"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m",
+                                 "choices": [], "progress": {"step": 4, "kind": "search", "state": "done"}})
+            for number, read in enumerate([
+                [*lines[:error], lines[error], *lines[error:]],
+                [*lines[:error], (at, text), *lines[error:]],
+                [*lines[:error + 1], (at, ended), lines[-1]],
+                lines[:-1],
+                [(w[0], w[1].replace(b"upstream_error", b"internal_error")) for w in lines],
+                [(w[0], w[1].replace(b"retrieval failed", b"qdrant said no")) for w in lines],
+                [*lines[:error], (at, ended), *lines[error:]],
+            ]):
+                assert not checks.check_stream_failed("t", {"status": 200, **probe.summarize(started_s, read)}).ok, number
+            for key, value in (("status", 502), ("headers_s", 4.0), ("error", "silence")):
+                assert not checks.check_stream_failed("t", {**failed, key: value}).ok, key
+
+    _run(main)
+
+
+class _StandInPlanner(_ScriptLLM):
+    """Planning calls answered by the model stand-in's own planner (scripts/mock_vllm.py), from
+    the handler's planning messages as the gateway hands them on: role and content."""
+
+    def __init__(self, stand_in) -> None:
+        super().__init__()
+        self.stand_in = stand_in
+        self.unscripted = 0
+
+    async def _planned(self, messages) -> ChatResult:
+        self.plans += 1
+        wire = [{"role": m.role, "content": m.content} for m in messages]
+        kind = self.stand_in._plan_kind(wire)
+        if kind is None:
+            self.unscripted += 1
+        content = "An ordinary answer." if kind is None else self.stand_in._plan_content(kind, wire)
+        return ChatResult(content=content, finish_reason="stop", usage=TokenUsage())
+
+    def chat(self, messages, *args, **kwargs):
+        from mainframe_rag.agent import answer_tools
+
+        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+            return self._planned(messages)
+        return super().chat(messages, *args, **kwargs)
+
+
+class _QueriedSearch:
+    """Retrieval double that keeps each query as it received it and fails the one that
+    carries REFUSED (any case), as the stand-in embedder does; a later call adds a hit."""
+
+    def __init__(self, refused: str) -> None:
+        self.refused = refused.lower()
+        self.queries: list[str] = []
+
+    async def __call__(self, client, embedder, collection, query, *args, **kwargs):
+        self.queries.append(query)
+        if self.refused in query.lower():
+            raise RuntimeError("the embedder refused the input")
+        number = len(self.queries)
+        hit = _hit() if number == 1 else _hit().model_copy(update={"chunk_id": f"later-{number}"})
+        return [hit], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
+
+
+def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_its_failing_query_reaches_the_embedder(env):
+    """The lane's two tool-research questions through the handler, the model stand-in's own
+    planner answering the handler's planning calls. The marked question: one read, the
+    stand-in's query to the search as written, the stage ended by the planner; the lane's
+    checks pass. With the fault marker: the search receives the query with the stand-in
+    embedder's refusal token, the retrieval code hands that query to the embedder with the
+    token in it, and the turn is the lane's failed turn. No planning call goes unscripted."""
+    import importlib.util
+
+    from mainframe_rag.retrieve import query as retrieve_query
+
+    env.setenv("REQUEST_DEADLINE_S", "30")
+    for key, value in (("MOCK_PACED_MARKER", "ZQPACEDSTANDIN"), ("MOCK_PACED_FAULT_MARKER", "ZQFAILSEARCH"),
+                       ("MOCK_PACED_PLAN_MS", "0")):
+        env.setenv(key, value)
+    spec = importlib.util.spec_from_file_location(
+        "paced_lane_mock_vllm", Path(__file__).resolve().parent.parent / "scripts" / "mock_vllm.py")
+    assert spec is not None and spec.loader is not None
+    stand_in = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stand_in)
+    token = stand_in.EMBED_FAULT_TOKEN
+    probe, checks = _lane("stream_probe"), _lane("checks")
+    question = f"{TOOL_QUESTION} ZQPACEDSTANDIN"
+
+    async def main():
+        async with _serving(env, InstantSearch()):
+            headers = _tools_on(env, progress_switch=False)
+
+            async def ask(text: str) -> tuple[_QueriedSearch, _StandInPlanner, dict]:
+                search, llm = _QueriedSearch(token), _StandInPlanner(stand_in)
+                env.setattr(app_mod, "retrieve_search", search)
+                env.setattr(app_mod, "llm", llm)
+                call = await _TimedCall(*_tool_body(text), headers=headers).start().done()
+                assert call.status == 200, call.body
+                assert llm.unscripted == 0
+                return search, llm, {"status": 200, **probe.summarize(*_as_read(call))}
+
+            search, llm, good = await ask(question)
+            assert search.queries[1:] == [stand_in.PLAN_QUERY] and llm.plans == 2
+            assert checks.tool_turn_steps(good) == checks.TOOL_TURN_STEPS
+            steps = checks.check_stream_steps("t", good, checks.TOOL_TURN_STEPS)
+            assert steps.ok and checks.check_stream_calls("t", good).ok, steps.detail
+
+            search, llm, failed = await ask(f"{question} ZQFAILSEARCH")
+            assert search.queries[1:] == [f"{stand_in.PLAN_QUERY} {token}"] and llm.plans == 1
+            assert token not in search.queries[0]
+            verdict = checks.check_stream_failed("t", failed)
+            assert verdict.ok, verdict.detail
+
+            # The real retrieval, at the serving settings, hands that query to the embedder
+            # with the token in it (whatever expansion or split it applies first).
+            embedded: list[str] = []
+
+            class _Embedder:
+                def dense_query(self, queries: list[str]) -> list[list[float]]:
+                    embedded.extend(queries)
+                    raise RuntimeError("refused by the stand-in embedder")
+
+                def sparse_query(self, queries: list[str]) -> list[tuple[list[int], list[float]]]:
+                    return [([], []) for _ in queries]
+
+            with pytest.raises(RuntimeError, match="refused by the stand-in embedder"):
+                await retrieve_query.async_search(None, _Embedder(), "c", search.queries[1], settings=app_mod.settings)
+            assert embedded and any(token.lower() in leg.lower() for leg in embedded)
+
+    _run(main)
+
+
 @pytest.mark.parametrize("kind", ["tool", "ordinary"])
 def test_unexpected_fault_before_the_answer_is_the_fixed_internal_frame(env, caplog, kind):
     """A programming fault inside the stream, before the answer call, on a tool-research turn
