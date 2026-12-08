@@ -59,6 +59,7 @@ preflight_cluster_inputs() {
     require_splunk_gateway_secrets
     require_gitlab_gateway_secrets
     require_zos_read_secrets
+    require_tool_research_secrets
     mkdir -p "$1"
     if [ "$AGENT_ROUTE" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         require_oauth_cookie_secret

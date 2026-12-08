@@ -1019,8 +1019,19 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     ADR-0017 D10 refuses a tool switch without the mode switch or without its render guards
     (D4); dataset_read's guards are the z/OS read's, which `zos_read_config` owns, so call
     that owner first. A name outside the closed list is refused whatever the switch says.
+    A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
+    one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
+    pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
+    if pipe_secret and (len(pipe_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(pipe_secret) is None):
+        raise ValueError("TOOL_RESEARCH_PIPE_SECRET must be a DNS-subdomain Secret name")
+    audit_secret = values.get("TOOL_RESEARCH_AUDIT_SECRET", "")
+    if audit_secret and (len(audit_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(audit_secret) is None):
+        raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be a DNS-subdomain Secret name")
+    audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
+    if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
+        raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
     tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
     if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
         raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
@@ -1033,16 +1044,36 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
                          "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
                          "or remove dataset_read from TOOL_RESEARCH_TOOLS")
-    # Every tool needs z/OS reads on, not only the z/OS ones: the agent takes a tool-research
-    # request only with the docs Pipe's secret and one audit tag, and it accepts those only
-    # while its z/OS read switch is on (app.require_tool_research, live_state.docs_read_tag).
-    if tools and not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without ZOS_READ_ENABLED=true: the agent answers a "
-                         "tool-research request only with the docs Pipe's secret and audit tag, which are the "
-                         "z/OS read's (ADR-0017 D4; ADR-0012 D3), so the entry could never answer. Set "
-                         "ZOS_READ_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
     if not enabled:
         return None
+    # The entry's own secret and one audit tag are what the agent takes a tool-research request
+    # by (app.require_tool_research, live_state.tool_research_entry_tag), with z/OS reads on or
+    # off: a z/OS tool is the only tool that also needs the read's own switch, secret and guards.
+    if tools:
+        zos_on = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
+        if not pipe_secret:
+            raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers "
+                             "a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). "
+                             "Create the Secret (key pipe-secret) and set it, or clear TOOL_RESEARCH_TOOLS")
+        others = [values.get(key, "") for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET",
+                                                 "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")]
+        if pipe_secret in (*others, audit_secret):
+            raise ValueError("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, "
+                             "ZOS_READ_PIPE_SECRET, ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the "
+                             "entry's secret has its own Secret, rotation and readers")
+        if zos_on:
+            # One audit tag for a user on every audit line: the read's key, named again or not.
+            zos_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
+            if audit_secret and (audit_secret, audit_key) != (values.get("ZOS_READ_AUDIT_SECRET", ""), zos_key):
+                raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the "
+                                 "same data key, while ZOS_READ_ENABLED=true: a user has one audit tag on every "
+                                 "audit line (ADR-0017 D4). Clear TOOL_RESEARCH_AUDIT_SECRET, or set it and "
+                                 "TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
+        elif not audit_secret and parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+            raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while "
+                             "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
+                             "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
+                             "and set it, or clear TOOL_RESEARCH_TOOLS")
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
     # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
@@ -1054,7 +1085,13 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
             f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
             f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
-    return {"enabled": True, "tools": tools}
+    # A Secret reference is written only when the operator names one, so a selection
+    # without one writes what it did.
+    return {
+        "enabled": True, "tools": tools,
+        **({"pipeSecret": {"secretName": pipe_secret}} if pipe_secret else {}),
+        **({"auditKey": {"secretName": audit_secret, "key": audit_key}} if audit_secret else {}),
+    }
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:

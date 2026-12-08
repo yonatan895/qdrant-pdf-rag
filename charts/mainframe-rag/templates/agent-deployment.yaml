@@ -204,6 +204,15 @@ spec:
             - name: TOOL_RESEARCH_TOOLS
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- with (.Values.toolResearch.pipeSecret | default dict).secretName }}
+            # A tool-research request is taken only when its X-Tool-Research-Secret
+            # header equals this value (the secret of the docs Pipe's entry).
+            - name: TOOL_RESEARCH_ENTRY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  key: pipe-secret
+                  name: {{ . }}
+            {{- end }}
             {{- end }}
             {{- if .Values.gateway.caConfigMapName }}
             - name: SSL_CERT_FILE
