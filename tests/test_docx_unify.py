@@ -1,0 +1,562 @@
+"""docx_unify, one behaviour at a time: each extraction rule, the roles file, render and the word
+check, refusals, settings, determinism, and the tool's boundaries. Every document here is
+written by the test (tests/helpers_docx_gen.py); no site or vendor text."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mainframe_rag.tools.docx_unify import extract as ex
+from mainframe_rag.tools.docx_unify import unified
+from mainframe_rag.tools.docx_unify.cli import main as cli
+from tests.helpers_docx_gen import NS, XML, build, package, picture, styles_xml, table, textbox
+from tests.helpers_docx_oracle import run_pipeline
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+def r(text: str, rpr: str = "") -> str:
+    return f'<w:r>{f"<w:rPr>{rpr}</w:rPr>" if rpr else ""}<w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def p(inner: str, ppr: str = "") -> str:
+    return f'<w:p>{f"<w:pPr>{ppr}</w:pPr>" if ppr else ""}{inner}</w:p>'
+
+
+def numbering(*nums: str, levels: str = '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+              '<w:lvlText w:val="%1."/></w:lvl>') -> str:
+    return (XML + f'<w:numbering {NS}><w:abstractNum w:abstractNumId="0">{levels}</w:abstractNum>'
+            + "".join(nums) + "</w:numbering>")
+
+
+def lines_of(tmp_path: Path, body: str, **parts: Any) -> list[dict[str, Any]]:
+    doc = ex.extract(package(tmp_path / "t.docx", body, **parts), chrome_patterns=[r"page\s*\d+"])
+    return doc["lines"]
+
+
+def extracted(tmp_path: Path, body: str, **parts: Any) -> dict[str, Any]:
+    return ex.extract(package(tmp_path / "t.docx", body, **parts), chrome_patterns=[r"page\s*\d+"])
+
+
+def texts(lines: list[dict[str, Any]], where: str = "body") -> list[str]:
+    return [x["text"] for x in lines if x["where"] == where and x["kind"] == "p"]
+
+
+# ---- extraction rules: no silent loss, nothing invented
+def test_runs_split_inside_words_join_into_one_line(tmp_path: Path) -> None:
+    body = p(r("Rest") + '<w:proofErr w:type="spellStart"/>' + r("art the sche") + r("duler"))
+    assert texts(lines_of(tmp_path, body)) == ["Restart the scheduler"]
+
+
+def test_heading_level_follows_the_based_on_chain_and_the_style_name_not_its_id(tmp_path: Path) -> None:
+    styles = styles_xml().replace("</w:styles>", (
+        '<w:style w:type="paragraph" w:styleId="ProcHead"><w:name w:val="Proc Head"/><w:basedOn w:val="Heading2"/>'
+        '</w:style><w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style></w:styles>'))
+    body = p(r("Custom heading"), '<w:pStyle w:val="ProcHead"/>') + p(r("Localized heading"), '<w:pStyle w:val="1"/>')
+    body += p(r("German heading"), '<w:pStyle w:val="berschrift1"/>')
+    got = [(x["heading_level"], x["heading_signal"]) for x in lines_of(tmp_path, body, styles=styles)]
+    assert got == [(2, "based_on_style"), (1, "heading_style"), (1, "heading_style")]
+
+
+def test_numbering_restarts_with_a_start_override_and_continues_without_one(tmp_path: Path) -> None:
+    nums = ('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+            '<w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/>'
+            '</w:lvlOverride></w:num><w:num w:numId="3"><w:abstractNumId w:val="0"/></w:num>')
+    item = lambda nid, t: p(r(t), f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{nid}"/></w:numPr>')
+    body = item(1, "a") + item(1, "b") + item(2, "c") + item(2, "d") + item(3, "e")
+    assert [x["num_label"] for x in lines_of(tmp_path, body, numbering=numbering(nums))] == ["1.", "2.", "1.", "2.", "3."]
+
+
+def test_numbering_inherited_from_the_paragraph_style(tmp_path: Path) -> None:
+    styles = styles_xml().replace("</w:styles>", (
+        '<w:style w:type="paragraph" w:styleId="Step"><w:name w:val="Step"/><w:pPr><w:numPr><w:numId w:val="1"/>'
+        "</w:numPr></w:pPr></w:style></w:styles>"))
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+    got = lines_of(tmp_path, p(r("one"), '<w:pStyle w:val="Step"/>') * 2, styles=styles, numbering=nums)
+    assert [(x["num_label"], x["num_from_style"]) for x in got] == [("1.", True), ("2.", True)]
+
+
+def test_hebrew_letter_numbering_prints_the_letters_word_prints(tmp_path: Path) -> None:
+    levels = ('<w:lvl w:ilvl="0"><w:start w:val="14"/><w:numFmt w:val="hebrew1"/><w:lvlText w:val="%1."/>'
+              "</w:lvl>")
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
+    body = p(r("שלב"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>') * 3
+    got = lines_of(tmp_path, body, numbering=nums)
+    assert [x["num_label"] for x in got] == ["יד.", "טו.", "טז."]
+    assert ex.format_number(1, "hebrew1") + ex.format_number(4, "hebrew1") == "אד"
+    assert all(x["rtl"] for x in got)
+
+
+def test_merged_and_nested_tables_keep_every_cell(tmp_path: Path) -> None:
+    inner = table([[p(r("a")), p(r("b"))], [p(r("c")), p(r("d"))]])
+    merged = ('<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>' + p(r("wide")) + "</w:tc>")
+    body = table([[p(r("Step")), p(r("Action"))], [p(r("1")), inner + p(r("after"))]])
+    body += f"<w:tbl><w:tblPr/><w:tr>{merged}</w:tr><w:tr><w:tc>{p(r('x'))}</w:tc><w:tc>{p(r('y'))}</w:tc></w:tr></w:tbl>"
+    got = [x for x in lines_of(tmp_path, body) if x["kind"] == "tbl"]
+    assert got[0]["rows"] == [["Step", "Action"], ["1", "a ; b / c ; d after"]]
+    assert got[0]["nested"] == 1
+    assert (got[1]["rows"], got[1]["merged"]) == ([["wide"], ["x", "y"]], True)
+
+
+def test_a_text_box_is_read_once_and_its_fallback_copy_is_counted(tmp_path: Path) -> None:
+    doc = extracted(tmp_path, p(textbox(p(r("CAUTION: keep the door shut")))) + p(r("Body text")))
+    assert [(x["where"], x["text"]) for x in doc["lines"]] == [
+        ("textbox", "CAUTION: keep the door shut"), ("body", "Body text")]
+    assert doc["counts"]["dropped"]["fallback_copies"] == 1
+
+
+def test_tracked_changes_carry_the_accepted_state_and_are_counted(tmp_path: Path) -> None:
+    """Pending tracked changes are never silently merged."""
+    body = p(r("Mount the ") + '<w:ins w:id="1" w:author="x">' + r("spare ") + "</w:ins>"
+             + '<w:del w:id="2" w:author="x"><w:r><w:delText>OLDWORD </w:delText></w:r></w:del>' + r("volume"))
+    body += p('<w:moveFrom w:id="3" w:author="x">' + r("MOVEDAWAY") + "</w:moveFrom>")
+    body += p('<w:moveTo w:id="4" w:author="x">' + r("Moved here") + "</w:moveTo>")
+    body += p(r("First half"), '<w:rPr><w:del w:id="5" w:author="x"/></w:rPr>') + p(r(" second half"))
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["Mount the spare volume", "Moved here", "First half second half"]
+    assert doc["counts"]["tracked_changes"] == {"deleted_paragraph_marks": 1, "deletions": 1, "insertions": 1,
+                                                "moves": 1}
+    assert doc["counts"]["dropped"]["deleted_runs"] == doc["counts"]["dropped"]["moved_from_runs"] == 1
+
+
+def test_hidden_text_symbols_and_placeholders_are_dropped_and_counted(tmp_path: Path) -> None:
+    body = p(r("Visible ") + r("HIDDENWORD ", "<w:vanish/>") + '<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>'
+             + r("text"))
+    body += p('<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent>' + r("Click here to enter text.")
+              + "</w:sdtContent></w:sdt>")
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["Visible text"]
+    dropped = doc["counts"]["dropped"]
+    assert (dropped["hidden_runs"], dropped["symbol_characters"], dropped["placeholder_text"]) == (1, 1, 1)
+
+
+def test_field_codes_are_dropped_and_their_results_kept(tmp_path: Path) -> None:
+    body = p(r("See step ") + '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF _Ref1 \\r '
+             '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' + r("11")
+             + '<w:r><w:fldChar w:fldCharType="end"/></w:r>' + r(" first"))
+    body += p(r("Saved ") + '<w:fldSimple w:instr=" SAVEDATE ">' + r("2026-03-01") + "</w:fldSimple>")
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["See step 11 first", "Saved 2026-03-01"]
+    assert doc["counts"]["dropped"]["field_codes"] == 1
+
+
+def test_a_table_of_contents_field_drops_its_cached_lines(tmp_path: Path) -> None:
+    body = p('<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \\o "1-3" </w:instrText></w:r>'
+             '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' + r("Restart the scheduler\t2"))
+    body += p(r("Verify the restart\t3") + '<w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    body += p(r("Restart the scheduler"), '<w:pStyle w:val="Heading1"/>')
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["Restart the scheduler"]
+    assert doc["counts"]["dropped"]["toc_cached_paragraphs"] == 2
+
+
+def test_images_with_and_without_alternative_text_are_counted_and_kept_in_place(tmp_path: Path) -> None:
+    """An image is never silently dropped."""
+    rels = [("rIdImg1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+             "media/image1.png")]
+    body = p(r("Compare the panel") + picture(1, "rIdImg1", "Panel with six queues")) + p(picture(2, "rIdImg1", None))
+    doc = ex.extract(package(tmp_path / "t.docx", body, rels=rels, media=1))
+    assert [x["images"] for x in doc["lines"]] == [["Panel with six queues"], [None]]
+    assert doc["counts"]["images"] == {"total": 2, "with_text": 1, "without_text": 1}
+
+
+def test_header_and_footer_lines_are_carried_and_page_numbers_dropped(tmp_path: Path) -> None:
+    header = XML + f"<w:hdr {NS}>" + p(r("Tape pool runbook\tOPS-TAPE-0031")) + "</w:hdr>"
+    footer = XML + f"<w:ftr {NS}>" + p(r("Page ") + '<w:fldSimple w:instr=" PAGE ">' + r("1") + "</w:fldSimple>")
+    footer += p(r("Owner: storage team")) + "</w:ftr>"
+    extra = {"word/footer2.xml": footer}
+    doc = extracted(tmp_path, p(r("Body")), header=header, footer=footer, extra=extra)
+    got = [(x["where"], x["text"]) for x in doc["lines"]]
+    assert got == [("header", "Tape pool runbook"), ("header", "OPS-TAPE-0031"),
+                   ("footer", "Owner: storage team"), ("body", "Body")]
+    assert doc["counts"]["dropped"]["header_footer_pattern"] == 2
+    assert doc["counts"]["dropped"]["header_footer_repeats"] == 1
+
+
+def test_footnote_bodies_follow_the_line_that_refers_to_them(tmp_path: Path) -> None:
+    notes = (XML + f'<w:footnotes {NS}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p>'
+             '</w:footnote><w:footnote w:id="1">' + p(r("Classes are in the storage register.")) + "</w:footnote>"
+             '<w:footnote w:id="2">' + p(r("Never referenced.")) + "</w:footnote></w:footnotes>")
+    body = p(r("Release class B members") + '<w:r><w:footnoteReference w:id="1"/></w:r>') + p(r("Next step"))
+    doc = extracted(tmp_path, body, footnotes=notes)
+    got = [(x["where"], x["text"], x["notes"], x.get("note")) for x in doc["lines"]]
+    assert got == [("body", "Release class B members", [1], None),
+                   ("footnote", "Classes are in the storage register.", [], 1), ("body", "Next step", [], None)]
+    assert doc["counts"]["dropped"]["unreferenced_footnotes"] == 1
+
+
+def test_comments_are_counted_and_never_merged(tmp_path: Path) -> None:
+    comments = (XML + f'<w:comments {NS}><w:comment w:id="1" w:author="x">' + p(r("COMMENTWORD check this"))
+                + "</w:comment></w:comments>")
+    body = p(r("Step text") + '<w:r><w:commentReference w:id="1"/></w:r>')
+    doc = extracted(tmp_path, body, comments=comments)
+    assert texts(doc["lines"]) == ["Step text"]
+    assert doc["counts"]["dropped"]["comments"] == 1
+    assert "COMMENTWORD" not in json.dumps(doc)
+
+
+# ---- render and the word check
+def _render(tmp_path: Path, body: str, doc_id: str = "SITE-TEST-01", **parts: Any) -> dict[str, Any]:
+    return run_pipeline(package(tmp_path / "in.docx", body, **parts), tmp_path / "out", doc_id)
+
+
+HEBREW_LINE = "הרץ את הפקודה HX107 STOP HALDEN ובדוק שהתקבל קוד 0 (RC=0) בלוח P107."
+
+
+def test_a_hebrew_line_with_identifiers_round_trips_exactly(tmp_path: Path) -> None:
+    """Right-to-left text is never silently corrupted: the logical-order source text is the text
+    of the line in the unified document, byte for byte."""
+    rtl = "<w:rtl/>"
+    body = p(r("נוהל גיבוי", rtl), '<w:pStyle w:val="Heading1"/><w:bidi/>')
+    body += p(r("הרץ את הפקודה ", rtl) + r("HX107 STOP HALDEN") + r(" ובדוק שהתקבל קוד ", rtl) + r("0 (RC=0)")
+              + r(" בלוח ", rtl) + r("P107") + r(".", rtl), "<w:bidi/>")
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    assert [x["text"] for x in run["doc"]["lines"]][1] == HEBREW_LINE
+    assert HEBREW_LINE in run["markdown"].split("\n")
+    assert run["report"]["right_to_left_lines"] == 2
+
+
+def test_the_unified_form_has_the_header_block_and_closed_scaffolding_only(tmp_path: Path) -> None:
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+    step = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    rels = [("rIdImg1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+             "media/image1.png")]
+    body = (p(r("Restart the scheduler"), '<w:pStyle w:val="Heading1"/>') + p(r("Warning: never twice"))
+            + p(r("Open the console"), step) + p(picture(1, "rIdImg1", None), step)
+            + table([[p(r("Step")), p(r("Check"))], [p(r("1")), p(r("Status is A|B"))]]))
+    run = _render(tmp_path, body, numbering=nums, rels=rels, media=1, core_title="Scheduler runbook")
+    src = run["doc"]["source"]
+    assert run["markdown"] == (
+        "# Scheduler runbook\n"
+        "Document: SITE-TEST-01   Kind: not stated   Area: not stated\n"
+        "Audience: not stated   Owner: not stated   Status: not stated\n"
+        f"Reviewed: not stated   Review by: not stated   Source: in.docx, sha256 {src['sha256']}, migrated not stated\n"
+        "English title: not stated\nEnglish summary: not stated\n\n"
+        "## Restart the scheduler\n\nWarning: never twice\n\n1. Open the console\n\n"
+        f"2. {unified.IMAGE_NO_TEXT}\n\n| Step | Check |\n\n| 1 | Status is A\\|B |\n")
+    assert run["report"]["image_only_lines"] == [5]
+    assert "image_only_lines" in run["report"]["needs_person_because"]
+
+
+def test_header_fields_come_from_flags_or_settings_never_from_the_document(tmp_path: Path) -> None:
+    docx = package(tmp_path / "in.docx", p(r("Owner: Shift Operations; review 2026-03-14")), core_title="Runbook")
+    settings = tmp_path / "s.json"
+    settings.write_text(json.dumps({"header_defaults": {"area": "batch"}}), encoding="utf-8")
+    lj, rt = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
+    assert cli(["extract", str(docx), "--out", str(lj)]) == 0
+    assert cli(["propose", str(lj), "--out", str(rt)]) == 0
+    assert cli(["render", str(lj), "--roles", str(rt), "--doc-id", "SITE-TEST-01", "--out-dir", str(tmp_path),
+                "--settings", str(settings), "--kind", "runbook", "--status", "current", "--review-by",
+                "2027-01-31"]) == 0
+    md = (tmp_path / "SITE-TEST-01.md").read_text(encoding="utf-8").split("\n")
+    assert md[1:3] == ["Document: SITE-TEST-01   Kind: runbook   Area: batch",
+                       "Audience: not stated   Owner: not stated   Status: current"]
+    assert md[3].startswith("Reviewed: not stated   Review by: 2027-01-31   ")
+    for bad in (["--status", "maybe"], ["--reviewed", "14/03/2026"], ["--owner", "a   b"]):
+        assert cli(["render", str(lj), "--roles", str(rt), "--doc-id", "SITE-TEST-01", "--out-dir",
+                    str(tmp_path), "--replace", *bad]) == 2
+
+
+def test_the_check_names_missing_and_extra_words_by_line_number_only(tmp_path: Path, capsys) -> None:
+    run = _render(tmp_path, p(r("Alpha bravo charlie")) + p(r("Delta echo foxtrot")), core_title="Phonetic test")
+    out = tmp_path / "out"
+    md = out / "SITE-TEST-01.md"
+    lines_file, roles_file = out / "in.lines.json", out / "in.roles.txt"
+    original = md.read_text(encoding="utf-8")
+    capsys.readouterr()
+    for changed, missing_at, extra_at in (
+        (original.replace("bravo ", ""), [2], []),
+        (original.replace("Delta", "Delta golf"), [], [10]),
+        (original.replace("Alpha bravo charlie", "Alpha charlie").replace("Delta", "bravo Delta"), [2], [8]),
+    ):
+        md.write_text(changed, encoding="utf-8")
+        assert cli(["check", str(md), "--lines", str(lines_file), "--roles", str(roles_file)]) == 1
+        receipt = json.loads(capsys.readouterr().out)
+        assert (receipt["result"], receipt["missing_at_source_lines"], receipt["extra_at_markdown_lines"]) == (
+            "fail", missing_at, extra_at)
+        assert not any(w in json.dumps(receipt) for w in ("bravo", "golf", "Delta"))
+    md.write_text(original.replace("sha256 " + run["doc"]["source"]["sha256"], "sha256 " + "0" * 64), encoding="utf-8")
+    assert cli(["check", str(md), "--lines", str(lines_file), "--roles", str(roles_file)]) == 1
+    assert json.loads(capsys.readouterr().out)["header_block_problems_at_markdown_lines"] == [4]
+
+
+# ---- the roles file
+def test_the_next_ordinary_run_after_a_corrected_roles_file_keeps_the_correction(tmp_path: Path) -> None:
+    """A wrong inference is cheap to correct and the correction survives re-conversion."""
+    stem = build("F4bold", 0, 60, tmp_path)
+    docx, out = tmp_path / f"{stem}.docx", tmp_path / "out"
+    first = run_pipeline(docx, out, stem)
+    roles_file, lines_file = out / f"{stem}.roles.txt", out / f"{stem}.lines.json"
+    md_path = out / f"{stem}.md"
+    target = next(x for x in first["doc"]["lines"] if first["roles"][x["n"]][0] == "TEXT" and x["where"] == "body")
+    text = roles_file.read_text(encoding="utf-8")
+    old = f"{target['n']} {target['key']} TEXT explicit plain text"
+    assert old in text
+    corrected = text.replace(old, f"{target['n']} {target['key']} WARN explicit person")
+    roles_file.write_text(corrected, encoding="utf-8")
+    render = ["render", str(lines_file), "--roles", str(roles_file), "--doc-id", stem, "--out-dir", str(out)]
+    assert cli(render) == 2  # the earlier document is never overwritten by accident
+    assert cli([*render, "--replace"]) == 0
+    after = md_path.read_bytes()
+    report = json.loads((out / f"{stem}.report.json").read_text(encoding="utf-8"))
+    assert report["rules"]["explicit: person"] == 1
+    # the next ordinary run: extract again, propose keeping the corrected file, render, check
+    assert cli(["extract", str(docx), "--out", str(lines_file)]) == 0  # unchanged bytes, unchanged lines
+    kept = out / "kept.roles.txt"
+    assert cli(["propose", str(lines_file), "--out", str(kept), "--keep", str(roles_file)]) == 0
+    assert kept.read_text(encoding="utf-8") == corrected
+    assert cli([*render[:3], str(kept), *render[4:], "--replace"]) == 0
+    assert md_path.read_bytes() == after
+    assert cli(["check", str(md_path), "--lines", str(lines_file), "--roles", str(kept)]) == 0
+
+
+def test_a_kept_role_follows_its_line_when_lines_before_it_move(tmp_path: Path) -> None:
+    body = p(r("Restart"), '<w:pStyle w:val="Heading1"/>') + p(r("Do this first")) + p(r("Then this"))
+    run = _render(tmp_path, body)
+    roles_file = tmp_path / "out" / "in.roles.txt"
+    line = next(x for x in run["doc"]["lines"] if x["text"] == "Then this")
+    roles_file.write_text(roles_file.read_text(encoding="utf-8").replace(
+        f"{line['n']} {line['key']} TEXT explicit plain text", f"{line['n']} {line['key']} STEP explicit person"),
+        encoding="utf-8")
+    moved = package(tmp_path / "moved.docx", p(r("New intro")) + body)
+    lines_file = tmp_path / "moved.lines.json"
+    assert cli(["extract", str(moved), "--out", str(lines_file)]) == 0
+    assert cli(["propose", str(lines_file), "--out", str(tmp_path / "m.roles.txt"), "--keep", str(roles_file)]) == 0
+    doc = json.loads(lines_file.read_text(encoding="utf-8"))
+    roles = unified.parse_roles((tmp_path / "m.roles.txt").read_text(encoding="utf-8"), doc, "m.roles.txt")
+    moved_line = next(x for x in doc["lines"] if x["text"] == "Then this")
+    assert moved_line["n"] == line["n"] + 1 and moved_line["key"] == line["key"]
+    assert roles[moved_line["n"]] == ("STEP", "person", True)
+
+
+@pytest.mark.parametrize(("edit", "reason"), [
+    (lambda t, k: t.replace(" TEXT explicit", " BANNER explicit", 1), "role outside the closed list"),
+    (lambda t, k: t.replace(" TEXT explicit", " T_DATA explicit", 1), "a table role on paragraph line"),
+    (lambda t, k: t.replace(f"2 {k[2]} ", f"9 {k[2]} ", 1), "line 9 does not exist"),
+    (lambda t, k: t.replace(f"2 {k[2]} ", "2 000000000000 ", 1), "key does not match line 2"),
+    (lambda t, k: "\n".join(x for x in t.split("\n") if not x.startswith("2 ")), "no role for lines 2"),
+    (lambda t, k: t.replace(f"3 {k[3]} TEXT explicit plain text", f"3 {k[3]} TEXT explicit  ", 1), "the rule that gave the role is missing"),
+    (lambda t, k: t.replace(f"3 {k[3]} TEXT explicit", f"3 {k[3]} TEXT", 1), "not 'number key"),
+    (lambda t, k: t.replace(f"3 {k[3]} TEXT", f"3 {k[3]} TITLE", 1), "TITLE lines with different text"),
+])
+def test_a_wrong_roles_file_is_refused_not_ignored(tmp_path: Path, capsys, edit, reason) -> None:
+    body = p(r("Restart the scheduler"), '<w:pStyle w:val="Heading1"/>') + p(r("Open the console")) + p(r("Close it"))
+    run = _render(tmp_path, body, core_title="Scheduler runbook")
+    keys = {x["n"]: x["key"] for x in run["doc"]["lines"]}
+    roles_file = tmp_path / "out" / "in.roles.txt"
+    roles_file.write_text(edit(roles_file.read_text(encoding="utf-8"), keys), encoding="utf-8")
+    capsys.readouterr()
+    assert cli(["render", str(tmp_path / "out" / "in.lines.json"), "--roles", str(roles_file), "--doc-id",
+                "SITE-TEST-02", "--out-dir", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert reason in err
+    assert "console" not in err and "scheduler" not in err.lower()
+
+
+# ---- refusals: fixed messages naming file and line only
+def _refused(capsys, argv: list[str]) -> str:
+    capsys.readouterr()
+    assert cli(argv) == 2
+    return capsys.readouterr().err
+
+
+def test_a_doc_file_or_a_file_that_is_not_a_docx_package_is_refused(tmp_path: Path, capsys) -> None:
+    ole = tmp_path / "old.docx"
+    ole.write_bytes(ex.OLE_MAGIC + b"\0" * 504)
+    doc = tmp_path / "old.doc"
+    doc.write_bytes(b"anything")
+    text = tmp_path / "notes.docx"
+    text.write_text("plain text", encoding="utf-8")
+    macro = package(tmp_path / "macro.docx", p(r("x")))
+    with zipfile.ZipFile(macro) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(b"document.main+xml", b"document.macroEnabled.main+xml")
+    with zipfile.ZipFile(macro, "w") as z:
+        for n, data in parts.items():
+            z.writestr(n, data)
+    out = str(tmp_path / "x.lines.json")
+    assert "a .doc or an encrypted Word file" in _refused(capsys, ["extract", str(ole), "--out", out])
+    assert "old.doc: a .doc file" in _refused(capsys, ["extract", str(doc), "--out", out])
+    assert "notes.docx: not a .docx package" in _refused(capsys, ["extract", str(text), "--out", out])
+    assert "macro.docx: not a .docx package" in _refused(capsys, ["extract", str(macro), "--out", out])
+
+
+def test_a_part_over_the_size_cap_or_with_a_doctype_is_refused(tmp_path: Path, capsys, monkeypatch) -> None:
+    docx = package(tmp_path / "big.docx", p(r("Some text")) * 200)
+    monkeypatch.setattr(ex, "MAX_PART_BYTES", 4096)
+    err = _refused(capsys, ["extract", str(docx), "--out", str(tmp_path / "x.lines.json")])
+    assert "big.docx: part word/document.xml is over the size cap" in err
+    monkeypatch.undo()
+    evil = package(tmp_path / "evil.docx", p(r("x")), extra={"word/numbering.xml": '<!DOCTYPE x [<!ENTITY a "b">]><x/>'})
+    assert "holds a document type declaration" in _refused(capsys, ["extract", str(evil), "--out", str(tmp_path / "y")])
+
+
+def test_a_literal_credential_is_refused_by_line_unless_reviewed(tmp_path: Path, capsys) -> None:
+    """Secrets: refused before the corpus, the report names the location only."""
+    body = p(r("Log on as operator")) + p(r("user=oper1 PASSWORD=Example123")) + p(r("password=&amp;PW is a symbol"))
+    docx = package(tmp_path / "c.docx", body)
+    out = str(tmp_path / "c.lines.json")
+    err = _refused(capsys, ["extract", str(docx), "--out", out])
+    assert "possible literal credentials at c.docx line 2;" in err
+    assert "Example123" not in err
+    assert cli(["extract", str(docx), "--out", out, "--allow-secret-like"]) == 0
+
+
+@pytest.mark.parametrize("doc_id", ["SITE", "site proc", "SITE-PRÜF-01", "SA22-7832-SITE", "SITE-sa22-7832",
+                                    "SITE-" + "A" * 100, "-SITE-01", "SITE--01"])
+def test_a_doc_id_outside_the_ascii_stem_shape_is_refused(tmp_path: Path, capsys, doc_id: str) -> None:
+    run = _render(tmp_path, p(r("Body")), core_title="Runbook")
+    out = tmp_path / "out"
+    assert "doc id must" in _refused(capsys, ["render", str(out / "in.lines.json"), "--roles",
+                                              str(out / "in.roles.txt"), f"--doc-id={doc_id}", "--out-dir", str(out)])
+    assert run["codes"] == [0, 0, 0, 0]
+
+
+def test_the_doc_id_check_accepts_nothing_the_markdown_converter_refuses() -> None:
+    from mainframe_rag.tools.text_to_pdf import ConversionError, check_stem
+
+    for stem in ("SITE-PROC-01", "HOUSE.backup_2026", "a-b", "SITE-SA22-7832", "sa22-7832-00x", "X1-Y2.Z3",
+                 "SITE-PROC-" + "9" * 90, "SITE-GC28-1234-X", "ab12-3456-site"):
+        try:
+            unified.check_doc_id(stem)
+        except ex.Refused:
+            continue
+        try:
+            check_stem(stem)
+        except ConversionError:  # pragma: no cover - a failure here is the finding
+            pytest.fail(f"the converter refuses a doc id this tool accepts: {stem}")
+
+
+TITLES = ["Restarting the Night Batch Scheduler", "נוהל גיבוי יומי של בסיס הנתונים", "DR switch-over: part 2 of 3",
+          "Tape pool (weekly)", "Runbook, part 2", "See p. 4", "Guide pp. 3-4", "Manual SA22-7832-00 notes",
+          "Path A > B", "Double  space", " leading", "trailing ", "tab\there", "Hebrew mark" + chr(0x200F) + " inside", "x" * 201,
+          "!!!", "", "Steps 1-3 for SYS1.PARMLIB", "Owner’s guide – v2"]
+
+
+@pytest.mark.parametrize("title", TITLES)
+def test_a_title_passes_only_when_the_citation_shows_it_unchanged(title: str) -> None:
+    from mainframe_rag.retrieve.query import CITE_TITLE_MAX_CHARS, _cite_part, clean_cite_field
+
+    if unified.title_problem(title) is None:
+        cleaned = clean_cite_field(title, CITE_TITLE_MAX_CHARS)
+        assert cleaned == title and _cite_part(cleaned, "SITE-PROC-01") == title
+        assert "," not in title
+
+
+def test_a_title_the_citation_would_change_is_refused_by_line(tmp_path: Path, capsys) -> None:
+    body = p(r("Runbook, part 2"), '<w:pStyle w:val="Title"/>') + p(r("Body"))
+    run = _render(tmp_path, body)
+    assert run["codes"][2] == 2
+    out = tmp_path / "out"
+    err = _refused(capsys, ["render", str(out / "in.lines.json"), "--roles", str(out / "in.roles.txt"),
+                            "--doc-id", "SITE-TEST-01", "--out-dir", str(out)])
+    assert "in.lines.json: the title (line 1) contains a comma" in err
+    assert "Runbook" not in err
+
+
+# ---- settings
+@pytest.mark.parametrize(("settings", "reason"), [
+    ({"colour": True}, "unknown key 'colour'"),
+    ({"infer_headings_from_bold": "yes"}, "wrong type or range"),
+    ({"heading_max_chars": 0}, "wrong type or range"),
+    ({"typed_step_patterns": ["^(\\d"]}, "does not compile"),
+    ({"typed_step_patterns": ["^\\d+\\."]}, "no group for the number"),
+    ({"style_roles": {"Proc Title": "T_DATA"}}, "outside the paragraph roles"),
+    ({"header_defaults": {"colour": "red"}}, "unknown field"),
+    ({"tracked_changes": "maybe"}, "wrong type or range"),
+])
+def test_a_bad_settings_file_is_refused(tmp_path: Path, capsys, settings: dict[str, Any], reason: str) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    docx = package(tmp_path / "t.docx", p(r("x")))
+    assert reason in _refused(capsys, ["extract", str(docx), "--out", str(tmp_path / "t.lines.json"),
+                                       "--settings", str(path)])
+
+
+def test_settings_change_the_proposal_and_can_refuse_pending_changes(tmp_path: Path, capsys) -> None:
+    stem = build("F4bold", 2, 60, tmp_path)  # bold headings, a pending tracked change
+    lines_file = tmp_path / "f4.lines.json"
+    assert cli(["extract", str(tmp_path / f"{stem}.docx"), "--out", str(lines_file)]) == 0
+    explicit_only = tmp_path / "explicit.json"
+    explicit_only.write_text(json.dumps({"infer_headings_from_bold": False}), encoding="utf-8")
+    counts = []
+    for extra in ([], ["--settings", str(explicit_only)]):
+        out = tmp_path / f"r{len(counts)}.roles.txt"
+        assert cli(["propose", str(lines_file), "--out", str(out), *extra]) == 0
+        counts.append(sum(1 for x in out.read_text(encoding="utf-8").split("\n") if re.match(r"\d+ \S+ PROC ", x)))
+    assert counts[0] == 2 and counts[1] == 0
+    refuse = tmp_path / "refuse.json"
+    refuse.write_text(json.dumps({"tracked_changes": "refuse"}), encoding="utf-8")
+    err = _refused(capsys, ["extract", str(tmp_path / f"{stem}.docx"), "--out", str(tmp_path / "z"),
+                            "--settings", str(refuse)])
+    assert "pending tracked changes" in err
+
+
+# ---- determinism and text-free outputs
+def test_same_input_and_settings_give_the_same_bytes(tmp_path: Path) -> None:
+    stem = build("F7hebrew", 1, 140, tmp_path)
+    outputs = []
+    for name in ("a", "b"):
+        run_pipeline(tmp_path / f"{stem}.docx", tmp_path / name, stem)
+        outputs.append({f.name: f.read_bytes() for f in sorted((tmp_path / name).iterdir())})
+    assert outputs[0] == outputs[1]
+    assert sorted(outputs[0]) == sorted([f"{stem}.lines.json", f"{stem}.roles.txt", f"{stem}.md",
+                                         f"{stem}.report.json"])
+
+
+def test_the_report_and_receipts_hold_no_document_text(tmp_path: Path, capsys) -> None:
+    stem = build("F1styled", 3, 0, tmp_path)
+    capsys.readouterr()
+    run = run_pipeline(tmp_path / f"{stem}.docx", tmp_path / "out", stem)
+    printed = capsys.readouterr().out
+    report = json.dumps(run["report"], ensure_ascii=False)
+    for line in run["doc"]["lines"]:
+        for text in ([line["text"]] if line["kind"] == "p" else [c for row in line["rows"] for c in row]):
+            if len(text) >= 12:
+                assert text not in report and text not in printed
+
+
+# ---- boundaries
+def test_the_tool_loads_only_the_standard_library_and_no_pdf_or_model_library() -> None:
+    probe = ("import importlib, json, sys\n"
+             "importlib.import_module('mainframe_rag.tools.docx_unify.cli')\n"
+             "print(json.dumps(sorted({m.split('.')[0] for m in sys.modules if not m.startswith('_')}"
+             " - set(sys.stdlib_module_names))))\n")
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
+                          env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr[-800:]
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == ["mainframe_rag"]
+
+
+def test_nothing_in_ingest_retrieve_or_agent_imports_the_tool() -> None:
+    offenders = [str(path.relative_to(SRC)) for area in ("ingest", "retrieve", "agent")
+                 for path in (SRC / "mainframe_rag" / area).rglob("*.py")
+                 if "docx_unify" in path.read_text(encoding="utf-8")]
+    assert offenders == []
+
+
+def test_an_english_unified_document_converts_with_the_markdown_converter(tmp_path: Path, capsys) -> None:
+    """For a document in printable Latin-1 the existing converter is the next step; Hebrew waits."""
+    from mainframe_rag.tools import text_to_pdf
+
+    for fam, doc_id in (("F1styled", "SITE-F1STYLED-02"), ("F7hebrew", "SITE-F7HEBREW-02")):
+        stem = build(fam, 1, 0 if fam == "F1styled" else 140, tmp_path)
+        assert stem == doc_id
+        run = run_pipeline(tmp_path / f"{stem}.docx", tmp_path / "md", stem)
+        assert run["codes"] == [0, 0, 0, 0]
+    capsys.readouterr()
+    assert text_to_pdf.main(["markdown", "--src", str(tmp_path / "md" / "SITE-F1STYLED-02.md"),
+                             "--out-dir", str(tmp_path / "pdf")]) == 0
+    assert json.loads(capsys.readouterr().out)["bookmarks"] == 3
+    assert text_to_pdf.main(["markdown", "--src", str(tmp_path / "md" / "SITE-F7HEBREW-02.md"),
+                             "--out-dir", str(tmp_path / "pdf")]) == 2
+    assert "printable Latin-1 only" in capsys.readouterr().err

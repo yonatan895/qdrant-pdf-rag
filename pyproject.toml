@@ -168,6 +168,13 @@ module = [
     "mainframe_rag.serve.budget",
     "mainframe_rag.serve.cli",
     "mainframe_rag.serve.profiles",
+    "mainframe_rag.tools.credential_lines",
+    "mainframe_rag.tools.docx_unify",
+    "mainframe_rag.tools.docx_unify.__main__",
+    "mainframe_rag.tools.docx_unify.cli",
+    "mainframe_rag.tools.docx_unify.extract",
+    "mainframe_rag.tools.docx_unify.structure",
+    "mainframe_rag.tools.docx_unify.unified",
     "mainframe_rag.webui",
 ]
 disallow_any_generics = true

@@ -1,0 +1,241 @@
+{
+ "doc": "doc03",
+ "language": "en",
+ "title": "UPS Battery Self-Test – Operator Instructions",
+ "title_source": "body_line",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Weekly self-test",
+   "heading_signal": "typography",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "the test takes about four minutes",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Log on to the panel as user=upsoper",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Select string A on the mimic display",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Press TEST and hold it for two seconds",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Watch the runtime figure until it stops falling",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "Repeat the test for string B",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "MONTHLY RUNTIME CALIBRATION",
+   "heading_signal": "typography",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "Battery cabinets hold lethal voltage",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Switch the load to the bypass feed",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Start the calibration from the service menu",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false,
+     "substeps": [
+      {
+       "label": "a",
+       "text": "choose Service, then Calibrate",
+       "image_only": false,
+       "has_image": false,
+       "in_table": false
+      },
+      {
+       "label": "b",
+       "text": "confirm with the key switch in position 2",
+       "image_only": false,
+       "has_image": false,
+       "in_table": false
+      }
+     ]
+    },
+    {
+     "label": "3",
+     "text": "until the display reads CAL DONE",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Reading the event log",
+   "heading_signal": "typography",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "Step 1",
+     "text": "Press the LOG key on the front panel",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "Step 2",
+     "text": "Scroll to the newest entry",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "Step 3",
+     "text": "Copy the entry code into the facilities logbook",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "After a failed test",
+   "heading_signal": "typography",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "4.1",
+     "text": "Write down the failure code shown",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4.2",
+     "text": "If the bypass lamp is lit, go to step 4.4",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4.4",
+     "text": "Isolate the failed string with breaker Q3",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Returning the unit to service",
+   "heading_signal": "typography",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "a",
+     "text": "Switch the load back from bypass to inverter",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "b",
+     "text": "output frequency reads 50.0 Hz",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "c",
+     "text": "Sign the test sheet and file it",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "data",
+   "rows": 4,
+   "cols": 2,
+   "header": [
+    "Lamp",
+    "Meaning"
+   ],
+   "row_samples": [
+    [
+     "Amber, flashing",
+     "Battery below 40 percent"
+    ],
+    [
+     "Red",
+     "Call facilities on-call"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "panel as user=upsoper PASSWORD=Example123",
+  "(the left-hand column of lamps)",
+  "postpone the test and tell the shift lead",
+  "Lamp colours on the mimic display"
+ ],
+ "must_not_appear": [
+  "Document1"
+ ],
+ "decoys_not_headings": [
+  "Never run the self-test during a generator exercise",
+  "Note: the test takes about four",
+  "WARNING: Battery cabinets hold",
+  "Meaning",
+  "Approved by Facilities Shift Lead",
+  "Hall C power room"
+ ],
+ "notes": "Nasty document: no heading styles, no numbering part, everything is Normal with direct formatting. docProps title is the stale default \"Document1\"; the true title is the first body line (centred, bold, 22 pt). The five procedure names are fake headings with five different signals: a short bold paragraph (Weekly self-test), a typed ALL CAPS line with no other formatting (MONTHLY RUNTIME CALIBRATION, split across two runs), a 16 pt non-bold paragraph (Reading the event log), an underlined paragraph (After a failed test), and a paragraph that is bold only through its paragraph style Section Label, which has no outline level and is based on Normal (Returning the unit to service). All step numbers are typed characters: \"1.\" with a tab, \"2)\" with a tab, \"Step 1:\", \"4.1\" with a space, \"a.\" with a tab. Author errors kept as source text: in Weekly self-test the number 3 is typed twice and 4 is missing (labels 1,2,3,3,5); in After a failed test 4.3 is missing (4.1, 4.2, 4.4) and the conditional step points at 4.4. Step 2 of Weekly self-test contains a soft line break (w:br) before the parenthesis: both lines are one step. Sub-steps a./b. under 2) are separate indented paragraphs with typed letters. Decoys: a bold sentence inside the introduction paragraph; bold labels \"Note:\" and \"WARNING:\" (only the label is bold); the bold header row of the lamp table; the short bold line \"Approved by Facilities Shift Lead\" near the end (a sign-off, genuinely hard to tell from the bold fake heading by formatting alone); the small italic line under the title. The bold introduction sentence could reasonably also be reported as a document-level warning. The Note after the last step of Weekly self-test is taken as procedure-level. The lamp table sits inside \"Reading the event log\" but is reference data, not steps. PASSWORD=Example123 is an obviously fake literal placed on purpose as a credentials-like line. Empty paragraphs are used as spacing throughout."
+}

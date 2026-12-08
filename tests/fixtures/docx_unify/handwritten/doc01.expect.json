@@ -1,0 +1,176 @@
+{
+ "doc": "doc01",
+ "language": "en",
+ "title": "Restarting the Night Batch Scheduler",
+ "title_source": "core_property",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Stop the scheduler",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "You hold the BATCH-OPER role",
+    "The outage ticket is in state Approved"
+   ],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Open a console session on host OPSCON01",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Enter the command nbsctl hold all",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "active job count on the status line",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "nbsctl stop --drain to end the scheduler task",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Start the scheduler",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "confirmed that the spool volume is mounted"
+   ],
+   "warnings": [
+    {
+     "text": "starting the scheduler twice creates duplicate job queues",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Enter nbsctl start --profile night",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Compare the queue list with the reference picture",
+     "image_only": false,
+     "has_image": true,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Release the held jobs with nbsctl release all",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Verify the restart",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Display the scheduler status panel",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2",
+     "text": "jobs released in the last ten minutes",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "3",
+     "text": "newest lines of the scheduler log",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "steps",
+   "rows": 4,
+   "cols": 3,
+   "header": [
+    "Step",
+    "Action",
+    "Expected result"
+   ],
+   "row_samples": [
+    [
+     "1",
+     "Display the scheduler status panel",
+     "Status shows RUNNING in green"
+    ],
+    [
+     "3",
+     "newest lines of the scheduler log",
+     "No message with severity E or higher"
+    ]
+   ]
+  },
+  {
+   "kind": "data",
+   "rows": 3,
+   "cols": 3,
+   "header": [
+    "Version",
+    "Date",
+    "Change"
+   ],
+   "row_samples": [
+    [
+     "1.1",
+     "2026-03-14",
+     "Added the verification table"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 1,
+  "with_alt_text": 1,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "Queue list showing six queues in state READY",
+  "published on the operations wiki",
+  "restarts the night batch scheduler after a planned outage",
+  "Owner: Shift Operations",
+  "Review date: 2026-03-14"
+ ],
+ "must_not_appear": [
+  " PAGE ",
+  "NUMPAGES"
+ ],
+ "decoys_not_headings": [
+  "Expected result"
+ ],
+ "notes": "Clean control. Heading 1 paragraphs (Overview, Procedure, Revision history) are sections, not procedures; the three Heading 2 paragraphs are the procedures. Each procedure has Heading 3 sub-headings \"Before you start\" and \"Steps\" that are parts of the procedure, not procedures. The bullets under \"Before you start\" are preconditions, not steps. The Caution paragraph sits before the steps and is procedure-level. The picture belongs to step 2 of \"Start the scheduler\" (same paragraph, after a soft line break). The steps-table header row is bold (direct formatting) and marked as a repeating header row. The hyperlink target URL lives only in the relationship part; a reader may legitimately expose it as link metadata, but it is not body text. The word \"scheduler\" in the Overview paragraph is split across two runs with proofErr markers."
+}

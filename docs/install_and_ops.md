@@ -1008,6 +1008,7 @@ outside ingest, so the extraction rules and their version stay unchanged:
 | Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
+| Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter | `--doc-id` | the TITLE line | H2, H2 > H3 |
 
 Rules for all three:
 
@@ -1143,6 +1144,117 @@ with a comma, a page mark or a form number, or an unusable file name. These
 are reported as notices: missing bookmarks, headings that ingest skips by
 name, and headings with a page mark or form number, which the citation drops.
 Commas and typographic characters in headings are fine.
+
+**Word procedure documents, migrated once** (`docx_unify`; standard library
+only, local files only, no Word, no network, no model). The unified Markdown
+becomes the source people edit in the site GitLab; Word stops being the source.
+Per document:
+
+```bash
+D=/work/migrate/batch1   # one folder per batch: near-duplicates are looked for across it
+python3 -m mainframe_rag.tools.docx_unify extract /work/word/backup.docx --out $D/backup.lines.json
+python3 -m mainframe_rag.tools.docx_unify propose $D/backup.lines.json --out $D/backup.roles.txt
+# fill or correct backup.roles.txt (the gap's coding agent or a person), then:
+python3 -m mainframe_rag.tools.docx_unify render $D/backup.lines.json --roles $D/backup.roles.txt \
+  --doc-id SITE-PROC-BACKUP-2026 --out-dir $D --owner "Operations team" --status current
+python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
+  --lines $D/backup.lines.json --roles $D/backup.roles.txt
+```
+
+1. **extract** reads every text-bearing part into numbered lines with the
+   author's signals: body, lists with the labels Word prints, tables, text
+   boxes, content controls, footnotes and endnotes, running heads and feet,
+   document properties. It counts what it drops, by reason: deleted and
+   moved-from tracked text, hidden text, field codes, a table of contents'
+   cached lines, a text box's fallback copy, comments, page-number lines, a
+   leftover Title property. Pending tracked changes are carried as accepted
+   and counted.
+2. **propose** writes the roles file, one line per source line:
+   `number key ROLE explicit|inferred rule | preview`. Roles: `TITLE SECTION
+   PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, and for tables `T_STEPS
+   T_LAYOUT T_DATA T_BOX`. Header, footer, property and note lines take
+   `TEXT` or `TITLE`.
+3. **Fill or correct the roles.** The roles file is the only input that
+   carries judgement. Change a ROLE and write the rule that justifies it
+   (`person`, `model`). A role outside the list, a table role on a paragraph,
+   a line or key that does not exist, a line without a role or a rule, and
+   titles with different text are refused. `propose --keep OLD.roles.txt`
+   carries corrected roles to a new extraction by line key, so an unchanged
+   line keeps its role when lines around it move.
+4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
+   unless its own word check passes. It overwrites a different file only with
+   `--replace`.
+5. **check** compares the document's words with the extraction (below).
+6. **Review the structure report**: counts, rule names and line numbers only.
+   It lists the title source, headings explicit and inferred, roles and the
+   rules that gave them, images with and without text, image-only lines,
+   tracked changes, comments, dropped text by reason, unknown elements,
+   right-to-left lines, near-duplicates among the other `*.lines.json` in the
+   folder (word 3-gram similarity), and `needs_person` with its reasons. The
+   owner approves the outline and the flags, not the full text.
+7. **Convert or wait.** A document in printable Latin-1 goes through the
+   Markdown converter above. A document with Hebrew or other text outside
+   Latin-1 is not converted to PDF: it waits for the text entry into ingest.
+
+The unified form:
+
+```text
+# <title>
+Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
+Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
+Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+English title: <one line>
+English summary: <one line>
+Property <name>: <value>
+Header: <running head line>
+Footer: <running foot line>
+
+<the body: the source's words, in order, and closed scaffolding only>
+```
+
+The fields come from `--kind`, `--area`, `--audience`, `--owner`,
+`--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
+`--english-summary`, or the settings' `header_defaults`; otherwise they read
+`not stated`. Nothing in the document is inferred into them, and no output
+carries a clock value. The body adds only: `##`/`###` for sections and
+procedures, `####` for labels, the list label Word prints, `-` for a bullet,
+table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
+marks, and two image markers, `[image without text: the instruction in this
+image is not available as text]` and `[image, alternative text: ...]`.
+
+Refused, naming file and line only: a `.doc` or encrypted file (save it as
+`.docx` first); a file that is not a `.docx` package, a macro document or a
+template; a part over 64 MiB or a file over 256 MiB; a literal credential
+(the converter's pattern; review and pass `--allow-secret-like`); a doc id
+outside the file-name rule above; a title a citation would change (a comma, a
+page mark, a form number, ` > `, doubled or non-space blanks, direction marks,
+no letter or digit, over 200 characters).
+
+Settings (`--settings site.json`; an unknown key is refused): `style_roles`
+(Word style name to role, one entry per document family),
+`infer_headings_from_bold`, `infer_headings_from_size`,
+`infer_headings_from_caps`, `heading_size_ratio`, `heading_max_chars`,
+`warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
+`typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
+`junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
+`refuse`), `near_duplicate_threshold` and `header_defaults`. Not settings:
+the role list, the word check and the image markers (both define the corpus
+text), and the doc id rule (ingest and citations own it).
+
+**Site check (read-only).** On a rendered document and the files it came
+from, before its first edit:
+
+```bash
+python3 -m mainframe_rag.tools.docx_unify check /work/migrate/batch1/SITE-PROC-BACKUP-2026.md \
+  --lines /work/migrate/batch1/backup.lines.json --roles /work/migrate/batch1/backup.roles.txt
+```
+
+It writes nothing and prints one receipt: `result`, `source_words`,
+`document_words`, `missing`, `extra`, the source line numbers of missing
+words and the Markdown line numbers of extra words (the first 50 of each), and
+header-block lines out of form. Counts and line numbers only, never text. Exit 0 pass, 1 fail, 2
+refused. It proves the migration lost and added no word; later edits show as
+extra or missing words, and their review is the merge request.
 
 **3. Place and ingest.** Copy the PDFs into their layout folders on the corpus
 volume, the same way as manuals, then run the ordinary ingest
