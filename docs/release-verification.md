@@ -813,8 +813,10 @@ recorded, and never attach it to the record.
 Each step prints its verdicts and keeps them in `$OWUI_STATE/logs/*.json` (ids,
 counts and seconds, never text, passwords or keys). Every verdict must be
 `"ok": true`. The CI-only `paced` phase is not run here: it needs the mock model's
-pacing. The real models' timing is read from the answer verdicts instead (see
-[the gate](#gate)).
+pacing. Nor are the CI lane's closing steps (`tools-prepare`, `tools-env`, `paced-tools`,
+[tool research under the slow model](openwebui-dev.md#slow-model-tools)): they need the mock
+model's scripted planning and the z/OS bridge's mock mode. The real models' timing is read
+from the answer verdicts instead (see [the gate](#gate)).
 
 <a id="kind-acceptance"></a>
 ## 6. Acceptance

@@ -29,6 +29,7 @@ from tests.helpers_airgap import (
     install_rendering_helm,
     installed_workspace,
     make_bin_tree,
+    operator_lane_tool_env,
     release_anchor,
     release_identity,
     release_key,
@@ -4068,6 +4069,56 @@ def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
 def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
     for text in (r.stdout, r.stderr, _helm_log(tree)):
         assert value not in text and ZOS_PIPE_SECRET not in text
+
+
+def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_switches(tree, tmp_path_factory):
+    """The Open WebUI operator lane's airgap.env as its last step leaves it (the example, the
+    lane's model lines from the workflow, `acceptance.sh operator site-env`, then
+    `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
+    passes every guard of z/OS reads and tool research at the chart's request deadline and
+    renders the bridge with the lane's member, both tools and research mode. The agent's
+    own start-up rules accept the environment the pod is given."""
+    from mainframe_rag.config import Settings
+
+    root, _log = tree
+    text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
+        "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns", "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
+        "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci", "DENSE_DIM": "1024",
+        "CORPUS_PVC": "corpus"})
+    env_file = root / "airgap.env"
+    env_file.write_text(text)
+    set_openwebui_pin(root, GOOD_PIN)
+    env = {
+        "PATH": system_path(root / "bin"), "HELM_LOG": str(root / "helm-args.log"),
+        "SKOPEO_REGISTRY": str(root / "registry"), "PODS_FILE": str(root / "pods.json"),
+        "SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "AIRGAP_ENV": str(env_file),
+        "SERVICE_CA": SERVICE_CA, "OWUI_EXEC_STDIN": str(root / "exec-stdin.txt"),
+        "OWUI_ROUTE_LIVE_FILE": _write_json(tree, "owui-route.json", _owui_route(host=site["OPENWEBUI_HOST"])),
+        "OWUI_ADMIN_KEY_B64": b64(OWUI_ADMIN_KEY),
+        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
+    }
+    connected_checkout(env)
+    r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
+    assert r.returncode == 0, r.stderr
+    assert "==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
+    rendered = (root / "dist" / "agent-rendered.yaml").read_text()
+    for _api, kind, name in ZOS_OBJECTS:
+        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
+    agent = rendered_env(rendered, "agent")
+    assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read,manuals_search")
+    assert agent["RESEARCH_MODE_ENABLED"] == "true" and agent["REQUEST_DEADLINE_S"] == "270"
+    assert "LANEZOS.NOTES(OPSNOTE)" in rendered and "docs Pipe installed" in r.stdout
+    _assert_token_never_shown(tree, r)
+    # The pod's environment through the agent's own Settings: every literal value as rendered,
+    # a stand-in for each Secret reference. Both modes together start at the chart's deadline.
+    given = {name.lower(): value if isinstance(value, str) else "S" * 44 for name, value in agent.items()}
+    settings = Settings(_env_file=None, **{name: value for name, value in given.items() if name in Settings.model_fields})
+    assert settings.tool_research_enabled and settings.research_mode_enabled and settings.zowe_mcp_enabled
+    assert settings.tool_research_tool_names() == ("dataset_read", "manuals_search")
+    assert settings.request_deadline_s == 270 and settings.tool_research_deadline_s == 0
+    with pytest.raises(ValueError, match="strictly below REQUEST_DEADLINE_S"):
+        Settings(_env_file=None, **{**{n: v for n, v in given.items() if n in Settings.model_fields},
+                                    "request_deadline_s": "252"})
 
 
 def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):

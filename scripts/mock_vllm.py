@@ -15,6 +15,12 @@ Open WebUI slow-model lane (default off): only chat whose last user message cont
 MOCK_PACED_MARKER (8-64 letters/digits) is paced, never the selection call. A stream sends
 headers at once, then is silent MOCK_PACED_TTFT_MS before the first chunk and spreads the
 rest over MOCK_PACED_STREAM_MS (non-stream sleeps both). The body equals an unpaced reply.
+A planning call of a marked turn (research mode, tool research) is never paced like an answer:
+it waits MOCK_PACED_PLAN_MS and returns a strict planning reply. Research mode: {"done": true}.
+Tool research: one manuals_search, then {"done": true} once the prompt lists a follow-up
+search. A marked turn that also carries MOCK_PACED_FAULT_MARKER (8-64 letters/digits) gets a
+search whose query holds that marker followed by EMBED; /v1/embeddings answers 503 for an
+input holding that token, so the model-written search fails and no other search does.
 Rerank (CI gateway lane): POST .../score (vLLM text_1/text_2) and .../rerank (query/documents);
 candidate i of n scores (i+1)/n, reversing the order: proves the leg engaged, not quality.
 GET /stats counts requests per route, probe vs search. MOCK_RERANK_FAULT: score_unavailable
@@ -67,8 +73,18 @@ PACED_TTFT_MS = float(os.environ.get("MOCK_PACED_TTFT_MS", "0"))
 PACED_STREAM_MS = float(os.environ.get("MOCK_PACED_STREAM_MS", "0"))
 if PACED_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_MARKER):
     raise ValueError("MOCK_PACED_MARKER must be 8-64 letters or digits")
-if not all(math.isfinite(v) and v >= 0 for v in (PACED_TTFT_MS, PACED_STREAM_MS)):
-    raise ValueError("MOCK_PACED_TTFT_MS and MOCK_PACED_STREAM_MS must be finite and >= 0")
+PACED_PLAN_MS = float(os.environ.get("MOCK_PACED_PLAN_MS", "0"))
+PACED_FAULT_MARKER = os.environ.get("MOCK_PACED_FAULT_MARKER", "")
+if not all(math.isfinite(v) and v >= 0 for v in (PACED_TTFT_MS, PACED_STREAM_MS, PACED_PLAN_MS)):
+    raise ValueError(
+        "MOCK_PACED_TTFT_MS, MOCK_PACED_STREAM_MS and MOCK_PACED_PLAN_MS must be finite and >= 0")
+if PACED_FAULT_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_FAULT_MARKER):
+    raise ValueError("MOCK_PACED_FAULT_MARKER must be 8-64 letters or digits")
+if PACED_FAULT_MARKER and (not PACED_MARKER or PACED_MARKER in PACED_FAULT_MARKER
+                           or PACED_FAULT_MARKER in PACED_MARKER):
+    raise ValueError("MOCK_PACED_FAULT_MARKER needs MOCK_PACED_MARKER and neither may hold the other")
+# The token only the scripted planner writes: an embeddings input holding it answers 503.
+EMBED_FAULT_TOKEN = PACED_FAULT_MARKER + "EMBED" if PACED_FAULT_MARKER else ""
 
 # One lock: the same seed in a fresh process replays jitter and failures; draws never alter a successful reply's body.
 _rng = random.Random(SEED)
@@ -203,6 +219,50 @@ def _paced(messages: list) -> bool:
     return False
 
 
+# Planning calls of a marked turn, recognised by the first sentence of the agent's planning
+# prompts (answer_tools.PLAN_SYSTEM_PROMPT, answer_research.PLAN_SYSTEM_PROMPT; a test pins
+# each). An unmarked turn's planning call keeps the ordinary reply, as in every other lane.
+_TOOL_PLAN_PROMPT_PREFIX = (
+    "You decide the next step of a bounded investigation before a question about IBM "
+    "mainframe systems is answered."
+)
+_RESEARCH_PLAN_PROMPT_PREFIX = (
+    "You decide whether one additional search of IBM mainframe technical manuals is needed "
+    "before answering a question."
+)
+# How a planning prompt lists a follow-up search already made (ManualsSearch.ledger_line).
+_PLAN_SEARCH_MADE = "Follow-up search of the manuals"
+PLAN_QUERY = "IEA500I system action and operator response"
+
+
+def _plan_kind(messages: list) -> str | None:
+    """The kind (tool or research) of a planning call of a marked turn, else None."""
+    if not _paced(messages):
+        return None
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            text = str(msg.get("content") or "")
+            if text.startswith(_TOOL_PLAN_PROMPT_PREFIX):
+                return "tool"
+            if text.startswith(_RESEARCH_PLAN_PROMPT_PREFIX):
+                return "research"
+    return None
+
+
+def _plan_content(kind: str, messages: list) -> str:
+    user = ""
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            user = str(msg.get("content") or "")
+            break
+    if kind != "tool" or _PLAN_SEARCH_MADE in user:
+        return '{"done": true}'
+    query = PLAN_QUERY
+    if PACED_FAULT_MARKER and PACED_FAULT_MARKER in user:
+        query = f"{PLAN_QUERY} {EMBED_FAULT_TOKEN}"
+    return json.dumps({"tool": "manuals_search", "args": {"query": query}})
+
+
 def _first_line(lines: list[str], limit: int = 160) -> str:
     for line in lines:
         stripped = line.strip()
@@ -244,7 +304,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"status": "ok", "chat_fault": CHAT_FAULT,
                              "embed_fault": EMBED_FAULT, "ttft_ms": TTFT_MS,
                              "rerank_fault": RERANK_FAULT, "paced_marker": PACED_MARKER,
-                             "paced_ttft_ms": PACED_TTFT_MS, "paced_stream_ms": PACED_STREAM_MS})
+                             "paced_ttft_ms": PACED_TTFT_MS, "paced_stream_ms": PACED_STREAM_MS,
+                             "paced_plan_ms": PACED_PLAN_MS,
+                             "paced_fault_marker": PACED_FAULT_MARKER})
         elif self.path == "/stats":
             with _rerank_stats_lock:
                 snapshot = {route: dict(counts) for route, counts in _rerank_stats.items()}
@@ -293,8 +355,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": {"message": "'messages' must be a list of objects"}})
             return
         select_limit = _select_limit(messages)
-        content = (_chat_content(messages) if select_limit is None
-                   else _select_content(messages, select_limit))
+        plan = _plan_kind(messages) if select_limit is None else None
+        if plan is not None:
+            # A planning call thinks briefly and answers in one piece, stream or not.
+            content = _plan_content(plan, messages)
+            time.sleep(PACED_PLAN_MS / 1000.0)
+        else:
+            content = (_chat_content(messages) if select_limit is None
+                       else _select_content(messages, select_limit))
         prompt_tokens = sum(len(str(m.get("content", "")).split()) for m in messages)
         completion_tokens = len(content.split())
         finish_reason = req.get("mock_finish_reason", "stop")
@@ -305,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             "reasoning_tokens": 10,
             "total_tokens": prompt_tokens + completion_tokens + 10,
         }
-        paced = select_limit is None and _paced(messages)
+        paced = select_limit is None and plan is None and _paced(messages)
         if req.get("stream"):
             ttft_ms = 0.0 if paced else _pace(TTFT_MS)
             self.send_response(200)
@@ -485,6 +553,10 @@ class Handler(BaseHTTPRequestHandler):
             inputs = [inputs]
         if not isinstance(inputs, list) or not all(isinstance(t, str) for t in inputs):
             self._send(400, {"error": {"message": "'input' must be a string or list of strings"}})
+            return
+        # Any case: a query may be folded on its way here.
+        if EMBED_FAULT_TOKEN and any(EMBED_FAULT_TOKEN.lower() in text.lower() for text in inputs):
+            self._send(503, _INJECTED_FAILURE)
             return
         if EMBED_MAX_INPUTS and len(inputs) > EMBED_MAX_INPUTS:
             self._send(504, {"error": {"message": "mock gateway backend timeout"}})

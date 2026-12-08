@@ -678,7 +678,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
     text = "\n".join(s["run"] for _, s in own)
     assert "acceptance.sh deploy" not in text and "helm " not in text and "kubectl apply" not in text
     assert text.count("sh scripts/tools/run-task.sh airgap:pipeline") == 1
-    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 5
+    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 6
     order = []
     for i, step in own:
         order += re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", step["run"])
@@ -687,7 +687,8 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
         else:
             assert i > boundary and step["shell"] == GATED, step["name"]
     assert order == ["images", "site-env", "prepare", "admin", "run", "paced", "record", "off", "on",
-                     "record", "copy-out", "copy-later", "restore", "restored"]
+                     "record", "copy-out", "copy-later", "restore", "restored",
+                     "tools-prepare", "tools-env", "paced-tools"]
     pipeline = next(s for _, s in own if "airgap:pipeline" in s["run"])
     assert names.index(pipeline["name"]) > names.index(next(s["name"] for _, s in own if "operator prepare" in s["run"]))
     # The chart-objects lane's deploy never runs in the operator lane, nor does the --skip-load pipeline.
@@ -764,7 +765,8 @@ def test_answer_verdicts_carry_the_client_timings_and_never_text():
 def _mock(tag, env):
     import threading
     from http.server import ThreadingHTTPServer
-    keys = ("MOCK_PACED_MARKER", "MOCK_PACED_TTFT_MS", "MOCK_PACED_STREAM_MS")
+    keys = ("MOCK_PACED_MARKER", "MOCK_PACED_TTFT_MS", "MOCK_PACED_STREAM_MS", "MOCK_PACED_PLAN_MS",
+            "MOCK_PACED_FAULT_MARKER")
     saved = {k: os.environ.pop(k, None) for k in keys}
     os.environ.update(env)
     try:
@@ -1910,3 +1912,779 @@ def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_print
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ------------------------------------------------------------------ stream-first turns, paced
+probe = _load("stream_probe")
+PLANNER = {**PACED, "paced_plan_ms": 2000.0, "paced_fault_marker": "ZQFAILSEARCH"}
+LANE_QUESTION = "Explain the IEA500I operator message and compare it with LANEZOS.NOTES(OPSNOTE). ZQPACEDSTANDIN"
+TAGS = ("1a" * 32, "2b" * 32, "3c" * 32)
+
+
+def _mock_names(server) -> dict:
+    return server.RequestHandlerClass._chat_completions.__globals__
+
+
+def _stop(*servers) -> None:
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
+    """The stand-in knows a planning call by the first sentence of each planning prompt and a
+    search already made by the line the prompt lists it with; the probe knows the ledger by
+    its header; the lane's tool list, stop reasons and entry are the product's."""
+    import typing
+
+    from integrations.openwebui import docs_pipe
+
+    from mainframe_rag import config
+    from mainframe_rag.agent import answer_research, answer_tools
+
+    server, _url = _mock("words", {})
+    names = _mock_names(server)
+    _stop(server)
+    tool, research = names["_TOOL_PLAN_PROMPT_PREFIX"], names["_RESEARCH_PLAN_PROMPT_PREFIX"]
+    assert answer_tools.PLAN_SYSTEM_PROMPT.startswith(tool) and not answer_tools.PLAN_SYSTEM_PROMPT.startswith(research)
+    assert answer_research.PLAN_SYSTEM_PROMPT.startswith(research)
+    assert not answer_research.PLAN_SYSTEM_PROMPT.startswith(tool)
+    for made in (answer_tools.ManualsSearch(after=0, outcome="complete", hits=2, new_hits=1),
+                 answer_tools.ManualsSearch(after=1, outcome="unavailable")):
+        assert made.ledger_line().startswith(names["_PLAN_SEARCH_MADE"])
+    assert probe.LEDGER_HEADER == answer_tools.LEDGER_HEADER
+    assert checks.TOOL_RESEARCH_TOOLS == config.TOOL_RESEARCH_TOOL_NAMES
+    assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
+    entry = docs_pipe.TOOL_RESEARCH
+    assert (f"{client.DOCS_FUNCTION}.{entry.id}", entry.name) == client.TOOL_RESEARCH_MODEL
+    assert checks.TOOL_RESEARCH_MODEL == client.TOOL_RESEARCH_MODEL[0] not in checks.DOCS_MODELS
+    assert config.Settings.model_fields["tool_research_stage_budget_s"].default == checks.TOOL_STAGE_BUDGET_S
+
+
+def _plan_call(url, messages, stream):
+    took, data = _post(url, [{"role": m.role, "content": m.content} for m in messages], stream)
+    return _content(data, stream), took
+
+
+def _embed_status(url, text):
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url + "/v1/embeddings", data=json.dumps({"input": [text]}).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_writes_the_search_the_lane_fails(stream):
+    """The agent's own planning prompts for the lane's question. Marked: the stand-in waits its
+    planning time, not the answer's, and its reply is one the agent's strict parser accepts:
+    a manuals search first (a query the agent's screen lets through and that names no dataset),
+    done once the prompt lists a search; research mode: done. With the second marker in the
+    question the query holds the token the embedder refuses, which the question itself does
+    not. Unmarked, or with no marker set, a planning call gets the ordinary reply."""
+    import urllib.request
+
+    from mainframe_rag.agent import answer_research, answer_tools, live_state
+    from mainframe_rag.config import Settings
+
+    settings = Settings(_env_file=None)
+
+    paced, url = _mock(f"plan{stream}", {"MOCK_PACED_MARKER": "ZQPACEDSTANDIN", "MOCK_PACED_TTFT_MS": "60000",
+                                          "MOCK_PACED_STREAM_MS": "60000", "MOCK_PACED_PLAN_MS": "300",
+                                          "MOCK_PACED_FAULT_MARKER": "ZQFAILSEARCH"})
+    plain, plain_url = _mock(f"plan-off{stream}", {})
+    token = _mock_names(paced)["EMBED_FAULT_TOKEN"]
+    catalogue = checks.TOOL_RESEARCH_TOOLS
+
+    def tool_prompt(question, searches=()):
+        return answer_tools.build_plan_messages(searched=[question], catalogue=catalogue, observations=[],
+                                                hits=[], searches=searches)
+
+    def embed(text):
+        return _embed_status(url, text)
+
+    try:
+        assert live_state._docs_target(LANE_QUESTION) == ("LANEZOS.NOTES(OPSNOTE)", None)
+        reply, took = _plan_call(url, tool_prompt(LANE_QUESTION), stream)
+        action = answer_tools.parse_action(reply)
+        assert (action.kind, action.tool, set(action.args)) == ("tool", "manuals_search", {"query"})
+        assert 0.3 <= took < 5, took
+        query = action.args["query"]
+        searched = {answer_research.normalize_query(LANE_QUESTION)}
+        assert answer_research.screen_followup_query(query, searched, settings) is None
+        assert live_state._docs_target(query) == (None, None) and token not in query and embed(query) == 200
+        made = [answer_tools.ManualsSearch(after=1, outcome="complete", hits=3, new_hits=1)]
+        assert answer_tools.parse_action(_plan_call(url, tool_prompt(LANE_QUESTION, made), stream)[0]).kind == "done"
+
+        failing = f"{LANE_QUESTION} ZQFAILSEARCH"
+        for asked in (LANE_QUESTION, failing, "Explain the IEA500I operator message. ZQPACEDSTANDIN"):
+            assert answer_research.screen_query(asked) != "trap", "a trap question gets no planning call"
+        action = answer_tools.parse_action(_plan_call(url, tool_prompt(failing), stream)[0])
+        assert action.kind == "tool" and token in action.args["query"]
+        assert answer_research.screen_followup_query(action.args["query"], searched, settings) is None
+        assert embed(action.args["query"]) == 503 and embed(failing) == 200 and token not in failing
+
+        research = answer_research.build_plan_messages(query=LANE_QUESTION, anchor=None, prior_followups=[],
+                                                       hits=[], settings=settings)
+        reply, took = _plan_call(url, research, stream)
+        assert answer_research.parse_plan_reply(reply).kind == "done" and 0.3 <= took < 5
+
+        unmarked = tool_prompt("Explain the IEA500I operator message.")
+        ordinary, took = _plan_call(url, unmarked, stream)
+        assert took < 0.3 and answer_tools.parse_action(ordinary).kind == "malformed"
+        for prompt in (unmarked, tool_prompt(LANE_QUESTION), research):
+            assert _plan_call(plain_url, prompt, stream)[0] == ordinary  # every other lane: as before
+        assert embed(f"{query} {token}") == 503 and embed(f"{query} {token.lower()}") == 503
+        health = json.loads(urllib.request.urlopen(url + "/healthz", timeout=5).read())
+        assert (health["paced_plan_ms"], health["paced_fault_marker"]) == (300.0, "ZQFAILSEARCH")
+    finally:
+        _stop(paced, plain)
+
+
+@pytest.mark.parametrize("env", [
+    {"MOCK_PACED_PLAN_MS": "-1"}, {"MOCK_PACED_PLAN_MS": "nan"},
+    {"MOCK_PACED_FAULT_MARKER": "ZQFAILSEARCH"},  # no marker to pace by
+    {"MOCK_PACED_MARKER": "ZQPACEDSTANDIN", "MOCK_PACED_FAULT_MARKER": "short"},
+    {"MOCK_PACED_MARKER": "ZQPACEDSTANDIN", "MOCK_PACED_FAULT_MARKER": "ZQPACEDSTANDINX"},
+    {"MOCK_PACED_MARKER": "ZQPACEDSTANDIN", "MOCK_PACED_FAULT_MARKER": "ZQPACEDS"},
+])
+def test_slow_model_stand_in_refuses_a_bad_planning_setting(env):
+    with pytest.raises(ValueError, match="MOCK_PACED_"):
+        _mock("bad-plan", env)
+
+
+def test_paced_planner_needs_a_measurable_planning_call_the_fault_marker_and_room_for_the_stage():
+    assert checks.check_paced_planner(PLANNER, 270).ok
+    for bad, deadline in (({**PLANNER, "paced_plan_ms": 0.0}, 270), ({**PLANNER, "paced_plan_ms": 900.0}, 270),
+                          ({**PLANNER, "paced_plan_ms": 6000.0}, 299), ({**PLANNER, "paced_fault_marker": ""}, 270),
+                          (PLANNER, 263), (PLANNER, 0), (PACED, 270)):
+        assert not checks.check_paced_planner(bad, deadline).ok, (bad, deadline)
+
+
+def _frame(**fields) -> bytes:
+    return b"data: " + json.dumps(fields).encode()
+
+
+def _stated(step, kind, state) -> bytes:
+    return _frame(id="c1", object="chat.completion.chunk", created=1, model="m", choices=[],
+                  progress={"step": step, "kind": kind, "state": state})
+
+
+def _delta(text, **extra) -> bytes:
+    return _frame(choices=[{"index": 0, "delta": {"content": text} if text else {}, "finish_reason": None, **extra}])
+
+
+def test_probe_timeline_tells_the_ledger_from_the_first_model_token_and_keeps_no_text():
+    """Lines as a client reads them: the agent's ledger is content but not a model token, so the
+    comments after it still count as before the token; the timeline holds times, counts and
+    closed words only."""
+    lines = [
+        (0.1, _stated(1, "search", "started")), (0.4, _stated(1, "search", "done")),
+        (0.4, _stated(2, "answering", "started")),
+        (0.5, _delta("Live reads for this answer:\n1. z/OS read of ZQ1.SECRET.DATA: complete\n\n")),
+        (15.4, b": keepalive"), (30.4, b": keepalive"), (41.0, _delta("ZQANSWERCANARY one ")),
+        (43.0, _delta("two\n")), (43.1, _delta("\n\n**Citations:**\n- SA22-0000-00 ZQCITECANARY, p. 3")),
+        (43.2, _delta("", finish_reason="stop", citations=[{"n": 1}], hits=[{}, {}], request_id="ZQIDCANARY",
+                      observations=[{"target": "ZQ1.SECRET.DATA", "outcome": "complete", "bytes": 9}],
+                      tool_research={"stop_reason": "model_done", "steps": 2, "source_calls": 1, "searches": 1,
+                                     "note": "ZQNOTECANARY"})),
+        (43.2, b"data: [DONE]"),
+    ]
+    turn = probe.summarize(0.05, lines)
+    assert turn["ledger"] is True and (turn["first_content_s"], turn["first_token_s"]) == (0.5, 41.0)
+    assert (turn["keepalives_before_token"], turn["keepalives_after_token"]) == (2, 0)
+    assert turn["max_gap_to_token_s"] == 15.0 and turn["max_gap_s"] == 15.0 and turn["end_s"] == 43.2
+    assert turn["progress"] == [{"step": 1, "kind": "search", "state": "started", "at_s": 0.1},
+                                {"step": 1, "kind": "search", "state": "done", "at_s": 0.4},
+                                {"step": 2, "kind": "answering", "state": "started", "at_s": 0.4}]
+    assert (turn["cited_lines"], turn["citations"], turn["hits"], turn["finish"], turn["done_frame"]) == (
+        1, 1, 2, "stop", True)
+    assert turn["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 1, "searches": 1}
+    assert turn["observation_outcomes"] == ["complete"] and turn["observations"] == 1
+    kept = json.dumps(turn)
+    assert not re.search(r"ZQ|Live reads|SA22|IEA500I", kept), kept
+    # No ledger: the first content is the model's.
+    plain = probe.summarize(0.05, [w for w in lines if b"Live reads" not in w[1]])
+    assert plain["ledger"] is False and plain["first_token_s"] == 41.0
+    # What the contract does not allow is counted, never copied.
+    odd = probe.summarize(0.05, [
+        (0.1, _frame(choices=[], progress={"step": 1, "kind": "search", "state": "started", "query": "ZQX"})),
+        (0.2, _frame(choices=[], progress={"step": 1, "kind": "thinking", "state": "started"})),
+        (0.3, b": ZQCOMMENT"), (0.4, b"event: ZQEVENT"), (0.5, b"data: {not json"),
+        (0.6, _frame(error={"code": "upstream_error", "message": "retrieval failed"})),
+        (0.7, _delta("ZQLATE")), (0.8, b"data: [DONE]"), (0.9, _delta("ZQAFTER")),
+    ])
+    assert (odd["stray_frames"], odd["other_comments"], odd["other_lines"], odd["unparsed"]) == (2, 1, 1, 1)
+    assert (odd["error_frames"], odd["error_code"], odd["frames_after_error"], odd["after_done"]) == (
+        1, "upstream_error", 1, 1)
+    assert odd["error_message_sha256"] == checks._failure_sha256(checks.STREAM_FAILURE["message"])
+    assert "ZQ" not in json.dumps(odd)
+    secret = probe.summarize(0.05, [(0.1, _frame(error={"code": "ZQ1.SECRET.DATA", "message": 7}))])
+    assert secret["error_code"] is None and secret["error_message_sha256"] is None
+
+
+def _slow_agent(script):
+    """A local HTTP server that answers POST /v1/chat with SCRIPT: (seconds to wait, bytes)."""
+    import http.server
+    import threading
+
+    seen: list[tuple[dict, dict]] = []
+
+    class Agent(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            seen.append(({k.lower(): v for k, v in self.headers.items()}, body))
+            if self.path != "/v1/chat" or body.get("refuse"):
+                self.send_response(422)
+                self.send_header("content-length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for wait_s, data in script:
+                time.sleep(wait_s)
+                self.wfile.write(data)
+                self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Agent)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, seen
+
+
+def _run_probe(server, **extra):
+    args = json.dumps({"question": "ZQQUESTIONCANARY", "url": f"http://127.0.0.1:{server.server_port}", **extra})
+    proc = subprocess.run([sys.executable, "-I", "-", args], input=(DIR / "stream_probe.py").read_bytes(),
+                          capture_output=True, check=False, timeout=60)
+    out = proc.stdout.decode() + proc.stderr.decode()
+    assert proc.returncode == 0 and "ZQQUESTIONCANARY" not in out, out
+    (line,) = [x for x in proc.stdout.decode().splitlines() if x.startswith("STREAM_PROBE ")]
+    return json.loads(line.removeprefix("STREAM_PROBE ")), out
+
+
+def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tmp_path):
+    """Run as the lane runs it (the file on stdin, one JSON argument): headers at once, each
+    write timed as it arrives, the longest silence measured. A silence longer than the read
+    timeout ends the probe with that finding. Tool mode sends the Pipe's body key and its two
+    headers, the secret from the mounted file and never in argv or the output; the other modes
+    send neither header."""
+    stream = [(0.0, _stated(1, "search", "started") + b"\n\n"), (0.3, b": keepalive\n\n"), (0.3, b": keepalive\n\n"),
+              (0.5, _delta("ZQANSWERCANARY") + b"\n\n"),
+              (0.2, _delta("", finish_reason="stop", citations=[]) + b"\n\ndata: [DONE]\n\n")]
+    value = "Ab_-" * 9 + "z9"
+    (tmp_path / "pipe-secret").write_text(f"  {value}\n", encoding="ascii")
+    server, seen = _slow_agent(stream)
+    try:
+        turn, out = _run_probe(server, mode="tool", tag=TAGS[0], secret_file=str(tmp_path / "pipe-secret"))
+        headers, body = seen[-1]
+        assert (headers["x-zos-pipe-secret"], headers["x-zos-audit-tag"]) == (value, TAGS[0])
+        assert headers["accept"] == "text/event-stream"
+        assert body == {"messages": [{"role": "user", "content": "ZQQUESTIONCANARY"}], "stream": True,
+                        "tool_research": True}
+        assert value not in out and "ZQANSWERCANARY" not in out and "127.0.0.1" not in out
+        assert turn["status"] == 200 and "error" not in turn and turn["headers_s"] < 0.25
+        assert 1.0 <= turn["first_token_s"] <= 1.6 and 0.45 <= turn["max_gap_to_token_s"] <= 0.9, turn
+        assert turn["keepalives_before_token"] == 2 and turn["done_frame"] is True and turn["finish"] == "stop"
+        assert turn["progress"][0]["kind"] == "search" and turn["progress"][0]["at_s"] < 0.25
+
+        turn, _out = _run_probe(server, mode="research")
+        headers, body = seen[-1]
+        assert body["research_mode"] is True and "tool_research" not in body
+        assert not any(name.startswith("x-zos") for name in headers)
+        turn, _out = _run_probe(server, mode="ordinary")
+        headers, body = seen[-1]
+        assert set(body) == {"messages", "stream"} and not any(name.startswith("x-zos") for name in headers)
+
+        before = len(seen)
+        for extra in ({"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "absent")}, {"mode": "other"}):
+            turn, _out = _run_probe(server, **extra)
+            assert turn["status"] is None and "error" in turn and len(seen) == before, turn
+        turn, _out = _run_probe(server, mode="ordinary", read_timeout_s=0.25)
+        assert turn["error"] == "silence" and turn["max_gap_to_token_s"] >= 0.25 and turn["done_frame"] is False
+        assert not checks.check_stream_silence("t", turn, 0.2).ok
+    finally:
+        _stop(server)
+
+
+def _turn(**over):
+    """The timeline of the lane's tool-research turn at the lane's settings, as the probe
+    gives it: steps over 6 s, the ledger, comments through a 150 s wait, a 90 s answer."""
+    progress = [{"step": n, "kind": kind, "state": state, "at_s": at} for n, kind, state, at in (
+        (1, "search", "started", 0.05), (1, "search", "done", 0.9), (2, "read", "started", 0.9),
+        (2, "read", "done", 1.2), (3, "planning", "started", 1.2), (3, "planning", "done", 3.3),
+        (4, "search", "started", 3.3), (4, "search", "done", 3.9), (5, "planning", "started", 3.9),
+        (5, "planning", "done", 6.0), (6, "answering", "started", 6.0))]
+    base = {"mode": "tool", "status": 200, "headers_s": 0.04, "writes": 80, "max_gap_s": 15.1,
+            "max_gap_to_token_s": 15.1, "keepalives_before_token": 10, "keepalives_after_token": 0,
+            "other_comments": 0, "other_lines": 0, "unparsed": 0, "stray_frames": 0, "ledger": True,
+            "first_content_s": 6.1, "first_token_s": 156.4, "last_content_s": 246.6, "end_s": 246.7,
+            "finish": "stop", "done_frame": True, "after_done": 0, "error_frames": 0, "error_code": None,
+            "error_message_sha256": None, "frames_after_error": 0, "content_chars": 520, "cited_lines": 1,
+            "citations": 1, "hits": 4, "observations": 1, "observation_outcomes": ["complete"],
+            "tool_research": {"stop_reason": "model_done", "steps": 2, "source_calls": 1, "searches": 1},
+            "progress": progress}
+    return {**base, **over}
+
+
+def _restated(*changes, drop=()):
+    progress = [dict(p) for i, p in enumerate(_turn()["progress"]) if i not in drop]
+    for index, key, value in changes:
+        progress[index][key] = value
+    return progress
+
+
+@pytest.mark.parametrize("bad", [{"status": 502}, {"status": None}, {"headers_s": 2.5}, {"headers_s": None}])
+def test_a_stream_must_start_at_once(bad):
+    assert checks.check_stream_start("agent-tool", _turn()).ok
+    verdict = checks.check_stream_start("agent-tool", _turn(**bad))
+    assert not verdict.ok and verdict.name == "paced-agent-tool-start"
+
+
+@pytest.mark.parametrize("bad", [
+    {"max_gap_to_token_s": 20.5}, {"max_gap_to_token_s": 151.7}, {"max_gap_to_token_s": None},
+    {"first_token_s": 20.0}, {"first_token_s": None}, {"keepalives_before_token": 8},
+    {"keepalives_after_token": 1}, {"other_comments": 1}, {"error": "silence"},
+])
+def test_a_paced_stream_is_never_silent_past_the_keepalive_before_its_first_model_token(bad):
+    """150 s of model silence: a write at least every 15 s plus slack, at least nine comments,
+    none after the first model token, and a first token that really waited."""
+    good = checks.check_stream_silence("agent-tool", _turn(), 150.0)
+    assert good.ok and good.detail["bound_s"] == 20.0 and good.detail["max_gap_to_token_s"] == 15.1
+    assert not checks.check_stream_silence("agent-tool", _turn(**bad), 150.0).ok
+    assert not checks.check_stream_silence("agent-tool", _turn(), 0.0).ok
+    # After the first model token the answer's own writes are the traffic: a pause there is not a finding.
+    assert checks.check_stream_silence("agent-tool", _turn(max_gap_s=40.0), 150.0).ok
+
+
+@pytest.mark.parametrize("progress", [
+    [], _restated(drop=(1,)), _restated(drop=(10,)), _restated((1, "step", 2)), _restated((1, "kind", "read")),
+    _restated((3, "state", "started")), _restated((2, "kind", "planning"), (3, "kind", "planning")),
+    _restated((0, "at_s", 2.4)), _restated((5, "at_s", 1.3)), _restated((9, "at_s", 3.9)),
+    _restated((10, "at_s", 160.0)), _restated((4, "at_s", 0.5)), "unreadable", [1, 2],
+    [*_restated(), {"step": 6, "kind": "answering", "state": "done", "at_s": 246.0}],
+])
+def test_each_step_is_stated_started_then_done_in_order_and_as_it_happens(progress):
+    """The lane's turn: search, read, planning, search, planning, answering. Not passed: no
+    frame, a missing done or the answer step missing, a wrong number or kind, a step started
+    twice, other steps than the turn's, a first frame after the headers bound, planning frames
+    closer than a planning call, a frame after the first token or out of time order, or an
+    answering done frame."""
+    good = checks.check_stream_steps("agent-tool", _turn(), checks.TOOL_TURN_STEPS, 2.0)
+    assert good.ok and good.detail["steps"] == list(checks.TOOL_TURN_STEPS) and good.detail["planning_s"] == [2.1, 2.1]
+    verdict = checks.check_stream_steps("agent-tool", _turn(progress=progress), checks.TOOL_TURN_STEPS, 2.0)
+    assert not verdict.ok and verdict.detail["problems"], progress
+
+
+def test_steps_stated_by_a_switch_may_be_absent_but_never_malformed_and_no_stray_frame_passes():
+    ordinary = _turn(progress=[], ledger=False)
+    assert checks.check_stream_steps("agent-ordinary", ordinary, None).ok
+    stated = [p for p in _turn()["progress"] if p["step"] == 1] + [
+        {"step": 2, "kind": "answering", "state": "started", "at_s": 1.0}]
+    assert checks.check_stream_steps("agent-research", _turn(progress=stated), None).ok
+    assert not checks.check_stream_steps("agent-research", _turn(progress=stated[:1]), None).ok
+    for key in ("stray_frames", "unparsed", "other_lines"):
+        assert not checks.check_stream_steps("agent-ordinary", {**ordinary, key: 1}, None).ok, key
+        assert not checks.check_stream_steps("agent-tool", _turn(**{key: 1}), checks.TOOL_TURN_STEPS, 2.0).ok, key
+
+
+@pytest.mark.parametrize("bad", [
+    {"done_frame": False}, {"after_done": 1}, {"finish": None}, {"finish": "length"}, {"error_frames": 1},
+    {"content_chars": 0}, {"cited_lines": 0}, {"citations": 0}, {"last_content_s": 200.0},
+    {"first_token_s": None}, {"ledger": False},
+])
+def test_a_paced_answer_arrives_complete_with_its_final_frame_and_done(bad):
+    good = checks.check_stream_answer("agent-tool", _turn(), 90.0, "tool")
+    assert good.ok and good.detail["end_s"] == 246.7 and "progress" not in good.detail
+    assert not checks.check_stream_answer("agent-tool", _turn(**bad), 90.0, "tool").ok
+    assert not checks.check_stream_answer("agent-tool", _turn(), 0.0, "tool").ok
+
+
+def test_only_a_tool_research_answer_carries_the_ledger_and_its_calls():
+    plain = {k: v for k, v in _turn(ledger=False, progress=[]).items()
+             if k not in ("tool_research", "observations", "observation_outcomes")}
+    assert checks.check_stream_answer("agent-ordinary", plain, 90.0, "ordinary").ok
+    assert not checks.check_stream_answer("agent-research", plain, 90.0, "research").ok
+    assert checks.check_stream_answer("agent-research", {**plain, "research_searches": 1}, 90.0, "research").ok
+    for extra in ({"ledger": True}, {"tool_research": {}}, {"observations": 0}):
+        assert not checks.check_stream_answer("agent-ordinary", {**plain, **extra}, 90.0, "ordinary").ok, extra
+    assert not checks.check_stream_answer("agent-tool", _turn(), 90.0, "other").ok
+
+
+@pytest.mark.parametrize("bad", [
+    {"tool_research": None}, {"observation_outcomes": []}, {"observation_outcomes": ["unavailable"]},
+    {"observation_outcomes": ["complete", "complete"]},
+    {"tool_research": {"stop_reason": "model_done", "steps": 1, "source_calls": 1, "searches": 0}},
+    {"tool_research": {"stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}},
+    {"tool_research": {"stop_reason": "stage_budget", "steps": 2, "source_calls": 1, "searches": 1}},
+    {"tool_research": {"stop_reason": "plan_timeout", "steps": 1, "source_calls": 1, "searches": 0}},
+    {"tool_research": {"stop_reason": "malformed_reply", "steps": 1, "source_calls": 1, "searches": 0}},
+])
+def test_the_lane_turn_makes_one_complete_read_and_one_search_inside_its_budget(bad):
+    """A planning call paced like the answer ends the stage by its timeout, and one answered
+    with ordinary text by its parser: neither is the lane's turn."""
+    assert checks.check_stream_calls("agent-tool", _turn()).ok
+    ends_on_no_new_hits = {"stop_reason": "no_new_hits", "steps": 1, "source_calls": 1, "searches": 1}
+    assert checks.check_stream_calls("agent-tool", _turn(tool_research=ends_on_no_new_hits)).ok
+    # The steps expected of a turn follow the stop reason its final frame states.
+    assert checks.tool_turn_steps(_turn()) == checks.TOOL_TURN_STEPS == checks.TOOL_STEPS_BY_STOP["model_done"]
+    short = checks.tool_turn_steps(_turn(tool_research=ends_on_no_new_hits))
+    assert short == ("search", "read", "planning", "search", "answering")
+    for stated in (None, {}, {"stop_reason": "stage_budget"}, {"stop_reason": ["model_done"]}):
+        assert checks.tool_turn_steps(_turn(tool_research=stated)) == checks.TOOL_TURN_STEPS, stated
+    assert checks.PLANNING_CALLS == 2 and checks.TOOL_STOP_REASONS == ("model_done", "no_new_hits")
+    assert not checks.check_stream_calls("agent-tool", _turn(**bad)).ok
+
+
+def _statuses(kinds=checks.TOOL_TURN_STEPS, closing="Sources: 1"):
+    return [*checks.pipe_step_texts(kinds), closing]
+
+
+def _saved(**over):
+    return {"path": "ui-task", "completion_status": 200, **GOOD_ANSWER, "headers_s": 0.1, "max_gap_s": 0.1,
+            "end_s": 0.1, "saved_content_s": 9.2, "done_s": 249.0, **over}
+
+
+def test_open_webui_shows_each_step_of_the_tool_turn_as_it_happens_then_the_whole_answer():
+    """The saved message's statuses at each poll: every step's text in order, all on show
+    long before the first model token, one closing status; the answer complete after the
+    paced time. Not passed: a text missing, out of order or repeated, the steps shown only
+    with the answer, the failure label, no closing status, an answer that came too soon or
+    without sources. The verdict never holds a status text."""
+    full = _statuses()
+    polls = [(3.1, full[:3]), (6.2, full[:9]), (9.3, full[:11]), (249.0, full)]
+    args = ((checks.TOOL_TURN_STEPS,), 150.0, 90.0)
+    good = checks.check_owui_steps(_saved(), polls, *args)
+    assert good.ok and good.detail["steps_shown_s"] == 9.3 and good.detail["statuses"] == 12
+    # The lane's other turn (a search that found nothing new ends the stage): its statuses
+    # pass only when the lane offers that turn, whichever it offers first, and never a mix.
+    either = tuple(checks.TOOL_STEPS_BY_STOP.values())
+    short = _statuses(checks.TOOL_STEPS_BY_STOP["no_new_hits"])
+    short_polls = [(3.1, short[:3]), (9.3, short[:9]), (249.0, short)]
+    assert len(short) == 10 and short[8].startswith("Step 5: Writing")
+    assert not checks.check_owui_steps(_saved(), short_polls, *args).ok
+    for offered in (either, either[::-1]):
+        fits = checks.check_owui_steps(_saved(), short_polls, offered, 150.0, 90.0)
+        assert fits.ok and fits.detail["statuses"] == fits.detail["expected_statuses"] == 10
+        assert checks.check_owui_steps(_saved(), polls, offered, 150.0, 90.0).ok
+        mixed = [(9.3, short[:9]), (249.0, [*short[:8], full[8], "Sources: 1"])]
+        assert not checks.check_owui_steps(_saved(), mixed, offered, 150.0, 90.0).ok
+    assert "Step" not in json.dumps(good.detail) and "Sources" not in json.dumps(good.detail)
+    assert full[0] == "Step 1: Searching the documentation\N{HORIZONTAL ELLIPSIS}" and full[10].startswith("Step 6: Writing")
+    late = [(3.1, []), (160.0, full[:11]), (249.0, full)]
+    for bad_polls in (late, [(249.0, full)], [], None, polls[:3],
+                      [(9.3, full[:11]), (249.0, [*full[:11], checks.PIPE_FAILED])],
+                      [(9.3, full[:11]), (249.0, full[:11])],
+                      [(9.3, full[:11]), (249.0, [*full[:4], *full[5:]])],
+                      [(9.3, full[:11]), (249.0, [full[1], full[0], *full[2:]])],
+                      [(9.3, full[:11]), (249.0, [full[0], *full])]):
+        assert not checks.check_owui_steps(_saved(), bad_polls, *args).ok, bad_polls
+    for over in ({"done_s": 200.0}, {"done": False}, {"source_chips": 0}, {"completion_status": 500}, {"done_s": None},
+                 {"headers_s": 2.5}, {"headers_s": None}):
+        assert not checks.check_owui_steps(_saved(**over), polls, *args).ok, over
+
+
+def test_open_webui_shows_the_fixed_text_and_request_failed_for_the_failed_search():
+    import hashlib
+
+    fixed = hashlib.sha256(checks.PIPE_FAILURE_TEXT.encode()).hexdigest()
+    shown = [*checks.pipe_step_texts(checks.TOOL_FAILED_STEPS), "Request failed"]
+    assert len(shown) == 8 and shown[-2] == "Step 4: Searching the documentation\N{HORIZONTAL ELLIPSIS}"
+    saved = _saved(source_chips=0, source_documents=0, done_s=6.0)
+    good = checks.check_owui_failed(saved, [(3.0, shown[:5]), (6.0, shown)], fixed)
+    assert good.ok and good.detail["fixed_text"] is True and "Step" not in json.dumps(good.detail)
+    other = hashlib.sha256(b"qdrant said no").hexdigest()
+    for polls, digest, result in (
+            ([(6.0, shown)], other, saved), ([(6.0, shown)], None, saved), ([(6.0, shown[:-1])], fixed, saved),
+            ([(6.0, [*shown[:-1], "Sources: 1"])], fixed, saved), ([(6.0, [*shown, "Request failed"])], fixed, saved),
+            ([(6.0, [*shown[:-1], "Step 4: Searched the documentation", "Request failed"])], fixed, saved),
+            ([(6.0, _statuses())], fixed, saved), ([(6.0, shown)], fixed, {**saved, "done": False}),
+            ([(6.0, shown)], fixed, {**saved, "source_chips": 1})):
+        assert not checks.check_owui_failed(result, polls, digest).ok
+
+
+def _deployment(container, **env):
+    return {"spec": {"template": {"spec": {"containers": [
+        {"name": "other", "env": [{"name": "TOOL_RESEARCH_ENABLED", "value": "true"}]},
+        {"name": container, "env": [{"name": k, "value": v} for k, v in env.items()]}]}}}}
+
+
+def _catalogue(tools=2, listed=2, **extra):
+    return "\n".join(["not json", json.dumps({"request_id": "lifespan", "action": "tool_research_catalogue",
+                                             "tools": 0, "listed": listed}),
+                      json.dumps({"request_id": "lifespan", "action": "tool_research_catalogue", "tools": tools,
+                                  "listed": listed, **extra}),
+                      json.dumps({"request_id": "r1", "action": "chat"})])
+
+
+def test_tool_research_is_on_when_both_sides_carry_the_switch_and_every_replica_offers_both_tools():
+    """docs/deploy.md's checks after turning it on. The last start-up line of a pod counts; a
+    replica that offers nothing, read the bridge with an error or logged no line fails it, as
+    does one tool, a missing switch on either side or an entry the docs user cannot see."""
+    agent = _deployment("agent", TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read,manuals_search")
+    owui = _deployment("openwebui", RAG_TOOL_RESEARCH="true")
+    lines = [checks.catalogue_line(_catalogue())] * 3
+    models = [*checks.DOCS_MODELS, checks.TOOL_RESEARCH_MODEL]
+    assert lines[0] == {"request_id": "lifespan", "action": "tool_research_catalogue", "tools": 2, "listed": 2}
+    good = checks.check_tool_research_on(agent, owui, lines, models)
+    assert good.ok and good.detail["replicas"] == 3
+    assert checks.catalogue_line("no such line") is None
+    for replica in (None, checks.catalogue_line(_catalogue(tools=0)), checks.catalogue_line(_catalogue(tools=1, listed=1)),
+                    checks.catalogue_line(_catalogue(error="ConnectError"))):
+        assert not checks.check_tool_research_on(agent, owui, [*lines[:2], replica], models).ok, replica
+    assert not checks.check_tool_research_on(agent, owui, [], models).ok
+    assert not checks.check_tool_research_on(agent, owui, lines, checks.DOCS_MODELS).ok
+    assert not checks.check_tool_research_on(agent, _deployment("openwebui"), lines, models).ok
+    assert not checks.check_tool_research_on(agent, _deployment("proxy", RAG_TOOL_RESEARCH="true"), lines, models).ok
+    for env in ({"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read"},
+                {"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, {}):
+        assert not checks.check_tool_research_on(_deployment("agent", **env), owui, lines, models).ok, env
+
+
+def _search_audit(tag, degraded=None, **over):
+    return json.dumps({"request_id": "r", "action": "live_fetch", "route": "live", "tools": ["manuals_search"],
+                       "targets": [], "bytes": 0, "degraded": degraded, "audit_tag": tag, "step": 1,
+                       "source": "manuals", **over})
+
+
+def test_each_tool_turn_made_its_model_written_search_once_and_nothing_was_sent_twice():
+    """One complete search under the direct probe's tag, one failed under the failed probe's,
+    and one of each under the one other tag (the Open WebUI user's). A read's audit line is
+    not a search. Not passed: a search repeated after its failure, a turn that made none, a
+    third tag, or the Open WebUI turns missing."""
+    good, failed, user = TAGS
+    read = _search_audit(user, tools=["dataset_read"], targets=["LANEZOS.NOTES(OPSNOTE)"], bytes=140, source="zos")
+    lines = [_search_audit(good), _search_audit(failed, "upstream_error"), read, "not json",
+             _search_audit(user, "upstream_error"), _search_audit(user)]
+    verdict = checks.check_search_audit("\n".join(lines), good, failed)
+    assert verdict.ok and verdict.detail["tags"] == 3 and user not in json.dumps(verdict.detail)
+    for bad in ([*lines, _search_audit(user, "upstream_error")], [*lines, _search_audit(failed, "upstream_error")],
+                [*lines, _search_audit(good)], lines[1:], [lines[0], *lines[2:]], lines[:4], lines[:5],
+                [*lines, _search_audit("4d" * 32)], [_search_audit(good, "timeout"), *lines[1:]]):
+        assert not checks.check_search_audit("\n".join(bad), good, failed).ok, bad
+
+
+def test_access_grants_the_tool_research_entry_to_the_docs_groups(monkeypatch, capsys):
+    calls = []
+
+    class FakeSession:
+        def __init__(self, _state):
+            pass
+
+        def login(self, _user):
+            return {"signed_in": True}
+
+        def group_ids(self):
+            return {g: f"gid-{g}" for g in client.DOCS_GROUPS}
+
+        def api(self, user, method, path, body=None):
+            calls.append((user, method, path, body))
+            return 200, {}
+
+    monkeypatch.setattr(client, "Session", FakeSession)
+    client.cmd_access_tools("unused-state")
+    grants = [{"principal_type": "group", "principal_id": f"gid-{g}", "permission": "read"} for g in client.DOCS_GROUPS]
+    model, name = client.TOOL_RESEARCH_MODEL
+    assert calls == [(client.ADMIN, "POST", "/api/v1/models/model/access/update",
+                      {"id": model, "name": name, "access_grants": grants})]
+    assert json.loads(capsys.readouterr().out)["tool_research_access_update"] == 200
+
+
+def test_client_hands_the_saved_statuses_to_the_caller_and_keeps_them_out_of_its_result(tmp_path, monkeypatch):
+    """A watched saved turn: the statuses seen at each poll and the hash of the saved text go
+    to the caller's dict; the returned record stays counts and times."""
+    import hashlib
+
+    history = [{"description": "Step 1: ZQSTATUSCANARY", "done": False}, "odd", {"description": "Request failed", "done": True}]
+    replies = iter([{"statusHistory": history[:1]}, {"statusHistory": history, "content": " ZQTEXTCANARY\n", "done": True}])
+    session = client.Session.__new__(client.Session)
+    message_id: list[str] = []
+
+    def api(user, method, path, body=None, timeout=60):
+        if method == "POST":
+            message_id.append(body["chat"]["history"]["currentId"])
+            return 200, {"id": "chat-1", "chat": {"models": ["m"]}}
+        return 200, {"chat": {"history": {"messages": {message_id[0]: next(replies)}}, "models": ["m"]}}
+
+    monkeypatch.setattr(session, "api", api, raising=False)
+    monkeypatch.setattr(session, "_post_timed", lambda *a, **k: (200, {"headers_s": 0.1, "max_gap_s": 0.1}), raising=False)
+    monkeypatch.setattr(client.time, "sleep", lambda _s: None)
+    watch: dict = {}
+    result = session.chat("docs-user", client.TOOL_RESEARCH_MODEL[0], "ZQQUESTION", session_id="s1", watch=watch)
+    assert [texts for _at, texts in watch["polls"]] == [["Step 1: ZQSTATUSCANARY"], ["Step 1: ZQSTATUSCANARY", "Request failed"]]
+    assert watch["content_sha256"] == hashlib.sha256(b"ZQTEXTCANARY").hexdigest()
+    assert result["status_events"] == 3 and result["done"] is True and "ZQ" not in json.dumps(result)
+
+
+def _model_config():
+    spec = importlib.util.spec_from_file_location("b3_model_config_tools", ROOT / "scripts" / "airgap" / "model_config.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_tools_env_is_the_site_configuration_for_tool_research_the_product_validators_accept(tmp_path):
+    """The lines the lane appends to airgap.env, read as common.sh reads the file (sourced by
+    sh), on top of the lane's Open WebUI lines: z/OS reads against the lane's stand-ins and
+    tool research with both tools, accepted by the operator scripts' own validators at the
+    chart's request deadline. Every key is a documented operator key."""
+    site, tools = _acceptance(tmp_path, "operator", "site-env"), _acceptance(tmp_path, "operator", "tools-env")
+    assert site.returncode == 0 and tools.returncode == 0, site.stderr + tools.stderr
+    keys = [line.split("=", 1)[0] for line in tools.stdout.splitlines()]
+    env_file = tmp_path / "airgap.env"
+    env_file.write_text(site.stdout + tools.stdout)
+    read = _shell(f'. "{env_file}"; ' + "; ".join(f'printf "%s\\n" "${k}"' for k in keys), tmp_path)
+    assert read.returncode == 0, read.stderr
+    values = {**dict(line.split("=", 1) for line in site.stdout.splitlines()),
+              **dict(zip(keys, read.stdout.splitlines(), strict=True))}
+    acceptance_py = (DIR / "acceptance.py").read_text()
+    assert f'ZOS_TARGET = "{values["ZOS_READ_DATASET_ALLOWLIST"]}"' in acceptance_py
+    assert values["TOOL_RESEARCH_TOOLS"] == ",".join(checks.TOOL_RESEARCH_TOOLS)
+    assert (values["ZOS_READ_ENABLED"], values["TOOL_RESEARCH_ENABLED"], values["RESEARCH_MODE_ENABLED"]) == ("true",) * 3
+    roles = set(values["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(",")) | set(values["OPENWEBUI_OIDC_ADMIN_ROLES"].split(","))
+    assert set(values["ZOS_READ_APPROVED_ROLES"].split(",")) == roles
+    assert "REQUEST_DEADLINE_S" not in values and "ZOS_READ_DRY_RUN" not in values
+    # The Secrets the keys name are the ones tools-prepare creates, each its own.
+    script = (DIR / "acceptance.sh").read_text()
+    prepare = script[script.index("operator_tools_prepare() {"):]
+    prepare = prepare[:prepare.index("\n}\n")]
+    secrets_named = [values[k] for k in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET",
+                                         "ZOS_READ_AUDIT_SECRET")]
+    assert len(set(secrets_named)) == 4
+    assert all(f"create secret generic {name} " in prepare for name in secrets_named)
+    model_config = _model_config()
+    model_config.validate_operator_booleans(values)
+    assert model_config.openwebui_config(values)["enabled"] is True
+    zos = model_config.zos_read_config(values)
+    research = model_config.tool_research_config(values)
+    assert zos is not None and research is not None
+    assert "LANEZOS.NOTES(OPSNOTE)" in json.dumps(zos) and "manuals_search" in json.dumps(research)
+    for broken in ({"ZOS_READ_ENABLED": "false"}, {"TOOL_RESEARCH_TOOLS": "dataset_read,other"}):
+        with pytest.raises(ValueError):
+            model_config.tool_research_config({**values, **broken})
+    example = (ROOT / "airgap.env.example").read_text()
+    assert all(f"# {key}=" in example for key in keys), "every key is a documented operator key"
+
+
+def test_operator_tool_research_prepares_before_the_deploy_and_mocks_the_deployed_bridge_after(tmp_path):
+    """tools-prepare: the four operator Secrets from mode-600 files, then the stand-ins (the
+    client pod mounts the Pipe's Secret), the client Ready. paced-tools, after the operator's
+    deploy: the deployed bridge Ready, the lane's mock patch (the chart's container plus only
+    the mock args and the fixture volume), the bridge Ready again, the agent restarted and
+    Ready, the Route admitted, the entry granted, then the phase."""
+    image = "kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567"
+    script = f"""set -eu
+HERE={DIR}; STATE={tmp_path}/state; APP_NS=rag-kind-x; PY={sys.executable}; PYH=pyh
+say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
+. "$HERE/lib.sh"
+eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^operator_tools_prepare() {{/,/^}}$/p; /^operator_paced_tools() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
+require_workspace() {{ :; }}
+k() {{
+    echo "$*" >> "$STATE/k.log"
+    case "$*" in
+        *'containers[0].image'*) echo {image} ;;
+        *' patch '*) for a in "$@"; do last=$a; done; cp "$last" "$STATE/patched.json" ;;
+        *'apply -f -'*) cat >> "$STATE/applied-secrets.yaml" ;;
+    esac
+    return 0
+}}
+kind_net() {{ echo "172.18.0.1 172.18.0.2"; }}
+pyh() {{ echo "PYH $*" >> "$STATE/k.log"; }}
+admit_route() {{ echo admit_route >> "$STATE/k.log"; }}
+start_forwards() {{ echo start_forwards >> "$STATE/k.log"; }}
+phase() {{ echo "PHASE $1" >> "$STATE/k.log"; }}
+operator_tools_prepare
+echo DEPLOY >> "$STATE/k.log"
+operator_paced_tools
+"""
+    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    state = tmp_path / "state"
+    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
+        value = (state / "zos" / name).read_text()
+        assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value) and value not in proc.stdout + proc.stderr, name
+        assert (state / "zos" / name).stat().st_mode & 0o077 == 0
+    calls = (state / "k.log").read_text().splitlines()
+    ns = "-n rag-kind-x "
+    expected = [
+        f"{ns}get deploy rag-agent -o jsonpath={{.spec.template.spec.containers[0].image}}",
+        *(f"{ns}create secret generic {name} " for name in ("rag-mcp-ftp", "rag-zos-bridge", "rag-zos-audit", "rag-zos-pipe")),
+        f"apply -f {state}/render/zos.yaml",
+        f"{ns}wait --for=condition=Ready pod/zos-read-client",
+        "DEPLOY",
+        f"{ns}rollout status deploy/rag-mcp-ftp",
+        f"{ns}patch deploy/rag-mcp-ftp --type strategic --patch-file {state}/render/zos-mock-patch.json",
+        f"{ns}rollout status deploy/rag-mcp-ftp",
+        f"{ns}rollout restart deploy/rag-agent",
+        f"{ns}rollout status deploy/rag-agent",
+        f"{ns}rollout status deploy/rag-openwebui",
+        f"{ns}wait --for=condition=Ready pod/zos-read-client",
+        "admit_route", "start_forwards", f"PYH access-tools {state}", "PHASE paced-tools",
+    ]
+    made = [c for c in calls if c != "apply -f -"]
+    assert len(made) == len(expected) and all(c.startswith(e) for c, e in zip(made, expected, strict=True)), made
+    patch = json.loads((state / "patched.json").read_text())["spec"]["template"]["spec"]
+    live = _bridge()
+    pod = live["spec"]["template"]["spec"]
+    (container,) = patch["containers"]
+    assert set(container) == {"name", "args", "volumeMounts"} and container["name"] == "bridge"
+    pod["containers"][0]["args"] = container["args"]
+    pod["containers"][0]["volumeMounts"] += container["volumeMounts"]
+    pod["volumes"] += patch["volumes"]
+    assert checks.check_zos_bridge_mock(live, _bridge(), True).ok
+    fixtures = json.loads(re.search(r"^ZOS_FIXTURES='(.*)'$", (DIR / "acceptance.sh").read_text(), re.MULTILINE).group(1))
+    assert patch["volumes"][0]["configMap"]["items"] == [{"key": k, "path": p} for k, p in fixtures.items()]
+    rendered = (state / "render" / "zos.yaml").read_text()
+    assert "@" not in "".join(line for line in rendered.splitlines() if not line.lstrip().startswith("#"))
+    text = (DIR / "kind-zos.yaml").read_text()
+    body = (DIR / "acceptance.sh").read_text()
+    body = body[body.index("operator_tools_prepare() {"):]
+    body = body[:body.index("\n}\n")]
+    used = {p for line in text.splitlines() if not line.lstrip().startswith("#") for p in re.findall(r"@[A-Z_]+@", line)}
+    assert sorted(used) == sorted(set(re.findall(r's#(@[A-Z_]+@)#', body)))
+
+
+def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keeps_its_evidence():
+    """The new turns run last in the operator lane, behind the gate, so every earlier step
+    keeps the deployment it had: the lane's keys are appended (nothing is edited, the request
+    deadline stays the chart's), the operator's own deploy runs once more, and the job's
+    timeout is what it was. The stand-in's planning settings fit the chart's deadline."""
+    job = _kind_job()
+    steps = job["steps"]
+    last = [s for s in steps if s.get("if") == OPERATOR_IF][-1]
+    assert last["name"] == "Open WebUI tool research under a slow model (operator lane, paced stand-in)"
+    assert last["shell"] == GATED and job["timeout-minutes"] == 60
+    run = last["run"]
+    order = [run.index(part) for part in ("$OWUI tools-prepare", '$OWUI tools-env >> "$ENV_FILE"',
+                                          "sh scripts/tools/run-task.sh airgap:validate", "Tool research:",
+                                          "sh scripts/tools/run-task.sh airgap:deploy", "$OWUI paced-tools")]
+    assert order == sorted(order) and run.count("airgap:deploy)") == 1 and run.count("airgap:validate)") == 1
+    # The summary line the lane reads in the validate log is the operator scripts' own.
+    stated = re.search(r"grep -qE '([^']+)' \"\$OWUI_STATE/logs/validate-tools\.log\"", run).group(1)
+    summary = "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search; the docs Pipe"
+    validate_sh = (ROOT / "scripts" / "airgap" / "validate.sh").read_text()
+    common_sh = (ROOT / "scripts" / "airgap" / "common.sh").read_text()
+    assert 'echo "    Tool research:     $(describe_tool_research)"' in validate_sh
+    assert 'printf \'%s\' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; the docs Pipe' in common_sh
+    assert re.search(stated, summary) and not re.search(stated, summary.replace(",manuals_search", ""))
+    assert "REQUEST_DEADLINE_S" not in run and "sed -i" not in run and "EMBED_MODE" not in run
+    mock = next(s for s in steps if s.get("name", "").startswith("Deploy mock vLLM"))
+    env = dict(re.findall(r'\{name: (MOCK_PACED_\w+), value: "([^"]*)"\}', mock["run"]))
+    assert env["MOCK_PACED_FAULT_MARKER"] == "${{ matrix.lane == 'openwebui-operator' && 'ZQFAILSEARCH' || '' }}"
+    deadline = yaml.safe_load((ROOT / "charts" / "mainframe-rag" / "values.yaml").read_text())["requestDeadlineSeconds"]
+    state = {"paced_marker": "ZQPACEDSTANDIN", "paced_fault_marker": "ZQFAILSEARCH",
+             **{f"paced_{key}_ms": float(env[f"MOCK_PACED_{key.upper()}_MS"]) for key in ("ttft", "stream", "plan")}}
+    assert checks.check_paced_config(state, deadline).ok and checks.check_paced_planner(state, deadline).ok
+    assert state == PLANNER
+    evidence = next(s for s in steps if s.get("name", "").startswith("Open WebUI acceptance evidence"))
+    for kept in ("logs/paced-tools.json", "logs/deploy-tools.log", "logs/validate-tools.log"):
+        assert kept in evidence["run"], kept
