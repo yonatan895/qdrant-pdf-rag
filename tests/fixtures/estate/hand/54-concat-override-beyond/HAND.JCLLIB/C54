@@ -1,0 +1,5 @@
+//C54      JOB (HAND),CLASS=A
+//HRN1     EXEC HPRC54
+//PA.HLBS  DD
+//         DD
+//         DD DSN=HAND.C54.JOB.THREE,DISP=SHR

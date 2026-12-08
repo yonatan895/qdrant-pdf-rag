@@ -1,0 +1,99 @@
+{
+ "title": "Inside apostrophes a string of more than 8 name characters after an ampersand is not a symbol: no symbol_use row for it, and the 8-character and shorter symbols still count",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (coding symbols in apostrophes)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C22)",
+    "HRN1",
+    0,
+    "HPGM22"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C22)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C22.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C22",
+    "C22"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C22",
+    "HLQ",
+    "SET",
+    "HAND"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C22",
+    "LVLEIGHT",
+    "SET",
+    "PRD"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.JCLLIB",
+    "C22",
+    "HLQ"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C22",
+    "LVLEIGHT"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C22)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C22.A",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C22",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C22",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C22",
+     2
+    ]
+   ]
+  }
+ ]
+}

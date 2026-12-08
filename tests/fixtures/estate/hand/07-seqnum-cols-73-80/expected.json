@@ -1,0 +1,135 @@
+{
+ "title": "Nothing in columns 73-80 belongs to a field: sequence numbers and operand-looking text there are dropped, also when the operands end in column 71",
+ "reference": "Chapter 3 (Format of statements), JCL statement fields (location of fields on statements)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    0,
+    "HPGM07"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C07.LONG.NAME",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C07.B",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    "INC",
+    0,
+    "HAND.C07.C",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C07",
+    "C07"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C07.LONG.NAME",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C07",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C07",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C07.B",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C07",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C07",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C07)",
+    "HRN1",
+    "INC",
+    0,
+    "HAND.C07.C",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C07",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C07",
+     6
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,97 @@
+{
+ "title": "The same INCLUDE group name in two libraries: the first library of the JCLLIB walk that holds it supplies the group",
+ "reference": "Chapter 19 (INCLUDE statement), Considerations for using INCLUDE groups; Chapter 20 (JCLLIB statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C85)",
+    "HRN1",
+    0,
+    "HPGM27"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C85)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C85.ALT",
+    "SHR",
+    "include"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [
+   [
+    "HAND.JCLLIB(C85)",
+    "HRN1",
+    "HINC85",
+    "HAND.ALT.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C85",
+    "C85"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C85)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C85.ALT",
+    "SHR",
+    "include"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.ALT.PROCLIB",
+     "HINC85",
+     1
+    ],
+    [
+     "disp",
+     "HAND.ALT.PROCLIB",
+     "HINC85",
+     1
+    ],
+    [
+     "include",
+     "HAND.JCLLIB",
+     "C85",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C85)",
+    "HRN1",
+    "HINC85",
+    "HAND.ALT.PROCLIB",
+    "jcllib"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C85",
+     4
+    ]
+   ]
+  }
+ ]
+}

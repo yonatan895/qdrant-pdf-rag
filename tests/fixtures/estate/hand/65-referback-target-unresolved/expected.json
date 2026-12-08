@@ -1,0 +1,89 @@
+{
+ "title": "A backward reference whose target DD is itself unresolved carries the target's reason (here an undefined symbol), not a made-up name",
+ "reference": "Chapter 4 (Syntax of parameters), Backward references; Chapter 12 (DD statement), DSNAME parameter (data set name copied from earlier DD statement)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C65)",
+    "HRN1",
+    0,
+    "HPGM89"
+   ],
+   [
+    "HAND.JCLLIB(C65)",
+    "HRN2",
+    1,
+    "HPGM90"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C65)",
+    "HRN1",
+    "INU",
+    0,
+    "UNRESOLVED:symbol_undefined:NOVAL",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C65)",
+    "HRN1",
+    "INV",
+    0,
+    "UNRESOLVED:symbol_undefined:NOVAL",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C65)",
+    "HRN2",
+    "INW",
+    0,
+    "UNRESOLVED:symbol_undefined:NOVAL",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C65",
+    "C65"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C65)",
+    "HRN1",
+    "INU",
+    0,
+    "UNRESOLVED:symbol_undefined:NOVAL",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C65",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C65",
+     3
+    ]
+   ]
+  }
+ ]
+}

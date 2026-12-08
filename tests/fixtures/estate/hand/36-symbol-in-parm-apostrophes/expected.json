@@ -1,0 +1,72 @@
+{
+ "title": "In a PARM in apostrophes a defined symbol is a symbol use, while two ampersands are a literal ampersand and name no symbol",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (coding symbols in apostrophes); Chapter 16 (EXEC statement), PARM parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C36)",
+    "HRN1",
+    0,
+    "HPGM46"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C36)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C36.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C36",
+    "C36"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C36",
+    "HLQ",
+    "SET",
+    "HAND"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.JCLLIB",
+    "C36",
+    "HLQ"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C36)",
+    "HRN1",
+    0,
+    "HPGM46"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C36",
+     3
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,5 @@
+//C25      JOB (HAND),CLASS=A
+//         SET HLQ=HAND
+//         SET FULL=&HLQ..C25.BASE
+//HRN1     EXEC PGM=HPGM27
+//DA       DD DSN=&FULL..DATA,DISP=SHR

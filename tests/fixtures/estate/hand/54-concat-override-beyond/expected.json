@@ -1,0 +1,150 @@
+{
+ "title": "Reference is silent on an overriding unnamed DD beyond the number of data sets the procedure concatenates: it is reported not parsed and the procedure concatenation stays as coded",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (rules for modifying DD statements in concatenated data sets)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    0,
+    "HPGM73"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C54)",
+    "HRN1",
+    "HPRC54",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C54.PROC.ONE",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C54.PROC.TWO",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C54",
+    "C54"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    0,
+    "HPGM73"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC54",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C54",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C54.PROC.ONE",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC54",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC54",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C54",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C54)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C54.PROC.TWO",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC54",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC54",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C54",
+     2
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [
+  [
+   "HAND.JCLLIB",
+   "C54",
+   5
+  ]
+ ]
+}

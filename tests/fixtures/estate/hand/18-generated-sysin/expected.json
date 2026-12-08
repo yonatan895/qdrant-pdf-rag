@@ -1,0 +1,61 @@
+{
+ "title": "Data records with no DD statement before them get a generated SYSIN DD *: one instream row for SYSIN, no rows from the JCL-looking data, and the next // record ends the data",
+ "reference": "Chapter 12 (DD statement), * Parameter (omitted data delimiters); Chapter 12 (DD statement), DATA parameter (omitted data delimiters)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C18)",
+    "HRN1",
+    0,
+    "HPGM18"
+   ],
+   [
+    "HAND.JCLLIB(C18)",
+    "HRN2",
+    1,
+    "HPGM19"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C18)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C18.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C18)",
+    "HRN2",
+    "INB",
+    0,
+    "HAND.C18.B",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C18)",
+    "HRN1",
+    "SYSIN",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C18",
+    "C18"
+   ]
+  ],
+  "symbol_def": []
+ },
+ "evidence": []
+}

@@ -1,0 +1,273 @@
+{
+ "title": "Inside a procedure the value on the calling EXEC wins, then the PROC statement default, then an earlier SET of the job (the PROC default beats the SET); after the call the SET values are back",
+ "reference": "Chapter 5 (Procedures and symbols), Using symbols in nested procedures (rules 2 to 4 and the summary table); Chapter 27 (SET statement), Overrides; Chapter 27 (SET statement), Examples of the SET statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    0,
+    "HPGM36"
+   ],
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN2",
+    1,
+    "HPGM37"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN1",
+    "HPRC31",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    "DA",
+    0,
+    "HAND.C31.EXECA",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    "DB",
+    0,
+    "HAND.C31.PROCB",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    "DC",
+    0,
+    "HAND.C31.HSTC",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN2",
+    "DZ",
+    0,
+    "HAND.C31.HSTA.HSTB",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C31)",
+    "HRN1",
+    "QA",
+    "EXECA"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C31",
+    "C31"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    "DA",
+    0,
+    "HAND.C31.EXECA",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC31",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC31",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C31",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C31",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    "DB",
+    0,
+    "HAND.C31.PROCB",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC31",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC31",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC31",
+     1
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C31",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    "DC",
+    0,
+    "HAND.C31.HSTC",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC31",
+     5
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC31",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C31",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C31",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C31)",
+    "HRN2",
+    "DZ",
+    0,
+    "HAND.C31.HSTA.HSTB",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C31",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C31",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C31",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C31)",
+    "HRN1.PA",
+    0,
+    "HPGM36"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC31",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C31",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C31)",
+    "HRN1",
+    "QA",
+    "EXECA"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C31",
+     3
+    ]
+   ]
+  }
+ ]
+}

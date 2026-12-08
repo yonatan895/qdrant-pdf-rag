@@ -1,0 +1,151 @@
+{
+ "title": "Overriding DDs reach only the procedure that the EXEC calls, not a procedure nested in it: a DD in the job that names a step of the inner procedure names a step the called procedure does not have (orphan) and leaves the inner DD as coded",
+ "reference": "Chapter 5 (Procedures and symbols), Nested procedures (modifying nested procedures)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C58)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM78"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C58)",
+    "HRN1",
+    "HPRC58",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C58)",
+    "HRN1.OA",
+    "HPRC59",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C58)",
+    "HRN1.OA.IA",
+    "INA",
+    0,
+    "HAND.C58.INNER.A",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [
+   [
+    "HAND.JCLLIB(C58)",
+    "HRN1",
+    "IA.INA"
+   ]
+  ],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C58",
+    "C58"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C58)",
+    "HRN1.OA.IA",
+    "INA",
+    0,
+    "HAND.C58.INNER.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC59",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC59",
+     3
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC58",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C58",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C58)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM78"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC59",
+     2
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC58",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C58",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C58)",
+    "HRN1.OA",
+    "HPRC59",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC58",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C58",
+     2
+    ]
+   ]
+  }
+ ]
+}

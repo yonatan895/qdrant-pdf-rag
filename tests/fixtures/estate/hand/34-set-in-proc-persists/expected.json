@@ -1,0 +1,237 @@
+{
+ "title": "A SET inside a procedure, for a symbol that neither the calling EXEC nor the PROC statement assigns, stays in effect for the caller's statements after the procedure",
+ "reference": "Chapter 5 (Procedures and symbols), Using symbols in nested procedures (rule 4); Chapter 27 (SET statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PA",
+    0,
+    "HPGM41"
+   ],
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PB",
+    1,
+    "HPGM42"
+   ],
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN2",
+    2,
+    "HPGM43"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN1",
+    "HPRC36",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PA",
+    "DP",
+    0,
+    "HAND.C34.P.JOBV",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PB",
+    "DQ",
+    0,
+    "HAND.C34.Q.PROCV",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C34)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C34.PROCV",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C34",
+    "C34"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PA",
+    "DP",
+    0,
+    "HAND.C34.P.JOBV",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC36",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC36",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C34",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C34",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PB",
+    "DQ",
+    0,
+    "HAND.C34.Q.PROCV",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC36",
+     6
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC36",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC36",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C34",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C34)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C34.PROCV",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C34",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C34",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC36",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C34",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PA",
+    0,
+    "HPGM41"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC36",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C34",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C34)",
+    "HRN1.PB",
+    1,
+    "HPGM42"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC36",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C34",
+     3
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+//C99      JOB (HAND),CLASS=A
+//         SET HLQ=HAND.C99
+//         SET SRC=&HLQ..SOURCE
+//HRN1     EXEC HPRC99,INLIB=&SRC
+//PA.HLBS  DD
+//         DD DSN=&HLQ..JOB.TWO,DISP=OLD

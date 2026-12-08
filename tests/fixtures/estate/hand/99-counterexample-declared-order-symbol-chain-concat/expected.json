@@ -1,0 +1,321 @@
+{
+ "title": "One job, four rules together: default_order picks the library (no JCLLIB), a symbol passed on EXEC was SET from another symbol, the second data set of a concatenation is overridden after a blank first DD, and a procedure DD named with a symbol nobody sets is unresolved",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (defining and nullifying JCL symbols; using symbols before fixed code); Chapter 27 (SET statement), Description; Chapter 5 (Procedures and symbols), Modifying procedures (rules for modifying DD statements in concatenated data sets)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    0,
+    "HPGM75"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C99)",
+    "HRN1",
+    "HPRC99",
+    "HAND.ALT.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C99.SOURCE",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C99.JOB.TWO",
+    "OLD",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    "HWRK",
+    0,
+    "UNRESOLVED:symbol_undefined:NOBODY",
+    "NEW",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C99)",
+    "HRN1",
+    "INLIB",
+    "HAND.C99.SOURCE"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C99",
+    "C99"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C99",
+    "HLQ",
+    "SET",
+    "HAND.C99"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C99",
+    "SRC",
+    "SET",
+    "&HLQ..SOURCE"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C99",
+    "INLIB",
+    "EXEC",
+    "&SRC"
+   ],
+   [
+    "HAND.ALT.PROCLIB",
+    "HPRC99",
+    "INLIB",
+    "PROC",
+    "HAND.C99.DFLT"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.JCLLIB",
+    "C99",
+    "HLQ"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C99",
+    "SRC"
+   ],
+   [
+    "HAND.ALT.PROCLIB",
+    "HPRC99",
+    "INLIB"
+   ],
+   [
+    "HAND.ALT.PROCLIB",
+    "HPRC99",
+    "NOBODY"
+   ]
+  ],
+  "jcllib": []
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C99)",
+    "HRN1",
+    "HPRC99",
+    "HAND.ALT.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    0,
+    "HPGM75"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.ALT.PROCLIB",
+     "HPRC99",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C99)",
+    "HRN1",
+    "INLIB",
+    "HAND.C99.SOURCE"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C99",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C99",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C99.SOURCE",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.ALT.PROCLIB",
+     "HPRC99",
+     3
+    ],
+    [
+     "disp",
+     "HAND.ALT.PROCLIB",
+     "HPRC99",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C99",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C99",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C99.JOB.TWO",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C99",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C99",
+     6
+    ],
+    [
+     "overrides",
+     "HAND.ALT.PROCLIB",
+     "HPRC99",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C99",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C99)",
+    "HRN1.PA",
+    "HWRK",
+    0,
+    "UNRESOLVED:symbol_undefined:NOBODY",
+    "NEW",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.ALT.PROCLIB",
+     "HPRC99",
+     5
+    ],
+    [
+     "disp",
+     "HAND.ALT.PROCLIB",
+     "HPRC99",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C99",
+     4
+    ]
+   ]
+  }
+ ]
+}

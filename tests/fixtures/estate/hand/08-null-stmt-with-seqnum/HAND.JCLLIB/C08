@@ -1,0 +1,6 @@
+//C08      JOB (HAND),CLASS=A
+//HRN1     EXEC PGM=HPGM08
+//INA      DD DSN=HAND.C08.A,DISP=SHR
+//                                                                      00000400
+//HRN2     EXEC PGM=HPGM97
+//INB      DD DSN=HAND.C08.IGNORED,DISP=OLD

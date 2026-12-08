@@ -1,0 +1,96 @@
+{
+ "title": "cond_ctx lists the enclosing IF and ELSE clauses outermost first; a step in an ELSE clause carries ELSE with the expression of its IF; a step outside every construct has a row only when it codes COND",
+ "reference": "Chapter 18 (IF/THEN/ELSE/ENDIF statement construct), Description (THEN and ELSE clauses; relationship to other parameters); Chapter 16 (EXEC statement), COND parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN1",
+    0,
+    "HPGM53"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN2",
+    1,
+    "HPGM54"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN3",
+    2,
+    "HPGM55"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN4",
+    3,
+    "HPGM56"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN5",
+    4,
+    "HPGM57"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN6",
+    5,
+    "HPGM58"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN7",
+    6,
+    "HPGM59"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C94",
+    "C94"
+   ]
+  ],
+  "cond_ctx": [
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN2",
+    "",
+    "IF HRN1.RC = 0"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN3",
+    "",
+    "IF HRN1.RC = 0 / IF HRN2.RC > 4"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN4",
+    "EVEN",
+    "IF HRN1.RC = 0 / ELSE HRN2.RC > 4"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN5",
+    "",
+    "ELSE HRN1.RC = 0"
+   ],
+   [
+    "HAND.JCLLIB(C94)",
+    "HRN6",
+    "(0,NE)",
+    ""
+   ]
+  ]
+ },
+ "evidence": []
+}

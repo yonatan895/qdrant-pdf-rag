@@ -1,0 +1,79 @@
+{
+ "title": "With no JCLLIB the declared default order decides which of two libraries supplies the procedure (rule declared_order), whatever order the manifest lists the libraries in",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 20 (JCLLIB statement), Examples of the JCLLIB statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C70)",
+    "HRN1.PA",
+    0,
+    "HPGM04"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C70)",
+    "HRN1",
+    "HPRC70",
+    "HAND.ALT.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C70",
+    "C70"
+   ]
+  ],
+  "jcllib": []
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C70)",
+    "HRN1.PA",
+    0,
+    "HPGM04"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.ALT.PROCLIB",
+     "HPRC70",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C70",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C70)",
+    "HRN1",
+    "HPRC70",
+    "HAND.ALT.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C70",
+     2
+    ]
+   ]
+  }
+ ]
+}

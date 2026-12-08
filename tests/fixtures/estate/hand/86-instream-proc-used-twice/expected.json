@@ -1,0 +1,247 @@
+{
+ "title": "An in-stream procedure called twice gives two expansions with their own symbol values (EXEC value, then PROC default); only the two calling EXECs are job-level steps",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (in-stream procedures); Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (using multiple symbols; examples of defining and coding symbols in JCL)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN1.PA",
+    0,
+    "HPGM31"
+   ],
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN2.PA",
+    1,
+    "HPGM31"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN1",
+    "HPRC89",
+    "*INSTREAM",
+    "instream"
+   ],
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN2",
+    "HPRC89",
+    "*INSTREAM",
+    "instream"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C88.ONE",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN2.PA",
+    "INA",
+    0,
+    "HAND.C88.DFLT",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C88)",
+    "HRN1",
+    "LVL",
+    "ONE"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C88",
+    "C88"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C88)",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC89"
+   ],
+   [
+    "HAND.JCLLIB(C88)",
+    1,
+    "HRN2",
+    "PROC",
+    "HPRC89"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C88",
+    "LVL",
+    "PROC",
+    "DFLT"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C88",
+    "LVL",
+    "EXEC",
+    "ONE"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C88)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C88.ONE",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C88",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C88",
+     6
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C88",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C88)",
+    "HRN2.PA",
+    "INA",
+    0,
+    "HAND.C88.DFLT",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C88",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C88",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C88",
+     7
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C88)",
+    "HRN2.PA",
+    1,
+    "HPGM31"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C88",
+     7
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C88)",
+    "HRN1.PA",
+    0,
+    "HPGM31"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C88",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C88)",
+    "HRN1",
+    "LVL",
+    "ONE"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88",
+     6
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,254 @@
+{
+ "title": "A procstepname.ddname the procedure step does not have is added to that step; each added DD lands in the step it names",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (adding an OUTPUT JCL or DD statement); Chapter 12 (DD statement), Description (name field when adding a DD statement to a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PA",
+    0,
+    "HPGM63"
+   ],
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PB",
+    1,
+    "HPGM64"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1",
+    "HPRC47",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C47.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PA",
+    "EXTRA",
+    0,
+    "HAND.C47.JOB.EXTRA",
+    "SHR",
+    "added"
+   ],
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PB",
+    "HOUB",
+    0,
+    "HAND.C47.PROC.OUT",
+    "NEW",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PB",
+    "EXTRA",
+    0,
+    "HAND.C47.JOB.EXTRA2",
+    "OLD",
+    "added"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C47",
+    "C47"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PA",
+    "EXTRA",
+    0,
+    "HAND.C47.JOB.EXTRA",
+    "SHR",
+    "added"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C47",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C47",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C47",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PB",
+    "EXTRA",
+    0,
+    "HAND.C47.JOB.EXTRA2",
+    "OLD",
+    "added"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C47",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C47",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C47",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PA",
+    0,
+    "HPGM63"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC47",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C47",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PB",
+    1,
+    "HPGM64"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC47",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C47",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C47.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC47",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC47",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C47",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C47)",
+    "HRN1.PB",
+    "HOUB",
+    0,
+    "HAND.C47.PROC.OUT",
+    "NEW",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC47",
+     5
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC47",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C47",
+     2
+    ]
+   ]
+  }
+ ]
+}

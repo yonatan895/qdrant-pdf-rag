@@ -1,0 +1,66 @@
+{
+ "title": "A second JOB statement starts a second job without a null statement: the member gives two job_card rows and the multi-job flag, and no derived rows",
+ "reference": "Chapter 21 (JOB statement), Description; Chapter 21 (JOB statement), Location in the JCL",
+ "rows": {
+  "program_run": [],
+  "proc_use": [],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C96",
+    "HJOB96A"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C96",
+    "HJOB96B"
+   ]
+  ],
+  "multi_job_member": [
+   [
+    "HAND.JCLLIB",
+    "C96"
+   ]
+  ],
+  "job_step": []
+ },
+ "evidence": [
+  {
+   "type": "job_card",
+   "row": [
+    "HAND.JCLLIB",
+    "C96",
+    "HJOB96A"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C96",
+     1
+    ]
+   ]
+  },
+  {
+   "type": "job_card",
+   "row": [
+    "HAND.JCLLIB",
+    "C96",
+    "HJOB96B"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C96",
+     4
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,169 @@
+{
+ "title": "OUTPUT, EXPORT, COMMAND, a JCL command statement and a CNTL/ENDCNTL group with its control statement give no rows whatever DSN= or PGM= text they hold; a qualified OUTPUT statement after a procedure call is not a DD override",
+ "reference": "Chapter 23 (OUTPUT JCL statement), Description; Chapter 17 (EXPORT statement), Description; Chapter 9 (COMMAND statement), Description; Chapter 8 (JCL command statement), Description; Chapter 11 (CNTL statement), Description; Chapter 15 (ENDCNTL statement), Description; Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C98)",
+    "HRN1",
+    0,
+    "HPGM73"
+   ],
+   [
+    "HAND.JCLLIB(C98)",
+    "HRN2.PA",
+    1,
+    "HPGM74"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C98)",
+    "HRN2",
+    "HPRC98",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C98)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C98.PRD",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C98)",
+    "HRN1",
+    "HRP",
+    "sysout"
+   ],
+   [
+    "HAND.JCLLIB(C98)",
+    "HRN2.PA",
+    "HRP",
+    "sysout"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C98",
+    "C98"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C98",
+    "LVL",
+    "SET",
+    "PRD"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C98)",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM73"
+   ],
+   [
+    "HAND.JCLLIB(C98)",
+    1,
+    "HRN2",
+    "PROC",
+    "HPRC98"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C98)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C98.PRD",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C98",
+     11
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C98",
+     11
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C98",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C98)",
+    "HRN2.PA",
+    1,
+    "HPGM74"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC98",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C98",
+     13
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C98)",
+    "HRN2.PA",
+    "HRP",
+    "sysout"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC98",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C98",
+     13
+    ]
+   ]
+  }
+ ]
+}

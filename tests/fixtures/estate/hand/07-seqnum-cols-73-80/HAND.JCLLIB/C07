@@ -1,0 +1,6 @@
+//C07      JOB (HAND),CLASS=A                                           00000100
+//HRN1     EXEC PGM=HPGM07                                              00000200
+//INA           DD DSN=HAND.C07.LONG.NAME,UNIT=SYSDA,SPACE=(TRK,(1,1)), 00000300
+//             DISP=OLD                                                 00000400
+//INB      DD DSN=HAND.C07.B,DISP=SHR                                   DISP=OLD
+//INC                                        DD DSN=HAND.C07.C,DISP=OLD ,DISP=MO

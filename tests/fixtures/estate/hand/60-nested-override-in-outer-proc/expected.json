@@ -1,0 +1,198 @@
+{
+ "title": "The outer procedure may override and add DDs for the steps of the procedure it calls: the override coded in the outer procedure reaches the inner step",
+ "reference": "Chapter 5 (Procedures and symbols), Nested procedures (modifying nested procedures)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM80"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C60)",
+    "HRN1",
+    "HPRC62",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA",
+    "HPRC63",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA.IA",
+    "INA",
+    0,
+    "HAND.C60.OUTER.OVR",
+    "SHR",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA.IA",
+    "ADDED",
+    0,
+    "HAND.C60.OUTER.ADD",
+    "OLD",
+    "added"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C60",
+    "C60"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA.IA",
+    "INA",
+    0,
+    "HAND.C60.OUTER.OVR",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC62",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC63",
+     3
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC63",
+     3
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC62",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C60",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM80"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC63",
+     2
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC62",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C60",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA",
+    "HPRC63",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC62",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C60",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C60)",
+    "HRN1.OA.IA",
+    "ADDED",
+    0,
+    "HAND.C60.OUTER.ADD",
+    "OLD",
+    "added"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC62",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC62",
+     4
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC62",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C60",
+     2
+    ]
+   ]
+  }
+ ]
+}

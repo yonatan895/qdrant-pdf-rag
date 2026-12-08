@@ -1,0 +1,108 @@
+{
+ "title": "JCLLIB ORDER continued after a comma, with comments: each library keeps its position and its evidence is the record that holds its name",
+ "reference": "Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 3 (Format of statements), Continuing JCL statements",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C79)",
+    "HRN1.PA",
+    0,
+    "HPGM18"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C79)",
+    "HRN1",
+    "HPRC80",
+    "HAND.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C79",
+    "C79"
+   ]
+  ],
+  "jcllib": [
+   [
+    "HAND.JCLLIB",
+    "C79",
+    0,
+    "HAND.ALT.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C79",
+    1,
+    "HAND.PROCLIB"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "jcllib",
+   "row": [
+    "HAND.JCLLIB",
+    "C79",
+    0,
+    "HAND.ALT.PROCLIB"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C79",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "jcllib",
+   "row": [
+    "HAND.JCLLIB",
+    "C79",
+    1,
+    "HAND.PROCLIB"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C79",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C79)",
+    "HRN1.PA",
+    0,
+    "HPGM18"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC80",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C79",
+     4
+    ]
+   ]
+  }
+ ]
+}

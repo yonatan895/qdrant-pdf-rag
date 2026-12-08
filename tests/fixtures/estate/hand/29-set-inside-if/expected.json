@@ -1,0 +1,212 @@
+{
+ "title": "SET is not conditional: inside THEN and ELSE clauses each SET takes effect in record order, so steps after the construct see the last SET coded",
+ "reference": "Chapter 27 (SET statement), Considerations for using the SET statement; Chapter 18 (IF/THEN/ELSE/ENDIF statement construct), THEN and ELSE clauses",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN1",
+    0,
+    "HPGM31"
+   ],
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN2",
+    1,
+    "HPGM32"
+   ],
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN3",
+    2,
+    "HPGM33"
+   ],
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN4",
+    3,
+    "HPGM34"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN1",
+    "D0",
+    0,
+    "HAND.C29.BASE",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C29.THENV",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN3",
+    "DB",
+    0,
+    "HAND.C29.ELSEV",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C29)",
+    "HRN4",
+    "DC",
+    0,
+    "HAND.C29.ELSEV",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C29",
+    "C29"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C29)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C29.THENV",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C29",
+     8
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C29",
+     8
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C29",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C29)",
+    "HRN4",
+    "DC",
+    0,
+    "HAND.C29.ELSEV",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C29",
+     15
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C29",
+     15
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C29",
+     10
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C29)",
+    "HRN1",
+    "D0",
+    0,
+    "HAND.C29.BASE",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C29",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C29",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C29",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C29)",
+    "HRN3",
+    "DB",
+    0,
+    "HAND.C29.ELSEV",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C29",
+     12
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C29",
+     12
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C29",
+     10
+    ]
+   ]
+  }
+ ]
+}

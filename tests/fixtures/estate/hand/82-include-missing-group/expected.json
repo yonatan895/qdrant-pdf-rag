@@ -1,0 +1,110 @@
+{
+ "title": "An INCLUDE group that no exported library of the walk holds is unresolved as not in the snapshot; a group that exists behind a JCLLIB library that was not exported is unresolved at that library; neither inserts anything and the step keeps its own DDs",
+ "reference": "Chapter 19 (INCLUDE statement), Description (parameter field); Chapter 19 (INCLUDE statement), Considerations for using INCLUDE groups; Chapter 20 (JCLLIB statement), Description (parameter field)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C84)",
+    "HRN1",
+    0,
+    "HPGM25"
+   ],
+   [
+    "HAND.JCLLIB(C84B)",
+    "HRN1",
+    0,
+    "HPGM26"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C84)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C84.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C84B)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C84.B",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [
+   [
+    "HAND.JCLLIB(C84)",
+    "HRN1",
+    "HINC84",
+    "UNRESOLVED:include_not_in_snapshot",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C84B)",
+    "HRN1",
+    "HINC84X",
+    "UNRESOLVED:search_library_not_in_snapshot:HAND.GONE.PROCLIB",
+    ""
+   ]
+  ],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C84",
+    "C84"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C84B",
+    "C84B"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C84)",
+    "HRN1",
+    "HINC84",
+    "UNRESOLVED:include_not_in_snapshot",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C84",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C84B)",
+    "HRN1",
+    "HINC84X",
+    "UNRESOLVED:search_library_not_in_snapshot:HAND.GONE.PROCLIB",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C84B",
+     4
+    ]
+   ]
+  }
+ ]
+}

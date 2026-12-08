@@ -1,0 +1,5 @@
+//HPRC56   PROC
+//PA       EXEC PGM=HPGM75
+//HRP      DD SYSOUT=A
+//NUL      DD DUMMY
+//HLG      DD SYSOUT=*

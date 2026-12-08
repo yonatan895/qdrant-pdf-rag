@@ -1,0 +1,149 @@
+{
+ "title": "A DD with a blank operand field stays blank when columns 73-80 hold operand-looking text: the blank overriding DD still leaves the first data set unchanged",
+ "reference": "Chapter 3 (Format of statements), JCL statement fields (location of fields on statements); Chapter 5 (Procedures and symbols), Modifying procedures (rules for modifying DD statements in concatenated data sets)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C53)",
+    "HRN1.PA",
+    0,
+    "HPGM72"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C53)",
+    "HRN1",
+    "HPRC53",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C53)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C53.PROC.ONE",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C53)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C53.JOB.TWO",
+    "SHR",
+    "override"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C53",
+    "C53"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C53)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C53.JOB.TWO",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C53",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC53",
+     4
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC53",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C53",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C53)",
+    "HRN1.PA",
+    0,
+    "HPGM72"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC53",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C53",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C53)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C53.PROC.ONE",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC53",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC53",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C53",
+     2
+    ]
+   ]
+  }
+ ]
+}

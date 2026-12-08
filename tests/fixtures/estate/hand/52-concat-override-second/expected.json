@@ -1,0 +1,149 @@
+{
+ "title": "To change only the second data set of a concatenation the first overriding DD has a blank operand field (leaves the first unchanged) and the unnamed DD after it changes the second",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (rules for modifying DD statements in concatenated data sets); Chapter 12 (DD statement), Description (parameter field)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C52)",
+    "HRN1.PA",
+    0,
+    "HPGM71"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C52)",
+    "HRN1",
+    "HPRC52",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C52)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C52.PROC.ONE",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C52)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C52.JOB.TWO",
+    "OLD",
+    "override"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C52",
+    "C52"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C52)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C52.JOB.TWO",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C52",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C52",
+     4
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC52",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C52",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C52)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C52.PROC.ONE",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC52",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC52",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C52",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C52)",
+    "HRN1.PA",
+    0,
+    "HPGM71"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC52",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C52",
+     2
+    ]
+   ]
+  }
+ ]
+}

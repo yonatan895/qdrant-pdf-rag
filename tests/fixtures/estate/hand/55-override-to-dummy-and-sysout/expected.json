@@ -1,0 +1,115 @@
+{
+ "title": "An override that codes DUMMY turns a data set DD into a dummy; one that codes SYSOUT turns it into a sysout DD (DISP is dropped as mutually exclusive): neither leaves a dd row",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements) (additional rules for modifying DD parameters); Chapter 12 (DD statement), DUMMY parameter; Chapter 12 (DD statement), SYSOUT parameter (relationship to other parameters)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C55)",
+    "HRN1.PA",
+    0,
+    "HPGM74"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C55)",
+    "HRN1",
+    "HPRC55",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C55)",
+    "HRN1.PA",
+    "INC",
+    0,
+    "HAND.C55.PROC.C",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C55)",
+    "HRN1.PA",
+    "INA",
+    "dummy"
+   ],
+   [
+    "HAND.JCLLIB(C55)",
+    "HRN1.PA",
+    "HOUB",
+    "sysout"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C55",
+    "C55"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C55)",
+    "HRN1.PA",
+    "INC",
+    0,
+    "HAND.C55.PROC.C",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC55",
+     5
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC55",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C55",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C55)",
+    "HRN1.PA",
+    0,
+    "HPGM74"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC55",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C55",
+     2
+    ]
+   ]
+  }
+ ]
+}

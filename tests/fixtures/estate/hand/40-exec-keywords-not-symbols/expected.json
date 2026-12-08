@@ -1,0 +1,177 @@
+{
+ "title": "EXEC keyword parameters on a procedure call, with or without .procstepname, are never symbol assignments: only the one real symbol gives a symbol_def and a proc_override row",
+ "reference": "Chapter 16 (EXEC statement), Description (parameter field: keyword parameters; keyword parameters on an EXEC statement that calls a procedure); Chapter 5 (Procedures and symbols), Modifying procedures (modifying EXEC statement parameters)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C40)",
+    "HRN1.PA",
+    0,
+    "HPGM50"
+   ],
+   [
+    "HAND.JCLLIB(C40)",
+    "HRN1.PB",
+    1,
+    "HPGM51"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C40)",
+    "HRN1",
+    "HPRC40",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C40)",
+    "HRN1.PA",
+    "DA",
+    0,
+    "HAND.C40.REAL",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C40)",
+    "HRN1",
+    "LVL",
+    "REAL"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C40",
+    "C40"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C40",
+    "LVL",
+    "EXEC",
+    "REAL"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC40",
+    "LVL",
+    "PROC",
+    "DFLT"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C40)",
+    "HRN1",
+    "LVL",
+    "REAL"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C40",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C40)",
+    "HRN1.PA",
+    "DA",
+    0,
+    "HAND.C40.REAL",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC40",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC40",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C40",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C40",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C40)",
+    "HRN1.PA",
+    0,
+    "HPGM50"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC40",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C40",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C40)",
+    "HRN1.PB",
+    1,
+    "HPGM51"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC40",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C40",
+     2
+    ]
+   ]
+  }
+ ]
+}

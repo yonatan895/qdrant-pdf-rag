@@ -1,0 +1,4 @@
+//C53      JOB (HAND),CLASS=A                                           00000100
+//HRN1     EXEC HPRC53                                                  00000200
+//PA.HLBS  DD                                                           DSN=H.NO
+//         DD DSN=HAND.C53.JOB.TWO                                      DISP=OLD

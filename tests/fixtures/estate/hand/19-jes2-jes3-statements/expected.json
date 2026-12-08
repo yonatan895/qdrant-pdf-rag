@@ -1,0 +1,46 @@
+{
+ "title": "JES2 /*NAME records and JES3 //*NAME records between JCL statements give no rows, whatever their operands look like",
+ "reference": "Chapter 3 (Format of statements), JES2 control statement fields; Chapter 3 (Format of statements), JES3 control statement fields; Chapter 30 (JES2 control statements), Description; Chapter 31 (JES3 control statements), Description",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C19)",
+    "HRN1",
+    0,
+    "HPGM19"
+   ],
+   [
+    "HAND.JCLLIB(C19)",
+    "HRN2",
+    1,
+    "HPGM20"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C19)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C19.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C19",
+    "C19"
+   ]
+  ],
+  "jcllib": [],
+  "symbol_def": []
+ },
+ "evidence": []
+}

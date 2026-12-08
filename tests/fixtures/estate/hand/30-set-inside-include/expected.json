@@ -1,0 +1,119 @@
+{
+ "title": "A SET inside an INCLUDE group coded before the first step is in effect for later statements of the job; evidence names the SET record in the group and the INCLUDE record",
+ "reference": "Chapter 19 (INCLUDE statement), Considerations for using INCLUDE groups; Chapter 27 (SET statement), Examples of the SET statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C30)",
+    "HRN1",
+    0,
+    "HPGM35"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C30)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.INC.C30.DATA",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [
+   [
+    "HAND.JCLLIB(C30)",
+    "",
+    "HINC30",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C30",
+    "C30"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.PROCLIB",
+    "HINC30",
+    "HLQ",
+    "SET",
+    "HAND.INC"
+   ]
+  ],
+  "include": [
+   [
+    "HAND.JCLLIB",
+    "C30",
+    "HINC30"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C30)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.INC.C30.DATA",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C30",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C30",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HINC30",
+     2
+    ],
+    [
+     "include",
+     "HAND.JCLLIB",
+     "C30",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C30)",
+    "",
+    "HINC30",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C30",
+     2
+    ]
+   ]
+  }
+ ]
+}

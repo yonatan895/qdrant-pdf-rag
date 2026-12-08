@@ -1,0 +1,149 @@
+{
+ "title": "One overriding DD for a concatenated procedure DD changes the first data set only; the second stays as the procedure coded it",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (rules for modifying DD statements in concatenated data sets)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C51)",
+    "HRN1.PA",
+    0,
+    "HPGM70"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C51)",
+    "HRN1",
+    "HPRC51",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C51)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C51.JOB.ONE",
+    "SHR",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C51)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C51.PROC.TWO",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C51",
+    "C51"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C51)",
+    "HRN1.PA",
+    "HLBS",
+    0,
+    "HAND.C51.JOB.ONE",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C51",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC51",
+     3
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC51",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C51",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C51)",
+    "HRN1.PA",
+    "HLBS",
+    1,
+    "HAND.C51.PROC.TWO",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC51",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC51",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C51",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C51)",
+    "HRN1.PA",
+    0,
+    "HPGM70"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC51",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C51",
+     2
+    ]
+   ]
+  }
+ ]
+}

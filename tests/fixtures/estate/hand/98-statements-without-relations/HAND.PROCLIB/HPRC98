@@ -1,0 +1,3 @@
+//HPRC98   PROC
+//PA       EXEC PGM=HPGM74
+//HRP      DD SYSOUT=A

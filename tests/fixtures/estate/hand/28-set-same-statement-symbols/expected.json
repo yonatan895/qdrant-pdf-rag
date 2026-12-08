@@ -1,0 +1,159 @@
+{
+ "title": "Symbols on one statement are resolved together: a value that names a symbol assigned on the same SET sees the value from before that SET, or stays unresolved when there was none",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (determining equivalent JCL)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    0,
+    "HPGM30"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C28.OLDV",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C28.NEWV",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    "DC",
+    0,
+    "UNRESOLVED:symbol_undefined:HXA",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C28",
+    "C28"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C28.OLDV",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C28",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C28",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C28",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C28",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C28.NEWV",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C28",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C28",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C28",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C28)",
+    "HRN1",
+    "DC",
+    0,
+    "UNRESOLVED:symbol_undefined:HXA",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C28",
+     8
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C28",
+     8
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C28",
+     7
+    ]
+   ]
+  }
+ ]
+}

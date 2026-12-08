@@ -1,0 +1,245 @@
+{
+ "title": "COND without a qualifier on a procedure call replaces or adds the COND of every procedure step; COND.procstepname changes that step only (one cond_ctx row per program step, none for the calling EXEC)",
+ "reference": "Chapter 16 (EXEC statement), COND parameter (on an EXEC statement that calls a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PA",
+    0,
+    "HPGM52"
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PB",
+    1,
+    "HPGM53"
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PC",
+    2,
+    "HPGM54"
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PA",
+    3,
+    "HPGM52"
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PB",
+    4,
+    "HPGM53"
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PC",
+    5,
+    "HPGM54"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1",
+    "HPRC41",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN2",
+    "HPRC41",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C41",
+    "C41"
+   ]
+  ],
+  "symbol_def": [],
+  "cond_ctx": [
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PA",
+    "(4,LT)",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PB",
+    "(4,LT)",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PC",
+    "(4,LT)",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PA",
+    "EVEN",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PB",
+    "(0,NE)",
+    ""
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PA",
+    0,
+    "HPGM52"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC41",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C41",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PB",
+    1,
+    "HPGM53"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC41",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C41",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C41)",
+    "HRN1.PC",
+    2,
+    "HPGM54"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC41",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C41",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PA",
+    3,
+    "HPGM52"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC41",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C41",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PB",
+    4,
+    "HPGM53"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC41",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C41",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C41)",
+    "HRN2.PC",
+    5,
+    "HPGM54"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC41",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C41",
+     3
+    ]
+   ]
+  }
+ ]
+}

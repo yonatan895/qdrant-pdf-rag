@@ -1,0 +1,74 @@
+{
+ "title": "A DD named qualifier.ddname in a step that runs a program is an ordinary DD of that step under the ddname alone: no override, no orphan",
+ "reference": "Chapter 12 (DD statement), Description (name field when adding a DD statement to a program)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C45)",
+    "HRN1",
+    0,
+    "HPGM61"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C45)",
+    "HRN1",
+    "INDD",
+    0,
+    "HAND.C45.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C45)",
+    "HRN1",
+    "HOUDD",
+    0,
+    "HAND.C45.B",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C45",
+    "C45"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C45)",
+    "HRN1",
+    "INDD",
+    0,
+    "HAND.C45.A",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C45",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C45",
+     3
+    ]
+   ]
+  }
+ ]
+}

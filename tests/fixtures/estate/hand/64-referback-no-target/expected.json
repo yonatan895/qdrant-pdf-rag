@@ -1,0 +1,92 @@
+{
+ "title": "A backward reference with no earlier target is unresolved: unknown ddname, unknown step, and a target that is coded later in the same step (not a backward reference)",
+ "reference": "Chapter 4 (Syntax of parameters), Backward references; Chapter 12 (DD statement), DSNAME parameter (data set name copied from earlier DD statement)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C64)",
+    "HRN1",
+    0,
+    "HPGM88"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C64)",
+    "HRN1",
+    "INA",
+    0,
+    "UNRESOLVED:referback",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C64)",
+    "HRN1",
+    "INB",
+    0,
+    "UNRESOLVED:referback",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C64)",
+    "HRN1",
+    "INC",
+    0,
+    "UNRESOLVED:referback",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C64)",
+    "HRN1",
+    "LATER",
+    0,
+    "HAND.C64.LATER",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C64",
+    "C64"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C64)",
+    "HRN1",
+    "INA",
+    0,
+    "UNRESOLVED:referback",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C64",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C64",
+     3
+    ]
+   ]
+  }
+ ]
+}

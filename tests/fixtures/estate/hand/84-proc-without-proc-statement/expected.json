@@ -1,0 +1,141 @@
+{
+ "title": "A cataloged procedure needs no PROC statement: a member that starts with EXEC is expanded and takes the symbol value from the calling EXEC",
+ "reference": "Chapter 25 (PROC statement), Description; Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (cataloged procedures)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C86)",
+    "HRN1.PA",
+    0,
+    "HPGM28"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C86)",
+    "HRN1",
+    "HPRC86",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C86)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C86.PRD",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C86)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C86",
+    "C86"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C86",
+    "LVL",
+    "EXEC",
+    "PRD"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C86)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C86.PRD",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC86",
+     2
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC86",
+     2
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C86",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C86",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C86)",
+    "HRN1.PA",
+    0,
+    "HPGM28"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC86",
+     1
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C86",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C86)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C86",
+     2
+    ]
+   ]
+  }
+ ]
+}

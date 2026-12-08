@@ -1,0 +1,96 @@
+{
+ "title": "The IF expression as written: parentheses around the whole expression are dropped, parentheses around parts stay, an expression continued on the next record is joined with one blank, and text after THEN is a comment",
+ "reference": "Chapter 18 (IF/THEN/ELSE/ENDIF statement construct), Description (relational-expression field; continuing a relational expression; use of parentheses with relational expressions; comments field)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN1",
+    0,
+    "HPGM46"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN2",
+    1,
+    "HPGM47"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN3",
+    2,
+    "HPGM48"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN4",
+    3,
+    "HPGM49"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN5",
+    4,
+    "HPGM50"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN6",
+    5,
+    "HPGM51"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN7",
+    6,
+    "HPGM52"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C93",
+    "C93"
+   ]
+  ],
+  "cond_ctx": [
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN2",
+    "",
+    "IF HRN1.RC = 0"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN3",
+    "",
+    "IF HRN1.RC GT 4"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN4",
+    "",
+    "IF (HRN1.RC = 4) | (HRN1.RC = 8)"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN5",
+    "",
+    "IF HRN1.RC = 12 | HRN1.RC = 16"
+   ],
+   [
+    "HAND.JCLLIB(C93)",
+    "HRN6",
+    "EVEN",
+    "IF (HRN1.RC < 4 & HRN2.RC < 4) | HRN1.ABEND"
+   ]
+  ]
+ },
+ "evidence": []
+}

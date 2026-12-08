@@ -1,0 +1,81 @@
+{
+ "title": "DD DATA data may hold // records (JOB, EXEC, DD, comment) and ends only at /*; none of those records is a statement",
+ "reference": "Chapter 12 (DD statement), DATA parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C12)",
+    "HRN1",
+    0,
+    "HPGM12"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C12)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C12.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C12)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C12",
+    "C12"
+   ]
+  ],
+  "multi_job_member": [],
+  "symbol_def": []
+ },
+ "evidence": [
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C12)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C12",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "job_card",
+   "row": [
+    "HAND.JCLLIB",
+    "C12",
+    "C12"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C12",
+     1
+    ]
+   ]
+  }
+ ]
+}

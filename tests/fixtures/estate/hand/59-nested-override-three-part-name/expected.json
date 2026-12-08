@@ -1,0 +1,152 @@
+{
+ "title": "An overriding DD name with two periods (step.step.ddname) is not allowed: the statement is not parsed, is no orphan and changes nothing",
+ "reference": "Chapter 5 (Procedures and symbols), Nested procedures (modifying nested procedures)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C59)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM79"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C59)",
+    "HRN1",
+    "HPRC60",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C59)",
+    "HRN1.OA",
+    "HPRC61",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C59)",
+    "HRN1.OA.IA",
+    "INA",
+    0,
+    "HAND.C59.INNER.A",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C59",
+    "C59"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C59)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM79"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC61",
+     2
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC60",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C59",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C59)",
+    "HRN1.OA.IA",
+    "INA",
+    0,
+    "HAND.C59.INNER.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC61",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC61",
+     3
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC60",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C59",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C59)",
+    "HRN1.OA",
+    "HPRC61",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC60",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C59",
+     2
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [
+  [
+   "HAND.JCLLIB",
+   "C59",
+   3
+  ]
+ ]
+}

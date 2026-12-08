@@ -1,0 +1,80 @@
+{
+ "title": "A SET value that holds a symbol nobody defines leaves every use of the new symbol unresolved with that undefined name",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (defining and nullifying JCL symbols; using symbols in nested procedures, rule 6)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C26)",
+    "HRN1",
+    0,
+    "HPGM28"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C26)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:symbol_undefined:NOPE",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C26)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C26.PLAIN",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C26",
+    "C26"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C26)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:symbol_undefined:NOPE",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C26",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C26",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C26",
+     2
+    ]
+   ]
+  }
+ ]
+}

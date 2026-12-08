@@ -1,0 +1,196 @@
+{
+ "title": "An INCLUDE group may hold an INCLUDE statement: DDs of both groups join the step, each with every INCLUDE record that inserted it as evidence",
+ "reference": "Chapter 19 (INCLUDE statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    0,
+    "HPGM24"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C83.A",
+    "SHR",
+    "include"
+   ],
+   [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C83.B",
+    "OLD",
+    "include"
+   ],
+   [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "INZ",
+    0,
+    "HAND.C83.Z",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [
+   [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "HINC83A",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "HINC83B",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C83",
+    "C83"
+   ]
+  ],
+  "include": [
+   [
+    "HAND.JCLLIB",
+    "C83",
+    "HINC83A"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HINC83A",
+    "HINC83B"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C83.A",
+    "SHR",
+    "include"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HINC83A",
+     1
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HINC83A",
+     1
+    ],
+    [
+     "include",
+     "HAND.JCLLIB",
+     "C83",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C83.B",
+    "OLD",
+    "include"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HINC83B",
+     1
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HINC83B",
+     2
+    ],
+    [
+     "include",
+     "HAND.PROCLIB",
+     "HINC83A",
+     2
+    ],
+    [
+     "include",
+     "HAND.JCLLIB",
+     "C83",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "HINC83B",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HINC83A",
+     2
+    ],
+    [
+     "include",
+     "HAND.JCLLIB",
+     "C83",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C83)",
+    "HRN1",
+    "HINC83A",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C83",
+     3
+    ]
+   ]
+  }
+ ]
+}

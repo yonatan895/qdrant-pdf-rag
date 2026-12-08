@@ -1,0 +1,170 @@
+{
+ "title": "Inside a procedure DSN=*.procstepname.ddname refers to a DD of an earlier step of the same procedure and gets that DD's name after symbol substitution",
+ "reference": "Chapter 4 (Syntax of parameters), Backward references; Chapter 5 (Procedures and symbols), Modifying procedures (examples of procedures)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PA",
+    0,
+    "HPGM94"
+   ],
+   [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PB",
+    1,
+    "HPGM95"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C68)",
+    "HRN1",
+    "HPRC68",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PA",
+    "HOUA",
+    0,
+    "HAND.C68.PRD.OUT",
+    "NEW",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PB",
+    "INB",
+    0,
+    "HAND.C68.PRD.OUT",
+    "OLD",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C68)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C68",
+    "C68"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PA",
+    0,
+    "HPGM94"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC68",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C68",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PB",
+    1,
+    "HPGM95"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC68",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C68",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C68)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C68",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C68)",
+    "HRN1.PA",
+    "HOUA",
+    0,
+    "HAND.C68.PRD.OUT",
+    "NEW",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC68",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC68",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C68",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C68",
+     2
+    ]
+   ]
+  }
+ ]
+}

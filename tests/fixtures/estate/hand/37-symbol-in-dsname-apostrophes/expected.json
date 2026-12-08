@@ -1,0 +1,106 @@
+{
+ "title": "Reference promises substitution inside apostrophes only for AMP, PATH, SUBSYS, ACCT and PARM and is silent on what a symbol in a DSNAME in apostrophes becomes: expected unresolved (reason symbol_undefined, the closest the schema has), never the substituted name",
+ "reference": "Chapter 12 (DD statement), DSNAME parameter (syntax notes); Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (coding symbols in apostrophes)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C37)",
+    "HRN1",
+    0,
+    "HPGM47"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C37)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:symbol_undefined:HLQ",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C37)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C37.B",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C37",
+    "C37"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C37)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C37.B",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C37",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C37",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C37",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C37)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:symbol_undefined:HLQ",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C37",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C37",
+     4
+    ]
+   ]
+  }
+ ]
+}

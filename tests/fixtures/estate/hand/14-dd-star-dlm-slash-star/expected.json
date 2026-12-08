@@ -1,0 +1,63 @@
+{
+ "title": "DD * with DLM: a /* record no longer ends the data; the assigned delimiter does",
+ "reference": "Chapter 12 (DD statement), DLM parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C14)",
+    "HRN1",
+    0,
+    "HPGM14"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C14)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C14.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C14)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C14",
+    "C14"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C14)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C14",
+     3
+    ]
+   ]
+  }
+ ]
+}

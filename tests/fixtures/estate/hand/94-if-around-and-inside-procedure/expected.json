@@ -1,0 +1,144 @@
+{
+ "title": "Reference places IF constructs anywhere in a job, the schema does not say how they reach procedure steps: the steps of a procedure called inside an IF carry the caller's IF first, then the IF coded inside the procedure",
+ "reference": "Chapter 18 (IF/THEN/ELSE/ENDIF statement construct), Description (location in the JCL; THEN and ELSE clauses)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN0",
+    0,
+    "HPGM60"
+   ],
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PA",
+    1,
+    "HPGM61"
+   ],
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PB",
+    2,
+    "HPGM62"
+   ],
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PC",
+    3,
+    "HPGM63"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1",
+    "HPRC94",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C95I",
+    "C95I"
+   ]
+  ],
+  "cond_ctx": [
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PA",
+    "",
+    "IF HRN0.RC = 0"
+   ],
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PB",
+    "(4,LT)",
+    "IF HRN0.RC = 0 / IF PA.RC < 8"
+   ],
+   [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PC",
+    "",
+    "IF HRN0.RC = 0"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PA",
+    1,
+    "HPGM61"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC94",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C95I",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PB",
+    2,
+    "HPGM62"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC94",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C95I",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C95I)",
+    "HRN1.PC",
+    3,
+    "HPGM63"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC94",
+     6
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C95I",
+     4
+    ]
+   ]
+  }
+ ]
+}

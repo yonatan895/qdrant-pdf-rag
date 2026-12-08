@@ -1,0 +1,2 @@
+//HPRC42   PROC PG=HPGM56
+//PA       EXEC PGM=&PG

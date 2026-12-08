@@ -1,0 +1,123 @@
+{
+ "title": "A SET value that holds a symbol defined on an earlier SET is substituted when the SET is read; evidence names both SET records",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (determining equivalent JCL; defining and nullifying JCL symbols); Chapter 27 (SET statement), Considerations for using the SET statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C25)",
+    "HRN1",
+    0,
+    "HPGM27"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C25)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C25.BASE.DATA",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C25",
+    "C25"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C25",
+    "HLQ",
+    "SET",
+    "HAND"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C25",
+    "FULL",
+    "SET",
+    "&HLQ..C25.BASE"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.JCLLIB",
+    "C25",
+    "HLQ"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C25",
+    "FULL"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C25)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C25.BASE.DATA",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C25",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C25",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C25",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C25",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "symbol_def",
+   "row": [
+    "HAND.JCLLIB",
+    "C25",
+    "FULL",
+    "SET",
+    "&HLQ..C25.BASE"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C25",
+     3
+    ]
+   ]
+  }
+ ]
+}

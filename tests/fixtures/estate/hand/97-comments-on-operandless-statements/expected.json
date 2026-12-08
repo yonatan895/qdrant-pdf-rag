@@ -1,0 +1,214 @@
+{
+ "title": "PEND, ELSE and ENDIF have no operand field: text after the operation is a comment, so an EXEC, a SET or a DSN written there gives no row and changes no value",
+ "reference": "Chapter 24 (PEND statement), Description (comments field); Chapter 18 (IF/THEN/ELSE/ENDIF statement construct), Description (comments field)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN1.PI",
+    0,
+    "HPGM69"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN2",
+    1,
+    "HPGM70"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN3",
+    2,
+    "HPGM71"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN4",
+    3,
+    "HPGM72"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN1",
+    "HPRC97",
+    "*INSTREAM",
+    "instream"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C97.REAL",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN3",
+    "DB",
+    0,
+    "HAND.C97.REAL",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C97",
+    "C97"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C97",
+    "LVL",
+    "SET",
+    "REAL"
+   ]
+  ],
+  "cond_ctx": [
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN2",
+    "",
+    "IF HRN1.PI.RC = 0"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    "HRN3",
+    "",
+    "ELSE HRN1.PI.RC = 0"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C97)",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC97"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    1,
+    "HRN2",
+    "PGM",
+    "HPGM70"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    2,
+    "HRN3",
+    "PGM",
+    "HPGM71"
+   ],
+   [
+    "HAND.JCLLIB(C97)",
+    3,
+    "HRN4",
+    "PGM",
+    "HPGM72"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C97)",
+    "HRN3",
+    "DB",
+    0,
+    "HAND.C97.REAL",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C97",
+     12
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C97",
+     12
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C97",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C97)",
+    "HRN1.PI",
+    0,
+    "HPGM69"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C97",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C97",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C97)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C97.REAL",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C97",
+     9
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C97",
+     9
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C97",
+     5
+    ]
+   ]
+  }
+ ]
+}

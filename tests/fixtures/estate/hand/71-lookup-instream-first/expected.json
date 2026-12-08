@@ -1,0 +1,87 @@
+{
+ "title": "An in-stream procedure coded before the EXEC is used ahead of a cataloged procedure of the same name; its EXEC statements are not job-level steps",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (in-stream procedures); Chapter 16 (EXEC statement), PROC and procedure name parameters",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C71)",
+    "HRN1.PI",
+    0,
+    "HPGM05"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C71)",
+    "HRN1",
+    "HPRC71",
+    "*INSTREAM",
+    "instream"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C71",
+    "C71"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C71)",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC71"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C71)",
+    "HRN1.PI",
+    0,
+    "HPGM05"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C71",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C71",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C71)",
+    "HRN1",
+    "HPRC71",
+    "*INSTREAM",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C71",
+     5
+    ]
+   ]
+  }
+ ]
+}

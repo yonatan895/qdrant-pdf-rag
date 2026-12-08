@@ -1,0 +1,5 @@
+//C71      JOB (HAND),CLASS=A
+//HPRC71   PROC
+//PI       EXEC PGM=HPGM05
+//         PEND
+//HRN1     EXEC HPRC71

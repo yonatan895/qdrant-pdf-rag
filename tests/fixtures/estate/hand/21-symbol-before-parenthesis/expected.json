@@ -1,0 +1,258 @@
+{
+ "title": "A symbol followed by a parenthesis: member and signed generation need no period, an unsigned generation needs the delimiter period, and a period coded before a parenthesis disappears",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (using symbols before fixed code)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    0,
+    "HPGM21"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C21.HLB(HMEM01)",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C21.PDS(HMEM01)",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DC",
+    0,
+    "HAND.C21.GDG(+1)",
+    "NEW",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DG",
+    0,
+    "HAND.C21.GDG(0)",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DE",
+    0,
+    "HAND.C21.PDS(HMEM02)",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C21",
+    "C21"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C21",
+    "HLB",
+    "SET",
+    "HAND.C21.PDS"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C21",
+    "MBR",
+    "SET",
+    "HMEM01"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C21",
+    "GDG",
+    "SET",
+    "HAND.C21.GDG"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C21.HLB(HMEM01)",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C21",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C21",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C21",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C21.PDS(HMEM01)",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C21",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C21",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C21",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DC",
+    0,
+    "HAND.C21.GDG(+1)",
+    "NEW",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C21",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C21",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C21",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DG",
+    0,
+    "HAND.C21.GDG(0)",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C21",
+     7
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C21",
+     7
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C21",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C21)",
+    "HRN1",
+    "DE",
+    0,
+    "HAND.C21.PDS(HMEM02)",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C21",
+     8
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C21",
+     8
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C21",
+     2
+    ]
+   ]
+  }
+ ]
+}

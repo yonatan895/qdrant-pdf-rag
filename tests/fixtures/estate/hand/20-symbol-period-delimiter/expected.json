@@ -1,0 +1,316 @@
+{
+ "title": "A symbol name ends at the first non-name character; one period after it is a delimiter that disappears, two periods leave one, and adjacent symbols join with nothing between",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (using symbols before fixed code; using two or more symbols in succession); Chapter 4 (Syntax of parameters), Notation used to show syntax",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    0,
+    "HPGM20"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C20.DATA",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.TSTC20.DATA",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DC",
+    0,
+    "HAND.C20.TST01",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DE",
+    0,
+    "HAND.C20.TST",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DF",
+    0,
+    "HAND.C20.TST.X01",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DG",
+    0,
+    "HAND.C20.TST01.END",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "C20"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "HLQ",
+    "SET",
+    "HAND"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "ENV",
+    "SET",
+    "TST"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "SFX",
+    "SET",
+    "01"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "HLQ"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "ENV"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C20",
+    "SFX"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C20.DATA",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C20",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C20",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C20",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.TSTC20.DATA",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C20",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C20",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C20",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DC",
+    0,
+    "HAND.C20.TST01",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C20",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C20",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C20",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DE",
+    0,
+    "HAND.C20.TST",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C20",
+     7
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C20",
+     7
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C20",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DF",
+    0,
+    "HAND.C20.TST.X01",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C20",
+     8
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C20",
+     8
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C20",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C20)",
+    "HRN1",
+    "DG",
+    0,
+    "HAND.C20.TST01.END",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C20",
+     9
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C20",
+     9
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C20",
+     2
+    ]
+   ]
+  }
+ ]
+}

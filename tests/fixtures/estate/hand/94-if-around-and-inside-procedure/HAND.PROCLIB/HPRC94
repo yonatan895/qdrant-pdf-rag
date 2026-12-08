@@ -1,0 +1,6 @@
+//HPRC94   PROC
+//PA       EXEC PGM=HPGM61
+//PIF      IF (PA.RC < 8) THEN
+//PB       EXEC PGM=HPGM62,COND=(4,LT)
+//         ENDIF
+//PC       EXEC PGM=HPGM63

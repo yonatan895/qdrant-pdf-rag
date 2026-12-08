@@ -1,0 +1,4 @@
+//HPRC92   PROC
+//         EXEC PGM=HPGM40
+//DP       DD DSN=HAND.C92.P,DISP=SHR
+//PB       EXEC PGM=HPGM43

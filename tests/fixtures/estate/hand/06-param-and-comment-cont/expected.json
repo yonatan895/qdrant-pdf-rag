@@ -1,0 +1,74 @@
+{
+ "title": "When the operand field is continued (comma) and column 72 is also nonblank, the comment continuation is ignored: the next record holds operands",
+ "reference": "Chapter 3 (Format of statements), Continuing JCL statements",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C06)",
+    "HRN1",
+    0,
+    "HPGM06"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C06)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C06.A",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C06)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C06.B",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C06",
+    "C06"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C06)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C06.A",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C06",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C06",
+     4
+    ]
+   ]
+  }
+ ]
+}

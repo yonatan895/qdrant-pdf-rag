@@ -1,0 +1,5 @@
+//C03      JOB (HAND),CLASS=A
+//HRN1     EXEC PGM=HPGM03
+//INA      DD DSN=HAND.C03.A,
+//              DISP=OLD
+//INB      DD DSN=HAND.C03.B,DISP=SHR

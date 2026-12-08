@@ -1,0 +1,252 @@
+{
+ "title": "Each use takes the value of the latest SET before it: undefined before the first SET, the first value between the two, the second value after",
+ "reference": "Chapter 27 (SET statement), Overrides; Chapter 27 (SET statement), Location in the JCL; Chapter 27 (SET statement), Considerations for using the SET statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN0",
+    0,
+    "HPGM24"
+   ],
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN1",
+    1,
+    "HPGM25"
+   ],
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN2",
+    2,
+    "HPGM26"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN0",
+    "D0",
+    0,
+    "UNRESOLVED:symbol_undefined:LVL",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C24.ONE",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C24.TWO",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C24)",
+    "HRN2",
+    "DC",
+    0,
+    "HAND.C24.TWO.X",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C24",
+    "C24"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C24",
+    "LVL",
+    "SET",
+    "ONE"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C24",
+    "LVL",
+    "SET",
+    "TWO"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C24)",
+    "HRN0",
+    "D0",
+    0,
+    "UNRESOLVED:symbol_undefined:LVL",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C24",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C24",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C24)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C24.ONE",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C24",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C24",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C24",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C24)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C24.TWO",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C24",
+     8
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C24",
+     8
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C24",
+     7
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C24)",
+    "HRN2",
+    "DC",
+    0,
+    "HAND.C24.TWO.X",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C24",
+     10
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C24",
+     10
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C24",
+     7
+    ]
+   ]
+  },
+  {
+   "type": "symbol_def",
+   "row": [
+    "HAND.JCLLIB",
+    "C24",
+    "LVL",
+    "SET",
+    "ONE"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C24",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "symbol_def",
+   "row": [
+    "HAND.JCLLIB",
+    "C24",
+    "LVL",
+    "SET",
+    "TWO"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C24",
+     7
+    ]
+   ]
+  }
+ ]
+}

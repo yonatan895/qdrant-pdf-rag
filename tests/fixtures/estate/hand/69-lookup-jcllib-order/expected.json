@@ -1,0 +1,162 @@
+{
+ "title": "The same procedure name in two libraries: the first library in JCLLIB ORDER that holds it is used, so reversing the order changes the library and the program",
+ "reference": "Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 20 (JCLLIB statement), Examples of the JCLLIB statement; Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C69A)",
+    "HRN1.PA",
+    0,
+    "HPGM01"
+   ],
+   [
+    "HAND.JCLLIB(C69B)",
+    "HRN1.PA",
+    0,
+    "HPGM02"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C69A)",
+    "HRN1",
+    "HPRC69",
+    "HAND.PROCLIB",
+    "jcllib"
+   ],
+   [
+    "HAND.JCLLIB(C69B)",
+    "HRN1",
+    "HPRC69",
+    "HAND.ALT.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C69A",
+    "C69A"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C69B",
+    "C69B"
+   ]
+  ],
+  "jcllib": [
+   [
+    "HAND.JCLLIB",
+    "C69A",
+    0,
+    "HAND.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C69A",
+    1,
+    "HAND.ALT.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C69B",
+    0,
+    "HAND.ALT.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C69B",
+    1,
+    "HAND.PROCLIB"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C69A)",
+    "HRN1.PA",
+    0,
+    "HPGM01"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC69",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C69A",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C69B)",
+    "HRN1.PA",
+    0,
+    "HPGM02"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.ALT.PROCLIB",
+     "HPRC69",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C69B",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C69B)",
+    "HRN1",
+    "HPRC69",
+    "HAND.ALT.PROCLIB",
+    "jcllib"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C69B",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "jcllib",
+   "row": [
+    "HAND.JCLLIB",
+    "C69B",
+    0,
+    "HAND.ALT.PROCLIB"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C69B",
+     2
+    ]
+   ]
+  }
+ ]
+}

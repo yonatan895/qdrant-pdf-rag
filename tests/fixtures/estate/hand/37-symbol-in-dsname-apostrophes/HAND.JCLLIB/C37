@@ -1,0 +1,5 @@
+//C37      JOB (HAND),CLASS=A
+//         SET HLQ=HAND
+//HRN1     EXEC PGM=HPGM47
+//DA       DD DSN='&HLQ..C37.A',DISP=SHR
+//DB       DD DSN=&HLQ..C37.B,DISP=SHR

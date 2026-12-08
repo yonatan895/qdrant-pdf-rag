@@ -1,0 +1,87 @@
+{
+ "title": "DD * data ends at /* or at the next // record; data records that look like JCL give no rows",
+ "reference": "Chapter 12 (DD statement), * Parameter; Chapter 14 (Delimiter statement), Description",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C11)",
+    "HRN1",
+    0,
+    "HPGM11"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C11)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C11.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C11)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ],
+   [
+    "HAND.JCLLIB(C11)",
+    "HRN1",
+    "MORE",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C11",
+    "C11"
+   ]
+  ],
+  "symbol_def": []
+ },
+ "evidence": [
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C11)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C11",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C11)",
+    "HRN1",
+    "MORE",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C11",
+     7
+    ]
+   ]
+  }
+ ]
+}

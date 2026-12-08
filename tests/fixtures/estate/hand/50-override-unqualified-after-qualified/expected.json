@@ -1,0 +1,307 @@
+{
+ "title": "An overriding or added DD with no procstepname, coded after one that names a step, applies to that named step, not to the first step",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements) (location in the JCL); Chapter 5 (Procedures and symbols), Modifying procedures (adding an OUTPUT JCL or DD statement)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PA",
+    0,
+    "HPGM68"
+   ],
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    1,
+    "HPGM69"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1",
+    "HPRC50",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C50.PROC.PA.INA",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PA",
+    "INB",
+    0,
+    "HAND.C50.PROC.PA.INB",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    "INA",
+    0,
+    "HAND.C50.JOB.ONE",
+    "OLD",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    "INB",
+    0,
+    "HAND.C50.JOB.TWO",
+    "OLD",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    "EXTRA",
+    0,
+    "HAND.C50.JOB.THREE",
+    "SHR",
+    "added"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C50",
+    "C50"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    "INB",
+    0,
+    "HAND.C50.JOB.TWO",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C50",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C50",
+     4
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC50",
+     7
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    "EXTRA",
+    0,
+    "HAND.C50.JOB.THREE",
+    "SHR",
+    "added"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C50",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C50",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PA",
+    0,
+    "HPGM68"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC50",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    1,
+    "HPGM69"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC50",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C50.PROC.PA.INA",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC50",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC50",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PA",
+    "INB",
+    0,
+    "HAND.C50.PROC.PA.INB",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC50",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC50",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C50)",
+    "HRN1.PB",
+    "INA",
+    0,
+    "HAND.C50.JOB.ONE",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C50",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C50",
+     3
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC50",
+     6
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C50",
+     2
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+  "libraries": {
+    "HAND.JCLLIB": {
+      "role": "jobs",
+      "exported": "2026-12-08"
+    },
+    "HAND.PROCLIB": {
+      "role": "procs",
+      "exported": "2026-12-08"
+    }
+  },
+  "default_order": [],
+  "system_symbols": [
+    "SYSUID"
+  ]
+}

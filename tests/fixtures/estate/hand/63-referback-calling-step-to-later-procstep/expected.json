@@ -1,0 +1,140 @@
+{
+ "title": "All DDs of a called procedure are earlier than the DDs coded in the calling step: a DD added to the first procedure step may refer back to a DD of the last procedure step",
+ "reference": "Chapter 4 (Syntax of parameters), Backward references (examples of backward references)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PA",
+    0,
+    "HPGM86"
+   ],
+   [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PB",
+    1,
+    "HPGM87"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C63)",
+    "HRN1",
+    "HPRC65",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PA",
+    "EXTRA",
+    0,
+    "HAND.C63.PROC.OUT",
+    "OLD",
+    "added"
+   ],
+   [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PB",
+    "HOUB",
+    0,
+    "HAND.C63.PROC.OUT",
+    "NEW",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C63",
+    "C63"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PA",
+    0,
+    "HPGM86"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC65",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C63",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PB",
+    1,
+    "HPGM87"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC65",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C63",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C63)",
+    "HRN1.PB",
+    "HOUB",
+    0,
+    "HAND.C63.PROC.OUT",
+    "NEW",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC65",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC65",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C63",
+     2
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,38 @@
+{
+ "title": "A record with // and blanks through column 72 is a null statement even with a sequence number in 73-80; the JCL-looking records after it give no rows",
+ "reference": "Chapter 22 (Null Statement), Description; Chapter 22 (Null Statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C08)",
+    "HRN1",
+    0,
+    "HPGM08"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C08)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C08.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C08",
+    "C08"
+   ]
+  ]
+ },
+ "evidence": []
+}

@@ -1,0 +1,163 @@
+{
+ "title": "An INCLUDE statement inside a procedure is replaced by the group: the step the group starts is a step of the procedure, with the INCLUDE record and the calling EXEC as evidence",
+ "reference": "Chapter 19 (INCLUDE statement), Location in the JCL; Chapter 19 (INCLUDE statement), Considerations for using INCLUDE groups; Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PA",
+    0,
+    "HPGM21"
+   ],
+   [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PB",
+    1,
+    "HPGM22"
+   ],
+   [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PC",
+    2,
+    "HPGM23"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C82)",
+    "HRN1",
+    "HPRC83",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [
+   [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PA",
+    "HINC82",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C82",
+    "C82"
+   ]
+  ],
+  "include": [
+   [
+    "HAND.PROCLIB",
+    "HPRC83",
+    "HINC82"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PB",
+    1,
+    "HPGM22"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HINC82",
+     2
+    ],
+    [
+     "include",
+     "HAND.PROCLIB",
+     "HPRC83",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C82",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "include_use",
+   "row": [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PA",
+    "HINC82",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC83",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C82",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PA",
+    0,
+    "HPGM21"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC83",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C82",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C82)",
+    "HRN1.PC",
+    2,
+    "HPGM23"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC83",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C82",
+     2
+    ]
+   ]
+  }
+ ]
+}

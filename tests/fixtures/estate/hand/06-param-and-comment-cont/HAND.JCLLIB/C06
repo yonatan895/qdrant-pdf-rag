@@ -1,0 +1,5 @@
+//C06      JOB (HAND),CLASS=A
+//HRN1     EXEC PGM=HPGM06
+//INA      DD DSN=HAND.C06.A,   COMMENT AFTER THE COMMA                X
+//             DISP=OLD
+//INB      DD DSN=HAND.C06.B,DISP=SHR

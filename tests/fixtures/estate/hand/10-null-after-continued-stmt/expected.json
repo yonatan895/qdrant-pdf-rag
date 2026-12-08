@@ -1,0 +1,80 @@
+{
+ "title": "A // record directly after a record that ends with a continuation comma is a blank comment field, not a null statement: the statement has no more operands and the later steps still count",
+ "reference": "Chapter 22 (Null Statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C10)",
+    "HRN1",
+    0,
+    "HPGM10"
+   ],
+   [
+    "HAND.JCLLIB(C10)",
+    "HRN2",
+    1,
+    "HPGM11"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C10)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C10.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C10)",
+    "HRN2",
+    "INB",
+    0,
+    "HAND.C10.B",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C10",
+    "C10"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C10)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C10.A",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C10",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C10",
+     3
+    ]
+   ]
+  }
+ ]
+}

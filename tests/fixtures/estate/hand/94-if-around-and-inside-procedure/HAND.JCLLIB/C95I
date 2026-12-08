@@ -1,0 +1,5 @@
+//C95I     JOB (HAND),CLASS=A
+//HRN0     EXEC PGM=HPGM60
+//HCK      IF (HRN0.RC = 0) THEN
+//HRN1     EXEC HPRC94
+//         ENDIF

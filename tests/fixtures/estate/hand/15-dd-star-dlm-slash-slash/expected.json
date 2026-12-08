@@ -1,0 +1,52 @@
+{
+ "title": "Reference gives two answers for a // record inside DD * data with DLM (JES2: it ends the data; JES3: only the delimiter does): the record gives no relation and is reported not parsed",
+ "reference": "Chapter 12 (DD statement), DLM parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C15)",
+    "HRN1",
+    0,
+    "HPGM15"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C15)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C15.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C15)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C15",
+    "C15"
+   ]
+  ]
+ },
+ "evidence": [],
+ "not_parsed": [
+  [
+   "HAND.JCLLIB",
+   "C15",
+   5
+  ]
+ ]
+}

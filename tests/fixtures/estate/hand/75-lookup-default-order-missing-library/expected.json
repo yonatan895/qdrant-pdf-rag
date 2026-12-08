@@ -1,0 +1,72 @@
+{
+ "title": "A default-order library that was not exported, ahead of the library that holds the member, leaves the procedure unresolved for a job with no JCLLIB; a job whose JCLLIB finds the member first is resolved",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 20 (JCLLIB statement), Examples of the JCLLIB statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C76B)",
+    "HRN1.PA",
+    0,
+    "HPGM14"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C76A)",
+    "HRN1",
+    "HPRC77",
+    "UNRESOLVED:search_library_not_in_snapshot:HAND.SYS.PROCLIB",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C76B)",
+    "HRN1",
+    "HPRC77",
+    "HAND.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C76A",
+    "C76A"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C76B",
+    "C76B"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C76B)",
+    "HRN1.PA",
+    0,
+    "HPGM14"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC77",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C76B",
+     3
+    ]
+   ]
+  }
+ ]
+}

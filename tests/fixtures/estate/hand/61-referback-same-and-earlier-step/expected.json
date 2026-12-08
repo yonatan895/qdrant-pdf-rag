@@ -1,0 +1,89 @@
+{
+ "title": "DSN=*.ddname copies the data set name of an earlier DD of the same step, DSN=*.stepname.ddname that of a DD in an earlier step; a reference to a concatenation gives its first data set",
+ "reference": "Chapter 4 (Syntax of parameters), Backward references; Chapter 12 (DD statement), DSNAME parameter (data set name copied from earlier DD statement); Chapter 12 (DD statement), Description (references to concatenated data sets)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN1",
+    0,
+    "HPGM81"
+   ],
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN2",
+    1,
+    "HPGM82"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C61.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN1",
+    "HLBS",
+    0,
+    "HAND.C61.HLB1",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN1",
+    "HLBS",
+    1,
+    "HAND.C61.HLB2",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C61.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN2",
+    "INC",
+    0,
+    "HAND.C61.A",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C61)",
+    "HRN2",
+    "IND",
+    0,
+    "HAND.C61.HLB1",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C61",
+    "C61"
+   ]
+  ]
+ },
+ "evidence": []
+}

@@ -1,0 +1,202 @@
+{
+ "title": "A symbol assigned on a continuation record of the calling EXEC: the override and symbol evidence name that record, the call and proc_use evidence name the record with the procedure name, and DSN and DISP evidence name their own records",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (defining and nullifying JCL symbols); Chapter 3 (Format of statements), Continuing JCL statements",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C39)",
+    "HRN1.PA",
+    0,
+    "HPGM49"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C39)",
+    "HRN1",
+    "HPRC39",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C39)",
+    "HRN1.PA",
+    "DA",
+    0,
+    "HAND.C39.PRD.DATA",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C39)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C39",
+    "C39"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C39",
+    "LVL",
+    "EXEC",
+    "PRD"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC39",
+    "LVL",
+    "PROC",
+    "DEV"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C39)",
+    "HRN1.PA",
+    "DA",
+    0,
+    "HAND.C39.PRD.DATA",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC39",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC39",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C39",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C39",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C39)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C39",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C39)",
+    "HRN1",
+    "HPRC39",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C39",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "symbol_def",
+   "row": [
+    "HAND.JCLLIB",
+    "C39",
+    "LVL",
+    "EXEC",
+    "PRD"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C39",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "symbol_def",
+   "row": [
+    "HAND.PROCLIB",
+    "HPRC39",
+    "LVL",
+    "PROC",
+    "DEV"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC39",
+     1
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C39)",
+    "HRN1.PA",
+    0,
+    "HPGM49"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC39",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C39",
+     2
+    ]
+   ]
+  }
+ ]
+}

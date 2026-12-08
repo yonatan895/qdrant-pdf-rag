@@ -1,0 +1,80 @@
+{
+ "title": "A parameter in apostrophes runs to column 71 and resumes in column 16; the resumed text is part of the value even when it looks like DSN= or EXEC",
+ "reference": "Chapter 3 (Format of statements), Continuing JCL statements (parameter fields enclosed in apostrophes)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C04)",
+    "HRN1",
+    0,
+    "HPGM04"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C04)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C04.REAL",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C04)",
+    "HRN1",
+    "PTH",
+    "path"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C04",
+    "C04"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C04)",
+    "HRN1",
+    0,
+    "HPGM04"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C04",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C04)",
+    "HRN1",
+    "PTH",
+    "path"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C04",
+     4
+    ]
+   ]
+  }
+ ]
+}

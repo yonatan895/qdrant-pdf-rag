@@ -1,0 +1,112 @@
+{
+ "title": "Substitution happens once, when the SET is read: a symbol in a SET value that only gets its value on a later SET stays unresolved in uses of the first symbol",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (determining equivalent JCL); Chapter 27 (SET statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C27)",
+    "HRN1",
+    0,
+    "HPGM29"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C27)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:symbol_undefined:LATE",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C27)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C27.OK",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C27",
+    "C27"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C27)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:symbol_undefined:LATE",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C27",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C27",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C27",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C27)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C27.OK",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C27",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C27",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C27",
+     3
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,336 @@
+{
+ "title": "Step identity: a step with no name is written *n by its position among the EXECs of its own job or procedure body, and two steps that share a name stay two program steps with their own DDs",
+ "reference": "Chapter 16 (EXEC statement), Description (name field)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C92)",
+    "*1",
+    0,
+    "HPGM41"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "HRN2",
+    1,
+    "HPGM42"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "*3.*1",
+    2,
+    "HPGM40"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "*3.PB",
+    3,
+    "HPGM43"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "CALLIT.*1",
+    4,
+    "HPGM40"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "CALLIT.PB",
+    5,
+    "HPGM43"
+   ],
+   [
+    "HAND.JCLLIB(C92B)",
+    "HRN1",
+    0,
+    "HPGM44"
+   ],
+   [
+    "HAND.JCLLIB(C92B)",
+    "HRN1",
+    1,
+    "HPGM45"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C92)",
+    "*3",
+    "HPRC92",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "CALLIT",
+    "HPRC92",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C92)",
+    "*1",
+    "DA",
+    0,
+    "HAND.C92.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "*3.*1",
+    "DP",
+    0,
+    "HAND.C92.P",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C92)",
+    "CALLIT.*1",
+    "DP",
+    0,
+    "HAND.C92.P",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C92B)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C92.FIRST",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C92B)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C92.SECOND",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C92",
+    "C92"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C92B",
+    "C92B"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C92)",
+    "*3.*1",
+    2,
+    "HPGM40"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC92",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C92",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C92)",
+    "CALLIT.*1",
+    "DP",
+    0,
+    "HAND.C92.P",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC92",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC92",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C92",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C92B)",
+    "HRN1",
+    1,
+    "HPGM45"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C92B",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C92B)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C92.SECOND",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C92B",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C92B",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C92)",
+    "*3.PB",
+    3,
+    "HPGM43"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC92",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C92",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C92)",
+    "CALLIT.*1",
+    4,
+    "HPGM40"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC92",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C92",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C92)",
+    "CALLIT.PB",
+    5,
+    "HPGM43"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC92",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C92",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C92)",
+    "*3.*1",
+    "DP",
+    0,
+    "HAND.C92.P",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC92",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC92",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C92",
+     5
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,209 @@
+{
+ "title": "A JCLLIB library that was not exported matters only when the walk reaches it before a hit: ahead of the holding library the procedure is unresolved (it could be shadowed), nothing is expanded and the DDs after the EXEC are orphans; behind the holding library the procedure is resolved",
+ "reference": "Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN2",
+    0,
+    "HPGM10"
+   ],
+   [
+    "HAND.JCLLIB(C73B)",
+    "HRN1.PA",
+    0,
+    "HPGM09"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN1",
+    "HPRC73",
+    "UNRESOLVED:search_library_not_in_snapshot:HAND.GONE.PROCLIB",
+    ""
+   ],
+   [
+    "HAND.JCLLIB(C73B)",
+    "HRN1",
+    "HPRC73",
+    "HAND.PROCLIB",
+    "jcllib"
+   ],
+   [
+    "HAND.JCLLIB(C73B)",
+    "HRN2",
+    "HPRC74",
+    "UNRESOLVED:search_library_not_in_snapshot:HAND.GONE.PROCLIB",
+    ""
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN2",
+    "INZ",
+    0,
+    "HAND.C73.Z",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C73B)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C73.PROC.A",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN1",
+    ".INB"
+   ],
+   [
+    "HAND.JCLLIB(C73)",
+    "HRN1",
+    "PA.INA"
+   ]
+  ],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C73",
+    "C73"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C73B",
+    "C73B"
+   ]
+  ],
+  "jcllib": [
+   [
+    "HAND.JCLLIB",
+    "C73",
+    0,
+    "HAND.GONE.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C73",
+    1,
+    "HAND.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C73B",
+    0,
+    "HAND.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C73B",
+    1,
+    "HAND.GONE.PROCLIB"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C73)",
+    "HRN1",
+    "HPRC73",
+    "UNRESOLVED:search_library_not_in_snapshot:HAND.GONE.PROCLIB",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C73",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C73B)",
+    "HRN1",
+    "HPRC73",
+    "HAND.PROCLIB",
+    "jcllib"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C73B",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C73B)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C73.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC73",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC73",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C73B",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C73B)",
+    "HRN1.PA",
+    0,
+    "HPGM09"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC73",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C73B",
+     3
+    ]
+   ]
+  }
+ ]
+}

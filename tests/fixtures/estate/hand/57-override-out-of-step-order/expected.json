@@ -1,0 +1,185 @@
+{
+ "title": "Reference is silent on what an overriding DD becomes when it names an earlier step after a later one (it only says to keep procedure step order): the late DD is reported not parsed and the procedure DD stays as coded",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements) (location in the JCL); Chapter 12 (DD statement), Description (location in the JCL)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PA",
+    0,
+    "HPGM76"
+   ],
+   [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PB",
+    1,
+    "HPGM77"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C57)",
+    "HRN1",
+    "HPRC57",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C57.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PB",
+    "INB",
+    0,
+    "HAND.C57.JOB.B",
+    "OLD",
+    "override"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C57",
+    "C57"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PB",
+    "INB",
+    0,
+    "HAND.C57.JOB.B",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C57",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C57",
+     3
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC57",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C57",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PA",
+    0,
+    "HPGM76"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC57",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C57",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PB",
+    1,
+    "HPGM77"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC57",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C57",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C57)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C57.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC57",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC57",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C57",
+     2
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [
+  [
+   "HAND.JCLLIB",
+   "C57",
+   4
+  ]
+ ]
+}

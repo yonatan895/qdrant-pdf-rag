@@ -1,0 +1,218 @@
+{
+ "title": "Data set name forms on a DD: in apostrophes, DSNAME=, temporary with a member, relative generations, member, and DISP forms (omitted and (,CATLG) mean NEW, (MOD,KEEP) is MOD, keyword order does not matter)",
+ "reference": "Chapter 12 (DD statement), DSNAME parameter; Chapter 12 (DD statement), DISP parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    0,
+    "HPGM32"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C88.QUOTED",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C88.LONGKW",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DC",
+    0,
+    "&&HTEMP(HMEM01)",
+    "NEW",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DE",
+    0,
+    "HAND.C88.GDG(+1)",
+    "NEW",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DF",
+    0,
+    "HAND.C88.GDG(0)",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DG",
+    0,
+    "HAND.C88.NODISP",
+    "NEW",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DH",
+    0,
+    "HAND.C88.MOD",
+    "MOD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DI",
+    0,
+    "HAND.C88.ORDER",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DJ",
+    0,
+    "HAND.C88.PDS(HMEM02)",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DL",
+    0,
+    "&&HTEMP2",
+    "NEW",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C88D",
+    "C88D"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C88.QUOTED",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88D",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C88D",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DC",
+    0,
+    "&&HTEMP(HMEM01)",
+    "NEW",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88D",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C88D",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DG",
+    0,
+    "HAND.C88.NODISP",
+    "NEW",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88D",
+     8
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C88D)",
+    "HRN1",
+    "DI",
+    0,
+    "HAND.C88.ORDER",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C88D",
+     10
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C88D",
+     10
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,51 @@
+{
+ "title": "DSNAME=&&name on a DD * or SYSOUT DD only labels the data set the system creates for it: the DD stays an instream or sysout row and gives no dd row",
+ "reference": "Chapter 12 (DD statement), DSNAME parameter (data set name for in-stream or sysout data set)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C17)",
+    "HRN1",
+    0,
+    "HPGM17"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C17)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C17.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C17)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ],
+   [
+    "HAND.JCLLIB(C17)",
+    "HRN1",
+    "HRP",
+    "sysout"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C17",
+    "C17"
+   ]
+  ]
+ },
+ "evidence": []
+}

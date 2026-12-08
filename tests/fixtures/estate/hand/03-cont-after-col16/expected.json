@@ -1,0 +1,72 @@
+{
+ "title": "Reference is silent on a continuation that resumes after column 16 (it only allows columns 4 through 16): the statement is reported not parsed and gives no dd row",
+ "reference": "Chapter 3 (Format of statements), Continuing JCL statements",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C03)",
+    "HRN1",
+    0,
+    "HPGM03"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C03)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C03.B",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C03",
+    "C03"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C03)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C03.B",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C03",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C03",
+     5
+    ]
+   ]
+  }
+ ],
+ "not_parsed": [
+  [
+   "HAND.JCLLIB",
+   "C03",
+   3
+  ]
+ ]
+}

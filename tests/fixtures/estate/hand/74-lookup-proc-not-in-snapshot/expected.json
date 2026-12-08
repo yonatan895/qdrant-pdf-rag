@@ -1,0 +1,109 @@
+{
+ "title": "A procedure that no library of the walk holds, with every library exported, is unresolved as not in the snapshot; the unqualified DD after the EXEC is an orphan with nothing before the period",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C75)",
+    "HRN2",
+    0,
+    "HPGM13"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C75)",
+    "HRN1",
+    "HPRC76",
+    "UNRESOLVED:proc_not_in_snapshot",
+    ""
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C75)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ]
+  ],
+  "override_orphan": [
+   [
+    "HAND.JCLLIB(C75)",
+    "HRN1",
+    ".INA"
+   ]
+  ],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C75",
+    "C75"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C75)",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC76"
+   ],
+   [
+    "HAND.JCLLIB(C75)",
+    1,
+    "HRN2",
+    "PGM",
+    "HPGM13"
+   ]
+  ],
+  "proc_call": [
+   [
+    "HAND.JCLLIB",
+    "C75",
+    "HRN1",
+    "HPRC76"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C75)",
+    "HRN1",
+    "HPRC76",
+    "UNRESOLVED:proc_not_in_snapshot",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C75",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C75)",
+    "HRN1",
+    "LVL",
+    "PRD"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C75",
+     2
+    ]
+   ]
+  }
+ ]
+}

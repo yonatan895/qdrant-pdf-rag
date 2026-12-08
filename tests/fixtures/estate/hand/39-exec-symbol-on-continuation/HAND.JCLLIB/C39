@@ -1,0 +1,4 @@
+//C39      JOB (HAND),CLASS=A
+//HRN1     EXEC HPRC39,   CALL THE EXTRACT
+//         LVL=PRD,              LEVEL FOR THIS RUN
+//         TIME=5

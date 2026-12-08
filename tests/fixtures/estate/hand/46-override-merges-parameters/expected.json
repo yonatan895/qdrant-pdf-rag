@@ -1,0 +1,243 @@
+{
+ "title": "An overriding DD changes only the parameters it codes: DSN only keeps the procedure DISP, DISP only keeps the procedure DSN, both replace both; an untouched DD stays as coded",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements); Chapter 12 (DD statement), Description (name field when overriding a procedure DD statement)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    0,
+    "HPGM62"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C46)",
+    "HRN1",
+    "HPRC46",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C46.JOB.A",
+    "SHR",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "INB",
+    0,
+    "HAND.C46.PROC.B",
+    "SHR",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "INC",
+    0,
+    "HAND.C46.JOB.C",
+    "OLD",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "IND",
+    0,
+    "HAND.C46.PROC.D",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C46",
+    "C46"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C46.JOB.A",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C46",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC46",
+     3
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC46",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C46",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "INB",
+    0,
+    "HAND.C46.PROC.B",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC46",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C46",
+     4
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC46",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C46",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "INC",
+    0,
+    "HAND.C46.JOB.C",
+    "OLD",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C46",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C46",
+     6
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC46",
+     6
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C46",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    "IND",
+    0,
+    "HAND.C46.PROC.D",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC46",
+     7
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC46",
+     7
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C46",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C46)",
+    "HRN1.PA",
+    0,
+    "HPGM62"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC46",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C46",
+     2
+    ]
+   ]
+  }
+ ]
+}

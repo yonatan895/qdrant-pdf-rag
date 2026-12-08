@@ -1,0 +1,147 @@
+{
+ "title": "DDs that name no data set each give one dd_other row of the right kind and no dd row: NULLFILE and DUMMY (also with DSN coded), DDNAME=, PATH=, SUBSYS=, SYSOUT forms, DD DATA, and a DD with only UNIT and SPACE",
+ "reference": "Chapter 12 (DD statement), DUMMY parameter; Chapter 12 (DD statement), DSNAME parameter (data set name for dummy data set); Chapter 12 (DD statement), DDNAME parameter; Chapter 12 (DD statement), PATH parameter; Chapter 12 (DD statement), SUBSYS parameter; Chapter 12 (DD statement), SYSOUT parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    0,
+    "HPGM34"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OA",
+    "dummy"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OB",
+    "dummy"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OC",
+    "dummy"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OD",
+    "ddname_ref"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OE",
+    "path"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OF",
+    "subsys"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OG",
+    "sysout"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OH",
+    "no_dsn"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OI",
+    "sysout"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OK",
+    "dummy"
+   ],
+   [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OJ",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C90",
+    "C90"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OC",
+    "dummy"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C90",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OG",
+    "sysout"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C90",
+     9
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C90)",
+    "HRN1",
+    "OE",
+    "path"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C90",
+     7
+    ]
+   ]
+  }
+ ]
+}

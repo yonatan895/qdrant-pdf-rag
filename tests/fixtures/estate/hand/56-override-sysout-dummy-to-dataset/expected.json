@@ -1,0 +1,185 @@
+{
+ "title": "An override that codes DSN and DISP turns a procedure SYSOUT DD into a data set DD (SYSOUT is dropped as mutually exclusive with DISP), and a DSN other than NULLFILE cancels a procedure DUMMY",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements) (rules for modifying OUTPUT JCL or DD parameters; additional rules for modifying DD parameters); Chapter 12 (DD statement), SYSOUT parameter (relationship to other parameters); Chapter 12 (DD statement), DUMMY parameter (relationship to other control statements)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    0,
+    "HPGM75"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C56)",
+    "HRN1",
+    "HPRC56",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    "HRP",
+    0,
+    "HAND.C56.JOB.HRP",
+    "NEW",
+    "override"
+   ],
+   [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    "NUL",
+    0,
+    "HAND.C56.JOB.NUL",
+    "SHR",
+    "override"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    "HLG",
+    "sysout"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C56",
+    "C56"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    "HRP",
+    0,
+    "HAND.C56.JOB.HRP",
+    "NEW",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C56",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C56",
+     3
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC56",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C56",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    "NUL",
+    0,
+    "HAND.C56.JOB.NUL",
+    "SHR",
+    "override"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C56",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C56",
+     4
+    ],
+    [
+     "overrides",
+     "HAND.PROCLIB",
+     "HPRC56",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C56",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    0,
+    "HPGM75"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC56",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C56",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C56)",
+    "HRN1.PA",
+    "HLG",
+    "sysout"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC56",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C56",
+     2
+    ]
+   ]
+  }
+ ]
+}

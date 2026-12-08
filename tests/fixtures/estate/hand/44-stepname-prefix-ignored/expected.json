@@ -1,0 +1,78 @@
+{
+ "title": "A step name written as qualifier.stepname: the qualifier and its period are dropped and the step is known by the part after the period",
+ "reference": "Chapter 16 (EXEC statement), Description (name field)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C44)",
+    "HRN1",
+    0,
+    "HPGM59"
+   ],
+   [
+    "HAND.JCLLIB(C44)",
+    "HRN2",
+    1,
+    "HPGM60"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C44)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C44.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C44",
+    "C44"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C44)",
+    0,
+    "HRN1",
+    "PGM",
+    "HPGM59"
+   ],
+   [
+    "HAND.JCLLIB(C44)",
+    1,
+    "HRN2",
+    "PGM",
+    "HPGM60"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C44)",
+    "HRN1",
+    0,
+    "HPGM59"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C44",
+     2
+    ]
+   ]
+  }
+ ]
+}

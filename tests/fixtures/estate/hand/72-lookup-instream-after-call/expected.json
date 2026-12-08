@@ -1,0 +1,96 @@
+{
+ "title": "An in-stream procedure counts only for EXECs coded after it: a call coded before the definition takes the cataloged member, a call after it takes the in-stream one",
+ "reference": "Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (using a procedure); Chapter 16 (EXEC statement), PROC and procedure name parameters; Chapter 25 (PROC statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C72)",
+    "HRN1.PA",
+    0,
+    "HPGM08"
+   ],
+   [
+    "HAND.JCLLIB(C72)",
+    "HRN2.PI",
+    1,
+    "HPGM07"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C72)",
+    "HRN1",
+    "HPRC72",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C72)",
+    "HRN2",
+    "HPRC72",
+    "*INSTREAM",
+    "instream"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C72",
+    "C72"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C72)",
+    "HRN1.PA",
+    0,
+    "HPGM08"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC72",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C72",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C72)",
+    "HRN2.PI",
+    1,
+    "HPGM07"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C72",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C72",
+     6
+    ]
+   ]
+  }
+ ]
+}

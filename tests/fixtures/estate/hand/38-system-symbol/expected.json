@@ -1,0 +1,141 @@
+{
+ "title": "A system symbol has no value in the JCL and stays unresolved as a system symbol; once a SET gives the same name a value, the JCL value is used",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (what are system symbols; defining names for JCL symbols; rules for coding symbols in JCL)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    0,
+    "HPGM48"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:system_symbol:HSYSID",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    "DU",
+    0,
+    "UNRESOLVED:system_symbol:SYSUID",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.HS01.C38",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C38",
+    "C38"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    "DA",
+    0,
+    "UNRESOLVED:system_symbol:HSYSID",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C38",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C38",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.HS01.C38",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C38",
+     6
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C38",
+     6
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C38",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C38)",
+    "HRN1",
+    "DU",
+    0,
+    "UNRESOLVED:system_symbol:SYSUID",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C38",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C38",
+     4
+    ]
+   ]
+  }
+ ]
+}

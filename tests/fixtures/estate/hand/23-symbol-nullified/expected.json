@@ -1,0 +1,232 @@
+{
+ "title": "A symbol nullified on SET, on PROC and on EXEC substitutes nothing; the EXEC nullification beats the PROC default, and delimiter periods still disappear",
+ "reference": "Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (defining and nullifying JCL symbols)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C23)",
+    "HRN1",
+    0,
+    "HPGM23"
+   ],
+   [
+    "HAND.JCLLIB(C23)",
+    "HRN2.PA",
+    1,
+    "HPGM24"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C23)",
+    "HRN2",
+    "HPRC23",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C23)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C23.DATA",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C23)",
+    "HRN2.PA",
+    "DB",
+    0,
+    "HAND.C23.P",
+    "OLD",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C23)",
+    "HRN2",
+    "MID",
+    ""
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C23",
+    "C23"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.JCLLIB",
+    "C23",
+    "SFX",
+    "SET",
+    ""
+   ],
+   [
+    "HAND.JCLLIB",
+    "C23",
+    "MID",
+    "EXEC",
+    ""
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC23",
+    "MID",
+    "PROC",
+    "XX"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC23",
+    "TAIL",
+    "PROC",
+    ""
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.JCLLIB",
+    "C23",
+    "SFX"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC23",
+    "MID"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC23",
+    "TAIL"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C23)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C23.DATA",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C23",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C23",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C23",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C23)",
+    "HRN2.PA",
+    "DB",
+    0,
+    "HAND.C23.P",
+    "OLD",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC23",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC23",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C23",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC23",
+     1
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C23",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C23)",
+    "HRN2",
+    "MID",
+    ""
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C23",
+     5
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C23)",
+    "HRN2.PA",
+    1,
+    "HPGM24"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC23",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C23",
+     5
+    ]
+   ]
+  }
+ ]
+}

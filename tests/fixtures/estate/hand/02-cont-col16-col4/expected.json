@@ -1,0 +1,100 @@
+{
+ "title": "A continued operand field may resume anywhere in columns 4 to 16: a start in column 16 exactly and a start in column 4 are both operands",
+ "reference": "Chapter 3 (Format of statements), Continuing JCL statements",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C02)",
+    "HRN1",
+    0,
+    "HPGM02"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C02)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C02.A",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C02)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C02.B",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C02",
+    "C02"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C02)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C02.A",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C02",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C02",
+     4
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C02)",
+    "HRN1",
+    "INB",
+    0,
+    "HAND.C02.B",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C02",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C02",
+     6
+    ]
+   ]
+  }
+ ]
+}

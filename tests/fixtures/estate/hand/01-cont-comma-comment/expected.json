@@ -1,0 +1,98 @@
+{
+ "title": "A statement interrupted after a comma continues on the next record; comments after the operands and a comment statement between the continued records are not operands",
+ "reference": "Chapter 3 (Format of statements), Continuing JCL statements; Chapter 10 (Comment statement), Location in the JCL",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C01)",
+    "HRN1",
+    0,
+    "HPGM01"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C01)",
+    "HRN1",
+    "INDD",
+    0,
+    "HAND.C01.INPUT",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C01",
+    "C01"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C01)",
+    "HRN1",
+    "INDD",
+    0,
+    "HAND.C01.INPUT",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C01",
+     4
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C01",
+     6
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C01)",
+    "HRN1",
+    0,
+    "HPGM01"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C01",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "job_card",
+   "row": [
+    "HAND.JCLLIB",
+    "C01",
+    "C01"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C01",
+     1
+    ]
+   ]
+  }
+ ]
+}

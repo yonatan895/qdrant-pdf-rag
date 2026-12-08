@@ -1,0 +1,187 @@
+{
+ "title": "DSN=*.stepname.procstepname.ddname copies the name from a DD of a procedure step that an earlier step of the job called",
+ "reference": "Chapter 4 (Syntax of parameters), Backward references; Chapter 12 (DD statement), DSNAME parameter (data set name copied from earlier DD statement)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PA",
+    0,
+    "HPGM83"
+   ],
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PB",
+    1,
+    "HPGM84"
+   ],
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN2",
+    2,
+    "HPGM85"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN1",
+    "HPRC64",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C62.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PB",
+    "HOUB",
+    0,
+    "HAND.C62.PROC.OUT",
+    "NEW",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C62)",
+    "HRN2",
+    "INX",
+    0,
+    "HAND.C62.PROC.OUT",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C62",
+    "C62"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PA",
+    0,
+    "HPGM83"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC64",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C62",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PB",
+    1,
+    "HPGM84"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC64",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C62",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C62.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC64",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC64",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C62",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C62)",
+    "HRN1.PB",
+    "HOUB",
+    0,
+    "HAND.C62.PROC.OUT",
+    "NEW",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC64",
+     5
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC64",
+     5
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C62",
+     2
+    ]
+   ]
+  }
+ ]
+}

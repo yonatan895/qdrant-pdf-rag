@@ -1,0 +1,232 @@
+{
+ "title": "The name on a cataloged PROC statement is optional and is not the procedure name: the member name is; a call by the PROC statement name of another member finds nothing",
+ "reference": "Chapter 25 (PROC statement), Description (name field); Chapter 5 (Procedures and symbols), Cataloged and in-stream procedures (cataloging a procedure)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN1.PA",
+    0,
+    "HPGM29"
+   ],
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN2.PA",
+    1,
+    "HPGM30"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN1",
+    "HPRC87",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN2",
+    "HPRC88",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN3",
+    "HOTHERNM",
+    "UNRESOLVED:proc_not_in_snapshot",
+    ""
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C87.NONAME",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C87)",
+    "HRN2.PA",
+    "INA",
+    0,
+    "HAND.C87.ODDNAME",
+    "OLD",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C87",
+    "C87"
+   ]
+  ],
+  "symbol_def": [
+   [
+    "HAND.PROCLIB",
+    "HPRC87",
+    "LVL",
+    "PROC",
+    "NONAME"
+   ],
+   [
+    "HAND.PROCLIB",
+    "HPRC88",
+    "LVL",
+    "PROC",
+    "ODDNAME"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C87)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C87.NONAME",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC87",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC87",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC87",
+     1
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C87",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C87)",
+    "HRN2.PA",
+    "INA",
+    0,
+    "HAND.C87.ODDNAME",
+    "OLD",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC88",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC88",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC88",
+     1
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C87",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "symbol_def",
+   "row": [
+    "HAND.PROCLIB",
+    "HPRC87",
+    "LVL",
+    "PROC",
+    "NONAME"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC87",
+     1
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C87)",
+    "HRN1.PA",
+    0,
+    "HPGM29"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC87",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C87",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C87)",
+    "HRN2.PA",
+    1,
+    "HPGM30"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC88",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C87",
+     3
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,136 @@
+{
+ "title": "JOBLIB DDs before the first EXEC belong to step path *JOB with their concatenation indexes; a STEPLIB concatenation belongs to its step",
+ "reference": "Chapter 13 (Special DD statements), JOBLIB DD statement; Chapter 13 (Special DD statements), STEPLIB DD statement",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C91)",
+    "HRN1",
+    0,
+    "HPGM35"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C91)",
+    "*JOB",
+    "JOBLIB",
+    0,
+    "HAND.C91.LOAD1",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C91)",
+    "*JOB",
+    "JOBLIB",
+    1,
+    "HAND.C91.LOAD2",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C91)",
+    "HRN1",
+    "STEPLIB",
+    0,
+    "HAND.C91.SLIB1",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C91)",
+    "HRN1",
+    "STEPLIB",
+    1,
+    "HAND.C91.SLIB2",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C91)",
+    "HRN1",
+    "STEPLIB",
+    2,
+    "HAND.C91.SLIB3",
+    "OLD",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C91)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C91.A",
+    "OLD",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C91",
+    "C91"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C91)",
+    "*JOB",
+    "JOBLIB",
+    1,
+    "HAND.C91.LOAD2",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C91",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C91",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C91)",
+    "HRN1",
+    "STEPLIB",
+    2,
+    "HAND.C91.SLIB3",
+    "OLD",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C91",
+     7
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C91",
+     7
+    ]
+   ]
+  }
+ ]
+}

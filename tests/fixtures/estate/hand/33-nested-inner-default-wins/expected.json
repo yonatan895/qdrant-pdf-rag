@@ -1,0 +1,251 @@
+{
+ "title": "A default on the inner PROC statement beats a value given only on the outer calling EXEC; the outer procedure itself still uses the EXEC value",
+ "reference": "Chapter 5 (Procedures and symbols), Using symbols in nested procedures (rule 3 and the summary table)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM39"
+   ],
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OB",
+    1,
+    "HPGM40"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1",
+    "HPRC34",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OA",
+    "HPRC35",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OA.IA",
+    "DIN",
+    0,
+    "HAND.C33.INNER.INNERDEF",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OB",
+    "DOUT",
+    0,
+    "HAND.C33.OUTER.FROMEXEC",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C33)",
+    "HRN1",
+    "QD",
+    "FROMEXEC"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C33",
+    "C33"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OA.IA",
+    "DIN",
+    0,
+    "HAND.C33.INNER.INNERDEF",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC35",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC35",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC35",
+     1
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC34",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OB",
+    "DOUT",
+    0,
+    "HAND.C33.OUTER.FROMEXEC",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC34",
+     4
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC34",
+     4
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OA.IA",
+    0,
+    "HPGM39"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC35",
+     2
+    ],
+    [
+     "call",
+     "HAND.PROCLIB",
+     "HPRC34",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OB",
+    1,
+    "HPGM40"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC34",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C33)",
+    "HRN1.OA",
+    "HPRC35",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC34",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C33)",
+    "HRN1",
+    "QD",
+    "FROMEXEC"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C33",
+     2
+    ]
+   ]
+  }
+ ]
+}

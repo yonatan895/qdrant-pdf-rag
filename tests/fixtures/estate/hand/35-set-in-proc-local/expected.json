@@ -1,0 +1,226 @@
+{
+ "title": "A SET inside a procedure, for a symbol that the calling EXEC assigns, applies only inside that procedure; after it the caller's earlier SET value is back",
+ "reference": "Chapter 5 (Procedures and symbols), Using symbols in nested procedures (rule 4 and example 1)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN1.PA",
+    0,
+    "HPGM44"
+   ],
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN2",
+    1,
+    "HPGM45"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN1",
+    "HPRC37",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN1.PA",
+    "DP",
+    0,
+    "HAND.C35.P.EXECK",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN1.PA",
+    "DQ",
+    0,
+    "HAND.C35.Q.PROCK",
+    "SHR",
+    "proc"
+   ],
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C35.JOBK",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C35)",
+    "HRN1",
+    "KEEP",
+    "EXECK"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C35",
+    "C35"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C35)",
+    "HRN1.PA",
+    "DQ",
+    0,
+    "HAND.C35.Q.PROCK",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC37",
+     5
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC37",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC37",
+     4
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C35",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C35)",
+    "HRN2",
+    "DA",
+    0,
+    "HAND.C35.JOBK",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C35",
+     5
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C35",
+     5
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C35",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C35)",
+    "HRN1.PA",
+    0,
+    "HPGM44"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC37",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C35",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C35)",
+    "HRN1",
+    "KEEP",
+    "EXECK"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C35",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C35)",
+    "HRN1.PA",
+    "DP",
+    0,
+    "HAND.C35.P.EXECK",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC37",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC37",
+     3
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C35",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C35",
+     3
+    ]
+   ]
+  }
+ ]
+}

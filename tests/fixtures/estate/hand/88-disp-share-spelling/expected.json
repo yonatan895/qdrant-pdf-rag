@@ -1,0 +1,74 @@
+{
+ "title": "SHARE is an accepted spelling of the status subparameter SHR: the row shows SHR",
+ "reference": "Chapter 12 (DD statement), DISP parameter (subparameter definition)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C89)",
+    "HRN1",
+    0,
+    "HPGM33"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C89)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C89.A",
+    "SHR",
+    "job"
+   ],
+   [
+    "HAND.JCLLIB(C89)",
+    "HRN1",
+    "DB",
+    0,
+    "HAND.C89.B",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C89",
+    "C89"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C89)",
+    "HRN1",
+    "DA",
+    0,
+    "HAND.C89.A",
+    "SHR",
+    "job"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C89",
+     3
+    ],
+    [
+     "disp",
+     "HAND.JCLLIB",
+     "C89",
+     3
+    ]
+   ]
+  }
+ ]
+}

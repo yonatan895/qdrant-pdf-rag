@@ -1,0 +1,240 @@
+{
+ "title": "EXEC PROC=name and EXEC name both call the procedure; PGM=&SYM in the procedure takes the EXEC value in one call and the PROC default in the other",
+ "reference": "Chapter 16 (EXEC statement), PROC and procedure name parameters; Chapter 16 (EXEC statement), PGM parameter; Chapter 5 (Procedures and symbols), Using system symbols and JCL symbols (examples of defining and coding symbols in JCL)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C42)",
+    "HRN1.PA",
+    0,
+    "HPGM55"
+   ],
+   [
+    "HAND.JCLLIB(C42)",
+    "HRN2.PA",
+    1,
+    "HPGM56"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C42)",
+    "HRN1",
+    "HPRC42",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   [
+    "HAND.JCLLIB(C42)",
+    "HRN2",
+    "HPRC42",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [
+   [
+    "HAND.JCLLIB(C42)",
+    "HRN1",
+    "PG",
+    "HPGM55"
+   ]
+  ],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C42",
+    "C42"
+   ]
+  ],
+  "job_step": [
+   [
+    "HAND.JCLLIB(C42)",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC42"
+   ],
+   [
+    "HAND.JCLLIB(C42)",
+    1,
+    "HRN2",
+    "PROC",
+    "HPRC42"
+   ]
+  ],
+  "proc_call": [
+   [
+    "HAND.JCLLIB",
+    "C42",
+    "HRN1",
+    "HPRC42"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C42",
+    "HRN2",
+    "HPRC42"
+   ]
+  ],
+  "symbol_use": [
+   [
+    "HAND.PROCLIB",
+    "HPRC42",
+    "PG"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C42)",
+    "HRN1.PA",
+    0,
+    "HPGM55"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC42",
+     2
+    ],
+    [
+     "symbol",
+     "HAND.JCLLIB",
+     "C42",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C42",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C42)",
+    "HRN2.PA",
+    1,
+    "HPGM56"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC42",
+     2
+    ],
+    [
+     "symbol",
+     "HAND.PROCLIB",
+     "HPRC42",
+     1
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C42",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C42)",
+    "HRN1",
+    "HPRC42",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C42",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_use",
+   "row": [
+    "HAND.JCLLIB(C42)",
+    "HRN2",
+    "HPRC42",
+    "HAND.PROCLIB",
+    "declared_order"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C42",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "job_step",
+   "row": [
+    "HAND.JCLLIB(C42)",
+    0,
+    "HRN1",
+    "PROC",
+    "HPRC42"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C42",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "proc_call",
+   "row": [
+    "HAND.JCLLIB",
+    "C42",
+    "HRN2",
+    "HPRC42"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C42",
+     3
+    ]
+   ]
+  },
+  {
+   "type": "proc_override",
+   "row": [
+    "HAND.JCLLIB(C42)",
+    "HRN1",
+    "PG",
+    "HPGM55"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C42",
+     2
+    ]
+   ]
+  }
+ ]
+}

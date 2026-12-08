@@ -1,0 +1,4 @@
+//C80      JOB (HAND),CLASS=A
+//HLBS                       JCLLIB ORDER=('HAND.ALT.PROCLIB','HAND.PRO
+//             CLIB')
+//HRN1     EXEC HPRC81

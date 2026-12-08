@@ -1,0 +1,63 @@
+{
+ "title": "DD DATA with DLM: only the assigned two characters end the data; // and /* records before them are data",
+ "reference": "Chapter 12 (DD statement), DLM parameter; Chapter 14 (Delimiter statement), Relationship to the DLM parameter",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C13)",
+    "HRN1",
+    0,
+    "HPGM13"
+   ]
+  ],
+  "proc_use": [],
+  "dd": [
+   [
+    "HAND.JCLLIB(C13)",
+    "HRN1",
+    "INA",
+    0,
+    "HAND.C13.A",
+    "SHR",
+    "job"
+   ]
+  ],
+  "dd_other": [
+   [
+    "HAND.JCLLIB(C13)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ]
+  ],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C13",
+    "C13"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd_other",
+   "row": [
+    "HAND.JCLLIB(C13)",
+    "HRN1",
+    "HCRDS",
+    "instream"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C13",
+     3
+    ]
+   ]
+  }
+ ]
+}

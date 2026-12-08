@@ -1,0 +1,91 @@
+{
+ "title": "A JCLLIB library name in apostrophes broken in column 71 and resumed in column 16 is one name",
+ "reference": "Chapter 20 (JCLLIB statement), Description (parameter field); Chapter 3 (Format of statements), Continuing JCL statements (parameter fields enclosed in apostrophes)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C80)",
+    "HRN1.PA",
+    0,
+    "HPGM19"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C80)",
+    "HRN1",
+    "HPRC81",
+    "HAND.PROCLIB",
+    "jcllib"
+   ]
+  ],
+  "dd": [],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C80",
+    "C80"
+   ]
+  ],
+  "jcllib": [
+   [
+    "HAND.JCLLIB",
+    "C80",
+    0,
+    "HAND.ALT.PROCLIB"
+   ],
+   [
+    "HAND.JCLLIB",
+    "C80",
+    1,
+    "HAND.PROCLIB"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "jcllib",
+   "row": [
+    "HAND.JCLLIB",
+    "C80",
+    0,
+    "HAND.ALT.PROCLIB"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.JCLLIB",
+     "C80",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C80)",
+    "HRN1.PA",
+    0,
+    "HPGM19"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC81",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C80",
+     4
+    ]
+   ]
+  }
+ ]
+}

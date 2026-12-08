@@ -1,0 +1,108 @@
+{
+ "title": "An overriding DD that names a step the called procedure does not have is an override_orphan row and gives no dd row",
+ "reference": "Chapter 5 (Procedures and symbols), Modifying procedures (modifying OUTPUT JCL and DD statements)",
+ "rows": {
+  "program_run": [
+   [
+    "HAND.JCLLIB(C48)",
+    "HRN1.PA",
+    0,
+    "HPGM65"
+   ]
+  ],
+  "proc_use": [
+   [
+    "HAND.JCLLIB(C48)",
+    "HRN1",
+    "HPRC48",
+    "HAND.PROCLIB",
+    "declared_order"
+   ]
+  ],
+  "dd": [
+   [
+    "HAND.JCLLIB(C48)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C48.PROC.A",
+    "SHR",
+    "proc"
+   ]
+  ],
+  "dd_other": [],
+  "include_use": [],
+  "proc_override": [],
+  "override_orphan": [
+   [
+    "HAND.JCLLIB(C48)",
+    "HRN1",
+    "PZ.INA"
+   ]
+  ],
+  "job_card": [
+   [
+    "HAND.JCLLIB",
+    "C48",
+    "C48"
+   ]
+  ]
+ },
+ "evidence": [
+  {
+   "type": "dd",
+   "row": [
+    "HAND.JCLLIB(C48)",
+    "HRN1.PA",
+    "INA",
+    0,
+    "HAND.C48.PROC.A",
+    "SHR",
+    "proc"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC48",
+     3
+    ],
+    [
+     "disp",
+     "HAND.PROCLIB",
+     "HPRC48",
+     3
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C48",
+     2
+    ]
+   ]
+  },
+  {
+   "type": "program_run",
+   "row": [
+    "HAND.JCLLIB(C48)",
+    "HRN1.PA",
+    0,
+    "HPGM65"
+   ],
+   "items": [
+    [
+     "statement",
+     "HAND.PROCLIB",
+     "HPRC48",
+     2
+    ],
+    [
+     "call",
+     "HAND.JCLLIB",
+     "C48",
+     2
+    ]
+   ]
+  }
+ ]
+}
