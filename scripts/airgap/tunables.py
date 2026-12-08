@@ -42,8 +42,11 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Union
 
-Value = int | float | bool | str
+# Evaluated at import, where the operator host's python3 may be 3.9: no `int | float` here
+# (annotations are never evaluated in this module, so they keep the short form).
+Value = Union[int, float, bool, str]  # noqa: UP007
 
 # Pods whose template includes the chart's "mainframe-rag.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")

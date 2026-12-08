@@ -8,6 +8,8 @@ CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT and GAP_* stay process-env-only.
 
 from __future__ import annotations
 
+import ast
+import builtins
 import json
 import os
 import re
@@ -58,6 +60,67 @@ def test_registry_and_config_tool_are_stdlib_only_under_python_I():
         assert r.returncode == 0, f"{script.name} failed under python3 -I: {r.stderr}"
     r = _run_isolated_py(REGISTRY, "--check")
     assert r.returncode == 0, f"operator_keys --check failed:\n{r.stdout}\n{r.stderr}"
+
+
+# The operator's host runs these with its own python3, 3.9 or newer (pyproject.toml, the note
+# on bastion scripts); the documented bastion pod's 3.14 would hide a newer construct.
+HOST_PYTHON_SCRIPTS = sorted((REPO / "scripts" / "airgap").glob("*.py"))
+# The registry, the tunables it reads and the scripts that import them: standard library only.
+HOST_PYTHON_IMPORT_CHAIN = ("tunables", "model_config", "operator_keys", "map_values", "config_tool")
+
+
+def _evaluated_type_unions(tree: ast.Module) -> list[tuple[int, str]]:
+    """`X | Y` between types where Python evaluates it (TypeError before 3.10): everywhere
+    but an annotation of a module with `from __future__ import annotations`."""
+    deferred = any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                   and any(alias.name == "annotations" for alias in node.names) for node in tree.body)
+    annotations: set[int] = set()
+    for node in ast.walk(tree) if deferred else ():
+        for field in ("annotation", "returns"):
+            held = getattr(node, field, None)
+            if isinstance(held, ast.AST):
+                annotations.update(id(part) for part in ast.walk(held))
+
+    def is_type(node: ast.expr) -> bool:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return is_type(node.left) or is_type(node.right)
+        if isinstance(node, ast.Subscript):
+            return is_type(node.value)
+        if isinstance(node, ast.Constant):
+            return node.value is None
+        return isinstance(node, ast.Name) and isinstance(getattr(builtins, node.id, None), type)
+
+    unions = [node for node in ast.walk(tree) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)]
+    inner = {id(part) for node in unions for part in (node.left, node.right)}
+    return [(node.lineno, ast.unparse(node)) for node in unions
+            if id(node) not in inner and id(node) not in annotations and is_type(node)]
+
+
+def test_the_operator_scripts_run_on_the_hosts_python_39():
+    """Each script parses as Python 3.9 and evaluates no type union at run time (an
+    annotation is not evaluated; a module-level alias, a cast or an isinstance argument is).
+    With a python3.9 on the host, that interpreter also imports the registry chain: an
+    import-time construct the reading below misses still fails here."""
+    assert _evaluated_type_unions(ast.parse("from __future__ import annotations\nA = int | None\n")) == [
+        (2, "int | None")]
+    assert _evaluated_type_unions(ast.parse("A: int | None = None\n")) == [(1, "int | None")]
+    assert _evaluated_type_unions(ast.parse(
+        "from __future__ import annotations\nA: int | None = None\nB = C | frozenset({1})\n")) == []
+    assert {path.name for path in HOST_PYTHON_SCRIPTS} >= {f"{name}.py" for name in HOST_PYTHON_IMPORT_CHAIN}
+    found = []
+    for path in HOST_PYTHON_SCRIPTS:
+        source = path.read_text(encoding="utf-8")
+        ast.parse(source, filename=str(path), feature_version=(3, 9))  # match, except*, 3.10+ syntax
+        found += [(path.name, *union) for union in _evaluated_type_unions(ast.parse(source))]
+    assert found == []
+    python39 = sys.executable if sys.version_info[:2] == (3, 9) else shutil.which("python3.9")
+    if python39 is None:
+        pytest.skip("the scripts were read for Python 3.9; no python3.9 on this host to import them with")
+    program = ("import sys; sys.path.append(sys.argv[1]); "
+               + "; ".join(f"import {name}" for name in HOST_PYTHON_IMPORT_CHAIN))
+    r = subprocess.run([python39, "-I", "-c", program, str(REPO / "scripts" / "airgap")],
+                       cwd=REPO, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
 
 
 def test_registry_entries_are_complete_and_well_typed():
