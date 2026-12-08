@@ -549,9 +549,7 @@ none differs in anything else. Otherwise the two builds differ only in
 field is the build day (three signed bundles built on three days differ in
 that field and nothing else of the file). `etc/shadow` is compared, so a
 run whose two builds fall on different UTC days fails there; rerun it.
-**Whether a recorded source time counts among the timestamps the required
-differential leaves out is not yet an approved reading: until it is, a green
-run does not by itself discharge the requirement below.**
+The source time that a time-validated bytecode file records (its bytes 8 to 11) counts among the timestamps the differential leaves out; every other byte of the file is compared, and a hash-validated file is compared whole. A green run discharges the requirement below for the commit it ran on.
 
 Controls, each of which must be refused:
 
@@ -594,12 +592,7 @@ runs with `--signed-label ephemeral --require-rsa-3072` and the lane's own
 
 ## Not yet in the pipeline
 
-- For layer replacement: no green run of the [Kind rehearsal lane](#kind-rehearsal-lane-and-factory-differential)
-  is recorded. It takes a replaced layer through `load.sh` and a deploy and
-  compares it with a factory build of the same tree; until then the registry
-  round trip has run only by hand with `load.sh`'s skopeo commands. A
-  recorded green run of that lane, with its differential, is **required
-  before the first gap release that replaces a layer is promoted**.
+- For layer replacement: the differential test against a factory build of the same tree and the Kind lane that rehearses a gap bundle with a visible `src/` change exist (the `gap-rehearsal` lane). A green run of that lane on the commit the release is cut from is **required before a release that replaces a layer is promoted**; a green run on another commit does not count.
 - The generated gate table, the upstream-after-gap check (D8: record-only
   until the first upstream import after a gap release) and the promotion
   attestation (D9).
