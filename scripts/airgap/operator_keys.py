@@ -1411,6 +1411,7 @@ def check_sync(root: Path) -> list[str]:
             extra = sorted(have_ext - want_example)
             findings.append(
                 f"tests/fixtures/extension-surface.json: airgap_env_keys mismatch (missing={missing}, extra={extra})"
+                " (run scripts/extension_surface.py --write)"
             )
         have_ret = set(ext.get("current", {}).get("retired_env_keys", []))
         want_ret = set(retired_key_names())
@@ -1452,12 +1453,14 @@ def check_sync(root: Path) -> list[str]:
                 )
 
     # 6. Tunables: the example block and the chart schema subtree are generated.
+    # Both generators, in the order to run them: the fixture is read from what --write gives.
+    regenerate = " (run operator_keys.py --write, then scripts/extension_surface.py --write)"
     if _tunables.example_block() not in example_text:
         findings.append("airgap.env.example: the site tunables block differs from scripts/airgap/tunables.py"
-                        " (run operator_keys.py --write)")
+                        + regenerate)
     if schema_path.is_file() and schema.get("properties", {}).get("tunables") != _tunables.schema():
         findings.append("values.schema.json: the tunables subtree differs from scripts/airgap/tunables.py"
-                        " (run operator_keys.py --write)")
+                        + regenerate)
     return findings
 
 

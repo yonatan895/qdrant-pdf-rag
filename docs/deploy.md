@@ -3735,8 +3735,11 @@ an example alone or agent-only render is insufficient.
 **Site tunables.** `scripts/airgap/operator_keys.py` stays the one registry of operator keys; `scripts/airgap/tunables.py` is where a new tunable is declared, and each declaration becomes an entry of that one registry.
 A tunable is a bounded application Setting that a site may change without a new release. Its
 key is the Setting's environment name. Its entry holds the type, the operator range or
-choices, the default, the pods that read it, its class and one line of description, and
-nothing else is written by hand for it.
+choices, the default, the pods that read it, its class and one line of description. Two
+things are written by hand beside the entry, both named under "Adding one" below: the
+Setting's row in the Settings catalogue of [agent.md](agent.md), and the Setting's name in
+the not-yet-keyed list of `tests/test_tunables_registry.py`, which it leaves. Everything
+else follows from the entry.
 - **What one entry gives.** `airgap:validate`, `airgap:config -- check` and the values mapper
   refuse a value outside the entry, before any change, with one fixed message that shows no
   value: `KEY must be an integer from A to B`, `KEY must be a number from A to B`,
@@ -3789,10 +3792,12 @@ nothing else is written by hand for it.
   `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
   `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
   (`--check` fails when any of them drifts; the generated regions are never edited by hand),
-  and `.venv/bin/python scripts/extension_surface.py --write`. `tests/test_tunables_registry.py`
-  proves every entry from the registry, so a tunable adds no test, template line or shell
-  function of its own; a Setting listed there as not yet keyed loses its row when it gets an
-  entry.
+  and `.venv/bin/python scripts/extension_surface.py --write` (a `--check` drift line names
+  the generator to run). `tests/test_tunables_registry.py` proves every entry from the
+  registry, so a tunable adds no test, template line or shell function of its own. The two
+  hand edits: delete the Setting's name from that file's `UNKEYED` list when it is listed
+  there as not yet keyed (the completeness test fails with the name until then), and name
+  the key in the Setting's row of the Settings catalogue in [agent.md](agent.md).
 
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by
