@@ -1359,6 +1359,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             await _until(lambda: (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1)),
                          "the stage is waiting on its call")
             assert app_mod.admission.active == 1
+            await asyncio.sleep(0.1)  # the frame of the step that is now waiting has arrived
             written = len(call.body)
             left_at = asyncio.get_running_loop().time()
             call.disconnect()
