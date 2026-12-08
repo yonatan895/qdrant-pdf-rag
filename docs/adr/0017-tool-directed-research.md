@@ -228,30 +228,13 @@
    free-form SPL (rejected, ADR-0015 D2); showing the model the dataset
    allowlist (rejected: it turns an exact-name read into enumeration).
 4. **D4, identity and audit: no unattributed call, no content in a record.**
-   - *Entry.* The mode runs only for a request that carries the mode's own
-     Pipe-held secret and exactly one well-formed audit tag, by the
-     mechanism of ADR-0012 D3(d) and D3(e) with a Secret and a header of the
-     mode's own, whether z/OS reads are on or off. A request that asks for
-     the mode without them gets the same fixed `422` as a deployment with
-     the mode off, so a caller that bypasses the Pipe learns nothing. The
-     mode's secret opens the mode and nothing else. Each tool that reads a
-     live source keeps that source's own prerequisites and guards: with no
-     tier configured, a z/OS read in the mode, step 0 included, is made only
-     while z/OS reads are on and only for a request that also carries
-     ADR-0012 D3(e)'s secret, so that secret's scope stays "dataset reads"
-     and no request the ordinary read refuses reaches a read through the
-     mode (T10 states what replaces this for a tier). A request with the
-     mode's secret and without the read's is offered the other listed tools,
-     and the same fixed `422` when there is none. The manuals search reads
-     no live source and has no such prerequisite: a site can offer it with
-     z/OS reads off, no bridge and no z/OS service user.
-     (Proposed 2026-12-08, pending maintainer approval.)
+   - *Entry.* The mode runs only for a request that carries the Pipe-held
+     secret and exactly one well-formed audit tag, by the mechanism of
+     ADR-0012 D3(d) and D3(e), whose scope widens from "dataset reads" to
+     "every source read the agent makes". A request that asks for the mode
+     without them gets the same fixed `422` as a deployment with the
+     mode off, so a caller that bypasses the Pipe learns nothing.
    - *Every tool call carries the tag.* The bridge call logs it as today.
-     The tag has one key per deployment: the key of ADR-0012 D3(d) while
-     z/OS reads are on, so a user has the same tag on the ordinary read and
-     in the mode, and a key of the mode's own, in its own Secret, while they
-     are off; no tool call is made without one.
-     (Proposed 2026-12-08, pending maintainer approval.)
      For Splunk and GitLab the agent becomes a second caller service of each
      gateway, with its own bearer secret (never Open WebUI's) and an ingress
      rule for agent pods. Each gateway's caller mode is one switch today
@@ -277,11 +260,7 @@
      role is an approved role for that source (ADR-0012 D3(b)) and the
      caller paths of ADR-0012 D3(c) are closed. Each premise is restated for
      this audience: E1, E3 and E4 hold only while everyone who can reach the
-     mode can already read everything that tool can return. The manuals
-     search has no source of its own to guard: it returns what `/v1/search`
-     returns to every signed-in user (E2), so its switch needs the mode's
-     secret and the tag key and no guard of another source.
-     (Proposed 2026-12-08, pending maintainer approval.)
+     mode can already read everything that tool can return.
      *(Amended, accepted 2026-12-03: when a tier is configured,
      "Amendment: role-tiered capabilities" replaces this all-roles rule with
      one premise per tier, T4. With no tier this bullet stands as written.)*
@@ -476,9 +455,7 @@
    it has no source state and no multi-step rows).
 10. **D10, rollout: default off, one switch per tool.** One operator switch
     for the mode and one per tool, all off; a tool switch without the mode
-    switch, or without its render guards (D4), is refused, as is a tool
-    switch without the mode's own Secret (proposed 2026-12-08, pending
-    maintainer approval). *(Amended,
+    switch, or without its render guards (D4), is refused. *(Amended,
     accepted 2026-12-03: with tiers configured, a tool switch is refused unless every
     tier that lists the tool passes the tier guards of "Amendment:
     role-tiered capabilities", T3; with no tier configured the rule above is
@@ -529,7 +506,7 @@ pinned by a test, and a change to any of them is a new decision record:
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. A tool call is a catalogue read with validated arguments | The source constant, the start-up catalogue (registered tools ∩ operator allowlist), D3's validators, then the bridge or gateway's own checks | Code, through a release; the operator, by restart | Until restart | **Required of the build:** bypass tests per tool (unknown tool, extra key, grammar tricks, a tool listed by a server but not by the operator); the sources' existing bypass suites still pass |
-| G2. No call without a signed-in user's tag | The mode's own Pipe secret and tag check, decided once per request (D4), and for a z/OS read ADR-0012 D3(e)'s check as well (proposed 2026-12-08, pending maintainer approval) | Holders of the mode's Secret, and for a z/OS read of ADR-0012 D3(e)'s too; the operator | Until rotation | **Required:** a mode request without the secret is identical to mode-off; no audit line lacks a tag. As in ADR-0012, any holder of the Secret can forge a tag: the tag attributes, it does not authenticate |
+| G2. No call without a signed-in user's tag | The Pipe secret and tag check, decided once per request (D4) | Holders of the Secret (ADR-0012 D3(e)); the operator | Until rotation | **Required:** a mode request without the secret is identical to mode-off; no audit line lacks a tag. As in ADR-0012, any holder of the Secret can forge a tag: the tag attributes, it does not authenticate |
 | G3. Nobody reaches data they could not read directly | Each tool's equal-entitlement premise for the mode's audience, plus the role and caller-path render guards | The site (roles, group membership, allowlists); the operator | Until a role, allowlist or membership changes | Render and deploy refusals with tests. The premise itself cannot be checked by the repository: a site record, reviewed on change |
 | G4. The loop ends | D2's constants and the stage budget | Code, through a release | Standing | **Required:** a scripted model that never says done hits each bound with its stop reason; a start-up test for the inequality |
 | G5. Source text reaches only the model and the user's chat | Text-free logs, spans and progress; generalised feedback suppression (D4, D6) | Product code | Standing | **Required:** tests that logs, spans, progress frames and the feedback store hold no observation, argument or planning text, on tool turns and on follow-ups in a marked chat |
@@ -566,7 +543,7 @@ designed to satisfy it.
 | C16 | ADR-0012 D1 | "The model never chooses a read, and manual, retrieved or model text never names one: the target comes from the user's question and must pass D2." | **Amended** on a mode request: a model-named target must still pass D2. Unchanged for step 0 and every ordinary request |
 | C16a | ADR-0012 D3(d) | The audit line: "request ID, tool/target name, outcome and byte count" with the keyed tag | **Generalised**: one such line per tool call, with step and source (D4) |
 | C16b | ADR-0012 G4 (D6, Option 7A) | Answer records are suppressed "when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker" | **Generalised** to any site-source call and any observation marker (D4) |
-| C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Unchanged**: a dataset read in the mode needs it too, and the mode is entered with a secret of its own (D4). (Proposed 2026-12-08, pending maintainer approval; it replaces "Amended: it gates every source read the agent makes (D4)".) |
+| C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Amended**: it gates every source read the agent makes (D4) |
 | C18 | ADR-0012, shared credentials | E3, "Named exception, pilot only" | Unchanged in scope: the mode adds a way to name a target, not a target. The pilot's premise review now also covers the mode's audience |
 | C19 | ADR-0013 D1 | "It is recorded here so that the reading is not stretched to tools." | Honoured: this record does not stretch it; the maintainer took a new decision (point 1) |
 | C20 | ADR-0013 D10 | "*Tools beyond search* (Team models own them, ADR-0010)" | **Amended**: this stage also owns bounded reads on the Docs path. ADR-0013's stage is unchanged and exclusive with it (D1) |
@@ -717,11 +694,7 @@ approves it.
      The Open WebUI pod and the agent pod both reference it. The Pipe keeps
      a fixed map from tier entry to that tier's secret and sends the secret
      of the entry Open WebUI admitted, with the audit tag, in the existing
-     header pair. (Proposed 2026-12-08, pending maintainer approval: the
-     secret of an entry of the mode travels in the mode's own header beside
-     the audit tag, not in the header of ADR-0012 D3(e), so that it is never
-     read as the z/OS read's secret; a tier's secret fills that same slot.)
-     It sends no tier name, role, group or user field, and it
+     header pair. It sends no tier name, role, group or user field, and it
      reads no group: **the Pipe never asserts a role.** It only repeats
      which entry Open WebUI let the user call.
    - The agent holds a closed table of at most 4 tiers (a constant ceiling).
