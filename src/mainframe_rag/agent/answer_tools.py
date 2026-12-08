@@ -26,6 +26,7 @@ from mainframe_rag.agent.answer import is_model_timeout
 from mainframe_rag.agent.answer_research import (
     _planning_prompt_fits_sync,
     normalize_query,
+    packed_room,
     screen_followup_query,
 )
 from mainframe_rag.agent.live_state import (
@@ -498,12 +499,16 @@ async def run_tool_research(
         "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
     }
     max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
-    # Research mode's packed cap (ADR-0013 D4; the rule of `answer_research.run_research`, on
-    # its own Setting): retrieved hits, the first round's and the searches', never exceed it.
-    # That stage runs before neighbour expansion and this one after it, so the neighbours
-    # expansion appended are not counted, and a turn's searches add as many hits either way.
+    # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
+    # research mode's own Setting): retrieved hits, the first round's and the searches', never
+    # exceed it. That stage runs before neighbour expansion and this one after it, so the
+    # neighbours expansion appended are not counted, and a turn's searches add as many hits
+    # either way.
     retrieved = sum(1 for hit in hits if not isinstance(hit, NeighbourHit))
-    packed_cap = max(retrieved, settings.research_max_packed_excerpts)
+
+    def _room() -> int:
+        return packed_room(settings.research_max_packed_excerpts, retrieved, len(added))
+
     calls: dict[str, int] = {"zos": len(observations)}
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
@@ -592,7 +597,7 @@ async def run_tool_research(
                 refusal = screen_followup_query(target, searched_keys, settings)
                 if refusal is None and len(searches) >= max_searches:
                     refusal = "search_limit"
-                if refusal is None and retrieved + len(added) >= packed_cap:
+                if refusal is None and _room() <= 0:
                     refusal = "packed_cap"
             elif (tool, target) in asked:
                 refusal = "repeated_action"
@@ -623,7 +628,7 @@ async def run_tool_research(
                         raise
                     made = ManualsSearch(len(observations), "unavailable")
                 else:
-                    room = packed_cap - retrieved - len(added)
+                    room = _room()
                     new_hits: list[SearchHit] = []
                     for hit in found.hits:
                         if hit.chunk_id not in seen_ids and len(new_hits) < room:

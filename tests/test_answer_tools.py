@@ -1074,6 +1074,26 @@ async def test_a_search_adds_exactly_what_research_mode_adds_under_its_packed_ca
         assert ledger.stop_reason == "model_done" and len(searches.calls) == research_calls == 1
 
 
+@pytest.mark.parametrize("cap", [1, 3, 6, 24, 25, 40, 64])
+async def test_at_every_cap_and_first_round_a_search_adds_what_research_mode_adds(cap: int):
+    """The same rule from the same function (`answer_research.packed_room`), over a grid of
+    the cap, the first-round size and what the search finds: both stages append the same
+    chunks, and make the retrieval call or leave it out alike."""
+    settings = _search_settings(research_max_packed_excerpts=cap)
+    for first in (1, 2, 5, 16, 23, 24, 25, 30, 64, 70):
+        held = [_hit(f"f{index}") for index in range(first)]
+        for found in (0, 1, 5, 12, 50):
+            result = [_hit("f0"), *(_hit(f"n{index}") for index in range(found))]
+            expected, _, research_calls = await _research_mode_adds(held, result, settings)
+            assert expected == [f"n{index}" for index in range(min(found, max(first, cap) - first))]
+            searches = Searches({"follow-up query 1": result})
+            model = ScriptedModel(_search_ask("follow-up query 1"), '{"done": true}')
+            ledger = await _run_search(model, searches, settings=settings, hits=held)
+            assert [hit.chunk_id for hit in ledger.added] == expected, (first, found)
+            assert len(searches.calls) == research_calls, (first, found)
+            assert [made.new_hits for made in ledger.searches] == [len(expected)] * research_calls
+
+
 async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_refused():
     settings = _search_settings(research_max_packed_excerpts=4)
     searches = Searches({"a": [_hit("n1"), _hit("n2")], "b": [_hit("n3"), _hit("n4"), _hit("n5")]})
