@@ -22,6 +22,11 @@
   frame, and progress frames are written at the moment a step starts or
   ends, never after the fact. Each is marked "Decided 2026-12-08" where it
   stands.
+  **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
+  Pipe-held secret, not the z/OS read's, and that secret admits a read made
+  in the mode; it is marked "Decided 2026-12-08" in D4. The build's
+  sentences around it, in D4, D10, G2 and C17 and in ADR-0012, are marked
+  pending the maintainer's approval where they stand.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -279,7 +284,33 @@
      "every source read the agent makes". A request that asks for the mode
      without them gets the same fixed `422` as a deployment with the
      mode off, so a caller that bypasses the Pipe learns nothing.
+     **Decided 2026-12-08 (maintainer)** (it replaces the entry rule above,
+     kept here as accepted): *Entry.* The mode runs only for a request that
+     carries the mode's own Pipe-held secret and exactly one well-formed
+     audit tag, in the header pair and by the mechanism of ADR-0012 D3(d)
+     and D3(e). The secret is the mode's, not the z/OS read's, so the mode
+     runs with z/OS reads off. A request that asks for the mode without them
+     gets the same fixed `422` as a deployment with the mode off, so a
+     caller that bypasses the Pipe learns nothing. The secret admits the
+     request and opens no source: a tool that reads a live source is listed
+     only while that source's own switch and deployment guards hold (for
+     `dataset_read`, ADR-0012 D3(a) to D3(d)), and a read made in the mode
+     is admitted by the mode's secret.
+     *The build's three sentences, each pending the maintainer's approval
+     (2026-12-08):* (1) A request that carries the field, `true` or
+     `false`, is compared with the mode's secret and no other: the z/OS
+     read's secret on it is a wrong secret, and the same `422`. An explicit
+     `false` that is admitted is an ordinary turn that plans no z/OS read.
+     (2) Step 0 is made only while `dataset_read` is listed, as T2 says of a
+     tier. (3) So revoking the z/OS read's Pipe secret does not stop a read
+     made in the mode; switching z/OS reads off, or taking `dataset_read`
+     off the tool list, does.
    - *Every tool call carries the tag.* The bridge call logs it as today.
+     *The build's sentence, pending the maintainer's approval
+     (2026-12-08):* The tag has one key per deployment: the key of ADR-0012
+     D3(d) while z/OS reads are on, so a user has the same tag on the ordinary
+     read and in the mode, and a key of the mode's own, in its own Secret,
+     while they are off; no tool call is made without one.
      For Splunk and GitLab the agent becomes a second caller service of each
      gateway, with its own bearer secret (never Open WebUI's) and an ingress
      rule for agent pods. Each gateway's caller mode is one switch today
@@ -306,6 +337,10 @@
      caller paths of ADR-0012 D3(c) are closed. Each premise is restated for
      this audience: E1, E3 and E4 hold only while everyone who can reach the
      mode can already read everything that tool can return.
+     *The build's sentence, pending the maintainer's approval
+     (2026-12-08):* The manuals search has no source of its own to guard: it
+     returns what `/v1/search` returns to every signed-in user (E2), so its switch
+     needs the mode's secret and the tag key and no guard of another source.
      *(Amended, accepted 2026-12-03: when a tier is configured,
      "Amendment: role-tiered capabilities" replaces this all-roles rule with
      one premise per tier, T4. With no tier this bullet stands as written.)*
@@ -527,7 +562,9 @@
     accepted 2026-12-03: with tiers configured, a tool switch is refused unless every
     tier that lists the tool passes the tier guards of "Amendment:
     role-tiered capabilities", T3; with no tier configured the rule above is
-    unchanged.)* The docs Pipe
+    unchanged.)* *The build's wording, pending the maintainer's approval
+    (2026-12-08):* a tool switch without the mode switch, without the mode's
+    own Secret, or without its render guards (D4), is refused. The docs Pipe
     lists one extra entry only when the mode is on, by the chart-value
     mechanism of ADR-0013 D5, and the entry answers at the standard effort.
     Order of changes, each default-off and each updating its owner
@@ -578,7 +615,7 @@ pinned by a test, and a change to any of them is a new decision record:
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. A tool call is a catalogue read with validated arguments | The source constant, the start-up catalogue (registered tools ∩ operator allowlist), D3's validators, then the bridge or gateway's own checks | Code, through a release; the operator, by restart | Until restart | **Required of the build:** bypass tests per tool (unknown tool, extra key, grammar tricks, a tool listed by a server but not by the operator); the sources' existing bypass suites still pass |
-| G2. No call without a signed-in user's tag | The Pipe secret and tag check, decided once per request (D4) | Holders of the Secret (ADR-0012 D3(e)); the operator | Until rotation | **Required:** a mode request without the secret is identical to mode-off; no audit line lacks a tag. As in ADR-0012, any holder of the Secret can forge a tag: the tag attributes, it does not authenticate |
+| G2. No call without a signed-in user's tag | The Pipe secret and tag check, decided once per request (D4). *The build's wording, pending the maintainer's approval (2026-12-08):* the mode's own Pipe secret and tag check, decided once per request (D4) | Holders of the Secret (ADR-0012 D3(e)); the operator. *The build's wording, pending the maintainer's approval (2026-12-08):* holders of the mode's Secret (the same pods and readers as ADR-0012 D3(e)'s); the operator | Until rotation | **Required:** a mode request without the secret is identical to mode-off; no audit line lacks a tag. As in ADR-0012, any holder of the Secret can forge a tag: the tag attributes, it does not authenticate |
 | G3. Nobody reaches data they could not read directly | Each tool's equal-entitlement premise for the mode's audience, plus the role and caller-path render guards | The site (roles, group membership, allowlists); the operator | Until a role, allowlist or membership changes | Render and deploy refusals with tests. The premise itself cannot be checked by the repository: a site record, reviewed on change |
 | G4. The loop ends | D2's constants and the stage budget | Code, through a release | Standing | **Required:** a scripted model that never says done hits each bound with its stop reason; a start-up test for the inequality |
 | G5. Source text reaches only the model and the user's chat | Text-free logs, spans and progress; generalised feedback suppression (D4, D6) | Product code | Standing | **Required:** tests that logs, spans, progress frames and the feedback store hold no observation, argument or planning text, on tool turns and on follow-ups in a marked chat |
@@ -615,7 +652,7 @@ designed to satisfy it.
 | C16 | ADR-0012 D1 | "The model never chooses a read, and manual, retrieved or model text never names one: the target comes from the user's question and must pass D2." | **Amended** on a mode request: a model-named target must still pass D2. Unchanged for step 0 and every ordinary request |
 | C16a | ADR-0012 D3(d) | The audit line: "request ID, tool/target name, outcome and byte count" with the keyed tag | **Generalised**: one such line per tool call, with step and source (D4) |
 | C16b | ADR-0012 G4 (D6, Option 7A) | Answer records are suppressed "when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker" | **Generalised** to any site-source call and any observation marker (D4) |
-| C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Amended**: it gates every source read the agent makes (D4) |
+| C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Amended**: it gates every source read the agent makes (D4). *The build's wording, pending the maintainer's approval (2026-12-08):* narrowed to the ordinary read: a request that asks for the mode is admitted by the mode's own secret in the same header pair, and that secret admits a dataset read made in the mode while z/OS reads are on and `dataset_read` is listed (D4) |
 | C18 | ADR-0012, shared credentials | E3, "Named exception, pilot only" | Unchanged in scope: the mode adds a way to name a target, not a target. The pilot's premise review now also covers the mode's audience |
 | C19 | ADR-0013 D1 | "It is recorded here so that the reading is not stretched to tools." | Honoured: this record does not stretch it; the maintainer took a new decision (point 1) |
 | C20 | ADR-0013 D10 | "*Tools beyond search* (Team models own them, ADR-0010)" | **Amended**: this stage also owns bounded reads on the Docs path. ADR-0013's stage is unchanged and exclusive with it (D1) |
@@ -633,9 +670,11 @@ the maintainer decided all of them as recommended. Each recommendation is
 the decision, with no change of substance, and sits in the decision it
 belongs to. None of the eight remains open.
 Later rulings of the maintainer (2026-12-07 and 2026-12-08) are folded into
-D2, D6 and D7 and marked there with their date; the wording is proposed text
-until he approves it. One reading of the build stays pending his approval:
-that D2's packed cap counts retrieved hits only.
+D2, D4, D6 and D7 and marked there with their date; the wording is proposed text
+until he approves it, except D4's entry rule, which is his text. Two parts of
+the build stay pending his approval: the reading that D2's packed cap counts
+retrieved hits only, and the sentences around D4's entry rule (in D4, D10, G2
+and C17, and in ADR-0012), each marked where it stands.
 
 | Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|
