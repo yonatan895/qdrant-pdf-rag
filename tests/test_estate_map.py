@@ -45,6 +45,29 @@ PACKAGE = SRC / "tools" / "estate_map"
 SEEDS = (1, 2, 3, 4, 5)
 DERIVED = ("dd", "program_run", "proc_use", "proc_override", "include_use")
 JOB_RE = re.compile(r"JOB ([A-Z0-9@#$.]+\([A-Z0-9@#$]+\)(?:#\d+)?)")
+# What an empty answer says was searched and was not, written here from the reading rules (the
+# fields the walk files and the operands it does not), not taken from the tool.
+SEARCHED = ("DD DSN=, DD DSNAME=, DD DCB=, DD LIKE=, DD VOL=REF=, DD VOLUME=REF=, DD SECMODEL=, EXEC PGM=, EXEC PROC=,"
+            " EXEC FIRST OPERAND, INCLUDE MEMBER=, JCLLIB ORDER=, JOB NAME FIELD, PROC NAME FIELD IN A JOBS LIBRARY,"
+            " IF EXPRESSION FOR SYMBOLS, SET SYMBOL NAMES, PROC SYMBOL NAMES, EXEC SYMBOL NAMES,"
+            " SYMBOLS IN EVERY OPERAND OUTSIDE APOSTROPHES AND IN ACCT=, AMP=, PARM=, PATH=, SUBSYS=")
+NOT_SEARCHED = ("DD LGSTREAM=, DD PATH=, DD SUBSYS=, DD SYSOUT=, DD FCB=, DD UCS=, DD CHARS=, DD FLASH=, DD MODIFY=, DD SYMLIST=,"
+                " EXEC PARM=, OUTPUT USERLIB=, OUTPUT FORMDEF=, OUTPUT PAGEDEF=, OUTPUT COMSETUP=, OUTPUT OVERLAYF=,"
+                " OUTPUT OVERLAYB=, OUTPUT COLORMAP=, OUTPUT FCB=, OUTPUT UCS=, OUTPUT CHARS=, OUTPUT FLASH=,"
+                " OUTPUT MODIFY=, OUTPUT WRITER=, EXPORT SYMLIST=, OTHER OPERANDS OF DD, EXEC, INCLUDE, JCLLIB, JOB AND"
+                " PROC, EVERY OPERAND OF AFTER, BEFORE, CNTL, COMMAND, CONCURRENT, EXPORT, GJOB, IF, JOBGROUP, JOBSET,"
+                " NOTIFY, OUTPUT, SCHEDULE, SET, SJOB AND XMIT, JCL COMMAND STATEMENTS")
+
+
+def sentence(read: int, expanded: int, not_expanded: int, without: int, libraries: str, in_stream: int,
+             not_parsed: int, unread: str) -> str:
+    """The whole sentence of an empty answer of the 2026-12-08 snapshot."""
+    return (f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {read} MEMBERS READ ({expanded} EXPANDED IN"
+            f" JOBS, {not_expanded} NOT EXPANDED, {without} WITH NO STATEMENT) OF {libraries} NAMES IT IN A FIELD"
+            f" SEARCHED: {SEARCHED}. NOT SEARCHED EXCEPT FOR &NAME SYMBOL REFERENCES: {NOT_SEARCHED}. NOT SEARCHED:"
+            f" {in_stream} IN-STREAM RECORDS, {not_parsed} STATEMENTS NOT PARSED, RECORDS IN CNTL GROUPS, COMMENTS AND"
+            " JES CONTROL STATEMENTS, NAMES WRITTEN WITH A SYMBOL, VALUES GIVEN TO SYMBOLS, VALUES THAT ARE NOT NAMES"
+            f" (BACKWARD AND DDNAME REFERENCES, NULLFILE); LIBRARIES NOT READ: {unread}.")
 
 
 def run_cli(*argv: object) -> tuple[int, str, str]:
@@ -119,7 +142,7 @@ def test_generated_estate_rows_and_evidence_equal_the_model(tmp_path, seed):
                 checked += 1
                 assert {(r.role, r.library, r.member, r.line) for r in refs} == located[(kind, row)], (kind, row)
     assert checked > 1000
-    assert {(str(row[4]), str(row[5])) for row in snapshot.rows["name_coded"]} == G.coded_names(estate)
+    assert {(str(row[5]), str(row[6])) for row in snapshot.rows["name_coded"]} == G.coded_names(estate)
 
 
 @pytest.fixture(scope="module")
@@ -132,7 +155,7 @@ def baseline(tmp_path_factory):
 
 def named(rows: dict[str, set[tuple[Any, ...]]]) -> dict[str, set[tuple[Any, ...]]]:
     """name_coded rows as (kind, name): the model places names, not records."""
-    return {**rows, "name_coded": {(row[4], row[5]) for row in rows.get("name_coded", set())}}
+    return {**rows, "name_coded": {(row[5], row[6]) for row in rows.get("name_coded", set())}}
 
 
 @pytest.mark.parametrize("number", range(len(G.EDITS)), ids=[name.replace(" ", "-") for name in G.EDITS])
@@ -271,7 +294,7 @@ def test_build_writes_relations_listings_coverage_and_the_retire_list(built):
     stored = store.relations(built["relations"])
     assert {kind: {tuple(row) for row in rows} for kind, rows in stored.items() if kind != "name_coded"} == {
         kind: set(rows) for kind, rows in built["model"].items() if rows}
-    assert {(row[4], row[5]) for row in stored["name_coded"]} == built["coded"]
+    assert {(row[5], row[6]) for row in stored["name_coded"]} == built["coded"]
     assert summary["relations"] == sum(len(rows) for rows in stored.values())
     coverage = (built["out"] / "coverage.txt").read_text()
     assert "LIBRARY SYS1.PARMLIB ROLE OTHER EXPORTED 2026-12-08" in coverage
@@ -619,11 +642,9 @@ def test_an_empty_answer_names_the_snapshot_and_its_libraries_and_never_says_not
     expanded = len(read) - not_expanded
     assert lines[2] == f"{expanded} MEMBERS EXPANDED  {not_expanded} MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT"
     # Absence is stated over the statements of the members read, beside what was not searched.
-    assert " ".join(line.strip() for line in lines[5:]) == (
-        f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {len(read)} MEMBERS READ ({expanded} EXPANDED"
-        f" IN JOBS, {not_expanded} NOT EXPANDED, 0 WITH NO STATEMENT) OF PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB,"
-        f" TEST.PROCLIB NAMES IT. NOT SEARCHED: {in_stream} IN-STREAM RECORDS, 0 STATEMENTS NOT PARSED, COMMENTS,"
-        f" PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL; LIBRARIES NOT READ: {unread(built)}.")
+    assert " ".join(line.strip() for line in lines[5:]) == sentence(
+        len(read), expanded, not_expanded, 0, "PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB, TEST.PROCLIB", int(in_stream), 0,
+        unread(built))
     printed = [answer, run_cli("audit", "--relations", built["relations"], "--sample", 50)[1],
                (built["out"] / "coverage.txt").read_text(), *(p.read_text() for p in part_files(built))]
     assert not any(re.search(r"not\s+used|unused", text, re.IGNORECASE) for text in printed)
@@ -774,11 +795,7 @@ def test_a_name_in_a_member_no_job_reaches_is_found_and_an_absence_says_what_was
     assert "JOB RV.JCLLIB(TWOJOBS)#1" in ask(probe, "job", "TWOA") and "#2" not in ask(probe, "job", "TWOA")
     absent = ask(probe, "dataset", "RV.NO.SUCH").rstrip("\n").split("\n")
     assert absent[2] == "3 MEMBERS EXPANDED  2 MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT"
-    assert " ".join(line.strip() for line in absent[4:]) == (
-        "NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE 5 MEMBERS READ (3 EXPANDED IN JOBS,"
-        " 2 NOT EXPANDED, 0 WITH NO STATEMENT) OF RV.JCLLIB, RV.PROCLIB NAMES IT. NOT SEARCHED: 1 IN-STREAM RECORDS,"
-        " 0 STATEMENTS NOT PARSED, COMMENTS, PARAMETER AND COMMAND TEXT, NAMES WRITTEN WITH A SYMBOL;"
-        " LIBRARIES NOT READ: NONE.")
+    assert " ".join(line.strip() for line in absent[4:]) == sentence(5, 3, 2, 0, "RV.JCLLIB, RV.PROCLIB", 1, 0, "NONE")
     for path in sorted((probe["out"] / "listings").glob("*/*")):
         assert "\n3 MEMBERS EXPANDED  2 MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT\n" in path.read_text(), path.name
     coverage = (probe["out"] / "coverage.txt").read_text()
@@ -939,16 +956,23 @@ def test_an_absence_is_stated_only_by_the_one_sentence_of_what_was_searched(plac
     assert said == ["NOT FOUND"]
     with contextlib.closing(sqlite3.connect(places["relations"])) as db:
         cover = store.read_cover(db)
-    sentence = " ".join(line.strip() for line in cover.not_found())
+    absence = " ".join(line.strip() for line in cover.not_found())
     read = len([key for key in places["members"] if not key.startswith("RV.OTHER/")])
-    assert sentence.startswith(f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {read} MEMBERS READ")
-    unread = ["RV.OTHER (ROLE OTHER)", *(f"RV.JL{place}10 (NOT EXPORTED)" for place in PLACES), "VEND.PROCLIB (NOT EXPORTED)"]
-    assert sentence.endswith(f"LIBRARIES NOT READ: {', '.join(unread)}.")
+    assert absence.startswith(f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {read} MEMBERS READ")
+    # CALLSK selects a concatenation the manifest does not declare: no library of it was read.
+    unread = ["CONCATENATION JOBPARM PROCLIB=PROC09 (NOT DECLARED)", "RV.OTHER (ROLE OTHER)",
+              *(f"RV.JL{place}10 (NOT EXPORTED)" for place in PLACES), "VEND.PROCLIB (NOT EXPORTED)"]
+    assert absence.endswith(f"LIBRARIES NOT READ: {', '.join(unread)}.")
     # A part names the first few, and how many more the coverage report names.
     coverage = (places["out"] / "coverage.txt").read_text()
     flat = " ".join(line.strip() for line in coverage.split("\n"))
     assert f" LIBRARIES NOT READ: {', '.join(unread[:4])}, {len(unread) - 4} MORE IN THE COVERAGE REPORT " in flat
-    assert all(f"\nLIBRARY {name.split()[0]} NOT EXPORTED, NAMED IN A SEARCH ORDER\n" in coverage for name in unread[1:])
+    assert all(f"\nLIBRARY {name.split()[0]} NOT EXPORTED, NAMED IN A SEARCH ORDER\n" in coverage for name in unread[2:])
+    assert "\nCONCATENATION JOBPARM PROCLIB=PROC09 NOT DECLARED IN THE MANIFEST, SELECTED BY 1 JOBS\n" in coverage
+    # PSELK is a member read, but the one job that calls it selects that concatenation: its
+    # entity says the call searched a library not read, in every part.
+    pselk = " ".join(line.strip() for line in ask(places, "proc", "PSELK").split("\n"))
+    assert "1 CALLS SEARCH LIBRARIES NOT READ: CONCATENATION JOBPARM PROCLIB=PROC09 (NOT DECLARED)" in pselk
     texts = [path.read_text() for path in sorted((places["out"]).rglob("*")) if path.is_file()
              and path.suffix != ".sqlite"]
     texts.append(run_cli("audit", "--relations", places["relations"], "--sample", 100000)[1])
@@ -956,13 +980,13 @@ def test_an_absence_is_stated_only_by_the_one_sentence_of_what_was_searched(plac
     names = store.relations(places["relations"])["name_coded"]
     for kind, query in (("dataset", "dataset"), ("program", "program"), ("proc", "proc"), ("include", "include"),
                         ("job", "job")):
-        texts += [ask(places, query, str(row[5])) for row in names if row[4] == kind]
+        texts += [ask(places, query, str(row[6])) for row in names if row[5] == kind]
     absent = [ask(places, query, "RV.NOWHERE" if query == "dataset" else "NOWHERE") for query in listing.QUERY_KINDS]
     for text in texts + absent:
         if "NOT FOUND" not in text:
             continue
         flat = " ".join(line.strip() for line in text.rstrip("\n").split("\n"))
-        assert flat.endswith(" " + sentence) and flat.count("NOT FOUND") == 1 and "\n\n" not in text, text[:200]
+        assert flat.endswith(" " + absence) and flat.count("NOT FOUND") == 1 and "\n\n" not in text, text[:200]
     assert all("NOT FOUND" in text for text in absent)
     assert not any("NOT FOUND" in text for text in texts)
 
@@ -1045,3 +1069,218 @@ def test_a_command_statement_is_recognised_in_full_and_abbreviated_form_and_a_ty
     assert set(snapshot.rows["symbol_def"]) == {("RV.JCLLIB", "CMDS", "HSYM", "SET", "PRD")}
     assert set(snapshot.rows["program_run"]) == {("RV.JCLLIB(CMDS)", "S1", 0, "RVCMD")}
     assert not any("CMD.NOROW" in str(row) or "HPGMX" in str(row) for rows in snapshot.rows.values() for row in rows)
+
+
+# --- a concatenation a job selects and the manifest does not declare ------------------------
+SELECTING = {
+    "RV.JCLLIB/SELA": "//SELA     JOB (A)\n/*JOBPARM PROCLIB=PROC09\n//S1       EXEC PX9",
+    "RV.JCLLIB/SELB": "//SELB     JOB (A)\n/*JOBPARM SYSAFF=*,P=PROC08\n//S1       EXEC PX8",
+    "RV.JCLLIB/SELC": "//SELC     JOB (A)\n//*MAIN PROC=07\n//S1       EXEC PX7",
+    "RV.JCLLIB/SELD": "//SELD     JOB (A)\n//*MAIN CLASS=A,\n//*PROC=06\n//S1       EXEC PXHELD",
+    "RV.JCLLIB/SELE": ("//SELE     JOB (A)\n//S0       EXEC PGM=RVSEL0\n//IN       DD *\nDATA\n/*JOBPARM PROCLIB=PROC05\n"
+                       "//S1       EXEC PX5"),
+    "RV.JCLLIB/SELF": "//SELF     JOB (A)\n/*JOBPARM PROCLIB=PROCD1\n//*MAIN PROC=X2\n//S1       EXEC PX2",
+    "RV.JCLLIB/SELG": "//SELG     JOB (A)\n/*JOBPARM PROCLIB=PROC04\n//S1       EXEC PGM=RVSELG",
+    "RV.PROCLIB/PXHELD": "//PXHELD   PROC\n//P1       EXEC PGM=RVHELD",
+}
+
+
+def selected(members: dict[str, str]) -> list[str]:
+    """Each selection the jobs' text codes, read here from the records and not by the tool."""
+    found = set()
+    for key, text in members.items():
+        if key.startswith("RV.JCLLIB/"):
+            found |= {f"JOBPARM PROCLIB={m}" for m in re.findall(r"^/\*JOBPARM .*\b(?:PROCLIB|P)=(\w+)", text, re.MULTILINE)}
+            found |= {f"MAIN PROC={m}" for m in re.findall(r"^//\*.*\bPROC=(\w+)", text, re.MULTILINE)}
+    return sorted(found)
+
+
+def test_a_concatenation_a_job_selects_and_the_manifest_does_not_declare_is_a_library_not_read(tmp_path):
+    """A job that selects its procedure library concatenation through JES, in each form the
+    parser reads, makes its lookups go to libraries the snapshot never read, unless the manifest
+    declares that concatenation: every header, every empty answer, the note of each procedure
+    such a job calls and the coverage report name it as not declared."""
+    manifest = G.write_libraries(tmp_path / "src", SELECTING, order=("RV.PROCLIB",))
+    raw = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({**raw, "jes_proclib_selections": {"JOBPARM PROCLIB=PROCD1": ["RV.PROCLIB"]}}))
+    rc, _, err = run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")
+    assert rc == 0, err
+    undeclared = [s for s in selected(SELECTING) if s != "JOBPARM PROCLIB=PROCD1"]
+    assert len(undeclared) == 7
+    unread = [f"CONCATENATION {s} (NOT DECLARED)" for s in undeclared]
+    relations_file = tmp_path / "out" / "relations.sqlite"
+
+    def flat(text: str) -> str:
+        return " ".join(line.strip() for line in text.split("\n"))
+
+    absent = flat(run_cli("query", "--relations", relations_file, "dataset", "D.IN.PROC09.ONLY")[1])
+    assert absent.endswith(f" LIBRARIES NOT READ: {', '.join(unread)}.")
+    header = f"LIBRARIES NOT READ: {', '.join(unread[:4])}, 3 MORE IN THE COVERAGE REPORT"
+    texts = [path.read_text() for path in sorted((tmp_path / "out" / "listings").glob("*/*"))]
+    texts.append(run_cli("audit", "--relations", relations_file, "--sample", 5)[1])
+    texts.append((tmp_path / "out" / "coverage.txt").read_text())
+    assert all(f" {header} " in flat(text) for text in texts)
+    assert (tmp_path / "out" / "listings" / "SITE-XREF-UNRESOLVED-20261208" / "JES_PROCLIB_SELECTION_P0001").is_file()
+    coverage = texts[-1]
+    for selection in undeclared:
+        assert f"\nCONCATENATION {selection} NOT DECLARED IN THE MANIFEST, SELECTED BY 1 JOBS\n" in coverage
+    # The note of each procedure a selecting job calls names the concatenation that job selects
+    # first, in full, in every part; a name a library read holds says the call searched it.
+    for name, selection in (("PX9", "JOBPARM PROCLIB=PROC09"), ("PX8", "JOBPARM PROCLIB=PROC08"),
+                            ("PX7", "MAIN PROC=07"), ("PX5", "JOBPARM PROCLIB=PROC05"), ("PX2", "MAIN PROC=X2")):
+        others = [label for label in unread if label != f"CONCATENATION {selection} (NOT DECLARED)"]
+        note = (f"NO LIBRARY READ HOLDS A MEMBER {name}; LIBRARIES NOT READ: CONCATENATION {selection} (NOT DECLARED),"
+                f" {', '.join(others[:3])}, 3 MORE IN THE COVERAGE REPORT")
+        parts = sorted((tmp_path / "out" / "listings" / "SITE-XREF-PROCS-20261208").glob(f"{name}_P*"))
+        assert parts and all(note in flat(path.read_text()) for path in parts), name
+        assert note in flat(run_cli("query", "--relations", relations_file, "proc", name)[1]), name
+    held = flat(run_cli("query", "--relations", relations_file, "proc", "PXHELD")[1])
+    assert "1 CALLS SEARCH LIBRARIES NOT READ: CONCATENATION MAIN PROC=06 (NOT DECLARED)" in held
+    job = run_cli("query", "--relations", relations_file, "job", "SELF")[1]
+    assert "JES   SELECTS JOBPARM PROCLIB=PROCD1\n" in job
+    assert "JES   SELECTS MAIN PROC=X2, NOT DECLARED IN THE MANIFEST\n" in job
+    # Declared, each selection stands for its libraries, and only those not exported are unread.
+    declared = {s: ["RV.SEL.LIB"] for s in selected(SELECTING)}
+    manifest.write_text(json.dumps({**raw, "jes_proclib_selections": declared}))
+    rc, _, err = run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out2")
+    assert rc == 0, err
+    absent = flat(run_cli("query", "--relations", tmp_path / "out2" / "relations.sqlite", "dataset", "D.NONE")[1])
+    assert absent.endswith(" LIBRARIES NOT READ: RV.SEL.LIB (NOT EXPORTED).") and "CONCATENATION" not in absent
+
+
+def test_a_relations_file_of_the_previous_layout_is_refused(tmp_path):
+    members = {"OPS.JCLLIB/OPSJ1": "//OPSJ1    JOB (A)\n//S1       EXEC PGM=OPSPGM\n"}
+    manifest = G.write_libraries(tmp_path / "src", members)
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    relations_file = tmp_path / "out" / "relations.sqlite"
+    with contextlib.closing(sqlite3.connect(relations_file)) as db:
+        db.execute("PRAGMA user_version = 3")
+        db.commit()
+    rc, printed, err = run_cli("query", "--relations", relations_file, "job", "OPSJ1")
+    assert rc == 2 and printed == "" and err == "estate_map: refused: relations.sqlite: not a relations file of this version\n"
+
+
+# --- names a DD holds outside DSN=, and symbols in an IF expression --------------------------
+MODELS = ("//MODELS   JOB (A)\n//S1       EXEC PGM=RVMOD\n"
+          "//DX       DD DSN=D.X.NEW,DISP=(NEW,CATLG),DCB=D.MODEL.DSCB,\n"
+          "//  LIKE=D.LIKE.DS,VOL=REF=D.VOLREF.DS\n"
+          "//DB       DD DSN=D.B.NEW,DCB=*.DX,VOL=REF=*.S1.DX,REFDD=*.DX\n"
+          "//DN       DD DDNAME=SYSIN,DCB=(RECFM=FB,LRECL=80)\n"
+          "// IF (S1.RC = &SIFY) THEN\n//S2       EXEC PGM=RVMOD2\n// ENDIF")
+
+
+def test_a_data_set_named_outside_dsn_and_a_symbol_in_an_if_expression_are_found_as_coded(tmp_path):
+    """A data set a DD names in DCB=, LIKE= or VOL=REF= is filed under its name as coded by that
+    operand, with no use and no disposition; a backward or DD reference names no data set. A
+    symbol in an IF expression is filed under SYMBOLS as coded there, with no use stated."""
+    manifest = G.write_libraries(tmp_path / "src", {"RV.JCLLIB/MODELS": MODELS})
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    relations_file = tmp_path / "out" / "relations.sqlite"
+    for name, operand, line in (("D.MODEL.DSCB", "DCB", 3), ("D.LIKE.DS", "LIKE", 4), ("D.VOLREF.DS", "VOL=REF", 4)):
+        answer = run_cli("query", "--relations", relations_file, "dataset", name)[1]
+        assert "NOT FOUND" not in answer and "\nTOTAL 1 ENTRIES: 1 CODED\n" in answer, name
+        assert answer.endswith(
+            f"\n\nCODED DD STATEMENT, OPERAND {operand}=\n{listing.CODED_NOTE}\n"
+            "      NAMED AS A MODEL OR A REFERENCE: NO USE AND NO DISPOSITION IS STATED\n"
+            f"      AT RV.JCLLIB(MODELS) LINE {line}\n"), name
+        assert not re.search(r"\bDISP\b", answer.split("\n\n", 1)[1]), name
+    symbol = run_cli("query", "--relations", relations_file, "symbol", "SIFY")[1]
+    assert symbol.endswith(f"\n\nCODED IF STATEMENT, IN ITS EXPRESSION\n{listing.CODED_NOTE}\n"
+                           "      IN AN IF EXPRESSION: NO SUBSTITUTION IS STATED\n      AT RV.JCLLIB(MODELS) LINE 7\n")
+    stems = {path.name.rsplit("_P", 1)[0]
+             for path in (tmp_path / "out" / "listings" / "SITE-XREF-DATASETS-20261208").iterdir()}
+    assert stems == {"D_X_NEW", "D_MODEL_DSCB", "D_LIKE_DS", "D_VOLREF_DS", "D_B_NEW"}
+
+
+# Keyword operands of DD, EXEC, JOB, OUTPUT, SET, IF, INCLUDE and JCLLIB (and the PROC
+# statement) that can hold the name of a data set, a program, a procedure, a member or a
+# symbol: written from memory of the JCL Reference, not checked against it. Each entry is the
+# statement ({n} its number), the query kind and the name, the words the empty answer calls that
+# field by, and whether the walk reads it. A symbol written as &NAME is a reference wherever it
+# stands; the system substitutes it, so the walk finds it.
+OPERANDS = [
+    ("//OPSJOB   JOB (A),'OPS',CLASS=A", "job", "OPSJOB", "JOB NAME FIELD", True),
+    ("//         JCLLIB ORDER=(RV.OQ{n}.LIB,RV.OP{n}.LIB)", "dataset", "RV.OP{n}.LIB", "JCLLIB ORDER=", True),
+    ("//         SET SY{n}=VALUE", "symbol", "SY{n}", "SET SYMBOL NAMES", True),
+    ("//         SET SV{n}=RV.OP{n}.DS", "dataset", "RV.OP{n}.DS", "VALUES GIVEN TO SYMBOLS", False),
+    ("//O{n}      OUTPUT USERLIB=(RV.OP{n}.LIB)", "dataset", "RV.OP{n}.LIB", "OUTPUT USERLIB=", False),
+    ("//O{n}      OUTPUT FORMDEF=FD{n}", "program", "FD{n}", "OUTPUT FORMDEF=", False),
+    ("//O{n}      OUTPUT PAGEDEF=PD{n}", "program", "PD{n}", "OUTPUT PAGEDEF=", False),
+    ("//O{n}      OUTPUT COMSETUP=CS{n}", "program", "CS{n}", "OUTPUT COMSETUP=", False),
+    ("//O{n}      OUTPUT OVERLAYF=OF{n}", "program", "OF{n}", "OUTPUT OVERLAYF=", False),
+    ("//O{n}      OUTPUT OVERLAYB=OB{n}", "program", "OB{n}", "OUTPUT OVERLAYB=", False),
+    ("//O{n}      OUTPUT COLORMAP=CM{n}", "program", "CM{n}", "OUTPUT COLORMAP=", False),
+    ("//O{n}      OUTPUT FCB=FC{n}", "program", "FC{n}", "OUTPUT FCB=", False),
+    ("//O{n}      OUTPUT UCS=UC{n}", "program", "UC{n}", "OUTPUT UCS=", False),
+    ("//O{n}      OUTPUT CHARS=CH{n}", "program", "CH{n}", "OUTPUT CHARS=", False),
+    ("//O{n}      OUTPUT FLASH=FL{n}", "program", "FL{n}", "OUTPUT FLASH=", False),
+    ("//O{n}      OUTPUT MODIFY=(MO{n},0)", "program", "MO{n}", "OUTPUT MODIFY=", False),
+    ("//O{n}      OUTPUT WRITER=WR{n}", "program", "WR{n}", "OUTPUT WRITER=", False),
+    ("//O{n}      OUTPUT DEST=&SY{n}", "symbol", "SY{n}", "SYMBOLS IN EVERY OPERAND", True),
+    ("//S0       EXEC PGM=RVOPS0", "program", "RVOPS0", "EXEC PGM=", True),
+    ("//DA{n}     DD DSN=RV.OP{n}.DS,DISP=SHR", "dataset", "RV.OP{n}.DS", "DD DSN=", True),
+    ("//DB{n}     DD DSNAME=RV.OP{n}.DS,DISP=SHR", "dataset", "RV.OP{n}.DS", "DD DSNAME=", True),
+    ("//DC{n}     DD DSN=RV.OQ{n}.DS,DCB=RV.OP{n}.DS", "dataset", "RV.OP{n}.DS", "DD DCB=", True),
+    ("//DD{n}     DD DSN=RV.OQ{n}.DS,DCB=(RV.OP{n}.DS,BLKSIZE=0)", "dataset", "RV.OP{n}.DS", "DD DCB=", True),
+    ("//DE{n}     DD DSN=RV.OQ{n}.DS,LIKE=RV.OP{n}.DS", "dataset", "RV.OP{n}.DS", "DD LIKE=", True),
+    ("//DF{n}     DD DSN=RV.OQ{n}.DS,VOL=REF=RV.OP{n}.DS", "dataset", "RV.OP{n}.DS", "DD VOL=REF=", True),
+    ("//DG{n}     DD DSN=RV.OQ{n}.DS,VOL=(PRIVATE,,,,REF=RV.OP{n}.DS)", "dataset", "RV.OP{n}.DS", "DD VOL=REF=",
+     True),
+    ("//DH{n}     DD DSN=RV.OQ{n}.DS,VOLUME=REF=RV.OP{n}.DS", "dataset", "RV.OP{n}.DS", "DD VOLUME=REF=", True),
+    ("//DI{n}     DD DSN=RV.OQ{n}.DS,SECMODEL=(RV.OP{n}.DS,GENERIC)", "dataset", "RV.OP{n}.DS", "DD SECMODEL=",
+     True),
+    ("//DJ{n}     DD LGSTREAM=RV.OP{n}.LOG", "dataset", "RV.OP{n}.LOG", "DD LGSTREAM=", False),
+    ("//DK{n}     DD SUBSYS=(SUBA,'RV.OP{n}.DS')", "dataset", "RV.OP{n}.DS", "DD SUBSYS=", False),
+    ("//DT{n}     DD PATH='/u/rv/RV.OP{n}.DS'", "dataset", "RV.OP{n}.DS", "DD PATH=", False),
+    ("//DL{n}     DD SYSOUT=(A,WR{n})", "program", "WR{n}", "DD SYSOUT=", False),
+    ("//DM{n}     DD SYSOUT=A,FCB=FC{n}", "program", "FC{n}", "DD FCB=", False),
+    ("//DN{n}     DD SYSOUT=A,UCS=UC{n}", "program", "UC{n}", "DD UCS=", False),
+    ("//DO{n}     DD SYSOUT=A,CHARS=CH{n}", "program", "CH{n}", "DD CHARS=", False),
+    ("//DP{n}     DD SYSOUT=A,FLASH=FL{n}", "program", "FL{n}", "DD FLASH=", False),
+    ("//DQ{n}     DD SYSOUT=A,MODIFY=(MO{n},0)", "program", "MO{n}", "DD MODIFY=", False),
+    ("//DR{n}     DD *,SYMLIST=(SY{n})\n RECORD", "symbol", "SY{n}", "DD SYMLIST=", False),
+    ("//DS{n}     DD DSN=RV.OQ{n}.DS,UNIT=&SY{n}", "symbol", "SY{n}", "SYMBOLS IN EVERY OPERAND", True),
+    ("//X{n}      EXEC PGM=PG{n}", "program", "PG{n}", "EXEC PGM=", True),
+    ("//X{n}      EXEC PGM=RVOPS1,PARM='RV.OP{n}.DS'", "dataset", "RV.OP{n}.DS", "EXEC PARM=", False),
+    ("//X{n}      EXEC PGM=RVOPS2,PARM=&SY{n}", "symbol", "SY{n}", "SYMBOLS IN EVERY OPERAND", True),
+    ("//CK{n}     IF (X{n}.RC = &SY{n}) THEN\n//         ENDIF", "symbol", "SY{n}", "IF EXPRESSION FOR SYMBOLS", True),
+    ("//         INCLUDE MEMBER=IN{n}", "include", "IN{n}", "INCLUDE MEMBER=", True),
+    ("//IP{n}     PROC SY{n}=VALUE\n//         PEND", "symbol", "SY{n}", "PROC SYMBOL NAMES", True),
+    ("//IQ{n}     PROC\n//         PEND", "proc", "IQ{n}", "PROC NAME FIELD IN A JOBS LIBRARY", True),
+    ("//X{n}      EXEC PROC=PR{n}", "proc", "PR{n}", "EXEC PROC=", True),
+    ("//X{n}      EXEC PR{n}", "proc", "PR{n}", "EXEC FIRST OPERAND", True),
+    ("//X{n}      EXEC PRX,SY{n}=VALUE", "symbol", "SY{n}", "EXEC SYMBOL NAMES", True),
+    ("//X{n}      EXEC PRX,SYM=RV.OP{n}.DS", "dataset", "RV.OP{n}.DS", "VALUES GIVEN TO SYMBOLS", False),
+]
+
+
+def test_every_operand_that_can_hold_a_name_is_found_or_named_as_not_searched(tmp_path):
+    """A unique name in each operand: a query finds an entry citing the record that holds it, or
+    the empty answer names that operand among what was not searched. No third outcome passes;
+    an operand the walk reads must be found and named among the fields searched."""
+    entries = [(statement.format(n=f"{n:02d}"), kind, name.format(n=f"{n:02d}"), words, read)
+               for n, (statement, kind, name, words, read) in enumerate(OPERANDS)]
+    text = "\n".join(statement for statement, *_ in entries)
+    manifest = G.write_libraries(tmp_path / "src", {"RV.JCLLIB/OPS": text}, order=("RV.PROCLIB",))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    records = text.split("\n")
+    third = []
+    for statement, kind, name, words, read in entries:
+        line = next(n for n, record in enumerate(records, 1)
+                    if re.search(rf"(?<![A-Z0-9@#$.]){re.escape(name)}(?![A-Z0-9@#$])", record))
+        answer = run_cli("query", "--relations", tmp_path / "out" / "relations.sqlite", kind, name)[1]
+        flat = " ".join(part.strip() for part in answer.split("\n"))
+        if "NOT FOUND" not in answer and re.search(rf"\bRV\.JCLLIB\(OPS\) LINE {line}\b", answer):
+            continue
+        if not read and "NOT FOUND" in answer and words in flat.split(" NOT SEARCHED", 1)[1]:
+            continue
+        third.append(f"{statement.split(chr(10))[0]} -> {kind} {name}")
+    assert third == []
+    # The words of each field read stand among the fields searched, and of no field read among
+    # those not searched.
+    absence = " ".join(part.strip() for part in run_cli(
+        "query", "--relations", tmp_path / "out" / "relations.sqlite", "dataset", "RV.NOWHERE")[1].split("\n"))
+    searched, _, not_searched = absence.partition(" NOT SEARCHED")
+    for _, _, _, words, read in entries:
+        assert (words in searched.split(" IN A FIELD SEARCHED: ", 1)[1]) is read, words
+        assert (f" {words}" in not_searched) is not read, words

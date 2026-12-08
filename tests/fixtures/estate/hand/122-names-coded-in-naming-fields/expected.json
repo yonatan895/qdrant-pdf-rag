@@ -172,6 +172,7 @@
     "RVNCJOB",
     1,
     "JOB",
+    "(NAME)",
     "job",
     "RVNCJOB"
    ],
@@ -180,6 +181,7 @@
     "RVNCJOB",
     2,
     "JCLLIB",
+    "ORDER",
     "dataset",
     "RV.NC.PROCLIB"
    ],
@@ -188,6 +190,7 @@
     "RVNCJOB",
     4,
     "PROC",
+    "(NAME)",
     "proc",
     "RVNCIP"
    ],
@@ -196,6 +199,7 @@
     "RVNCJOB",
     5,
     "EXEC",
+    "PGM",
     "program",
     "RVNCPG1"
    ],
@@ -204,6 +208,7 @@
     "RVNCJOB",
     6,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.INSTREAM.IN"
    ],
@@ -212,6 +217,7 @@
     "RVNCJOB",
     8,
     "EXEC",
+    "",
     "proc",
     "RVNCIP"
    ],
@@ -220,6 +226,7 @@
     "RVNCJOB",
     9,
     "EXEC",
+    "",
     "proc",
     "RVNCPRC"
    ],
@@ -228,6 +235,7 @@
     "RVNCJOB",
     10,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.OVR.INPUT"
    ],
@@ -236,6 +244,7 @@
     "RVNCJOB",
     11,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.OVR.OUTPUT"
    ],
@@ -244,6 +253,7 @@
     "RVNCJOB",
     12,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.ADDED"
    ],
@@ -252,6 +262,7 @@
     "RVNCJOB",
     13,
     "EXEC",
+    "PGM",
     "program",
     "RVNCPG3"
    ],
@@ -260,6 +271,7 @@
     "RVNCJOB",
     14,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.DUMMY.DS"
    ],
@@ -268,6 +280,7 @@
     "RVNCJOB",
     15,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.SYSOUT.DS"
    ],
@@ -276,6 +289,7 @@
     "RVNCJOB",
     16,
     "DD",
+    "DSN",
     "dataset",
     "&&RVNCTMP"
    ],
@@ -284,6 +298,7 @@
     "RVNCJOB",
     19,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.CARDS.DS"
    ],
@@ -292,6 +307,7 @@
     "RVNCPRC",
     2,
     "EXEC",
+    "PGM",
     "program",
     "RVNCPG2"
    ],
@@ -300,6 +316,7 @@
     "RVNCPRC",
     3,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.PROC.INPUT"
    ],
@@ -308,6 +325,7 @@
     "RVNCPRC",
     4,
     "DD",
+    "DSN",
     "dataset",
     "RV.NC.PROC.OUTPUT"
    ]

@@ -780,18 +780,24 @@ def test_a_jes_procedure_library_selection_leaves_a_declared_order_hit_unresolve
         assert rows(s, "program_run") == [], selection
         assert ("selection", "J1", line) in evidence(s, "proc_use", rows(s, "proc_use")[0]), selection
         assert sorted(s.rows["member_not_expanded"]) == [("R.PROCLIB", "RSEL", "not_reached")]
+        # The selection is a fact of the job, on its record, whatever the job's lookups do.
+        assert rows(s, "jes_selection") == [(selection,)], selection
+        assert evidence(s, "jes_selection", (selection,)) == {("statement", "J1", line)}, selection
     # A comment or a JOBPARM without PROCLIB selects nothing; JCLLIB still decides first.
     s = snap(tmp_path / "plain", HEAD + "/*JOBPARM SYSAFF=*  P=X IS A COMMENT\n//*MAIN CLASS=A\n//S1       EXEC RSEL\n",
              {"RSEL": SELECTED})
     assert rows(s, "proc_use") == [("S1", "RSEL", "R.PROCLIB", "declared_order")]
+    assert rows(s, "jes_selection") == []
     s = snap(tmp_path / "jcllib", HEAD + "/*JOBPARM PROCLIB=PROC02\n// JCLLIB ORDER=R.PROCLIB\n//S1       EXEC RSEL\n",
              {"RSEL": SELECTED}, order=())
     assert rows(s, "proc_use") == [("S1", "RSEL", "R.PROCLIB", "jcllib")]
+    assert rows(s, "jes_selection") == [("JOBPARM PROCLIB=PROC02",)]
     # A JES2 statement that ends DD * data still selects.
     after_data = HEAD + "//S0       EXEC PGM=RPGM0\n//IN       DD *\nDATA\n/*JOBPARM PROCLIB=PROC02\n//S1       EXEC RSEL\n"
     s = snap(tmp_path / "data", after_data, {"RSEL": SELECTED})
     assert rows(s, "proc_use") == [("S1", "RSEL", unresolved("jes_proclib_selection:JOBPARM PROCLIB=PROC02"), "")]
     assert ("selection", "J1", 5) in evidence(s, "proc_use", rows(s, "proc_use")[0])
+    assert evidence(s, "jes_selection", ("JOBPARM PROCLIB=PROC02",)) == {("statement", "J1", 5)}
 
 
 def test_a_selection_the_site_declares_resolves_through_its_concatenation(tmp_path):
@@ -813,9 +819,65 @@ def test_a_selection_the_site_declares_resolves_through_its_concatenation(tmp_pa
     two = HEAD + "/*JOBPARM PROCLIB=PROC02\n//*MAIN PROC=03\n//S1       EXEC RSEL\n"
     s = build(tmp_path / "b", two, {"JOBPARM PROCLIB=PROC02": ["R.PROC2"], "MAIN PROC=03": ["R.PROC2"]})
     assert rows(s, "proc_use") == [("S1", "RSEL", unresolved("jes_proclib_selection:JOBPARM PROCLIB=PROC02"), "")]
+    assert rows(s, "jes_selection") == [("JOBPARM PROCLIB=PROC02",), ("MAIN PROC=03",)]
     for bad in ({"JOBPARM PROCLIB=": ["R.PROC2"]}, {"PROCLIB=PROC02": ["R.PROC2"]}, {"MAIN PROC=02": "R.PROC2"}):
         with pytest.raises(EstateError, match="jes_proclib_selections|not a selection"):
             build(tmp_path / "c", job, bad)
+
+
+# --- names a DD codes outside DSN=, and symbols in an IF expression --------------------------
+def coded(snapshot: Snapshot) -> list[tuple[Any, ...]]:
+    """name_coded rows of J1 other than those of the DSN, PGM, procedure, JOB and JCLLIB fields."""
+    usual = {"DSN", "DSNAME", "PGM", "PROC", "", "ORDER", "(NAME)"}
+    return sorted(row[2:] for row in snapshot.rows.get("name_coded", {}) if row[1] == "J1" and row[4] not in usual)
+
+
+def test_a_data_set_a_dd_names_as_a_model_or_a_reference_is_coded_and_a_back_reference_is_not(tmp_path):
+    """Chapter 12 (DD statement), DCB, LIKE, VOLUME and SECMODEL parameters; from memory, not
+    checked against the reference: the first subparameter of DCB, the value of LIKE, the REF
+    subparameter of VOLUME and the first subparameter of SECMODEL name a data set, or (DCB and
+    REF) refer back to a DD with an asterisk; REFDD and DDNAME name a DD. Each data set name is a
+    name_coded row of its operand on the record holding it; a reference gives none; none of them
+    is a dd row."""
+    job = HEAD + (
+        "//S1       EXEC PGM=RPGM1\n"
+        "//DX       DD DSN=R.X.NEW,DISP=(NEW,CATLG),DCB=R.MODEL.DSCB,\n"
+        "//            LIKE=R.LIKE.DS,VOL=REF=R.VOLREF.DS\n"
+        "//DY       DD DSN=R.Y.NEW,DCB=(R.MODEL.TWO,BLKSIZE=0),\n"
+        "//            VOL=(PRIVATE,,,,REF=R.VOLREF.TWO),\n"
+        "//            SECMODEL=(R.SEC.PROF,GENERIC)\n"
+        "//DZ       DD DSN=R.Z.NEW,VOLUME=REF=R.VOLREF.THREE,SECMODEL=R.SEC.TWO\n"
+        "//DB       DD DSN=R.B.NEW,DCB=*.DX,VOL=REF=*.S1.DX,REFDD=*.DY\n"
+        "//DR       DD DDNAME=SYSIN,DCB=(RECFM=FB,LRECL=80)\n")
+    s = snap(tmp_path, job)
+    assert coded(s) == sorted([
+        (3, "DD", "DCB", "dataset", "R.MODEL.DSCB"), (4, "DD", "LIKE", "dataset", "R.LIKE.DS"),
+        (4, "DD", "VOL=REF", "dataset", "R.VOLREF.DS"), (5, "DD", "DCB", "dataset", "R.MODEL.TWO"),
+        (6, "DD", "VOL=REF", "dataset", "R.VOLREF.TWO"), (7, "DD", "SECMODEL", "dataset", "R.SEC.PROF"),
+        (8, "DD", "VOLUME=REF", "dataset", "R.VOLREF.THREE"), (8, "DD", "SECMODEL", "dataset", "R.SEC.TWO")])
+    assert [row[3] for row in data_sets(s)] == ["R.B.NEW", "R.X.NEW", "R.Y.NEW", "R.Z.NEW"]
+    assert s.not_parsed == []
+
+
+def test_a_symbol_in_an_if_expression_is_coded_on_the_record_that_holds_it(tmp_path):
+    """Chapter 17 (IF/THEN/ELSE/ENDIF statement construct); from memory, not checked: a symbol
+    may stand in the relational expression, and an ampersand followed by a blank is the AND
+    operator. The symbol is a name_coded row of the IF statement on the record holding it,
+    continued records included; no symbol_use row says the system substitutes it there."""
+    job = HEAD + (
+        "//S1       EXEC PGM=RPGM1\n"
+        "//CHK1     IF (S1.RC = &RCMAX) THEN\n"
+        "//S2       EXEC PGM=RPGM2\n"
+        "//         ENDIF\n"
+        "//CHK2     IF (S1.RC = 0 & S2.RC = 0 |\n"
+        "//            S1.RC = &RCALT) THEN\n"
+        "//S3       EXEC PGM=RPGM3\n"
+        "//         ENDIF\n")
+    s = snap(tmp_path, job)
+    assert coded(s) == [(3, "IF", "(EXPRESSION)", "symbol", "RCMAX"), (7, "IF", "(EXPRESSION)", "symbol", "RCALT")]
+    tokens = {ref.token for row, refs in s.rows["name_coded"].items() if row[5] == "symbol" for ref in refs}
+    assert tokens == {"&RCMAX", "&RCALT"}
+    assert "symbol_use" not in s.rows or not s.rows["symbol_use"]
 
 
 # --- names that are not names ------------------------------------------------------------
