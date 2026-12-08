@@ -5485,11 +5485,15 @@ def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, m
 
     notes = corpus / "meeting-notes.md"
     notes.write_text("# Notes\n\nNOTE-BODY-TOKEN\n", encoding="utf-8")
+    shouted = corpus / "NOTES-OLD.MD"  # the suffix in any letter case
+    shouted.write_text("# Old\n\nOLD-BODY-TOKEN\n", encoding="utf-8")
     assert _run_main(monkeypatch, corpus, progress) == 0
-    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC, "meeting-notes"}
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC, "meeting-notes", "NOTES-OLD"}
     assert "NOTE-BODY-TOKEN" in _stored_lines(fake, "meeting-notes")
+    assert "OLD-BODY-TOKEN" in _stored_lines(fake, "NOTES-OLD")
     notes.unlink()
-    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", "meeting-notes") == 0
+    shouted.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", "meeting-notes", "--retire-doc", "NOTES-OLD") == 0
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
 
     monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")

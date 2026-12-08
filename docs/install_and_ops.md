@@ -1189,7 +1189,9 @@ enters this way once it is saved or converted to Markdown.
 - **Plain text** (`.txt`) has no headings: the title and heading are the doc
   id and every citation says page 1. Use it for listings; prefer Markdown
   for anything with sections.
-- **Every `.md` under the corpus root is a document.** A note whose name
+- **Every `.md` the walk reaches is a document**, in any letter case of
+  the suffix (`NOTES.MD` too); the walk skips only names and folders that
+  start with `.`, `__MACOSX` and `lost+found`. A note whose name
   can be a doc id (two or more parts: `meeting-notes.md`,
   `README-FIRST.md`, `release-notes.md`) is ingested and becomes a citable
   document: its text reaches answers and citations, credentials included. Only
@@ -1227,8 +1229,12 @@ Check the files before placing them, where the checkout and its packages are
 counts, line numbers and states, never text:
 
 ```bash
-python3 -m mainframe_rag.tools.text_check plan /work/docs/md/*.md
+find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
+  -exec python3 -m mainframe_rag.tools.text_check plan {} +
 ```
+
+The suffix is matched in any letter case (`-iname`), as the walk matches it:
+a `NOTES.MD` is a document too.
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. Exit 0 only when every file is
@@ -1290,9 +1296,16 @@ re-run of [4.6's upgrade note](#46-verification--smoke-testing) and
 (`INGEST_REINGEST=true` for that run): it parses and embeds every document
 into a new generation and cuts the alias over when it is complete; the
 published corpus keeps serving until then. Size the ingest window and the
-embedding endpoint for the whole corpus, once. Before that run, list the
-`.md` files under the corpus root (`find /work/corpus -name '*.md'`): move
-out every one that is not a document, and move out each Markdown source kept
+embedding endpoint for the whole corpus, once. Before that run, list the text
+files the walk will take, in any letter case and without the folders it
+skips (the `.txt` lines matter only with `INGEST_TEXT_TXT_ENABLED=true`):
+
+```bash
+find /work/corpus \( -name '.*' -o -name __MACOSX -o -name lost+found \) -prune \
+  -o -type f \( -iname '*.md' -o -iname '*.txt' \) -print
+```
+
+Move out every one that is not a document, and move out each Markdown source kept
 beside the PDF converted from it, or the run stops at `text_pdf_same_stem`.
 Replacing such a PDF by its text document is done after the upgrade, in two
 ordinary runs as above.

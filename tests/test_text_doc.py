@@ -281,6 +281,39 @@ def test_a_hand_written_backslash_before_a_mark_is_read_as_the_escape(tmp_path):
     assert text.parsed.toc == ((2, "C \\#", 2),)
 
 
+# The list docs/ingest.md section 2 ("Characters removed before structure is read") states;
+# the tool decides its escapes on text without these characters.
+REMOVED_BEFORE_STRUCTURE = "U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069, U+FEFF"
+
+
+def _code_points(listed: str) -> set[str]:
+    out: set[str] = set()
+    for item in listed.split(", "):
+        first, _, last = item.removeprefix("U+").partition("-")
+        out |= {chr(c) for c in range(int(first, 16), int(last or first, 16) + 1)}
+    return out
+
+
+def test_structure_is_read_after_exactly_the_documented_characters_are_removed(tmp_path):
+    """Every code point of the Basic Multilingual Plane before a heading and before an
+    escaped line: the line is structure (or loses its escape) exactly when the character is
+    one the documents list as removed before structure is read."""
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "ingest.md").read_text(encoding="utf-8")
+    assert " ".join(REMOVED_BEFORE_STRUCTURE.split()) in " ".join(doc.split())
+    listed = _code_points(REMOVED_BEFORE_STRUCTURE)
+    candidates = [chr(c) for c in range(0x10000) if not 0xD800 <= c <= 0xDFFF and chr(c) not in LINE_ENDS]
+    lines = [f"{ch}## h{i}\n\n{ch}\\# e{i}" for i, ch in enumerate(candidates)]
+    text = read_text_document(_write(tmp_path, "SITE-STRUCT-1.md", "# T\n\n" + "\n\n".join(lines) + "\n"))
+    headed = {candidates[int(words[1:])] for _, words, _ in text.parsed.toc}
+    stored = "\n".join(text.page_texts).split("\n")
+    unescaped = {candidates[int(line[3:])] for line in stored if line.startswith("# e")}
+    # A blank is the indent a heading and an escape may have; a number sign makes a deeper heading.
+    assert headed - {" ", "#"} == listed == unescaped - {" "}
+    assert {"\N{RIGHT-TO-LEFT MARK}", "\N{LEFT-TO-RIGHT MARK}", "\N{NO-BREAK SPACE}", "\t"}.isdisjoint(headed)
+    escape_sequence = read_text_document(_write(tmp_path, "SITE-STRUCT-2.md", "\x1b[1;31m## Red\n"))
+    assert escape_sequence.parsed.toc == ((2, "Red", 1),)
+
+
 def test_the_site_check_finds_an_unescaped_line_in_its_stored_form(tmp_path, monkeypatch):
     from mainframe_rag.tools import text_check
 

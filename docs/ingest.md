@@ -300,6 +300,19 @@ table row the tool writes as `| REXX | say a \|\| b |` is stored as
 - Nowhere else: a backslash in the middle of any other line, in front matter,
   inside a fenced code block and in a `.txt` file is text.
 
+Characters removed before structure is read. The reader sanitises the whole
+file first (1. above) and reads headings, fences, front matter, table rows and
+escapes on what is left, so the tool must decide each escape on its text
+without these characters. Removed before structure is read: U+0000-0008,
+U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
+U+FEFF, and a terminal escape sequence (ESC `[`, parameter bytes, one final
+byte) as a whole. Line ends: U+000A, U+000D, U+0085, U+2028 and U+2029 each
+end a line before structure is read, wherever they stand in a paragraph.
+Every other character stays and is read as written; a line that starts with
+one (the direction marks U+200E, U+200F and U+061C, U+00A0, a tab) is never a
+heading, a fence, a table row or an escape. A ligature U+FB00-FB06 is spelled
+out, which never makes or unmakes a mark.
+
 The tool does not escape heading, label or note lines. A heading's words are
 read as above; a label line (`#### ...`) is level-4 text, stored as written;
 a note paragraph after the first one of its note is written without its
