@@ -106,6 +106,9 @@ main() {
     if [ ! -f "$COMMON" ] || [ ! -f "$SELF" ]; then
         stop "run the script from a fork checkout (sh \"\$FORK/scripts/gap/import_release.sh\"), not from a copy"
     fi
+    # Step 1 asks the release reader (release_fact, common.sh) about the bundle.
+    command -v python3 >/dev/null 2>&1 \
+        || stop "python3 is required by the release reader and this host has none on PATH; nothing was changed: install python3, then rerun"
     export SNEAKERNET_TRUSTED_PUB
     REPORT="open GitLab issue \"Release import $SHA stopped\" with the last 20 lines of this output"
     BRANCH="import/$SHA"

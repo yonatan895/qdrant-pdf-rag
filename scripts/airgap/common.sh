@@ -417,12 +417,13 @@ release_fact() {
 }
 
 # IMAGE_SHA must equal the packed MANIFEST sha (deploy/ingest/generations; silent
-# on success, skipped without $MANIFEST or in dry-run). validate.sh and load.sh keep their own variants.
+# on success, skipped without $MANIFEST or in dry-run). An empty IMAGE_SHA never
+# matches, whatever the MANIFEST names. validate.sh and load.sh keep their own variants.
 check_manifest_sha() {
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         packed_sha=$(release_fact fact "$MANIFEST" sha) || packed_sha=""
-        [ "$IMAGE_SHA" = "$packed_sha" ] || \
-            die "IMAGE_SHA=$IMAGE_SHA does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
+        { [ -n "${IMAGE_SHA:-}" ] && [ "$IMAGE_SHA" = "$packed_sha" ]; } || \
+            die "IMAGE_SHA=${IMAGE_SHA:-} does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
     fi
 }
 

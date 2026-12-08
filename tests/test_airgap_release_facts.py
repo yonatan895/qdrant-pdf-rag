@@ -597,7 +597,7 @@ def test_every_command_line_question_refuses_such_a_character_in_the_bytes_it_re
 # --- no stage reads the two files another way ----------------------------------------------------
 
 MOVED = ("scripts/airgap/common.sh", "scripts/airgap/load.sh", "scripts/airgap/validate.sh",
-         "scripts/airgap/image_identity.sh", "scripts/gap/import_release.sh")
+         "scripts/airgap/image_identity.sh", "scripts/airgap/preflight.sh", "scripts/gap/import_release.sh")
 TEXT_TOOL = re.compile(r"(?<![\w.$/-])(awk|sed|grep)(?![\w.-])")
 # A text tool applied to the output of a hash, never to a release file.
 HASHES_THE_FILE = (

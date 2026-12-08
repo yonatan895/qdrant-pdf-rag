@@ -602,6 +602,37 @@ def test_refusals_change_nothing(world, case, tmp_path):
     assert world.refs(world.bare) == bare_refs
 
 
+NO_PYTHON = ("STOP: python3 is required by the release reader and this host has none on PATH; nothing was "
+             "changed: install python3, then rerun")
+
+
+def test_a_host_without_python3_is_told_so_before_anything_changes_and_imports_once_it_has_one(world, tmp_path):
+    """Step 1 asks the release reader, which needs python3. Without one a valid release stops at
+    the input check with that cause and no line about the bundle; the same command imports it
+    once python3 is on PATH."""
+    world.create_fork(world.r1)
+    sha = world.release({"README.md": "two\n"}, "Release 2")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    names = {tool.name: tool for directory in reversed(PATH.split(os.pathsep)) for tool in Path(directory).iterdir()}
+    for name, tool in names.items():
+        if not name.startswith("python"):
+            (tools / name).symlink_to(tool)
+    assert shutil.which("python3", path=str(tools)) is None
+    assert all(shutil.which(tool, path=str(tools)) for tool in TOOLS)
+    fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
+    status = world.git(world.fork, "status", "--porcelain")
+
+    result = world.run(sha, extra={"PATH": str(tools)})
+
+    assert_one_stop(result, NO_PYTHON)
+    assert "FAIL" not in result.stdout and "not found" not in result.stdout
+    assert (world.refs(world.fork), world.refs(world.bare)) == (fork_refs, bare_refs)
+    assert world.git(world.fork, "status", "--porcelain") == status
+    assert not (world.releases / sha).exists()
+    assert_ready(world, world.run(sha), sha)
+
+
 # -- members the signature does not cover ---------------------------------------
 
 def _member(name: str, kind: bytes = tarfile.REGTYPE, link: str = "", data: bytes = b"planted\n"):

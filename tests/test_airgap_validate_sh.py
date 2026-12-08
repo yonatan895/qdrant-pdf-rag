@@ -857,6 +857,35 @@ def test_checkout_guard_judges_the_form_of_the_manifest_checksum_entry(approved,
     assert (r.returncode, r.stdout, r.stderr) == ((0, "", "") if accepted else (1, "", _NOT_ITS_ENTRY))
 
 
+@pytest.mark.parametrize("manifest", [f"sha: {IMAGE_SHA}\n", "date: 1\n", f"sha: {IMAGE_SHA} x\n"],
+                         ids=["sha-named", "no-sha", "sha-the-reader-refuses"])
+def test_an_empty_image_sha_never_matches_the_packed_manifest_sha(tree, manifest):
+    """deploy, ingest and generations require IMAGE_SHA before they compare it with the packed
+    sha. The comparison itself refuses an empty or unset one too, whatever the MANIFEST names,
+    and the named sha passes next."""
+    import subprocess
+
+    _guard_tree(tree)
+    (tree / "dist" / "MANIFEST.txt").write_text(manifest)
+    probe = tree / "scripts" / "airgap" / "probe-sha.sh"
+    probe.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nMANIFEST=dist/MANIFEST.txt\n'
+                     'case "$PROBE_SHA" in unset) unset IMAGE_SHA ;; *) IMAGE_SHA=$PROBE_SHA ;; esac\n'
+                     "check_manifest_sha\n")
+
+    def compare(image_sha):
+        return subprocess.run(["sh", str(probe)], capture_output=True, text=True, cwd=tree, check=False,
+                              env={"PATH": system_path(), "PROBE_SHA": image_sha})
+
+    named = IMAGE_SHA if manifest == f"sha: {IMAGE_SHA}\n" else ""
+    for empty in ("", "unset"):
+        r = compare(empty)
+        assert (r.returncode, r.stdout, r.stderr) == (1, "", (
+            f"FAIL: IMAGE_SHA= does not match the packed MANIFEST sha ({named}) — wrong SHA for this "
+            "sneakernet bundle\n"))
+    ok = compare(IMAGE_SHA)
+    assert (ok.returncode, ok.stdout) == ((0, "") if named else (1, ""))
+
+
 def test_checkout_guard_trusted_pub_pins_the_key(approved):
     from tests.helpers_airgap import gen_other_pub
 
