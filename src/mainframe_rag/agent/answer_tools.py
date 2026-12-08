@@ -98,8 +98,9 @@ type ToolStopReason = Literal[
 ]
 
 _QUERY_REFUSED: Final = "the model asked for a manuals search with a query that is not permitted"
-# The ledger's last line when the loop did not end on the model's own "done". Stops that
-# happen before any planning call say nothing: no investigation was started.
+# The ledger's last line when the loop did not end on the model's own "done". The pre-loop
+# stops (a trap, no hits, no usable excerpt) say nothing: no investigation was started. A
+# ceiling that leaves no tool to offer states its sentence, also before any planning call.
 STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "step_limit": "the step limit was reached",
     "source_call_limit": "the limit on live reads was reached",
@@ -397,7 +398,9 @@ def build_plan_messages(
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
     observation text sits inside delimiters it cannot close or reopen. A search is listed
-    among the calls made with its counts only, never its query."""
+    among the calls made with its counts only, never its query. `catalogue` is what this
+    step offers: the loop passes the request's catalogue less every tool that can no longer
+    be called, whose earlier calls stay among the calls made."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(_TOOL_LINES[name] for name in catalogue))
     if observations or searches:
@@ -448,7 +451,12 @@ async def run_tool_research(
     ledger, up to research mode's packed cap; a search that adds none ends the loop
     (ADR-0013 D4). No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
-    deadline. Cancelling the stage cancels the call in flight and starts no further step.
+    deadline. A tool that can no longer be called is not offered to the next planning call:
+    the manuals search once the packed cap leaves no room. When no listed tool is left to
+    offer the loop ends without a planning call, under that ceiling's stop reason. A reply is
+    still validated against the whole catalogue, so asking for a tool that is no longer
+    offered is refused under the ceiling's reason, not as an unknown tool, and ends the loop.
+    Cancelling the stage cancels the call in flight and starts no further step.
     `on_step(kind, state)` is told each planning call, read and search as it starts and, when
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
     name, a query, an argument or an outcome."""
@@ -509,6 +517,13 @@ async def run_tool_research(
     def _room() -> int:
         return packed_room(settings.research_max_packed_excerpts, retrieved, len(added))
 
+    def _ceiling(tool: str) -> ToolStopReason | None:
+        """The ceiling that leaves `tool` no further call, None while it may be called. The
+        one rule for what a planning prompt offers and for what a reply may ask for."""
+        if SOURCE_TOOLS[tool] == "manuals" and _room() <= 0:
+            return "packed_cap"
+        return None
+
     calls: dict[str, int] = {"zos": len(observations)}
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
@@ -529,8 +544,15 @@ async def run_tool_research(
         remaining = _left()
         if remaining <= 0:
             return _finish("stage_budget")
+        offered = [tool for tool in catalogue if _ceiling(tool) is None]
+        reached = next(
+            (stop for tool in catalogue if (stop := _ceiling(tool)) is not None), None
+        )
+        if not offered and reached is not None:
+            # Nothing is left to offer: no planning call is spent on a tool that cannot run.
+            return _finish(reached)
         messages = build_plan_messages(
-            searched=searched, catalogue=catalogue, observations=observations, hits=held,
+            searched=searched, catalogue=offered, observations=observations, hits=held,
             searches=searches,
         )
         try:
@@ -597,8 +619,8 @@ async def run_tool_research(
                 refusal = screen_followup_query(target, searched_keys, settings)
                 if refusal is None and len(searches) >= max_searches:
                     refusal = "search_limit"
-                if refusal is None and _room() <= 0:
-                    refusal = "packed_cap"
+                if refusal is None:
+                    refusal = _ceiling(tool)
             elif (tool, target) in asked:
                 refusal = "repeated_action"
             elif calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:

@@ -1062,12 +1062,23 @@ async def test_a_search_adds_exactly_what_research_mode_adds_under_its_packed_ca
     ledger = await _run_search(model, searches, settings=settings, hits=held)
     assert [hit.chunk_id for hit in ledger.added] == expected
     if room == 0:
-        # No room: neither stage makes the search, and both name the stop alike.
+        # No room: neither stage makes the search, and both name the stop alike. The search
+        # was not offered (the read still was); this model asked for it anyway.
         assert (research_stop, research_calls) == ("packed_cap", 0)
         assert (ledger.stop_reason, ledger.steps, searches.calls) == ("packed_cap", 1, [])
-        assert ledger.searches == () and ledger.text() == (
-            "The investigation ended early: the limit on excerpts that follow-up searches of "
-            "the manuals can add was reached.")
+        offered = model.calls[0]["messages"][1].content  # type: ignore[index]
+        assert "- dataset_read: " in offered and "manuals_search" not in offered
+        stated = ("The investigation ended early: the limit on excerpts that follow-up "
+                  "searches of the manuals can add was reached.")
+        assert ledger.searches == () and ledger.text() == stated
+        # With the search listed alone nothing is left to offer: like research mode, the
+        # stage makes no planning call either.
+        unasked = ScriptedModel(AssertionError("a planning call with nothing to offer"))
+        alone = await _run(unasked, Reads(), settings=settings, hits=held,
+                           catalogue=("manuals_search",), searches=searches)
+        assert (alone.stop_reason, alone.steps, unasked.calls, searches.calls) == (
+            "packed_cap", 0, [], [])
+        assert alone.searches == () and alone.text() == stated
     else:
         assert ledger.searches == (answer_tools.ManualsSearch(
             0, "complete", hits=found + 1, new_hits=len(expected)),)
@@ -1114,6 +1125,9 @@ async def test_the_packed_cap_is_spent_across_searches_and_a_search_past_it_is_r
     assert [call[0] for call in searches.calls] == ["a"]
     assert (ledger.stop_reason, ledger.steps) == ("packed_cap", 2)
     assert [hit.chunk_id for hit in ledger.added] == ["n1"]
+    # The second planning prompt no longer offered the search this model asked for.
+    before, after = (call["messages"][1].content for call in model.calls)  # type: ignore[index]
+    assert "- manuals_search: " in before and "- manuals_search: " not in after
     ledger = await _run_search(
         ScriptedModel(_search_ask("a"), _search_ask("b")), Searches({"a": [_hit("n1")]}),
         settings=_search_settings(research_max_packed_excerpts=2, tool_research_max_searches=1))
@@ -1142,6 +1156,100 @@ async def test_neighbours_that_expansion_appended_take_no_room_under_the_packed_
     assert [hit.chunk_id for hit in ledger.added] == expected  # a held neighbour is not new
     assert ledger.searches == (answer_tools.ManualsSearch(0, "complete", hits=13, new_hits=8),)
     assert (ledger.stop_reason, ledger.steps, len(searches.calls)) == ("packed_cap", 2, 1)
+
+
+_READ_LINE = (
+    '- dataset_read: reads one z/OS dataset or PDS member by its exact name. '
+    'Arguments: {"dataset": "<exact upper-case name, for example HLQ.NAME.DATA or '
+    'HLQ.NAME.PDS(MEMBER)>"}. No wildcards, quotes, generation references or member lists.'
+)
+_SEARCH_LINE = (
+    "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
+    'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
+    "a message ID, parameter, control block or component named in an excerpt or an "
+    "observation and not covered by the excerpts. No filters, scope or other keys."
+)
+
+
+def _tools_section(prompt: object) -> str:
+    """The "Tools:" section of a planning prompt, as the model reads it."""
+    user = prompt[1].content  # type: ignore[index]
+    return "Tools:\n" + user.split("\n\nTools:\n")[1].split("\n\n")[0]
+
+
+def _steps_told() -> tuple[list[str], Callable[[str, str], None]]:
+    """(what the stage told of its steps, the callable a stream hands it)."""
+    told: list[str] = []
+    return told, lambda kind, state: told.append(f"{kind} {state}")
+
+
+async def test_at_the_packed_cap_the_search_is_not_offered_and_the_cap_holds_back_no_read():
+    """ADR-0017 D2: once the cap leaves no room the next planning prompt does not list the
+    search, so a model that follows the list spends its step on a tool that can run. The
+    search it made stays among the calls already made. Every other byte of the prompt is what
+    a catalogue without the search gives."""
+    settings = _search_settings(research_max_packed_excerpts=2)
+    searches, reads = Searches({"a": [_hit("n1"), _hit("n2")]}), Reads()
+
+    def follow_the_list() -> str:
+        listed = _tools_section(model.calls[-1]["messages"])
+        if "- manuals_search: " in listed:
+            return _search_ask("a" if not searches.calls else "b")
+        return _ask("SYS1.DATA.N1") if not reads.calls else '{"done": true}'
+
+    model = ScriptedModel(follow_the_list)
+    ledger = await _run_search(model, searches, reads, settings=settings)
+    assert [call[0] for call in searches.calls] == ["a"]
+    assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 2)]  # not lost to the cap
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 3)
+    assert [hit.chunk_id for hit in ledger.added] == ["n1"]
+    first, at_cap, last = (call["messages"] for call in model.calls)
+    assert _tools_section(first) == f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}"
+    assert _tools_section(at_cap) == _tools_section(last) == f"Tools:\n{_READ_LINE}"
+    made = f"Reads already made (do not repeat one):\n1. {_SEARCH_PLANNED.format(2, 1)}\n\n"
+    assert made in at_cap[1].content  # type: ignore[index]
+    assert at_cap == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=_CATALOGUE, observations=[],
+        hits=[_hit(), _hit("n1")], searches=ledger.searches)
+    # Short of the cap the prompt is the one the whole catalogue gives.
+    assert first == answer_tools.build_plan_messages(
+        searched=("What is LFAREA?",), catalogue=_BOTH, observations=[], hits=[_hit()])
+
+
+@pytest.mark.parametrize("first_round", [1, 24, 30])
+async def test_with_nothing_left_to_offer_the_loop_ends_without_a_planning_call(first_round: int):
+    """ADR-0017 D2: the search listed alone and no room under the cap. A first round that
+    fills the cap ends the stage before any planning call; a search that fills it ends the
+    stage before the next one. No step is told that was not made, and each step told as
+    started is told as ended."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test-tools")
+    held = [_hit(f"f{index}") for index in range(first_round)]
+    settings = _search_settings(tool_research_tools="manuals_search",
+                                research_max_packed_excerpts=2 if first_round == 1 else 24)
+    searches = Searches({"a": [_hit("n1"), _hit("n2")]})
+    model = ScriptedModel(_search_ask("a"), AssertionError("a planning call with nothing to offer"))
+    told, on_step = _steps_told()
+    with tracer.start_as_current_span("root") as root:
+        ledger = await _run(model, Reads(), settings=settings, hits=held, searches=searches,
+                            catalogue=("manuals_search",), on_step=on_step, parent_span=root,
+                            span_tracer=tracer)
+    made = 1 if first_round == 1 else 0  # the planning calls, and the searches
+    assert (ledger.stop_reason, ledger.steps, len(model.calls), len(searches.calls)) == (
+        "packed_cap", made, made, made)
+    assert told == ["planning started", "planning done", "search started", "search done"][:4 * made]
+    stated = ("The investigation ended early: the limit on excerpts that follow-up searches "
+              "of the manuals can add was reached.")
+    assert ledger.text() == (
+        f"Live reads for this answer:\n1. {_SEARCH_DONE.format(2, 1, 0)}\n{stated}" if made
+        else stated)
+    spans = exporter.get_finished_spans()
+    assert len([s for s in spans if s.name == "answer.tool_step"]) == made
+    assert dict(next(s for s in spans if s.name == "root").attributes) == {
+        "rag.tool_research_steps": made, "rag.tool_research_calls": 0,
+        "rag.tool_research_searches": made, "rag.tool_research_stop_reason": "packed_cap"}
 
 
 @pytest.mark.parametrize("stop", ["no_new_hits", "packed_cap"])

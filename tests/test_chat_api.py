@@ -2876,8 +2876,99 @@ def test_tool_research_searches_add_no_more_excerpts_than_research_mode_would_pa
         "\n\nFollow the")
     assert final["tool_research"] == {
         "stop_reason": "packed_cap", "steps": 2, "source_calls": 0, "searches": 1}
+    # At the cap the second planning prompt offered the read only; this model asked for the
+    # search anyway.
+    before, after = (plan[1].content for plan in searching.plans)
+    assert "\n- manuals_search: " in before and "\n- dataset_read: " in after
+    assert "\n- manuals_search: " not in after and _plan_search_line(1, 5, 2) in after
     assert len(_tool_audits(caplog)) == 1  # the refused search is not a call
     assert _QUERY_CANARY not in text + json.dumps(final) + caplog.text
+
+
+def _nth(steps: list[str], kind: str, number: int) -> int:
+    """Index in `steps` of the `number`-th step of `kind` (from 1)."""
+    return [index for index, step in enumerate(steps) if step == kind][number - 1]
+
+
+_CAP_STOP = ("The investigation ended early: the limit on excerpts that follow-up searches of "
+             "the manuals can add was reached.")
+# Turns that reach a ceiling: (the tools listed, Settings lowered, the question, the planning
+# replies, the steps the stage made after the first retrieval, the stop reason, the ledger,
+# the tools each planning prompt offered).
+_AT_A_CEILING = {
+    # The first round fills the cap and the search is the only tool: no planning call.
+    "cap, search alone, full first round": (
+        ("manuals_search",), {"research_max_packed_excerpts": 1}, "What is IEA500I?", [],
+        [], "packed_cap", _CAP_STOP, []),
+    # One search fills the cap: no second planning call.
+    "cap, search alone, filled by a search": (
+        ("manuals_search",), {"research_max_packed_excerpts": 2}, "What is IEA500I?",
+        [_search_ask("follow-up query 1")],
+        ["planning", "search"], "packed_cap",
+        f"{_TOOL_HEADER}\n{_search_line(1, 3, 1, 1)}\n{_CAP_STOP}", [["manuals_search"]]),
+    # The cap is full and a read is still on offer: the next planning call is made, lists the
+    # read only, and the read it asks for runs.
+    "cap, a read still offered": (
+        ("dataset_read", "manuals_search"), {"research_max_packed_excerpts": 2},
+        "What is IEA500I?",
+        [_search_ask("follow-up query 1"), _tool_ask("BIG.DATA.SET"), '{"done": true}'],
+        ["planning", "search", "planning", "read", "planning"], "model_done",
+        f"{_TOOL_HEADER}\n{_search_line(1, 3, 1, 1)}\n{_read_line(2, 'BIG.DATA.SET')}",
+        [["dataset_read", "manuals_search"], ["dataset_read"], ["dataset_read"]]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_AT_A_CEILING))
+def test_tool_research_stream_at_a_ceiling_states_the_steps_made_and_no_other(
+    searching, monkeypatch, case,
+):
+    """ADR-0017 D2, D6: at a ceiling the tool that cannot run is not offered, and with nothing
+    left to offer no planning call is made. The stream states exactly the steps made: no
+    planning frame for a call that is not made, each step `started` then `done` under one
+    number, the answer call last, and nothing after the terminal chunk but `[DONE]`."""
+    catalogue, lowered, question, replies, stated, stop, ledger, offered = _AT_A_CEILING[case]
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(catalogue))
+    monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    for name, value in lowered.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    for index in (1, 2):  # each scripted search finds the first-round hit and two new ones
+        searching.mock_search.by_query[f"follow-up query {index}"] = [_hit(), *(
+            agent_hit(text=f"Reason code {index}{n}.", page_label=f"4-{index}{n}",
+                      chunk_id=f"new{index}{n}") for n in range(2))]
+    searching.plan(*replies)
+    payload = {"messages": [{"role": "user", "content": question}], "stream": True,
+               "tool_research": True}
+    res = searching.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+    assert res.status_code == 200, res.text
+    expected = [f"{number} {kind} {state}"
+                for number, kind in enumerate(["search", *stated], start=1)
+                for state in ("started", "done")]
+    assert _progress(res) == [*expected, f"{len(stated) + 2} answering started"]
+    assert len(searching.plans) == stated.count("planning") == len(replies)
+    data = [line for line in res.text.splitlines() if line.startswith("data: ")]
+    assert data[-1] == "data: [DONE]" and ": keepalive" not in res.text
+    frames = chat_frames(res.text)
+    assert frames[-1]["choices"][0]["finish_reason"] == "stop", "the terminal chunk is the last frame"
+    content = [index for index, frame in enumerate(frames) if frame["choices"]]
+    assert all("progress" not in frame for frame in frames[content[0]:]), "no frame after the answer began"
+    text = "".join(frames[index]["choices"][0]["delta"].get("content") or "" for index in content)
+    assert text.startswith(f"{ledger}\n\nFollow the")
+    assert ("ended early" in text) is (stop != "model_done")
+    final = frames[-1]["choices"][0]
+    assert final["tool_research"]["stop_reason"] == stop
+    assert final["tool_research"]["steps"] == stated.count("planning")
+    assert final["tool_research"]["searches"] == stated.count("search")
+    assert len(searching.mock_search.calls) == 1 + stated.count("search")
+    # A tool that could no longer be called was in no later planning prompt, and its earlier
+    # calls stayed among the calls made.
+    listed = [plan[1].content.split("\n\nTools:\n")[1].split("\n\n")[0] for plan in searching.plans]
+    assert [[line.split(":")[0].removeprefix("- ") for line in tools.split("\n")]
+            for tools in listed] == offered
+    for number, plan in enumerate(searching.plans, start=1):
+        assert plan[1].content.count("Follow-up search of the manuals, outcome: complete") == (
+            stated[:_nth(stated, "planning", number)].count("search"))
+        assert plan[1].content.count("[z/OS observation]") == (
+            stated[:_nth(stated, "planning", number)].count("read"))
 
 
 def test_tool_research_neighbours_from_expansion_take_no_room_from_the_searches(
