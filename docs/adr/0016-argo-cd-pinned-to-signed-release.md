@@ -1,6 +1,9 @@
 # ADR-0016: Deployment through the platform's Argo CD, pinned to the signed release commit
 
 - **Status:** proposed. The maintainer accepts this record by merging it.
+  Amendment 2026-12-08 (maintainer's decision): this record stays proposed and
+  is not on the delivery path; the delivery decisions in ADR-0009 do not
+  depend on it.
   Prerequisite pull requests are listed in D11. The coordinator's recommendation (central controller, one set of Applications
   per namespace, manual sync, prune off, pilot on a new namespace) was
   accepted in principle on 2026-11-25. Maintainer decisions 2026-11-25:

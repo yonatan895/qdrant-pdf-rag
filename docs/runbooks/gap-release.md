@@ -423,10 +423,9 @@ of this section.
 `main`. Until then the job may fail without failing the workflow, so a green
 workflow says nothing about this lane. A green run of the lane on the commit a
 release is cut from is required before a gap release that replaces a layer is
-promoted ([below](#not-yet-in-the-pipeline)). The lane as it was before
-step 3 was added has run green once, on a branch commit, which is not a run
-on `main`; the promotion, the rollback and the redeploy of step 3 have not
-yet run on a cluster. A recorded green run cites the `kind-gap-rehearsal`
+promoted ([below](#not-yet-in-the-pipeline)). The lane, with
+the promotion, the rollback and the redeploy of step 3, has run green once on
+a cluster, on a branch commit, which is not a run on `main`. A recorded green run cites the `kind-gap-rehearsal`
 job's own conclusion and its `gap rehearsal proved:` lines, which the lane
 prints only after it observed each fact, to the step log, the job summary and
 `proved.txt` in the evidence artifact.**
