@@ -1269,7 +1269,7 @@ def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, c
 
 
 @pytest.mark.parametrize("switches_on", [False, True])
-@pytest.mark.parametrize("during", ["plan", "read"])
+@pytest.mark.parametrize("during", ["plan", "read", "silent-read"])
 def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_served(env, during,
                                                                                    switches_on,
                                                                                    caplog):
@@ -1277,8 +1277,11 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
     (ADR-0017), which runs inside the response stream: the wait is cancelled, nothing is
     written after the disconnect, no further planning call or read is made, the answer model
     is never called, slot and bytes are released once, and an ordinary chat follows. A read
-    that was started has exactly one audit line, written when its worker thread ends."""
+    that was started has exactly one audit line, written when its worker thread ends: when the
+    bridge answers after the client left ("read"), and when it never answers and the call
+    ends on its own timeout ("silent-read")."""
     import threading
+    import time
 
     from mainframe_rag.agent import answer_tools
     from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
@@ -1303,6 +1306,9 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             self.calls += 1
             if during == "read":
                 release.wait(20)
+            if during == "silent-read":
+                time.sleep(0.6)
+                raise TimeoutError("bridge said STREAM-FIRST-ERROR-CANARY")
             return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
 
         def close(self) -> None:
@@ -1359,7 +1365,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             await call.done()
             assert asyncio.get_running_loop().time() - left_at < 1.0
             release.set()
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.9 if during == "silent-read" else 0.2)
             assert len(call.body) == written and b'"error"' not in call.body
             assert (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1))
             assert planner.cancelled == (1 if during == "plan" else 0) and planner.streams == 0
@@ -1369,6 +1375,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             assert [(a["step"], a["source"]) for a in audits] == (
                 [] if during == "plan" else [(1, "zos")])
             assert not any("answer_alert" in r.getMessage() for r in caplog.records)
+            assert not any("CANARY" in r.getMessage() for r in caplog.records)
             assert app_mod.admission.active == 0 and app_mod.body_budget.in_use == 0
             env.setattr(app_mod.settings, "tool_research_enabled", False)
             after = await _Call(*CHAT, framing="length").start().done()
