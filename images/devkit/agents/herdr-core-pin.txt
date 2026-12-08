@@ -14,11 +14,21 @@
 #   LICENSE (Apache-2.0) and THIRD-PARTY-NOTICES are byte-identical to 0.1.15's.
 #
 # Why 0.1.22: Windows herdr-core accepts `hc machine add --via` from 0.1.20, and the
-# Windows viewer runs a core of the same version as this pin. 0.1.23 was not taken: a
-# core it starts on demand gives terminals the login environment instead of the
-# caller's, so workers lose the container's MFR_LLM_* settings (observed on a scratch
-# core; an explicit `hc server start` keeps them). Moving past 0.1.22 needs that
-# launch-path change first.
+# Windows viewer runs a core of the same version as this pin. 0.1.23 was not taken
+# (checked again 2026-12-08 with the Linux binaries on scratch cores; podman and the
+# Windows core were not run): a core that a command starts on demand gives terminals
+# the login shell's exports instead of the caller's environment, so workers lose what
+# the container was started with (MFR_LLM_* and KUBECONFIG=/dev/null were read back
+# missing; every other --env value goes the same way). `hc server status` and a
+# viewer row's `hc connect` start a core that way. An explicit `hc server start`
+# gives the core the starter's environment but does nothing once a core is up: when
+# the workers' core stops or dies with a viewer row connected, the row reconnects
+# within a second and starts it on demand, before the container's main program runs
+# again. 0.1.22 gives that core the connecting command's environment, which under
+# podman exec is the container's. So an explicit start in the launch path is needed
+# and is not enough. Moving past 0.1.22 needs a launch path where every start ends
+# with the container's environment; `hc server restart --fresh` from the container
+# repairs a core for new terminals and keeps running programs.
 #
 # The kit build downloads the archive from origin on the connected side only and
 # verifies every digest before it installs anything
