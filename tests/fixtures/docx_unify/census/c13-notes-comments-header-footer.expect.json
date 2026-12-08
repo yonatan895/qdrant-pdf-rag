@@ -1,0 +1,48 @@
+{
+ "case": "c13-notes-comments-header-footer",
+ "construct": "Referenced footnote and endnote, an unreferenced footnote, a comment anchored on body text, a header whose running head has two text fields and a PAGE-only field, and a two-line footer.",
+ "spec": [
+  "ECMA-376-1:2016 17.11.14 footnoteReference: \"A footnote reference is a run of automatically numbered text which references a particular footnote within the parent document\"",
+  "ECMA-376-1:2016 17.11.7 endnoteReference: \"An endnote reference is a run of automatically numbered text which references a particular endnote within the parent document\"",
+  "ECMA-376-1:2016 17.11.10 footnote: \"This element specifies the content of a single footnote within a WordprocessingML document.\"",
+  "ECMA-376-1:2016 17.13.4.2 comment: \"If a comment is not referenced by document content via a matching id attribute on a correct use of the commentReference element (§17.13.4.5) ... then it can be ignored when loading the document.\"",
+  "ECMA-376-1:2016 17.10.4 hdr: \"This element specifies the content for a single header for use within one or more sections of a WordprocessingML document.\"",
+  "ECMA-376-1:2016 17.16.23 instrText: \"This element specifies that this run contains field codes (§17.16.5) within a complex field in the document.\"",
+  "not defined: the spec says nothing about whether an unreferenced footnote (id 2) is displayed; the maintainer decision counts it as not carried"
+ ],
+ "carried_in_order": [
+  "Notes census opens before any reference.",
+  "The restart needs two operators on the floor",
+  "before the pumps start.",
+  "A second operator watches the pressure gauge.",
+  "Close the valve log at the end of the shift",
+  "and file it in the cabinet.",
+  "Valve logs are kept for ninety days.",
+  "Report faults on the alarm board",
+  "within ten minutes.",
+  "Notes census closes after the comment."
+ ],
+ "carried_header_footer": [
+  "Hall C cooling notes",
+  "Night shift binder",
+  "Printed copies expire after one shift",
+  "עותק מודפס תקף למשמרת אחת"
+ ],
+ "must_not_appear": [
+  "Reviewer wants the board serial added",
+  "Orphan footnote about spare fuses.",
+  "PAGE"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 9,
+  "word/footnotes.xml": 2,
+  "word/endnotes.xml": 1,
+  "word/comments.xml": 1,
+  "word/header1.xml": 4,
+  "word/footer1.xml": 2
+ }
+}

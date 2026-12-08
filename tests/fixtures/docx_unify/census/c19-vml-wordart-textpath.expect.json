@@ -1,0 +1,26 @@
+{
+ "case": "c19-vml-wordart-textpath",
+ "construct": "Legacy VML WordArt: v:shape of type 136 whose v:textpath carries the visible text in its string attribute (one shapetype v:textpath without string).",
+ "spec": [
+  "ECMA-376-4:2016 19.1.2.23 textpath (Text Layout Path): \"This element is used to define a vector path based on the text data, font and font styles supplied.\"",
+  "ECMA-376-4:2016 19.1.2.23 (example): \"<v:textpath on=\"true\" style=\"font:normal normal normal 36pt Arial\" fitpath=\"true\" string=\"Hello, VML!\"/>\""
+ ],
+ "carried_in_order": [
+  "WordArt census opens before the floor sign.",
+  "The floor sign reads as follows.",
+  "WordArt census closes after the floor sign."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Cold aisle doors stay shut"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "wordart_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 4
+ }
+}

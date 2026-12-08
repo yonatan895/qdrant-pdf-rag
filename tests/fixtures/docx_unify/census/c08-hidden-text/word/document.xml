@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:w10="urn:schemas-microsoft-com:office:word" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpi="http://schemas.microsoft.com/office/word/2010/wordprocessingInk" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" mc:Ignorable="w14 w15 wp14">
+<w:body>
+<w:p><w:r><w:t>Hidden text census opens with this visible line.</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Visible start of the direct case </w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>spare fan tray behind door two</w:t></w:r><w:r><w:t xml:space="preserve"> visible end of the direct case</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Character style case begins here </w:t></w:r><w:r><w:rPr><w:rStyle w:val="HiddenChar"/></w:rPr><w:t>character style hides this tray label</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="HiddenGrandchild"/></w:pPr><w:r><w:t>Paragraph style chain hides this whole line</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:rStyle w:val="HiddenChar"/><w:vanish w:val="0"/></w:rPr><w:t>Direct off overrides the hidden character style</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="HiddenBase"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:pPr><w:r><w:rPr><w:rStyle w:val="HiddenChar"/></w:rPr><w:t>Toggle pair cancels and this run shows</w:t></w:r><w:r><w:t xml:space="preserve"> plain run in the toggle paragraph stays hidden</w:t></w:r></w:p>
+<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rFonts w:hint="cs"/><w:rtl/></w:rPr><w:t>שורה גלויה בעברית לפני הטבלה</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblStyle w:val="HiddenTable"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="4513"/><w:gridCol w:w="4513"/></w:tblGrid>
+<w:tr><w:tc><w:tcPr><w:tcW w:w="4513" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Table style hides this cell text</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="4513" w:type="dxa"/></w:tcPr><w:p><w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>Direct off shows this cell despite the table style</w:t></w:r></w:p>
+</w:tc></w:tr>
+</w:tbl>
+<w:p><w:r><w:t>Hidden text census closes with this visible line.</w:t></w:r></w:p>
+<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:cols w:space="708"/></w:sectPr>
+</w:body>
+</w:document>
