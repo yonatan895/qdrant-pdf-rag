@@ -10,6 +10,7 @@ supplied text; airgap:config lists and bounds it; validate and deploy say what i
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -410,28 +411,53 @@ def test_effective_gives_every_tunable_setting_as_the_pods_will_hold_it():
         tunables.effective({tunables.TUNABLES[0].name: SUPPLIED})
 
 
-def _config_show(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    make_bin_tree(tmp_path, ["common.sh", "config.sh"])
-    empty = tmp_path / "empty.env"
-    empty.write_text("", encoding="utf-8")
-    return subprocess.run(["sh", str(tmp_path / "scripts/airgap/config.sh"), "show"], cwd=tmp_path, check=False,
-                          env={"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(empty), **env},
+def _stage(tmp_path: Path, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """One stage script in a hermetic copy of the operator scripts, dry run, tools stubbed."""
+    if not (tmp_path / "scripts").exists():
+        make_bin_tree(tmp_path, sorted(path.name for path in AIRGAP.glob("*.sh")))
+        (tmp_path / "empty.env").write_text("", encoding="utf-8")
+        shutil.copy(REPO / "charts/qdrant-openshift.values.yaml", tmp_path / "charts")
+    return subprocess.run(["sh", str(tmp_path / "scripts/airgap" / script), *args], cwd=tmp_path, check=False,
+                          env={"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(tmp_path / "empty.env"),
+                               "AIRGAP_DRYRUN": "1", **env},
                           capture_output=True, text=True)
 
 
+def _config_show(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return _stage(tmp_path, "config.sh", "show", **env)
+
+
+def _not_carried(entry: tunables.Tunable) -> str:
+    return (f"FAIL: {entry.name} is a site tunable, which the task command line does not carry: "
+            "set it in the operator file (airgap.env) or the environment\n")
+
+
 def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_path):
-    """The runner wrapper passes the names of the KEY=value arguments it saw; every stage
-    script loads common.sh, which refuses a tunable among them before anything else runs."""
+    """The runner wrapper passes the names of the KEY=value arguments it saw. Every stage
+    refuses a tunable among them in the first check it makes (the one that refuses retired
+    keys), and airgap:config before it prints anything."""
     plain = _config_show(tmp_path)
     assert plain.returncode == 0 and plain.stderr == ""
     # Names the Task bridge carries, and names that are no operator key, pass.
     carried = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: "NAMESPACE PY OUT"})
     assert (carried.returncode, carried.stdout, carried.stderr) == (0, plain.stdout, "")
     for entry in tunables.TUNABLES:
-        done = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
-        assert (done.returncode, done.stdout) == (1, "")
-        assert done.stderr == (f"FAIL: {entry.name} is a site tunable, which the task command line does not carry: "
-                               "set it in the operator file (airgap.env) or the environment\n")
+        for command in ("show", "check"):
+            done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
+            assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
+    # Every stage, the ones that read no tunable included: none runs without the key.
+    stages = sorted(path.name for path in AIRGAP.glob("*.sh")
+                    if "refuse_retired_keys" in path.read_text(encoding="utf-8")
+                    or "enforce_product_rules" in path.read_text(encoding="utf-8"))
+    stages.remove("common.sh")
+    assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
+            "load.sh"} <= set(stages)
+    entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
+    for stage in stages:
+        # generations.sh reads its command first; the others take none.
+        args = ("list",) if stage == "generations.sh" else ()
+        done = _stage(tmp_path, stage, *args, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), stage
     # The same key from the environment or the operator file is honoured.
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     text = tunables.shown(sample(entry))
@@ -439,6 +465,36 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
     # Text that is no key name is never printed back.
     odd = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"{SUPPLIED} * $(id)"})
     assert (odd.returncode, odd.stdout, odd.stderr) == (0, plain.stdout, "")
+
+
+def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path):
+    """Through scripts/tools/run-task.sh and the pinned runner, as an operator types it:
+    KEY=value for a tunable stops the stage with the fixed message, which shows no value,
+    where Task alone would run without the key. The operator file and the environment
+    carry it, and a key the bridge carries still crosses."""
+    env_file = tmp_path / "task.env"
+    env_file.write_text("".join(f"{key}={value}\n" for key, value in BASE.items() if key != "PATH"), encoding="utf-8")
+
+    def show(*variables: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["sh", "scripts/tools/run-task.sh", "airgap:config", f"AIRGAP_ENV={env_file}",
+                               *variables, "--", "show"], cwd=REPO, env={**os.environ, **env},
+                              capture_output=True, text=True, check=False)
+
+    for entry in tunables.TUNABLES:
+        done = show("NAMESPACE=cli-task-ns", f"{entry.name}={SUPPLIED}")
+        said = done.stdout + done.stderr
+        assert done.returncode != 0, entry.name
+        assert _not_carried(entry) in said
+        assert SUPPLIED not in said and "NAMESPACE = " not in said
+    entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
+    text = tunables.shown(sample(entry))
+    # The next ordinary invocation runs; a name left in the environment by an outer call is not trusted.
+    crossed = show("NAMESPACE=cli-task-ns", **{entry.name: text, tunables.TASK_VARIABLES_ENV: entry.name})
+    assert crossed.returncode == 0, crossed.stdout + crossed.stderr
+    assert "  NAMESPACE = cli-task-ns  [set (env)]\n" in crossed.stdout
+    assert f"  {entry.name} = {text}  [set (env)]\n" in crossed.stdout
+    env_file.write_text(env_file.read_text(encoding="utf-8") + f"{entry.name}={text}\n", encoding="utf-8")
+    assert f"  {entry.name} = {text}  [set (file)]\n" in show().stdout
 
 
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):

@@ -3745,7 +3745,12 @@ nothing else is written by hand for it.
   chart accepts is in range and is rendered as a plain number, which the pod starts with.
 - **Where to set one.** In the operator file (`airgap.env`) or the caller's environment, like
   any operator key. The task command line does not carry a tunable: Task bridges only the
-  keys declared by hand in `operator_keys.py`.
+  keys declared by hand in `operator_keys.py`. Given there
+  (`sh scripts/tools/run-task.sh airgap:deploy KEY=value`), a tunable is refused, never
+  dropped: pack, load, validate, deploy, ingest, generations, pipeline, smoke and the legacy
+  retirement refuse it in the check that refuses retired keys, before any change, and
+  `airgap:config` before it prints anything, each once, with
+  `KEY is a site tunable, which the task command line does not carry: set it in the operator file (airgap.env) or the environment`.
 - **Operator range.** It lies inside the Setting's own range and is listed beside the key in
   the generated block of `airgap.env.example`. No value in it switches a guard off or means
   "no limit"; where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
