@@ -115,28 +115,34 @@ def _set_writable(cache: Path, writable: bool) -> None:
 
 
 def test_verified_read_only_cache_prepares_and_the_receipt_catches_up_when_writable(preparation):
-    """The hashes are the check and the receipt a convenience: a cache that verifies but cannot be
-    written still prepares. An unverified one still fails, and nothing is acquired either way."""
+    """The hashes are the check and the receipt a convenience: a cache that verifies still prepares
+    when it, or also the directory beside it, cannot be written, and acquires nothing. One that does
+    not verify still fails."""
     cache, manifest, calls = preparation
     bm25.prepare(cache, manifest)
     marker = cache / ".task-complete"
     current = marker.read_text()
     other_recipe = json.dumps({**json.loads(current), "recipe_sha256": "0" * 64}, sort_keys=True) + "\n"
-    marker.write_text(other_recipe)
-    before = _bytes(cache)
-    _set_writable(cache, False)
-    # A privileged test process writes through the mode bits; it then proves only the success.
-    enforced = not os.access(cache, os.W_OK)
-    try:
+    parent_mode = cache.parent.stat().st_mode
+    for parent_read_only in (False, True):
+        marker.write_text(other_recipe)
+        before = _bytes(cache)
+        _set_writable(cache, False)
+        if parent_read_only:
+            cache.parent.chmod(parent_mode & ~0o222)
+        # A privileged test process writes through the mode bits; it then proves only the success.
+        enforced = not os.access(cache, os.W_OK)
+        try:
+            bm25.prepare(cache, manifest)
+            if enforced:
+                assert _bytes(cache) == before
+        finally:
+            cache.parent.chmod(parent_mode)
+            _set_writable(cache, True)
         bm25.prepare(cache, manifest)
-        if enforced:
-            assert _bytes(cache) == before
-    finally:
-        _set_writable(cache, True)
-    bm25.prepare(cache, manifest)
-    assert marker.read_text() == current
-    assert {name: data for name, data in _bytes(cache).items() if name != ".task-complete"} == {
-        name: data for name, data in before.items() if name != ".task-complete"}
+        assert marker.read_text() == current and calls == ["Qdrant/bm25"]
+        assert {name: data for name, data in _bytes(cache).items() if name != ".task-complete"} == {
+            name: data for name, data in before.items() if name != ".task-complete"}
 
     blob = next(path for path in (cache / bm25.MODEL_DIR / "blobs").iterdir() if path.stat().st_size)
     blob.write_bytes(b"tampered")

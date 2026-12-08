@@ -232,7 +232,16 @@ def prepare(cache: Path, manifest: Path, model: str = MODEL) -> None:
             recorded = None
         if valid and recorded == receipt:
             return
-        with tempfile.TemporaryDirectory(prefix=f".{cache.name}.prepare-", dir=cache.parent) as temp:
+        # The hashes are the check and the receipt a convenience: a cache that verified on entry
+        # keeps the receipt it has when it, or the directory beside it, cannot be written.
+        unwritable = (errno.EACCES, errno.EPERM, errno.EROFS) if valid else ()
+        try:
+            staging = tempfile.TemporaryDirectory(prefix=f".{cache.name}.prepare-", dir=cache.parent)
+        except OSError as exc:
+            if exc.errno in unwritable:
+                return
+            raise
+        with staging as temp:
             stage = Path(temp)
             if not valid:
                 _acquire(model, stage)
@@ -259,9 +268,7 @@ def prepare(cache: Path, manifest: Path, model: str = MODEL) -> None:
             try:
                 staged_marker.replace(marker)
             except OSError as exc:
-                # The hashes are the check and the receipt a convenience: a cache that verified
-                # on entry and cannot be written keeps the receipt it has.
-                if not valid or exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                if exc.errno not in unwritable:
                     raise
 
 
