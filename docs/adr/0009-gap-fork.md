@@ -120,7 +120,8 @@ The maintainer decided on 2026-12-08:
 
 Sections 1, 5 and 8 below describe what is in code. Each is amended in the
 change that implements the decision, and until then the accepted text is the
-rule.
+rule. The sentences below that carry an amendment dated 2026-12-08 are the
+exception: they apply from the acceptance of this section.
 
 ## 1. One-way flow and release trust
 
@@ -629,8 +630,12 @@ Amendment 2026-12-08 (maintainer's decision): an upstream release takes that
 path when its runtime (base image pin, lock files, Containerfile, wheels or
 BM25 weights) differs from the installed release's or when it needs a
 re-embed. Other upstream releases may go straight to the production release.
-Until the release statement names the runtime, the release note states which
-case applies. Later
+Until the release statement names the runtime, the notes that accompany the
+release state which case applies, as they already state whether it keeps the
+installed representation
+([upgrade without re-ingest](../install_and_ops.md#upgrade-without-reingest)).
+The first release whose app images mount the wheels instead of carrying them
+changes the Containerfile, so it takes the path. Later
 upstream imports merge into a fork `main` that contains gap releases. Their
 gap patches stay ledgered. While the installed release is a gap release, an
 upstream release is promoted only if each ledgered patch is contained in it
@@ -640,8 +645,9 @@ mechanical check lands, which it must before the first such import).
 D9: a mechanical rehearsal-before-promotion check is deferred; the release
 record shows the rehearsal, and a signed promotion attestation may follow.
 Amendment 2026-12-08 (maintainer's decision): no release driver and no
-separate deployer is added to this path to supply that check; it comes with
-the deployment record of the delivery decisions above.
+separate deployer is added to this path to supply that check (decisions 7
+and 8 above). The check stays deferred until the change that implements
+decision 6 amends this paragraph.
 D11: this section's wording follows the decided path: no pipeline job builds
 or signs, and signing happens outside the bastion. D12: increment 1 (trust
 path, allow-list, classify, pack and verify, signing and rehearsal support)
@@ -1079,7 +1085,7 @@ The names the gap builds on are a **public API**, limited to this list:
 | F3 | Done: `tests/test_hygiene.py` fails on GitHub Actions when `gap/` or `.gitlab/` exists | No |
 | F4 | Done: `scripts/gap_codeowners.py`, its equality test and the GitLab hygiene check (§6) | No |
 | F5 | The dev kit (§8): the image, kit key and factory build; the kit pack, install and Windows path (with `prepare_python.py --kit`); the pin, the `agent_doctor` refusal, the `.gitlab-ci.yml` default and the owner docs (with `scripts/gap/ci_status.py`) | `agent_doctor.py` and `prepare_python.py`: yes. `devkit_key.py` is not a unit-evidence input: both import it only to word the refusal, with a fixed fallback. The factory workflow is separate from `e2e.yml` and not an acceptance producer: no |
-| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | Pack and taskfiles: yes |
+| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | Pack and taskfiles: yes |
 | F7 | Done: `scripts/gap/import_release.sh` from §4, with its throwaway-repo tests. §4 links to it | No |
 | F8 | The owner-document updates listed under Consequences | No |
 | F9 | Isolation of the production and CI namespaces (§2): the manifests, the proof script and a Kind lane with a negative control, before the fresh install, including the runner registrations and their configuration | Lane taskfile: yes. Manifests and proof: no |
