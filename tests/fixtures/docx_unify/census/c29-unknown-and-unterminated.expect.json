@@ -1,0 +1,50 @@
+{
+ "case": "c29-unknown-and-unterminated",
+ "construct": "Fields of a kind outside the contract table (complex with a result, an empty instruction with a result, a w:fldSimple, an unknown field nested in a DOCPROPERTY result, a DOCPROPERTY nested in an unknown field's instruction), and a header whose story ends inside a field that has a separator but no end.",
+ "spec": [
+  "ECMA-376-1:2016 17.16.18 fldChar: \"A complex field is defined via the use of the two required complex field characters: a start character, which specifies the beginning of a complex field within the document content; and an end character, which specifies the end of a complex field. This syntax allows multiple fields to be embedded (or \"nested\") within each other in a document.\"",
+  "ECMA-376-1:2016 17.16.23 instrText: \"This element specifies that this run contains field codes (17.16.5) within a complex field in the document.\"",
+  "ECMA-376-1:2016 17.16.19 fldSimple: \"This element specifies the presence of a simple field at the current location in the document. The semantics of this field are defined via its field codes (17.16.5).\" Example: \"The current field result for the field is Example Document.docx.\"",
+  "ECMA-376-1:2016 17.16.18 fldChar: \"If a complex field is not closed before the end of a document story, then no field shall be generated and each individual run shall be processed as if the field characters did not exist (i.e. the contents of all field code run content shall not be displayed, and the field results shall be displayed as literal text).\"",
+  "ECMA-376-1:2016 17.10.4 hdr: \"This element specifies the content for a single header for use within one or more sections of a WordprocessingML document.\""
+ ],
+ "carried_in_order": [
+  "Unknown field ahead: the line goes on.",
+  "Empty code field closes the sentence.",
+  "Simple unknown ends here.",
+  "Log title: night shift log",
+  "Zone check done.",
+  "Unknown field notes end here."
+ ],
+ "carried_header_footer": [
+  "Night binder header words read as plain text"
+ ],
+ "must_not_appear": [
+  "HALLMAPLINK",
+  "east row six map",
+  "orphan result words",
+  "RACKSCANNER",
+  "bay twelve scan",
+  "CRATELABEL",
+  "crate nine label",
+  "ZONECHECK",
+  "ZoneName",
+  "zone eleven",
+  "unknown outer result",
+  "HeaderShiftCode"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "unknown_field_text",
+  "unterminated_field_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/header1.xml": 3,
+  "word/document.xml": 23
+ },
+ "census_values": {
+  "word/document.xml": 1
+ }
+}

@@ -281,3 +281,229 @@ General:
 - The census definition counts element.text only, so the newlines between block
   elements (whitespace-only text of w:body, w:tbl, w:tr and w:sdtContent) are
   never counted.
+
+Second set (field kinds, overrides at every level)
+==================================================
+
+What this is
+------------
+Ten more packages, c21 .. c30, for fields and for the value units held in
+form-field and content-control properties. Same layout and JSON schema as
+c01 .. c20, plus one new key, "census_values": {part: count} of value units
+({} when there are none).
+
+How the files were written
+--------------------------
+- Written blind from ECMA-376 Part 1 (17.16 fields, 17.5.2 content controls),
+  ECMA-376 Part 4 (14.10.5 and 14.10.6 fldData) and the field contract in the
+  task brief. No reader code, tests, prototypes or tool output were opened or
+  run.
+- Every part is a literal XML string written by a stdlib-only script kept
+  outside the repository, in the session scratchpad: docx1fix2-gen-fields.py.
+  It reads the namespace header of c09's document.xml, c13's header1.xml and
+  c09's styles.xml and settings.xml. Heading 1, Header, TOC 1, TOC 2,
+  Hyperlink and Placeholder Text styles were added, copied from
+  ../handwritten/doc02, doc08 and doc10.
+- Each paragraph's expected line was written by hand from the contract (the
+  "lines" list in the script). Each carried phrase is a substring of exactly
+  one such line, and the phrases are in line order.
+
+Census definitions used
+-----------------------
+- Text units ("census"): as before, but w:fldData is now excluded too.
+- Value units ("census_values"), counted per part:
+  - a w:fldSimple whose w:instr is not blank;
+  - a w:textInput/w:default whose w:val is not blank;
+  - each w:ddList/w:listEntry whose w:val is not blank;
+  - each w:ffData/w:checkBox;
+  - each w:listItem under w:sdtPr/w:dropDownList or w:sdtPr/w:comboBox whose
+    w:displayText or w:value is not blank;
+  - a w:sdtPr/w:date whose w:fullDate is not blank;
+  - a w14:checkbox under w:sdtPr.
+- Both numbers were written by hand per paragraph in the script. The script
+  stops if an independent element walk does not give the same numbers.
+- The same walk over c01 .. c20 and n01 .. n14 finds 0 value units in every
+  package, and text-unit counts equal to their committed "census". Those
+  files have no "census_values" key; {} is the correct value for each.
+
+Mechanical checks (run by the script on every package)
+------------------------------------------------------
+- Every part parses (xml.dom.minidom).
+- Every part has a content type, and every Override names an existing part.
+- Every relationship target exists, and every r:id in document.xml resolves.
+- Every pStyle, rStyle and basedOn value names a style in styles.xml.
+- Census and census_values: the hand numbers equal the element walk.
+- Every must_not_appear phrase occurs exactly once among the package's element
+  texts and attribute values. It is not inside any expected line, and not
+  inside the document id "SITE-" + the upper-cased case name.
+- No listed phrase is a substring of another, and no phrase repeats.
+- No credential-like word and no issue-style number appears in any part.
+
+Census and value units per case (word/document.xml unless stated)
+------------------------------------------------------------------
+- c21: 35 / 1. c22: 16 / 0. c23: 11 / 2. c24: 22 / 1. c25: 24 / 15.
+- c26: 13 / 8. c27: 27 / 2. c28: 21 / 2.
+- c29: document 23 / 1, header1.xml 3 / 0. c30: 12 / 9.
+
+Cases
+-----
+- c21-result-fields-positions (flags none): fields whose cached result is
+  shown, in every position:
+  - own paragraph (DOCPROPERTY);
+  - start of a Heading 1 (DOCVARIABLE);
+  - mid-paragraph (REF);
+  - a MERGEFIELD nested in an IF instruction;
+  - an INCLUDETEXT result that spans two paragraphs and holds a nested
+    DOCPROPERTY;
+  - a w:fldSimple DOCPROPERTY, an "= 7 + 5" formula, and HYPERLINK.
+- c22-toc-cached-result (flags none):
+  - words precede the TOC begin in its first (TOC 1) paragraph;
+  - the cached result has three entries with nested PAGEREF fields and one
+    nested MACROBUTTON;
+  - the end mark starts a Heading 1 paragraph that has its own words.
+- c23-instruction-shown-carried (flags none): MACROBUTTON and GOTOBUTTON
+  carried as field-argument-2:
+  - complex, with the instruction split over two instrText runs and extra
+    spaces;
+  - complex, in its own paragraph;
+  - complex, at the start of a heading;
+  - w:fldSimple, mid-paragraph and in its own paragraph.
+- c24-instruction-shown-flagged (field_shown_not_carried): MACROBUTTON or
+  GOTOBUTTON with:
+  - a double quote (complex and w:fldSimple);
+  - a backslash switch;
+  - a nested DOCPROPERTY in the instruction;
+  - a non-empty result;
+  - an instruction that spans two paragraphs.
+- c25-form-fields-carried (flags none):
+  - FORMTEXT with a result and a default;
+  - w:fldSimple FORMTEXT;
+  - FORMDROPDOWN selected by w:result 2, by w:default 1 only, and by neither
+    (entry 0);
+  - FORMCHECKBOX checked by an empty w:checked; checked by w:default 1 only;
+    not checked by w:checked w:val="0" over w:default 1; not checked with
+    neither element.
+- c26-form-fields-flagged (field_shown_not_carried):
+  - FORMDROPDOWN with w:result 5 of 3 entries;
+  - FORMDROPDOWN with w:default 7 of 2 entries;
+  - FORMDROPDOWN with result text;
+  - FORMCHECKBOX with result text.
+- c27-not-shown-fields (flags none): XE, TC, ASK with a result, PRIVATE with
+  w:fldData (complex and w:fldSimple), SET with a nested REF in its result, SET
+  with a nested DOCPROPERTY in its instruction, and a w:fldSimple XE.
+- c28-computed-fields (field_shown_not_carried):
+  - LISTNUM with cached result "1)";
+  - AUTONUM with no result;
+  - w:fldSimple SYMBOL with a cached result;
+  - EQ with a nested SEQ in its instruction;
+  - a SYMBOL nested in a HYPERLINK result;
+  - w:fldSimple AUTONUMLGL.
+- c29-unknown-and-unterminated (unknown_field_text, unterminated_field_text):
+  - unknown kinds: complex; empty instruction with a result; w:fldSimple;
+    nested in a DOCPROPERTY result; and an unknown field with a nested
+    DOCPROPERTY in its instruction;
+  - the header story ends inside a DOCVARIABLE field that has a separator and
+    a result but no end.
+- c30-content-control-values (flags none): inline content controls:
+  - a drop-down list;
+  - a combo box with typed text that matches no item;
+  - a date picker with w:fullDate;
+  - a w14 check box showing U+2612;
+  - a drop-down list showing its placeholder.
+
+Points where the specification did not settle the expectation
+-------------------------------------------------------------
+Contract over spec. Where the two differ, the expectation follows the
+contract:
+- FORMDROPDOWN index out of range (c26):
+  - 17.16.28 and 17.16.11 say the bad index "can be ignored" and the default
+    or entry 0 is shown. Word would show "Filters in stock" and "Bay clear".
+  - The contract flags all entries instead.
+- FORMCHECKBOX: Word draws a box. The contract text "[check box: checked]" or
+  "[check box: not checked]" is not Word's output.
+- MACROBUTTON and GOTOBUTTON:
+  - 17.16.5.34 and 17.16.5.23 give a two-argument grammar. The contract
+    carries everything after the first argument, whitespace collapsed
+    (c23 "Begin the west pump check").
+  - Quote, backslash, nested-field, result and two-paragraph instruction
+    cases are flagged by the contract, not by the spec. The spec's own example
+    'GOTOBUTTON "f 2" Footnote' would be flagged.
+- A GOTOBUTTON's first argument equals a bookmark name in c23, so those names
+  occur twice in the package and are not listed in must_not_appear.
+
+Unusual markup (not what Word writes):
+- A FORMDROPDOWN or FORMCHECKBOX with result text (c26). The 17.16.28 example
+  has no separator.
+- An instruction that spans two paragraphs (c24).
+- A MACROBUTTON inside a TOC result (c22).
+- A w:fldSimple FORMTEXT with no w:ffData (c25).
+
+TOC (c22):
+- The cached entries do not match the headings ("stale" TOC). This keeps
+  every phrase unique.
+- Word normally puts the end mark in a paragraph of its own and no words
+  before the begin. The layout follows the brief.
+
+Text that is not shown:
+- IF (c21): the comparison branches are in the instruction, so "use the north
+  door" occurs twice in the package (instruction and result). Only the line is
+  listed as carried. The losing branch and the nested MERGEFIELD result are in
+  must_not_appear.
+- Not-shown fields (c27): 17.16.5 says "Field Value: None" for XE, TC, ASK and
+  SET. Their results here (ASK, SET) are invented cached text, counted as
+  hidden_field_result.
+
+w:fldData (c27):
+- It exists only in the Transitional schema: Part 4 14.10.5 and 14.10.6, and
+  the Part 4 CT_FldChar and CT_SimpleField. Part 1 (Strict) lists it as
+  removed.
+- It sits on PRIVATE fields, as in the Part 4 examples.
+- It is excluded from the census, so the census does not change if a tool
+  ignores it. One base64 string is listed in must_not_appear.
+
+Computed fields (c28):
+- The SYMBOL cached results (U+00D8, U+2713) are invented. They are not the
+  glyphs that Wingdings 216 or Webdings 252 give.
+- AUTONUM and AUTONUMLGL have no result, so their paragraphs start with a
+  space run. The phrases avoid that space.
+
+Fields with no defined kind or no end (c29):
+- The empty instruction is an "unknown" kind (contract).
+- The unterminated field has a separator. 17.16.18 says its result text is
+  "displayed as literal text", so the header line carries it.
+- It is the last thing in its story, so no later field can be read as nested
+  in it.
+
+Content controls (c30):
+- The w14:checkbox content (U+2612) is ordinary content and carried.
+- The placeholder drop-down list still counts its two list items as value
+  units (contract). Its placeholder text is not carried (as c11).
+
+Readings chosen where the contract is silent:
+- c26: when a FORMDROPDOWN or FORMCHECKBOX has stale result text, only that
+  text is flagged. The shown entry ("Roof access closed") and the check-box
+  text are still carried in place of the field.
+- HYPERLINK targets (c21 ValveAnnexF, c28 DashboardAnchor) are not listed in
+  must_not_appear. A markdown writer may legitimately emit a link target, and
+  the contract does not say whether it may.
+
+Whitespace:
+- Where a flagged field is dropped between two runs that both have spaces
+  (c24, c26), the line has a double space. The phrases are split around the
+  field, so whitespace handling does not matter.
+
+Positions:
+- The formula is written "= 7 + 5", with a space, so its first word is "=".
+- Nested-in-result positions take the inner field's class (c21, c28, c29),
+  except inside the TOC result (c22) and a not-shown result (c27).
+
+Sources
+-------
+- ECMA-376 Part 1, 5th edition (2016): 17.5.2.5, 17.5.2.7, 17.5.2.15,
+  17.5.2.21, 17.5.2.39, 17.10.4, 17.16.5 (ASK, DOCVARIABLE, GOTOBUTTON, IF,
+  INCLUDETEXT, LISTNUM, MACROBUTTON, PAGEREF, PRIVATE, REF, SET, SYMBOL, TC,
+  TOC, XE), 17.16.7-17.16.12, 17.16.17-17.16.19, 17.16.23, 17.16.25, 17.16.28.
+- ECMA-376 Part 4, 5th edition (2016): 14.10.5 and 14.10.6 fldData, and the
+  Transitional schema.
+- The field contract in the task brief, including the coordinator's
+  correction to the check-box text.

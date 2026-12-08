@@ -1,0 +1,313 @@
+{
+ "case": "n21-hebrew-ranges",
+ "construct": "hebrew1 \"%1.\" for values 1..30 (start 1), 95..101 (start 95), 123, 200 and 401 (one item each, own abstractNum with that w:start), and hebrew2 123. Expect \"label\" only where the steps of 17.18.59 settle the value and no example writes it otherwise: hebrew1 1-16, 20, 30, 100, 123, 200; hebrew2 123.",
+ "spec": [
+  "17.18.59 ST_NumberFormat hebrew1: \"2. Replace the hundreds digit with the appropriate symbol ... 3. If the remainder is 15 or 16, replace them as follows and stop: 15 (U+05D8, U+05D5) 16 (U+05D8, U+05D6) 4. Otherwise, replace the tens digit with the appropriate symbol ... 5. Replace the ones digit with the appropriate symbol\" \"6. Reordering a number group will not change its value. If a number spells out a Hebrew word with a negative or positive connotation, the number group can be rearranged.\"",
+  "17.18.59 hebrew1 example (informative), as printed (glyph order in the PDF): 16 tet-zayin, but 17, 18, 19 and 21 written ones letter first, against steps 4-5; the field switch example \"123 HEBREW1\" gives qof kaf gimel, in step order",
+  "17.18.59 ST_NumberFormat hebrew2 and MS-OI29500 2.1.548 y: \"Word adds the RTL character U+200F before every sequence number used by this numbering format\"; the field switch example \"123 HEBREW2\" gives five tav to the right of mem (step 3)",
+  "17.9.25 start: \"This value is used when this level initially starts in a document, as well as whenever it is restarted via the properties set in the lvlRestart element (17.9.10).\""
+ ],
+ "carried_in_order": [
+  "Hebrew letter numbering ranges",
+  "Hebrew range step 01 at level 0: check the rack doors",
+  "Hebrew range step 02 at level 0: read the inlet sensor",
+  "Hebrew range step 03 at level 0: log the fan speed",
+  "Hebrew range step 04 at level 0: test the smoke detector",
+  "Hebrew range step 05 at level 0: inspect the floor tiles",
+  "Hebrew range step 06 at level 0: clean the air filter",
+  "Hebrew range step 07 at level 0: verify the cable labels",
+  "Hebrew range step 08 at level 0: count the spare drives",
+  "Hebrew range step 09 at level 0: trace the patch cord",
+  "Hebrew range step 10 at level 0: note the humidity value",
+  "Hebrew range step 11 at level 0: reseat the power cord",
+  "Hebrew range step 12 at level 0: photograph the busbar",
+  "Hebrew range step 13 at level 0: check the rack doors",
+  "Hebrew range step 14 at level 0: read the inlet sensor",
+  "Hebrew range step 15 at level 0: log the fan speed",
+  "Hebrew range step 16 at level 0: test the smoke detector",
+  "Hebrew range step 17 at level 0: inspect the floor tiles",
+  "Hebrew range step 18 at level 0: clean the air filter",
+  "Hebrew range step 19 at level 0: verify the cable labels",
+  "Hebrew range step 20 at level 0: count the spare drives",
+  "Hebrew range step 21 at level 0: trace the patch cord",
+  "Hebrew range step 22 at level 0: note the humidity value",
+  "Hebrew range step 23 at level 0: reseat the power cord",
+  "Hebrew range step 24 at level 0: photograph the busbar",
+  "Hebrew range step 25 at level 0: check the rack doors",
+  "Hebrew range step 26 at level 0: read the inlet sensor",
+  "Hebrew range step 27 at level 0: log the fan speed",
+  "Hebrew range step 28 at level 0: test the smoke detector",
+  "Hebrew range step 29 at level 0: inspect the floor tiles",
+  "Hebrew range step 30 at level 0: clean the air filter",
+  "Hebrew range step 31 at level 0: verify the cable labels",
+  "Hebrew range step 32 at level 0: count the spare drives",
+  "Hebrew range step 33 at level 0: trace the patch cord",
+  "Hebrew range step 34 at level 0: note the humidity value",
+  "Hebrew range step 35 at level 0: reseat the power cord",
+  "Hebrew range step 36 at level 0: photograph the busbar",
+  "Hebrew range step 37 at level 0: check the rack doors",
+  "Hebrew range step 38 at level 0: read the inlet sensor",
+  "Hebrew range step 39 at level 0: log the fan speed",
+  "Hebrew range step 40 at level 0: test the smoke detector",
+  "Hebrew range step 41 at level 0: inspect the floor tiles"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Hebrew range step 01 at level 0: check the rack doors",
+   "format": "hebrew1",
+   "word_label": "א.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 02 at level 0: read the inlet sensor",
+   "format": "hebrew1",
+   "word_label": "ב.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 03 at level 0: log the fan speed",
+   "format": "hebrew1",
+   "word_label": "ג.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 04 at level 0: test the smoke detector",
+   "format": "hebrew1",
+   "word_label": "ד.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 05 at level 0: inspect the floor tiles",
+   "format": "hebrew1",
+   "word_label": "ה.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 06 at level 0: clean the air filter",
+   "format": "hebrew1",
+   "word_label": "ו.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 07 at level 0: verify the cable labels",
+   "format": "hebrew1",
+   "word_label": "ז.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 08 at level 0: count the spare drives",
+   "format": "hebrew1",
+   "word_label": "ח.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 09 at level 0: trace the patch cord",
+   "format": "hebrew1",
+   "word_label": "ט.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 10 at level 0: note the humidity value",
+   "format": "hebrew1",
+   "word_label": "י.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 11 at level 0: reseat the power cord",
+   "format": "hebrew1",
+   "word_label": "יא.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 12 at level 0: photograph the busbar",
+   "format": "hebrew1",
+   "word_label": "יב.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 13 at level 0: check the rack doors",
+   "format": "hebrew1",
+   "word_label": "יג.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 14 at level 0: read the inlet sensor",
+   "format": "hebrew1",
+   "word_label": "יד.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 15 at level 0: log the fan speed",
+   "format": "hebrew1",
+   "word_label": "טו.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 16 at level 0: test the smoke detector",
+   "format": "hebrew1",
+   "word_label": "טז.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 17 at level 0: inspect the floor tiles",
+   "format": "hebrew1",
+   "word_label": "יז.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 18 at level 0: clean the air filter",
+   "format": "hebrew1",
+   "word_label": "יח.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 19 at level 0: verify the cable labels",
+   "format": "hebrew1",
+   "word_label": "יט.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 20 at level 0: count the spare drives",
+   "format": "hebrew1",
+   "word_label": "כ.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 21 at level 0: trace the patch cord",
+   "format": "hebrew1",
+   "word_label": "כא.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 22 at level 0: note the humidity value",
+   "format": "hebrew1",
+   "word_label": "כב.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 23 at level 0: reseat the power cord",
+   "format": "hebrew1",
+   "word_label": "כג.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 24 at level 0: photograph the busbar",
+   "format": "hebrew1",
+   "word_label": "כד.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 25 at level 0: check the rack doors",
+   "format": "hebrew1",
+   "word_label": "כה.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 26 at level 0: read the inlet sensor",
+   "format": "hebrew1",
+   "word_label": "כו.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 27 at level 0: log the fan speed",
+   "format": "hebrew1",
+   "word_label": "כז.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 28 at level 0: test the smoke detector",
+   "format": "hebrew1",
+   "word_label": "כח.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 29 at level 0: inspect the floor tiles",
+   "format": "hebrew1",
+   "word_label": "כט.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 30 at level 0: clean the air filter",
+   "format": "hebrew1",
+   "word_label": "ל.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 31 at level 0: verify the cable labels",
+   "format": "hebrew1",
+   "word_label": "צה.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 32 at level 0: count the spare drives",
+   "format": "hebrew1",
+   "word_label": "צו.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 33 at level 0: trace the patch cord",
+   "format": "hebrew1",
+   "word_label": "צז.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 34 at level 0: note the humidity value",
+   "format": "hebrew1",
+   "word_label": "צח.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 35 at level 0: reseat the power cord",
+   "format": "hebrew1",
+   "word_label": "צט.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 36 at level 0: photograph the busbar",
+   "format": "hebrew1",
+   "word_label": "ק.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 37 at level 0: check the rack doors",
+   "format": "hebrew1",
+   "word_label": "קא.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 38 at level 0: read the inlet sensor",
+   "format": "hebrew1",
+   "word_label": "קכג.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 39 at level 0: log the fan speed",
+   "format": "hebrew1",
+   "word_label": "ר.",
+   "expect": "label"
+  },
+  {
+   "text": "Hebrew range step 40 at level 0: test the smoke detector",
+   "format": "hebrew1",
+   "word_label": "תא.",
+   "expect": "flag"
+  },
+  {
+   "text": "Hebrew range step 41 at level 0: inspect the floor tiles",
+   "format": "hebrew2",
+   "word_label": "\u200fתתתתתמ.",
+   "expect": "label"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 42
+ },
+ "census_values": {}
+}

@@ -258,3 +258,170 @@ Not done
 * No comparison with Word's own rendering. Every Word-behaviour claim above
   rests on ECMA-376 plus MS-OI29500.
 * The tool was not run against these packages.
+
+Second set (field kinds, overrides at every level)
+==================================================
+
+What this is
+------------
+Eight more packages, n15 .. n22: every level 0..8 with no override, with a
+startOverride, and with a full level override; lvlRestart values; counts
+shared across instances; override conflicts; hebrew ranges; and isLgl at
+level 4. Same layout and JSON schema as n01 .. n14, plus "census_values": {}
+(these packages have no value units).
+
+How they were written
+---------------------
+- Written blind, from ECMA-376 Part 1 17.9 and 17.18.59, MS-OI29500, and the
+  numbering contract in the task brief.
+- A stdlib-only script, docx1fix2-gen-numbering.py (session scratchpad, not in
+  the repository), writes the parts. It copies the package boilerplate from
+  n09-lvlrestart.
+- Labels come from a small model of the contract in the script. Every label
+  and every label/flag decision of every case was also written by hand in a
+  spot table. The script stops if the model and the table disagree. They
+  agreed on the first run.
+- Checks:
+  - every part parses;
+  - every numId and abstractNumId resolves;
+  - paragraph texts are unique and none is a substring of another;
+  - every word_label is at most 31 characters (MS-OI29500 2.1.283 b);
+  - the census element walk equals the number of non-empty paragraphs.
+- Every level has an explicit w:start. Each paragraph has one run. The first
+  paragraph of each package is an unnumbered title.
+- "format" is the effective numFmt of the item's level for its w:num: the
+  override's, where there is one.
+
+Cases
+-----
+- n15-every-level-plain (34 labels, none flagged).
+  - One abstractNum with nine levels. Formats: decimal, lowerLetter,
+    lowerRoman, upperLetter, decimal, upperRoman, decimalZero, lowerLetter,
+    decimal. Texts "%1.", "%2)", "%1.%2.%3", "%4.", "%3-%5", "%6)", "%1.%7",
+    "(%8)", "%7.%8.%9".
+  - The walk:
+    - going down, two items per level (start, continue);
+    - going up, for k = 7 .. 0: item k (continue after a deeper level), then
+      item k+1 (restart after a higher level).
+  - Level 0 cannot restart after a higher level, and level 8 cannot continue
+    after a deeper level, so those two steps are absent.
+- n16-every-level-startoverride (34, none flagged).
+  - The n15 levels, all with start 1. One w:num has a startOverride on every
+    level: 3, 5, 4, 2, 6, 9, 7, 26, 10.
+  - Every start and every restart begins at the override value.
+  - Level 7 crosses z to aa to bb.
+- n17-every-level-full-override (34, none flagged).
+  - The abstract levels are decimal "%n.", with starts 1,2,1,3,1,1,2,1,1.
+  - The one w:num replaces every level with a whole w:lvl of another format
+    and level text, with the same w:start and no lvlRestart.
+- n18-lvlrestart-values-and-skip (59 labels, 12 flagged).
+  - Four lists, each walked 0,1,2,3,3,2,3,1,3,0,3. Level 3 has lvlRestart:
+    - 0: level 3 counts a-e;
+    - 1: only level 0 restarts it;
+    - 2: levels 0-1 restart it;
+    - 4 (ilvl+1): its five level-3 items are flagged.
+  - The fourth list also walks 8,8,7,8,0,8. Its level 8 has lvlRestart 8
+    (above Word's 0-7), so its four level-8 items are flagged.
+  - A fifth list goes 0,3,3,1,3,2,3,0,3. Its level-3 text is "%2.%4".
+    - The three level-3 items while level 1 is not started are flagged.
+    - Levels 1 and 2 restart level 3.
+- n19-shared-abstract-startoverride-level2 (19, none flagged). numId 11 is
+  plain; numId 12 has startOverride 5 on level 2; level 3 has lvlRestart 0.
+- n20-override-start-restart-and-mixing (16 labels, 7 flagged):
+  - numId 23: override w:start 4 differs from the abstract's start;
+  - numId 24: override lvlRestart 0 differs from the abstract's (none);
+  - numId 22: a full level-1 override mixed into one level-1 count with
+    numId 21, then used alone in a later count.
+- n21-hebrew-ranges (41 labels, 19 flagged). hebrew1 values 1..30, 95..101,
+  123, 200 and 401, and hebrew2 123.
+- n22-islgl-level4 (16, none flagged).
+  - Levels 0-3 are upperRoman, upperLetter (start 2), lowerRoman and
+    lowerLetter.
+  - Level 4 is upperRoman with isLgl and the text "%1.%2.%3.%4.%5".
+  - Level 5 has no isLgl and the text "%5-%6".
+
+Change to a committed expectation: n04-hebrew1-values
+-----------------------------------------------------
+- The "expect" of the items for 11, 12, 13 and 14 changed from "flag" to
+  "label". Their word_label and all other fields are unchanged.
+- Reason: the coordinator corrected the contract.
+  - A hebrew1 value is "settled" when the normative steps of 17.18.59 give it
+    and no example in the standard writes that value, or its run of values,
+    differently.
+  - The 5th-edition enumeration example reverses only 17, 18, 19 and 21 (ones
+    letter read first).
+  - Per the independent review, the first edition's example writes 11 as
+    yod-alef. The first edition was not checked here.
+  - So 11-14 (tens letter, then ones letter) are settled.
+- 17-19 and 115 stay flagged. n05 (hebrew2 1..24) already agrees with the
+  corrected contract: 1-22 label, 23 and 24 flag.
+
+Points where the specification did not settle the expectation
+-------------------------------------------------------------
+Start values:
+- 17.9.25 says the start value is used "when this level initially starts in a
+  document, as well as whenever it is restarted via the properties set in the
+  lvlRestart element".
+- 17.9.26 (5th edition) says only "This value is used to reset the numbering
+  in a given level", with the shared-count example.
+- That a startOverride also applies at every later restart for paragraphs of
+  that w:num (n16, n19) is the contract's reading.
+- First use of a w:num restarts the overridden level and every deeper level
+  (n19 item 7, a level-3 paragraph: "i)" although level 3 never restarts).
+  This is the contract, not a quoted rule.
+- Counts belong to the abstractNum. Only the informative 17.9.26 example shows
+  this. n19 depends on it: numId 12's first level-2 item is "1.a.5", using
+  levels 0 and 1 counted by numId 11.
+
+Formats of referenced levels:
+- No clause says which format a referenced level (%k) takes in a w:num with
+  level overrides. The model uses that w:num's effective format for level k
+  (n17, for example "II.b" for "%1.%2" with upperRoman and lowerLetter
+  overrides).
+
+Mixed counts (n20):
+- "Every item whose label uses that level" is read as the whole count since
+  the last restart. That includes numId 21's "2.1", which comes before the
+  first numId 22 item in that count.
+- If the tool only flags from the point where the mix begins, item 8
+  disagrees.
+
+lvlRestart out of range:
+- 17.9.10 says "If the specified level is higher than the current level,
+  then this element shall be ignored". n18's lvlRestart 4 on level 3 names
+  the level itself (1-based 4 = ilvl 3), not a higher one. Whether that
+  clause covers it is not explicit. word_label assumes it is ignored (default
+  restart: any higher level). The contract flags these items either way.
+- Level 8 with lvlRestart 8 is in range for ECMA (levels 0-7 restart it, the
+  same as the default). It is above Word's 0-7 (MS-OI29500 2.1.282 a).
+- Both are flagged per the contract.
+
+Levels that have not started:
+- No clause names the number Word prints for a level that has not started
+  (n18). word_label is null. From memory, Word prints the level's start value;
+  this is unverified.
+
+Hebrew (n21):
+- The hebrew1 and hebrew2 rules are those of the corrected contract.
+- word_label always follows the steps: logical order hundreds, tens, ones; 15
+  and 16 are tet-vav and tet-zayin.
+- hebrew2 123 is U+200F, five tav, then mem, as the contract states for the
+  field-switch example.
+- The paragraphs are English, not RTL, because the label string does not
+  depend on paragraph direction. That is an assumption.
+
+isLgl (n22):
+- MS-OI29500 2.1.278 a says isLgl also turns the level's own number decimal
+  (level 4 is upperRoman, printed "1").
+- isLgl with a referenced level of format none is not tested:
+  - MS-OI29500 2.1.278 b speaks of the isLgl level's own format;
+  - the contract's parenthetical can be read as the referenced level;
+  - the scorer treats an item whose own format is none as no list item.
+
+Sources
+-------
+- ECMA-376 Part 1, 5th edition: 17.9.4, 17.9.8, 17.9.10, 17.9.11, 17.9.25,
+  17.9.26, 17.18.59.
+- MS-OI29500 v20260519: 2.1.278, 2.1.282, 2.1.283, 2.1.292, 2.1.548 y.
+- The numbering contract in the task brief, as corrected by the coordinator
+  (hebrew ranges; start value wording from 17.9.25).

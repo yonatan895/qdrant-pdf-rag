@@ -1,0 +1,140 @@
+{
+ "case": "n20-override-start-restart-and-mixing",
+ "construct": "Four w:num instances of one abstractNum. numId 23 replaces level 2 with a whole w:lvl whose w:start (4) differs from the abstract (1): Word ignores it, items flagged. numId 24 replaces level 2 with a w:lvl whose lvlRestart 0 differs from the abstract (none): Word ignores it, the level restarts after level 0, items flagged. numId 22 replaces level 1 (upperRoman \"%1-%2\"): one level-1 count mixes numId 21 and numId 22 paragraphs (all its items flagged, including the numId 21 item before the first numId 22 item), a later level-1 count holds numId 22 only (labels).",
+ "spec": [
+  "17.9.8 lvlOverride: \"This element specifies an optional override which shall be applied in place of zero or more levels from the abstract numbering definition for a given numbering definition instance. Each instance of this element is used to override the appearance and behavior of a given numbering level definition within the given abstract numbering definition.\"",
+  "MS-OI29500 2.1.292 (17.9.25) b: \"The standard allows start as a child of lvl (Numbering Level Override Definition). Word ignores start if it is a child of lvl (Numbering Level Override Definition).\"",
+  "MS-OI29500 2.1.282 (17.9.10) b: \"The standard allows lvlRestart as a child of lvl (Numbering Level Override Definition). Word ignores lvlRestart if it is a child of lvl (Numbering Level Override Definition).\"",
+  "17.9.26 startOverride: \"This element specifies the number that the specified level override shall begin with. This value is used to reset the numbering in a given level.\" Example: \"the numbering of the fourth paragraph becomes \"2\", because it is incremented based on the new reset value\" (the fourth paragraph is back on the first numId: one count shared through the abstract numbering definition)",
+  "17.9.10 lvlRestart: \"A numbering level restarts when an instance of the specified numbering level, which shall be higher (earlier than this level) or any earlier level is used in the given document's contents. [Example: If this value is 2, then both level two and level one reset this value. end example] If this element is omitted, the numbering level shall restart each time the previous numbering level or any earlier level is used. If the specified level is higher than the current level, then this element shall be ignored. As well, a value of 0 shall specify that this level shall never restart.\"",
+  "MS-OI29500 2.1.282 (17.9.10) a: \"Word only allows values between 0 and 7 for lvlRestart.\" c: \"Word restarts a numbering level when an instance of the specified numbering level or any higher level is used.\" d: \"If this element is omitted, Word restarts the numbering level each time the previous numbering level or any higher level is used.\""
+ ],
+ "carried_in_order": [
+  "Level override conflicts in one list family",
+  "Override conflict step 01 at level 0: check the rack doors",
+  "Override conflict step 02 at level 2: read the inlet sensor",
+  "Override conflict step 03 at level 2: log the fan speed",
+  "Override conflict step 04 at level 1: test the smoke detector",
+  "Override conflict step 05 at level 2: inspect the floor tiles",
+  "Override conflict step 06 at level 0: clean the air filter",
+  "Override conflict step 07 at level 2: verify the cable labels",
+  "Override conflict step 08 at level 1: count the spare drives",
+  "Override conflict step 09 at level 1: trace the patch cord",
+  "Override conflict step 10 at level 2: note the humidity value",
+  "Override conflict step 11 at level 1: reseat the power cord",
+  "Override conflict step 12 at level 0: photograph the busbar",
+  "Override conflict step 13 at level 1: check the rack doors",
+  "Override conflict step 14 at level 0: read the inlet sensor",
+  "Override conflict step 15 at level 1: log the fan speed",
+  "Override conflict step 16 at level 1: test the smoke detector"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Override conflict step 01 at level 0: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 02 at level 2: read the inlet sensor",
+   "format": "upperLetter",
+   "word_label": "A.",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 03 at level 2: log the fan speed",
+   "format": "upperLetter",
+   "word_label": "B.",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 04 at level 1: test the smoke detector",
+   "format": "decimal",
+   "word_label": "1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 05 at level 2: inspect the floor tiles",
+   "format": "lowerRoman",
+   "word_label": "i]",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 06 at level 0: clean the air filter",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 07 at level 2: verify the cable labels",
+   "format": "lowerRoman",
+   "word_label": "i]",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 08 at level 1: count the spare drives",
+   "format": "decimal",
+   "word_label": "2.1",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 09 at level 1: trace the patch cord",
+   "format": "upperRoman",
+   "word_label": "2-II",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 10 at level 2: note the humidity value",
+   "format": "lowerLetter",
+   "word_label": "a)",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 11 at level 1: reseat the power cord",
+   "format": "decimal",
+   "word_label": "2.3",
+   "expect": "flag"
+  },
+  {
+   "text": "Override conflict step 12 at level 0: photograph the busbar",
+   "format": "decimal",
+   "word_label": "3.",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 13 at level 1: check the rack doors",
+   "format": "decimal",
+   "word_label": "3.1",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 14 at level 0: read the inlet sensor",
+   "format": "decimal",
+   "word_label": "4.",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 15 at level 1: log the fan speed",
+   "format": "upperRoman",
+   "word_label": "4-I",
+   "expect": "label"
+  },
+  {
+   "text": "Override conflict step 16 at level 1: test the smoke detector",
+   "format": "upperRoman",
+   "word_label": "4-II",
+   "expect": "label"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 17
+ },
+ "census_values": {}
+}

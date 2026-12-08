@@ -1,0 +1,42 @@
+{
+ "case": "c26-form-fields-flagged",
+ "construct": "Legacy form fields the contract flags: FORMDROPDOWN with w:result past the last entry, FORMDROPDOWN with only a w:default past the last entry, FORMDROPDOWN with result text after a separator, FORMCHECKBOX with result text after a separator.",
+ "spec": [
+  "ECMA-376-1:2016 17.16.17 ffData: \"This form field can be of any of the following types (with the associated field codes in parentheses): Checkbox (FORMCHECKBOX) Drop-down List (FORMDROPDOWN) Text box (FORMTEXT)\"",
+  "ECMA-376-1:2016 17.16.28 result (Drop-Down List Selection): \"This element specifies the zero-based index of the currently selected entry for the parent drop-down list form field. If this element is omitted, then the current drop-down list form field shall have the selection specified by the value of the default element\"",
+  "ECMA-376-1:2016 17.16.28 result: \"If the attribute value references an index value which does not exist (i.e. a negative number or a number that exceeds the number of items in the drop-down list), then this value can be ignored and the current drop-down list form field shall have the selection specified by the value of the default element.\"",
+  "ECMA-376-1:2016 17.16.11 default (Default Drop-Down List Item Index): \"If this element is omitted, then the current drop-down list form field shall have a default value of 0 (its first entry).\"",
+  "ECMA-376-1:2016 17.16.8 checked: \"This element specifies the current state for a checkbox form field.\" \"If this element is omitted, then the parent form field checkbox has no state, and its state shall be determined based on the value of the default element\""
+ ],
+ "carried_in_order": [
+  "Spare filter stock:",
+  "as of the audit.",
+  "Roof hatch state: Roof access closed",
+  "Cage door locked [check box: checked] by the guard.",
+  "Loading bay state:",
+  "before deliveries."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Filters in stock",
+  "Filters on order",
+  "Filters missing",
+  "Roof access open",
+  "stale dropdown words",
+  "stale checkbox words",
+  "Bay clear",
+  "Bay blocked"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "field_shown_not_carried"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 13
+ },
+ "census_values": {
+  "word/document.xml": 8
+ }
+}
