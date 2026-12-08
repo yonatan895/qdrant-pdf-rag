@@ -3438,6 +3438,37 @@ def _mode_deadline_start_up(needed, stage, reserve) -> str:
             "TOOL_RESEARCH_ENABLED=false")
 
 
+def _sum_fits_no_deadline(needed, stage, reserve) -> str:
+    """A sum of 299 or more: no deadline that can be set is above it, so the refusal names
+    the two keys of the sum and never advises a deadline."""
+    assert needed >= 299
+    return ("TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S below "
+            f"299: the agent refuses to start unless its stage budget ({stage} s) plus its answer reserve "
+            f"({reserve} s) is strictly below the operation deadline (ADR-0017 D2, D6), and no deadline above 299 "
+            "can be set. Lower TOOL_RESEARCH_STAGE_BUDGET_S or TOOL_RESEARCH_ANSWER_RESERVE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false")
+
+
+def test_no_deadline_key_takes_more_than_the_second_below_the_route_timeout():
+    """The refusal of a sum no deadline can clear rests on this: 299 is the highest value of
+    either deadline key, the request deadline's by its check and the mode's by its range."""
+    from scripts.airgap import model_config, tunables
+
+    highest = model_config.ROUTE_TIMEOUT_SECONDS - 1
+    assert highest == 299 == tunables.BY_NAME["TOOL_RESEARCH_DEADLINE_S"].maximum
+    assert model_config.request_overrides({"REQUEST_DEADLINE_S": str(highest)}) == {"requestDeadlineSeconds": highest}
+    with pytest.raises(ValueError, match="REQUEST_DEADLINE_S must be 0 or below the 300 s route timeout"):
+        model_config.request_overrides({"REQUEST_DEADLINE_S": str(highest + 1)})
+
+
+def _no_request_deadline(needed, stage, reserve) -> str:
+    """REQUEST_DEADLINE_S=0 (no request deadline) beside a mode deadline the sum fits under:
+    any request deadline above 0 starts, so the refusal does not ask for one above the sum."""
+    return ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 0: the agent refuses to start with the mode "
+            "on and no request deadline, whatever TOOL_RESEARCH_DEADLINE_S is (ADR-0017 D2, D6). Set "
+            "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+
+
 # The rule's numbers as site tunables in the operator's environment; REQUEST_DEADLINE_S (None
 # leaves the chart default 270); the seconds the agent then needs (the sum, the stage budget,
 # the answer reserve); whether it starts; the refusal's sentence when it does not.
@@ -3454,14 +3485,34 @@ _KEYED_START_UP = [
     ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "178"}, "299", (298, 120, 178), True,
      None),
     ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "179"}, "299", (299, 120, 179), False,
-     _tools_start_up),
+     _sum_fits_no_deadline),
+    # A sum a deadline can still clear names the deadline (299 clears 298.5); one no deadline
+    # can clear names the sum's keys, at any deadline and with the mode's own deadline set.
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "178.5"}, None, (298.5, 120, 178.5),
+     False, _tools_start_up),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "178.5"}, "299", (298.5, 120, 178.5),
+     True, None),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "179"}, None, (299, 120, 179), False,
+     _sum_fits_no_deadline),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "120", "TOOL_RESEARCH_ANSWER_RESERVE_S": "299"}, None, (419, 120, 299), False,
+     _sum_fits_no_deadline),
+    ({"TOOL_RESEARCH_ANSWER_RESERVE_S": "279"}, "0", (299, 20, 279), False, _sum_fits_no_deadline),
     # The mode's own deadline, when set, is the one compared; the request deadline must still be set.
     ({"TOOL_RESEARCH_DEADLINE_S": "253"}, "100", (252, 20, 232), True, None),
     ({"TOOL_RESEARCH_DEADLINE_S": "252"}, "299", (252, 20, 232), False, _mode_deadline_start_up),
     ({"TOOL_RESEARCH_DEADLINE_S": "299", "TOOL_RESEARCH_ANSWER_RESERVE_S": "278"}, None, (298, 20, 278), True, None),
     ({"TOOL_RESEARCH_DEADLINE_S": "299", "TOOL_RESEARCH_ANSWER_RESERVE_S": "279"}, None, (299, 20, 279), False,
+     _sum_fits_no_deadline),
+    ({"TOOL_RESEARCH_DEADLINE_S": "299", "TOOL_RESEARCH_ANSWER_RESERVE_S": "278.5"}, None, (298.5, 20, 278.5), True,
+     None),
+    ({"TOOL_RESEARCH_DEADLINE_S": "298", "TOOL_RESEARCH_ANSWER_RESERVE_S": "278.5"}, None, (298.5, 20, 278.5), False,
      _mode_deadline_start_up),
-    ({"TOOL_RESEARCH_DEADLINE_S": "253"}, "0", (252, 20, 232), False, _tools_start_up),
+    # No request deadline: with the mode's own deadline set, any request deadline above 0
+    # starts; without it the request deadline is the one compared, so it must clear the sum.
+    ({"TOOL_RESEARCH_DEADLINE_S": "253"}, "0", (252, 20, 232), False, _no_request_deadline),
+    ({"TOOL_RESEARCH_DEADLINE_S": "253"}, "1", (252, 20, 232), True, None),
+    ({"TOOL_RESEARCH_DEADLINE_S": "252"}, "0", (252, 20, 232), False, _no_request_deadline),
+    ({}, "0", (252, 20, 232), False, _tools_start_up),
 ]
 
 
@@ -3510,3 +3561,170 @@ def test_the_start_up_rule_reads_the_keyed_numbers_the_agent_pod_will_hold(
     else:
         assert r.returncode != 0 and not out.exists()
         assert r.stderr == f"FAIL: {sentence(*sums)}\n"
+
+
+# --- Research mode's start-up bound, checked before anything is deployed (ADR-0013 D4) ---
+
+def _research_start_up(needed, stage, overrun) -> str:
+    return (f"RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start unless "
+            f"its research stage budget ({stage} s) plus the timeouts of one search ({overrun} s) is strictly below "
+            "the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or "
+            "set RESEARCH_MODE_ENABLED=false")
+
+
+# The operator's keys beside RESEARCH_MODE_ENABLED=true; REQUEST_DEADLINE_S (None leaves the
+# chart default 270); the seconds the agent then needs below the deadline (the sum, the stage
+# budget, one search's timeouts: 60 + 30, and 5 more with rerank on); whether it starts.
+_RESEARCH_START_UP = [
+    # The defaults: 30 + 90 = 120, so 120 is refused and 121 starts; the chart's 270 starts.
+    ({}, None, (120, 30, 90), True),
+    ({}, "299", (120, 30, 90), True),
+    ({}, "121", (120, 30, 90), True),
+    ({}, "120", (120, 30, 90), False),
+    ({}, "90", (120, 30, 90), False),
+    ({}, "0", (120, 30, 90), False),
+    ({"RERANK_ENABLED": "true"}, "126", (125, 30, 95), True),
+    ({"RERANK_ENABLED": "true"}, "125", (125, 30, 95), False),
+    # The stage budget as a site tunable: the highest budget needs a deadline above 210, and
+    # above 215 with rerank on. Every budget starts at the chart's 270.
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, None, (210, 120, 90), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "211", (210, 120, 90), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "210", (210, 120, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "200", (210, 120, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "151", (210, 120, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "150", (210, 120, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "0", (210, 120, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, None, (215, 120, 95), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, "216", (215, 120, 95), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, "215", (215, 120, 95), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, "211", (215, 120, 95), False),
+    # Rerank counts as the mapper renders it into the pod: yes is on, any other word is off.
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "yes"}, "215", (215, 120, 95), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "on"}, "211", (210, 120, 90), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "false"}, "211", (210, 120, 90), True),
+    # A lower or a fractional budget starts at a deadline the default refuses.
+    ({"RESEARCH_STAGE_BUDGET_S": "1"}, "92", (91, 1, 90), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "1"}, "91", (91, 1, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "1.5"}, "92", (91.5, 1.5, 90), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "1.5"}, "91", (91.5, 1.5, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "29.5", "RERANK_ENABLED": "true"}, "125", (124.5, 29.5, 95), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "29.5", "RERANK_ENABLED": "true"}, "124", (124.5, 29.5, 95), False),
+    # EMBED_TIMEOUT_S is the ingest Job's key: the agent pod keeps its own 60 s, so it moves
+    # no verdict in either direction.
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "EMBED_TIMEOUT_S": "600"}, "211", (210, 120, 90), True),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "EMBED_TIMEOUT_S": "10"}, "210", (210, 120, 90), False),
+]
+
+
+@pytest.mark.parametrize("keys,deadline,sums,starts", _RESEARCH_START_UP,
+                         ids=[str(i) for i in range(len(_RESEARCH_START_UP))])
+def test_a_research_mode_selection_is_refused_exactly_when_the_agent_would_not_start_with_it(
+        monkeypatch, mapper_env, tmp_path, keys, deadline, sums, starts):
+    """Operator keys -> release values -> chart -> the agent pod's own variables -> Settings:
+    validate's check and the mapper accept a research-mode selection exactly when the agent
+    would start with it, read the stage budget and rerank as the pod will hold them, and a
+    refusal shows the seconds in effect and writes no values."""
+    from pydantic import ValidationError
+    from scripts.airgap import model_config
+
+    for name, value in {**keys, "REQUEST_DEADLINE_S": deadline}.items():
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    # What the agent pod would get: the release values of the same keys with the mode off,
+    # plus the mode's switch (the chart has no start-up rule of its own).
+    wanted = mapped(mapper_env)
+    wanted["models"]["reasoning"]["researchModeEnabled"] = True
+    rendered = tmp_path / "wanted-values.yaml"
+    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
+    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
+    assert agent["RESEARCH_MODE_ENABLED"] == "true"
+    # The pod holds the operator's stage budget when the key is set, and none of one search's
+    # timeouts: the agent uses its defaults for those, whatever EMBED_TIMEOUT_S says.
+    assert agent.get("RESEARCH_STAGE_BUDGET_S") == keys.get("RESEARCH_STAGE_BUDGET_S")
+    for name in ("EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S", "RERANK_TIMEOUT_S"):
+        assert name not in agent, name
+
+    def pod_settings(**override):
+        """Settings from the pod's variables alone: the operator's own environment is not the pod's."""
+        with monkeypatch.context() as scoped:
+            for name in (*keys, "REQUEST_DEADLINE_S"):
+                scoped.delenv(name, raising=False)
+            return _agent_settings(scoped, agent, **override)
+
+    try:
+        pod_settings()
+        agent_starts = True
+    except ValidationError as exc:
+        agent_starts = False
+        assert "REQUEST_DEADLINE_S" in str(exc)
+    assert agent_starts is starts
+    relaxed = pod_settings(REQUEST_DEADLINE_S="3600")
+    assert (relaxed.research_stage_budget_s, relaxed.research_search_overrun_s()) == sums[1:]
+    assert relaxed.research_stage_budget_s + relaxed.research_search_overrun_s() == sums[0]
+
+    monkeypatch.setenv("RESEARCH_MODE_ENABLED", "true")
+    r, out = mapper_env()
+    if starts:
+        model_config.require_research_mode_starts(os.environ)  # validate's check, same environment
+        assert r.returncode == 0, r.stderr
+        assert load_values(out) == wanted
+    else:
+        with pytest.raises(ValueError) as refused:
+            model_config.require_research_mode_starts(os.environ)
+        assert str(refused.value) == _research_start_up(*sums)
+        assert r.returncode != 0 and not out.exists()
+        assert r.stderr == f"FAIL: {_research_start_up(*sums)}\n"
+
+
+@pytest.mark.parametrize("mode", [None, "", "false", "0", "no"])
+def test_research_mode_off_checks_no_start_up_bound(monkeypatch, mapper_env, mode):
+    """With the mode off the agent starts whatever the stage budget and the deadline are, so
+    numbers that would break the rule are accepted and the budget still reaches the pod."""
+    from scripts.airgap import model_config
+
+    for name, value in {"RESEARCH_MODE_ENABLED": mode, "RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "100",
+                        "RERANK_ENABLED": "true"}.items():
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    model_config.require_research_mode_starts(os.environ)
+    values = mapped(mapper_env)
+    assert values["tunables"] == {"agent": {"RESEARCH_STAGE_BUDGET_S": 120}}
+    assert values["requestDeadlineSeconds"] == 100
+    assert values["models"]["reasoning"].get("researchModeEnabled") in (None, False)
+
+
+def test_the_research_start_up_rule_is_the_agents_over_every_budget_deadline_and_rerank():
+    """The restated rule against the agent's own Settings over a grid: every budget of the
+    operator range's ends and middle, each deadline around its bound with rerank off and on,
+    and no deadline. The timeouts of one search are the agent's defaults by Setting name."""
+    from pydantic import ValidationError
+    from scripts.airgap import model_config, tunables
+
+    from mainframe_rag.config import Settings
+
+    assert set(model_config.RESEARCH_SEARCH_TIMEOUTS_S) == {"embed_timeout_s", "qdrant_timeout_s", "rerank_timeout_s"}
+    for name, seconds in model_config.RESEARCH_SEARCH_TIMEOUTS_S.items():
+        assert seconds == Settings.model_fields[name].default, name
+        assert name.upper() not in tunables.BY_NAME, name
+    plain = Settings(_env_file=None)
+    assert model_config.research_search_overrun_s(False) == plain.research_search_overrun_s() == 90
+    assert model_config.research_search_overrun_s(True) == Settings(
+        _env_file=None, rerank_enabled=True).research_search_overrun_s() == 95
+    entry = tunables.BY_NAME["RESEARCH_STAGE_BUDGET_S"]
+    budgets = (entry.minimum, 1.5, 29.5, entry.default, 30.5, 60, 119.5, entry.maximum)
+    rows = mismatches = accepted = 0
+    for budget in budgets:
+        for rerank in (False, True):
+            bound = budget + (95 if rerank else 90)
+            for deadline in (0, 1, bound - 1, bound - 0.5, bound, bound + 0.5, bound + 1, 270, 299, 3600):
+                try:
+                    Settings(_env_file=None, research_mode_enabled=True, research_stage_budget_s=budget,
+                             rerank_enabled=rerank, request_deadline_s=deadline)
+                    agent_starts = True
+                except ValidationError:
+                    agent_starts = False
+                assert agent_starts is (deadline > bound), (budget, rerank, deadline)
+                rows += 1
+                accepted += agent_starts
+                mismatches += model_config.research_mode_starts(deadline, budget, rerank) is not agent_starts
+    assert (rows, mismatches) == (160, 0) and 0 < accepted < rows

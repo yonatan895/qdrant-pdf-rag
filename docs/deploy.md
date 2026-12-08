@@ -2597,6 +2597,14 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   run that shows the bounds hold and trap and abstain behaviour are unchanged (ADR-0013 point 9).
   The agent refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget plus
   one search's per-leg timeouts stays below it; the chart's 270 s passes with the defaults.
+  Validate, and deploy before any change, refuse a selection outside that bound with a fixed
+  message that shows the seconds in effect, so the rollout is never started with it. The
+  stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
+  pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
+  30 s Qdrant timeouts, and its 5 s rerank timeout with `RERANK_ENABLED` on; none has a key
+  for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
+  `REQUEST_DEADLINE_S` above 120 (125 with rerank), the highest budget (120 s) one above 210
+  (215 with rerank), and every budget starts at the chart's 270 s.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
@@ -2700,7 +2708,11 @@ release value or script output changes.
   operator's value when the key is set and the agent's default otherwise
   (`tunables.effective`; tests drive this rule and the agent's own with one table). Its
   refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
-  strictly below that deadline instead, and the refusal names that key.
+  strictly below that deadline instead, and the refusal names that key. A sum of 299 s or
+  more fits under no deadline that can be set, so its refusal names the two keys of the sum
+  and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
+  (no request deadline), the refusal asks for a request deadline above 0, which is all the
+  agent then needs.
   This rule is pending the maintainer's approval (ADR-0017 D2).
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
@@ -3741,7 +3753,12 @@ nothing else is written by hand for it.
   rendered plainly (`0024` renders 24). `+24`, `24.0` for an integer, `1_0`, an exponent
   and a value with a blank or a line end are refused. The scripts are stricter than the
   application's own parser and never looser: every value they accept is the value the pod
-  starts with, and every value the application would refuse they refuse first.
+  starts with, and every value the application would refuse for that key alone they refuse
+  first. Two start-up rules of the application compare a tunable with other keys: research
+  mode's stage budget against the request deadline ([research mode](#owui-research-mode)),
+  and tool research's stage budget and answer reserve against its deadline
+  ([tool research](#owui-tool-research)). Validate and the mapper refuse those combinations
+  too, before any change.
 - **A direct Helm caller.** Validate and the mapper refuse the text form; the chart sees a
   YAML value and refuses one of the wrong type or outside the range, a key the registry does
   not declare and a pod the entry does not list, and its refusal shows the number. So a

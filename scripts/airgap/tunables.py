@@ -23,8 +23,10 @@ One parsing rule for every tunable. An integer is decimal digits with an optiona
 minus; a number is a plain decimal (digits, optionally a point and digits); a boolean is
 exactly true or false; a choice is one of the listed words. No sign prefix "+", exponent,
 underscore or surrounding blank. An empty value is unset. Whatever these accept the agent
-reads as the same value, and they refuse first whatever the agent would refuse at start-up
-(tests/test_tunables_registry.py holds both over every entry).
+reads as the same value, and whatever the agent would refuse for a key alone they refuse
+first (tests/test_tunables_registry.py holds both over every entry). The agent's start-up
+rules that compare a tunable with other keys (research mode's and tool research's) are
+restated in model_config.py, which refuses those combinations first too.
 
 Rules an entry keeps (the same test file holds each for every entry):
 - the operator range lies inside the Setting's Field range, and holds the default unless
