@@ -349,6 +349,7 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     }
 
     import inspect
+    import re
 
     src = Path(live_state.__file__).resolve().parents[1]
 
@@ -364,16 +365,33 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert referencing("_attach_zos_observation") == ["agent/app.py"]
     app_source = Path(app_mod.__file__).read_text(encoding="utf-8")
     assert "call_tool" not in app_source and "fetch_live" not in app_source
-    # Exactly the two Docs route bodies attach a read, and the chat route's tool-research
-    # stage attaches its step 0 (ADR-0017); the chat preparation the console shares does not.
-    assert app_source.count("await _attach_zos_observation(") == 3
-    for docs_route in (app_mod._answer_response, app_mod._chat_response,
-                       app_mod._tool_research_stage):
-        assert inspect.getsource(docs_route).count("await _attach_zos_observation(") == 1
-    assert app_source.count("_tool_research_stage(") == 2  # its definition and the chat route
-    assert inspect.getsource(app_mod._chat_response).count("await _tool_research_stage(") == 1
-    assert "zos" not in inspect.getsource(app_mod.prepare_chat_core).replace(
-        "_messages_carry_zos_observation", "")
+    # Exactly four places attach a read, each in a Docs route body: /v1/answer, buffered chat,
+    # and inside a chat stream the ordinary turn's read and a tool-research turn's step 0
+    # (ADR-0017). A fifth place fails here until it is reviewed and counted.
+    sites = {app_mod._answer_response: 1, app_mod._chat_response: 1, app_mod._chat_stream: 2}
+    for docs_route, count in sites.items():
+        assert inspect.getsource(docs_route).count("await _attach_zos_observation(") == count
+    assert app_source.count("await _attach_zos_observation(") == sum(sites.values()) == 4
+    assert app_source.count("_attach_zos_observation(") == 5  # the four calls and the definition
+    stream = inspect.getsource(app_mod._chat_stream)
+    step0, ordinary = stream.split("await _attach_zos_observation(")[1:]
+    assert re.search(r"\bstep=0\b", step0.split(")")[0])
+    assert not re.search(r"\bstep=", ordinary.split(")")[0])
+    # The tool-research stage, the only caller of a model-chosen read, is entered from the
+    # chat stream alone, and the live call it makes is the one audited read.
+    assert app_source.count("_attach_tool_research(") == 2  # its definition and the chat stream
+    assert stream.count("await _attach_tool_research(") == 1
+    assert referencing("read_named_dataset") == ["agent/app.py", "agent/live_state.py"]
+    assert app_source.count("read_named_dataset") == 2  # its import and the stage's read
+    assert "read_named_dataset" in inspect.getsource(app_mod._attach_tool_research)
+    assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
+    assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
+    # The chat preparation the console shares (the local checks and all the remote work before
+    # the answer) attaches no read and names nothing of z/OS but the carried marker's check.
+    for shared in (app_mod.prepare_chat_core, app_mod._prepare_chat_local,
+                   app_mod._prepare_chat_remote):
+        assert "zos" not in inspect.getsource(shared).replace(
+            "_messages_carry_zos_observation", "")
 
 
 def test_mock_mode_never_reaches_prod_manifests() -> None:

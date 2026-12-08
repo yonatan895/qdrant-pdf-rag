@@ -18,6 +18,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from mainframe_rag.agent.sse import PROGRESS_KINDS, PROGRESS_STATES
+
 # One SSE answer is bounded by the agent's own response limits; this is only a
 # guard against an endpoint that never terminates a frame.
 MAX_STREAM_CHARS = 16 * 1024 * 1024
@@ -191,13 +193,26 @@ def read_answer_stream(
     return StreamOutcome(failure=STREAM_INCOMPLETE, first_token_ms=first_token_ms)
 
 
+def _is_progress_frame(payload: dict[str, Any]) -> bool:
+    """A chat stream's progress frame: empty `choices` and one `progress` object inside the
+    agent's closed vocabulary. It carries no part of the answer."""
+    progress = payload.get("progress")
+    return (
+        payload.get("choices") == [] and isinstance(progress, dict)
+        and type(progress.get("step")) is int and progress["step"] >= 1
+        and progress.get("kind") in PROGRESS_KINDS and progress.get("state") in PROGRESS_STATES
+    )
+
+
 def read_chat_stream(
     client: Any, body: dict[str, Any], clock: Callable[[], float] = time.monotonic,
     frames: list[str] | None = None,
 ) -> StreamOutcome:
     """POST `/v1/chat` streaming, as the Open WebUI Pipe reads it: complete only
     with a non-null `finish_reason` chunk then `[DONE]`; an error frame fails
-    even before `[DONE]`. `frames` receives every `data:` line as read."""
+    even before `[DONE]`, with its code, also after progress frames. A progress
+    frame before the final chunk is read past; any other frame without a choice
+    is malformed. `frames` receives every `data:` line as read."""
     started = clock()
     first_token_ms: int | None = None
     parts: list[str] = []
@@ -234,6 +249,8 @@ def read_chat_stream(
                 return StreamOutcome(
                     failure=f"{STREAM_FAILED} ({label})", first_token_ms=first_token_ms
                 )
+            if terminal is None and _is_progress_frame(payload):
+                continue
             choices = payload.get("choices")
             choice = choices[0] if isinstance(choices, list) and choices else None
             if (

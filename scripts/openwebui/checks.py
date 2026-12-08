@@ -5,6 +5,7 @@ Owner: docs/openwebui-dev.md (acceptance lane), ADR-0007 conditions.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -243,6 +244,354 @@ def check_paced_chat(result: dict, ttft_s: float, stream_s: float) -> Verdict:
     keep = (*TIMING_KEYS, "completion_status", "done", "content_chars", "source_chips", "source_documents",
             "cited_lines", "finish", "done_frame")
     return _v(f"paced-{path}", ok, ttft_s=ttft_s, stream_s=stream_s, **{k: result[k] for k in keep if k in result})
+
+
+# ------------------------------------------------------------------ stream-first turns, paced
+# The stream contract's numbers and words (docs/agent.md, ADR-0017 D6), stated here on purpose
+# and not imported: the lane measures the product against the contract.
+KEEPALIVE_INTERVAL_S = 15.0
+GAP_SLACK_S = 5.0
+# The response starts before any remote call; the bound allows a loaded runner.
+HEADERS_BOUND_S = 2.0
+# The stage's budget has no operator key (docs/deploy.md, tool-directed research).
+TOOL_STAGE_BUDGET_S = 20.0
+# The lane's tool-research turn: the first retrieval, the read of the dataset its question
+# names, a planning call that asks for a search, that search, then the answer. What ends the
+# stage is the corpus's to decide and the final frame's to state: a search that added
+# excerpts is followed by the planning call that says done; one that found nothing new ends
+# the stage itself (the agent's rule), with no further planning call. With a search the
+# stand-in fails, the turn ends inside it.
+TOOL_STEPS_BY_STOP = {
+    "model_done": ("search", "read", "planning", "search", "planning", "answering"),
+    "no_new_hits": ("search", "read", "planning", "search", "answering"),
+}
+TOOL_TURN_STEPS = TOOL_STEPS_BY_STOP["model_done"]
+TOOL_FAILED_STEPS = ("search", "read", "planning", "search")
+PLANNING_CALLS = max(steps.count("planning") for steps in TOOL_STEPS_BY_STOP.values())
+TOOL_RESEARCH_MODEL = f"{DOCS_FUNCTION}.tool_research"
+TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
+TOOL_STOP_REASONS = tuple(TOOL_STEPS_BY_STOP)
+# A search that fails after the response started: the HTTP error's code and message in a frame.
+STREAM_FAILURE = {"code": "upstream_error", "message": "retrieval failed"}
+# The docs Pipe's texts for the above (docs_pipe.py; a test pins these copies).
+PIPE_STEP = "Step {step}: {text}"
+PIPE_STEP_TEXTS = {
+    ("search", "started"): "Searching the documentation\N{HORIZONTAL ELLIPSIS}",
+    ("search", "done"): "Searched the documentation",
+    ("read", "started"): "Reading a live source\N{HORIZONTAL ELLIPSIS}",
+    ("read", "done"): "Live read finished",
+    ("planning", "started"): "Planning the next step\N{HORIZONTAL ELLIPSIS}",
+    ("planning", "done"): "Planned the next step",
+    ("answering", "started"): "Writing the answer\N{HORIZONTAL ELLIPSIS}",
+}
+PIPE_FAILED = "Request failed"
+PIPE_FAILURE_TEXT = "The documentation service could not complete this request. Retry in a moment."
+# A saved chat is polled every 3 s; the steps must all be on show long before the first token.
+OWUI_STEPS_SHOWN_S = 60.0
+
+
+def _num(source: dict, key: str) -> float | None:
+    value = source.get(key)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _within(source: dict, key: str, bound: float) -> bool:
+    value = _num(source, key)
+    return value is not None and value <= bound
+
+
+def _timeline(turn: dict) -> dict:
+    """The evidence of one stream: times and counts only."""
+    keys = ("mode", "status", "error", "headers_s", "max_gap_s", "max_gap_to_token_s", "first_content_s",
+            "first_token_s", "last_content_s", "end_s", "writes", "keepalives_before_token",
+            "keepalives_after_token")
+    return {key: turn[key] for key in keys if key in turn}
+
+
+def check_paced_planner(state: dict, deadline_s: float) -> Verdict:
+    """Stand-in planning settings (mock /healthz): a planning call long enough to tell its
+    started frame from its done frame, the stage's planning calls within half the stage
+    budget so the search and the read are made, and the stage plus the whole paced answer
+    inside the deadline minus DEADLINE_MARGIN_S."""
+    plan_s = float(state.get("paced_plan_ms") or 0) / 1000
+    answer_s = (float(state.get("paced_ttft_ms") or 0) + float(state.get("paced_stream_ms") or 0)) / 1000
+    stage_s = PLANNING_CALLS * plan_s
+    ok = (plan_s >= 1.0 and stage_s <= TOOL_STAGE_BUDGET_S / 2 and bool(state.get("paced_fault_marker"))
+          and deadline_s > 0 and stage_s + answer_s + DEADLINE_MARGIN_S <= deadline_s)
+    return _v("paced-planner", ok, plan_s=plan_s, planning_calls=PLANNING_CALLS,
+              fault_marker_set=bool(state.get("paced_fault_marker")), agent_deadline_s=deadline_s)
+
+
+def check_stream_start(label: str, turn: dict) -> Verdict:
+    """The response starts at once: status 200 and headers within HEADERS_BOUND_S of the request,
+    whatever the turn then waits for."""
+    ok = turn.get("status") == 200 and _within(turn, "headers_s", HEADERS_BOUND_S)
+    return _v(f"paced-{label}-start", ok, bound_s=HEADERS_BOUND_S, **_timeline(turn))
+
+
+def check_stream_silence(label: str, turn: dict, ttft_s: float) -> Verdict:
+    """No silence longer than the keepalive interval plus slack, on the client's side of the
+    socket, from the headers to the first model token (the agent's ledger before it is not
+    one). The model's own silence really happened (first token no sooner than the stand-in's
+    wait), comments filled it (one per interval, less one for where the wait began) and
+    stopped at the first model token: from there the answer's own writes are the traffic."""
+    bound = KEEPALIVE_INTERVAL_S + GAP_SLACK_S
+    token = _num(turn, "first_token_s")
+    ok = ("error" not in turn and ttft_s > 0
+          and _within(turn, "max_gap_to_token_s", bound)
+          and token is not None and token >= ttft_s
+          and (_num(turn, "keepalives_before_token") or 0) >= ttft_s // KEEPALIVE_INTERVAL_S - 1
+          and turn.get("keepalives_after_token") == 0 and turn.get("other_comments") == 0)
+    return _v(f"paced-{label}-silence", ok, bound_s=bound, ttft_s=ttft_s, **_timeline(turn))
+
+
+def step_problems(progress: object, kinds: tuple[str, ...] | None, open_kind: str = "answering") -> list[str]:
+    """What is wrong with a stream's progress frames, as fixed words. Steps are numbered from 1
+    without a gap; each states started then done with one number and kind, in the order the
+    client read them; the last step (OPEN_KIND) states started only. KINDS is the expected
+    kind of each step, or None for a turn that states its steps only by a switch: then no
+    frame at all is also right."""
+    if not isinstance(progress, list) or not all(isinstance(p, dict) for p in progress):
+        return ["unreadable"]
+    if not progress:
+        return [] if kinds is None else ["no progress frames"]
+    problems = []
+    stated = [(p.get("step"), p.get("kind"), p.get("state")) for p in progress]
+    *pairs, last = stated
+    if len(pairs) % 2:
+        problems.append("a step before the last has no done frame")
+    for number, index in enumerate(range(0, len(pairs) - 1, 2), start=1):
+        begun, ended = pairs[index], pairs[index + 1]
+        if begun != (number, begun[1], "started") or ended != (number, begun[1], "done"):
+            problems.append(f"step {number} is not started then done")
+    if last != (len(pairs) // 2 + 1, open_kind, "started"):
+        problems.append(f"the last frame is not the {open_kind} step starting")
+    times = [p.get("at_s") for p in progress]
+    if not all(isinstance(at, (int, float)) for at in times) or times != sorted(times):
+        problems.append("frame times do not rise")
+    started = tuple(kind for _, kind, state in stated if state == "started")
+    if kinds is not None and started != tuple(kinds):
+        problems.append("the steps are not the turn's")
+    return problems
+
+
+def _planning_seconds(progress: list[dict]) -> list[float]:
+    begun = {p.get("step"): p.get("at_s") for p in progress if p.get("state") == "started"}
+    return [round(p["at_s"] - begun[p.get("step")], 2) for p in progress
+            if p.get("kind") == "planning" and p.get("state") == "done"
+            and isinstance(p.get("at_s"), (int, float)) and isinstance(begun.get(p.get("step")), (int, float))]
+
+
+def check_stream_steps(label: str, turn: dict, kinds: tuple[str, ...] | None, plan_s: float = 0.0) -> Verdict:
+    """Each step is stated as it happens: a started and a done frame per step, in order, from
+    the closed vocabulary only; the first with the headers, every one before the first model
+    token, and a planning call's two frames a planning call apart (a replay at the end would
+    put them together)."""
+    progress = turn.get("progress")
+    problems = step_problems(progress, kinds)
+    frames = progress if isinstance(progress, list) and not problems else []
+    planning = _planning_seconds(frames)
+    token = _num(turn, "first_token_s")
+    if any(turn.get(key) for key in ("stray_frames", "unparsed", "other_lines")):
+        problems.append("a frame outside the contract")
+    if frames:
+        if frames[0]["at_s"] > HEADERS_BOUND_S:
+            problems.append("the first step is not stated with the headers")
+        if token is None or frames[-1]["at_s"] > token:
+            problems.append("a step is stated after the first model token")
+        if plan_s > 0 and (not planning or min(planning) < plan_s - 0.5):
+            problems.append("a planning call's frames are not a planning call apart")
+    return _v(f"paced-{label}-steps", not problems, problems=problems, frames=len(frames),
+              steps=[p["kind"] for p in frames if p["state"] == "started"], planning_s=planning,
+              plan_s=plan_s, first_step_s=frames[0]["at_s"] if frames else None)
+
+
+def check_stream_answer(label: str, turn: dict, stream_s: float, mode: str) -> Verdict:
+    """The answer arrives complete: text spread over the stand-in's stream time, a cited list,
+    the final frame with its stop reason, then [DONE] and nothing after it, and no error
+    frame. Only a tool-research answer opens with the agent's ledger and counts its calls
+    (check_stream_calls); a research-mode answer counts its searches."""
+    token, last = _num(turn, "first_token_s"), _num(turn, "last_content_s")
+    ok = (turn.get("done_frame") is True and turn.get("after_done") == 0 and turn.get("finish") == "stop"
+          and turn.get("error_frames") == 0 and (turn.get("content_chars") or 0) > 0
+          and (turn.get("cited_lines") or 0) > 0 and (turn.get("citations") or 0) > 0
+          and token is not None and last is not None and last - token >= stream_s - 1.0 > 0)
+    if mode == "tool":
+        ok = ok and turn.get("ledger") is True
+    else:
+        ok = (ok and mode in ("ordinary", "research") and turn.get("ledger") is False
+              and "tool_research" not in turn and "observations" not in turn
+              and (mode == "ordinary" or (turn.get("research_searches") or 0) >= 1))
+    keep = ("content_chars", "cited_lines", "citations", "hits", "finish", "done_frame", "after_done",
+            "error_frames", "ledger", "research_searches")
+    return _v(f"paced-{label}-answer", ok, stream_s=stream_s, **_timeline(turn),
+              **{key: turn[key] for key in keep if key in turn})
+
+
+def tool_turn_steps(turn: dict) -> tuple[str, ...]:
+    """The steps of the lane's tool-research turn, by the stop reason its final frame states;
+    the longer sequence when it states none of the lane's (check_stream_calls then fails)."""
+    summary = turn.get("tool_research")
+    reason = summary.get("stop_reason") if isinstance(summary, dict) else None
+    return TOOL_STEPS_BY_STOP.get(reason, TOOL_TURN_STEPS) if isinstance(reason, str) else TOOL_TURN_STEPS
+
+
+def check_stream_calls(label: str, turn: dict) -> Verdict:
+    """The lane's tool-research turn did real work inside its budget: the final frame counts
+    one read, complete (the stand-in bridge's member), and one follow-up search of the
+    manuals, and the stage ended because the planner said so or the search found nothing new,
+    not because time or a limit ran out."""
+    raw = turn.get("tool_research")
+    summary: dict = raw if isinstance(raw, dict) else {}
+    ok = (summary.get("source_calls") == 1 and summary.get("searches") == 1
+          and summary.get("stop_reason") in TOOL_STOP_REASONS
+          and turn.get("observation_outcomes") == ["complete"])
+    return _v(f"paced-{label}-calls", ok, tool_research=turn.get("tool_research"),
+              observation_outcomes=turn.get("observation_outcomes"))
+
+
+def _failure_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def check_stream_failed(label: str, turn: dict) -> Verdict:
+    """A tool-research turn whose model-written search fails after the response started: the
+    stream still starts at once and states its steps up to the search that failed, then one
+    error frame with the fixed code and message and [DONE]: no answer text, no final frame,
+    nothing after either, and no long silence on the way."""
+    problems = step_problems(turn.get("progress"), TOOL_FAILED_STEPS, open_kind="search")
+    ok = (not problems and turn.get("status") == 200 and "error" not in turn
+          and _within(turn, "headers_s", HEADERS_BOUND_S)
+          and _within(turn, "max_gap_s", KEEPALIVE_INTERVAL_S + GAP_SLACK_S)
+          and turn.get("error_frames") == 1 and turn.get("error_code") == STREAM_FAILURE["code"]
+          and turn.get("error_message_sha256") == _failure_sha256(STREAM_FAILURE["message"])
+          and turn.get("frames_after_error") == 0 and turn.get("done_frame") is True
+          and turn.get("after_done") == 0 and turn.get("content_chars") == 0 and turn.get("finish") is None
+          and not any(turn.get(key) for key in ("stray_frames", "unparsed", "other_lines")))
+    return _v(f"paced-{label}-failed", ok, problems=problems, error_frames=turn.get("error_frames"),
+              error_code=turn.get("error_code"), frames_after_error=turn.get("frames_after_error"),
+              done_frame=turn.get("done_frame"), content_chars=turn.get("content_chars"), **_timeline(turn))
+
+
+def pipe_step_texts(kinds: tuple[str, ...]) -> list[str]:
+    """The statuses the docs Pipe shows for a turn of these steps: started and done for each
+    but the last, which is on show while it runs."""
+    texts = []
+    for number, kind in enumerate(kinds, start=1):
+        texts.append(PIPE_STEP.format(step=number, text=PIPE_STEP_TEXTS[kind, "started"]))
+        if number < len(kinds):
+            texts.append(PIPE_STEP.format(step=number, text=PIPE_STEP_TEXTS[kind, "done"]))
+    return texts
+
+
+def _shown(polls: object, expected: list[str]) -> tuple[list[str], float | None, int | None]:
+    """(the statuses last seen, when EXPECTED was first all on show, the first index that
+    differs from EXPECTED) from the polls of a saved chat: (seconds, statuses) each."""
+    seen = [(at, list(texts)) for at, texts in polls] if isinstance(polls, list) else []
+    final = seen[-1][1] if seen else []
+    shown_s = next((at for at, texts in seen if texts[:len(expected)] == expected), None)
+    differs = next((i for i, text in enumerate(expected) if final[i:i + 1] != [text]), None)
+    return final, shown_s, differs
+
+
+def check_owui_steps(result: dict, polls: object, turns: tuple[tuple[str, ...], ...], ttft_s: float,
+                     stream_s: float) -> Verdict:
+    """The tool-research entry in Open WebUI: Open WebUI answers the request at once, the saved
+    message shows the Pipe's status for every step, in order and long before the first model
+    token, then one closing status that is not the failure label; the saved answer is complete
+    with its sources after the whole paced time. TURNS are the step sequences the lane's turn
+    may have (Open WebUI shows no stop reason); the statuses must be exactly one of them, the
+    first one that fits."""
+    judged = []
+    for kinds in turns:
+        expected = pipe_step_texts(kinds)
+        final, shown_s, differs = _shown(polls, expected)
+        judged.append((differs is None and len(final) == len(expected) + 1, expected, final, shown_s, differs))
+    fits, expected, final, shown_s, differs = next((j for j in judged if j[0]), judged[0])
+    done_s = _num(result, "done_s")
+    ok = (result.get("completion_status") == 200 and check_answer(result).ok
+          and _within(result, "headers_s", HEADERS_BOUND_S)
+          and fits and final[-1] != PIPE_FAILED
+          and shown_s is not None and shown_s <= min(OWUI_STEPS_SHOWN_S, ttft_s / 2)
+          and done_s is not None and done_s >= ttft_s + stream_s > 0)
+    keep = (*TIMING_KEYS, "completion_status", "done", "content_chars", "source_chips", "source_documents")
+    return _v("paced-owui-tool-steps", ok, statuses=len(final), expected_statuses=len(expected) + 1,
+              first_difference=differs, steps_shown_s=shown_s, bound_s=HEADERS_BOUND_S,
+              **{k: result[k] for k in keep if k in result})
+
+
+def check_owui_failed(result: dict, polls: object, content_sha256: str | None) -> Verdict:
+    """The failed search in Open WebUI: the statuses up to the search, the failure label as
+    the closing status, and the Pipe's fixed text as the whole saved message, with no source."""
+    expected = [*pipe_step_texts(TOOL_FAILED_STEPS), PIPE_FAILED]
+    final, _shown_s, differs = _shown(polls, expected)
+    ok = (result.get("completion_status") == 200 and result.get("done") is True
+          and differs is None and len(final) == len(expected)
+          and content_sha256 == _failure_sha256(PIPE_FAILURE_TEXT) and result.get("source_chips") == 0)
+    return _v("paced-owui-tool-failed", ok, statuses=len(final), expected_statuses=len(expected),
+              first_difference=differs, fixed_text=content_sha256 == _failure_sha256(PIPE_FAILURE_TEXT),
+              done=result.get("done"), done_s=result.get("done_s"), source_chips=result.get("source_chips"),
+              completion_status=result.get("completion_status"))
+
+
+def _env_of(deploy: dict, container: str) -> dict[str, object]:
+    containers = _pod_spec(deploy).get("containers") or []
+    env = next((c.get("env") or [] for c in containers if c.get("name") == container), [])
+    return {e.get("name"): e.get("value") for e in env}
+
+
+def catalogue_line(log_text: str) -> dict | None:
+    """The agent's last tool_research_catalogue start-up line in one pod's log, else None."""
+    found = None
+    for line in log_text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and doc.get("action") == "tool_research_catalogue":
+            found = doc
+    return found
+
+
+def check_tool_research_on(agent: dict, openwebui: dict, catalogues: list[dict | None], listed_models: list[str]) -> Verdict:
+    """docs/deploy.md's checks after turning tool research on: both sides carry the switch,
+    every agent replica's start-up line offers every listed tool (a replica that read the
+    bridge too early offers none and refuses the turns that reach it), and the entry is
+    listed for the docs user."""
+    agent_env, owui_env = _env_of(agent, "agent"), _env_of(openwebui, "openwebui")
+    tools = len(TOOL_RESEARCH_TOOLS)
+    offered = [None if line is None else (line.get("tools"), line.get("listed"), "error" in line)
+               for line in catalogues]
+    ok = (agent_env.get("TOOL_RESEARCH_ENABLED") == "true"
+          and agent_env.get("TOOL_RESEARCH_TOOLS") == ",".join(TOOL_RESEARCH_TOOLS)
+          and owui_env.get("RAG_TOOL_RESEARCH") == "true"
+          and bool(offered) and all(line == (tools, tools, False) for line in offered)
+          and TOOL_RESEARCH_MODEL in listed_models)
+    return _v("tool-research-on", ok, agent_mode=agent_env.get("TOOL_RESEARCH_ENABLED"),
+              agent_tools=agent_env.get("TOOL_RESEARCH_TOOLS"), openwebui_switch=owui_env.get("RAG_TOOL_RESEARCH"),
+              replicas=len(offered), offered=[None if line is None else list(line) for line in offered],
+              entry_listed=TOOL_RESEARCH_MODEL in listed_models)
+
+
+def check_search_audit(log_text: str, good_tag: str, failed_tag: str) -> Verdict:
+    """The agent's audit lines of the model-written searches, every replica's log: one
+    complete search for the direct probe's turn and one failed for the failed probe's, and
+    under the Open WebUI user's tag exactly one of each: Open WebUI and the Pipe sent each
+    turn once and repeated nothing after the failure."""
+    by_tag: dict[str, list[object]] = {}
+    for line in log_text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and doc.get("action") == "live_fetch" and doc.get("tools") == ["manuals_search"]:
+            by_tag.setdefault(str(doc.get("audit_tag")), []).append(doc.get("degraded"))
+    others = [outcomes for tag, outcomes in by_tag.items() if tag not in (good_tag, failed_tag)]
+    ok = (by_tag.get(good_tag) == [None] and by_tag.get(failed_tag) == [STREAM_FAILURE["code"]]
+          and len(others) == 1 and sorted(map(str, others[0])) == sorted(["None", STREAM_FAILURE["code"]]))
+    return _v("paced-tool-audit", ok, tags=len(by_tag), direct_good=by_tag.get(good_tag),
+              direct_failed=by_tag.get(failed_tag), other_tags=len(others),
+              other_outcomes=sorted(map(str, others[0])) if len(others) == 1 else None)
 
 
 BLOCKED_OK = ("proxy-403", "sidecar-nul-400")

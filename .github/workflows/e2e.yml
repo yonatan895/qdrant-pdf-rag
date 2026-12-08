@@ -1055,6 +1055,11 @@ jobs:
                       - {name: MOCK_PACED_MARKER, value: "${{ matrix.lane == 'openwebui-operator' && 'ZQPACEDSTANDIN' || '' }}"}
                       - {name: MOCK_PACED_TTFT_MS, value: "150000"}
                       - {name: MOCK_PACED_STREAM_MS, value: "90000"}
+                      # A marked turn's planning calls (research mode, tool research) take 2 s and
+                      # return a scripted step; with the second marker too, the search the planner
+                      # writes fails at the embedder. acceptance.sh operator paced-tools uses both.
+                      - {name: MOCK_PACED_PLAN_MS, value: "2000"}
+                      - {name: MOCK_PACED_FAULT_MARKER, value: "${{ matrix.lane == 'openwebui-operator' && 'ZQFAILSEARCH' || '' }}"}
                     ports: [{containerPort: 8000}]
                     readinessProbe:
                       httpGet: {path: /healthz, port: 8000}
@@ -1403,6 +1408,43 @@ jobs:
           fi
           $OWUI restored
 
+      # Last in the lane, so every step above keeps its deployment: tool research on through the
+      # operator keys (docs/deploy.md: z/OS reads, then both tools), the bridge the operator
+      # scripts deployed put in mock mode, then the paced model again. A tool-research turn
+      # through Open WebUI and one straight to the agent, with an ordinary and a research-mode
+      # turn straight to the agent: headers at once, no silence past the keepalive, each step
+      # as it happens, the whole answer; then the turn whose model-written search fails.
+      - name: Open WebUI tool research under a slow model (operator lane, paced stand-in)
+        if: matrix.lane == 'openwebui-operator'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
+          IMAGE_SHA: ${{ env.SHA }}
+          QDRANT_STORAGE_SIZE: 1Gi
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          set -o pipefail
+          OWUI="sh rehearsal-infra/scripts/openwebui/acceptance.sh operator"
+          ENV_FILE=gapbox/qdrant-pdf-rag/airgap.env
+          $OWUI tools-prepare
+          $OWUI tools-env >> "$ENV_FILE"
+          grep -qx 'TOOL_RESEARCH_TOOLS=dataset_read,manuals_search' "$ENV_FILE"
+          # docs/deploy.md#owui-tool-research as written: validate (its summary states the tools), then deploy.
+          (cd gapbox/qdrant-pdf-rag && sh scripts/tools/run-task.sh airgap:validate) 2>&1 | tee "$OWUI_STATE/logs/validate-tools.log"
+          grep -qE 'Tool research: +on .*tools dataset_read,manuals_search;' "$OWUI_STATE/logs/validate-tools.log"
+          (cd gapbox/qdrant-pdf-rag && sh scripts/tools/run-task.sh airgap:deploy) 2>&1 | tee "$OWUI_STATE/logs/deploy-tools.log"
+          if grep -q 'docs Pipe NOT installed' "$OWUI_STATE/logs/deploy-tools.log"; then
+            echo "::error::airgap:deploy with tool research on did not install the docs Pipe"
+            exit 1
+          fi
+          $OWUI paced-tools
+
       # Mock reasoning and embedding models behind the test gateway (no hash mode, no GPU), Kind
       # stand-ins for the route and IdP (docs/openwebui-dev.md). Zero-egress checks run behind the gate.
       - name: Open WebUI acceptance (ADR-0007 conditions, by execution)
@@ -1579,7 +1621,7 @@ jobs:
             logs/rollback-on.json logs/paced.json logs/apply-openwebui.log logs/apply-support.log logs/apply-platform.log \
             logs/pipeline-first-pass.log logs/deploy-second-pass.log logs/deploy-off.log logs/deploy-on.log \
             logs/owui-copy-out.log logs/copy-later.json logs/deploy-upgrade.log logs/owui-restore.log \
-            logs/deploy-restored.log logs/restored.json \
+            logs/deploy-restored.log logs/restored.json logs/validate-tools.log logs/deploy-tools.log logs/paced-tools.json \
             images.txt node-images.txt render/openwebui.yaml render/platform.yaml render/pipe.sha256; do
             test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
           done

@@ -650,6 +650,9 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
     replies = ['{"tool": "dataset_read", "args": {"dataset": "SYS1.PROCLIB(CANARYMB)"}}', second_reply]
     bridge = _tool_setup(monkeypatch, app_mod.tracer, replies)
     _tool_mode(monkeypatch, True)
+    # The search is listed too, so the second planning call is made after the last permitted
+    # read (with the read alone nothing would be left to offer and the loop would end there).
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
     recorded: list[object] = []
 
     class _Capture:
@@ -847,11 +850,23 @@ def test_attachment_failures_hide_canaries(
         else [failure]
     )
     assert calls == expected_calls
-    # The console retrieves before its stream opens, as /v1/chat does:
-    # the failure is the same JSON envelope, never a post-header error frame.
+    # The console retrieves before its stream opens: the failure is the JSON envelope, never
+    # a post-header error frame. A /v1/chat* stream has started its response before it
+    # retrieves: the same code and message are its one error frame, and everything recorded
+    # below (root span, RED labels, request count) is what the envelope's request records.
     if path == "/ui/chat":
         assert response.status_code == 502
         assert "The reasoning agent could not complete this request." in response.text
+    elif endpoint == "chat" and stream:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        frames = [json.loads(line[len("data: "):]) for line in response.text.splitlines()
+                  if line.startswith("data: {")]
+        assert frames == [{"error": {"code": "upstream_error", "message": "retrieval failed"},
+                           "verification_state": "generation_incomplete"}]
+        assert response.text.endswith("data: [DONE]\n\n") and ": keepalive" not in response.text
+        for canary in CANARIES:
+            assert canary not in response.text
     else:
         assert response.status_code == 502
         assert response.headers["content-type"].startswith("application/json")
@@ -983,3 +998,72 @@ def test_attachment_privacy_negative_control(client, metric_reader, caplog, monk
             client, metric_reader, caplog, monkeypatch,
             "/v1/answer", False, "answer", "sync_retrieval",
         )
+
+
+def _settings_of_a_pod_with_no_variable(monkeypatch):
+    from mainframe_rag.config import Settings
+
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+    return Settings(_env_file=None)
+
+
+def test_the_start_up_list_names_every_changed_setting_and_shows_no_free_text(monkeypatch):
+    """Every Settings field, none listed here: a text in it (a secret, a URL, a path, a
+    model name) is named and never shown; a number or a boolean is shown, and so is a word
+    of a closed choice. An untouched pod lists nothing."""
+    plain = _settings_of_a_pod_with_no_variable(monkeypatch)
+    assert plain.away_from_default() == []
+    fields = type(plain).model_fields
+    assert len(fields) > 150
+    for name in fields:
+        key = name.upper()
+        assert plain.model_copy(update={name: CANARY_HEADER}).away_from_default() == [key], name
+        assert plain.model_copy(update={name: 987654321}).away_from_default() == [f"{key}=987654321"], name
+        assert plain.model_copy(update={name: 0.125}).away_from_default() == [f"{key}=0.125"], name
+        if isinstance(getattr(plain, name), bool):
+            flipped = not getattr(plain, name)
+            assert plain.model_copy(update={name: flipped}).away_from_default() == [f"{key}={str(flipped).lower()}"]
+    # A closed choice shows its word; the same word in a free-text field is only named.
+    assert plain.model_copy(update={"prompt_order": "stable_cache", "llm_model_reasoning": "stable_cache"},
+                            ).away_from_default() == ["LLM_MODEL_REASONING", "PROMPT_ORDER=stable_cache"]
+
+
+def test_the_start_up_list_reads_the_pods_own_variables(monkeypatch):
+    plain = _settings_of_a_pod_with_no_variable(monkeypatch)
+    for key, text in {"QDRANT_API_KEY": CANARY_HEADER, "LLM_BASE_URL": f"http://{CANARY_EXC}.invalid/v1",
+                      "ANSWER_HIT_LIMIT": "24", "EMBED_TIMEOUT_S": "45.5", "CHAT_STREAM_PROGRESS_ENABLED": "true",
+                      "LLM_TOKEN_COUNT_SOURCE": "estimate"}.items():
+        monkeypatch.setenv(key, text)
+    assert type(plain)(_env_file=None).away_from_default() == [
+        "QDRANT_API_KEY", "EMBED_TIMEOUT_S=45.5", "LLM_BASE_URL", "ANSWER_HIT_LIMIT=24",
+        "CHAT_STREAM_PROGRESS_ENABLED=true", "LLM_TOKEN_COUNT_SOURCE=estimate"]
+
+
+def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_text(
+    monkeypatch, servable_representation_gate,
+):
+    """The start-up line through the real lifespan and the JSON formatter: a secret and a
+    model name the pod was given are named, a number is shown, and no log line of the start
+    carries their text."""
+    lines: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            lines.append(JsonFormatter().format(record))
+
+    keep = Keep()
+    logging.getLogger("agent").addHandler(keep)  # configure_logging replaces the root's handlers
+    try:
+        with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "", "QDRANT_API_KEY": CANARY_HEADER,
+            "LLM_MODEL_REASONING": CANARY_DOC, "ANSWER_HIT_LIMIT": "24",
+        }):
+            held = app_mod.settings.away_from_default()
+    finally:
+        logging.getLogger("agent").removeHandler(keep)
+    started = [json.loads(line) for line in lines if "settings_away_from_default" in line]
+    assert len(started) == 1 and started[0]["settings"] == held
+    assert {"QDRANT_API_KEY", "LLM_MODEL_REASONING", "ANSWER_HIT_LIMIT=24"} <= set(held)
+    blob = "\n".join(lines)
+    assert lines and not any(canary in blob for canary in CANARIES)

@@ -15,6 +15,7 @@ import typing
 from pathlib import Path
 
 try:
+    from scripts.airgap import tunables
     from scripts.airgap.model_config import (
         MODEL_CONFIG_KEYS,
         SIZING_ENV_KEYS,
@@ -34,6 +35,7 @@ try:
         require_in_place_retired,
         require_no_retired_keys,
         require_one_follow_up_mode,
+        require_research_mode_starts,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -43,6 +45,7 @@ try:
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import tunables  # type: ignore[no-redef]
     from model_config import (  # type: ignore[no-redef]  # Direct bastion-script execution.
         MODEL_CONFIG_KEYS,
         SIZING_ENV_KEYS,
@@ -62,6 +65,7 @@ except ModuleNotFoundError:
         require_in_place_retired,
         require_no_retired_keys,
         require_one_follow_up_mode,
+        require_research_mode_starts,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -288,6 +292,22 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # ADR-0017 tool-directed research, default off; after the z/OS owner, whose guards it needs.
     try:
         tool_research = tool_research_config(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
+    # Site tunables (tunables.py): per pod, only the keys the operator set. A refused value
+    # stops here in every mode; the generations Job reads none of them, so its values carry none.
+    try:
+        tunable_values = tunables.overrides(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+    if generations_args:
+        tunable_values = {}
+
+    # ADR-0013 research mode: a stage budget the agent would refuse to start with, against the
+    # request deadline, stops here too. After the tunables, whose own refusal comes first.
+    try:
+        require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -529,6 +549,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
         **({"toolResearch": tool_research} if tool_research else {}),
+        **({"tunables": tunable_values} if tunable_values else {}),
         "route": {
             "enabled": agent_route,
             "timeoutSeconds": 300,

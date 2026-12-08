@@ -1312,11 +1312,15 @@ class TaskContractsTests(unittest.TestCase):
     def test_every_example_key_crosses_the_task_cli_and_beats_the_file(self):
         """Retired keys included (to their refusal), into every operator stage; an ambient
         value beats the file through the real common.sh snapshot."""
+        from scripts.airgap import tunables
         from scripts.airgap.model_config import RETIRED_KEYS
 
         keys = sorted(self.example_operator_keys())
         retired = sorted(key for key, _, _ in RETIRED_KEYS)
         self.assertGreater(len(keys), 90)
+        # A site tunable (scripts/airgap/tunables.py) is not bridged: the file and the
+        # environment carry it, so it is recorded here and never given on the task CLI.
+        self.assertLessEqual(set(tunables.BY_NAME), set(keys))
         common = (REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8")
         snapshot = set(re.search(r'OPERATOR_ENV_KEYS="([^"]+)"', common).group(1).split())
         self.assertEqual(sorted(set(keys) - snapshot), [], "missing from OPERATOR_ENV_KEYS (file would win)")
@@ -1331,7 +1335,7 @@ class TaskContractsTests(unittest.TestCase):
                 + 'with open(os.environ["RECORDER_LOG"], "a") as fh:\n'
                 + '    fh.write(json.dumps({k: os.environ.get(k) for k in keys}) + "\\n")\nPY\n',
                 encoding="utf-8")
-        cli = {key: f"cli {key} Ω ;$(touch SENTINEL) ' \"\t\nend" for key in recorded}
+        cli = {key: f"cli {key} Ω ;$(touch SENTINEL) ' \"\t\nend" for key in recorded if key not in tunables.BY_NAME}
         ambient = {key: f"ambient-{key}" for key in keys}
         for stage in self.AIRGAP_STAGES:
             for mode in ("cli", "ambient"):
@@ -1342,7 +1346,7 @@ class TaskContractsTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout)
                     got = json.loads(self.log.read_text(encoding="utf-8"))
                     if mode == "cli":
-                        self.assertEqual(got, cli)
+                        self.assertEqual(got, {**cli, **{k: ambient[k] for k in tunables.BY_NAME}})
                     else:
                         self.assertEqual({k: got[k] for k in keys}, ambient)
                         self.assertEqual({k: got[k] for k in retired}, dict.fromkeys(retired, ""))
@@ -1353,7 +1357,8 @@ class TaskContractsTests(unittest.TestCase):
         from scripts.airgap.model_config import RETIRED_KEYS
 
         self.make_airgap_fixtures({})
-        shutil.copy(REPO / "scripts/airgap/model_config.py", self.root / "scripts/airgap/model_config.py")
+        for module in ("model_config.py", "tunables.py"):  # the second is the first's sibling import
+            shutil.copy(REPO / "scripts/airgap" / module, self.root / "scripts/airgap" / module)
         self.recorder_env = {"RECORDER_LOG": str(self.log)}
         for script in self.AIRGAP_STAGES.values():
             (self.root / "scripts/airgap" / script).write_text(
@@ -1390,7 +1395,11 @@ class TaskContractsTests(unittest.TestCase):
 
     def test_bridge_set_matches_operator_keys(self):
         common = (REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8")
-        keys = re.search(r'OPERATOR_ENV_KEYS="([^"]+)"', common).group(1).split()
+        from scripts.airgap import tunables
+
+        # Site tunables are operator keys the bridge does not carry (file or environment only).
+        keys = [key for key in re.search(r'OPERATOR_ENV_KEYS="([^"]+)"', common).group(1).split()
+                if key not in tunables.BY_NAME]
         self.assertIn("AIRGAP_ENV", keys, "AIRGAP_ENV must be an operator key")
         self.make_airgap_fixtures({})
         self.recorder_env = {"RECORDER_LOG": str(self.log)}

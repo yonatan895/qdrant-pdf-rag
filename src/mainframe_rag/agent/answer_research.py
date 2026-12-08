@@ -94,6 +94,26 @@ class PlanDecision:
     query: str | None = None
 
 
+class StepNotes:
+    """Tells `on_step` (None: nobody) each step of a stage as it starts and, when it ended
+    and the stage goes on or stops, as it ends. A step that fails the turn is not ended."""
+
+    def __init__(self, on_step: Callable[[str, str], None] | None) -> None:
+        self._on_step = on_step
+        self._open: str | None = None
+
+    def started(self, kind: str) -> None:
+        self._open = kind
+        if self._on_step is not None:
+            self._on_step(kind, "started")
+
+    def ended(self) -> None:
+        if self._open is not None:
+            kind, self._open = self._open, None
+            if self._on_step is not None:
+                self._on_step(kind, "done")
+
+
 @dataclass(frozen=True)
 class ResearchOutcome:
     """Text-free summary of the research stage for the root span."""
@@ -236,6 +256,15 @@ def _planning_prompt_fits_sync(
     return max(counted, conservative) <= prompt_limit
 
 
+def packed_room(cap: int, retrieved: int, added: int) -> int:
+    """How many more hits follow-up searches may append under the packed cap (ADR-0013 D4), 0
+    when none. The cap counts retrieved hits only: the first round's (`retrieved`) and the
+    searches' (`added`) together, never a neighbour-expansion excerpt. A first round at or
+    above the cap is kept whole and leaves no room. `cap` is `research_max_packed_excerpts`.
+    The one owner of the rule: this stage and tool research (ADR-0017 D2) both call it."""
+    return max(0, max(retrieved, cap) - retrieved - added)
+
+
 def _mode_for(rounds: int, searches: int) -> ResearchMode:
     if searches > 1:
         return "searched"
@@ -253,8 +282,12 @@ async def run_research(
     *,
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
+    on_step: Callable[[str, str], None] | None = None,
 ) -> tuple[RetrievalResult, ResearchOutcome]:
-    """Run the bounded research planning stage after first retrieval (ADR-0013)."""
+    """Run the bounded research planning stage after first retrieval (ADR-0013).
+    `on_step(kind, state)` (a chat stream) is told each planning call and follow-up search as
+    it starts and, when it ended and the stage goes on or stops, as it ends: closed kinds and
+    states only, never a query."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -264,8 +297,10 @@ async def run_research(
     seen_ids: set[str] = {hit.chunk_id for hit in hits}
     searches = 1
     rounds = 0
+    notes = StepNotes(on_step)
 
     def _finish(stop_reason: ResearchStopReason) -> tuple[RetrievalResult, ResearchOutcome]:
+        notes.ended()
         outcome = ResearchOutcome(
             mode=_mode_for(rounds, searches),
             rounds=rounds,
@@ -285,7 +320,13 @@ async def run_research(
         return _finish("no_usable_excerpts")
 
     # First-round hits are never dropped or reordered; new hits append up to the packed cap.
-    packed_cap = max(len(hits), settings.research_max_packed_excerpts)
+    first_round = len(hits)
+
+    def _room() -> int:
+        return packed_room(
+            settings.research_max_packed_excerpts, first_round, len(hits) - first_round
+        )
+
     stage_deadline = clock() + settings.research_stage_budget_s
     searched_keys: set[str] = {
         normalize_query(text) for text in (plan.query, plan.anchor) if text is not None
@@ -298,7 +339,7 @@ async def run_research(
             return _finish("round_limit")
         if searches >= settings.research_max_searches:
             return _finish("search_limit")
-        if len(hits) >= packed_cap:
+        if _room() <= 0:
             return _finish("packed_cap")
 
         if stage_deadline - clock() <= 0:
@@ -335,6 +376,7 @@ async def run_research(
                 "rag.research_new_hits": 0,
             },
         ) as round_span:
+            notes.started("planning")
             try:
                 async with asyncio.timeout(remaining) as plan_timeout:
                     chat_res = await deps.llm.chat(
@@ -354,6 +396,7 @@ async def run_research(
                     return _finish("plan_timeout")
                 log.warning("research planning call failed (%s)", error_type(exc))
                 return _finish("plan_error")
+            notes.ended()
 
             content = chat_res.content if isinstance(chat_res.content, str) else ""
             decision = parse_plan_reply(content)
@@ -376,16 +419,18 @@ async def run_research(
 
             # Once started, a follow-up search is not aborted by the stage budget, only by its own
             # timeouts and the request deadline; retrieval failure propagates as 502 upstream_error.
+            notes.started("search")
             followup = await deps.retrieve(
                 followup_query,
                 product=source.product,
                 version=source.version,
                 settings=settings,
             )
+            notes.ended()
             for key, value in followup.timings.items():
                 timings[key] = timings.get(key, 0) + value
 
-            room = packed_cap - len(hits)
+            room = _room()
             new_hits: list[SearchHit] = []
             for hit in followup.hits:
                 if hit.chunk_id not in seen_ids and len(new_hits) < room:
