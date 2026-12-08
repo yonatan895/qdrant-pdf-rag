@@ -299,8 +299,8 @@ The tasks file holds one task per line, `<id><TAB><task>`. A brief of several li
 in its own file, named in the tasks file as `<id><TAB>@<file>` (relative to the tasks
 file). `mfr-agent-workers start` does not send the brief as the prompt: it writes it to
 `.briefs/<name>.md` beside the worktrees and gives the worker a config that loads it as
-instructions, turns off the tools a worker does not need and turns snapshots off
-([retention and disk](#retention-and-disk)). OpenCode drops old turns
+instructions and turns snapshots off ([retention and disk](#retention-and-disk)). That config names no
+tools: what a worker is offered is the managed config's ([worker tools](kit-and-settings.md#worker-tools)). OpenCode drops old turns
 long before the model's limit, so a brief sent as the first message is gone a few dozen
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
 begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta

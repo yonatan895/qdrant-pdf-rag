@@ -245,7 +245,8 @@ follow the global ones and its shell map starts with `*`, so it decides alone:
 - **Denied:** `mfr-agent-workers prune --force` (a person's call: it skips the proof that
   GitLab holds the work; [retention and disk](workers.md#retention-and-disk)), every line that names `safe.directory` (the demo's `git config --global --add
   safe.directory '*'` among them), `find -fprint`/`-fls`, the `task` tool (a subagent would
-  run under the global rules), and every deny of the workers' profile.
+  run under the global rules), and every deny of the workers' shell profile. The tools withheld from
+  workers are not withheld here ([worker tools](kit-and-settings.md#worker-tools)).
 - **Everything else asks**, `python3`, `mfr-test`, `date` and raw `git` included. A test run imports
   worker-written code (a `conftest.py`, say), so it never runs under the controller's uid: a
   reviewer's blocking evidence test reruns through `mfr-agent-workers verify-review`, in the

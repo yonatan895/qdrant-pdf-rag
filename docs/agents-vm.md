@@ -34,7 +34,7 @@ this file and `docs/agents-vm/`.
 
 | Component | Covers |
 |---|---|
-| [Kit image and required settings](agents-vm/kit-and-settings.md) | Image contents, search tools, worker habits, offline OpenCode required settings |
+| [Kit image and required settings](agents-vm/kit-and-settings.md) | Image contents, search tools, worker habits, offline OpenCode required settings, the tools a worker is offered |
 | [Site setup, egress fence, proof, and viewer](agents-vm/setup-and-viewer.md) | Accounts and credentials, site inputs, image loading, nftables egress fence, proof, Windows viewer, kit identity, known gaps |
 | [Running the agents and controller isolation](agents-vm/controller.md) | Container boundary, side containers, controller container, controller plugins, profile, and isolation |
 | [Workers](agents-vm/workers.md) | Worker time limit, paced starts, overlaps, retention and disk, task briefs, red-before, standing decisions, follower plugin, test runs |
@@ -49,6 +49,7 @@ Existing client error messages and tool comments cite `docs/agents-vm.md#<anchor
 - <a id="search-tools"></a>[Search tools](agents-vm/kit-and-settings.md#search-tools)
 - <a id="worker-habits"></a>[Worker habits](agents-vm/kit-and-settings.md#worker-habits)
 - <a id="required-settings"></a>[Required settings](agents-vm/kit-and-settings.md#required-settings)
+- <a id="worker-tools"></a>[Worker tools](agents-vm/kit-and-settings.md#worker-tools)
 - <a id="accounts"></a>[Accounts and credentials](agents-vm/setup-and-viewer.md#accounts)
 - <a id="site-inputs"></a>[Site inputs](agents-vm/setup-and-viewer.md#site-inputs)
 - <a id="load-the-kit-image"></a>[Load the kit image](agents-vm/setup-and-viewer.md#load-the-kit-image)

@@ -339,9 +339,11 @@ pin until then.
   `tests/opencode_follower_contracts.py`), so herdr-app lists workers without a working or
   idle state. Whether herdr-app turns on keep for the labelled workers, and what that does
   to `hc wait` and `collect`, was not run (labels alone leave keep off).
-- Refusal kinds not run on the pinned binary: a `doom_loop` ask (three identical calls did
-  not raise one) would land as `ask-rejected`, and an interactive decline without feedback
-  (`Permission.DeclinedError`, not produced by `opencode run`) as `ask-rejected` or `other`.
+- The managed config's `doom_loop: ask` does nothing on v2.4.4: seven identical shell calls in a row all
+  ran with the rule at `ask`, at `deny` and absent (executed in the sandbox), so no repeated call is
+  stopped or asked about and nothing in the kit relies on it. The setting stays for a pin that honours it.
+- Refusal kind not run on the pinned binary: an interactive decline without feedback
+  (`Permission.DeclinedError`, not produced by `opencode run`) would land as `ask-rejected` or `other`.
 - The follower's `end` record leaves `commits_ahead` and `dirty_files` `null`: without
   a git process they are not computable from the plugin; the advisor computes them. The warm-up turn writes a
   `ctl-<pid>` ledger.
@@ -359,8 +361,20 @@ pin until then.
   without the managed config. `tests/devkit_image_contracts.py` fails on such a kit.
 - Setting 6's edit denies are defence in depth: `mfr-test` runs any code the worker
   writes, and the shell can write those paths too. The plugin and MCP policies are the
-  control. Code mode's `execute` goes through the same edit permission (read in the
-  v2.2.5 source, not run). Whatever an allowed kit plugin does is not restricted.
+  control. Code Mode is off for workers ([worker tools](kit-and-settings.md#worker-tools)). Where it is
+  on, its `execute` goes through the same edit permission, executed on v2.4.4 with the `full_codemode`
+  flag and Code Mode left on for the `build` agent: a script's `tools.write`, `tools.edit` and
+  `Bun.write` to `.opencode/plugins/`, `opencode.json`, `sub/opencode.jsonc` and an absolute
+  `.opencode/` path were each refused with "Blocked by configuration policy", and wrote them all with
+  the `tool.use` statements removed. Whatever an allowed kit plugin does is not restricted.
+- Automations outlive the worker rule in two ways (executed on v2.4.4). OpenCode's scheduler runs in
+  every run: an automation that a worker of an earlier kit left in the workers' database still fires its
+  command in a later worker run under the rule, and no ledger holds the command (the database file is the
+  workers' own, so a row written with `python3` is the same case; not run). And the controller agent
+  keeps `automation_create`: it created one whose command its profile allows, and its ledger holds the
+  call without the command (firing it there was not run). A managed `"automations": false` kept the
+  stored automation from firing and took the five automation tools from the controller's catalogue, so
+  it is the maintainer's decision and is not set.
 - A project config's `formatter` command runs after each write (executed on the pin),
   and a project or user config's provider `npm` (v1) or `package` (v2) naming a
   `file://` module imports that module (executed on the pin); no policy action covers

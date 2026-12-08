@@ -27,7 +27,7 @@ GIT_DENIED = ("push", "remote", "config", "stash", "reset", "commit --amend", "c
               "rebase", "merge", "pull", "fetch", "clone", "worktree", "submodule", "gc", "branch -D")
 
 # (command, expected, decided by). Allowed rows are harmless in the sandbox repository, which holds
-# README.md, src/config.py, tmp-probe/ and the tag v1; no row repeats, because doom_loop asks after repeats.
+# README.md, src/config.py, tmp-probe/ and the tag v1; no row repeats (each command is tabled once).
 TABLE: list[tuple[str, str, str]] = [
     # Reads, search and inspection.
     ("pwd", ALLOW, RULE), ("cd src", ALLOW, RULE), ("which git", ALLOW, RULE), ("command -v git", ALLOW, RULE),
