@@ -3037,6 +3037,8 @@ explicitly in `airgap.env` (step 7).
     can search the same indexes with their own account. A role approved for the GitLab
     gateway (`GITLAB_GATEWAY_APPROVED_ROLES`) or for z/OS reads
     (`ZOS_READ_APPROVED_ROLES`) does not count: each approval rests on another premise.
+    A site with both gateways writes its role names in both lists, because each list
+    attests a different premise.
 
     Refused: bearer mode with an admin role that is not in
     `SPLUNK_GATEWAY_APPROVED_ROLES` (an empty list approves nothing), whether or not
