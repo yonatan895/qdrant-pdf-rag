@@ -196,6 +196,9 @@ print(json.dumps({
         # NetworkPolicy matches the pod address and port after Service translation.
         "model": {"egress": {"cidrs": [pod_cidr], "port": 4000}},
         "splunk": {"enabled": True, "authMode": "bearer", "secretName": "rag-splunk-gateway",
+                   # values.yaml's openwebui.oidc adminRoles, approved: the tool server is granted to
+                   # the team group, and the sign-in roles are wider (ADR-0015 D7, ADR-0014 D4 guard (b)).
+                   "approvedRoles": ["owui-admins"],
                    "config": json.dumps(config, indent=1), "caBundle": ca_pem,
                    "splunkEgress": {"cidrs": [pod_cidr], "port": 8089}},
     },

@@ -542,7 +542,11 @@ token-exchange secret is `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`, which
 `SPLUNK_GATEWAY_BEARER_SECRET` and the caller `openwebui`. Bearer mode is
 ADR-0015's named exception B2, approved by the maintainer on 2026-11-25. Its
 premise: one caller service holds the secret, a NetworkPolicy admits only
-that service, and attribution is shared. In bearer mode the per-caller
+that service, and attribution is shared. Its deployment guards (ingress from
+Open WebUI only; team-only admin roles, with team-only sign-in or a team-only
+model grant) are ADR-0014 D4's, applied to this gateway by ADR-0015 D7, as the
+deployment enforces them: it refuses bearer mode without them
+([caller mode](deploy.md#splunk-gateway-deploy)). In bearer mode the per-caller
 limits are instance-wide, with defaults of 3 calls in flight and 60 a
 minute, and the TD5 hash is the same for every search. In both modes the
 gateway-wide caps default to `max_concurrent_total` 3 (Splunk's default

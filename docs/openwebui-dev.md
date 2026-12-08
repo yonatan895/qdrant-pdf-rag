@@ -87,7 +87,7 @@ unit tests use (`tests/fake_splunk_mcp.py`) runs in a pod on the lane's agent im
 HTTPS with the run's CA (`scripts/ci/fake_splunk_mcp_server.py`, `kind-splunk.yaml`; synthetic
 templates, indexes and rows). Open WebUI is re-rendered from the chart with `teamTools` on in
 bearer mode: the shipped example configuration pointed at the fake, the team group's id read from
-Open WebUI, the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
+Open WebUI, the lane's admin role approved for the gateway (`teamTools.splunk.approvedRoles`), the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
 `openwebui.oidc.caBundle`), and a shared `gateway.apiKeySecretKey` (`api-key`, not a LiteLLM key)
 beside Open WebUI's own `openwebui-llm-api-key`. The lane's default-deny egress policy excludes the
 gateway pod as it excludes Open WebUI. Step 9's admin step is done through the admin API here.

@@ -276,3 +276,31 @@ gap or at the site; nothing there changes.
 - removed `task_names:local:colab:prepare`; retired by ADR-0019
 - removed `task_names:local:colab:run`; retired by ADR-0019
 - removed `task_names:local:colab:stop`; retired by ADR-0019
+
+## 2026-12-08 ADR-0015 Splunk gateway in bearer mode refuses a deployment people outside the team could reach
+
+With `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`,
+validate, deploy and a direct chart render now refuse, before any cluster
+change, a configuration that does not meet the bearer-mode guard (ADR-0015 D7,
+ADR-0014 D4 guard (b)), as they already do for the GitLab gateway. New optional
+`airgap.env` key `SPLUNK_GATEWAY_APPROVED_ROLES` (chart value
+`teamTools.splunk.approvedRoles`): the Open WebUI roles approved as team roles
+for this gateway, comma-separated, exact names.
+
+A site that already runs the Splunk gateway in bearer mode must set the key
+before its next `airgap:validate` or `airgap:deploy`:
+
+1. List every `OPENWEBUI_OIDC_ADMIN_ROLES` value in
+   `SPLUNK_GATEWAY_APPROVED_ROLES`, after confirming at the site that every
+   holder is a team member (the E1 premise).
+2. If `TEAM_TOOLS_GROUP_ID` is empty, list every `OPENWEBUI_OIDC_ALLOWED_ROLES`
+   value as well.
+3. If an admin role is held outside the team, it cannot be approved: narrow
+   `OPENWEBUI_OIDC_ADMIN_ROLES` to team roles, or run the gateway in oidc mode.
+
+Until then validate and deploy stop with a fixed message that names the key and
+no role; the running release is not touched. A role listed for the GitLab
+gateway (`GITLAB_GATEWAY_APPROVED_ROLES`) or for z/OS reads
+(`ZOS_READ_APPROVED_ROLES`) does not count for Splunk. Nothing changes with the
+gateway off or in oidc mode. The [site procedure](deploy.md#splunk-gateway-deploy)
+has the two accepted forms. Nothing is removed from the extension surface.

@@ -816,6 +816,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="teamTools.splunk.secretName",
     ),
     OperatorKey(
+        "SPLUNK_GATEWAY_APPROVED_ROLES", _SEC_TEAM, "str", "",
+        "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
+        "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
+        _EX_MAP, helm_path="teamTools.splunk.approvedRoles",
+    ),
+    OperatorKey(
         "SPLUNK_GATEWAY_CONFIG_FILE", _SEC_TEAM, "path", "",
         "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
         _EX_MAP, helm_path="teamTools.splunk.config",
