@@ -5,6 +5,8 @@ import hashlib
 import json
 import shutil
 import socket
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -102,6 +104,32 @@ def test_preparation_verifies_bytes_and_refreshes_identity_without_download(prep
     assert calls == ["Qdrant/bm25"]
     assert json.loads(marker.read_text())["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
     bm25.verify_manifest(cache, manifest)
+
+
+def test_acquisition_loads_the_embedding_runtime_without_usage_files(tmp_path):
+    """Acquisition runs without the package. FastEmbed loads onnxruntime, which writes a device id
+    and a usage-event queue under HOME unless its opt-out is in force first; the stage already
+    holds the snapshot, so nothing is fetched."""
+    stage = tmp_path / "stage"
+    _write_bm25_cache(stage, _REVISION, _bm25_snapshot_files())
+    home = tmp_path / "home"
+    home.mkdir()
+    code = (
+        "import socket, sys\n"
+        "def refuse(*args, **kwargs):\n"
+        "    raise AssertionError('offline acquisition attempted network access')\n"
+        "socket.socket.connect = refuse\n"
+        "from scripts import fetch_bm25_weights as bm25\n"
+        "bm25._acquire(sys.argv[1], sys.argv[2])\n"
+        "print('onnxruntime' in sys.modules, 'mainframe_rag' in sys.modules)\n"
+    )
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1",
+           "PYTHONPATH": str(Path(bm25.__file__).resolve().parents[1])}
+    run = subprocess.run([sys.executable, "-c", code, bm25.MODEL, str(stage)], env=env, cwd=tmp_path,
+                         check=False, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.split() == ["True", "False"]
+    assert sorted(path.relative_to(home).as_posix() for path in home.rglob("*")) == []
 
 
 @pytest.mark.parametrize("damage", ["corrupt", "reference", "reference_encoding"])

@@ -121,9 +121,9 @@ PATH explicitly; the doctor hashes the actual PATH-selected Helm without running
 it. Rendering uses the local chart and needs no cluster or chart repository.
 
 A shell that runs the venv Python outside the repository's entry points (code that
-imports `qdrant_client` or `fastembed` without `mainframe_rag` or pytest) should
-`export ORT_DISABLE_TELEMETRY=1`: onnxruntime otherwise writes and sends usage
-events that hold the interpreter's path.
+imports `qdrant_client` or `fastembed` before importing `mainframe_rag`, outside
+pytest) should `export ORT_DISABLE_TELEMETRY=1`: onnxruntime otherwise writes and
+sends usage events that hold the interpreter's path.
 
 New worktree: symlink `.tools` from main and set `SIM_BM25_CACHE_DIR` (the
 default `bundles/` is untracked). `qa:local` supports two interpreter recipes;

@@ -2067,7 +2067,10 @@ read-only; only `/tmp` and ingest's existing `/work` mount accept writes.
 The embedding runtime's usage telemetry is forced off: importing `mainframe_rag`
 sets `ORT_DISABLE_TELEMETRY=1` (`src/mainframe_rag/__init__.py`) before onnxruntime
 can load, whatever the environment says, so no agent, ingest or tool process writes
-its device id or usage-event queue and none is sent.
+its device id or usage-event queue and none is sent. That holds for every process
+that imports the package first (`python -m`, the console script, the scripts that
+import it); a package module started by its file path is not covered, and nothing
+in the repository starts one that way.
 Never repair admission with `anyuid`. Verify an old trace survives replacement.
 
 The agent's unauthenticated HTTP port is namespace-scoped by default through
