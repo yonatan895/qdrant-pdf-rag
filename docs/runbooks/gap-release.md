@@ -419,14 +419,16 @@ key, a second namespace and the declarations. The release steps it runs are
 this runbook's commands; what it does not run as written is listed at the end
 of this section.
 
-**Status: no green run. One dispatched run verified the bundle and saw all
-three refusals, then stopped in `rehearse` on a defect of the lane itself (it
-read `airgap.env` with its own parser); no run has reached `rehearse-check`,
-the load, the deploy, either served version or the differential. The job may
-fail without failing the workflow, so a green workflow says nothing about
-this lane. A recorded green run cites the `kind-gap-rehearsal` job's own
-conclusion and its `gap rehearsal proved:` lines, which the lane prints only
-after it observed each fact, to the step log, the job summary and
+**Status: the lane exists and does not gate until its first green run on
+`main`. Until then the job may fail without failing the workflow, so a green
+workflow says nothing about this lane. A green run of the lane on the commit a
+release is cut from is required before a gap release that replaces a layer is
+promoted ([below](#not-yet-in-the-pipeline)). The lane as it was before
+step 3 was added has run green once, on a branch commit, which is not a run
+on `main`; the promotion, the rollback and the redeploy of step 3 have not
+yet run on a cluster. A recorded green run cites the `kind-gap-rehearsal`
+job's own conclusion and its `gap rehearsal proved:` lines, which the lane
+prints only after it observed each fact, to the step log, the job summary and
 `proved.txt` in the evidence artifact.**
 
 1. `prepare`, behind the egress boundary, with no cluster or registry
@@ -442,7 +444,8 @@ after it observed each fact, to the step log, the job summary and
    - `classify`, `pack` (in a process whose environment names no registry
      or cluster credential), `sign_vault.py key-sign`, `assemble`,
      `verify` with `--remote`, and `bootstrap.sh` with both anchors into a
-     second workspace.
+     second workspace (the rehearsal's) and, from the same signed members,
+     into a third (the promotion's, step 3).
 2. `rehearse`, behind the boundary. The second workspace's `airgap.env` is
    the installed file followed by its own `NAMESPACE` and `IMAGE_SHA`. The
    lane parses neither file: it asks each workspace's own `common.sh` for
@@ -466,7 +469,50 @@ after it observed each fact, to the step log, the job summary and
      Services or volume contents, and the load pushes the fixed-tag
      third-party images again to the same registry path (`rehearse-check`
      requires their digests unchanged).
-3. `differential`, a connected build host step, so outside the boundary;
+3. Still `rehearse`, behind the boundary: **promotion, rollback and redeploy**
+   in the installed release's namespace, as steps 8 and 9 of this runbook
+   write them. The requirement: after a layer-replaced release is deployed and
+   proved, the base release is deployed again by the operator's own rollback
+   procedure and is proved to serve, and the same gap release then deploys
+   again. A rollback that does not restore the base fails the lane. Step 2
+   left the installed release as it was; from here the lane changes it on
+   purpose, and the job ends with the gap release running there.
+   - Promotion (step 8). The third workspace's `airgap.env` is the installed
+     file followed by its own `IMAGE_SHA`. `airgap:load` and `airgap:deploy`
+     run there with `GAP_PROMOTE_IDENTITY` set to the release identity and no
+     rehearsal declaration.
+   - Rollback (step 9). `airgap:deploy` from the installed workspace, which
+     is the base release's own retained workspace, bundle and `airgap.env`,
+     into the same namespace, with no declaration. Then, read from the cluster
+     and the registry:
+     - every pod of the `rag-agent` Deployment is ready and runs one image
+       id, the id the base release's pods had before the rehearsal; the
+       registry manifest under that id has the config digest of the base
+       bundle's agent archive, which is not the gap archive's;
+     - each of those pods serves the base version at `/openapi.json`, so the
+       visible change is gone;
+     - `airgap:smoke` from the installed workspace reports `/healthz` ok and
+       a search with hits (its "nothing ingested" report does not count);
+     - the installed workspace is the base release's and is what it was
+       before the promotion: its commit with no tracked change, its signed
+       `MANIFEST.txt` (`origin: upstream`, the base `sha:`) and
+       `SHA256SUMS`, no promotion marker, and the `NAMESPACE`,
+       `INTERNAL_REGISTRY` and `IMAGE_SHA` its `common.sh` resolves.
+   - Redeploy, the next ordinary operation after going back. `airgap:deploy`
+     again from the promoted workspace with no declaration, so it runs on the
+     promotion its first rollout recorded in `dist/gap-promotion.txt`. The
+     pods run the gap archive's image again, under the id the promotion's
+     pods ran, and serve this run's version.
+
+   The pods are judged once no pod of the previous rollout is listed, and
+   each is read by name. The lane makes the same image comparison for the
+   rehearsal namespace's pods after step 2 and for the promotion. The pod
+   image ids, the registry manifest digests and the archives' config digests
+   it compared are retained as `images-<stage>.json` in the evidence
+   artifact (`rehearsal`, `promotion`, `rollback`, `redeploy`), also for a
+   comparison that failed. The archive config digests come from the lane's
+   own reader, not from `image_manifest.py`.
+4. `differential`, a connected build host step, so outside the boundary;
    its interpreter, base images and build inputs are fetched before the
    boundary closes. Both app images are built from a clean checkout of the
    tagged commit by `artifacts:image` with the run's wheelhouse and BM25
@@ -533,11 +579,16 @@ holds registry and cluster credentials; only the pack process does not name
 them, and its session directory is an empty one the lane made), Vault
 signing, a replaced `scripts/` layer, the ingest image running (its replaced
 layer is pushed and compared, never pulled by a node), ingest or the go-live
-checks in the rehearsal namespace, promotion, and anything OpenShift or the
-site registry adds. Not run as this runbook writes them: the rehearsal
-namespace's egress policy comes from the installed lane's policy, not from
-the `rehearsal-egress` template and `render-role`; the stages run as
-`airgap:load` and `airgap:deploy`, not as one `airgap:pipeline`; and `pack`
+checks in the rehearsal namespace, the record and the sign-off a promotion
+needs (steps 6 and 8), a rollback across a change of the stored data or of the
+Open WebUI database, a rollback to a gap release, the image of any other
+workload that runs the agent image (only the `rag-agent` Deployment's pods
+are read), and anything OpenShift or the site registry adds. Not run as
+this runbook writes them: the rehearsal namespace's egress policy comes from
+the installed lane's policy, not from the `rehearsal-egress` template and
+`render-role`; the rehearsal and the promotion run as `airgap:load` and
+`airgap:deploy`, not as one `airgap:pipeline`, so neither the promotion, the
+rollback nor the redeploy repeats the gateway probe or the ingest; and `pack`
 runs with `--signed-label ephemeral --require-rsa-3072` and the lane's own
 `--session-dir`.
 

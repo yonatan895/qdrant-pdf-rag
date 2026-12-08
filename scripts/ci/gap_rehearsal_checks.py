@@ -20,6 +20,12 @@ check plus ids, digests, counts and path names; never file content, keys or Secr
     gap_rehearsal_checks.py stand-in-manifests [--host H]... --installed-namespace NS --egress-policy F
     gap_rehearsal_checks.py portable-object            (object JSON on stdin, copy on stdout)
     gap_rehearsal_checks.py unchanged --before F --after F
+    gap_rehearsal_checks.py agent-pods --workloads F --pods-out F     (exit 3: a rollout has not settled)
+    gap_rehearsal_checks.py pod-images --stage S --namespace NS --workloads F --manifest F --archive A
+                                       [--other-archive B] [--same-as F --same-as-label TEXT] --out F
+    gap_rehearsal_checks.py smoke-check --log F --namespace NS
+    gap_rehearsal_checks.py installed-facts --before F --after F --settings-before F --settings-after F
+                                            --manifest F --base-sha SHA --namespace NS
 """
 from __future__ import annotations
 
@@ -592,6 +598,211 @@ def unchanged(before: object, after: object) -> int:
     return len(first)
 
 
+# --- which image the agent pods run --------------------------------------------------------------
+
+AGENT_DEPLOYMENT = "rag-agent"
+AGENT_CONTAINER = "agent"
+_IMAGE_ID = re.compile(r"[^\s@]+@(?P<digest>sha256:[0-9a-f]{64})")
+
+
+class NotSettled(CheckFailed):
+    """A rollout's leftovers are still listed: the same listing a little later can be judged."""
+
+
+def agent_pods(document: object) -> tuple[int, list[tuple[str, str]]]:
+    """(replicas, [(pod, image id of its agent container)]) for the namespace's rag-agent
+    Deployment: the pods its selector matches. They must be exactly its replicas, each Running
+    with a ready agent container that reports an image id. A pod that is being deleted, or one
+    pod too many or too few, is a rollout that has not settled (NotSettled); anything else fails."""
+    items = document.get("items") if isinstance(document, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise CheckFailed("the workload listing is not a Kubernetes List")
+    deployments = [item for item in items if item.get("kind") == "Deployment"
+                   and (item.get("metadata") or {}).get("name") == AGENT_DEPLOYMENT]
+    if len(deployments) != 1:
+        raise CheckFailed(f"the namespace lists {len(deployments)} Deployments named {AGENT_DEPLOYMENT}; one is expected")
+    spec = deployments[0].get("spec") or {}
+    replicas = spec.get("replicas")
+    labels = (spec.get("selector") or {}).get("matchLabels")
+    if type(replicas) is not int or replicas < 1 or not isinstance(labels, dict) or not labels:
+        raise CheckFailed(f"the replicas and selector of Deployment {AGENT_DEPLOYMENT} cannot be read")
+    pods = [item for item in items if item.get("kind") == "Pod"
+            and all(((item.get("metadata") or {}).get("labels") or {}).get(k) == v for k, v in labels.items())]
+    leaving = sum(1 for pod in pods if pod["metadata"].get("deletionTimestamp"))
+    if leaving:
+        raise NotSettled(f"{leaving} agent pod(s) of an earlier rollout are still being deleted")
+    if len(pods) != replicas:
+        raise NotSettled(f"Deployment {AGENT_DEPLOYMENT} wants {replicas} pod(s) and {len(pods)} are listed")
+    out = []
+    for pod in pods:
+        name = pod["metadata"].get("name")
+        if not isinstance(name, str) or not _OBJECT_NAME.fullmatch(name):
+            raise CheckFailed("an agent pod has no usable name")
+        status = pod.get("status") or {}
+        if status.get("phase") != "Running":
+            raise CheckFailed(f"agent pod {name} is not Running")
+        containers = [s for s in status.get("containerStatuses") or [] if s.get("name") == AGENT_CONTAINER]
+        if len(containers) != 1 or containers[0].get("ready") is not True:
+            raise CheckFailed(f"the agent container of pod {name} is not ready")
+        image_id = containers[0].get("imageID")
+        if not isinstance(image_id, str) or not _IMAGE_ID.fullmatch(image_id):
+            raise CheckFailed(f"the agent container of pod {name} reports no image id")
+        out.append((name, image_id))
+    return replicas, sorted(out)
+
+
+def one_image_digest(pods: list[tuple[str, str]]) -> str:
+    """The digest every listed pod's image id names; pods on two images are refused."""
+    digests = {image_id.rpartition("@")[2] for _, image_id in pods}
+    if len(digests) != 1:
+        raise CheckFailed(f"the agent pods run {len(digests)} different images; one rollout runs one")
+    return digests.pop()
+
+
+def manifest_config_digest(manifest: bytes) -> str:
+    """The image config digest a single-image manifest names (an index names none)."""
+    try:
+        document = json.loads(manifest)
+        digest = document["config"]["digest"]
+    except (ValueError, KeyError, TypeError):
+        raise CheckFailed("the registry did not return a single-image manifest") from None
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise CheckFailed("the registry manifest names no image config digest")
+    return digest
+
+
+def archive_config_digest(path: Path) -> str:
+    with tarfile.open(path, "r:") as outer:
+        return read_image(path, outer).config_digest
+
+
+def pod_images(
+    stage: str, namespace: str, workloads: object, manifest: bytes, archive: Path,
+    other_archive: Path | None = None, same_as: object | None = None, same_as_label: str = "",
+) -> tuple[dict, str]:
+    """(record, verdict line) for one deploy: the agent pods of the namespace run one image id,
+    the registry manifest fetched under that id is the manifest it names, and that manifest's
+    config is the config of the release's agent archive. With other_archive, that archive (the
+    other release's) must have another config, or the comparison could not tell the two releases
+    apart. With same_as (an earlier workload listing), the image ids must equal the ones the
+    agent pods of that listing ran. The record holds every id and digest compared; when
+    anything differs it says so in "problems" and the check fails after the record is written."""
+    replicas, pods = agent_pods(workloads)
+    record: dict = {
+        "stage": stage, "namespace": namespace, "workload": f"Deployment/{AGENT_DEPLOYMENT}", "replicas": replicas,
+        "pods": [{"pod": name, "image_id": image_id} for name, image_id in pods],
+    }
+    problems = []
+    digest = one_image_digest(pods)
+    fetched = "sha256:" + hashlib.sha256(manifest).hexdigest()
+    record["registry_manifest_digest"] = fetched
+    if fetched != digest:
+        problems.append("the manifest fetched from the registry is not the one the pods' image id names")
+    config = manifest_config_digest(manifest)
+    record["registry_manifest_config_digest"] = config
+    record["archive"] = archive.name
+    record["archive_config_digest"] = archive_config_digest(archive)
+    if config != record["archive_config_digest"]:
+        problems.append(f"the running image is not {archive.name}: the config digests differ")
+    if other_archive is not None:
+        record["other_archive"] = other_archive.name
+        record["other_archive_config_digest"] = archive_config_digest(other_archive)
+        if record["other_archive_config_digest"] == record["archive_config_digest"]:
+            problems.append(f"{archive.name} and {other_archive.name} hold the same image config, so this "
+                            "comparison cannot tell the two releases apart")
+    verdict = (f"agent image: {len(pods)} of {replicas} {AGENT_DEPLOYMENT} pods are ready and run {pods[0][1]}; the "
+               f"registry manifest under that digest has the config {config}, the config of {archive.name}")
+    if same_as is not None:
+        if not same_as_label.strip():
+            raise CheckFailed("the earlier listing to compare with has no description")
+        earlier = sorted({image_id for _, image_id in agent_pods(same_as)[1]})
+        record["image_ids_compared_with"] = same_as_label
+        record["image_ids_compared"] = earlier
+        if earlier != sorted({image_id for _, image_id in pods}):
+            problems.append(f"the image ids are not the ones {same_as_label}")
+        verdict += f"; the same image id as {same_as_label}"
+    record["equal"] = not problems
+    record["problems"] = problems
+    return record, verdict
+
+
+# --- the smoke after the rollback ---------------------------------------------------------------------
+
+# The acceptance report scripts/airgap/smoke.sh prints when /healthz is ok and its search returned
+# hits (tests pin each line against that script). With nothing ingested it exits 0 with another
+# status line, which is not the proof this lane needs.
+SMOKE_NAMESPACE = "Namespace:       "
+SMOKE_HEALTH = "Agent /healthz:  OK (Qdrant, embedding, and representation gate operational)"
+SMOKE_SEARCH = "Smoke Search:    OK (Query: "
+SMOKE_PASSED = "Status:          ACCEPTANCE CRITERIA PASSED"
+SMOKE_NOT_INGESTED = "Status:          INFRASTRUCTURE READY (Corpus not yet ingested)"
+
+
+def smoke_passed(log: str, namespace: str) -> None:
+    lines = log.splitlines()
+    if SMOKE_NOT_INGESTED in lines:
+        raise CheckFailed("the smoke found nothing ingested: its search proved nothing")
+    if SMOKE_NAMESPACE + namespace not in lines:
+        raise CheckFailed("the smoke did not report on the installed release's namespace")
+    if SMOKE_HEALTH not in lines or not any(line.startswith(SMOKE_SEARCH) for line in lines):
+        raise CheckFailed("the smoke did not report /healthz ok and a search with hits")
+    if SMOKE_PASSED not in lines:
+        raise CheckFailed("the smoke did not report its acceptance criteria passed")
+
+
+# --- the installed release's facts after the rollback -------------------------------------------------
+
+_FACT_KEYS = ("head", "tracked_changes", "manifest_sha256", "sums_sha256", "promotion_marker")
+_TARGET_KEYS = ("NAMESPACE", "INTERNAL_REGISTRY", "IMAGE_SHA")
+
+
+def _facts(text: str) -> dict[str, str]:
+    facts = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    if tuple(facts) != _FACT_KEYS or not all(facts.values()):
+        raise CheckFailed("the installed release's facts were not all read")
+    return facts
+
+
+def installed_facts(
+    before: str, after: str, settings_before: dict[str, str], settings_after: dict[str, str],
+    manifest: bytes, base_sha: str, namespace: str,
+) -> str:
+    """What the release guards and the stages read of the installed release is the base
+    release's, and is what it was before the promotion: the workspace's commit with no tracked
+    change, its signed MANIFEST (one sha: line naming the base, origin: upstream, no gap field)
+    and checksum list, no promotion marker, and the target its own tooling resolves."""
+    first, second = _facts(before), _facts(after)
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        raise CheckFailed("the base commit is not a full commit id")
+    if second["head"] != base_sha:
+        raise CheckFailed("the installed workspace is not at the base release's commit")
+    if second["tracked_changes"] != "0":
+        raise CheckFailed("the installed workspace has tracked changes")
+    if second["promotion_marker"] != "absent":
+        raise CheckFailed("the installed workspace holds a gap promotion marker")
+    lines = manifest.decode("utf-8").splitlines()
+    if hashlib.sha256(manifest).hexdigest() != second["manifest_sha256"]:
+        raise CheckFailed("the installed MANIFEST changed while it was read")
+    if lines.count(f"sha: {base_sha}") != 1 or sum(line.startswith("sha: ") for line in lines) != 1:
+        raise CheckFailed("the installed MANIFEST does not name the base release's commit")
+    if lines.count("origin: upstream") != 1 or sum(line.startswith("origin: ") for line in lines) != 1:
+        raise CheckFailed("the installed MANIFEST is not an upstream release's")
+    if any(line.startswith("gap_") for line in lines):
+        raise CheckFailed("the installed MANIFEST carries gap release fields")
+    changed = [key for key in _FACT_KEYS if first[key] != second[key]]
+    target_before = {key: setting(settings_before, key) for key in _TARGET_KEYS}
+    target_after = {key: setting(settings_after, key) for key in _TARGET_KEYS}
+    changed += [key for key in _TARGET_KEYS if target_before[key] != target_after[key]]
+    if changed:
+        raise CheckFailed("the installed release's facts changed since before the promotion: " + ", ".join(changed))
+    if target_after["NAMESPACE"] != namespace or target_after["IMAGE_SHA"] != base_sha:
+        raise CheckFailed("the installed workspace does not resolve to its namespace and the base release's commit")
+    return (f"installed release facts: commit {base_sha} with no tracked change, MANIFEST sha256 "
+            f"{second['manifest_sha256']} (origin: upstream, sha: {base_sha}), SHA256SUMS sha256 {second['sums_sha256']}, "
+            f"no promotion marker, NAMESPACE={namespace} INTERNAL_REGISTRY={target_after['INTERNAL_REGISTRY']} "
+            f"IMAGE_SHA={base_sha}; all as before the promotion")
+
+
 # --- command line ------------------------------------------------------------------------------------
 
 
@@ -646,6 +857,30 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("unchanged")
     p.add_argument("--before", required=True)
     p.add_argument("--after", required=True)
+    p = sub.add_parser("agent-pods")
+    p.add_argument("--workloads", required=True)
+    p.add_argument("--pods-out", required=True, type=Path)
+    p = sub.add_parser("pod-images")
+    p.add_argument("--stage", required=True)
+    p.add_argument("--namespace", required=True)
+    p.add_argument("--workloads", required=True)
+    p.add_argument("--manifest", required=True, type=Path)
+    p.add_argument("--archive", required=True, type=Path)
+    p.add_argument("--other-archive", type=Path, default=None)
+    p.add_argument("--same-as", default=None)
+    p.add_argument("--same-as-label", default="")
+    p.add_argument("--out", required=True, type=Path)
+    p = sub.add_parser("smoke-check")
+    p.add_argument("--log", required=True)
+    p.add_argument("--namespace", required=True)
+    p = sub.add_parser("installed-facts")
+    p.add_argument("--before", required=True)
+    p.add_argument("--after", required=True)
+    p.add_argument("--settings-before", required=True, type=Path)
+    p.add_argument("--settings-after", required=True, type=Path)
+    p.add_argument("--manifest", required=True, type=Path)
+    p.add_argument("--base-sha", required=True)
+    p.add_argument("--namespace", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "marker-apply":
@@ -700,6 +935,30 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "unchanged":
             count = unchanged(json.loads(_read(args.before)), json.loads(_read(args.after)))
             print(f"installed release unchanged: {count} workloads and pods")
+        elif args.command == "agent-pods":
+            _, pods = agent_pods(json.loads(_read(args.workloads)))
+            digest = one_image_digest(pods)
+            args.pods_out.write_text("".join(f"{name} {image_id}\n" for name, image_id in pods), encoding="utf-8")
+            print(digest)
+        elif args.command == "pod-images":
+            record, verdict = pod_images(
+                args.stage, args.namespace, json.loads(_read(args.workloads)), args.manifest.read_bytes(), args.archive,
+                args.other_archive, None if args.same_as is None else json.loads(_read(args.same_as)), args.same_as_label)
+            args.out.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            if record["problems"]:
+                raise CheckFailed("; ".join(record["problems"]))
+            print(verdict)
+        elif args.command == "smoke-check":
+            smoke_passed(_read(args.log), args.namespace)
+            print("smoke: /healthz ok and the search returned hits (airgap:smoke reported ACCEPTANCE CRITERIA PASSED)")
+        elif args.command == "installed-facts":
+            print(installed_facts(
+                _read(args.before), _read(args.after), settings_values(args.settings_before.read_bytes()),
+                settings_values(args.settings_after.read_bytes()), args.manifest.read_bytes(), args.base_sha,
+                args.namespace))
+    except NotSettled as exc:
+        print(f"gap rehearsal check: not settled yet: {exc}", file=sys.stderr)
+        return 3
     except CheckFailed as exc:
         print(f"gap rehearsal check failed: {exc}", file=sys.stderr)
         return 1

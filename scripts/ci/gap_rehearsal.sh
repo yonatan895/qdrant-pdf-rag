@@ -9,6 +9,11 @@
 # runner), a second namespace and the declarations. It reads no airgap.env: a workspace's settings
 # are what that workspace's own common.sh resolves.
 #
+# After the rehearsal the lane goes on as the runbook does: it promotes the same signed members
+# into the installed release's namespace, rolls back to the base release from that release's own
+# workspace, and deploys the gap release again. A rollback that does not restore the base fails
+# the lane.
+#
 # Needs SNEAKERNET_TRUSTED_PUB (the installed release's anchor). Evidence (verdict lines, ids,
 # digests, counts) goes to <state-dir>/evidence; each fact the run observed is also printed as a
 # "gap rehearsal proved:" line and, in CI, added to the job summary. The signing key and its passphrase stay in
@@ -25,18 +30,28 @@ LOCK_FILE=requirements.lock.txt
 # The fork's ledger wants an issue reference per patch; the throwaway fork has one issue.
 FORK_ISSUE='GL#1'
 INSTALLED_EGRESS_POLICY="${GAP_REHEARSAL_INSTALLED_EGRESS_POLICY:-rehearsal-default-deny-egress}"
+# After a rollout the pods it replaced are listed until they have stopped: how often and how long
+# the lane lists again before it judges the pods (the agent's termination grace is 30 s).
+SETTLE_ATTEMPTS=60
+SETTLE_INTERVAL=2
 
 usage() {
     cat >&2 <<'EOF'
 gap_rehearsal.sh prepare <installed-workspace> <base-bundle.tar> <state-dir>
     No cluster or registry access. Forks the installed release's repository, tags a merge whose
     only change is the agent's OpenAPI version, then: classify, pack, sign, assemble, verify,
-    bootstrap into <state-dir>/gapbox/qdrant-pdf-rag. Controls: a tag that changes a lock is
-    refused by classify; a re-signed bundle with a changed replaced layer is refused by verify.
+    bootstrap into <state-dir>/gapbox/qdrant-pdf-rag (the rehearsal workspace) and again into
+    <state-dir>/gapbox/qdrant-pdf-rag-promoted (the promotion workspace). Controls: a tag that
+    changes a lock is refused by classify; a re-signed bundle with a changed replaced layer is
+    refused by verify.
 gap_rehearsal.sh rehearse <installed-workspace> <state-dir> <rehearsal-namespace>
     Control: an undeclared airgap:load from the gap workspace is refused. Then rehearse-check,
     the declared airgap:load and airgap:deploy, and the marked version read from the agent
-    running in the rehearsal namespace while the installed release is unchanged.
+    running in the rehearsal namespace while the installed release is unchanged. Then, in the
+    installed release's namespace: the promotion of the same release from its own workspace,
+    the rollback (airgap:deploy from the installed workspace) with the base images, the base
+    version, airgap:smoke and the installed release's facts proved, and the gap release
+    deployed again.
 gap_rehearsal.sh differential <state-dir> <build-inputs-dir> <python>
     Connected build host step: builds both app images from the tagged commit with the ordinary
     artifacts:image task and compares each with the bundle's layer-replaced archive.
@@ -274,7 +289,18 @@ Gap-Release: $FORK_ISSUE" HEAD
         { cat "$EVIDENCE/bootstrap.log" >&2; die "bootstrap refused the rehearsal bundle"; }
     WORKSPACE="$STATE/gapbox/qdrant-pdf-rag"
     [ "$(git -C "$WORKSPACE" rev-parse HEAD)" = "$FORK_SHA" ] || die "the gap workspace is not at the tagged commit"
-    # bootstrap copied every member into the workspace's dist/; the unpacked copies are spent.
+
+    step "bootstrap the same signed members into a fresh workspace for the promotion (both anchors)"
+    (
+        cd "$STATE/gapbox"
+        SNEAKERNET_GAP_TRUSTED_PUB="$GAP_PUB" AIRGAP_WORKSPACE=qdrant-pdf-rag-promoted sh bootstrap.sh
+    ) > "$EVIDENCE/bootstrap-promoted.log" 2>&1 ||
+        { cat "$EVIDENCE/bootstrap-promoted.log" >&2; die "bootstrap refused the rehearsal bundle for the promotion workspace"; }
+    PROMOTED="$STATE/gapbox/qdrant-pdf-rag-promoted"
+    [ "$(git -C "$PROMOTED" rev-parse HEAD)" = "$FORK_SHA" ] || die "the promotion workspace is not at the tagged commit"
+    [ "$(sha256sum "$PROMOTED/dist/SHA256SUMS" | awk '{print $1}')" = "$IDENTITY" ] ||
+        die "the promotion workspace does not hold the rehearsed release identity"
+    # bootstrap copied every member into each workspace's dist/; the unpacked copies are spent.
     for member in "$STATE/gapbox"/*; do
         [ -d "$member" ] || rm -f "$member"
     done
@@ -292,12 +318,111 @@ Gap-Release: $FORK_ISSUE" HEAD
     step "prepared: commit $FORK_SHA, release identity $IDENTITY, marked version $MARKER_VERSION"
 }
 
-# served_version <namespace> <out file>: the agent's own /openapi.json, read inside its pod.
+# served_version <namespace> <out file> [pod/<name>]: the agent's own /openapi.json, read inside
+# its pod (one pod of the Deployment unless a pod is named).
 served_version() {
-    "$KUBECTL" -n "$1" exec deploy/rag-agent -c agent -- python3 -c '
+    "$KUBECTL" -n "$1" exec "${3:-deploy/rag-agent}" -c agent -- python3 -c '
 import sys, urllib.request
 sys.stdout.write(urllib.request.urlopen("http://127.0.0.1:8080/openapi.json", timeout=30).read().decode())
 ' > "$2" < /dev/null
+}
+
+# registry_manifest <workspace> <digest> <out file>: the manifest the registry holds under that
+# digest in the workspace's agent repository, fetched as that workspace's own stages reach the
+# registry (its image_identity.sh names the repository and the access options). Whoever reads
+# the file checks its bytes against the digest.
+registry_manifest() {
+    sh -c '. "$1"
+. "$2"
+_gr_ref=$(image_role_ref agent)
+skopeo inspect --raw $(inspect_args) "docker://${_gr_ref%:*}@$3"' "$1/scripts/airgap/gap-rehearsal" \
+        "$1/scripts/airgap/common.sh" "$1/scripts/airgap/image_identity.sh" "$2" > "$3" < /dev/null ||
+        die "the registry manifest $2 could not be read the way $1 reaches its registry"
+}
+
+# agent_images <stage> <namespace> <workspace> <commit> [pod-images options]: the running agent
+# image is the workspace's own agent archive. Every pod of the namespace's rag-agent Deployment,
+# listed once no pod of an earlier rollout is left, is ready and runs one image id; the registry
+# manifest under that id is fetched; its config is the config of <workspace>/dist/app-agent-<commit>.tar
+# as this lane's own reader finds it. The ids and digests compared are retained as
+# images-<stage>.json and the verdict as images-<stage>.txt; the pods judged are in
+# <state-dir>/agent-pods-<stage>.txt.
+agent_images() {
+    _ai_stage=$1
+    _ai_namespace=$2
+    _ai_workspace=$3
+    _ai_commit=$4
+    shift 4
+    _ai_listing="$STATE/workloads-$_ai_stage.json"
+    _ai_listed=0
+    while :; do
+        "$KUBECTL" -n "$_ai_namespace" get deployments,statefulsets,pods -o json > "$_ai_listing" < /dev/null
+        _ai_rc=0
+        _ai_digest=$(check agent-pods --workloads "$_ai_listing" --pods-out "$STATE/agent-pods-$_ai_stage.txt") ||
+            _ai_rc=$?
+        [ "$_ai_rc" -eq 3 ] || break
+        _ai_listed=$((_ai_listed + 1))
+        [ "$_ai_listed" -lt "$SETTLE_ATTEMPTS" ] ||
+            die "$_ai_namespace still lists agent pods of an earlier rollout after $_ai_listed listings"
+        sleep "$SETTLE_INTERVAL"
+    done
+    [ "$_ai_rc" -eq 0 ] || die "the agent pods of $_ai_namespace are not the ready pods of one rollout"
+    registry_manifest "$_ai_workspace" "$_ai_digest" "$STATE/registry-manifest-$_ai_stage.json"
+    check pod-images --stage "$_ai_stage" --namespace "$_ai_namespace" --workloads "$_ai_listing" \
+        --manifest "$STATE/registry-manifest-$_ai_stage.json" \
+        --archive "$_ai_workspace/dist/app-agent-$_ai_commit.tar" "$@" \
+        --out "$EVIDENCE/images-$_ai_stage.json" > "$EVIDENCE/images-$_ai_stage.txt"
+}
+
+# agent_versions <stage> <namespace> <expected version>: the agent's own /openapi.json read inside
+# every pod agent_images judged for that stage, by pod name (a Deployment reference may pick a
+# pod that is leaving). The verdict is retained as marker-<stage>.txt.
+agent_versions() {
+    _av_read=0
+    while read -r _av_pod _; do
+        served_version "$2" "$STATE/openapi-$1.json" "pod/$_av_pod"
+        check marker-check --openapi "$STATE/openapi-$1.json" --expect "$3" > "$STATE/marker-$1.txt"
+        _av_read=$((_av_read + 1))
+    done < "$STATE/agent-pods-$1.txt"
+    [ "$_av_read" -ge 1 ] || die "no agent pod of $2 was read"
+    printf 'read inside each of its %s running agent pods: %s\n' "$_av_read" "$(cat "$STATE/marker-$1.txt")" \
+        > "$EVIDENCE/marker-$1.txt"
+}
+
+# installed_facts <name>: what the release guards and the stages read of the installed release,
+# as its own tooling resolves it: its settings (<state-dir>/settings-installed-<name>) and its
+# commit, tracked changes, signed members and promotion marker (<state-dir>/installed-facts-<name>.txt).
+installed_facts() {
+    settings "$INSTALLED" "$STATE/settings-installed-$1"
+    _if_head=$(git -C "$INSTALLED" rev-parse --verify 'HEAD^{commit}')
+    _if_changes=$(git -C "$INSTALLED" status --porcelain --untracked-files=no | wc -l | tr -d ' ')
+    _if_manifest=$(sha256sum "$INSTALLED/dist/MANIFEST.txt" | awk '{print $1}')
+    _if_sums=$(sha256sum "$INSTALLED/dist/SHA256SUMS" | awk '{print $1}')
+    _if_marker=absent
+    if [ -e "$INSTALLED/dist/gap-promotion.txt" ] || [ -L "$INSTALLED/dist/gap-promotion.txt" ]; then
+        _if_marker=present
+    fi
+    {
+        echo "head=$_if_head"
+        echo "tracked_changes=$_if_changes"
+        echo "manifest_sha256=$_if_manifest"
+        echo "sums_sha256=$_if_sums"
+        echo "promotion_marker=$_if_marker"
+    } > "$STATE/installed-facts-$1.txt"
+}
+
+# stage <workspace> <release identity or ''> <task>...: that workspace's own stages, in a process
+# that declares no rehearsal, and a promotion only when a release identity is given.
+stage() {
+    (
+        unset GAP_REHEARSAL_INSTALLED_WORKSPACE GAP_REHEARSAL_KUBE_CONTEXT GAP_PROMOTE_IDENTITY
+        [ -z "$2" ] || export GAP_PROMOTE_IDENTITY="$2"
+        cd "$1"
+        shift 2
+        for _st_task in "$@"; do
+            sh scripts/tools/run-task.sh "$_st_task"
+        done
+    )
 }
 
 # A rehearsal that stops: the rehearsal namespace's state goes to the step log, as the job's own
@@ -320,9 +445,14 @@ cmd_rehearse() {
     GAP_PUB="$STATE/anchors/gap.pub"
     WORKSPACE="$STATE/gapbox/qdrant-pdf-rag"
     [ -n "${SNEAKERNET_TRUSTED_PUB:-}" ] || die "SNEAKERNET_TRUSTED_PUB (the installed release's anchor) is not set"
+    BASE_SHA=$(state_get BASE_SHA)
     FORK_SHA=$(state_get FORK_SHA)
+    IDENTITY=$(state_get IDENTITY)
     MARKER_BASE=$(state_get MARKER_BASE)
     MARKER_VERSION=$(state_get MARKER_VERSION)
+    [ "$MARKER_BASE" != "$MARKER_VERSION" ] || die "the marked version is the base version"
+    PROMOTED="$STATE/gapbox/qdrant-pdf-rag-promoted"
+    BASE_AGENT="$INSTALLED/dist/app-agent-$BASE_SHA.tar"
     case "$REHEARSAL_NS" in
         '' | *[!a-z0-9-]* | -* | *-) die "the rehearsal namespace is not a namespace name" ;;
     esac
@@ -432,6 +562,68 @@ cmd_rehearse() {
         > "$EVIDENCE/installed-unchanged.txt"
     line=$(cat "$EVIDENCE/installed-unchanged.txt")
     proved "installed namespace $INSTALLED_NS: $line"
+
+    step "the rehearsal pods run the gap bundle's layer-replaced agent archive (ids and digests retained)"
+    agent_images rehearsal "$REHEARSAL_NS" "$WORKSPACE" "$FORK_SHA" --other-archive "$BASE_AGENT"
+
+    step "the promotion workspace's own airgap.env: the installed release's file, then its own commit"
+    {
+        cat "$INSTALLED/airgap.env"
+        echo
+        echo "# gap rehearsal: this workspace's own commit (the last assignment wins)"
+        echo "IMAGE_SHA=$FORK_SHA"
+    } > "$PROMOTED/airgap.env"
+    settings "$PROMOTED" "$STATE/settings-promoted"
+    { [ "$(check setting --settings "$STATE/settings-promoted" --key NAMESPACE)" = "$INSTALLED_NS" ] &&
+        [ "$(check setting --settings "$STATE/settings-promoted" --key INTERNAL_REGISTRY)" = "$REGISTRY" ] &&
+        [ "$(check setting --settings "$STATE/settings-promoted" --key IMAGE_SHA)" = "$FORK_SHA" ]; } ||
+        die "the promotion workspace does not resolve to the installed release's target and its own commit"
+    installed_facts before
+
+    step "promotion (runbook step 8): the same signed members from a fresh workspace into $INSTALLED_NS, declared with the release identity"
+    stage "$PROMOTED" "$IDENTITY" airgap:load airgap:deploy
+    proved "promotion: airgap:load and airgap:deploy of $FORK_SHA into $INSTALLED_NS, declared with the release identity $IDENTITY, succeeded"
+    agent_images promotion "$INSTALLED_NS" "$PROMOTED" "$FORK_SHA" --other-archive "$BASE_AGENT"
+    line=$(cat "$EVIDENCE/images-promotion.txt")
+    proved "installed namespace $INSTALLED_NS after the promotion: $line"
+    agent_versions promotion "$INSTALLED_NS" "$MARKER_VERSION"
+    line=$(cat "$EVIDENCE/marker-promotion.txt")
+    proved "installed namespace $INSTALLED_NS after the promotion, $line"
+
+    step "rollback (runbook step 9): airgap:deploy from the base release's own workspace and airgap.env into the same namespace"
+    stage "$INSTALLED" '' airgap:deploy
+    proved "rollback: airgap:deploy of $BASE_SHA from the base release's own workspace into $INSTALLED_NS succeeded"
+    agent_images rollback "$INSTALLED_NS" "$INSTALLED" "$BASE_SHA" --other-archive "$PROMOTED/dist/app-agent-$FORK_SHA.tar" \
+        --same-as "$STATE/installed-before.json" --same-as-label "the base release ran before the rehearsal"
+    line=$(cat "$EVIDENCE/images-rollback.txt")
+    proved "installed namespace $INSTALLED_NS after the rollback: $line"
+    agent_versions rollback "$INSTALLED_NS" "$MARKER_BASE"
+    line=$(cat "$EVIDENCE/marker-rollback.txt")
+    proved "installed namespace $INSTALLED_NS after the rollback, $line"
+    stage "$INSTALLED" '' airgap:smoke > "$STATE/smoke-rollback.log" 2>&1 ||
+        { cat "$STATE/smoke-rollback.log" >&2; die "airgap:smoke from the base release's workspace failed after the rollback"; }
+    cat "$STATE/smoke-rollback.log"
+    check smoke-check --log "$STATE/smoke-rollback.log" --namespace "$INSTALLED_NS" > "$EVIDENCE/smoke-rollback.txt"
+    line=$(cat "$EVIDENCE/smoke-rollback.txt")
+    proved "installed namespace $INSTALLED_NS after the rollback: $line"
+    installed_facts after
+    check installed-facts --before "$STATE/installed-facts-before.txt" --after "$STATE/installed-facts-after.txt" \
+        --settings-before "$STATE/settings-installed-before" --settings-after "$STATE/settings-installed-after" \
+        --manifest "$INSTALLED/dist/MANIFEST.txt" --base-sha "$BASE_SHA" --namespace "$INSTALLED_NS" \
+        > "$EVIDENCE/installed-facts.txt"
+    line=$(cat "$EVIDENCE/installed-facts.txt")
+    proved "installed workspace after the rollback: $line"
+
+    step "the next ordinary operation: airgap:deploy of the gap release again, from its promoted workspace, with no declaration"
+    stage "$PROMOTED" '' airgap:deploy
+    proved "redeploy after the rollback: airgap:deploy of $FORK_SHA from the promoted workspace into $INSTALLED_NS, with no declaration, succeeded"
+    agent_images redeploy "$INSTALLED_NS" "$PROMOTED" "$FORK_SHA" --other-archive "$BASE_AGENT" \
+        --same-as "$STATE/workloads-promotion.json" --same-as-label "the promotion's pods ran"
+    line=$(cat "$EVIDENCE/images-redeploy.txt")
+    proved "installed namespace $INSTALLED_NS after the redeploy: $line"
+    agent_versions redeploy "$INSTALLED_NS" "$MARKER_VERSION"
+    line=$(cat "$EVIDENCE/marker-redeploy.txt")
+    proved "installed namespace $INSTALLED_NS after the redeploy, $line"
     trap - EXIT
     rm -rf "${STATE:?}/private"
 }
