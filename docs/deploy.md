@@ -4032,6 +4032,11 @@ by default; reads on need at least one.
   bare library is refused (no `NLST` listing), and an entry with a member,
   wildcard, quote or relative generation is refused at validate and render.
 
+Single-quote a list value that holds `$` in `airgap.env`, for example
+`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`: the file is sourced by `sh`,
+which would expand `$#` or `$$` into another name. Validate and deploy refuse
+a `$` outside single quotes on the two lists and the two JES prefix lists.
+
 Either way each read is one `RETR` of one named member or dataset, with the
 same size, decoding, screening, breaker and audit rules, and the same fixed
 messages and codes. Names are upper-cased, so case is not a different dataset.
@@ -4099,6 +4104,11 @@ addresses and paths are never shown):
   list), or missing `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it defaults to an
   IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
   that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
+- A `$` outside single quotes on a `ZOS_READ_DATASET_ALLOWLIST`,
+  `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES` or
+  `ZOS_READ_JES_OWNER_PREFIXES` line of the env file, reads on or off: `sh`
+  would expand it when sourcing the file, so the bridge would get another
+  name. The message names the key and asks for single quotes.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
   suppresses the answer record on observation-bearing turns instead.
 

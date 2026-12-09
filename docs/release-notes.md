@@ -716,4 +716,12 @@ exact list works as it did. Every member of a listed library, including one
 added later, is readable by every sign-in holder: list a library only after
 the premise review ([what the bridge may read](deploy.md#zos-read-deploy)).
 
+Validate and deploy now refuse a `$` outside single quotes on a
+`ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
+`ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` line of
+`airgap.env`, with reads on or off: `sh` expanded it when sourcing the file
+(`TEAM.A$#B.LIB` became `TEAM.A0B.LIB`), so the bridge got a name the
+operator never wrote. A site whose file holds such a line unquoted must
+single-quote the whole value before the next run.
+
 Nothing is removed from the extension surface.

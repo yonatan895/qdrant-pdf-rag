@@ -78,6 +78,20 @@ _scan_env_file_roles() {
     fi
     unset _rk
 }
+# Sourcing expands a "$" outside single quotes ($# becomes 0, $$ the shell's pid), and
+# z/OS names may hold "$", so a z/OS name-list line with a "$" must be one
+# single-quoted value: otherwise another name would be read. The value is never printed.
+_scan_env_file_zos_names() {
+    [ -s "$1" ] || return 0
+    for _zk in ZOS_READ_DATASET_ALLOWLIST ZOS_READ_LIBRARY_ALLOWLIST ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES; do
+        if grep -E "(^|[;&|({[:space:]])${_zk}\+?=" "$1" | grep -Ev "^[[:space:]]*#" |
+            grep -F '$' |
+            grep -Evq "^[[:space:]]*(export[[:space:]]+)?${_zk}='[^']*'[[:space:]]*(#.*)?\$"; then
+            die "${_zk} in $1 has a \"\$\" outside single quotes; sh expands it when sourcing the file (A\$#B would become A0B). Single-quote the whole value, for example ${_zk}='A\$#B'"
+        fi
+    done
+    unset _zk
+}
 _check_sourced_keys() {
     for _k in $_GATEWAY_KEY_VARS; do
         eval "_now=\${$_k:-}; _was=\${_pre_val_${_k}}"
@@ -96,6 +110,7 @@ if [ -n "${AIRGAP_ENV:-}" ]; then
         _AIRGAP_ENV_FILE="$AIRGAP_ENV"
         _scan_env_file_keys "$AIRGAP_ENV"
         _scan_env_file_roles "$AIRGAP_ENV"
+        _scan_env_file_zos_names "$AIRGAP_ENV"
         # shellcheck disable=SC1091
         . "$AIRGAP_ENV"
         _check_sourced_keys "$AIRGAP_ENV"
@@ -106,6 +121,7 @@ elif [ -f airgap.env ]; then
     _AIRGAP_ENV_FILE="airgap.env"
     _scan_env_file_keys airgap.env
     _scan_env_file_roles airgap.env
+    _scan_env_file_zos_names airgap.env
     # shellcheck disable=SC1091
     . ./airgap.env
     _check_sourced_keys airgap.env

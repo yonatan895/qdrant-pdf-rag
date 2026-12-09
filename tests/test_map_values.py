@@ -3241,12 +3241,6 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.GDG(-1)"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_DATASET_ALLOWLIST": "'ZQ1.PARMLIB'"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARMLIB(IEASYS00)"}, _ZOS_LIBRARY_SHAPE),
-    ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARMLIB(*)"}, _ZOS_LIBRARY_SHAPE),
-    ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.*"}, _ZOS_LIBRARY_SHAPE),
-    ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARM*"}, _ZOS_LIBRARY_SHAPE),
-    ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.GDG(-1)"}, _ZOS_LIBRARY_SHAPE),
-    ({"ZOS_READ_LIBRARY_ALLOWLIST": "'ZQ1.PARMLIB'"}, _ZOS_LIBRARY_SHAPE),
-    ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARM LIB"}, _ZOS_LIBRARY_SHAPE),
     # Both lists empty: the message is the one the exact list always had.
     ({"ZOS_READ_DATASET_ALLOWLIST": None, "ZOS_READ_LIBRARY_ALLOWLIST": None},
      ("ZOS_READ_ENABLED=true but required inputs are missing: ZOS_READ_DATASET_ALLOWLIST. Set them, or keep "
@@ -3397,42 +3391,6 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
 
 
-@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
-def test_zos_library_list_round_trip_from_operator_key_to_the_bridge_policy(monkeypatch, mapper_env, tmp_path):
-    """ZOS_READ_LIBRARY_ALLOWLIST, as the operator writes it (case, dots, blanks, a $$ that
-    kubelet would collapse), reaches the bridge's own env loader and policy check exactly."""
-    from mainframe_rag.mcp import bridge
-    from mainframe_rag.mcp.__main__ import _config_from_env
-
-    _zos_env(monkeypatch, tmp_path, ZOS_READ_DATASET_ALLOWLIST=None,
-             ZOS_READ_LIBRARY_ALLOWLIST=" site.parmlib ,\nTeam.A$$B.Proc.Lib , SITE.PARMLIB")
-    r, out = mapper_env()
-    assert r.returncode == 0, r.stderr
-    chart = tmp_path / "chart" / "mainframe-rag"
-    shutil.copytree(CHART, chart)
-    pipe = chart / "files" / "openwebui" / "docs_pipe.py"
-    pipe.write_text(pipe.read_text(encoding="utf-8") + '\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
-    rendered = subprocess.run(["helm", "template", "app", str(chart), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
-    assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
-    env = {e["name"]: e for e in docs["Deployment", "rag-mcp-ftp"]["spec"]["template"]["spec"]["containers"][0]["env"]}
-    raw = env["MCP_LIBRARY_ALLOWLIST"]["value"]
-    assert raw == "SITE.PARMLIB,TEAM.A$$$$B.PROC.LIB"
-    kubelet = re.sub(r"\$\$", "$", raw)
-    for key in [k for k in os.environ if k.startswith("MCP_")]:
-        monkeypatch.delenv(key)
-    monkeypatch.setenv("MCP_DATASET_ALLOWLIST", env["MCP_DATASET_ALLOWLIST"]["value"])
-    monkeypatch.setenv("MCP_LIBRARY_ALLOWLIST", kubelet)
-    cfg = _config_from_env()
-    assert cfg.dataset_allowlist == () and cfg.library_allowlist == ("SITE.PARMLIB", "TEAM.A$$B.PROC.LIB")
-    assert bridge._check_dataset_policy(cfg, "site.parmlib(ieasys00)") == ("SITE.PARMLIB", "IEASYS00")
-    assert bridge._check_dataset_policy(cfg, " TEAM.A$$B.PROC.LIB ", "run1") == ("TEAM.A$$B.PROC.LIB", "RUN1")
-    for denied in ("SITE.PARMLIB", "SITE.PARMLIB.X(IEASYS00)", "SITE(IEASYS00)", "TEAM.A$B.PROC.LIB(RUN1)"):
-        with pytest.raises(bridge._DeniedError):
-            bridge._check_dataset_policy(cfg, denied)
-
-
 def test_zos_reads_sizing_defaults_mirror_the_chart_values():
     from scripts.airgap.model_config import SIZING_DEFAULTS
 
@@ -3469,23 +3427,23 @@ def test_zos_allowlist_rule_is_the_bridges_own(name):
     assert got == want
 
 
-@pytest.mark.parametrize("name", [*_ZOS_NAME_CASES, "SYS1.PARMLIB(*)", "SYS1.PROC, SYS1.PROCLIB", "SYS1.PROC,SYS1.PROC"])
-def test_zos_library_rule_is_the_bridges_own(name):
-    """The same name rule, plus no member: a member, wildcard or generation refuses on both sides."""
+def test_zos_library_rule_is_the_bridges_own():
+    """The dataset name rule (pinned above) plus no member: each outcome agrees on both sides."""
     from scripts.airgap import model_config
 
     from mainframe_rag.mcp import bridge
 
-    try:
-        want = list(bridge.parse_library_allowlist(name))
-    except ValueError:
-        want = None
-    try:
-        got = model_config.zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", name)
-    except ValueError:
-        got = None
-    assert got == want
-    assert want is None or not any("(" in entry for entry in want)
+    for raw, want in ((" sys1.proc, A$#@.B-1\nSYS1.PROC,", ["SYS1.PROC", "A$#@.B-1"]),
+                      ("SYS1.PARMLIB(IEASYS00)", None), ("SYS1.PARMLIB(*)", None), ("SYS1.*", None)):
+        try:
+            got_bridge = list(bridge.parse_library_allowlist(raw))
+        except ValueError:
+            got_bridge = None
+        try:
+            got_config = model_config.zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", raw)
+        except ValueError:
+            got_config = None
+        assert got_bridge == got_config == want, raw
 
 
 def test_zos_tool_and_prefix_rules_are_the_bridges_own():

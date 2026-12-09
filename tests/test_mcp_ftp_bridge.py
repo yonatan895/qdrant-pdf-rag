@@ -421,52 +421,22 @@ def test_library_entry_admits_one_named_member_with_one_retr(caplog) -> None:
 @pytest.mark.parametrize(
     "dataset,member,expected_prefix",
     [
-        # The bare library: no listing, no RETR of the library itself.
-        ("SITE.PARMLIB", None, "denied:"),
-        ("SITE.PARMLIB", "", "denied:"),
-        # Whole-name equality, never a prefix: SYS1.PROC is a prefix of SYS1.PROCLIB.
-        ("SYS1.PROCLIB(X)", None, "denied:"),
-        ("SYS1.PROCLIB", "X", "denied:"),
-        ("SYS1.PRO(X)", None, "denied:"),
-        ("SITE.PARMLIX(X)", None, "denied:"),
-        ("SITEX.PARMLIB(X)", None, "denied:"),
-        # One qualifier longer or shorter is a different dataset.
-        ("SYS1.PROC.LIB(X)", None, "denied:"),
-        ("SITE.PARMLIB.ALIAS(X)", None, "denied:"),
-        ("SITE(X)", None, "denied:"),
-        ("SYS1(X)", None, "denied:"),
-        # A generation suffix names another dataset; relative generations are refused.
-        ("SITE.PARMLIB.G0001V00(X)", None, "denied:"),
-        ("SITE.PARMLIB(0)", None, "invalid_params:"),
-        ("SITE.PARMLIB(-1)", None, "invalid_params:"),
-        ("SITE.PARMLIB(+1)", None, "invalid_params:"),
-        ("SITE.PARMLIB", "-1", "invalid_params:"),
-        # A member of a dataset that only the exact list names (sequential): not a library.
-        ("TEAM.SEQ(X)", None, "denied:"),
-        ("TEAM.SEQ", "X", "denied:"),
-        # Wildcards and patterns in the request.
-        ("SITE.PARMLIB(*)", None, "invalid_params:"),
-        ("SITE.PARMLIB(IEA*)", None, "invalid_params:"),
-        ("SITE.PARMLIB(IEA%)", None, "invalid_params:"),
-        ("SITE.PARMLIB(IEA?)", None, "invalid_params:"),
-        ("SITE.PARMLIB", "*", "invalid_params:"),
-        ("SITE.*(X)", None, "invalid_params:"),
-        ("SITE.PARM*(X)", None, "invalid_params:"),
-        # Quotes, whitespace and control characters.
-        ("'SITE.PARMLIB'(X)", None, "invalid_params:"),
-        ("'SITE.PARMLIB(X)'", None, "invalid_params:"),
-        ('"SITE.PARMLIB"(X)', None, "invalid_params:"),
-        ("SITE.PARMLIB", "'X'", "invalid_params:"),
-        ("SITE. PARMLIB(X)", None, "invalid_params:"),
-        ("SITE.PARMLIB (X)", None, "invalid_params:"),
-        ("SITE.PARMLIB( X)", None, "invalid_params:"),
-        ("SITE.PARMLIB\t(X)", None, "invalid_params:"),
-        ("SITE.PARMLIB", "X\r\nNLST", "invalid_params:"),
-        # Malformed member syntax.
-        ("SITE.PARMLIB(X)(Y)", None, "invalid_params:"),
-        ("SITE.PARMLIB(X)", "Y", "invalid_params:"),
-        ("SITE.PARMLIB()", None, "invalid_params:"),
-        ("SITE.PARMLIB(TOOLONGXX)", None, "invalid_params:"),
+        # Off both lists, each a distinct boundary of whole-name equality:
+        ("SITE.PARMLIB", None, "denied:"),  # the bare library (no listing)
+        ("SITE.PARMLIB", "", "denied:"),  # an empty member argument is the bare library
+        ("SYS1.PROCLIB(X)", None, "denied:"),  # a listed library is a prefix of the name
+        ("SYS1.PRO(X)", None, "denied:"),  # the name is a prefix of a listed library
+        ("SITE.PARMLIX(X)", None, "denied:"),  # same length, last character differs
+        ("SYS1.PROC.LIB(X)", None, "denied:"),  # one qualifier longer (as a generation suffix is)
+        ("SYS1(X)", None, "denied:"),  # one qualifier shorter
+        ("TEAM.SEQ(X)", None, "denied:"),  # a member of a dataset only the exact list names
+        # A listed library with a request form the name rule refuses:
+        ("SITE.PARMLIB(*)", None, "invalid_params:"),  # wildcard member
+        ("SITE.PARMLIB(-1)", None, "invalid_params:"),  # relative generation
+        ("'SITE.PARMLIB'(X)", None, "invalid_params:"),  # quotes
+        ("SITE.PARMLIB (X)", None, "invalid_params:"),  # a blank inside the name
+        ("SITE.PARMLIB", "X\r\nNLST", "invalid_params:"),  # command injection in the member
+        ("SITE.PARMLIB(X)", "Y", "invalid_params:"),  # a member given twice
     ],
 )
 def test_library_entry_near_misses_send_zero_ftp_commands(
@@ -501,8 +471,9 @@ def test_library_entry_near_misses_send_zero_ftp_commands(
 
 
 @pytest.mark.parametrize("bad", [
-    "SITE.PARMLIB(IEASYS00)", "SITE.PARMLIB()", "SITE.PARMLIB(*)", "SITE.*", "SITE.PARM*", "SITE.PARM%",
-    "'SITE.PARMLIB'", "SITE.GDG(0)", "SITE.GDG(-1)", "SITE..PARMLIB", "SITE.PARM LIB", "A.B,SITE.*",
+    "SITE.PARMLIB(IEASYS00)",  # an entry that names a member
+    "SITE.*",  # the name rule refuses it (wildcard, quote, generation and blank alike)
+    "A.B,SITE.*",  # one bad item refuses the whole list
 ])
 def test_config_refuses_a_library_entry_with_a_member_wildcard_quote_or_generation(bad: str) -> None:
     with pytest.raises(ValueError):

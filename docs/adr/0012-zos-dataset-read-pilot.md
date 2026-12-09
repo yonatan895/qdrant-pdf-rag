@@ -121,8 +121,8 @@
    their own ID. So the pilot returns nothing a caller could not read directly,
    which is ADR-0011 D1's rule. Guards:
    - (a) **Premise review:** the premise is re-checked, and recorded at the
-     site, whenever the sign-in groups, the dataset or JES prefix allowlists,
-     or team membership change (a departing person is also demoted or deleted
+     site, whenever the sign-in groups, the dataset allowlist or library list
+     (D2), the JES prefix allowlists, or team membership change (a departing person is also demoted or deleted
      in Open WebUI, see G2).
    - (b) **Role guard:** render and deploy refuse enabling reads unless every
      value in `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`
