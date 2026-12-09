@@ -3,15 +3,15 @@
 Owner of the supported way to run the main docs platform (Open WebUI over the
 agent, ADR-0007) on Kind, and of the
 suite that proves its conditions by execution. The chart (`charts/mainframe-rag`,
-Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../integrations/openwebui/docs_pipe.py)
+Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../charts/mainframe-rag/files/openwebui/docs_pipe.py)
 owns the answer path, [deploy.md](deploy.md) owns the site procedure. This file
 owns only the Kind tooling around them. Scripts: `scripts/openwebui/`.
 Design records (dated, unchanged): [kind trial](records/2026-10-24-openwebui-kind-trial.md),
 [hands-on setup](records/2026-10-24-openwebui-hands-on.md).
 
 Both entry points render the chart and the Pipe from the **working tree**, never
-from a git ref: `helm template` runs on a copy of `charts/mainframe-rag`, and
-`integrations/openwebui/docs_pipe.py` replaces the chart's copy in that render
+from a git ref: `helm template` runs on a copy of `charts/mainframe-rag`, whose
+`files/openwebui/docs_pipe.py` is the Pipe's only copy
 (its sha256 is checked against the rendered ConfigMap). The values file
 (`scripts/openwebui/values.yaml`) supplies every site input the chart needs
 (Secret name, host, OIDC provider and roles, IdP egress CIDR, Route destination

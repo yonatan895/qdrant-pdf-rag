@@ -480,3 +480,22 @@ key. The ordinary Docs read is unchanged and still needs
 turn reads no dataset, also with z/OS reads on. This rule is the build's, pending the maintainer's approval (ADR-0017 D4).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-09 The docs Pipe and the rating Action have one copy, in the chart
+
+`integrations/openwebui/docs_pipe.py` and `integrations/openwebui/rating_action.py`
+are gone; `integrations/` no longer exists. Their byte-identical copies
+`charts/mainframe-rag/files/openwebui/docs_pipe.py` and `rating_action.py` are
+now the only ones, and every reader uses them: the chart, the Open WebUI dev and
+acceptance lanes, the two-turn evaluator (it refuses with
+`FAIL: Open WebUI Pipe not loadable (charts/mainframe-rag/files/openwebui/docs_pipe.py in the evaluator checkout)`
+when the file is missing) and the tests. No byte of either file and no rendered
+object changes; the deployed Function and its sha256 are the same.
+
+**Gap maintainer.** A gap patch or merge request that edits
+`integrations/openwebui/` must move its edit to the chart path. The release
+allow-list now refuses the two chart files by name, with the reason the
+`integrations/` directory had, so a gap release still cannot change the Pipe
+or the Action ([gap release runbook](runbooks/gap-release.md)).
+
+Nothing is removed from the extension surface.

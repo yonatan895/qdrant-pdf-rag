@@ -2438,7 +2438,7 @@ def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
     """DEFAULT_MODELS names the docs Pipe's first entry as Open WebUI v0.13.4
     ids it (`<Function id>.<entry id>`), so a renamed or reordered entry cannot leave
     the default pointing at a model that does not exist."""
-    from integrations.openwebui import docs_pipe
+    from tests.helpers_openwebui import docs_pipe
 
     provision = (CHART / "files" / "openwebui" / "provision_pipe.py").read_text(encoding="utf-8")
     (pipe_id,) = re.findall(r'^PIPE_ID = "([a-z_]+)"$', provision, flags=re.MULTILINE)
@@ -2447,15 +2447,20 @@ def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
     assert default == f"{pipe_id}.{docs_pipe.Pipe().pipes()[0]['id']}"
 
 
-def test_openwebui_chart_pipe_is_byte_identical_to_the_repository_pipe():
-    """The docs Pipe source (integrations/openwebui/docs_pipe.py) and the copy
-    the chart ships (Helm reads only chart files) are both absent or equal; the
-    installer's hash check then binds the deployed Function to that source."""
-    source = CHART.parent.parent / "integrations" / "openwebui" / "docs_pipe.py"
-    copy = CHART / "files" / "openwebui" / "docs_pipe.py"
-    assert source.exists() == copy.exists()
-    if source.exists():
-        assert copy.read_bytes() == source.read_bytes()
+def test_openwebui_chart_ships_the_one_copy_of_the_pipe_and_action_the_installer_binds():
+    """The chart's docs Pipe and rating Action are the repository's only copies (tests, the
+    dev lane and the evaluator read them there), and the rendered ConfigMap carries their
+    bytes under the sha256 annotations the installer checks the mounted files against."""
+    import subprocess
+
+    tracked = subprocess.run(["git", "-C", str(CHART.parent.parent), "ls-files", "-z"],
+                             capture_output=True, check=True, timeout=60).stdout.decode().split("\0")
+    pipe = _owui(CHART, FEEDBACK_ON)["ConfigMap", "rag-openwebui-pipe"]
+    for name, annotation in (("docs_pipe.py", "docs-pipe-sha256"), ("rating_action.py", "rating-action-sha256")):
+        assert [p for p in tracked if p.rsplit("/", 1)[-1] == name] == [f"charts/mainframe-rag/files/openwebui/{name}"]
+        shipped = (CHART / "files" / "openwebui" / name).read_bytes()
+        assert pipe["data"][name].encode("utf-8") == shipped
+        assert pipe["metadata"]["annotations"][f"mainframe-rag/{annotation}"] == hashlib.sha256(shipped).hexdigest()
 
 
 @pytest.mark.parametrize("patch,needle", [

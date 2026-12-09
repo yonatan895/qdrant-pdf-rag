@@ -2434,7 +2434,7 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
 def test_tool_research_status_never_reads_source_matched_alone_with_observation_text(tools):
     """ADR-0017 D7, G7: the docs Pipe keys its live-observation status part on the single
     observation field, which a tool turn keeps naming a read whose text reached the prompt."""
-    from integrations.openwebui import docs_pipe
+    from tests.helpers_openwebui import docs_pipe
 
     tools.plan(_tool_ask(_MEMBER), '{"done": true}')
     _, final = _ask(tools, "Explain SYS1.SECRET.DATA(KEYS) to me", True, tool_research=True)

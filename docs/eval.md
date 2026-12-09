@@ -921,7 +921,7 @@ follow-up from `mainframe_rag/eval/follow_up.py` (one owner, shared with
 `eval.chat`; none names a message id, member or abend code, so
 `condense_query` never bypasses the rewrite), sent with the history the Open
 WebUI Pipe would send. The evaluator runs its own checkout's
-`integrations/openwebui/docs_pipe.py` on the recorded turn-1 frames: the kept
+`charts/mainframe-rag/files/openwebui/docs_pipe.py` on the recorded turn-1 frames: the kept
 answer is the model prose without its own citations section, followed by the
 agent's validated `**Citations:**` list (source events are not part of the
 message). The turn-2 body is the Pipe's `build_request`/`fit_request` plus

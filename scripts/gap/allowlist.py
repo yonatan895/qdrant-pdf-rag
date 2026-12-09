@@ -60,6 +60,8 @@ CHART_SUBTREE_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/charts/mainframe-rag/charts", "nested or vendored subchart enters the deployed chart without licence or provenance record"),
     ("/charts/mainframe-rag/Chart.lock", "pins vendored chart dependencies"),
     ("/charts/mainframe-rag/*/Chart.lock", "pins vendored chart dependencies"),
+    ("/charts/mainframe-rag/files/openwebui/docs_pipe.py", "Open WebUI integration inputs not shown safe for gap releases"),
+    ("/charts/mainframe-rag/files/openwebui/rating_action.py", "Open WebUI integration inputs not shown safe for gap releases"),
 )
 
 # .agents/ is allowed except what feeds a member copied from the base (the
@@ -120,7 +122,6 @@ REFUSED_TOP_LEVEL: dict[str, str] = {
     "/charts": "vendored charts outside charts/mainframe-rag/ (e.g. charts/qdrant-*.tgz) are bound in MANIFEST and SBOM",
     "/images": "Containerfiles and derived image build inputs",
     "/images.txt": "pins base, third-party and derived images copied from the base bundle",
-    "/integrations": "Open WebUI integration inputs not shown safe for gap releases",
     "/licenses": "feeds copied THIRD-PARTY-NOTICES.txt and license inventory",
     "/locks": "input of the image wheelhouse install step",
     "/observability": "not shown safe for gap releases; no gap use known",
