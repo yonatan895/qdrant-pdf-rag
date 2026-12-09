@@ -110,7 +110,7 @@ def test_merged_and_nested_tables_keep_every_cell(tmp_path: Path) -> None:
     body = table([[p(r("Step")), p(r("Action"))], [p(r("1")), inner + p(r("after"))]])
     body += f"<w:tbl><w:tblPr/><w:tr>{merged}</w:tr><w:tr><w:tc>{p(r('x'))}</w:tc><w:tc>{p(r('y'))}</w:tc></w:tr></w:tbl>"
     got = [x for x in lines_of(tmp_path, body) if x["kind"] == "tbl"]
-    assert got[0]["rows"] == [["Step", "Action"], ["1", "a ; b / c ; d after"]]
+    assert got[0]["rows"] == [["Step", "Action"], ["1", "a ; b / c ; d\nafter"]]
     assert got[0]["nested"] == 1
     assert (got[1]["rows"], got[1]["merged"]) == ([["wide"], ["x", "y"]], True)
 
@@ -614,7 +614,7 @@ def test_a_deleted_paragraph_mark_on_a_storys_last_paragraph_keeps_its_text(tmp_
     cell = table([[p(r("first cell")) + p(r("last words of the cell"), deleted_mark)]])
     doc = extracted(tmp_path, p(r("Before")) + cell + p(r("End of the story"), deleted_mark))
     assert [x["text"] if x["kind"] == "p" else x["rows"] for x in doc["lines"] if x["where"] == "body"] == [
-        "Before", [["first cell last words of the cell"]], "End of the story"]
+        "Before", [["first cell\nlast words of the cell"]], "End of the story"]
     assert doc["counts"]["census"]["balanced"]
 
 
@@ -1441,8 +1441,8 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
     assert kind in ("running_head", "running_foot")
     tag, label = ("hdr", "Header") if kind == "running_head" else ("ftr", "Footer")
     margin = XML + f"<w:{tag} {NS}>" + "".join(p(r(_xml_text(a))) for a in authors) + f"</w:{tag}>"
-    reads = [(f"{label}: " + _reader_keeps(" ".join(seg.split())), "line")
-             for a in authors for seg in re.split(r"[\t" + _LINE_ENDS_RE[1:], a) if seg.split()]
+    fields = dict.fromkeys(" ".join(seg.split()) for a in authors for seg in re.split(r"[\t" + _LINE_ENDS_RE[1:], a))
+    reads = [(f"{label}: " + _reader_keeps(x), "line") for x in fields if x]  # a repeated field: dropped, counted
     part = "header" if kind == "running_head" else "footer"
     return p(r("Tk body")), {part: margin}, {"body": "TEXT", "first": "TEXT"}, reads, "block"
 

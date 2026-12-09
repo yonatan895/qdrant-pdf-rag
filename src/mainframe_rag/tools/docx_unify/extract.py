@@ -30,7 +30,7 @@ from mainframe_rag.tools.docx_unify.numbering import (
     format_number,  # noqa: F401  (re-exported: the formats the tool prints)
 )
 
-LINES_FORMAT = "docx-unify-lines/3"
+LINES_FORMAT = "docx-unify-lines/4"
 # Input bounds. An XML part is parsed into memory (about 50 bytes of memory per byte of XML), so
 # the bound is on XML bytes and elements, not on the file: pictures are never read.
 MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -170,6 +170,21 @@ _IGNORED_RUN = {W + t for t in (
     "rPr", "lastRenderedPageBreak", "annotationRef", "footnoteRef", "endnoteRef",
     "softHyphen", "separator", "continuationSeparator", "pgNum", "dayShort", "monthShort",
     "yearShort", "dayLong", "monthLong", "yearLong")}
+# Run content Word shows as a number or a date between two texts; the file holds no text for it.
+_SHOWN_GLYPHS = {W + t for t in ("pgNum", "dayShort", "monthShort", "yearShort", "dayLong", "monthLong", "yearLong")}
+# Where the reader meets something Word shows between two texts that the lines do not carry as text
+# (a symbol, an inline picture, a note reference, an equation, a field the tool cannot place): one
+# blank when it stands between two letters or digits, so two words are never joined; nothing next
+# to a blank or punctuation. XML 1.0 forbids U+0000 in a part, so it never comes from a document.
+_SEP = "\x00"
+_SEP_RE = re.compile(r"(?<=\w)\x00+(?=\w)")
+
+
+def shown_name(name: str) -> str:
+    """A file name for a message: every character that is not printable written as an escape, so a
+    name never carries a control sequence to the terminal."""
+    return "".join(ch if ch.isprintable() else (f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}")
+                   for ch in name)
 
 
 class Refused(Exception):
@@ -265,7 +280,8 @@ _NAMED = frozenset({W + t for t in (
        V + "shape", W14 + "checkbox"}
     | _IGNORED_BLOCK | _IGNORED_RUN | NOT_TEXT | set(PICTURES) | set(_VALUE_UNITS))
 # Line ends Word can hold inside a paragraph's text besides a line break: each is read as one.
-_LINE_END_RE = re.compile("[\r" + chr(0x85) + chr(0x2028) + chr(0x2029) + "]")
+_LINE_ENDS = "\r" + chr(0x85) + chr(0x2028) + chr(0x2029)
+_LINE_END_RE = re.compile("[" + _LINE_ENDS + "]")
 
 
 class Census:
@@ -383,23 +399,24 @@ def _parse(data: bytes, where: str, budget: dict[str, int]) -> ET.Element:
 class Reader:
     def __init__(self, path: Path) -> None:
         self.name = path.name
+        self.label = shown_name(path.name)  # the name as a message prints it
         raw = path.read_bytes()
         if raw[:8] == OLE_MAGIC:
-            raise Refused(f"{self.name}: a .doc or an encrypted Word file, not a .docx package; "
+            raise Refused(f"{self.label}: a .doc or an encrypted Word file, not a .docx package; "
                           "save it as .docx (Word document) first")
         if not zipfile.is_zipfile(path):
-            raise Refused(f"{self.name}: not a .docx package")
+            raise Refused(f"{self.label}: not a .docx package")
         self.raw = raw
         self.zip = zipfile.ZipFile(path)
         if len(self.zip.infolist()) > MAX_PARTS:
-            raise Refused(f"{self.name}: more than {MAX_PARTS} parts in the package")
+            raise Refused(f"{self.label}: more than {MAX_PARTS} parts in the package")
         self.trees: dict[str, ET.Element | None] = {}
         self.budget = {"bytes": 0, "elements": 0}
         types = self._part("[Content_Types].xml")
         main = [o for o in (types.iter(CT + "Override") if types is not None else ())
                 if o.get("PartName") == "/word/document.xml"]
         if not main or main[0].get("ContentType") != MAIN_TYPE:
-            raise Refused(f"{self.name}: not a .docx package (no Word document part; a macro "
+            raise Refused(f"{self.label}: not a .docx package (no Word document part; a macro "
                           "document or a template is refused)")
         self.census = Census()
         self.dropped: Counter[str] = Counter()
@@ -431,14 +448,14 @@ class Reader:
             self.trees[name] = None
             return None
         if info.file_size > MAX_PART_BYTES:
-            raise Refused(f"{self.name}: {part_label(name)} is over the size cap ({MAX_PART_BYTES} bytes)")
+            raise Refused(f"{self.label}: {part_label(name)} is over the size cap ({MAX_PART_BYTES} bytes)")
         self.budget["bytes"] += info.file_size
         if self.budget["bytes"] > MAX_XML_BYTES:
-            raise Refused(f"{self.name}: the XML parts are over the size cap ({MAX_XML_BYTES} bytes)")
+            raise Refused(f"{self.label}: the XML parts are over the size cap ({MAX_XML_BYTES} bytes)")
         try:
-            root = _parse(self.zip.read(name), f"{self.name}: {part_label(name)}", self.budget)
+            root = _parse(self.zip.read(name), f"{self.label}: {part_label(name)}", self.budget)
         except _Bound as exc:
-            raise Refused(f"{self.name}: {part_label(name)} is nested deeper than {MAX_DEPTH} elements or the "
+            raise Refused(f"{self.label}: {part_label(name)} is nested deeper than {MAX_DEPTH} elements or the "
                           f"package holds more than {MAX_ELEMENTS} elements") from exc
         self.trees[name] = root
         return root
@@ -565,12 +582,15 @@ class Reader:
             elif tag in (W + "hyperlink", W + "smartTag", W + "customXml", W + "dir", W + "bdo"):
                 self.inline(ch, acc, boxes)
             elif tag == W + "sdt":
+                if ch.find(f"{W}sdtPr/{W}showingPlcHdr") is not None:
+                    acc.runs.append((_SEP, PLAIN, None))  # Word shows the prompt between the texts
                 self.content_control(ch, lambda c: self.inline(c, acc, boxes))
             elif tag == MC + "AlternateContent":
                 self.alternate(ch, lambda c: self.inline(c, acc, boxes))
             elif tag in (M + "oMath", M + "oMathPara"):
                 self.read["math"] += 1
                 self.census.mark(ch, "math_text")
+                acc.runs.append((_SEP, PLAIN, None))
             elif tag not in _IGNORED_INLINE:
                 self._unknown(ch)
 
@@ -611,6 +631,12 @@ class Reader:
 
         if self.hidden(rpr, acc):
             self.dropped["hidden_runs"] += 1
+            if self._instruction_owner(acc) is None and any(
+                    True for ch in r if ch.tag not in (W + "fldChar", W + "instrText", W + "delInstrText")
+                    for _ in _units(ch)):
+                for f in acc.fields:  # a hidden result is still a result: a text field shows no default
+                    if f.cls == FORM and field_kind(f.instr) == "FORMTEXT":
+                        f.result_seen = True
             for ch in r:  # a field's marks and instruction hold in hidden text too
                 if ch.tag in (W + "fldChar", W + "instrText", W + "delInstrText"):
                     self._content(ch, acc, boxes, PLAIN)
@@ -649,6 +675,9 @@ class Reader:
                     inner.accs.append(acc)
                 owner.units.append((ch, direct))
             return
+        if tag in _SHOWN_GLYPHS:
+            acc.runs.append((_SEP, fmt, None))
+            return
         if tag in _IGNORED_RUN:
             return
         fate = self._fate(acc, any(True for _ in _units(ch)))
@@ -665,19 +694,25 @@ class Reader:
         elif tag in (W + "tab", W + "ptab"):
             acc.runs.append(("\t", fmt, None))
         elif tag in (W + "br", W + "cr"):
-            if ch.get(W + "type") in (None, "textWrapping"):
-                acc.runs.append(("\n", fmt, None))
+            # every break ends the line: a text-wrapping break, a carriage return, and a page or column
+            # break (Word starts a new page or column there, so the words on either side are apart)
+            if ch.get(W + "type") in ("page", "column"):
+                self.read["page_and_column_breaks"] += 1
+            acc.runs.append(("\n", fmt, None))
         elif tag == W + "noBreakHyphen":
             acc.runs.append(("-", fmt, None))
         elif tag == W + "sym":
             self.dropped["symbol_characters"] += 1  # a font symbol, no Unicode text
+            acc.runs.append((_SEP, fmt, None))
         elif tag in (W + "drawing", W + "pict", W + "object"):
             self.graphic(ch, acc, boxes)
+            acc.runs.append((_SEP, fmt, None))
         elif tag == MC + "AlternateContent":
             self.alternate(ch, lambda c: self._run_content(c, acc, boxes, fmt))
         elif tag in (W + "footnoteReference", W + "endnoteReference"):
             kind = "footnote" if tag == W + "footnoteReference" else "endnote"
             acc.notes.append((kind, ch.get(W + "id") or ""))
+            acc.runs.append((_SEP, fmt, None))
         elif tag == W + "commentReference":
             self.read["comment_references"] += 1
         else:
@@ -791,6 +826,7 @@ class Reader:
                          and all(a is acc for a in field.accs))
             if not placeable:
                 self._mark_field_units(field, "field_shown_not_carried")
+                acc.runs.append((_SEP, fmt, None))
             elif not shown:
                 self._mark_field_units(field, "field_codes")
             else:
@@ -804,8 +840,10 @@ class Reader:
             self._form(field, acc, fmt)
         elif field.cls == COMPUTED:
             self._mark_field_units(field, "field_shown_not_carried")
+            acc.runs.append((_SEP, fmt, None))
         elif field.cls == UNKNOWN:
             self._mark_field_units(field, "unknown_field_text")
+            acc.runs.append((_SEP, fmt, None))
         else:
             self._mark_field_units(field, "field_codes")
 
@@ -922,21 +960,28 @@ class Reader:
             return ppr.find(W + tag) if ppr is not None else None
 
         sid = acc.pstyle
-        # every line end Word can hold inside a paragraph is one line break
+        # every line end Word can hold inside a paragraph is one line break; where Word shows something
+        # between two words that is not carried as text, one blank keeps them apart (counted)
         text = _LINE_END_RE.sub("\n", "".join(t for t, _, _ in acc.runs))
+        self.blanks["object_between_words_as_blank"] += len(_SEP_RE.findall(text))
+        text = _SEP_RE.sub(" ", text).replace(_SEP, "")
         if ctx.get("where") in ("header", "footer"):
             # a running head keeps its tabs (a tab separates its fields); its blanks are collapsed, as the
-            # header block writes it
+            # header block writes it (its fields are read from the pieces: _segments)
             text = re.sub(r" ?\n ?", "\n", re.sub(r"[ \xa0]+", " ", text).strip())
         else:
-            # blanks inside a line are kept as written (a JCL card keeps its columns); blanks at either
-            # end and next to a line break are dropped, and each line break is written as one blank:
-            # both counted, never silent
-            raw, text = text, re.sub(r"[ \t\xa0]*\n[ \t\xa0]*", "\n", text.strip())
-            if text != raw:
-                self.blanks["edge_blanks_dropped"] += 1
-            self.blanks["line_ends_as_blank"] += text.count("\n")
-        lit = [(t, f) for t, f, _ in acc.runs if t.strip()]
+            # each line keeps the blanks it starts with and those inside it (a JCL card keeps its columns
+            # and its indent); blanks at the end of a line, and empty lines at either end of the
+            # paragraph (a page break before a heading), are dropped: both counted, never silent
+            lines = text.split("\n")
+            kept = [re.sub(r"[ \t\xa0]+$", "", x) for x in lines]
+            self.blanks["trailing_blanks_dropped"] += sum(a != b for a, b in zip(lines, kept, strict=True))
+            first = next((i for i, x in enumerate(kept) if x), len(kept))
+            last = max((i for i, x in enumerate(kept) if x), default=-1)
+            joined = "\n".join(kept[first:last + 1])
+            self.blanks["edge_line_breaks_dropped"] += text.count("\n") - joined.count("\n")
+            text = joined
+        lit = [(t, f) for t, f, _ in acc.runs if t.replace(_SEP, "").strip()]
         sbold, ssize, scaps = (self.style_get(sid, k) for k in ("bold", "sz", "caps"))
 
         def eff(f: dict[str, Any], key: str, style_value: Any) -> Any:
@@ -1197,7 +1242,7 @@ class Reader:
         doc = self._part("word/document.xml")
         body = doc.find(W + "body") if doc is not None else None
         if body is None:
-            raise Refused(f"{self.name}: not a .docx package (no document body)")
+            raise Refused(f"{self.label}: not a .docx package (no document body)")
         for part in ("word/document.xml", self._linked("footnotes", "word/footnotes.xml"),
                       self._linked("endnotes", "word/endnotes.xml"),
                       *(t for k, t in self.links if k in ("header", "footer"))):
@@ -1217,7 +1262,7 @@ class Reader:
             self.tracked["formatting"] += sum(1 for _ in body.iter(W + tag))
         pending = sum(v for k, v in self.tracked.items() if k != "formatting")
         if pending and tracked_changes == "refuse":
-            raise Refused(f"{self.name}: pending tracked changes (settings: tracked_changes refuse); "
+            raise Refused(f"{self.label}: pending tracked changes (settings: tracked_changes refuse); "
                           "accept or reject them in Word first")
         for line in lines:
             for el in line["_els"]:
@@ -1235,7 +1280,7 @@ class Reader:
         _assign_keys(lines)
         found = secret_lines([_searchable(line) for line in lines])
         if found and not allow_secret_like:
-            places = [f"{self.name} line {n}" for n in found]
+            places = [f"{self.label} line {n}" for n in found]
             raise Refused("possible literal credentials at " + ", ".join(places[:20])
                           + (" ..." if len(places) > 20 else "")
                           + "; remove them, or review and rerun with --allow-secret-like")
@@ -1346,15 +1391,21 @@ class Reader:
                 value = " ".join((el.text or "").split()) if el is not None else ""
                 if el is not None and value != (el.text or "").strip():
                     self.blanks["property_blanks_collapsed"] += 1
+                elif el is not None and value != (el.text or ""):
+                    self.blanks["header_value_edge_blanks_dropped"] += 1
                 if value:
                     out.append(_marginal("property", value, tag.rsplit("}", 1)[-1]))
             self.dropped["author_properties"] += sum(
                 1 for tag in AUTHOR_PROPERTIES if (core.findtext(tag) or "").strip())
         custom = self._part("docProps/custom.xml")
         for prop in custom.findall(CUSTOM + "property") if custom is not None else ():
-            value = " ".join("".join(prop.itertext()).split())
-            if value != "".join(prop.itertext()).strip():
+            # a value of several parts (a vector) has its parts joined by one blank, never run together
+            raw = " ".join(t for t in prop.itertext() if t.strip())
+            value = " ".join(raw.split())
+            if value != raw.strip():
                 self.blanks["property_blanks_collapsed"] += 1
+            elif value != raw:
+                self.blanks["header_value_edge_blanks_dropped"] += 1
             if value:
                 out.append(_marginal("property", value, " ".join((prop.get("name") or "").split())))
         self.read["properties"] += len(out)
@@ -1408,8 +1459,9 @@ class Reader:
 
 def _segments(pieces: list[tuple[str, ET.Element | None]],
               blanks: Counter[str]) -> list[tuple[str, list[ET.Element]]]:
-    """A running head's fields: split at tabs and line breaks, blanks collapsed (each field whose
-    inner blanks changed counted); with the text elements each field holds."""
+    """A running head's fields: split at tabs, at every line end and at the paragraphs of a cell,
+    blanks collapsed (each field whose inner blanks changed counted, and each that lost blanks at
+    either end counted apart); with the text elements each field holds."""
     out: list[tuple[str, list[ET.Element]]] = []
     text, els = "", list[ET.Element]()
 
@@ -1417,11 +1469,13 @@ def _segments(pieces: list[tuple[str, ET.Element | None]],
         segment = " ".join(text.split())
         if segment != text.strip():
             blanks["running_head_blanks_collapsed"] += 1
+        elif segment and segment != text:
+            blanks["header_value_edge_blanks_dropped"] += 1
         if segment:
             out.append((segment, list({id(e): e for e in els}.values())))
 
     for piece, el in pieces:
-        parts = re.split(r"[\t\n]", piece)
+        parts = re.split(r"[\t\n" + _LINE_ENDS + "]", piece.replace(_SEP, " "))
         for i, part in enumerate(parts):
             if i:
                 flush()
@@ -1445,8 +1499,10 @@ def _numpr(el: ET.Element | None) -> tuple[str | None, int | None] | None:
 
 
 def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
-    """One table cell as text: its paragraphs with their list labels; a nested table's cells
-    joined with ' ; ' and its rows with ' / '. Images stay apart (render adds the markers)."""
+    """One table cell as text: its paragraphs with their list labels, one line each (a line break
+    inside a paragraph is a line too); a nested table's cells joined with ' ; ' and its rows with
+    ' / ' (the lines of a nested cell stay lines). Render decides by the table's role whether the
+    lines are written as lines or joined (and counted). Images stay apart (render adds the markers)."""
     parts: list[str] = []
     images: list[str | None] = []
     bold: list[bool] = []
@@ -1461,7 +1517,7 @@ def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
             label = (b["num_label"] + " ") if b.get("num_label") else ""
             labelled += [(len(parts), rec) for rec in b.get("_recs", ())]
             parts.append(label + b["text"])
-            pieces += [(label, None), *b["_pieces"], (" ", None)]
+            pieces += [(label, None), *b["_pieces"], ("\n", None)]
             images += b["images"]
             if b["text"]:
                 bold.append(b["bold"])
@@ -1470,9 +1526,9 @@ def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
             for r, row in enumerate(b["_cells"]):
                 for c, cell in enumerate(row):
                     pieces += [((" / " if r else "") if c == 0 else " ; ", None), *cell]
-            pieces.append((" ", None))
+            pieces.append(("\n", None))
             images += b["images"]
-    text = " ".join(x for x in parts if x).replace("\n", " ")
+    text = "\n".join(x for x in parts if x)
     starts, at = [], 0
     for x in parts:
         starts.append(at)
@@ -1482,7 +1538,7 @@ def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
         rec["at"] = starts[i]
         recs.append(rec)
     return {"text": text, "images": images, "bold": bool(bold) and all(bold), "_els": els, "_pics": pics,
-            "_pieces": [(t.replace("\n", " "), e) for t, e in pieces], "_recs": recs}
+            "_pieces": pieces, "_recs": recs}
 
 
 def _marginal(where: str, text: str, name: str | None) -> dict[str, Any]:
@@ -1498,8 +1554,14 @@ def _plain(counter: Counter[str]) -> dict[str, int]:
 
 
 def line_content(line: dict[str, Any]) -> str:
-    """What identifies a line for its key: kind, place and words, never its number or label."""
-    content = line["rows"] if line["kind"] == "tbl" else [line.get("name"), line["text"]]
+    """What identifies a line for its key: kind, place and words, never its number or label. Every
+    run of blanks and line ends reads as one blank, so a role a person set is carried across a
+    change of blanks alone (a later edit, or a change of the tool's blank rules)."""
+    def words(text: str) -> str:
+        return " ".join(text.split())
+
+    content = ([[words(c) for c in row] for row in line["rows"]] if line["kind"] == "tbl"
+               else [line.get("name"), words(line["text"])])
     return json.dumps([line["kind"], line["where"], content, line["images"]], ensure_ascii=False)
 
 
@@ -1523,15 +1585,15 @@ def extract(path: Path, *, chrome_patterns: Iterable[str] = (), tracked_changes:
             allow_secret_like: bool = False, junk_titles: Iterable[str] = ()) -> dict[str, Any]:
     """The lines.json document for one .docx. Raises Refused."""
     if path.suffix.lower() == ".doc":
-        raise Refused(f"{path.name}: a .doc file, not a .docx package; save it as .docx (Word document) first")
+        raise Refused(f"{shown_name(path.name)}: a .doc file, not a .docx package; save it as .docx (Word document) first")
     if not path.is_file() or path.is_symlink():
-        raise Refused(f"{path.name}: not a regular file")
+        raise Refused(f"{shown_name(path.name)}: not a regular file")
     if path.stat().st_size > MAX_FILE_BYTES:
-        raise Refused(f"{path.name}: over the size cap ({MAX_FILE_BYTES} bytes)")
+        raise Refused(f"{shown_name(path.name)}: over the size cap ({MAX_FILE_BYTES} bytes)")
     try:
         return Reader(path).extract(chrome_patterns, tracked_changes, allow_secret_like, junk_titles)
     except RecursionError as exc:
-        raise Refused(f"{path.name}: nested deeper than this reader follows") from exc
+        raise Refused(f"{shown_name(path.name)}: nested deeper than this reader follows") from exc
     except (zipfile.BadZipFile, KeyError, EOFError, ValueError, UnicodeDecodeError, NotImplementedError,
             OSError) as exc:
-        raise Refused(f"{path.name}: not a .docx package (a damaged or unreadable part)") from exc
+        raise Refused(f"{shown_name(path.name)}: not a .docx package (a damaged or unreadable part)") from exc

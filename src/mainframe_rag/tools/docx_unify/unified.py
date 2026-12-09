@@ -42,7 +42,6 @@ def _one_of(words: tuple[str, ...]) -> str:
     return "|".join(map(re.escape, (*words, NOT_STATED)))
 
 
-HEADER_VALUE_MAX_CHARS = 512  # ingest stores no fields for a block holding a longer value
 _FIELD_LINES = (
     re.compile(rf"Document: (?P<doc_id>\S+)   Kind: (?P<kind>{_one_of(KINDS)})   Area: (?P<area>{_VALUE})"),
     re.compile(rf"Audience: (?P<audience>{_VALUE})   Owner: (?P<owner>{_VALUE})   Status: (?P<status>{_one_of(STATUSES)})"),
@@ -80,6 +79,11 @@ _READER_REMOVED_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|["
 # line (a line break inside a paragraph, and any of these inside a run, is written as one blank).
 READER_LINE_ENDS = "\n\r" + chr(0x85) + chr(0x2028) + chr(0x2029)
 _LINE_ENDS_TO_BLANK = str.maketrans(dict.fromkeys(READER_LINE_ENDS, " "))
+# The direction marks the reader keeps (LRM, RLM, ALM): allowed in a header value and in the title.
+KEPT_MARKS = (chr(0x200E), chr(0x200F), chr(0x61C))
+# Commas a citation rewrites (retrieve/query.py _cite_part): a blank before one, or two with only blanks between.
+_COMMAS = "," + chr(0xFF0C)
+_CITE_COMMA_RE = re.compile(rf"\s[{_COMMAS}]|[{_COMMAS}]\s*[{_COMMAS}]")
 
 # The rules propose writes (structure.py), and "person" and "model", the rules the roles file asks a
 # person or a model to write: the closed list a report names. A rule that carries a Word style name
@@ -179,17 +183,20 @@ def check_doc_id(doc_id: str) -> None:
 def title_problem(title: str) -> str | None:
     """Why a citation would show the title differently, or None. Every refusal reason here is
     a superset of what the citation rules strip or rewrite (retrieve/query.py clean_cite_field
-    and _cite_part), so a title that passes is cited exactly as written."""
+    and _cite_part), so a title that passes is cited exactly as written, less the direction marks
+    the reader keeps in the stored title (KEPT_MARKS), which a citation drops: they are invisible.
+    A comma is carried: the citation keeps it unless a blank stands before it, another follows it
+    with only blanks between, or it stands at either end (_cite_part rewrites those)."""
     if not title or not any(ch.isalnum() for ch in title):
         return "has no letter or digit"
     if len(title) > TITLE_MAX_CHARS:
         return f"is longer than {TITLE_MAX_CHARS} characters"
-    if "," in title or "\uff0c" in title:
-        return "contains a comma, which separates citation fields"
+    if _CITE_COMMA_RE.search(title) or title[:1] in _COMMAS or title[-1:] in _COMMAS:
+        return "has a comma a citation rewrites (a blank before it, two in a row, or one at either end)"
     if any(ch.isspace() and ch != " " for ch in title) or "  " in title or title != title.strip():
         return "has spacing a citation collapses"
-    if any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") for ch in title):
-        return "contains control or direction-mark characters a citation drops"
+    if any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") and ch not in KEPT_MARKS for ch in title):
+        return "contains control or format characters a citation drops"
     if re.search(r"\b[Pp]{1,2}\.", title):
         return "contains a page mark (p. or pp.)"
     if DOCNO_RE.search(title) or re.search(r"[A-Z]{2,4}\d{2}-\d{4}", title):
@@ -200,8 +207,8 @@ def title_problem(title: str) -> str | None:
 
 
 def check_field(name: str, value: str) -> None:
-    if (not value or "   " in value or value != value.strip() or any(not ch.isprintable() for ch in value)
-            or len(value) > 200):
+    if (not value or "   " in value or value != value.strip()
+            or any(not ch.isprintable() and ch not in KEPT_MARKS for ch in value) or len(value) > 200):
         raise Refused(f"header field {name}: one line of printable text, no blank at either end, no run of "
                       "three spaces, at most 200 characters")
     if name == "kind" and value not in (*KINDS, NOT_STATED):
@@ -221,7 +228,8 @@ def check_field(name: str, value: str) -> None:
 def parse_roles(text: str, doc: dict[str, Any], name: str) -> dict[int, Role]:
     """Every line of the extraction gets exactly one valid role. Anything else is refused."""
     if doc.get("format") != LINES_FORMAT:
-        raise Refused("lines file: not a docx-unify lines file of this version")
+        raise Refused("lines file: not a docx-unify lines file of this version; extract the .docx again with this "
+                      "version")
     lines = {line["n"]: line for line in doc["lines"]}
     roles: dict[int, Role] = {}
     for number, raw in enumerate(text.splitlines(), 1):
@@ -310,9 +318,10 @@ def _clean(text: str) -> str:
 
 
 def _title_text(line: dict[str, Any]) -> str:
-    """The title as the title line writes it: its blanks collapsed, as the reader's title and a
-    citation show it."""
-    return " ".join(_clean(line["text"]).split())
+    """The title as the title line writes it: one line, without the characters the reader removes
+    (they are not the author's words: dropped and counted, never a reason to refuse), its blanks
+    collapsed, as the reader's title and a citation show it."""
+    return " ".join(reader_view(_clean(line["text"])).split())
 
 
 def _images(images: list[str | None]) -> str:
@@ -361,8 +370,7 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
             f"sha256 {src['sha256']}, migrated {f['migrated']}"),
            f"English title: {f['english_title']}",
            f"English summary: {f['english_summary']}"]
-    lines = doc["lines"]
-    for line in lines:
+    for line in doc["lines"]:
         if line["where"] in ("property", "header", "footer") and roles[line["n"]][0] != "TITLE":
             if line["where"] == "property" and (not line["name"] or ": " in line["name"] or line["name"].endswith(":")
                                                 or not line["name"].isprintable()):
@@ -373,6 +381,71 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
                      "footer": "Footer:"}[line["where"]]
             out.append(f"{label} {_clean(line['text'])}")
     out.append("")
+    body, _ = _body(doc, roles)
+    return "\n".join(out + body).rstrip("\n") + "\n"
+
+
+# Roles whose Markdown form is one line: a line end inside such a paragraph is written as one blank.
+ONE_LINE_ROLES = ("TITLE", "SECTION", "PROC", "PRE_LABEL", "STEP_LABEL")
+# Table roles whose rows are one line each: a cell's paragraphs and line breaks are joined by one blank.
+WRAPPED_TABLE_ROLES = ("T_STEPS", "T_DATA")
+
+
+def _lead(text: str) -> bool:
+    """A line that starts, as the reader sees it, with blanks before its first visible character."""
+    seen = reader_view(text)
+    return seen[:1].isspace() and bool(seen.strip())
+
+
+def _segments(text: str) -> list[str]:
+    """A paragraph's or a cell's lines as the extraction holds them (one at least)."""
+    return text.split("\n") if text else [""]
+
+
+def _with_images(lines: list[str], images: list[str | None]) -> list[str]:
+    """The image markers of a paragraph or cell, at the end of its last line."""
+    marks = _images(images).strip()
+    return [*lines[:-1], " ".join(x for x in (lines[-1], marks) if x)] if marks else lines
+
+
+class _Writer:
+    """The body as Markdown lines, and the changes its forms made, counted by closed reason.
+
+    The ingest reader stores a line as written, but its chunker drops the blanks a paragraph (the
+    lines between empty lines) starts with. A block whose first line starts with the author's blanks
+    is therefore written directly under the block before it when that block is lines of text (the
+    reader then keeps the indent: an in-stream JCL card typed as its own paragraph); any other line
+    whose author's blanks start a paragraph is counted (`leading_blanks_dropped`)."""
+
+    def __init__(self) -> None:
+        self.out: list[str] = []
+        self.changes: Counter[str] = Counter()
+        self.open = False  # the block written last is lines of text a block may continue
+
+    def block(self, rows: list[tuple[str, str | None]], *, attach: bool = False, open_after: bool = False) -> None:
+        """rows: (the Markdown line, the author's text when nothing visible stands before it on the
+        line, else None). An empty Markdown line inside a block is an empty line the author wrote."""
+        if not rows:
+            return
+        first = rows[0][1]
+        if attach and self.open and first is not None and _lead(first) and self.out and self.out[-1] == "":
+            self.out.pop()
+        for md, author in rows:
+            starts = not self.out or self.out[-1] == ""
+            if md and starts and author is not None and _lead(author):
+                self.changes["leading_blanks_dropped"] += 1
+            self.out.append(md)
+        self.out.append("")
+        self.open = open_after
+
+
+def _body(doc: dict[str, Any], roles: dict[int, Role]) -> tuple[list[str], Counter[str]]:
+    """The body's Markdown lines and the changes its forms made (counted, by closed reason). A
+    paragraph is written one Markdown line per line its author wrote, in every kind that can hold
+    lines; a kind that holds one line (a heading, a label, a data or steps table row) joins them
+    with one blank, counted."""
+    lines = doc["lines"]
+    w = _Writer()
     has_sections = any(roles[x["n"]][0] == "SECTION" for x in lines)
     in_section, section_level = False, None
     for line in lines:
@@ -381,36 +454,48 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
             continue
         marks = "".join(f" [^{k}]" for k in line["notes"])
         if line["kind"] == "tbl":
-            out += _table(line, role)
+            _table(line, role, w)
             if marks:
-                out += [marks.strip(), ""]
+                w.block([(marks.strip(), None)])
             continue
         label = line["num_label"]
         lab = "-" if label == "" else (label or "")
-        body = " ".join(x for x in (lab, _clean(line["text"]), _images(line["images"]).strip()) if x)
+        segs = _segments(line["text"])
+        if role in ONE_LINE_ROLES:
+            w.changes["line_ends_as_blank"] += line["text"].count("\n")
+            joined = " ".join(segs)
+            body = " ".join(x for x in (lab, joined, _images(line["images"]).strip()) if x)
+            if role in ("SECTION", "PROC"):
+                if not any(ch.isalnum() for ch in reader_view(body)):
+                    raise Refused(f"line {line['n']}: a {role} line has no letter or digit, so ingest would read it as "
+                                  "text with its marks; give it another role")
+                if role == "SECTION":
+                    head = "## "
+                    in_section, section_level = True, _level(line)
+                else:  # under the section before it, unless both are headings of the same level
+                    level = _level(line)
+                    nested = has_sections and in_section and (
+                        level is None or section_level is None or level > section_level)
+                    head = "### " if nested else "## "
+                if not lab and _lead(joined):  # the reader's heading words start at the first visible one
+                    w.changes["leading_blanks_dropped"] += 1
+                w.block([(head + _heading_escaped(body), None)])
+            else:
+                w.block([(f"#### {body}", None)])
+            continue
+        texts = _with_images([" ".join(x for x in (lab, segs[0]) if x), *segs[1:]], line["images"])
+        author = segs[0] if not lab else None
+        rest = [(_escaped(t), t) for t in texts[1:]]
         if line["where"] in ("footnote", "endnote"):
             first = line is next(x for x in lines if x.get("note") == line["note"])
-            out += [f"[^{line['note']}]: {body}" if first else _escaped(body), ""]
-        elif role in ("SECTION", "PROC"):
-            if not any(ch.isalnum() for ch in reader_view(body)):
-                raise Refused(f"line {line['n']}: a {role} line has no letter or digit, so ingest would read it as "
-                              "text with its marks; give it another role")
-            if role == "SECTION":
-                head = "## "
-                in_section, section_level = True, _level(line)
-            else:  # under the section before it, unless both are headings of the same level
-                level = _level(line)
-                nested = has_sections and in_section and (
-                    level is None or section_level is None or level > section_level)
-                head = "### " if nested else "## "
-            out += [head + _heading_escaped(body), ""]
-        elif role in ("PRE_LABEL", "STEP_LABEL"):
-            out += [f"#### {body}", ""]
-        elif role == "SUB":
-            out += ["   " + _escaped(body, "   ") + marks, ""]
+            opening = (f"[^{line['note']}]: {texts[0]}", None) if first else (_escaped(texts[0]), author)
+            w.block([opening, *rest])
         else:
-            out += [_escaped(body) + marks, ""]
-    return "\n".join(out).rstrip("\n") + "\n"
+            sub = role == "SUB"  # a sub-step's first line is indented; the indent is the form's, not text
+            rows = [(("   " + _escaped(texts[0], "   ")) if sub else _escaped(texts[0]), author), *rest]
+            rows[-1] = (rows[-1][0] + marks, rows[-1][1])
+            w.block(rows, attach=not sub, open_after=True)
+    return w.out, w.changes
 
 
 def _level(line: dict[str, Any]) -> int | None:
@@ -420,28 +505,34 @@ def _level(line: dict[str, Any]) -> int | None:
     return int(line["outline"]) + 1 if line["outline"] is not None else None
 
 
-def _cell(text: str, images: list[str | None], pipe: bool = True) -> str:
-    cell = (_clean(text) + _images(images)).strip()
-    return cell.replace("|", "\\|") if pipe else cell
-
-
-def _table(line: dict[str, Any], role: str) -> list[str]:
-    out: list[str] = []
+def _table(line: dict[str, Any], role: str, w: _Writer) -> None:
     cells = [[(c, line["cell_images"][r][i]) for i, c in enumerate(row)] for r, row in enumerate(line["rows"])]
-    if role in ("T_LAYOUT", "T_BOX"):  # unwrapped to text in reading order
+    if role not in WRAPPED_TABLE_ROLES:  # unwrapped to text in reading order: one line per line of a cell
         for row in cells:
             for text, images in row:
-                if cell := _cell(text, images, pipe=False):
-                    out += [_escaped(cell), ""]
-        return out
+                texts = _with_images(_segments(text), images)
+                if any(texts):
+                    w.block([(_escaped(t), t) for t in texts], attach=True, open_after=True)
+        return
+    rows = []
     for row in cells:
-        out.append("| " + " | ".join(_cell(t, i) for t, i in row) + " |")
-        if role == "T_STEPS":
-            out.append("")  # one row, one paragraph: the chunker never cuts inside a row
-    return [*out, ""] if out and out[-1] else out
+        written = []
+        for text, images in row:
+            w.changes["cell_lines_joined"] += text.count("\n")
+            cell = " ".join(x for x in (" ".join(_segments(text)), _images(images).strip()) if x)
+            written.append(cell.replace("|", "\\|"))
+        rows.append("| " + " | ".join(written) + " |")
+    if role == "T_STEPS":  # one row, one paragraph: the chunker never cuts inside a row
+        for row_line in rows:
+            w.block([(row_line, None)])
+    else:
+        w.block([(row_line, None) for row_line in rows])
+    w.open = False
 
 
 # ---- the word check
+Seg = tuple[int, ...]  # the source line a word stands on, as render writes it
+
 def _tokens(text: str) -> list[str]:
     return _TOKEN.findall(text)
 
@@ -457,7 +548,7 @@ def source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str,
     """(word, line number) for every word the unified document must hold, in order: carried
     header lines first, then the body. List labels count as words of their line (the label
     check proves what they say)."""
-    return [(w, n) for w, n, _ in _tagged_source_words(doc, roles)]
+    return [(w, n) for w, n, _, _ in _tagged_source_words(doc, roles)]
 
 
 def _template_chunks(template: str) -> list[str]:
@@ -465,20 +556,32 @@ def _template_chunks(template: str) -> list[str]:
     return [c for c in template.split() if _WORDLIKE.search(re.sub(r"%[1-9]", "1", c))]
 
 
-def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str, int, int | None]]:
-    """source_words, each word tagged with the numbering record whose printed label it is part of."""
+def _line_words(text: str) -> list[str]:
+    """The words of one written line: its chunks with a letter or digit; a line with none (a JCL
+    end card '/*', a null card '//') is compared by all its chunks, so it is never lost or moved
+    unseen."""
+    return _chunks(text) or text.split()
+
+
+def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str, int, int | None, Seg]]:
+    """source_words, each word tagged with the numbering record whose printed label it is part of,
+    and with the line of the Markdown it must stand on (render's forms: every line of a lines kind
+    and of an unwrapped cell is its own Markdown line; a one-line kind and a wrapped table row are
+    one; the label stands on the first line, the image markers on the last)."""
     recs: dict[int, list[tuple[int, dict[str, Any]]]] = {}
     for i, rec in enumerate(doc.get("numbering", [])):
         if isinstance(rec.get("n"), int):
             recs.setdefault(rec["n"], []).append((i, rec))
-    marginal: list[tuple[str, int, int | None]] = []
-    body: list[tuple[str, int, int | None]] = []
+    marginal: list[tuple[str, int, int | None, Seg]] = []
+    body: list[tuple[str, int, int | None, Seg]] = []
     for line in doc["lines"]:
         n = line["n"]
-        if roles[n][0] == "TITLE":
+        role = roles[n][0]
+        if role == "TITLE":
             continue
-        words: list[tuple[str, int, int | None]] = []
+        words: list[tuple[str, int, int | None, Seg]] = []
         if line["kind"] == "tbl":
+            wrapped = role in WRAPPED_TABLE_ROLES
             for r, row in enumerate(line["rows"]):
                 for c, text in enumerate(row):
                     here = [(i, rec) for i, rec in recs.get(n, []) if rec.get("cell") == [r, c]]
@@ -488,14 +591,42 @@ def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tu
                         first = next((k for k, (_, at) in enumerate(chunks) if at >= rec.get("at", -1)), len(chunks))
                         for k in range(first, min(first + len(_template_chunks(rec["template"] or "")), len(chunks))):
                             tags[k] = i
-                    words += [(w, n, tags.get(k)) for k, (w, _) in enumerate(chunks)]
-                    words += [(w, n, None) for a in line["cell_images"][r][c] for w in _chunks(a or "")]
+                    shown_alts = " ".join(a for a in line["cell_images"][r][c] if a)
+                    alts = _chunks(shown_alts)
+                    if wrapped:
+                        words += [(w, n, tags.get(k), (n, r)) for k, (w, _) in enumerate(chunks)]
+                        words += [(w, n, None, (n, r)) for w in alts]
+                        continue
+                    segs = _segments(text)
+                    at_seg = [text.count("\n", 0, at) for _, at in chunks]
+                    for s, seg in enumerate(segs):
+                        written = " ".join((seg, shown_alts if s == len(segs) - 1 else ""))
+                        if not _WORDLIKE.search(written):
+                            words += [(w, n, None, (n, r, c, s)) for w in written.split()]
+                            alts = [] if s == len(segs) - 1 else alts
+                        words += [(w, n, tags.get(k), (n, r, c, s)) for k, (w, _) in enumerate(chunks) if at_seg[k] == s]
+                    words += [(w, n, None, (n, r, c, len(segs) - 1)) for w in alts]
         elif line["where"] == "property":
-            words = [(w, n, None) for w in _chunks(f"{line['name']}: {line['text']}")]
+            words = [(w, n, None, (n, 0)) for w in _chunks(f"{line['name']}: {line['text']}")]
         else:
             own = next((i for i, rec in recs.get(n, []) if "cell" not in rec), None)
-            words = [(w, n, own) for w in _chunks(line["num_label"] or "")]
-            words += [(w, n, None) for p in [line["text"], *(a or "" for a in line["images"])] for w in _chunks(p)]
+            label = line["num_label"]
+            segs = _segments(line["text"])
+            one = role in ONE_LINE_ROLES or line["where"] in ("header", "footer")
+            shown_alts = " ".join(a for a in line["images"] if a)
+            alts = _chunks(shown_alts)
+            for s, seg in enumerate(segs):
+                key = (n, 0) if one else (n, s)
+                last = s == len(segs) - 1
+                lab = ("-" if label == "" else (label or "")) if s == 0 else ""
+                written = " ".join((lab, seg, shown_alts if last else ""))
+                if not one and not _WORDLIKE.search(written):
+                    words += [(w, n, None, key) for w in written.split()]
+                    alts = [] if last else alts
+                    continue
+                words += [(w, n, own, key) for w in _chunks(label or "")] if s == 0 else []
+                words += [(w, n, None, key) for w in _chunks(seg)]
+            words += [(w, n, None, (n, 0) if one else (n, len(segs) - 1)) for w in alts]
         (marginal if line["where"] in ("property", "header", "footer") else body).extend(words)
     return marginal + body
 
@@ -545,8 +676,9 @@ def document_words(markdown: str) -> tuple[str, list[tuple[str, int]], list[int]
         i += 1
     for number in range(i, len(md)):
         text = _unescape(md[number]).replace(IMAGE_NO_TEXT, " ")
-        text = _ALT_MARK.sub(lambda m: f" {m.group(1)} ", text)
-        words += [(w, number + 1) for w in _chunks(_NOTE_MARK.sub(" ", text))]
+        text = _NOTE_MARK.sub(" ", _ALT_MARK.sub(lambda m: f" {m.group(1)} ", text))
+        structure = md[number].startswith("|") or re.match(r" {0,3}#{1,6}(?: |$)", md[number])
+        words += [(w, number + 1) for w in (_chunks(text) if structure else _line_words(text))]
     return title, words, problems, sha
 
 
@@ -631,7 +763,7 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
     title, got, problems, sha = document_words(markdown)
     doc_id = md_name.removesuffix(".md")
     tagged = _tagged_source_words(doc, roles)
-    want = [(w, n) for w, n, _ in tagged]
+    want = [(w, n) for w, n, _, _ in tagged]
     if title != title_of(doc, roles, doc_id)[0]:
         problems.append(1)
     if not markdown.startswith(f"# {_heading_escaped(title)}\nDocument: {doc_id}   "):
@@ -649,8 +781,17 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
             missing += [want[k][1] for k in range(i1, i2)]
         if op in ("insert", "replace"):
             extra += [got[k][1] for k in range(j1, j2)]
+    # every word on the Markdown line its source line puts it on: the words of one line on one line,
+    # each next line on a later one (a line removed, joined, split or moved is a wrong line)
+    wrong: list[int] = []
+    before: tuple[Seg, int] | None = None
+    for k in sorted(shown):
+        seg, at = tagged[k][3], got[shown[k]][1]
+        if before is not None and (at != before[1] if seg == before[0] else at <= before[1]):
+            wrong.append(want[k][1])
+        before = (seg, at)
     printed: dict[int, list[str] | None] = {}
-    for k, (_, _, rec) in enumerate(tagged):
+    for k, (_, _, rec, _) in enumerate(tagged):
         if rec is None:
             continue
         words = printed.setdefault(rec, [])
@@ -658,10 +799,11 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
             printed[rec] = words + [b[shown[k]]] if k in shown else None
     census = doc["counts"]["census"]
     labels = label_check(doc, printed)
-    passed = not (missing or extra or problems) and census["balanced"] and not labels["mismatched"]
+    passed = not (missing or extra or problems or wrong) and census["balanced"] and not labels["mismatched"]
     return {"file": md_name, "result": "pass" if passed else "fail",
             "source_words": len(a), "document_words": len(b), "missing": len(missing), "extra": len(extra),
-            "missing_at_source_lines": sorted(set(missing))[:50], "extra_at_markdown_lines": sorted(set(extra))[:50],
+            "lines_wrong": len(wrong), "missing_at_source_lines": sorted(set(missing))[:50],
+            "extra_at_markdown_lines": sorted(set(extra))[:50], "lines_wrong_at_source_lines": sorted(set(wrong))[:50],
             "header_block_problems_at_markdown_lines": sorted(set(problems)),
             "census": "balanced" if census["balanced"] else "unbalanced",
             "census_unaccounted": census["unaccounted"], "census_counted_twice": census["counted_twice"],
@@ -697,9 +839,17 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
     counts = doc["counts"]
     _, title_source = title_of(doc, roles, doc_id)
     title_line = next((x for x in lines if roles[x["n"]][0] == "TITLE"), None)
-    changed_blanks = dict(counts["census"].get("changed_blanks", {}))
-    if title_line is not None and _title_text(title_line) != _clean(title_line["text"]):
-        changed_blanks["title_blanks_collapsed"] = 1
+    changed_blanks: Counter[str] = Counter(counts["census"].get("changed_blanks", {}))
+    if title_line is not None:
+        one_line = _clean(title_line["text"])
+        kept = reader_view(one_line)
+        changed_blanks["line_ends_as_blank"] += title_line["text"].count("\n")
+        changed_blanks["title_removed_characters"] += len(one_line) - len(kept)
+        if _title_text(title_line) != kept:
+            changed_blanks["title_blanks_collapsed"] = 1
+    _, body_changes = _body(doc, roles)
+    changed_blanks.update(body_changes)
+    changed_blanks = Counter({k: v for k, v in changed_blanks.items() if v})
     heads = [roles[x["n"]] for x in lines if roles[x["n"]][0] in ("SECTION", "PROC")]
     inferred_heads = [x["n"] for x in lines if roles[x["n"]][0] in ("SECTION", "PROC") and not roles[x["n"]][2]]
     image_only = [x["n"] for x in lines if x["kind"] == "p" and x["images"] and not x["text"]]
@@ -723,12 +873,13 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
         "empty_numbered_items": bool(counts["empty_numbered_items"]),
         "unterminated_fields": bool(counts["dropped"].get("unterminated_fields")),
         "word_check_failed": check["result"] != "pass",
-        # a header block value written other than the document holds it, or one ingest stores no fields for
+        # a header block value written with blanks inside it other than the document holds them
         "header_block_value_changed": bool(changed_blanks.get("running_head_blanks_collapsed")
                                            or changed_blanks.get("property_blanks_collapsed")),
-        "header_block_value_over_512": any(
-            len(x["text"]) > HEADER_VALUE_MAX_CHARS for x in lines
-            if x["where"] in ("property", "header", "footer") and roles[x["n"]][0] != "TITLE"),
+        # lines the author wrote apart, written as one line (a heading, a label, a data or steps table row)
+        "lines_joined": bool(changed_blanks.get("line_ends_as_blank") or changed_blanks.get("cell_lines_joined")),
+        # a line's indent the Markdown form cannot keep (the first line of a reader paragraph, a heading)
+        "leading_blanks_dropped": bool(changed_blanks.get("leading_blanks_dropped")),
     }
     return {
         "document": doc_id, "source_sha256": doc["source"]["sha256"], "title_source": title_source,
@@ -749,7 +900,7 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
         "steps_outside_a_procedure_at_lines": loose_steps,
         "near_duplicates": neighbours,
         "word_check": {k: check[k] for k in ("result", "source_words", "document_words", "missing", "extra",
-                                             "labels_checked", "labels_mismatched")},
+                                             "lines_wrong", "labels_checked", "labels_mismatched")},
         "needs_person": any(reasons.values()),
         "needs_person_because": sorted(k for k, v in reasons.items() if v),
     }

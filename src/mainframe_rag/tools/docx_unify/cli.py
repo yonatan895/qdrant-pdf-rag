@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from mainframe_rag.tools.docx_unify import structure, unified
-from mainframe_rag.tools.docx_unify.extract import LINES_FORMAT, Refused, extract
+from mainframe_rag.tools.docx_unify.extract import LINES_FORMAT, Refused, extract, shown_name
 
 
 def _write(path: Path, data: str, replace: bool) -> str:
@@ -25,7 +25,7 @@ def _write(path: Path, data: str, replace: bool) -> str:
         if path.read_bytes() == raw:
             return "unchanged"
         if not replace:
-            raise Refused(f"{path.name}: exists with different content; pass --replace to overwrite")
+            raise Refused(f"{shown_name(path.name)}: exists with different content; pass --replace to overwrite")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
@@ -46,9 +46,10 @@ def load_lines(path: Path) -> dict[str, Any]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise Refused(f"{path.name}: not a readable lines file") from exc
+        raise Refused(f"{shown_name(path.name)}: not a readable lines file") from exc
     if not isinstance(doc, dict) or doc.get("format") != LINES_FORMAT:
-        raise Refused(f"{path.name}: not a docx-unify lines file of this version")
+        raise Refused(f"{shown_name(path.name)}: not a docx-unify lines file of this version; extract the .docx "
+                      "again with this version")
     return doc
 
 
@@ -56,7 +57,7 @@ def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise Refused(f"{path.name}: not a readable text file") from exc
+        raise Refused(f"{shown_name(path.name)}: not a readable text file") from exc
 
 
 def cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
@@ -110,9 +111,10 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
     markdown = unified.render(doc, roles, args.doc_id, fields)
     md_name = f"{args.doc_id}.md"
     check = unified.word_check(markdown, md_name, doc, roles)
-    if check["missing"] or check["extra"] or check["header_block_problems_at_markdown_lines"] or check["labels_mismatched"]:
+    if (check["missing"] or check["extra"] or check["lines_wrong"] or check["header_block_problems_at_markdown_lines"]
+            or check["labels_mismatched"]):
         raise Refused(f"{md_name}: render self-check failed ({check['missing']} words missing, "
-                      f"{check['extra']} extra); the document was not written")
+                      f"{check['extra']} extra, {check['lines_wrong']} on a wrong line); the document was not written")
     compare = args.compare_dir or args.lines.resolve().parent
     others = {}
     for path in sorted(compare.glob("*.lines.json")):

@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from mainframe_rag.tools.docx_unify.extract import MARGINAL, Refused
+from mainframe_rag.tools.docx_unify.extract import MARGINAL, Refused, shown_name
 
 PARAGRAPH_ROLES = ("TITLE", "SECTION", "PROC", "PRE_LABEL", "STEP_LABEL", "PRE", "WARN", "STEP", "SUB", "TEXT")
 TABLE_ROLES = ("T_STEPS", "T_LAYOUT", "T_DATA", "T_BOX")
@@ -58,7 +58,7 @@ def load_settings(path: Path | None) -> dict[str, Any]:
     settings: dict[str, Any] = json.loads(json.dumps(DEFAULT_SETTINGS))
     if path is None:
         return settings
-    where = f"settings {path.name}"
+    where = f"settings {shown_name(path.name)}"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -122,10 +122,17 @@ def _rules_view(line: dict[str, Any]) -> dict[str, Any]:
     return {**line, "text": one(line["text"])}
 
 
+def _laid_out(text: str) -> bool:
+    """A line laid out in columns as the author wrote it: a run of two blanks or a tab inside it, or a
+    blank at its start (an indented card)."""
+    return bool(re.search(r"\S(?:[ \xa0]{2,}|\t)", text)) or text[:1] in (" ", "\t", "\xa0")
+
+
 def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
     """One role per line from the rules and the settings."""
     lines: list[dict[str, Any]] = [_rules_view(x) for x in doc["lines"]]
     by_n = {line["n"]: line for line in lines}
+    by_written = {x["n"]: x.get("text", "") for x in doc["lines"]}
     s = settings
     roles: dict[int, Role] = {}
     body_lines = [x for x in lines if x["where"] not in MARGINAL]
@@ -188,6 +195,8 @@ def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
         if typed(line, sub_re):
             continue
         if len(t) > s["heading_max_chars"] or t.rstrip()[-1:] in ".;,:" or "\n" in t or t[:2] in ("- ", "* "):
+            continue
+        if _laid_out(by_written[n]):  # a JCL card or a column listing is never an inferred heading
             continue
         if _starts_with_label(t, s["warning_labels"]) or _starts_with_label(t, s["precondition_labels"]):
             continue

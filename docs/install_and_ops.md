@@ -1296,7 +1296,11 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    line keeps its role when lines around it move. Lines with identical text
    share a key; their roles are carried only when the number of copies is
    unchanged and every copy had the same role, otherwise propose refuses and
-   names the lines, so a correction never moves to another copy.
+   names the lines, so a correction never moves to another copy. A key reads
+   every run of blanks and line ends as one blank, so a role a person set is
+   carried across a change of blanks alone. A lines file of an earlier format
+   is refused: extract the `.docx` again with this version, then propose with
+   `--keep` and the earlier roles file.
 4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
    unless its own word and label checks pass. With an unbalanced census it
    writes both for the person and exits 1. It overwrites a different file
@@ -1327,8 +1331,12 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    text and keeps every escape backslash (`\#`, `\\`, `\|`, a heading's
    `\#`) in the PDF's text and bookmarks, and joins a prose line's blank runs,
    the header block's three-blank separators and a JCL card's columns
-   among them. On that route a leading mark the author typed reads with its
-   backslash.
+   among them. It also joins the lines of a prose paragraph into one, so a
+   sample written one card per Markdown line loses its line ends on that route
+   (an indented card is kept as indented code). It refuses a line of dashes or
+   equals signs under a prose line (an underlined heading), a heading whose
+   blank runs a citation would collapse, and a title with a comma. On that
+   route a leading mark the author typed reads with its backslash.
 
 The unified form:
 
@@ -1372,7 +1380,8 @@ lines as a field. Its exact form:
   `description`, `keywords`, `category`, then custom properties by
   their names), one `Header: <field>` per running-head field, then one
   `Footer: <field>` per running-foot field (a field is the text between
-  tabs and line breaks).
+  tabs, line ends and the paragraphs of a table cell; a field that repeats one
+  already written is dropped and counted, `header_footer_repeats`).
 - A field is its label, a colon, one blank and the value. Fields on one line
   are joined by exactly three blanks (U+0020). The Source value is read from
   the right: `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`;
@@ -1380,7 +1389,8 @@ lines as a field. Its exact form:
 - No value is escaped, trimmed or otherwise changed: a value that cannot be
   written as it is, is refused. A field value (from the options or the
   settings) must be one line of printable characters (a no-break space is
-  not), with no blank at either end, no run of three blanks and at most 200
+  not; the direction marks LRM, RLM and ALM, U+200E, U+200F and U+061C, which
+  the reader keeps, are allowed), with no blank at either end, no run of three blanks and at most 200
   characters. `Kind` and `Status` are closed lists: `procedure`, `runbook`,
   `reference`, `form`; `current`, `superseded`, `unknown` (or `not stated`);
   adding a value is a change to the tool and to ingest. The source file name
@@ -1390,10 +1400,20 @@ lines as a field. Its exact form:
 - An empty value is written `not stated`. A date (`Reviewed`, `Review by`,
   `migrated`) is `YYYY-MM-DD`, a real calendar date, or `not stated`.
 - Property, header and footer values are the document's text with every run
-  of blanks written as one blank. When that changes a value
-  (`header_block_value_changed`), or a value is over 512 characters, for
-  which ingest stores no fields (`header_block_value_over_512`), the report's
+  of blanks written as one blank and the blanks at either end dropped
+  (counted, `header_value_edge_blanks_dropped`). When collapsing changes a
+  value inside it (`header_block_value_changed`), the report's
   `needs_person` names it.
+- Ingest reads the block as follows: the three field lines, each value
+  non-empty and at most 512 characters, and none but Source holding a run of
+  three blanks (otherwise it stores no fields for the block; the tool's own
+  values are at most 200 characters); then, up to the first empty line, an
+  optional
+  `English title:` line (over 512 characters: that field alone is not
+  stored), an optional `English summary:` line (over 2,048 characters: the
+  same), and any number of `Property <name>:`, `Header:` and `Footer:`
+  lines, recognised by their labels at any length (any other line there:
+  no fields for the block).
 - The word check reads the block with patterns that are the exact inverse of
   this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
   fails the check. The block has no other line type: a new one needs a
@@ -1406,9 +1426,17 @@ together, more than 1,000,000 XML elements, nesting deeper than 200
 elements, a document type declaration anywhere in a part (pictures are never
 read, so they do not count); a literal credential
 (the converter's pattern; review and pass `--allow-secret-like`); a doc id
-outside the file-name rule above; a title a citation would change (a comma, a
-page mark, a form number, ` > `, direction marks, no letter or digit, over
-200 characters; its blank runs are written as one blank and counted).
+outside the file-name rule above; a title a citation would change (a comma
+with a blank before it, two commas with only blanks between, or one at either
+end; a page mark, a form number, ` > `, a control or format character other
+than LRM, RLM and ALM, no letter or digit, over 200 characters). The title is
+one line: a line end in it is one blank (`line_ends_as_blank`, flagged
+`lines_joined`), a character the reader removes is dropped
+(`title_removed_characters`) and blank runs are written as one blank
+(`title_blanks_collapsed`), each counted. A comma the citation keeps is
+carried (a JCL job card as a title keeps `(ACCT),'TK',CLASS=A`); the
+direction marks are stored in the title and a citation does not show them.
+The Markdown converter still refuses a comma in a title (step 7).
 
 Settings (`--settings site.json`; an unknown key is refused): `style_roles`
 (Word style name to role, one entry per document family),
@@ -1430,14 +1458,20 @@ python3 -m mainframe_rag.tools.docx_unify check /work/migrate/batch1/SITE-PROC-B
 ```
 
 It writes nothing and prints one receipt: `result`, `source_words`,
-`document_words`, `missing`, `extra`, the source line numbers of missing
-words and the Markdown line numbers of extra words (the first 50 of each),
+`document_words`, `missing`, `extra`, `lines_wrong`, the source line numbers
+of missing words and of words on a wrong line and the Markdown line numbers of
+extra words (the first 50 of each),
 header-block lines out of form, the census (`balanced` or `unbalanced`, with
 what was unaccounted or counted twice by element kind) and the label check
 (`labels_checked`, `labels_mismatched`). Counts and line numbers only, never
 text. Words are compared as written, whitespace-separated with their
 punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
-`RC=0`) is a changed word; a run of punctuation alone is not compared. The check reads the escapes below
+`RC=0`) is a changed word; a run of punctuation alone is not compared, except
+as the whole of a line (a JCL `/*` or `//` card), which is compared by all its
+chunks. Lines are compared too: each word aligned with its source must stand on
+the Markdown line render puts its source line on (one line per line of a lines
+kind or an unwrapped cell, one per heading, label or wrapped row), so a line
+removed, joined, split or moved fails the check (`lines_wrong`). The check reads the escapes below
 back as the ingest text reader does. The
 label check reads each list label of a paragraph or a top-level table cell as
 the Markdown prints it (the words the word check aligns with the source's
@@ -1466,29 +1500,54 @@ characters.
 
 | Line kind | Written as | Reader rule | Stored |
 |---|---|---|---|
-| Title | `# ` and the title, blanks collapsed; one `\` before a final blank-then-`\`s-then-`#`s run | heading-end escape: drops that `\` | the title, blanks collapsed |
-| Section, procedure | `## ` or `### ` and the words, the same final-run escape; no letter or digit: refused | the same | the words |
-| Label (`PRE_LABEL`, `STEP_LABEL`) | `#### ` and the words | level 4 is text | the line as written |
-| Body, step, precondition, warning, an unwrapped (layout or box) cell, a note's continuation line | one `\` before the first kept character when, after at most three blanks, it is `#`, three backticks, `~~~`, `>`, `\|`, or a `\` before one of those or before another `\` | drops that one `\` | the text |
-| Sub-step | three blanks, then the same escape, decided on the whole line | the same | the line |
-| A note's first line | `[^n]: ` and the text | text | the line |
-| Table row (steps or data table) | `\| cell \| cell \|`, a `\|` in a cell as `\\|` | on a row, every `\\|` is `\|` | the row |
+| Title | `# ` and the title on one line (line ends one blank, removed characters dropped, blanks collapsed, each counted); one `\` before a final blank-then-`\`s-then-`#`s run | heading-end escape: drops that `\` | the title |
+| Section, procedure | `## ` or `### ` and the words on one line (a line end is one blank, counted), the same final-run escape; no letter or digit: refused | the same | the words |
+| Label (`PRE_LABEL`, `STEP_LABEL`) | `#### ` and the words on one line (the same) | level 4 is text | the line as written |
+| Body, step, precondition, warning, a layout or box cell, a note's later line | one Markdown line per line the author wrote, each with one `\` before the first kept character when, after at most three blanks, it is `#`, three backticks, `~~~`, `>`, `\|`, or a `\` before one of those or before another `\` | drops that one `\` | each line |
+| Sub-step | three blanks before its first line, then the same escape, decided on the whole line; later lines as a body line | the same | each line |
+| A note's first line | `[^n]: ` and the first line; later lines as a body line | text | each line |
+| Table row (steps or data table) | `\| cell \| cell \|`, a `\|` in a cell as `\\|`; a cell's lines and paragraphs joined by one blank (`cell_lines_joined`) | on a row, every `\\|` is `\|` | the row |
 | Header block | `Label: value`, never escaped (refused instead) | text, stored as fields | the line |
 
-A line break, a carriage return, U+0085, U+2028 or U+2029 inside a
-paragraph is written as one blank, so the reader never starts a line there.
-Blanks: body, step, precondition, warning, sub-step, label, heading, note and
-table-cell lines keep runs of blanks, tabs and no-break spaces inside a line
-as written, so a JCL card typed as one paragraph keeps its columns (the
-reader stores page text as written; its title and heading path collapse
-blanks). Changed, never silently, and counted in the census's
-`changed_blanks` (also in the report): blanks at either end of a paragraph
-and next to a line break are dropped (`edge_blanks_dropped`, paragraphs),
-each line break is one blank (`line_ends_as_blank`), so a JCL sample typed
-as one paragraph with line breaks loses its card layout (type one card per
-paragraph); the title, running heads and feet and properties collapse runs
-to one blank (`title_blanks_collapsed`, `running_head_blanks_collapsed`,
+**Line ends.** A line break, a carriage return, a page or column break (also
+counted in `read.page_and_column_breaks`), U+0085, U+2028 or U+2029 inside a
+paragraph ends a line, and so does each paragraph of a table cell. In a body,
+step, precondition, warning, sub-step or note paragraph and in a layout or box
+cell each line is its own Markdown line, with the same escape decision as any
+other line, so a JCL sample keeps one card per line with its columns however
+it was typed: one paragraph per card, one paragraph with line breaks, a table
+cell, a text box, tabs, a monospaced style, or an indented in-stream card. A
+kind whose form is one line (the title, a section, a procedure, a label, a row
+of a steps or data table) writes each line end as one blank, counted
+(`line_ends_as_blank`, `cell_lines_joined`), and `needs_person` names
+`lines_joined`. Empty lines at either end of a paragraph (a page break before
+a heading) are dropped and counted (`edge_line_breaks_dropped`).
+
+**Blanks.** Every line keeps the blanks, tabs and no-break spaces inside it
+and at its start (a card's columns and indent); blanks at the end of a line are
+dropped and counted (`trailing_blanks_dropped`). The reader's chunker drops
+the blanks a paragraph (the lines between empty lines) starts with, so a block
+whose first line starts with blanks is written directly under the body, step,
+precondition, warning, sub-step or cell lines before it, where the reader keeps
+them. Where the form cannot keep them (the first line after a heading, a table
+row, a note's opening line or an empty line, and the start of a heading, whose
+words the reader starts at the first visible one) they are counted
+(`leading_blanks_dropped`) and `needs_person` names it. An indent set in
+Word's paragraph format, not typed as blanks, is formatting and is not
+carried. The title, running heads and feet and properties collapse runs to one
+blank (`title_blanks_collapsed`, `running_head_blanks_collapsed`,
 `property_blanks_collapsed`).
+
+**Between two words.** Something Word shows between two words that the lines
+do not carry as text (a symbol-font character, an inline picture, a note
+reference, an equation, a page number or date glyph, a placeholder, a field the
+tool does not place) is written as one blank when it stands between two
+letters or digits (`object_between_words_as_blank`) and as nothing next to a
+blank or punctuation, so two words are never joined. A soft hyphen shows only
+where Word breaks the line, so the words on either side stay one word; a
+no-break hyphen is `-`; a tab is a tab. Word's accepted state of a deleted
+paragraph mark joins two paragraphs; it is a pending tracked change, counted
+and named in `needs_person`.
 
 The tool's tests hold, besides the generated documents, two sets written apart
 from the tool: hand-written procedure packages (12) and construct packages for
