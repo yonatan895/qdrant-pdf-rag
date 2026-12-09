@@ -7,7 +7,7 @@ retrieval, one exact lookup per distinct identifier in paste order: bounded in n
 concurrency and in time, no model call. Their hits are appended after the turn's hits under
 a packed cap (`answer_research.packed_room`). A line written here, never by the model, says
 only what the code knows about this answer's evidence: which looked-up identifiers no
-supplied excerpt begins with, and how many were not looked up. It claims nothing about the
+supplied excerpt has an entry for, and how many were not checked. It claims nothing about the
 collection. Nothing here logs; spans get counts only, never an identifier or any text.
 """
 
@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
 
 class _LookupLine(NamedTuple):
-    lead: str
     unheaded: str
     not_looked_up: str
     more: str
@@ -44,9 +43,8 @@ class _LookupLine(NamedTuple):
 
 # The one text of the line (fixed; identifiers are the user's own input, never manual text).
 IDENTIFIER_LOOKUP_LINE = _LookupLine(
-    lead="Identifier lookup:",
-    unheaded="no excerpt in this answer begins with these identifiers from your message: {ids}.",
-    not_looked_up="Not looked up, beyond this answer's limits: {count}.",
+    unheaded="No supplied excerpt has an entry for: {ids}.",
+    not_looked_up="Not checked (too many identifiers or out of time): {count}.",
     more=", +{count} more",
 )
 # Identifiers named in the first part; the rest are counted there.
@@ -157,7 +155,7 @@ class LookupOutcome:
             parts.append(_named(IDENTIFIER_LOOKUP_LINE.unheaded, unheaded))
         if self.not_looked_up:
             parts.append(IDENTIFIER_LOOKUP_LINE.not_looked_up.format(count=self.not_looked_up))
-        return " ".join([IDENTIFIER_LOOKUP_LINE.lead, *parts]) if parts else None
+        return " ".join(parts) if parts else None
 
     def span_attributes(self) -> dict[str, int]:
         return {

@@ -3374,13 +3374,15 @@ async def _answer(settings, lookups, message, *, stream=False, retrieve=None, ll
 
 def _line(unheaded: list[str], not_looked_up: int = 0) -> str:
     """The fixed line, written out independently of IDENTIFIER_LOOKUP_LINE."""
-    parts = ["Identifier lookup:"]
+    parts = []
     if unheaded:
-        parts.append("no excerpt in this answer begins with these identifiers from your message: "
-                     f"{', '.join(unheaded)}.")
+        parts.append(f"No supplied excerpt has an entry for: {', '.join(unheaded)}.")
     if not_looked_up:
-        parts.append(f"Not looked up, beyond this answer's limits: {not_looked_up}.")
+        parts.append(f"Not checked (too many identifiers or out of time): {not_looked_up}.")
     return " ".join(parts)
+
+
+_LINE_STARTS = ("No supplied excerpt has an entry for:", "Not checked (too many identifiers")
 
 
 def _begins_a_line(texts, identifier: str) -> bool:
@@ -3409,7 +3411,7 @@ async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order():
         "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in looked[2:] if m not in absent)]
     assert output.answer.startswith(f"{_line(['ZQX105E', 'ZQX117E'], 6)}\n\n")
     prompt = llm.calls[0]["messages"][-1].content
-    assert "Identifier lookup" not in prompt  # the line is the reader's, not the model's
+    assert not any(s in prompt for s in _LINE_STARTS)  # the line is the reader's, not the model's
     assert f"Question: {message}\n" in prompt
 
 
@@ -3422,7 +3424,7 @@ async def test_lookups_at_exactly_the_bound_and_one_over_it(at_bound):
     output, _, _ = await _answer(settings, lookups, _job_log(ids))
     assert len(lookups.calls) == (14 if at_bound else 13)
     if at_bound:
-        assert not output.answer.startswith("Identifier lookup:")
+        assert not output.answer.startswith(_LINE_STARTS)
     else:
         assert output.answer.startswith(_line([], 1) + "\n\n")
         assert "c-ZQX113E" not in [h.chunk_id for h in output.hits]
@@ -3489,7 +3491,7 @@ async def test_no_lookup_within_the_query_length_or_when_the_query_carries_every
     assert len(carried) > settings.query_max_chars
     for message in (short, carried):
         output, _, _ = await _answer(settings, lookups, message)
-        assert not output.answer.startswith("Identifier lookup:")
+        assert not output.answer.startswith(_LINE_STARTS)
     assert lookups.calls == []
 
 
@@ -3508,7 +3510,7 @@ async def test_lookups_off_keeps_the_turn_byte_identical(stream):
     assert spy.calls == []
     assert wired == bare and wired_first == bare_first
     assert wired_llm.calls == bare_llm.calls
-    assert "Identifier lookup" not in wired.answer
+    assert not any(s in wired.answer for s in _LINE_STARTS)
     assert [h.chunk_id for h in wired.hits] == ["c-ZQX100E", "c-ZQX101E"]
 
 
@@ -3553,8 +3555,8 @@ def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
     named = ["ZQX101E", "GC99-5678", *(i.value for i in many[1:])]
     shown = ", ".join(named[:LINE_MAX_IDS]) + f", +{len(named) - LINE_MAX_IDS} more"
     assert outcome.line(supplied) == (
-        "Identifier lookup: no excerpt in this answer begins with these identifiers from your "
-        f"message: {shown}. Not looked up, beyond this answer's limits: 5.")
+        f"No supplied excerpt has an entry for: {shown}. "
+        "Not checked (too many identifiers or out of time): 5.")
     assert LookupOutcome(identifiers=1, looked_up=(mid("ZQX100E"),), absent=0, failed=0,
                          added=0).line(supplied) is None
     assert outcome.span_attributes() == {

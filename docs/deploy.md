@@ -2894,14 +2894,14 @@ default) renders no variable: manifests, release values, the output of validate 
 and every answer are unchanged.
 - **What it does.** A Docs message longer than the query length (2,000 characters) that
   holds more identifiers than its retrieval query carries (a pasted job log) gets one exact
-  lookup per identifier, in the order they appear, and the answer opens with one line naming
-  the looked-up identifiers no excerpt in the answer begins with and counting those not
-  looked up ([agent contract](agent.md#long-messages)). The line claims nothing about the
-  collection: an entry stored under a family form (`IEASYSxx` for `IEASYS00`) is not one
-  that begins with the pasted identifier, so that identifier is named. The line's wording awaits the maintainer's
+  lookup per identifier, in the order they appear, and the answer opens with a line such as
+  `No supplied excerpt has an entry for: IEASYS00, DFS058I. Not checked (too many
+  identifiers or out of time): 12.` ([agent contract](agent.md#long-messages)). The line
+  claims nothing about the collection: an entry stored under a family form (`IEASYSxx` for
+  `IEASYS00`) is not an entry for the pasted identifier, so that identifier is named. The line's wording awaits the maintainer's
   approval. No model call is added.
 - **What the numbers do.** `IDENTIFIER_LOOKUPS_MAX` lookups per message at most, later
-  identifiers counted as not looked up; `IDENTIFIER_LOOKUPS_CONCURRENCY` Qdrant reads at
+  identifiers counted as not checked; `IDENTIFIER_LOOKUPS_CONCURRENCY` Qdrant reads at
   a time; after `IDENTIFIER_LOOKUPS_BUDGET_S` the lookups still running are dropped and the
   answer goes on. A failed lookup is counted the same way and never fails the answer. `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` bounds the retrieved excerpts a turn
   holds once the lookups have added theirs, by research mode's rule

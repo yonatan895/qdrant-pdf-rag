@@ -3171,8 +3171,7 @@ _JOB_LOG = "\n".join([
     *(f"12.01.{i:02d} JOB04711 {mid} SYNTHETIC CONDITION ON UNIT, RC=08" for i, mid in enumerate(_LOG_IDS)),
     *(f"{0x3000 + 16 * i:08X}  FFFF{i:03X}A EEEE{i:03X}B 0000{i:04X} 1234ABCD" for i in range(40)),
 ])
-_LOOKUP_LINE = ("Identifier lookup: no excerpt in this answer begins with these identifiers from "
-                "your message: ZQX103E.")
+_LOOKUP_LINE = "No supplied excerpt has an entry for: ZQX103E."
 
 
 def _lookup_seam(monkeypatch, *, fail: bool = False):
@@ -3258,7 +3257,7 @@ def test_failed_identifier_lookups_leave_the_ordinary_answer(client, monkeypatch
         resp = _post_log(client, "/v1/answer", True)
     assert resp.status_code == 200
     answer, first = _answer_text(resp, "/v1/answer", True)
-    line = f"Identifier lookup: Not looked up, beyond this answer's limits: {len(_LOG_IDS)}.\n\n"
+    line = f"Not checked (too many identifiers or out of time): {len(_LOG_IDS)}.\n\n"
     assert first == line and answer.startswith(line + "Reissue the command")
     assert "canary" not in resp.text and "canary" not in caplog.text
 
@@ -3272,7 +3271,7 @@ def test_identifier_lookups_off_by_default_leave_the_response_unchanged(client, 
         resp = _post_log(client, path, stream)
     assert resp.status_code == 200 and calls == []
     answer, first = _answer_text(resp, path, stream)
-    assert "Identifier lookup" not in resp.text
+    assert "No supplied excerpt has an entry" not in resp.text and "Not checked (" not in resp.text
     assert answer.startswith("Reissue the command")
     if stream:
         assert first == "Reissue the command "
