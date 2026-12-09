@@ -31,25 +31,26 @@ disabled on short docs on purpose.
 ## Writing effective tests
 
 - One parametrized case per distinct outcome or boundary, never looped: two
-  cases are the same when every mutation that fails one fails the other.
-- No cross products: when grid cells take the same branch, keep one cell per
-  branch.
+  cases are the same when they take the same branches and assert the same
+  outcome.
+- No cross products: keep one grid cell per branch or boundary.
 - Never wait on a clock the test can replace (inject the time, deadline or
   event); a wait that must stay says why in one line.
 - A fake server or worker stops at once (a short `poll_interval` or an event),
   never on a default tick.
 - Shared test settings disable retries toward hosts that do not exist.
-- Pin what code does, not how it is written: no source-text or line-order
-  assertions, no list to edit per added file, no time budget on a
-  deliberately broken model.
-- A reviewer's probe joins the owning suite, never a file named after an agent
-  or round, only when it found a defect.
-- A test over 5 s in the run's durations says why in its docstring.
-- Security, data-loss, stored-identity and refusal-before-change families stay
-  whole.
+- Pin what a unit does, not how its source is spelled or ordered: no list to
+  edit per added file, no time budget on a spec model run with a Broken flag;
+  repository-policy scans (citations, imports, extension surface) are excepted.
+- Keep a reviewer's or exploratory probe only if it found a defect, in the
+  owning suite, never in a file named after an agent or round.
+- A test with any node over 5 s in the CI unit shard's durations says why in
+  its docstring.
+- Cases guarding security, data loss, stored identity or refusal before change
+  are never merged or removed under these rules, and every test named in
+  `tests/hazards/critical.json` keeps its node ID.
 - Remove a behavior case only after breaking the code the way it detects and
-  seeing a retained test fail; the pull request, not this contract, records
-  the mapping.
+  seeing a retained test fail; new mappings go in the pull request.
 
 ## Unit tests are hermetic
 
@@ -406,12 +407,6 @@ selects the reviewer environment and the acceptance lanes; it does not waive any
 Without a PR (for example in the offline GitLab mirror), preview it with
 `python3 scripts/review_tooling.py profile --files <changed paths> --out <file outside the repo>`:
 it prints the profile, and the manifest lists `required_lanes`.
-
-**Resource boundaries & invariant protection:** Prose/docs and test/tooling PRs
-must respect their resource boundary and avoid starting heavy services (GPU, Qdrant,
-model gateways, OpenObserve). Documentation or tooling changes cannot silently waive,
-alter, or bypass core data invariants (UUID5 chunk keys, 4-type vocabulary, residue
-audit, fail-closed contracts).
 
 For a claimed invariant, retain an independent expected outcome. Ask what wrong
 implementation could pass the local assertion, then test that boundary. Metadata
