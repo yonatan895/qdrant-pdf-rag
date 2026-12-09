@@ -177,7 +177,7 @@ _SHOWN_GLYPHS = {W + t for t in ("pgNum", "dayShort", "monthShort", "yearShort",
 # blank when it stands between two characters that are not blanks (letters, digits, punctuation,
 # Hebrew points, a geresh), so two words are never joined; nothing next to a blank. XML 1.0 forbids U+0000 in a part, so it never comes from a document.
 _SEP = "\x00"
-_SEP_RE = re.compile(r"(?<=\S)\x00+(?=\S)")
+_SEP_RE = re.compile(r"(?<=[^\s\x00])\x00+(?=[^\s\x00])")
 
 
 def _in_line(el: ET.Element) -> bool:
