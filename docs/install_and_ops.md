@@ -1191,7 +1191,10 @@ enters this way once it is saved or converted to Markdown.
   Area: ...`, `Audience: ...   Owner: ...   Status: ...`, `Reviewed: ...
   Review by: ...   Source: ...`). Their eight values (Kind, Area, Audience,
   Owner, Status, Reviewed, Review by, Source) are stored on every chunk as
-  fields (`header_kind` ... `header_source`) as well as text. Nothing uses
+  fields (`header_kind` ... `header_source`) as well as text, with the
+  `English title` and `English summary` lines under them
+  (`header_english_title`, `header_english_summary`) when the block holds
+  them. Nothing uses
   them yet: no search, ranking, answer, citation or user interface reads them. They
   are stored now so that a later release can filter or flag documents by
   status, owner or review date without another re-embed. Keep the three
@@ -1253,7 +1256,12 @@ The suffix is matched in any letter case (`-iname`), as the walk matches it:
 a `NOTES.MD` is a document too.
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
-`refused` with the code ingest would record. Exit 0 only when every file is
+`refused` with the code ingest would record. `header_block` says whether a
+Markdown file's header block is recognised (`recognised`, `not_recognised`,
+or `plain_text` for a `.txt` file) and `header_fields` how many header
+fields each chunk would carry (10 with both English lines). A migrated
+document that reads `not_recognised` has a block out of the tool's form:
+correct it before placing the file, or it is stored without fields. Exit 0 only when every file is
 `ok`. The two size limits are read from the environment the check runs in,
 not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
 `INGEST_MAX_TEXT_LINE_CHARS` first when they are set. A refused file in the

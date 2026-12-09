@@ -358,7 +358,8 @@ of three blanks, and the lines after them up to the first blank line or the
 end of the file are only an `English title: ` line, then an
 `English summary: ` line (each optional, at most once, in that order), then
 any number of `Property <name>: `, `Header: ` and `Footer: ` lines; any
-other file has none of the fields.
+other file has none of the fields. In a recognised block, each English line
+the block holds adds its own field (below).
 
 | Payload key | Value of |
 |---|---|
@@ -370,6 +371,8 @@ other file has none of the fields.
 | `header_reviewed` | Reviewed |
 | `header_review_by` | Review by |
 | `header_source` | Source: the file name, digest and migration date as one string |
+| `header_english_title` | English title, when the line is in the block |
+| `header_english_summary` | English summary, when the line is in the block |
 
 - **Values** are the line's text after the reader's sanitising, trimmed of
   leading and trailing blanks; no backslash is removed (a header line starts
@@ -378,6 +381,13 @@ other file has none of the fields.
   `not stated`. A value longer than 512 characters (above anything the tool
   writes) means the block is not recognised: the document is stored without
   the fields, never refused.
+- **English lines.** Each is stored only with the eight, as its own key, when
+  its line is in the block and its trimmed value is non-empty and within its
+  bound: 512 characters for the title, 2,048 for the summary (the tool writes
+  at most 200). A line over its bound or without a value stores no key of its
+  own; the eight fields and the other English line are still stored, and the
+  document is never refused. They are the Latin-script handle on a Hebrew
+  procedure, stored now so no later use needs a re-embed.
 - **All eight or none.** No block, part of a block, an unknown or duplicated
   line anywhere in the block (under the field lines too), lines or labels out
   of order, an empty value, a block not directly
@@ -902,12 +912,14 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
   stripped text for prompt packing — additive and unindexed;
   prose chunks omit the key, so their payloads are byte-identical to before.
-  A text document whose header block is recognised adds eight optional keys,
+  A text document whose header block is recognised adds eight keys,
   `header_kind, header_area, header_audience, header_owner, header_status,
   header_reviewed, header_review_by, header_source`, on every chunk (§2,
   "Header block fields": flat keys for the same index and filter path as the
   rest, all eight or none); unindexed, and never read by retrieval or
-  serving. Every other point, every PDF's included, has none of them. Point id = `chunk_id` (UUID5 over the
+  serving. Every other point, every PDF's included, has none of them. Each of
+  `header_english_title` and `header_english_summary` is added when its line
+  is in such a block (§2). Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client

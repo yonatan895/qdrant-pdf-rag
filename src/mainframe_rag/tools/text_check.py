@@ -13,8 +13,10 @@ line of a document or of a question is printed, logged or written.
 plan, before a file is placed in the corpus, needs no service. It runs ingest's own
 reader and chunker and reports what ingest would refuse (the name, bytes that are not
 UTF-8, a heading ingest skips by name, the size and line bounds, no text), the pages,
-outline entries and chunks it would store, and the numbers of the lines that look like
-literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
+outline entries and chunks it would store, whether a Markdown file's header block is
+recognised (header_block: recognised, not_recognised or plain_text) and how many header
+fields each chunk would carry (header_fields; never a value), and the numbers of the lines
+that look like literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
 not look for credentials: review those lines before the file enters the corpus.
 
 stored, after an ingest, needs the serving Qdrant and its read-only key. It reads the
@@ -298,9 +300,15 @@ def plan(path: Path) -> dict[str, Any]:
     types: dict[str, int] = {}
     for chunk in chunks:
         types[chunk.chunk_type] = types.get(chunk.chunk_type, 0) + 1
+    markdown = path.suffix.lower() == MARKDOWN_SUFFIX
     receipt.update(
         pages=text.parsed.page_count, outline_entries=len(text.parsed.toc), chunks=len(chunks),
         chunk_types=types, title_is_doc_id=text.parsed.title == text.parsed.doc_id,
+        # Whether the header block was recognised, as a closed word, and how many header
+        # fields every chunk would carry; never a value (docs/ingest.md, "Header block fields").
+        header_block=("recognised" if text.parsed.header_fields else "not_recognised") if markdown
+        else "plain_text",
+        header_fields=len(text.parsed.header_fields),
     )
     if not chunks:
         return {**receipt, "result": "refused", "refusal": "no_text"}

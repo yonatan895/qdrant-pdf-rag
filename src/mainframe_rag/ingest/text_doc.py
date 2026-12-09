@@ -32,7 +32,8 @@ headings and a bare number at the edge of a page.
 
 Header block (`header_fields`): a Markdown file that opens with the unified form's title
 line and its three field lines stores the eight values of those lines as payload fields on
-every chunk, read from the same sanitised lines as every other structure rule. The lines
+every chunk, with each English line it holds, read from the same sanitised lines as every
+other structure rule. The lines
 stay stored as text, and no other file has the fields.
 
 Identity: the document id is the file stem, always. Product and version come from the
@@ -90,6 +91,12 @@ HEADER_LINES: tuple[tuple[tuple[str, str | None], ...], ...] = (
     (("Reviewed", "header_reviewed"), ("Review by", "header_review_by"), ("Source", "header_source")),
 )
 HEADER_VALUE_MAX_CHARS = 512
+# The English lines the block may hold, each stored alone when the eight fields are: the key
+# and the bound of its value. One over its bound or without a value stores no key of its own.
+HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
+    ("English title: ", "header_english_title", HEADER_VALUE_MAX_CHARS),
+    ("English summary: ", "header_english_summary", 2048),
+)
 _HEADER_SEPARATOR = "   "
 _HEADER_PATTERNS = tuple(
     re.compile(_HEADER_SEPARATOR.join(
@@ -149,8 +156,10 @@ def header_fields(lines: list[str]) -> tuple[tuple[str, str], ...]:
     three fullmatch `HEADER_LINES` in order. Each value is trimmed of blanks and must be
     non-empty and at most `HEADER_VALUE_MAX_CHARS`; a value other than Source (the rest of its
     line) must not hold the separator. The lines after them up to the first blank line or the
-    end of the file are `_HEADER_TAIL_RE`'s. Anything else gives (): all the fields or none,
-    and never a refusal. No value is parsed: dates, kinds and statuses are stored as written."""
+    end of the file are `_HEADER_TAIL_RE`'s. Anything else gives (): the eight fields or
+    none, and never a refusal. Then each `HEADER_ENGLISH` line held, trimmed, non-empty and
+    within its bound, adds its own field. No value is parsed: dates, kinds and statuses are
+    stored as written."""
     if len(lines) <= len(HEADER_LINES):
         return ()
     title = _heading(lines[0])
@@ -176,6 +185,12 @@ def header_fields(lines: list[str]) -> tuple[tuple[str, str], ...]:
         tail.append(line + "\n")
     if _HEADER_TAIL_RE.fullmatch("".join(tail)) is None:
         return ()
+    for line in tail:
+        for prefix, key, bound in HEADER_ENGLISH:
+            if line.startswith(prefix):
+                value = line[len(prefix):].rstrip("\n").strip(" \t")
+                if value and len(value) <= bound:
+                    fields.append((key, value))
     return tuple(fields)
 
 

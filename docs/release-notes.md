@@ -514,8 +514,10 @@ What an operator does:
   ([adding documents](install_and_ops.md#adding-documents)).
 - **Header-block fields.** A Markdown document that opens with the Word
   migration tool's header block stores its Kind, Area, Audience, Owner,
-  Status, Reviewed, Review by and Source values as fields on every chunk
-  (`header_kind` ... `header_source`) as well as text. Nothing filters,
+  Status, Reviewed, Review by and Source values, and its English title and
+  summary lines when present, as fields on every chunk (`header_kind` ...
+  `header_english_summary`) as well as text. `text_check plan` reports per
+  file whether the block was recognised and how many fields it gives. Nothing filters,
   ranks, answers or cites with them yet; they ride this re-embed so a later
   use needs none. A document without the block in exactly that form stores
   no field and is ingested as before
