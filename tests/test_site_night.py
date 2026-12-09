@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
@@ -1629,6 +1630,178 @@ def test_the_agent_process_starts_on_loopback_with_its_output_in_a_file(
     assert not list(tmp_path.glob("*.log"))
     captured = capfd.readouterr()
     assert "settings_away_from_default" not in captured.out + captured.err   # never the pod log
+
+
+_STUBBORN_AGENT = """
+import http.server, json, signal, subprocess, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)          # a server that drains: SIGTERM is not enough
+port = int(sys.argv[sys.argv.index("--port") + 1])
+pidfile = sys.argv[sys.argv.index("--pidfile") + 1]
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+open(pidfile, "w").write(str(child.pid))
+if "--silent" not in sys.argv:
+    print(json.dumps({"request_id": "lifespan", "action": "settings_away_from_default",
+                      "settings": ["ANSWER_HIT_LIMIT=24"]}), flush=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/livez" else 404)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"""
+
+
+def _gone(pid: int, within_s: float) -> bool:
+    import time
+
+    until = time.monotonic() + within_s
+    while time.monotonic() < until:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:                                   # a zombie of the killed child: reap it
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return True
+        except ChildProcessError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def test_the_agent_process_and_its_children_are_killed_at_the_window_end_even_ignoring_sigterm(
+        tmp_path: Path) -> None:
+    """The real launcher: armed at spawn, SIGKILL to the process group at the end, start-up
+    included; an answer asked after the cut comes back as cut, not as a failed call."""
+    import sys
+    import time
+
+    env = {"PATH": os.environ.get("PATH", "")}
+    pidfile = tmp_path / "child.pid"
+    argv = [sys.executable, "-c", _STUBBORN_AGENT, "--pidfile", str(pidfile)]
+    agents = sn.SiteAgents(env, tmp_path, start_s=20, argv=argv)
+    end = time.time() + 1.5
+    agents.stop_at(end, time.time)
+    agent = agents.start("base-1")
+    assert agent is not None
+    proc = agent._proc
+    assert proc.wait(timeout=5) == -9 and time.time() - end < 1.5   # killed, not drained
+    assert _gone(int(pidfile.read_text()), 3.0)                       # its children too
+    row = {"id": "GEN-000000000001", "query": "q", "query_class": "diagnostic",
+           "expected_behavior": "answer", "gold_chunk_ids": ["c"]}
+    assert agent.ask(row) == {"cut": True}
+    agent.stop()
+    # Cut while it is still starting: no agent, and the night reads the window, not a failure.
+    silent = sn.SiteAgents(env, tmp_path, start_s=20, argv=[*argv, "--silent"])
+    silent.stop_at(time.time() + 0.5, time.time)
+    began = time.monotonic()
+    assert silent.start("base-2") is None and time.monotonic() - began < 5
+
+
+class Cut(Exception):
+    pass
+
+
+class RequestModel:
+    """The gateway as the platform sees it: every request the night's agent sends (completions
+    and /tokenize), with when it started and ended on the fake clock and its kind."""
+
+    def __init__(self) -> None:
+        self.log: list[tuple[float, float, str]] = []
+
+
+class RequestAgents:
+    """An agent process whose answers retrieve first (no model call), then send the model
+    requests the real agent can: prompt counts through completions when the gateway does not
+    serve /tokenize (rounds of them, plus one at start-up), selection, the answer. Killed at
+    the end the night arms (stop_at): a dead process starts nothing, and a request in flight
+    is cut there."""
+
+    def __init__(self, world: World, model: RequestModel, tokenize: bool, call_s: float,
+                 rounds: int = 2, retrieval_s: float = 0.5) -> None:
+        self.w, self.model, self.tokenize, self.call_s = world, model, tokenize, call_s
+        self.rounds, self.retrieval_s = rounds, retrieval_s
+        self.end = math.inf
+
+    def stop_at(self, end: float, now: Any) -> None:
+        self.end = end
+
+    def request(self, kind: str, length: float) -> None:
+        start = self.w.clock.t
+        if start >= self.end:
+            raise Cut
+        self.model.log.append((start, min(start + length, self.end), kind))
+        self.w.clock.t = min(start + length, self.end)
+        if start + length > self.end:
+            raise Cut
+
+    def start(self, run: str) -> Any:
+        try:
+            self.request("tokenize" if self.tokenize else "count", 0.1)   # the start-up check
+        except Cut:
+            return None
+        launcher = self
+
+        class Agent:
+            settings = launcher.w.settings
+
+            def ask(self, row: dict[str, Any]) -> dict[str, Any]:
+                try:
+                    launcher.w.clock.t += launcher.retrieval_s
+                    for _ in range(launcher.rounds):
+                        launcher.request("tokenize" if launcher.tokenize else "count", 1.0)
+                    launcher.request("select", launcher.call_s)
+                    launcher.request("answer", launcher.call_s)
+                except Cut:
+                    return {"cut": True}
+                return {"verdict": "pass", "gold_packed": True, "gold_cited": True, "refused": False,
+                        "finish": "stop", "state": "accepted", "prompt_tokens": 9000,
+                        "completion_tokens": 600, "reasoning_tokens": 0, "seconds": 11.5}
+
+            def stop(self) -> None:
+                pass
+
+        return Agent()
+
+
+@pytest.mark.parametrize("tokenize", [True, False], ids=["tokenize", "no tokenize"])
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+@pytest.mark.parametrize("admitted_s", [1.0, 8.0])
+def test_no_request_of_the_nights_agent_starts_after_the_window(
+        tmp_path: Path, width: int, tokenize: bool, admitted_s: float) -> None:
+    """Counted from the endpoint's side: an answer admitted admitted_s before the window's end
+    (its batch as wide as the key), retrieval first, then prompt counts (through completions
+    when the gateway does not serve /tokenize), selection and the answer: no request starts at
+    or after the end. Answers cut there leave no unit and no failed call, and the next night
+    asks their rows once."""
+    plan = sn.Plan(**{**SMALL.__dict__, "concurrency": width, "pause_s": 1.0})
+    world = World()
+    rehearsed(tmp_path, world)
+    world.agent_dead = True
+    assert run(tmp_path, world, job(1), plan) == 3          # the questions on file, nothing asked
+    world.agent_dead = False
+    model = RequestModel()
+    agents = RequestAgents(world, model, tokenize, call_s=10.0)
+    name = job(2)
+    end = sn.scheduled_minute(name) * 60 + plan.window_minutes * 60
+    world.clock.at_job(name, plan.window_minutes * 60 - admitted_s)
+    code = sn.Night(root=tmp_path, job=name, plan=plan, identity=FakeIdentity(world),
+                    generator=FakeGenerator(world), agents=agents, now=world.clock.now,
+                    sleep=world.clock.sleep, batch=sim_batch(world)).run()
+    late = [r for r in model.log if r[0] >= end]
+    print(f"W1 width={width} tokenize={tokenize} admitted={admitted_s}s before the end: "
+          f"requests={len(model.log)} started after the end={len(late)} "
+          f"last end={max((r[1] for r in model.log), default=end) - end:+.1f}s")
+    assert late == [] and model.log                         # something ran, nothing after the end
+    assert (code, last(tmp_path)["state"], last(tmp_path)["reason"]) == (0, "ran", "window_closed")
+    calls = sn.read_lines(tmp_path / "nights" / name / "calls.jsonl")[0]
+    assert sum(r["failed"] for r in calls if r.get("kind") == "settle") == 0   # a cut is no failure
+    units_before = len(sn.read_lines(tmp_path / "nights" / name / "units.jsonl")[0]) if (
+        tmp_path / "nights" / name / "units.jsonl").exists() else 0
+    assert units_before < plan.rows                         # the cut rows were not written
+    assert run(tmp_path, world, job(3), plan) == 0 and last(tmp_path)["reason"] == "complete"
+    _one_terminal_per_night_and_no_duplicate_unit(tmp_path)
 
 
 # ---- one gate: the window, the stop, the ceiling and the width at every key value ---------------
