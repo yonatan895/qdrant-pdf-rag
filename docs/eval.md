@@ -1417,8 +1417,8 @@ and awaits his decision.
   part the gate cut keeps the passages finished before the refused call. At the defaults
   (200 rows, 600 calls a night, `LLM_STREAM` off) a comparison takes 4 nights after the
   rehearsal at a usable-question rate of 0.5, 6 at 0.25 and 9 at 0.10 (6, 9 and 16 with
-  `LLM_STREAM` on; simulated through the night's own gate, every passage counted at its
-  two calls). The night's record and receipt carry the measured rate (`rate`, usable rows
+  `LLM_STREAM` on; simulated through the night's own gate, every passage and answer
+  counted at its upper bound). The night's record and receipt carry the measured rate (`rate`, usable rows
   per answered passage; absent when nothing was answered). After two comparisons in a row
   end too small, nights are `idle` / `idle_gold_too_small` and make no model call; after
   six of them one probe comparison opens: while it has kept no row it may make 20

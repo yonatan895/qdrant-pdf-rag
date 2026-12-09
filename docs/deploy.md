@@ -4426,7 +4426,9 @@ request inside an answer. The agent counts through a completion under
 `LLM_TOKEN_COUNT_SOURCE=completion_usage`, and under `auto` once `/tokenize` is found not
 served; the night cannot know which beforehand, so under `auto` it charges the count even
 where the gateway serves `/tokenize`. Under `auto` each agent process start is charged one
-call (its start-up count), through the same gate, with no pause after it. A prompt the agent
+call (its start-up count), through the same gate, with no pause after it; a start that
+returns leaves the failed calls in a row as they were. A `/tokenize` request, the start-up
+probe included, is not a completion and is not charged. A prompt the agent
 must trim adds one uncounted 1-token count request per trim round, up to the agent's own
 round limit (4 + 2 per packed excerpt): the ceiling is exact in model requests when prompts
 fit, and not otherwise. The model calls inside an answer (selection, the agent's prompt
@@ -4444,7 +4446,8 @@ together may end in any order, so a batch with a success leaves its failures as 
 in a row. Generation stays one call at a time at every value.
 
 The admitted calls are charged in `nights/<job>/calls.jsonl` before they start and settled
-when they end, so the calls of a night over all its pods never pass the ceiling: a killed
+when they end, so the calls of a night over all its pods never pass the ceiling when prompts
+fit (trimmed prompts: above): a killed
 pod can lose a charged call, never make an uncharged one. The cost of a kill is at most one
 part of question generation (10 passages, 20 calls at the defaults) or one batch of
 answers (4 calls at the defaults, 16 at four in flight) or one agent start (1 call), and a charge never settled counts

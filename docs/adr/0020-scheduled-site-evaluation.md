@@ -114,7 +114,8 @@
       - *Charged before it starts.* The admitted calls are charged in the night's call file
         before any of them starts, and settled when they end. A killed pod can lose the
         result of a charged call, never make an uncharged one, so the calls of a night,
-        over every pod of it, never pass the key. A charge without a settlement counts as
+        over every pod of it, never pass the key when prompts fit (see *What a call is* for
+        trimmed prompts). A charge without a settlement counts as
         that many failed calls in a row: an unsettled batch of w answers adds w, so a kill
         during a batch that reaches the stop (any batch or agent start at a stop of 1) ends that night as
         `endpoint_pressure`. A kill loses at most one part of generation
@@ -132,7 +133,9 @@
         where the gateway serves `/tokenize` (one call per answer and one per agent start
         more than that gateway receives as completions). Under `auto` each agent process
         start is charged one call (its start-up count), through the same gate and with no
-        pause after it. A prompt the agent must trim adds one uncounted 1-token count
+        pause after it; a start that returns leaves the failed calls in a row as they were
+        (it is no evidence that the endpoint recovered). A `/tokenize` request, the
+        start-up probe included, is not a completion and is not charged. A prompt the agent must trim adds one uncounted 1-token count
         request per trim round, up to the agent's own round limit (4 + 2 per packed
         excerpt): the ceiling is exact in model requests when prompts fit, and not
         otherwise.

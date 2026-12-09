@@ -225,23 +225,24 @@ class CallGate:
             return "call_ceiling"
         return None
 
-    def call(self, fn: Callable[[], Any], cost: int, pause: bool = True) -> Any:
-        """One call (question generation, an agent start): admitted, charged, made, settled,
-        then the pause (none after an agent start). An exception from the call is a failed
-        call and is raised again."""
+    def call(self, fn: Callable[[], Any], cost: int, start: bool = False) -> Any:
+        """One call (question generation, or an agent start): admitted, charged, made, settled,
+        then the pause. An exception from the call is a failed call and is raised again. An
+        agent start has no pause after it, and one that returns leaves the failed calls in a
+        row as they were: its start-up count is no evidence that the endpoint recovered."""
         reason = self.refusal(cost)
         if reason is not None:
             raise GateStop(reason)
-        number = self._charge(1, cost)
+        number = self._charge(1, cost, neutral=start)
         try:
             value = fn()
         except Exception:
             self._settle(number, 1, 1)
-            if pause:
+            if not start:
                 self.sleep(self.pause_s)
             raise
-        self._settle(number, 1, 0)
-        if pause:
+        self._settle(number, 1, 0, neutral=start)
+        if not start:
             self.sleep(self.pause_s)
         return value
 
@@ -278,26 +279,29 @@ class CallGate:
             return value
         return slot
 
-    def _charge(self, width: int, cost: int) -> int:
+    def _charge(self, width: int, cost: int, neutral: bool = False) -> int:
         number = self.batches
         if self.path is not None:
             append_line(self.path, {"kind": "charge", "batch": number, "width": width,
-                                    "calls": width * cost, **self.tag})
+                                    "calls": width * cost, **self.tag,
+                                    **({"neutral": True} if neutral else {})})
         self.batches += 1
         self.spent += width * cost
         return number
 
-    def _settle(self, number: int, width: int, failed: int) -> None:
+    def _settle(self, number: int, width: int, failed: int, neutral: bool = False) -> None:
         if self.path is not None:
             append_line(self.path, {"kind": "settle", "batch": number, "failed": failed})
-        self._count(width, failed)
+        if not (neutral and failed == 0):
+            self._count(width, failed)
 
     def _count(self, width: int, failed: int) -> None:
         self.failed_in_row = failed if failed < width else self.failed_in_row + width
 
     def restore(self, records: Sequence[dict[str, Any]]) -> None:
         """The spend and the failures in a row of every earlier pod of the night, from its call
-        file: a charge with no settlement counts as failed."""
+        file: a charge with no settlement counts as failed; a neutral one (an agent start)
+        settled with no failure leaves the count as it was."""
         charges = {r["batch"]: r for r in records
                    if r.get("kind") == "charge" and type(r.get("batch")) is int}
         settled = {r["batch"]: r.get("failed") for r in records
@@ -308,6 +312,8 @@ class CallGate:
         for number in sorted(charges):
             width = int(charges[number].get("width", 1))
             failed = settled.get(number)
+            if charges[number].get("neutral") is True and failed == 0:
+                continue
             self._count(width, failed if type(failed) is int else width)
 
 
@@ -949,7 +955,7 @@ class Night:
             # Its start-up prompt count is a model call: charged and gated like any other.
             try:
                 agent = self.gate.call(functools.partial(self.agents.start, run),
-                                       self.plan.start_calls, pause=False)
+                                       self.plan.start_calls, start=True)
             except GateStop as stop_:
                 return stop_.reason
         else:
