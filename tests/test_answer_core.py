@@ -3230,12 +3230,12 @@ def _loads_pdf_at_import(module, memo):
     return memo[module]
 
 
-def _serving_closure():
+def _serving_closure(entries=SERVING_ENTRY_MODULES):
     """Walk every import (module level and deferred) from the serving entries.
     Returns (closure modules, import-time PDF edges, deferred PDF edges)."""
     memo = {}
     at_import, deferred = set(), set()
-    pending, seen = list(SERVING_ENTRY_MODULES), set()
+    pending, seen = list(entries), set()
     while pending:
         module = pending.pop()
         if module in seen:
@@ -3248,6 +3248,21 @@ def _serving_closure():
                 elif dep.startswith("mainframe_rag."):
                     pending.append(dep)
     return seen, at_import, deferred
+
+
+def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entry_does():
+    """The night runs in the agent image and imports its project modules inside functions, so
+    the fresh-import probe says little for it; this walk follows those imports. Its one import
+    by file path loads the docs Pipe, which names no PDF library."""
+    seen, at_import, deferred = _serving_closure(("mainframe_rag.eval.site_night",))
+    assert at_import == set()
+    assert deferred <= SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
+    assert "mainframe_rag.eval.answers" in seen and "mainframe_rag.eval.gold_candidates" in seen
+    dynamic = {(module, site) for module in seen for site in _module_facts(module)["dynamic"]}
+    assert dynamic == {("mainframe_rag.eval.follow_up",
+                        ("load_pipe", "importlib.util.spec_from_file_location('mfr_eval_docs_pipe', path)"))}
+    pipe = (SRC.parent / "charts/mainframe-rag/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
+    assert not any(library in pipe.lower() for library in PDF_LIBRARIES)
 
 
 def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_deferred_imports():
