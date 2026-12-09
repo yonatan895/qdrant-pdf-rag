@@ -6,6 +6,15 @@ Single source of truth imported by ingest and retrieve.
 import re
 
 DOCNO_RE = re.compile(r"\b([A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?)\b")
+# Word boundaries of the identifier patterns below, in ASCII: an identifier is not preceded or
+# followed by an ASCII letter, digit or underscore. Python's \b counts every Unicode letter as a
+# word character, so an identifier written straight after a Hebrew letter (a one-letter prefix
+# such as "בIEASYS00", "הIEA500I") had no boundary and was never read. Only the boundaries
+# change: \d and the flags stay, so every identifier \b found is still found at the same place,
+# and a new match is one with a non-ASCII word character directly before or after it.
+# DOCNO_RE and the file-name doc-number pattern keep \b: they feed doc ids.
+ASCII_WORD_START = r"(?<!(?-i:[A-Za-z0-9_]))"
+ASCII_WORD_END = r"(?!(?-i:[A-Za-z0-9_]))"
 # Message ids: classic 3-letter form (IEA500I) plus the families the 3-letter
 # shape misses (issue #120, measured on real Broadcom/IBM corpora):
 # - CICS DFH cards with 0-2 middle letters and no trailing severity
@@ -17,11 +26,13 @@ DOCNO_RE = re.compile(r"\b([A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?)\b")
 # is no asymmetric false positive, only term matching. Tune before widening
 # further; see retrieval.md Appendix A.
 MSG_RE = re.compile(
-    r"\b([A-Z]{3}\d{2,5}[A-Z]|DFH[A-Z]{0,2}\d{4,5}|DFS\d{3,4}[A-Z]?|[A-Z]{4}\d{2,5}[A-Z])\b"
+    ASCII_WORD_START
+    + r"([A-Z]{3}\d{2,5}[A-Z]|DFH[A-Z]{0,2}\d{4,5}|DFS\d{3,4}[A-Z]?|[A-Z]{4}\d{2,5}[A-Z])"
+    + ASCII_WORD_END
 )
 # Prefer precision: xx-suffixed PARMLIB-style names (IEASYSxx, PROGxx) or short
 # member-shaped tokens. Tune before widening; see retrieval.md Appendix A.
-MEMBER_RE = re.compile(r"\b([A-Z]{3,8}(?:xx|\d{2}))\b")
+MEMBER_RE = re.compile(ASCII_WORD_START + r"([A-Z]{3,8}(?:xx|\d{2}))" + ASCII_WORD_END)
 
 # Back/front matter bookmark titles to skip entirely. IBM titles often carry
 # prefixes ("Appendix A. Notices"), so match titles ENDING with these words.
@@ -86,13 +97,17 @@ def find_members(text: str) -> list[str]:
 # uppercase AND sits immediately after the code phrase ("abend AFB",
 # "abend SAFB", "completion code CFB"). "safe" and "seed" never sit there in
 # uppercase, and lowercase prose ("abended bad record") never qualifies.
-_SYSCODE_S_RE = re.compile(r"\bS([0-9A-F]{3})\b(?![\d-]*-\d{4})", re.IGNORECASE)
-_SYSCODE_HEX_RE = re.compile(r"\bX'([0-9A-F]{3})'(?![0-9A-F])", re.IGNORECASE)
-_USERCODE_RE = re.compile(r"\bU(\d{4})\b", re.IGNORECASE)
-_WAITSTATE_RE = re.compile(
-    r"\bwait\s+state\s+([0-9A-F]{3})\b", re.IGNORECASE
+# The code patterns take the ASCII word boundaries (see ASCII_WORD_START); the code-phrase
+# context patterns below are English words and keep theirs.
+_SYSCODE_S_RE = re.compile(
+    ASCII_WORD_START + r"S([0-9A-F]{3})" + ASCII_WORD_END + r"(?![\d-]*-\d{4})", re.IGNORECASE
 )
-_SYSCODE_BARE_RE = re.compile(r"\b([0-9A-F]{3})\b", re.IGNORECASE)
+_SYSCODE_HEX_RE = re.compile(ASCII_WORD_START + r"X'([0-9A-F]{3})'(?![0-9A-F])", re.IGNORECASE)
+_USERCODE_RE = re.compile(ASCII_WORD_START + r"U(\d{4})" + ASCII_WORD_END, re.IGNORECASE)
+_WAITSTATE_RE = re.compile(
+    ASCII_WORD_START + r"wait\s+state\s+([0-9A-F]{3})" + ASCII_WORD_END, re.IGNORECASE
+)
+_SYSCODE_BARE_RE = re.compile(ASCII_WORD_START + r"([0-9A-F]{3})" + ASCII_WORD_END, re.IGNORECASE)
 # Code phrase that licenses an adjacent bare code: "abend", "abended",
 # "completion code", "system code", "reason code". At most ONE connector
 # word may sit between phrase and code, and it must be a code-ish word:
@@ -124,7 +139,8 @@ _SYSCODE_CONTEXT_AFTER_RE = re.compile(
 # Model numbers that share the S+3-hex shape. Listed, not pattern-guessed:
 # every exclusion is a reviewed token, so a new architecture number is a
 # deliberate addition rather than an accident.
-_SYSCODE_MODEL_RE = re.compile(r"\bS(?:370|390)\b", re.IGNORECASE)
+# Same boundaries as _SYSCODE_S_RE, so every S390 that pattern could read is blanked first.
+_SYSCODE_MODEL_RE = re.compile(ASCII_WORD_START + r"S(?:370|390)" + ASCII_WORD_END, re.IGNORECASE)
 
 
 def _after_code_phrase(reversed_text: str, start: int) -> bool:

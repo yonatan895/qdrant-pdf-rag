@@ -12,7 +12,14 @@ import re
 from pydantic import BaseModel, Field
 from qdrant_client import models
 
-from mainframe_rag.regexes import DOCNO_RE, find_members, find_message_ids, find_system_codes
+from mainframe_rag.regexes import (
+    ASCII_WORD_END,
+    ASCII_WORD_START,
+    DOCNO_RE,
+    find_members,
+    find_message_ids,
+    find_system_codes,
+)
 
 # Query-side member pattern (issue #133): case-insensitive twin of the
 # shared MEMBER_RE, defined HERE — not in regexes.py — so ingest
@@ -20,8 +27,9 @@ from mainframe_rag.regexes import DOCNO_RE, find_members, find_message_ids, find
 # stay precise (payload pollution is permanent until re-ingest); the
 # query side may over-match (a filter miss falls back to unfiltered,
 # never to a wrong answer). Matches are folded to payload-canonical
-# case by _fold_member_case before filtering.
-MEMBER_QUERY_RE = re.compile(r"\b([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))\b")
+# case by _fold_member_case before filtering. Same ASCII word boundaries as MEMBER_RE, so a
+# member written straight after a Hebrew letter is read on both sides.
+MEMBER_QUERY_RE = re.compile(ASCII_WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + ASCII_WORD_END)
 
 
 class QueryIdentifiers(BaseModel):

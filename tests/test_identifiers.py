@@ -9,7 +9,7 @@ import random
 import re
 import time
 
-from mainframe_rag.regexes import find_message_ids, find_system_codes
+from mainframe_rag.regexes import find_members, find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query, query_kind
 from tests.fakes import iter_golden_queries
 
@@ -145,25 +145,39 @@ _AFTER_AS_BEFORE = re.compile(
 )
 
 
-def _system_codes_as_before(text: str) -> list[str]:
-    from mainframe_rag import regexes as rx
+# The identifier patterns as they were before their word boundaries became ASCII (Python's \b,
+# for which every Unicode letter is a word character). The readers must return exactly what
+# these did on every text without a non-ASCII word character beside an ASCII letter or digit.
+_MSG_RE_AS_BEFORE = re.compile(
+    r"\b([A-Z]{3}\d{2,5}[A-Z]|DFH[A-Z]{0,2}\d{4,5}|DFS\d{3,4}[A-Z]?|[A-Z]{4}\d{2,5}[A-Z])\b"
+)
+_MEMBER_RE_AS_BEFORE = re.compile(r"\b([A-Z]{3,8}(?:xx|\d{2}))\b")
+_MEMBER_QUERY_RE_AS_BEFORE = re.compile(r"\b([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))\b")
+_S_AS_BEFORE = re.compile(r"\bS([0-9A-F]{3})\b(?![\d-]*-\d{4})", re.IGNORECASE)
+_HEX_AS_BEFORE = re.compile(r"\bX'([0-9A-F]{3})'(?![0-9A-F])", re.IGNORECASE)
+_USER_AS_BEFORE = re.compile(r"\bU(\d{4})\b", re.IGNORECASE)
+_WAIT_AS_BEFORE = re.compile(r"\bwait\s+state\s+([0-9A-F]{3})\b", re.IGNORECASE)
+_BARE_AS_BEFORE = re.compile(r"\b([0-9A-F]{3})\b", re.IGNORECASE)
+_MODEL_AS_BEFORE = re.compile(r"\bS(?:370|390)\b", re.IGNORECASE)
 
+
+def _system_codes_as_before(text: str) -> list[str]:
     def letter_code(m: re.Match[str]) -> bool:
         return m.group(0).isupper() and bool(_BEFORE_AS_BEFORE.search(text[: m.start()]))
 
     codes: set[str] = set()
-    text = rx._SYSCODE_MODEL_RE.sub(" ", text)
-    for m in rx._SYSCODE_S_RE.finditer(text):
+    text = _MODEL_AS_BEFORE.sub(" ", text)
+    for m in _S_AS_BEFORE.finditer(text):
         token = m.group(1).upper()
         if any(ch.isdigit() for ch in token) or letter_code(m):
             codes.add(token)
-    for m in rx._SYSCODE_HEX_RE.finditer(text):
+    for m in _HEX_AS_BEFORE.finditer(text):
         codes.add(m.group(1).upper())
-    for m in rx._USERCODE_RE.finditer(text):
+    for m in _USER_AS_BEFORE.finditer(text):
         codes.add(f"U{m.group(1)}")
-    for m in rx._WAITSTATE_RE.finditer(text):
+    for m in _WAIT_AS_BEFORE.finditer(text):
         codes.add(f"W{m.group(1).upper()}")
-    for m in rx._SYSCODE_BARE_RE.finditer(text):
+    for m in _BARE_AS_BEFORE.finditer(text):
         token = m.group(1).upper()
         if not any(ch.isdigit() for ch in token):
             if letter_code(m):
@@ -201,3 +215,90 @@ def test_a_message_with_many_codes_is_read_in_linear_time() -> None:
     assert find_system_codes("abend code " + "0C4 " * 16_000) == ["0C4"]
     assert find_system_codes("Abend AFB " * 6_400) == ["AFB"]
     assert time.perf_counter() - started < 1.0
+
+
+# --- ASCII word boundaries -------------------------------------------------------------------
+# A non-ASCII word character directly beside an ASCII letter, digit or underscore: the only place
+# where Python's \b and the ASCII boundaries disagree.
+_JOIN_RE = re.compile(r"[^\W\x00-\x7f][A-Za-z0-9_]|[A-Za-z0-9_][^\W\x00-\x7f]")
+_PIECES = (
+    "IEA500I", "DFHAC2006", "DFS058", "TSSC001E", "IEASYS00", "IEASYSxx", "ieasys01", "PROG00",
+    "S0C4", "SB37", "S390", "X'0C4'", "U4038", "0C4", "AFB", "abend", "code", "wait state 064",
+    "ב", "ה", "של", "קוד", "é", "\u0663", "\u212a", "_", "-", "/02", "SC23-6858-01",
+)
+_JOINS = ("", "", " ", "-", ",", "\n", "\u200f", "\u05be")
+
+
+def _generated_texts(count: int, seed: int) -> list[str]:
+    rng = random.Random(seed)
+    return ["".join(rng.choice(_PIECES) + rng.choice(_JOINS) for _ in range(rng.randint(1, 8)))
+            for _ in range(count)]
+
+
+def _spans(pattern: re.Pattern[str], text: str) -> set[tuple[int, int, str]]:
+    return {(m.start(), m.end(), m.group(0)) for m in pattern.finditer(text)}
+
+
+def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise() -> None:
+    from mainframe_rag import regexes as rx
+    from mainframe_rag.retrieve.filters import MEMBER_QUERY_RE
+
+    pairs = (
+        (_MSG_RE_AS_BEFORE, rx.MSG_RE), (_MEMBER_RE_AS_BEFORE, rx.MEMBER_RE),
+        (_MEMBER_QUERY_RE_AS_BEFORE, MEMBER_QUERY_RE), (_S_AS_BEFORE, rx._SYSCODE_S_RE),
+        (_HEX_AS_BEFORE, rx._SYSCODE_HEX_RE), (_USER_AS_BEFORE, rx._USERCODE_RE),
+        (_WAIT_AS_BEFORE, rx._WAITSTATE_RE), (_BARE_AS_BEFORE, rx._SYSCODE_BARE_RE),
+        (_MODEL_AS_BEFORE, rx._SYSCODE_MODEL_RE),
+    )
+    joined = 0
+    for text in _generated_texts(20_000, 20261209):
+        for before, now in pairs:
+            old, new = _spans(before, text), _spans(now, text)
+            assert old <= new, (before.pattern, text)
+            for start, end, _ in new - old:
+                assert _JOIN_RE.search(text[max(start - 1, 0): end + 1]), (now.pattern, text)
+        found = (find_message_ids(text), find_members(text), find_system_codes(text))
+        as_before = (sorted(set(_MSG_RE_AS_BEFORE.findall(text))),
+                     sorted(set(_MEMBER_RE_AS_BEFORE.findall(text))), _system_codes_as_before(text))
+        if _JOIN_RE.search(text):
+            joined += 1
+            assert all(set(a) <= set(b) for a, b in zip(as_before, found, strict=True)), text
+        else:
+            assert found == as_before, text
+    assert 2_000 < joined < 18_000  # both kinds of text are exercised
+    # Written straight after a one-letter prefix, the identifier is read; written apart, as before.
+    assert find_members("משנים את הערך בIEASYS00") == ["IEASYS00"]
+    assert find_message_ids("אם מופיעה הודעה הIEA500I") == ["IEA500I"]
+    assert find_system_codes("העבודה נכשלה בהS0C4") == ["0C4"]
+    assert find_system_codes("רץ על הS390 abend") == []
+    assert find_members("בודקים את IEASYS01/02/03") == ["IEASYS01"]
+    for written in ("ב-IEASYS00", "ב IEASYS00", "\u200fIEASYS00"):
+        assert find_members(written) == _MEMBER_RE_AS_BEFORE.findall(written) == ["IEASYS00"]
+    # Doc numbers keep \b: they feed doc ids.
+    assert rx.DOCNO_RE.findall("בSC23-6858-01") == []
+
+
+def test_a_query_with_an_identifier_after_a_hebrew_letter_is_an_identifier_query() -> None:
+    ids = parse_query("מה מוגדר בieasys00 ומה אומרת ההודעה הIEA500I?")
+    assert (ids.members, ids.message_ids) == (["IEASYS00"], ["IEA500I"])
+    assert query_kind(ids) == "identifier"
+    assert query_kind(parse_query("מה מוגדר בקובץ הפרמטרים?")) == "nl"
+
+
+def test_through_the_chunker_only_the_identifiers_written_after_a_hebrew_letter_are_new(tmp_path) -> None:
+    """Old against new on the generated documents, through the real parse and chunk step: the
+    patterns as before read every chunk's text the same, except the generated procedure's
+    identifiers written straight after a one-letter Hebrew prefix, which the chunk now stores."""
+    from tests.helpers_generated_documents import HEBREW_GLUED, generated_documents
+
+    new_only: dict[tuple[str, str, int], set[str]] = {}
+    for kind, (_, chunks) in generated_documents(tmp_path).items():
+        for chunk in chunks:
+            for find, before, stored in ((find_message_ids, _MSG_RE_AS_BEFORE, chunk.message_ids),
+                                         (find_members, _MEMBER_RE_AS_BEFORE, chunk.members)):
+                old, new = set(before.findall(chunk.text)), set(find(chunk.text))
+                assert old <= new
+                if new - old:
+                    assert new - old <= set(stored)
+                    new_only.setdefault((kind, chunk.heading_path, chunk.ordinal), set()).update(new - old)
+    assert new_only == {("markdown", "הכנות", 0): set(HEBREW_GLUED)}

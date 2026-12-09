@@ -1374,7 +1374,12 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
 
     from mainframe_rag.ingest.payload import point_payload
     from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
-    from tests.helpers_generated_documents import LIBRARY_MEMBERS, LIBRARY_STEM, MANUAL_ID
+    from tests.helpers_generated_documents import (
+        HEBREW_STEM,
+        LIBRARY_MEMBERS,
+        LIBRARY_STEM,
+        MANUAL_ID,
+    )
 
     def returned(as_before: bool, name: str) -> list[tuple[str, str]]:
         client = QdrantClient(":memory:")
@@ -1396,9 +1401,11 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
         own = (LIBRARY_STEM, name)
         assert own not in returned(True, name)
         assert own in returned(False, name)
-    assert returned(True, "IEASYS00") == [(MANUAL_ID, "Parameters > Choosing a parameter list")]
+    # The Hebrew procedure names IEASYS00 straight after a one-letter prefix (ASCII boundaries).
+    procedure = (HEBREW_STEM, "הכנות")
+    assert returned(True, "IEASYS00") == [procedure, (MANUAL_ID, "Parameters > Choosing a parameter list")]
     assert returned(False, "IEASYS00") == [
-        (LIBRARY_STEM, "IEASYS00"), (MANUAL_ID, "Parameters > Choosing a parameter list")]
+        procedure, (LIBRARY_STEM, "IEASYS00"), (MANUAL_ID, "Parameters > Choosing a parameter list")]
     # A plain-text member is cited by its file name, which is its title and its heading.
     assert returned(True, "IEASYS03") == []
     assert returned(False, "IEASYS03") == [("SITE-PARMLIB-IEASYS03", "SITE-PARMLIB-IEASYS03")]

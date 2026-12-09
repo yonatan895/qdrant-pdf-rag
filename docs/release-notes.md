@@ -531,7 +531,7 @@ What an operator does:
 Nothing is removed from the extension surface. The text-to-PDF converter is
 unchanged.
 
-## 2026-12-09 A chunk carries the identifiers its own heading names
+## 2026-12-09 Identifiers from a chunk's own heading and beside Hebrew letters
 
 What an operator does:
 
@@ -547,5 +547,10 @@ What an operator does:
   manual chunk names it; before, the member's own chunks were filtered out. On
   the local manuals 410 of 235,086 chunks gain an identifier
   ([ingest §4](ingest.md#4-chunking-chunkpy)).
+- **Identifiers beside Hebrew.** A message id, member or completion code
+  written straight after a Hebrew letter (`בIEASYS00`, `הIEA500I`) is now
+  read, in stored chunks and in questions alike. Every identifier read before
+  is still read; on the local manuals no chunk changes
+  ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)).
 
 Nothing is removed from the extension surface.
