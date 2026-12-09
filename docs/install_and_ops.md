@@ -1400,7 +1400,7 @@ A second reading is written from memory: the system command verbs, in full
 and abbreviated form, that a JCL command statement (`// S name`, blank name
 field) may hold. Such a statement gives no relation; one whose verb is not
 on the list is counted as not parsed. Check the list in
-`src/mainframe_rag/tools/estate_map/relations.py` (`COMMAND_VERBS`) against
+`src/mainframe_rag/tools/estate_map/cards.py` (`COMMAND_VERBS`) against
 the site's MVS System Commands manual by reading it; never submit a command
 statement to test it, since the system issues the command.
 

@@ -33,6 +33,32 @@ _XMIT_DLM_RE = re.compile(r"\bDLM=('[^']*'|[^\s,]+)")
 _JOBPARM_PROCLIB_RE = re.compile(r"(?:^|,)((?:PROCLIB|P)=([^,]*))")
 _MAIN_PROC_RE = re.compile(r"(?:^|,)(PROC=([^,]*))")
 JES_SELECTION = "JESPROCLIB"
+# Statements that carry no relation of this slice.
+IGNORED_OPERATIONS = frozenset({
+    "AFTER", "BEFORE", "CNTL", "COMMAND", "CONCURRENT", "ENDCNTL", "ENDGROUP", "ENDSET", "EXPORT",
+    "GJOB", "JOBGROUP", "JOBSET", "NOTIFY", "OUTPUT", "SCHEDULE", "SJOB", "XMIT",
+})
+# A JCL command statement ("// command operands", blank name field) carries a system command in
+# the input stream; it names nothing this slice reads. The verbs and their abbreviations are
+# written from memory of the MVS System Commands and JCL Reference, not checked against them:
+# a site TYPRUN=SCAN job settles any doubt. SET is the JCL SET statement, so the SET command
+# is recognised only by its abbreviation T.
+COMMAND_VERBS = frozenset({
+    "C", "CANCEL", "CD", "CHNGDUMP", "D", "DISPLAY", "DUMP", "E", "F", "G", "HALT", "L", "LOG", "M", "MN",
+    "MODE", "MODIFY", "MONITOR", "MOUNT", "P", "PM", "RESET", "S", "SE", "SEND", "SLIP", "START", "STOP",
+    "STOPMN", "SWAP", "T", "TRACE", "U", "UNLOAD", "V", "VARY", "W", "WRITELOG", "Z",
+})
+KNOWN_OPERATIONS = IGNORED_OPERATIONS | COMMAND_VERBS | {
+    "DD", "ELSE", "ENDIF", "EXEC", "IF", "INCLUDE", "JCLLIB", "JOB", "PEND", "PROC", "SET", JES_SELECTION,
+}
+
+
+def may_start_data(op: str) -> bool:
+    """Whether a statement of operation `op` coding * or DATA may start in-stream data: a DD
+    statement, or an operation the tool does not know (a misspelt DD); never EXEC, a command or
+    another statement the tool knows."""
+    return op == "DD" or op not in KNOWN_OPERATIONS
+
 
 # The class of each record of a member, as the reader takes it (Member.classes); the answer of a
 # query names a place by these words.
@@ -583,7 +609,7 @@ class _Reader:
                 self.not_parsed.append(NotParsed(first + 1, "broken continuation"))
                 self.undecided(first, self.broken_at)
                 self.index = self.broken_at + 1
-                delimiter = _stream_delimiter(rest)
+                delimiter = _stream_delimiter(rest) if may_start_data(op) else None
                 if delimiter is not None:
                     # It may have started in-stream data: nothing after it is read, up to the
                     # delimiter it codes, or to the end of the member when its delimiter is unread.
@@ -605,8 +631,8 @@ class _Reader:
                 self.skip_data(first, operands, False)
             elif op == "CNTL":
                 in_control_group = True
-            elif leading in ("*", "DATA"):
-                # Another operation coding * or DATA (a misspelt DD): what follows may be data.
+            elif leading in ("*", "DATA") and may_start_data(op):
+                # An unknown operation coding * or DATA (a misspelt DD): what follows may be data.
                 dlm = next((unquote(o.value).replace("&&", "&") for o in operands if o.key == "DLM"), None)
                 self.undecided_stream(dlm or _DEFAULT_DELIMITER, leading == "*" and dlm is None)
             self.emit(Statement(first + 1, name, op, operands, in_stream=in_stream))

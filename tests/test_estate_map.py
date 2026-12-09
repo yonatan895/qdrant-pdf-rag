@@ -1161,7 +1161,7 @@ COMMANDS = ("C", "CANCEL", "CD", "CHNGDUMP", "D", "DISPLAY", "DUMP", "E", "F", "
 def test_a_command_statement_is_recognised_in_full_and_abbreviated_form_and_a_typo_is_not(tmp_path):
     """Every system command verb of the input stream, with a blank name field, is a command
     statement and gives nothing; the same verb with a name, or an unknown verb, is not parsed.
-    The verb list is written from memory (see relations.COMMAND_VERBS)."""
+    The verb list is written from memory (see cards.COMMAND_VERBS)."""
     lines = ["//CMDS     JOB (A)", "//         SET HSYM=PRD", "//         COMMAND 'D A,L'"]
     lines += [f"//         {verb} HTSK01,PGM=HPGMX,DSN=RV.CMD.NOROW" for verb in COMMANDS]
     lines += ["//         EXCE PGM=HPGMY", "//NAMED    MODIFY HTSK02", "//S1       EXEC PGM=RVCMD"]

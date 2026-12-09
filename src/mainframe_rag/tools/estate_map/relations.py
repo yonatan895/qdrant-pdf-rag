@@ -20,7 +20,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from mainframe_rag.tools.estate_map.cards import (
+    COMMAND_VERBS,
+    IGNORED_OPERATIONS,
     JES_SELECTION,
+    KNOWN_OPERATIONS,
     RECORD_CLASSES,
     STATEMENT,
     Member,
@@ -48,24 +51,6 @@ EXEC_KEYWORDS = frozenset({
 })
 # Symbols inside apostrophes are substituted only on these parameters.
 SUBSTITUTED_IN_APOSTROPHES = frozenset({"ACCT", "AMP", "PARM", "PATH", "SUBSYS"})
-# Statements that carry no relation of this slice.
-IGNORED_OPERATIONS = frozenset({
-    "AFTER", "BEFORE", "CNTL", "COMMAND", "CONCURRENT", "ENDCNTL", "ENDGROUP", "ENDSET", "EXPORT",
-    "GJOB", "JOBGROUP", "JOBSET", "NOTIFY", "OUTPUT", "SCHEDULE", "SJOB", "XMIT",
-})
-# A JCL command statement ("// command operands", blank name field) carries a system command in
-# the input stream; it names nothing this slice reads. The verbs and their abbreviations are
-# written from memory of the MVS System Commands and JCL Reference, not checked against them:
-# a site TYPRUN=SCAN job settles any doubt. SET is the JCL SET statement, so the SET command
-# is recognised only by its abbreviation T.
-COMMAND_VERBS = frozenset({
-    "C", "CANCEL", "CD", "CHNGDUMP", "D", "DISPLAY", "DUMP", "E", "F", "G", "HALT", "L", "LOG", "M", "MN",
-    "MODE", "MODIFY", "MONITOR", "MOUNT", "P", "PM", "RESET", "S", "SE", "SEND", "SLIP", "START", "STOP",
-    "STOPMN", "SWAP", "T", "TRACE", "U", "UNLOAD", "V", "VARY", "W", "WRITELOG", "Z",
-})
-KNOWN_OPERATIONS = IGNORED_OPERATIONS | COMMAND_VERBS | {
-    "DD", "ELSE", "ENDIF", "EXEC", "IF", "INCLUDE", "JCLLIB", "JOB", "PEND", "PROC", "SET", JES_SELECTION,
-}
 DD_KINDS = {"SYSOUT": "sysout", "DDNAME": "ddname_ref", "PATH": "path", "SUBSYS": "subsys"}
 
 
