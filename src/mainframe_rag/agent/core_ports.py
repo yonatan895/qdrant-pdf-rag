@@ -10,10 +10,13 @@ from uuid import UUID
 from mainframe_rag.agent.answer import PreparedPrompt
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import ChatMessage, ChatResult, Tokenizer, TokenUsage
+from mainframe_rag.retrieve.filters import QueryIdentifiers
 from mainframe_rag.retrieve.query import SearchHit
 
 if TYPE_CHECKING:
     from qdrant_client import models
+
+    from mainframe_rag.agent.identifier_lookups import LookupOutcome
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,8 @@ class RetrievalResult:
     timings: dict[str, int]
     # Searches the research stage made (first retrieval included); None when it did not run.
     research_searches: int | None = None
+    # The identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
+    identifier_lookups: LookupOutcome | None = None
 
 
 class Retriever(Protocol):
@@ -32,6 +37,16 @@ class Retriever(Protocol):
     ) -> RetrievalResult:
         """`limit` is passed only for a wider candidate list; without it the
         hit count is the operator's `answer_hit_limit`."""
+        ...
+
+
+class IdentifierLookup(Protocol):
+    async def __call__(
+        self, identifiers: QueryIdentifiers, text: str, *, product: str | None,
+        version: str | None, settings: Settings,
+    ) -> list[SearchHit]:
+        """One exact lookup (`retrieve.query.identifier_lookup`): ranked hits that each carry
+        the identifier, [] when the collection holds none in the scope. No model call."""
         ...
 
 

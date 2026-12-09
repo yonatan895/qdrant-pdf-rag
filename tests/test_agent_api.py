@@ -32,6 +32,8 @@ from tests.fakes import HttpxStreamFake, make_evidence
 from tests.helpers_agent_local import (
     agent_client,
     agent_hit,
+    answer_frames,
+    chat_frames,
     set_agent_env,
 )
 from tests.helpers_agent_local import (
@@ -3161,6 +3163,135 @@ def test_long_pasted_answer_query_is_answered_from_a_derived_query(client, monke
     assert final["message_omitted_chars"] == 0
     assert "ZQX104E" not in caplog.text and "synthetic" not in caplog.text
     assert "long_message" in caplog.text
+
+
+# Synthetic job log: invented ZQX ids, more than the derived query carries.
+_LOG_IDS = [f"ZQX{100 + i}E" for i in range(16)]
+_JOB_LOG = "\n".join([
+    "Our nightly batch job ended badly, what do these messages mean?",
+    *(f"12.01.{i:02d} JOB04711 {mid} SYNTHETIC CONDITION ON UNIT, RC=08" for i, mid in enumerate(_LOG_IDS)),
+    *(f"{0x3000 + 16 * i:08X}  FFFF{i:03X}A EEEE{i:03X}B 0000{i:04X} 1234ABCD" for i in range(40)),
+])
+_LOOKUP_LINE = ("Identifier lookup: 1 identifier(s) from your message have no entry in the manuals "
+                "collection: ZQX103E.")
+
+
+def _lookup_seam(monkeypatch, *, fail: bool = False):
+    from mainframe_rag.agent import resources as resources_mod
+
+    calls: list[str] = []
+
+    async def lookup(_client, _embedder, _collection, identifiers, text, *, product, version):
+        calls.append(text)
+        if fail:
+            raise RuntimeError("canary-upstream-QX9 connection reset by peer")
+        if text == "ZQX103E":
+            return []
+        return [agent_hit(text=f"{text}\nExplanation: synthetic entry.", chunk_id=f"c-{text}",
+                          heading=text)]
+
+    monkeypatch.setattr(resources_mod, "identifier_lookup", lookup)
+    return calls
+
+
+def _post_log(client, path, stream):
+    if path == "/v1/answer":
+        return client.post(path, json={"query": _JOB_LOG, "stream": stream})
+    return client.post(path, json={"messages": [{"role": "user", "content": _JOB_LOG}], "stream": stream})
+
+
+def _answer_text(resp, path, stream) -> tuple[str, str]:
+    """(the answer text, the first streamed text) of a successful response."""
+    if path == "/v1/answer" and stream:
+        events = _parse_sse_events(resp.text)
+        tokens = [e[1]["delta"] for e in events if e[0] == "token"]
+        return next(e[1] for e in events if e[0] == "final")["answer"], tokens[0]
+    if path == "/v1/answer":
+        return resp.json()["answer"], ""
+    if stream:
+        deltas = [f["choices"][0]["delta"].get("content") for f in answer_frames(resp.text)
+                  if f.get("choices")]
+        deltas = [d for d in deltas if d]
+        return "".join(deltas), deltas[0]
+    return resp.json()["choices"][0]["message"]["content"], ""
+
+
+def _lookups_on(monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "identifier_lookups_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "answer_select_enabled", False)
+    monkeypatch.setattr(app_mod.settings, "answer_expand_enabled", False)
+
+
+@pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_long_job_log_gets_identifier_lookups_and_the_fixed_line(client, monkeypatch, caplog, path, stream):
+    _lookups_on(monkeypatch)
+    calls = _lookup_seam(monkeypatch)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    assert len(_JOB_LOG) > app_mod.settings.query_max_chars
+    with caplog.at_level("DEBUG"):
+        resp = _post_log(client, path, stream)
+    assert resp.status_code == 200
+    assert calls == _LOG_IDS  # one exact lookup per identifier, in paste order
+    answer, first = _answer_text(resp, path, stream)
+    assert answer.startswith(f"{_LOOKUP_LINE}\n\n")
+    if stream:
+        assert first == f"{_LOOKUP_LINE}\n\n"  # stated before the model's first token
+    assert "ZQX1" not in caplog.text and "SYNTHETIC" not in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_identifier_lookups_at_the_default_selection_and_expansion_settings(
+    client, monkeypatch, caplog, path, stream
+):
+    monkeypatch.setattr(app_mod.settings, "identifier_lookups_enabled", True)
+    assert app_mod.settings.answer_select_enabled and app_mod.settings.answer_expand_enabled
+    calls = _lookup_seam(monkeypatch)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    with caplog.at_level("INFO"):
+        resp = _post_log(client, path, stream)
+    assert resp.status_code == 200 and calls == _LOG_IDS
+    answer, _ = _answer_text(resp, path, stream)
+    assert answer.startswith(f"{_LOOKUP_LINE}\n\n")
+    # The ordinary hit plus the 15 entries found, after selection and expansion.
+    assert '"hits": 16' in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_failed_identifier_lookup_is_the_fixed_retrieval_failure(client, monkeypatch, caplog, path, stream):
+    _lookups_on(monkeypatch)
+    _lookup_seam(monkeypatch, fail=True)
+    llm = StreamingFakeLLM()
+    monkeypatch.setattr(app_mod, "llm", llm)
+    with caplog.at_level("DEBUG"):
+        resp = _post_log(client, path, stream)
+    if resp.status_code == 502:
+        assert resp.json() == {"code": "upstream_error", "message": "retrieval failed"}
+    else:  # a chat stream that sent its headers ends with the same fixed error frame
+        assert stream and path == "/v1/chat" and resp.status_code == 200
+        errors = [f["error"] for f in chat_frames(resp.text) if "error" in f]
+        assert errors == [{"code": "upstream_error", "message": "retrieval failed"}]
+    assert "canary" not in resp.text and "canary" not in caplog.text
+    assert "Identifier lookup" not in resp.text
+
+
+@pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_identifier_lookups_off_by_default_leave_the_response_unchanged(client, monkeypatch, caplog, path, stream):
+    assert app_mod.settings.identifier_lookups_enabled is False
+    calls = _lookup_seam(monkeypatch)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    with caplog.at_level("DEBUG"):
+        resp = _post_log(client, path, stream)
+    assert resp.status_code == 200 and calls == []
+    answer, first = _answer_text(resp, path, stream)
+    assert "Identifier lookup" not in resp.text
+    assert answer.startswith("Reissue the command")
+    if stream:
+        assert first == "Reissue the command "
+    assert "identifier_lookup" not in caplog.text
 
 
 @pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])

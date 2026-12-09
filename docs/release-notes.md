@@ -698,3 +698,21 @@ What an operator may notice:
 - With the key unset, a publish run reads the collection configuration up to three
   more times than before (once on a recheck, twice on a fresh publish, three times on
   a publish that clones): reads only.
+
+## 2026-12-09 Identifier lookups of a long pasted message, off by default
+
+Five new [site tunables](deploy.md#site-tunables) of the agent,
+`IDENTIFIER_LOOKUPS_ENABLED`, `IDENTIFIER_LOOKUPS_MAX`, `IDENTIFIER_LOOKUPS_CONCURRENCY`,
+`IDENTIFIER_LOOKUPS_BUDGET_S` and `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS`, switch on and bound
+one exact lookup per identifier of a long pasted message and the line that names the
+identifiers with no entry ([identifier lookups](deploy.md#identifier-lookups)). Unset, no
+values file, manifest, answer or output of validate and deploy differs.
+
+What an operator may notice:
+
+- A value already present for one of these names in `airgap.env` or the environment now
+  applies; remove any that is not meant before the first deploy of this release.
+- `airgap:config -- show` lists five more rows under the site tunables section.
+
+Nothing is removed from the extension surface.
+

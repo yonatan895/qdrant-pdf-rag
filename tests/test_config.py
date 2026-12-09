@@ -327,6 +327,11 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_expand_enabled": True,
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,
+    "identifier_lookups_enabled": False,
+    "identifier_lookups_max": 24,
+    "identifier_lookups_concurrency": 4,
+    "identifier_lookups_budget_s": 10.0,
+    "identifier_lookups_packed_excerpts": 32,
     "research_mode_enabled": False,
     "research_max_rounds": 2,
     "research_max_searches": 3,
@@ -745,6 +750,23 @@ def test_research_mode_hard_ceilings_are_enforced(field, low, high):
     for value in (low - 1, high + 1):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: value})
+
+
+@pytest.mark.parametrize("field,low,high", [
+    ("identifier_lookups_max", 1, 64),
+    ("identifier_lookups_concurrency", 1, 16),
+    ("identifier_lookups_packed_excerpts", 1, 64),
+])
+def test_identifier_lookup_bounds_are_enforced(field, low, high):
+    """No value means "no limit": every lookup bound starts at 1."""
+    for value in (low, high):
+        assert getattr(Settings(_env_file=None, **{field: value}), field) == value
+    for value in (low - 1, high + 1):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **{field: value})
+    for bad in (0.0, -1.0, 60.1, float("inf")):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, identifier_lookups_budget_s=bad)
 
 
 @pytest.mark.parametrize("bad_budget", [0.0, -1.0, 120.1])

@@ -1243,3 +1243,114 @@ async def test_async_search_batch_dense_preserves_embed_max_input_chars_refusal(
         await async_search(qdrant, embedder, "mainframe_manuals", query, limit=5, settings=settings)
     assert posts == []
     assert qdrant.calls == 0
+
+
+# --- Exact identifier lookup of a long pasted message (retrieval.md section 3c) ----------
+# Synthetic original chunks and logs only; ZZQ ids are invented.
+
+
+def _lookup_point(pid, text, *, version="3.1", sparse=(3,), **fields):
+    return models.PointStruct(
+        id=pid,
+        vector={"dense": [0.1] * 4, "bm25": models.SparseVector(indices=list(sparse),
+                                                                  values=[1.0] * len(sparse))},
+        payload={"product": "z/OS", "version": version, "doc_id": fields.pop("doc_id", "SA22-0001-00"),
+                 "title": "T", "heading_path": "H", "page_label": str(pid), "page_start": pid,
+                 "chunk_type": "message", "text": text, **fields},
+    )
+
+
+async def _lookup_collection(points):
+    from qdrant_client.async_qdrant_client import AsyncQdrantClient
+
+    client = AsyncQdrantClient(":memory:")
+    await client.create_collection("c", **_REAL_COLLECTION_KW)
+    await client.upsert("c", points)
+    return client
+
+
+def test_identifier_lookup_is_exact_scoped_and_puts_the_entry_first(embedder):
+    from mainframe_rag.retrieve.filters import QueryIdentifiers
+    from mainframe_rag.retrieve.query import identifier_lookup
+
+    class NoOverlap(FakeEmbedder):
+        def sparse_query(self, queries):
+            return [([99], [1.0]) for _ in queries]
+
+    points = [
+        _lookup_point(1, f"ZZQ150I\nExplanation: other\n{_RUNNING_HEADER}", message_ids=["ZZQ100I"]),
+        _lookup_point(2, f"{_RUNNING_HEADER}\nZZQ100I\nExplanation: original text", message_ids=["ZZQ100I"]),
+        _lookup_point(3, "ZZQ200I\nExplanation: original text", message_ids=["ZZQ200I"]),
+        _lookup_point(4, "ZZQ100I\nExplanation: older release", version="2.4", message_ids=["ZZQ100I"]),
+        _lookup_point(5, "Unannotated prose naming ZZQ300I in passing."),
+        _lookup_point(6, "ABEND S0C4 explanation, original text", system_codes=["0C4"]),
+    ]
+    scope = {"product": "z/OS", "version": "3.1"}
+
+    async def run():
+        client = await _lookup_collection(points)
+        entry = await identifier_lookup(
+            client, embedder, "c", QueryIdentifiers(message_ids=["ZZQ100I"]), "ZZQ100I", **scope)
+        absent = await identifier_lookup(
+            client, embedder, "c", QueryIdentifiers(message_ids=["ZZQ300I"]), "ZZQ300I", **scope)
+        # The BM25 leg cannot reach a chunk that spells the code S0C4: the filtered read does.
+        code = await identifier_lookup(
+            client, NoOverlap(), "c", QueryIdentifiers(system_codes=["0C4"]), "0C4", **scope)
+        return entry, absent, code
+
+    entry, absent, code = asyncio.run(run())
+    assert [h.chunk_id for h in entry] == ["2", "1"]  # in scope, carrying it, entry first
+    assert absent == []  # no relaxed retry: an unannotated mention is not an entry
+    assert [h.chunk_id for h in code] == ["6"]
+
+
+def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on(embedder):
+    """The eval's text-free count on one synthetic log: ordinary retrieval of the derived
+    query supplies 11 of the 17 identifiers the collection documents (the derived query carries
+    the first 12, one of them undocumented); one exact lookup each supplies all 17."""
+    from mainframe_rag.agent.core_ports import RetrievalResult
+    from mainframe_rag.agent.identifier_lookups import run_identifier_lookups
+    from mainframe_rag.agent.user_message import derive_retrieval_query
+    from mainframe_rag.eval.identifier_coverage import absent_from_collection, identifier_coverage
+    from mainframe_rag.retrieve.query import async_search, identifier_lookup
+
+    ids = [f"ZZQ{100 + i}I" for i in range(20)]
+    undocumented = {"ZZQ105I", "ZZQ113I", "ZZQ118I"}
+    points = [
+        _lookup_point(i + 1, f"{mid}\nExplanation: original synthetic entry.", message_ids=[mid],
+                      doc_id="SA22-0001-00" if i < 10 else "SA22-0002-00")
+        for i, mid in enumerate(ids) if mid not in undocumented
+    ]
+    dump = [f"{0x4000 + 16 * i:08X}  FFFF{i:03X}A EEEE{i:03X}B 0000{i:04X} 5678ABCD" for i in range(40)]
+    log = "\n".join([
+        "The overnight job stopped; what do these messages mean?",
+        *(f"03.15.{i:02d} JOB00042 {mid} ORIGINAL SYNTHETIC CONDITION, RC=04" for i, mid in enumerate(ids)),
+        *dump,
+    ])
+    settings = _settings(identifier_lookups_enabled=True, rerank_enabled=False)
+    assert len(log) > settings.query_max_chars
+
+    async def run():
+        client = await _lookup_collection(points)
+
+        async def lookup(identifiers, text, *, product, version, settings):
+            return await identifier_lookup(client, embedder, "c", identifiers, text,
+                                           product=product, version=version)
+
+        query = derive_retrieval_query(log, settings)
+        hits, kind, timings = await async_search(
+            client, embedder, "c", query, limit=settings.answer_hit_limit, settings=settings)
+        off = RetrievalResult(hits, kind, timings)
+        on = await run_identifier_lookups(log, off, lookup=lookup, product=None, version=None,
+                                          settings=settings)
+        absent = await absent_from_collection(log, lookup, settings=settings)
+        return off, on, absent
+
+    off, on, absent = asyncio.run(run())
+    assert sorted(i.value for i in absent) == sorted(undocumented)
+    assert identifier_coverage(log, off.hits, absent).as_dict() == {
+        "identifiers": 20, "in_evidence": 11, "absent_from_collection": 3}
+    assert identifier_coverage(log, on.hits, absent).as_dict() == {
+        "identifiers": 20, "in_evidence": 17, "absent_from_collection": 3}
+    assert on.hits[: len(off.hits)] == off.hits  # ordinary hits first, untouched
+

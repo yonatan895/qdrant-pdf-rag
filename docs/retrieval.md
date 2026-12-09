@@ -209,6 +209,24 @@ model.
   query kind, splitting and rerank dispatch behave as for a typed query with
   the same text. Console output written in capitals contributes identifiers,
   not prose; that is intended (the message entry is found by its id).
+- **Exact identifier lookups** (answer and chat only; off by default,
+  `identifier_lookups_enabled`; bounds, the appended hits and the fixed line:
+  [agent long messages](agent.md#long-messages)). The derived query carries at most 12
+  identifiers and its filter ANDs across families (§2), so a log with more identifiers is
+  answered from entries for some of them. With the switch on, every distinct identifier of
+  a message over `query_max_chars` whose derived query leaves one out gets one lookup,
+  in paste order: `user_message.pasted_identifiers` reads the message with the same
+  patterns and the same hex-line skip, by line, and within a line message ids, completion
+  codes (canonical), members, then document numbers, each by position. One lookup
+  (`retrieve.query.identifier_lookup`) filters with `build_filter` of that one
+  identifier in its one family (a document number with its edition family, as above) and
+  the request's product and version, with no relaxed retry, so an empty result means no
+  chunk in that scope carries it. It is ranked by the BM25 leg of the identifier as
+  written, a chunk with a line headed by it first (§4's entry-headed rule), at most 8;
+  when that leg returns nothing (a chunk spelling `S0C4` for `0C4` is out of its reach),
+  one filtered read with no vector decides. No dense leg, split, fusion, rerank or model
+  call: lookups fire on identifiers present in the message, never on a score. The derived
+  query and the ordinary retrieval are unchanged.
 
 <a id="multi-path"></a>
 ## 3b. Multi-path splitting
