@@ -1512,7 +1512,7 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
         own = (LIBRARY_STEM, name)
         assert own not in returned(True, name)
         assert own in returned(False, name)
-    # The Hebrew procedure names IEASYS00 straight after a one-letter prefix (ASCII boundaries).
+    # The Hebrew procedure names IEASYS00 straight after a one-letter prefix (a Hebrew letter ends a word).
     procedure = (HEBREW_STEM, "הכנות")
     assert returned(True, "IEASYS00") == [procedure, (MANUAL_ID, "Parameters > Choosing a parameter list")]
     assert returned(False, "IEASYS00") == [

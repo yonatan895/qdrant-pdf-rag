@@ -145,9 +145,9 @@ _AFTER_AS_BEFORE = re.compile(
 )
 
 
-# The identifier patterns as they were before their word boundaries became ASCII (Python's \b,
-# for which every Unicode letter is a word character). The readers must return exactly what
-# these did on every text without a non-ASCII word character beside an ASCII letter or digit.
+# The identifier patterns as they were before a Hebrew letter ended a word (Python's \b, for
+# which every Unicode letter is a word character). The readers must return exactly what these
+# did on every text without a Hebrew letter beside another word character.
 _MSG_RE_AS_BEFORE = re.compile(
     r"\b([A-Z]{3}\d{2,5}[A-Z]|DFH[A-Z]{0,2}\d{4,5}|DFS\d{3,4}[A-Z]?|[A-Z]{4}\d{2,5}[A-Z])\b"
 )
@@ -217,16 +217,29 @@ def test_a_message_with_many_codes_is_read_in_linear_time() -> None:
     assert time.perf_counter() - started < 1.0
 
 
-# --- ASCII word boundaries -------------------------------------------------------------------
-# A non-ASCII word character directly beside an ASCII letter, digit or underscore: the only place
-# where Python's \b and the ASCII boundaries disagree.
-_JOIN_RE = re.compile(r"[^\W\x00-\x7f][A-Za-z0-9_]|[A-Za-z0-9_][^\W\x00-\x7f]")
+# --- Word boundaries: a Hebrew letter also ends a word ---------------------------------------
+# A Hebrew letter directly beside another word character: the only place where Python's \b and
+# the identifier boundaries disagree. Hebrew points and cantillation marks are not letters.
+_HEBREW_LETTER = "[\u05d0-\u05ea]"
+_JOIN_RE = re.compile(rf"{_HEBREW_LETTER}[^\W\u05d0-\u05ea]|[^\W\u05d0-\u05ea]{_HEBREW_LETTER}")
 _PIECES = (
     "IEA500I", "DFHAC2006", "DFS058", "TSSC001E", "IEASYS00", "IEASYSxx", "ieasys01", "PROG00",
     "S0C4", "SB37", "S390", "X'0C4'", "U4038", "0C4", "AFB", "abend", "code", "wait state 064",
-    "ב", "ה", "של", "קוד", "é", "\u0663", "\u212a", "_", "-", "/02", "SC23-6858-01",
+    "ב", "ה", "של", "קוד", "ך", "ף",
+    # Not Hebrew letters: accented Latin, Greek, Cyrillic, Arabic, Arabic-Indic and fullwidth
+    # digits, U+00F0, the Kelvin sign, a combining mark, Hebrew points and a cantillation mark.
+    "é", "λ", "ж", "ب", "\u0663", "\uff13", "\u00f0", "\u212a", "\u0301", "\u05b8", "\u05bc", "\u0591",
+    "_", "-", "/02", "SC23-6858-01",
 )
 _JOINS = ("", "", " ", "-", ",", "\n", "\u200f", "\u05be")
+# One written form per identifier pattern, oracle first.
+_FORMS = (
+    ("IEA500I", "_MSG_RE_AS_BEFORE", "MSG_RE"), ("IEASYS00", "_MEMBER_RE_AS_BEFORE", "MEMBER_RE"),
+    ("ieasys00", "_MEMBER_QUERY_RE_AS_BEFORE", "MEMBER_QUERY_RE"), ("S0C4", "_S_AS_BEFORE", "_SYSCODE_S_RE"),
+    ("X'0C4'", "_HEX_AS_BEFORE", "_SYSCODE_HEX_RE"), ("U4038", "_USER_AS_BEFORE", "_USERCODE_RE"),
+    ("wait state 064", "_WAIT_AS_BEFORE", "_WAITSTATE_RE"), ("0C4", "_BARE_AS_BEFORE", "_SYSCODE_BARE_RE"),
+    ("S390", "_MODEL_AS_BEFORE", "_SYSCODE_MODEL_RE"),
+)
 
 
 def _generated_texts(count: int, seed: int) -> list[str]:
@@ -239,24 +252,42 @@ def _spans(pattern: re.Pattern[str], text: str) -> set[tuple[int, int, str]]:
     return {(m.start(), m.end(), m.group(0)) for m in pattern.finditer(text)}
 
 
-def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise() -> None:
+def _pattern_pairs() -> list[tuple[str, re.Pattern[str], re.Pattern[str]]]:
     from mainframe_rag import regexes as rx
-    from mainframe_rag.retrieve.filters import MEMBER_QUERY_RE
+    from mainframe_rag.retrieve import filters
 
-    pairs = (
-        (_MSG_RE_AS_BEFORE, rx.MSG_RE), (_MEMBER_RE_AS_BEFORE, rx.MEMBER_RE),
-        (_MEMBER_QUERY_RE_AS_BEFORE, MEMBER_QUERY_RE), (_S_AS_BEFORE, rx._SYSCODE_S_RE),
-        (_HEX_AS_BEFORE, rx._SYSCODE_HEX_RE), (_USER_AS_BEFORE, rx._USERCODE_RE),
-        (_WAIT_AS_BEFORE, rx._WAITSTATE_RE), (_BARE_AS_BEFORE, rx._SYSCODE_BARE_RE),
-        (_MODEL_AS_BEFORE, rx._SYSCODE_MODEL_RE),
-    )
+    return [(form, globals()[before], getattr(filters if now == "MEMBER_QUERY_RE" else rx, now))
+            for form, before, now in _FORMS]
+
+
+def _is_hebrew_letter(char: str) -> bool:
+    return "\u05d0" <= char <= "\u05ea"
+
+
+def test_beside_any_character_but_a_hebrew_letter_identifiers_are_read_as_before() -> None:
+    """Every character of the Basic Multilingual Plane, and a sample beyond it, written straight
+    before and after one form of each pattern: the spans are exactly the \b patterns' spans,
+    except beside a Hebrew letter, where the form is also read."""
+    chars = [chr(c) for c in (*range(0x80, 0xD800), *range(0xE000, 0x10000), *range(0x10000, 0x110000, 251))]
+    for form, before, now in _pattern_pairs():
+        for char in chars:
+            for text, span in ((f"{char}{form} ", (1, 1 + len(form))), (f" {form}{char}", (1, 1 + len(form)))):
+                old, new = _spans(before, text), _spans(now, text)
+                if _is_hebrew_letter(char):
+                    assert old <= new and (*span, form) in new, (now.pattern, text)
+                else:
+                    assert new == old, (now.pattern, text)
+
+
+def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise() -> None:
     joined = 0
     for text in _generated_texts(20_000, 20261209):
-        for before, now in pairs:
+        for _, before, now in _pattern_pairs():
             old, new = _spans(before, text), _spans(now, text)
             assert old <= new, (before.pattern, text)
             for start, end, _ in new - old:
-                assert _JOIN_RE.search(text[max(start - 1, 0): end + 1]), (now.pattern, text)
+                beside = text[start - 1: start] + text[end: end + 1]
+                assert any(_is_hebrew_letter(char) for char in beside), (now.pattern, text)
         found = (find_message_ids(text), find_members(text), find_system_codes(text))
         as_before = (sorted(set(_MSG_RE_AS_BEFORE.findall(text))),
                      sorted(set(_MEMBER_RE_AS_BEFORE.findall(text))), _system_codes_as_before(text))
@@ -272,9 +303,15 @@ def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise()
     assert find_system_codes("העבודה נכשלה בהS0C4") == ["0C4"]
     assert find_system_codes("רץ על הS390 abend") == []
     assert find_members("בודקים את IEASYS01/02/03") == ["IEASYS01"]
-    for written in ("ב-IEASYS00", "ב IEASYS00", "\u200fIEASYS00"):
+    assert find_members("עדכון IEASYS02ך") == ["IEASYS02"]
+    for written in ("ב-IEASYS00", "ב IEASYS00", "\u200fIEASYS00", "\u05b8IEASYS00"):
         assert find_members(written) == _MEMBER_RE_AS_BEFORE.findall(written) == ["IEASYS00"]
+    # Beside any other letter or digit, not read, as before.
+    for written in ("éIEASYS00", "\u00f0IEASYS00", "IEASYS00λ", "жIEA500I", "\u0663S0C4"):
+        assert find_members(written) == find_message_ids(written) == find_system_codes(written) == []
     # Doc numbers keep \b: they feed doc ids.
+    from mainframe_rag import regexes as rx
+
     assert rx.DOCNO_RE.findall("בSC23-6858-01") == []
 
 

@@ -830,7 +830,7 @@ for citations and filters.
   identifier a chunk stores is therefore in its text or is the one identifier
   its own outline leaf, or else its text document's file name, names. The patterns are the shared ones
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
-  ASCII word boundaries, so an identifier written straight after a Hebrew
+  a Hebrew letter also ending a word, so an identifier written straight after a Hebrew
   letter (`בIEASYS00`) is read. Text, chunk ids, ordinals and `chunk_type` do
   not depend on the lists; `system_codes` are read from the text alone.
 

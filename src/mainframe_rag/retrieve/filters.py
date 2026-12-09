@@ -13,9 +13,9 @@ from pydantic import BaseModel, Field
 from qdrant_client import models
 
 from mainframe_rag.regexes import (
-    ASCII_WORD_END,
-    ASCII_WORD_START,
     DOCNO_RE,
+    WORD_END,
+    WORD_START,
     find_members,
     find_message_ids,
     find_system_codes,
@@ -27,9 +27,9 @@ from mainframe_rag.regexes import (
 # stay precise (payload pollution is permanent until re-ingest); the
 # query side may over-match (a filter miss falls back to unfiltered,
 # never to a wrong answer). Matches are folded to payload-canonical
-# case by _fold_member_case before filtering. Same ASCII word boundaries as MEMBER_RE, so a
+# case by _fold_member_case before filtering. Same word boundaries as MEMBER_RE, so a
 # member written straight after a Hebrew letter is read on both sides.
-MEMBER_QUERY_RE = re.compile(ASCII_WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + ASCII_WORD_END)
+MEMBER_QUERY_RE = re.compile(WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + WORD_END)
 
 
 class QueryIdentifiers(BaseModel):

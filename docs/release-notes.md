@@ -653,7 +653,9 @@ What an operator does:
   ([ingest §4](ingest.md#4-chunking-chunkpy)).
 - **Identifiers beside Hebrew.** A message id, member or completion code
   written straight after a Hebrew letter (`בIEASYS00`, `הIEA500I`) is now
-  read, in stored chunks and in questions alike. Every identifier read before
+  read, in stored chunks and in questions alike. Only a Hebrew letter does
+  this: beside any other letter or digit (accented Latin, other scripts) an
+  identifier is not read, as before, and Hebrew points are not letters. Every identifier read before
   is still read; on the local manuals no chunk changes
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)).
 - **The embedded string's recipe is now under the rules version.** No

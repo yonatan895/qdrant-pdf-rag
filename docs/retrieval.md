@@ -546,13 +546,17 @@ asymmetric false positive, only term matching. Tune before widening any of
 these; widening changes both corpus extraction and query parsing at once.
 
 Word boundaries of the message, member and code patterns (and of the query-side
-`MEMBER_QUERY_RE`) are ASCII: an identifier is not preceded or followed by an
-ASCII letter, digit or underscore. Python's `\b` counts every Unicode letter
-as a word character, so an identifier written straight after a Hebrew
+`MEMBER_QUERY_RE`) are Python's `\b`, except that a Hebrew letter (U+05D0 to
+U+05EA, final forms included) also ends a word. `\b` counts every Unicode
+letter as a word character, so an identifier written straight after a Hebrew
 one-letter prefix (`בIEASYS00`, `הIEA500I`, `בהS0C4`) was read on neither
-side; it is now read on both. Every identifier `\b` read is still read at the
-same place; a new match always has a non-ASCII word character directly before
-or after it. `DOCNO_RE` and the file-name doc-number pattern keep `\b`: they
+side; it is now read on both. Beside any other character the reading is
+`\b`'s: an identifier touching an accented Latin letter, another script's
+letter or digit, or a letter such as `ð` is not read, as before. Hebrew points
+and cantillation marks are not letters (site procedures do not use them): they
+are boundaries, as they always were. Every identifier `\b` read is still read
+at the same place; a new match always has a Hebrew letter directly before or
+after it. `DOCNO_RE` and the file-name doc-number pattern keep `\b`: they
 feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
 
 - **Doc numbers** `DOCNO_RE`: 2–4 letters, 2 digits, dash, 4 digits, optional
