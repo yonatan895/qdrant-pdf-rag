@@ -37,7 +37,7 @@
 
 <h2>What it does not do</h2>
 <ul>
-<li>Search never calls a language model; it uses the embedding model only to embed the query. The answer step calls the language model.</li>
+<li>Search never calls a language model; it calls the embedding model to embed the query and, when reranking is on, the reranker model. The answer step calls the language model.</li>
 <li>It changes nothing on the mainframe. Its optional z/OS reads are read-only and off by default.</li>
 <li>Manuals stay inside the enterprise. None are in the source repository, and none are on this site.</li>
 <li>It hosts no models. The platform team serves them; this product calls them over HTTP.</li>

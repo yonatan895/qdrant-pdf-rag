@@ -15,7 +15,6 @@
         "docs/eval.md"
       ],
       "limits": [
-        "One recorded run.",
         "The dev set is the set the project tunes against, so these numbers are not an independent estimate."
       ],
       "rows": [
