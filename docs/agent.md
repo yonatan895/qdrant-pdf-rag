@@ -813,9 +813,12 @@ fires, like `search_query`), so with the setting off, or for any other turn,
 every prompt keeps its bytes without coding mode (`tests/test_prompt_order.py` pins the
 constants' hashes and on/off equality).
 
-SPL mode (`answer_spl_mode_enabled`, default **off** pending maintainer
-approval of prompt wording and default-on flip; operator input
-`ANSWER_SPL_MODE_ENABLED`). Both executors decide it once per turn next to
+SPL mode (`answer_spl_mode_enabled`, default **off**; operator input
+`ANSWER_SPL_MODE_ENABLED`). The maintainer approved the prompt wording
+(`SYSTEM_PROMPT_SPL_EXTENSION`) on 2026-12-09, so a site may switch the mode
+on; turning it on by default is a separate decision. The mode takes index,
+sourcetype and field names only from the excerpts, so without a site data
+dictionary in the corpus every such name comes back marked `VERIFY:`. Both executors decide it once per turn next to
 coding mode, reading the user's own active message (plus image screen text on
 an image turn, never the searched/anchored antecedent):
 `spl_mode_applies(message, settings)` is true when the setting is on and
