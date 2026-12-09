@@ -449,28 +449,52 @@ def test_the_doc_id_check_accepts_nothing_the_markdown_converter_refuses() -> No
 TITLES = ["Restarting the Night Batch Scheduler", "נוהל גיבוי יומי של בסיס הנתונים", "DR switch-over: part 2 of 3",
           "Tape pool (weekly)", "Runbook, part 2", "See p. 4", "Guide pp. 3-4", "Manual SA22-7832-00 notes",
           "Path A > B", "Double  space", " leading", "trailing ", "tab\there", "Hebrew mark" + chr(0x200F) + " inside", "x" * 201,
-          "!!!", "", "Steps 1-3 for SYS1.PARMLIB", "Owner’s guide – v2"]
+          "!!!", "", "Steps 1-3 for SYS1.PARMLIB", "Owner’s guide – v2", "//TKJOB01 JOB (ACCT),'TK',CLASS=A",
+          "Runbook , part 2", "Runbook,, part 2", "Runbook, , part 2", ",Runbook", "Runbook,", "Runbook" + chr(0xFF0C) + " part 2",
+          "Runbook " + chr(0xFF0C) + "part 2", "mark" + chr(0x200E) + " left", "Arabic mark" + chr(0x61C) + " x",
+          "zero" + chr(0x200C) + "width", "soft" + chr(0xAD) + "hyphen"]
 
 
 @pytest.mark.parametrize("title", TITLES)
 def test_a_title_passes_only_when_the_citation_shows_it_unchanged(title: str) -> None:
-    from mainframe_rag.retrieve.query import CITE_TITLE_MAX_CHARS, _cite_part, clean_cite_field
+    """A title that passes is the cite's title field exactly, less the direction marks the reader keeps
+    in the stored title and the citation drops (they are invisible). A comma is carried unless the
+    citation rewrites it (a blank before it, two in a row, one at either end)."""
+    from mainframe_rag.retrieve.query import format_citation
 
     if unified.title_problem(title) is None:
-        cleaned = clean_cite_field(title, CITE_TITLE_MAX_CHARS)
-        assert cleaned == title and _cite_part(cleaned, "SITE-PROC-01") == title
-        assert "," not in title
+        shown = "".join(ch for ch in title if ch not in _KEPT_MARKS)
+        assert format_citation("SITE-PROC-01", title, "Tk heading", "") == f"SITE-PROC-01 {shown}, Tk heading"
+    elif title in ("Runbook, part 2", "//TKJOB01 JOB (ACCT),'TK',CLASS=A", "Runbook" + chr(0xFF0C) + " part 2",
+                   "Hebrew mark" + chr(0x200F) + " inside", "mark" + chr(0x200E) + " left",
+                   "Arabic mark" + chr(0x61C) + " x"):
+        pytest.fail(f"a title the citation shows unchanged is refused: {unified.title_problem(title)}")
 
 
 def test_a_title_the_citation_would_change_is_refused_by_line(tmp_path: Path, capsys) -> None:
-    body = p(r("Runbook, part 2"), '<w:pStyle w:val="Title"/>') + p(r("Body"))
+    body = p(r("Runbook , part 2"), '<w:pStyle w:val="Title"/>') + p(r("Body"))
     run = _render(tmp_path, body)
     assert run["codes"][2] == 2
     out = tmp_path / "out"
     err = _refused(capsys, ["render", str(out / "in.lines.json"), "--roles", str(out / "in.roles.txt"),
                             "--doc-id", "SITE-TEST-01", "--out-dir", str(out)])
-    assert "in.lines.json: the title (line 1) contains a comma" in err
+    assert "in.lines.json: the title (line 1) has a comma a citation rewrites" in err
     assert "Runbook" not in err
+
+
+def test_a_title_with_a_comma_or_a_direction_mark_is_carried_exactly(tmp_path: Path) -> None:
+    """The title line keeps a comma and the direction marks the reader keeps; the reader's title is
+    the author's title. A character the reader removes is dropped from the title and counted."""
+    for k, (author, title) in enumerate((("//TKJOB01 JOB (ACCT),'TK',CLASS=A", "//TKJOB01 JOB (ACCT),'TK',CLASS=A"),
+                                         ("נוהל" + chr(0x200F) + " גיבוי", "נוהל" + chr(0x200F) + " גיבוי"),
+                                         (chr(0x200B) + "נוהל " + chr(0x2067) + "גיבוי" + chr(0x2069), "נוהל גיבוי"))):
+        (tmp_path / str(k)).mkdir()
+        run = _render(tmp_path / str(k), p(r(_xml_text(author)), '<w:pStyle w:val="Title"/>') + p(r("Tk body")))
+        assert run["codes"] == [0, 0, 0, 0], k
+        assert _reader_reads(run["markdown"])[0] == (title, "heading"), k
+        removed = run["report"]["changed_blanks"].get("title_removed_characters", 0)
+        assert removed == len(author) - len(title), k
+        assert "title_not_from_an_author_signal" not in run["report"]["needs_person_because"]
 
 
 # ---- settings
@@ -1291,10 +1315,22 @@ _ZW, _BOM, _RLI, _PDI, _LRE, _PDF, _DEL, _RLM = (chr(c) for c in (0x200B, 0xFEFF
 _LINE_ENDS_RE = "[\n\r" + _NEL + _LS + _PS + "]"
 
 
+def _carried_lines(author: str) -> list[str]:
+    """The author's paragraph as the tool declares it carries it: every line end ends a line, each
+    line keeps its leading blanks and loses its trailing ones, and empty lines at either end of the
+    paragraph are dropped."""
+    lines = [re.sub(r"[ \t\xa0]+$", "", x) for x in re.split(_LINE_ENDS_RE, author)]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
 def _as_carried(author: str) -> str:
-    """The author's paragraph as the tool declares it carries it: blanks at either end and next to
-    a line end dropped, each line end inside the paragraph one blank, every other blank as written."""
-    return re.sub(r"[ \t\xa0]*" + _LINE_ENDS_RE + r"[ \t\xa0]*", " ", author.strip())
+    """The paragraph in a kind that holds one line (title, heading, label, a wrapped table cell):
+    its lines joined by one blank."""
+    return " ".join(_carried_lines(author))
 
 
 _TICKS = chr(96) * 3
@@ -1340,12 +1376,17 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
     """(body, parts, roles, the reads the reader must make, the part of the document they are in):
     one document holding every case in one line kind."""
     view = [_reader_keeps(_as_carried(a)) for a in authors]
+    rows = [[_reader_keeps(x) for x in _carried_lines(a)] for a in authors]  # a kind that keeps lines
     para = {"text": "TEXT", "step": "STEP", "pre": "PRE", "warn": "WARN", "sub": "SUB", "step_label": "STEP_LABEL",
             "pre_label": "PRE_LABEL", "section": "SECTION", "proc": "PROC"}
     if kind in para:
         body = "".join(p(r(_xml_text(a))) for a in authors)
-        scaffold = {"sub": "   ", "step_label": "#### ", "pre_label": "#### "}.get(kind, "")
-        reads = [(x.strip(" \t"), "heading") if kind in ("section", "proc") else (scaffold + x, "line") for x in view]
+        if kind in ("section", "proc"):
+            reads = [(x.strip(" \t"), "heading") for x in view]
+        elif kind in ("step_label", "pre_label"):
+            reads = [("#### " + x, "line") for x in view]
+        else:  # one Markdown line per line the author wrote; a sub-step's first line is indented
+            reads = [((("   " if kind == "sub" and i == 0 else "") + x), "line") for ls in rows for i, x in enumerate(ls)]
         if kind == "proc":  # under a section: ### lines
             body = p(r("Tk section")) + body
             reads = [("Tk section", "heading"), *reads]
@@ -1360,9 +1401,12 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
         notes = [p(r(_xml_text(a))) if kind.endswith("first") else p(r(f"Tk note {k}")) + p(r(_xml_text(a)))
                  for k, a in enumerate(authors, 1)]
         reads = []
-        for k, x in enumerate(view, 1):
+        for k, ls in enumerate(rows, 1):
             reads.append((f"Tk anchor {k} [^{k}]", "line"))
-            reads += [(f"[^{k}]: " + x, "line")] if kind.endswith("first") else [(f"[^{k}]: Tk note {k}", "line"), (x, "line")]
+            if kind.endswith("first"):
+                reads += [(f"[^{k}]: " + ls[0], "line"), *((x, "line") for x in ls[1:])]
+            else:
+                reads += [(f"[^{k}]: Tk note {k}", "line"), *((x, "line") for x in ls)]
         if end:
             part = (XML + f"<w:endnotes {NS}>" + "".join(f'<w:endnote w:id="{k}">{b}</w:endnote>'
                                                          for k, b in enumerate(notes, 1)) + "</w:endnotes>")
@@ -1381,8 +1425,9 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
             return [[p(r(_xml_text(a))), p(r(f"Tk x {k}"))]] if kind == "t_layout" else [[p(r(_xml_text(a)))]]
 
         body = "".join(table(cells(a, k), borders=False) for k, a in enumerate(authors))
-        reads = [y for k, x in enumerate(view)
-                 for y in ([(x, "line"), (f"Tk x {k}", "line")] if kind == "t_layout" else [(x, "line")])]
+        reads = [y for k, ls in enumerate(rows)
+                 for y in ([*((x, "line") for x in ls), (f"Tk x {k}", "line")] if kind == "t_layout"
+                           else [(x, "line") for x in ls])]
         return body, {}, {"body": kind.upper(), "first": kind.upper()}, reads, "body"
     if kind == "property":  # a custom document property per case, named by its number
         props = "".join(f'<property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="{k + 2}" name="Tk {k}">'
@@ -1397,7 +1442,7 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
     tag, label = ("hdr", "Header") if kind == "running_head" else ("ftr", "Footer")
     margin = XML + f"<w:{tag} {NS}>" + "".join(p(r(_xml_text(a))) for a in authors) + f"</w:{tag}>"
     reads = [(f"{label}: " + _reader_keeps(" ".join(seg.split())), "line")
-             for a in authors for seg in re.split(r"[\t\n]", a) if seg.split()]
+             for a in authors for seg in re.split(r"[\t" + _LINE_ENDS_RE[1:], a) if seg.split()]
     part = "header" if kind == "running_head" else "footer"
     return p(r("Tk body")), {part: margin}, {"body": "TEXT", "first": "TEXT"}, reads, "block"
 
@@ -1455,18 +1500,22 @@ def test_a_line_led_by_a_list_label_reads_back(tmp_path: Path) -> None:
     assert got == [(f"{lab} Tk item {k}", "line") for k, lab in enumerate(labels)]
 
 
+_KEPT_MARKS = (chr(0x200E), chr(0x200F), chr(0x61C))
+
+
 @pytest.mark.parametrize("script", sorted(_SCRIPTS))
 def test_the_title_reads_back_or_is_refused(script: str, tmp_path: Path) -> None:
-    """The title line: the author's title with its blanks collapsed (as a citation shows it), the
-    heading-end escape exact; a title holding a character the reader removes, or a control
-    character, is refused at render, never written."""
+    """The title line: the author's title less the characters the reader removes (dropped and
+    counted, never a reason to refuse), its blanks collapsed (as a citation shows it), the
+    heading-end escape exact. The direction marks the reader keeps stay; a title holding another
+    control or format character is refused at render, never written."""
     for k, author in enumerate(_authors(script)):
-        title = " ".join(_as_carried(author).split())
+        title = " ".join(_reader_keeps(_as_carried(author)).split())
         doc = ex.extract(package(tmp_path / f"t{k}.docx", p(r(_xml_text(author))) + p(r("Tk body"))))
         roles = {x["n"]: ("TITLE" if x["n"] == 1 else "TEXT", "person", True) for x in doc["lines"]}
         written, _ = unified.title_of(doc, roles, "SITE-TEST-01")
         assert written == title, k
-        if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in title):
+        if any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in _KEPT_MARKS for ch in title):
             assert unified.title_problem(written) is not None, k
             continue
         if unified.title_problem(written) is not None:
@@ -1474,6 +1523,9 @@ def test_the_title_reads_back_or_is_refused(script: str, tmp_path: Path) -> None
         markdown = unified.render(doc, roles, "SITE-TEST-01", {})
         assert unified.word_check(markdown, "SITE-TEST-01.md", doc, roles)["result"] == "pass", k
         assert _reader_reads(markdown)[0] == (title, "heading"), k
+        removed = len(_as_carried(author)) - len(_reader_keeps(_as_carried(author)))
+        report = unified.report(doc, roles, "SITE-TEST-01", unified.word_check(markdown, "x.md", doc, roles), [])
+        assert report["changed_blanks"].get("title_removed_characters", 0) == removed, k
 
 
 def test_the_tool_restates_the_readers_removed_characters_and_line_ends() -> None:
@@ -1490,24 +1542,258 @@ def test_the_tool_restates_the_readers_removed_characters_and_line_ends() -> Non
 
 def test_blanks_inside_a_line_are_kept_and_every_changed_blank_is_counted(tmp_path: Path) -> None:
     """Runs of blanks, tabs and no-break spaces inside a line are written as the author typed them
-    (a JCL card keeps its columns); blanks at a line's ends and next to a line end are dropped, and
-    each line end inside a paragraph is one blank: the census counts both."""
+    (a JCL card keeps its columns), and so are the blanks a line starts with; a line end inside a
+    paragraph starts a new Markdown line. Blanks at a line's end, and empty lines at either end of a
+    paragraph, are dropped and counted."""
     jcl = "//STEP1    EXEC PGM=IEFBR14,REGION=0M"
-    body = (p(r("Tk blanks"), '<w:pStyle w:val="Title"/>') + p(r(jcl)) + p(r("Tk\xa0\xa0two\tcols   x")) + p(r("  Tk edge\t")) + p(r("Tk a" + _LS + "Tk b"))
-            + p(r("Tk c") + "<w:r><w:br/></w:r>" + r("  Tk d")))
+    body = (p(r("Tk blanks"), '<w:pStyle w:val="Title"/>') + p(r(jcl)) + p(r("Tk\xa0\xa0two\tcols   x")) + p(r("  Tk edge\t"))
+            + p(r("Tk a" + _LS + "Tk b")) + p(r("Tk c") + "<w:r><w:br/></w:r>" + r("  Tk d  ") + "<w:r><w:br/></w:r>"))
     run = _render(tmp_path, body)
     assert run["codes"] == [0, 0, 0, 0]
-    assert texts(run["doc"]["lines"]) == ["Tk blanks", jcl, "Tk\xa0\xa0two\tcols   x", "Tk edge", "Tk a\nTk b", "Tk c\nTk d"]
+    assert texts(run["doc"]["lines"]) == ["Tk blanks", jcl, "Tk\xa0\xa0two\tcols   x", "  Tk edge", "Tk a\nTk b",
+                                          "Tk c\n  Tk d"]
     md = run["markdown"].split("\n")
-    assert "Tk\xa0\xa0two\tcols   x" in md
-    doc = run["doc"]  # the JCL card as a body line keeps its columns exactly
-    roles = {x["n"]: ("TITLE" if x["n"] == 1 else "TEXT", "person", True) for x in doc["lines"]}
-    assert jcl in unified.render(doc, roles, "SITE-TEST-01", {}).split("\n") and "Tk a Tk b" in md and "Tk c Tk d" in md
+    body_md = md[md.index("") + 1:]
+    # the indented paragraph is written right under the line before it, so the reader keeps its indent
+    assert body_md == [jcl, "", "Tk\xa0\xa0two\tcols   x", "  Tk edge", "", "Tk a", "Tk b", "", "Tk c", "  Tk d", ""]
+    assert _stored_body(run["markdown"]) == [jcl, "Tk\xa0\xa0two\tcols   x", "  Tk edge", "Tk a", "Tk b", "Tk c", "  Tk d"]
     blanks = run["doc"]["counts"]["census"]["changed_blanks"]
-    assert blanks == {"edge_blanks_dropped": 2, "line_ends_as_blank": 2}
+    assert blanks == {"edge_line_breaks_dropped": 1, "trailing_blanks_dropped": 2}
     assert run["report"]["changed_blanks"] == blanks
+    assert not {"lines_joined", "leading_blanks_dropped"} & set(run["report"]["needs_person_because"])
 
 
+# ---- text the author put on separate lines, or kept as separate words, is never joined silently
+def _stored_body(markdown: str) -> list[str]:
+    """The body as the reader stores it, restated from its documentation (docs/ingest.md, section 2):
+    each line as the reader reads it, then the chunker's paragraph rule: a paragraph, the lines
+    between empty lines, loses the blanks before its first line. Empty lines are left out."""
+    written = markdown.rstrip("\n").split("\n")
+    reads = _reader_reads(markdown)
+    assert len(reads) == len(written)
+    out: list[str] = []
+    first = True
+    for text, _ in reads[written.index(""):]:
+        if not text.strip():
+            first = True
+            continue
+        out.append(text.lstrip() if first else text)
+        first = False
+    return out
+
+
+# An 80-column JCL sample: sequence numbers in columns 73-80, a continuation card, an in-stream card
+# that must not start in column 1, and the end-of-data card (synthetic, written for this test).
+_CARDS = ["//TKJOB01  JOB (ACCT),'TK',CLASS=A,MSGCLASS=X                           00010000",
+          "//STEP01   EXEC PGM=IEBGENER                                            00020000",
+          "//SYSUT1   DD DSN=TK.INPUT.DATA,DISP=SHR,                               00030000",
+          "//            UNIT=SYSDA                                                00040000",
+          "//SYSIN    DD *                                                         00050000",
+          "  GENERATE MAXFLDS=1                                                    00060000",
+          "/*                                                                      00070000"]
+_BR = "<w:r><w:br/></w:r>"
+_MONO = '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>'
+
+
+def _tab_runs(card: str) -> str:
+    """A card typed with Word tabs where the sample has a run of blanks."""
+    return "<w:r><w:tab/></w:r>".join(r(_xml_text(part)) for part in re.split(r" {2,}", card))
+
+
+def _layout(typing: str) -> tuple[str, list[str]]:
+    """(body, the lines the author laid out) for one way of typing the sample."""
+    cards = [_xml_text(c) for c in _CARDS]
+    lead = p(r("Tk run this job")) + p(r("Tk then check the output"))
+    if typing == "paragraph_per_card":
+        return lead + "".join(p(r(c)) for c in cards), _CARDS
+    if typing == "line_breaks":
+        return lead + p(_BR.join(r(c) for c in cards)), _CARDS
+    if typing == "table_cell":
+        return lead + table([["".join(p(r(c)) for c in cards)]], borders=False), _CARDS
+    if typing == "table_cell_beside_a_note":
+        return lead + table([["".join(p(r(c)) for c in cards), p(r("Tk note"))]], borders=False), _CARDS
+    if typing == "text_box":
+        return lead + p(r("Tk anchor") + textbox("".join(p(r(c)) for c in cards))), _CARDS
+    if typing == "tabs":
+        tabbed = [re.sub(r" {2,}", "\t", c) for c in _CARDS]
+        return lead + "".join(p(_tab_runs(c)) for c in _CARDS), tabbed
+    if typing == "monospaced":
+        return lead + "".join(p(r(c, _MONO)) for c in cards), _CARDS
+    assert typing == "indented_card_after_prose"
+    return p(r("Tk then type the card")) + p(r(cards[5])) + p(r("Tk and save")), ["Tk then type the card", _CARDS[5]]
+
+
+_TYPINGS = ("paragraph_per_card", "line_breaks", "table_cell", "table_cell_beside_a_note", "text_box", "tabs",
+            "monospaced", "indented_card_after_prose")
+
+
+@pytest.mark.parametrize("typing", _TYPINGS)
+def test_a_jcl_sample_keeps_one_card_per_line_with_its_columns(typing: str, tmp_path: Path) -> None:
+    """However the author typed the sample, each card is its own Markdown line with its columns and
+    its indent, and the reader stores it so; nothing is joined, so nothing is counted or flagged."""
+    body, cards = _layout(typing)
+    run = _render(tmp_path, p(r("Tk Job sample"), '<w:pStyle w:val="Title"/>') + body)
+    assert run["codes"] == [0, 0, 0, 0]
+    md = run["markdown"].split("\n")
+    stored = _stored_body(run["markdown"])
+    for card in cards:
+        assert card in md, (typing, card)
+        assert card in stored, (typing, card)
+    order = [stored.index(c) for c in cards]
+    assert order == sorted(order) and len(set(order)) == len(cards)
+    because = run["report"]["needs_person_because"]
+    assert not {"lines_joined", "leading_blanks_dropped", "inferred_headings"} & set(because), (typing, because)
+    assert "SECTION" not in {role for role, _, _ in run["roles"].values()}
+
+
+def test_a_jcl_sample_in_a_wrapped_table_cell_is_joined_counted_and_flagged(tmp_path: Path) -> None:
+    """A data or steps table row is one line, so the cell's lines are joined by one blank: counted
+    and flagged for a person, never silent."""
+    cell = "".join(p(r(_xml_text(c))) for c in _CARDS[:3]) + p(r("Tk a") + _BR + r("Tk b"))
+    body = p(r("Tk Job sample"), '<w:pStyle w:val="Title"/>') + table([[p(r("Tk card")), p(r("Tk meaning"))],
+                                                                       [cell, p(r("Tk x"))]])
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    assert ("| " + " ".join(_CARDS[:3]) + " Tk a Tk b | Tk x |") in run["markdown"].split("\n")
+    assert run["report"]["changed_blanks"]["cell_lines_joined"] == 4
+    assert "lines_joined" in run["report"]["needs_person_because"]
+
+
+def test_paragraphs_in_an_unwrapped_cell_are_lines_of_their_own(tmp_path: Path) -> None:
+    """A layout or box cell is unwrapped to text: each paragraph, and each line break, is a line."""
+    cell = p(r("Tk one")) + p(r("Tk two") + _BR + r("Tk three"))
+    run = _render(tmp_path, p(r("Tk Box"), '<w:pStyle w:val="Title"/>') + table([[cell]], borders=False))
+    assert run["codes"] == [0, 0, 0, 0]
+    md = run["markdown"].split("\n")
+    at = md.index("Tk one")
+    assert md[at:at + 4] == ["Tk one", "Tk two", "Tk three", ""]
+    assert "cell_lines_joined" not in run["report"]["changed_blanks"]
+
+
+@pytest.mark.parametrize("kind", ["page", "column"])
+def test_a_page_or_column_break_inside_a_paragraph_starts_a_new_line(kind: str, tmp_path: Path) -> None:
+    """A page or column break never joins the words on either side: it ends the line like a line
+    break, and is counted. In a heading, which holds one line, it is one blank, counted and flagged;
+    at a paragraph's edge (a page break before a heading) it is an empty line, dropped and counted."""
+    brk = f'<w:r><w:br w:type="{kind}"/></w:r>'
+    body = (p(r("Tk Breaks"), '<w:pStyle w:val="Title"/>') + p(r("Step one TkP.") + brk + r("Step two TkQ."))
+            + p(brk + r("Tk next part"), _HEADING) + p(r("Tk head a") + brk + r("Tk head b"), _HEADING) + p(r("Tk end")))
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    md = run["markdown"].split("\n")
+    assert "Step one TkP." in md and "Step two TkQ." in md and "## Tk next part" in md and "## Tk head a Tk head b" in md
+    assert "Step one TkP.Step two TkQ." not in run["markdown"]
+    assert run["doc"]["counts"]["read"]["page_and_column_breaks"] == 3
+    changed = run["report"]["changed_blanks"]
+    assert (changed["line_ends_as_blank"], changed["edge_line_breaks_dropped"]) == (1, 1)
+    assert "lines_joined" in run["report"]["needs_person_because"]
+
+
+def test_an_element_word_shows_between_two_words_never_joins_them(tmp_path: Path) -> None:
+    """A symbol, an inline picture, a note reference or an equation that stands between two words is
+    not written, so one blank is written in its place, counted; next to a blank nothing is added."""
+    rels = [("rIdImg1", REL + "image", "media/image1.png")]
+    sym = '<w:r><w:sym w:font="Wingdings" w:char="F0E0"/></w:r>'
+    math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'
+    body = (p(r("Press") + sym + r("Enter")) + p(r("Compare") + picture(1, "rIdImg1", "Tk panel") + r("Tkpanel"))
+            + p(r("Release") + _note_ref(1) + r("members")) + p(r("Set") + math + r("Tkvalue")) + p(r("Press ") + sym + r(" Tab")))
+    doc = extracted(tmp_path, body, rels=rels, media=1, footnotes=_notes_part([p(r("Tk note"))]))
+    got = [x["text"] for x in doc["lines"] if x["where"] == "body"]
+    assert got == ["Press Enter", "Compare Tkpanel", "Release members", "Set Tkvalue", "Press  Tab"]
+    assert doc["counts"]["census"]["changed_blanks"]["object_between_words_as_blank"] == 4
+
+
+def _check_md(tmp_path: Path, markdown: str, doc: dict[str, Any], roles: dict[int, Any]) -> dict[str, Any]:
+    return unified.word_check(markdown, "SITE-TEST-01.md", doc, roles)
+
+
+def test_the_check_fails_when_a_line_is_removed_joined_split_or_reordered(tmp_path: Path) -> None:
+    """The word check compares lines as well as words: the tool's own output passes; removing,
+    joining, splitting or reordering a line fails it, a card with no letter or digit included."""
+    cards = [*_CARDS[:6], "/*"]  # the end-of-data card without a sequence number: no letter or digit
+    body = p(r("Tk Job sample"), '<w:pStyle w:val="Title"/>') + p(_BR.join(r(_xml_text(c)) for c in cards))
+    doc = extracted(tmp_path, body)
+    roles = {x["n"]: ("TITLE" if x["n"] == 1 else "TEXT", "person", True) for x in doc["lines"]}
+    markdown = unified.render(doc, roles, "SITE-TEST-01", {})
+    assert _check_md(tmp_path, markdown, doc, roles)["result"] == "pass"
+    md = markdown.split("\n")
+    k = md.index(cards[1])
+    end = md.index("/*")
+    edits = {
+        "removed": md[:k] + md[k + 1:],
+        "joined": md[:k] + [md[k] + " " + md[k + 1]] + md[k + 2:],
+        "split": md[:k] + md[k].split("   ", 1) + md[k + 1:],
+        "reordered": md[:k] + [md[k + 1], md[k]] + md[k + 2:],
+        "end_card_removed": md[:end] + md[end + 1:],
+        "end_card_joined": md[:end - 1] + [md[end - 1] + " " + md[end]] + md[end + 1:],
+        "end_card_moved": md[:end - 1] + [md[end], md[end - 1]] + md[end + 1:],
+    }
+    for name, lines in edits.items():
+        got = _check_md(tmp_path, "\n".join(lines), doc, roles)
+        assert got["result"] == "fail", name
+        if name in ("joined", "split"):
+            assert got["missing"] == got["extra"] == 0 and got["lines_wrong"] >= 1, (name, got)
+        if name.startswith("end_card"):  # a line with no letter or digit is compared as a word of its own
+            assert got["missing"] + got["extra"] + got["lines_wrong"] >= 1, (name, got)
+
+
+def test_a_lines_file_of_an_earlier_version_is_refused_and_the_next_ordinary_run_keeps_the_roles(
+        tmp_path: Path, capsys) -> None:
+    """A lines file of an earlier format is refused, saying to extract again; extracting again and
+    proposing with the earlier roles file keeps a person's role on a line whose blanks changed (the
+    key reads blanks as one), and render and check pass."""
+    v1 = package(tmp_path / "v1.docx", p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk check  the queue"))
+                 + p(r("Tk body")))
+    lines, roles = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
+    assert cli(["extract", str(v1), "--out", str(lines)]) == 0
+    assert cli(["propose", str(lines), "--out", str(roles)]) == 0
+    doc = json.loads(lines.read_text(encoding="utf-8"))
+    target = next(x for x in doc["lines"] if x["text"] == "Tk check  the queue")
+    text = roles.read_text(encoding="utf-8")
+    roles.write_text(text.replace(f"{target['n']} {target['key']} TEXT explicit plain text",
+                                  f"{target['n']} {target['key']} WARN explicit person"), encoding="utf-8")
+    old = dict(doc, format="docx-unify-lines/3")
+    (tmp_path / "old.lines.json").write_text(json.dumps(old), encoding="utf-8")
+    err = _refused(capsys, ["propose", str(tmp_path / "old.lines.json"), "--out", str(tmp_path / "o.roles.txt")])
+    assert "extract the .docx again with this version" in err
+    v2 = package(tmp_path / "v2.docx", p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk check the  queue"))
+                 + p(r("Tk body")))
+    assert cli(["extract", str(v2), "--out", str(lines), "--replace"]) == 0
+    capsys.readouterr()
+    assert cli(["propose", str(lines), "--out", str(tmp_path / "k.roles.txt"), "--keep", str(roles)]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert (receipt["kept"], receipt["kept_lines_gone"]) == (3, 0)
+    doc = json.loads(lines.read_text(encoding="utf-8"))
+    kept = unified.parse_roles((tmp_path / "k.roles.txt").read_text(encoding="utf-8"), doc, "k.roles.txt")
+    assert kept[target["n"]] == ("WARN", "person", True)
+    argv = ["render", str(lines), "--roles", str(tmp_path / "k.roles.txt"), "--doc-id", "SITE-TEST-01",
+            "--out-dir", str(tmp_path)]
+    assert cli(argv) == 0
+    assert cli(["check", str(tmp_path / "SITE-TEST-01.md"), "--lines", str(lines), "--roles",
+                str(tmp_path / "k.roles.txt")]) == 0
+
+
+def test_a_refusal_prints_a_file_name_with_its_control_characters_escaped(tmp_path: Path, capsys) -> None:
+    bad = tmp_path / "tk\x07bell\x1b[31mred.docx"
+    bad.write_bytes(b"not a zip")
+    err = _refused(capsys, ["extract", str(bad), "--out", str(tmp_path / "b.lines.json")])
+    assert "\x07" not in err and "\x1b" not in err
+    assert "tk\\x07bell\\x1b[31mred.docx: not a .docx package" in err
+
+
+def test_lines_laid_out_in_columns_are_not_inferred_headings(tmp_path: Path) -> None:
+    """All capitals, bold or a larger size make no heading of a line laid out in columns (a run of
+    blanks or a tab inside it) or one that starts with a blank: a JCL card or a column listing."""
+    from mainframe_rag.tools.docx_unify import structure
+
+    body = (p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("RESTART THE READER")) + p(r("Tk body text here"))
+            + "".join(p(r(_xml_text(c))) for c in _CARDS) + p(r("//STEP02\tEXEC PGM=IEFBR14"))
+            + p(r("  INDENTED CAPITALS LINE")) + p(r("TWO  BLANK CAPITALS", "<w:b/>")))
+    doc = extracted(tmp_path, body)
+    roles = structure.propose(doc, structure.load_settings(None))
+    got = {x["text"]: roles[x["n"]][0] for x in doc["lines"]}
+    assert got["RESTART THE READER"] == "SECTION"
+    assert all(role == "TEXT" for text, role in got.items() if text not in ("Tk Backup", "RESTART THE READER")), got
 def test_blanks_kept_in_the_lines_change_no_role(tmp_path: Path) -> None:
     """The rules read each run of blanks, tabs and no-break spaces as one blank: a line written
     with the author's blanks gets the role the same words with single blanks get."""
@@ -1544,6 +1830,17 @@ def test_running_heads_and_properties_are_written_collapsed_and_counted(tmp_path
     assert [x["text"] for x in doc["lines"] if x["where"] in ("header", "property")] == ["Tk a b", "Tk head", "Tk side"]
     assert doc["counts"]["census"]["changed_blanks"] == {"property_blanks_collapsed": 1,
                                                        "running_head_blanks_collapsed": 1}
+
+
+def test_a_running_head_field_ends_at_every_line_end_and_cell_paragraph(tmp_path: Path) -> None:
+    """A field of a running head is the text between tabs, line ends (a line break, a carriage
+    return, U+0085, U+2028, U+2029) and the paragraphs of a cell: never two fields joined."""
+    header = (XML + f"<w:hdr {NS}>" + p(r("Tk a" + _LS + "Tk b" + _CR + "Tk c") + _BR + r(" Tk d "))
+              + table([[p(r("Tk e")) + p(r("Tk f")), p(r("Tk g"))]]) + "</w:hdr>")
+    doc = extracted(tmp_path, p(r("Tk body")), header=header)
+    assert [x["text"] for x in doc["lines"] if x["where"] == "header"] == ["Tk a", "Tk b", "Tk c", "Tk d", "Tk e",
+                                                                            "Tk f", "Tk g"]
+    assert doc["counts"]["census"]["changed_blanks"] == {"header_value_edge_blanks_dropped": 1}
 
 
 def test_a_title_is_written_with_its_blanks_collapsed_and_counted(tmp_path: Path) -> None:
@@ -1609,6 +1906,24 @@ def test_a_text_form_fields_default_is_carried_when_its_result_is_empty(tmp_path
     census = doc["counts"]["census"]
     assert census["balanced"] and not census["flagged"] and not census["counted_twice"]
     assert census["value"]["counted"] == {"form_field_default": 1}
+
+
+def test_a_text_form_fields_default_is_not_carried_when_its_result_is_hidden(tmp_path: Path) -> None:
+    """A result run that is hidden is still the field's result, which is not empty: Word shows
+    neither it nor the default, so neither is carried; both are counted."""
+    ff = '<w:ffData><w:name w:val="F1"/><w:textInput><w:default w:val="zqdefault"/></w:textInput></w:ffData>'
+    hidden = r("zqtyped", "<w:vanish/>")
+    every = (f'<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin">{ff}</w:fldChar></w:r>'
+             '<w:r><w:rPr><w:vanish/></w:rPr><w:instrText> FORMTEXT </w:instrText></w:r>'
+             '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>' + hidden
+             + '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>')
+    body = (p(r("zqa ") + _fld("begin", ff) + _instr(" FORMTEXT ") + _fld("separate") + hidden + _fld("end") + r(" zqb"))
+            + p(r("zqc ") + every + r(" zqd")))
+    doc = extracted(tmp_path, body)
+    assert texts(doc["lines"]) == ["zqa  zqb", "zqc  zqd"]
+    census = doc["counts"]["census"]
+    assert census["balanced"] and census["value"]["counted"] == {"form_field_default": 2}
+    assert census["text"]["counted"]["hidden_text"] == 2
 
 
 # ---- where the standard is open: flag and print no number
@@ -1780,7 +2095,9 @@ def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]]
     apart from render: line 1 a level-1 heading; lines 2 to 4 the three field lines (labels in
     order, three blanks between fields, values not empty); then, up to the first blank line, an
     optional English title line, an optional English summary line, then Property, Header and
-    Footer lines. Values are stored trimmed; a value over 512 characters stores no fields (None)."""
+    Footer lines. Values are stored trimmed; a value of the three field lines over 512 characters
+    stores no fields (None); an English line over its bound (512, 2048) stores no field of its own;
+    a Property, Header or Footer line is recognised by its label, at any length."""
     md = markdown.split("\n")
     if not md[0].startswith("# "):
         return None
@@ -1795,9 +2112,12 @@ def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]]
                 return None
             fields[label] = value.strip()
     k = 4
-    for label in ("English title", "English summary"):
+    if any(len(v) > 512 for v in fields.values()):
+        return None
+    for label, bound in (("English title", 512), ("English summary", 2048)):
         if md[k].startswith(label + ": "):
-            fields[label] = md[k][len(label) + 2:].strip()
+            if len(value := md[k][len(label) + 2:].strip()) <= bound:
+                fields[label] = value
             k += 1
     more: list[tuple[str, str]] = []
     while md[k]:
@@ -1810,8 +2130,6 @@ def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]]
             return None
         more.append((label, value.strip()))
         k += 1
-    if any(len(v) > 512 for v in [*fields.values(), *(v for _, v in more)]):
-        return None
     return fields, more
 
 
@@ -1820,7 +2138,8 @@ _HEADER_VALUES = {  # name: a value an operator or a document gives
     "ticks": _TICKS + " Tk", "tildes": "~~~ Tk", "quote": "> Tk", "bar": "| Tk | x", "backslash": "\\# Tk",
     "colon": "Tk: ops", "colon_end": "Tk ops:", "two_blanks": "Tk  ops", "triple": "Tk   ops",
     "max": "x" * 200, "over_field_max": "x" * 201, "v512": "y" * 512, "v513": "y" * 513, "empty": "",
-    "edge": " Tk ", "nbsp": "Tk\xa0ops",
+    "edge": " Tk ", "nbsp": "Tk\xa0ops", "rlm": "צוות" + chr(0x200F) + " RUN", "lrm": "Tk" + chr(0x200E) + " ops",
+    "alm": "Tk" + chr(0x61C) + " ops", "zwsp": "Tk" + chr(0x200B) + "ops",
 }
 
 
@@ -1845,14 +2164,14 @@ def test_every_header_field_value_comes_back_or_is_refused(case: str, tmp_path: 
             assert block is not None and block[0][label] == value, (case, label)
         else:
             assert code == 2 and "header field" in printed.err and (not value or value not in printed.err), (case, label)
-            assert case in ("triple", "over_field_max", "v512", "v513", "empty", "edge", "nbsp"), (case, label)
+            assert case in ("triple", "over_field_max", "v512", "v513", "empty", "edge", "nbsp", "zwsp"), (case, label)
 
 
 @pytest.mark.parametrize("case", sorted(_HEADER_VALUES))
 def test_every_header_block_value_from_the_document_comes_back_or_is_flagged(case: str, tmp_path: Path) -> None:
     """A running head, running foot or document property is written as the document holds it
-    and read back as written, or the document is flagged (blanks changed, a value ingest stores
-    no fields for): never a silently different value."""
+    and read back as written, or the document is flagged (blanks inside it changed): never a
+    silently different value. Blanks at either end of a value are dropped and counted."""
     value = _HEADER_VALUES[case]
     custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
               'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
@@ -1868,11 +2187,11 @@ def test_every_header_block_value_from_the_document_comes_back_or_is_flagged(cas
     written = value.strip()
     if not written:
         assert block is not None and block[1] == [], case
-    elif len(written) > 512:
-        assert block is None and "header_block_value_over_512" in because, case
     elif " ".join(written.split()) != written:
         assert block is not None and "header_block_value_changed" in because, case
     else:
         assert block is not None and block[1] == [("Property Tk prop", written), ("Header", written),
                                                   ("Footer", written)], case
-        assert "header_block_value_changed" not in because and "header_block_value_over_512" not in because
+        assert "header_block_value_changed" not in because
+    if written != value:
+        assert run["report"]["changed_blanks"]["header_value_edge_blanks_dropped"] == 3, case
