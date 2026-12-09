@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
@@ -599,3 +600,84 @@ class ServiceBearerMiddleware:
             return
         _log_decision(self.gateway, self.principal.sub, "allow")
         await self.app(self._forward(scope, **{_SCOPE_KEY: self.principal}), receive, send)
+
+
+AUDIT_TAG_HEADER: Final = b"x-rag-audit-tag"
+AUDIT_TAG_SCOPE_KEY: Final = "tool_auth.audit_tag"
+_AUDIT_TAG_RE: Final = re.compile(rb"[0-9a-f]{64}")
+
+
+def audit_tag_from_scope(scope: MutableMapping[str, Any]) -> str | None:
+    """The audit tag `AgentCallerMiddleware` admitted for this request, None for every other
+    caller: a tag is never read from a header past that middleware."""
+    tag = scope.get(AUDIT_TAG_SCOPE_KEY)
+    return tag if isinstance(tag, str) else None
+
+
+class AgentCallerMiddleware:
+    """The agent as a second caller service of a gateway (ADR-0017 D4): its own bearer secret,
+    checked before the gateway's caller mode, which it never replaces. A request whose single
+    bearer token equals the agent's secret is the caller `service:<caller>`, served by
+    `agent_app` (that caller's own tools) only with exactly one well-formed audit tag
+    (`X-Rag-Audit-Tag`, 64 lower-case hex), which the app reads from the scope to attribute the
+    call; without one the call is refused before any tool runs. Any other request goes to
+    `other_app` (the caller-mode middleware) with the tag header removed, so a user token is
+    never taken as the agent and the agent's secret is never offered to the caller mode as a
+    user token. `X-OpenWebUI-*` headers are stripped on the agent path too."""
+
+    def __init__(
+        self,
+        agent_app: ASGIApp,
+        other_app: ASGIApp,
+        *,
+        gateway: str,
+        secret: str,
+        caller: str,
+        exempt_paths: frozenset[str] = frozenset(),
+    ) -> None:
+        if not isinstance(secret, str) or len(secret.strip()) < 32 or secret != secret.strip():
+            raise ValueError("the agent secret must be at least 32 characters, without surrounding space")
+        for name, value in (("gateway", gateway), ("caller", caller)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        self.agent_app = agent_app
+        self.other_app = other_app
+        self.gateway = gateway
+        self._secret = secret.encode("utf-8")
+        self.principal = Principal(sub=SERVICE_SUB_PREFIX + caller, groups=frozenset())
+        self.exempt_paths = _str_set("exempt_paths", exempt_paths)
+
+    def __repr__(self) -> str:  # never the secret
+        return f"AgentCallerMiddleware(gateway={self.gateway!r}, sub={self.principal.sub!r})"
+
+    async def __call__(
+        self,
+        scope: MutableMapping[str, Any],
+        receive: Callable[[], Awaitable[Any]],
+        send: Callable[[Any], Awaitable[None]],
+    ) -> None:
+        kind = scope["type"]
+        headers = list(scope.get("headers", ()))
+        token = None
+        if kind != "lifespan" and not (kind == "http" and scope.get("path") in self.exempt_paths):
+            token = _bearer(headers)
+        if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
+            if kind != "lifespan":
+                scope = {**scope, "headers": [(n, v) for n, v in headers if n.lower() != AUDIT_TAG_HEADER]}
+            await self.other_app(scope, receive, send)
+            return
+        tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
+        if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
+            _log_decision(self.gateway, self.principal.sub, UNAUTHENTICATED)
+            await _refuse(kind, AuthError(UNAUTHENTICATED), send, presented=True)
+            return
+        _log_decision(self.gateway, self.principal.sub, "allow")
+        forwarded = [
+            (n, v) for n, v in headers
+            if not n.lower().startswith(_OPENWEBUI_PREFIX) and n.lower() != AUDIT_TAG_HEADER
+        ]
+        await self.agent_app(
+            {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
+             AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii")},
+            receive, send,
+        )

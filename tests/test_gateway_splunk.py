@@ -1401,3 +1401,218 @@ def test_site_probe_reports_each_macro_without_its_definition(tmp_path: Path, mo
     check = {r["check"]: r for r in records}["splunk.macros"]
     assert rc == 1 and (check["status"], check["reason"]) == ("fail", "macros_unverifiable")
     assert detail["site_private_detail"]["macros"]["app_errors"]["readable"] is False
+
+
+# --- the agent as a second caller, and the SMF templates (ADR-0017 D3, D4) --------------------------
+
+AGENT_SECRET = "a" * 40
+TAG = "0123456789abcdef" * 4
+SMF_NAMES: dict[str, Any] = {
+    "smf30": {"index": "smf_a", "sourcetype": "st:a", "retention_days": 30, "job": "F_JOB", "step": "F_STEP",
+              "procstep": "F_PSTEP", "program": "F_PGM", "completion": "F_CC", "abend": "F_ABEND",
+              "subtype": "F_SUB"},
+    "smf14_15": {"index": "smf_b", "sourcetype": "st:b", "retention_days": 14, "job": "G_JOB",
+                 "dataset": "G_DSN", "record_type": "G_RTY"},
+    "smf62_64": {"index": "smf_a", "sourcetype": "st:c", "retention_days": 21, "job": "H_JOB",
+                 "dataset": "H_DSN", "record_type": "H_RTY"},
+}
+_STEPS = ('| sort 0 - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename F_JOB AS job, '
+          'F_STEP AS step, F_PSTEP AS proc_step, F_PGM AS program, F_CC AS completion_code, F_ABEND AS abend_code '
+          '| table ended, job, step, proc_step, program, completion_code, abend_code')
+_SEEN = ('| eval first_seen=strftime(first_seen, "%Y-%m-%dT%H:%M:%S%z"), '
+         'last_seen=strftime(last_seen, "%Y-%m-%dT%H:%M:%S%z")')
+
+
+def _agent_env(tmp_path: Path, mode: str = "bearer", names: dict[str, Any] | None = None,
+               **backend: object) -> dict[str, str]:
+    doc = _config_doc(tmp_path, auth=mode == "oidc", allowed_indexes=["app_test", "app_other", "smf_a", "smf_b"],
+                      max_window_s=30 * 86400, **backend)
+    env = _env(tmp_path, mode, doc)
+    path = tmp_path / "smf.json"
+    path.write_text(json.dumps(SMF_NAMES if names is None else names))
+    return {**env, "SPLUNK_GATEWAY_AGENT_SECRET": AGENT_SECRET, "SPLUNK_SMF_NAMES_FILE": str(path)}
+
+
+def _agent_post(gateway: splunk.Gateway, bodies: list[dict[str, Any]], tag: str | None = TAG) -> list[httpx2.Response]:
+    headers = {"Authorization": f"Bearer {AGENT_SECRET}", **({"X-Rag-Audit-Tag": tag} if tag else {})}
+    return _post(gateway.app, bodies, headers)
+
+
+def _agent_run(gateway: splunk.Gateway, name: str, **arguments: object) -> dict[str, Any]:
+    reply = _agent_post(gateway, [_call(name, **arguments)])[0]
+    assert reply.status_code == 200, reply.text
+    return reply.json()["result"]
+
+
+def _listed(app: object, headers: dict[str, str]) -> list[str]:
+    reply = _post(app, [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], headers)[0]
+    return [t["name"] for t in reply.json()["result"]["tools"]]
+
+
+@pytest.mark.parametrize(("tool", "arguments", "index", "body"), [
+    ("smf_jobs_by_program", {"program": "IEF$BR1", "days": 7}, 'index="smf_a"',
+     ('(sourcetype="st:a" F_SUB="4" F_PGM="IEF$BR1") | stats count AS steps, min(_time) AS first_seen, '
+      f'max(_time) AS last_seen BY F_JOB | rename F_JOB AS job | sort 0 - last_seen {_SEEN} '
+      '| table job, steps, first_seen, last_seen')),
+    ("smf_job_steps", {"job": "PAY#01", "days": 30}, 'index="smf_a"',
+     f'(sourcetype="st:a" F_SUB="4" F_JOB="PAY#01") {_STEPS}'),
+    ("smf_failed_steps", {"days": 2}, 'index="smf_a"',
+     ('(sourcetype="st:a" F_SUB="4") | eval mfr_cc=tonumber(F_CC) | where (isnotnull(F_ABEND) AND F_ABEND!="") '
+      f'OR mfr_cc>0 {_STEPS}')),
+    ("smf_failed_steps", {"job": "@NIGHT", "days": 2}, 'index="smf_a"',
+     ('(sourcetype="st:a" F_SUB="4" F_JOB="@NIGHT") | eval mfr_cc=tonumber(F_CC) | where (isnotnull(F_ABEND) '
+      f'AND F_ABEND!="") OR mfr_cc>0 {_STEPS}')),
+    ("smf_jobs_by_dataset", {"dataset": "SYS1.A-B.C$#@", "days": 14}, '(index="smf_b" OR index="smf_a")',
+     ('((sourcetype="st:b" G_DSN="SYS1.A-B.C$#@") OR (sourcetype="st:c" H_DSN="SYS1.A-B.C$#@")) '
+      '| eval job=coalesce(G_JOB, H_JOB), mfr_type=tonumber(coalesce(G_RTY, H_RTY)) '
+      '| eval use=case(mfr_type=14, "input", mfr_type=15, "output", mfr_type=62, "vsam_open", mfr_type=64, '
+      '"vsam_close", true(), "other") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen '
+      f'BY job, use | sort 0 - last_seen {_SEEN} | table job, use, records, first_seen, last_seen')),
+])
+def test_each_smf_template_sends_exactly_its_search_attributed_by_the_forwarded_tag(
+        tmp_path: Path, tool: str, arguments: dict[str, Any], index: str, body: str):
+    """Kills: a site name, parameter or window written anywhere but its slot; the optional job term
+    dropped or always added; the attribution hash taken from the caller instead of the tag."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    result = _agent_run(gateway, tool, **arguments)
+    assert _body(result, tool)["row_count"] == 2
+    days = arguments["days"]
+    expected = (re.escape(f"search {index} earliest=-{days}d latest=now {body} | head 100 ")
+                + re.escape(f"```mfr sub_hash={TAG[:16]} req=") + _REQ + re.escape("```"))
+    assert re.fullmatch(expected, fake.queries[-1]), fake.queries[-1]
+
+
+def test_the_agent_caller_is_served_only_its_own_tools_and_the_team_caller_none_of_them(tmp_path: Path):
+    """Kills: SMF tools added to the Team model's list, or the agent reaching an operator template."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    assert _listed(gateway.app, {"Authorization": f"Bearer {BEARER}"}) == ["errors_by_host", "recent_events"]
+    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+        "smf_jobs_by_program", "smf_job_steps", "smf_failed_steps", "smf_jobs_by_dataset"]
+    reply = _agent_post(gateway, [_call("errors_by_host", host="web-01")])[0]
+    assert reply.json()["error"]["message"] == "unknown tool"
+    assert fake.queries == []
+
+
+@pytest.mark.parametrize("tag", [None, TAG.upper(), TAG[:-1], "zz" * 32])
+def test_an_agent_call_without_one_well_formed_tag_is_refused_before_any_search(tmp_path: Path, tag: str | None):
+    """Kills: an untagged or malformed-tag agent call reaching Splunk (ADR-0017 D4: no call without a tag)."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    reply = _agent_post(gateway, [_call("smf_failed_steps", days=1)], tag=tag)[0]
+    assert reply.status_code == 401 and reply.json()["code"] == "unauthenticated"
+    assert fake.queries == []
+
+
+def test_two_tags_are_refused_and_a_user_token_is_never_the_agent(tmp_path: Path):
+    """Kills: the first of two tags taken; a tag header honoured for a user; a user token accepted as
+    the agent or the agent's secret as a user token (oidc mode keeps verifying users)."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path, "oidc"), transport=fake.transport())
+    twice = _post(gateway.app, [_call("smf_failed_steps", days=1)],
+                  {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": f"{TAG}, {TAG}"})[0]
+    assert twice.status_code == 401
+    user = _post(gateway.app, [_call("errors_by_host", host="web-01")],
+                 {"Authorization": f"Bearer {_user_token()}", "X-Rag-Audit-Tag": TAG})[0]
+    assert user.status_code == 200 and user.json()["result"]["isError"] is False
+    assert f"sub_hash={common.sub_hash('user-1')} " in fake.queries[-1]
+    assert _listed(gateway.app, {"Authorization": f"Bearer {_user_token()}"}) == ["errors_by_host", "recent_events"]
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("smf_jobs_by_program", {"program": 'A"|delete', "days": 1}),
+    ("smf_jobs_by_program", {"program": "IEF*", "days": 1}),
+    ("smf_jobs_by_program", {"program": "A\\B", "days": 1}),
+    ("smf_jobs_by_program", {"program": "[search]", "days": 1}),
+    ("smf_jobs_by_program", {"program": "`m`", "days": 1}),
+    ("smf_jobs_by_program", {"program": "iefbr14", "days": 1}),
+    ("smf_jobs_by_program", {"program": "ABCDEFGHI", "days": 1}),
+    ("smf_job_steps", {"job": "A B", "days": 1}),
+    ("smf_jobs_by_dataset", {"dataset": "SYS1.A(MEMBER)", "days": 1}),
+    ("smf_jobs_by_dataset", {"dataset": "SYS1..A", "days": 1}),
+    ("smf_jobs_by_dataset", {"dataset": "SYS1.*", "days": 1}),
+    ("smf_jobs_by_dataset", {"dataset": "A." + ".".join(["ABCDEFGH"] * 5), "days": 1}),
+    ("smf_jobs_by_dataset", {"dataset": "SYS1.A", "days": 15}),
+    ("smf_failed_steps", {"days": 0}),
+    ("smf_failed_steps", {"days": 1, "earliest": "-1y"}),
+])
+def test_smf_parameters_outside_their_grammar_are_refused_and_send_nothing(
+        tmp_path: Path, tool: str, arguments: dict[str, Any]):
+    """Kills: a value that could add a pipe stage, a subsearch, a macro, a wildcard or a wider
+    window reaching the search (refused, never escaped: ADR-0015 D3)."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    assert _error(_agent_run(gateway, tool, **arguments))["code"] == "invalid_arguments"
+    assert fake.queries == []
+
+
+def test_a_template_whose_sources_are_not_named_is_not_listed(tmp_path: Path):
+    """Kills: a template built from a partial name set (no site name, no tool)."""
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf62_64": SMF_NAMES["smf62_64"]}),
+                                   transport=FakeSplunkMcp().transport())
+    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+        "smf_jobs_by_dataset"]
+
+
+def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
+    """Kills: a capped result read as complete, or an empty one as an error."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path, max_rows=20), transport=fake.transport())
+    fake.result = lambda query: {"content": [], "structuredContent": {"results": _rows(25)}, "isError": False}
+    capped = _agent_run(gateway, "smf_failed_steps", days=1)["content"][0]["text"]
+    assert capped.endswith("\nThe search reached its row cap: more rows may match than are shown.")
+    fake.result = lambda query: {"content": [], "structuredContent": {"results": []}, "isError": False}
+    assert _body(_agent_run(gateway, "smf_failed_steps", days=1), "smf_failed_steps") == {
+        "rows": [], "row_count": 0, "truncated": False}
+
+
+@pytest.mark.parametrize(("names", "message"), [
+    ({"smf31": {}}, "names unknown sources: smf31"),
+    ({"smf30": {**SMF_NAMES["smf30"], "extra": "X"}}, "smf30 must have exactly"),
+    ({"smf30": {**SMF_NAMES["smf30"], "index": "secret_idx"}}, "smf30.index must be in backend.allowed_indexes"),
+    ({"smf30": {**SMF_NAMES["smf30"], "sourcetype": 'a" OR index="x'}}, "smf30.sourcetype must be"),
+    ({"smf30": {**SMF_NAMES["smf30"], "job": "index"}}, "smf30.job must be a plain field name"),
+    ({"smf30": {**SMF_NAMES["smf30"], "job": "a.b"}}, "smf30.job must be a plain field name"),
+    ({"smf30": {**SMF_NAMES["smf30"], "retention_days": 367}}, "smf30.retention_days must be"),
+])
+def test_site_names_are_checked_and_errors_name_keys_never_values(tmp_path: Path, names: dict[str, Any],
+                                                                   message: str):
+    """Kills: a site name that could widen the search or reach another index, or one echoed in a log."""
+    with pytest.raises(common.GatewayConfigError) as caught:
+        splunk.build_gateway(_agent_env(tmp_path, names=names), transport=FakeSplunkMcp().transport())
+    assert message in str(caught.value)
+    assert "secret_idx" not in str(caught.value) and "OR index" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"SPLUNK_GATEWAY_AGENT_SECRET": BEARER}, "must differ from the bearer secret"),
+    ({"SPLUNK_SMF_NAMES_FILE": ""}, "set together or not at all"),
+    ({"SPLUNK_GATEWAY_AGENT_SECRET": "short"}, "at least 32 characters"),
+])
+def test_the_agent_caller_configuration_fails_closed(tmp_path: Path, change: dict[str, str], message: str):
+    """Kills: the agent sharing Open WebUI's secret, or a half-configured agent caller starting."""
+    with pytest.raises(common.GatewayConfigError, match=message):
+        splunk.build_gateway({**_agent_env(tmp_path), **change}, transport=FakeSplunkMcp().transport())
+
+
+def test_the_agent_and_the_team_caller_share_the_gateway_wide_cap(tmp_path: Path):
+    """Kills: the agent counted apart from the shared token quota (ADR-0015 D10, ADR-0017 G8)."""
+    fake = FakeSplunkMcp()
+    fake.call_delay = 0.2
+    gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": 1}),
+                                   transport=fake.transport())
+
+    async def both() -> list[dict[str, Any]]:
+        transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+        async with httpx2.AsyncClient(transport=transport, base_url="http://gw") as client:
+            team = client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
+                               content=json.dumps(_call("errors_by_host", host="web-01")).encode())
+            agent = client.post("/mcp", headers={"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG},
+                                content=json.dumps(_call("smf_failed_steps", days=1)).encode())
+            replies = await asyncio.gather(team, agent)
+        return [r.json()["result"] for r in replies]
+
+    results = asyncio.run(both())
+    assert sorted(r["isError"] for r in results) == [False, True]
+    assert [_error(r)["code"] for r in results if r["isError"]] == ["busy"]

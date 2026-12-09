@@ -15,6 +15,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final
 
 import httpx2
@@ -60,8 +61,21 @@ LIMIT_DEFAULTS: Final = {"tool_timeout_s": 60.0, "max_concurrent_total": 3, "rat
 # Bearer mode: every Open WebUI user is the one caller `service:openwebui`, so
 # per-caller limits are instance-wide, sized to the same quota.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
+# The agent as a second caller (ADR-0017 D4): its own secret, its own SMF tools and, for itself,
+# the same instance-wide sizing; the gateway-wide caps above count it with the other caller.
+AGENT_SECRET_ENV: Final = "SPLUNK_GATEWAY_AGENT_SECRET"
+AGENT_LIMITS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 
 _IDENTIFIER_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+# z/OS names (the SMF templates, ADR-0017 D3): a job or program name, and a data set name of
+# up to 44 characters without a member. Upper case only; '#', '$' and '@' are national
+# characters and literal inside the template's double quotes; no wildcard, quote or space.
+_MVS_NAME_RE: Final = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
+_MVS_QUALIFIER: Final = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
+_MVS_DATASET_RE: Final = re.compile(rf"{_MVS_QUALIFIER}(?:\.{_MVS_QUALIFIER})+")
+_MVS_DATASET_MAX: Final = 44
+_STRING_KINDS: Final = {"identifier": (_IDENTIFIER_RE, 64), "mvs_name": (_MVS_NAME_RE, 8),
+                        "mvs_dataset": (_MVS_DATASET_RE, _MVS_DATASET_MAX)}
 _INDEX_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _PARAM_NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _TEMPLATE_NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -79,6 +93,8 @@ _HEX32_RE: Final = re.compile(r"[0-9a-f]{32}")
 _TEMPLATE_CHARS_RE: Final = re.compile(r"[\x20-\x7e]*")
 BUILTIN_PARAMS: Final = ("earliest", "latest", "rows")
 PARAM_TYPES: Final = ("identifier", "enum", "integer", "index")
+# The SMF templates' kinds besides those (smf.py): fixed repository templates, not operator ones.
+SMF_PARAM_TYPES: Final = (*PARAM_TYPES, "mvs_name", "mvs_dataset")
 RESULT_SOURCES: Final = ("auto", "structured", "text_json", "text")
 
 # Template lint (ADR-0015 D3): only the gateway writes the index clause and time
@@ -188,8 +204,9 @@ class Param:
             return str(value)
         if not isinstance(value, str):
             raise GatewayError("invalid_arguments")
-        if self.kind == "identifier":
-            ok = _IDENTIFIER_RE.fullmatch(value) is not None
+        if self.kind in _STRING_KINDS:
+            pattern, longest = _STRING_KINDS[self.kind]
+            ok = len(value) <= longest and pattern.fullmatch(value) is not None
         else:  # enum, index
             ok = value in self.values
         if not ok:
@@ -200,9 +217,10 @@ class Param:
         prop: dict[str, Any]
         if self.kind == "integer":
             prop = {"type": "integer", "minimum": self.minimum, "maximum": self.maximum}
-        elif self.kind == "identifier":
+        elif self.kind in _STRING_KINDS:
             # Anchored: JSON Schema's pattern is a search; the gateway full-matches.
-            prop = {"type": "string", "pattern": f"^{_IDENTIFIER_RE.pattern}$", "maxLength": 64}
+            pattern, longest = _STRING_KINDS[self.kind]
+            prop = {"type": "string", "pattern": f"^{pattern.pattern}$", "maxLength": longest}
         else:
             prop = {"type": "string", "enum": list(self.values)}
         description = self.description
@@ -388,15 +406,20 @@ def lint_search(
     return used, tuple(calls)
 
 
-def _param_from_doc(name: str, doc: object, allowed_indexes: Sequence[str], where: str) -> Param:
+def _param_from_doc(
+    name: str, doc: object, allowed_indexes: Sequence[str], where: str,
+    param_types: Sequence[str] = PARAM_TYPES,
+) -> Param:
     if not _PARAM_NAME_RE.fullmatch(name) or name in BUILTIN_PARAMS:
         raise GatewayConfigError(f"{where} has an invalid parameter name")
     at = f"{where}.{name}"
-    if not isinstance(doc, dict) or doc.get("type") not in PARAM_TYPES:
-        raise GatewayConfigError(f"{at}.type must be one of {', '.join(PARAM_TYPES)}")
+    if not isinstance(doc, dict) or doc.get("type") not in param_types:
+        raise GatewayConfigError(f"{at}.type must be one of {', '.join(param_types)}")
     kind = doc["type"]
     allowed = {"type", "description", "default"} | {
         "identifier": set(),
+        "mvs_name": set(),
+        "mvs_dataset": set(),
         "enum": {"values"},
         "integer": {"minimum", "maximum"},
         "index": {"values"},
@@ -473,8 +496,10 @@ def template_from_doc(
     max_window_s: int,
     max_rows: int,
     allowed_macros: Sequence[str] = (),
+    param_types: Sequence[str] = PARAM_TYPES,
+    where: str | None = None,
 ) -> Template:
-    where = f"backend.templates[{position}]"
+    where = where or f"backend.templates[{position}]"
     if not isinstance(doc, dict):
         raise GatewayConfigError(f"{where} must be an object")
     unknown = sorted(set(doc) - _TEMPLATE_KEYS)
@@ -489,7 +514,7 @@ def template_from_doc(
     if not isinstance(raw_params, dict):
         raise GatewayConfigError(f"{where}.params must be an object")
     params = {
-        n: _param_from_doc(n, spec, allowed_indexes, f"{where}.params")
+        n: _param_from_doc(n, spec, allowed_indexes, f"{where}.params", param_types)
         for n, spec in raw_params.items()
     }
     used, calls = lint_search(
@@ -1756,6 +1781,8 @@ class Gateway:
     mode: str
     limits: Limits
     backend: SplunkBackend
+    # The agent's tool count (ADR-0017 D4), None while the agent is not a caller.
+    agent_tools: int | None = None
 
 
 def auth_mode(environ: Mapping[str, str]) -> str:
@@ -1790,18 +1817,48 @@ def build_gateway(
         raise GatewayConfigError("backend.max_rows must be at most limits.max_rows")
     client = SplunkMcpClient(backend, env.get(TOKEN_ENV, ""), transport=transport)
     tools = template_tools(client)
+    agent = _agent_caller(env, client, config.limits)
     if mode == "bearer":
         secret = env.get(BEARER_SECRET_ENV, "")
         if not secret:
             raise GatewayConfigError(f"{BEARER_SECRET_ENV} is required in bearer mode")
-        app = create_gateway_app(config, tools, bearer_secret=secret)
+        app = create_gateway_app(config, tools, bearer_secret=secret, **agent)
     else:
         if config.auth is None:  # load_config requires it in this mode
             raise GatewayConfigError("auth is required in oidc mode")
         # ADR-0010 TD6: exactly this gateway's audience, fixed here.
         fixed = dataclasses.replace(config.auth, require_single_audience=True)
-        app = create_gateway_app(dataclasses.replace(config, auth=fixed), tools, jwks=jwks)
-    return Gateway(app=app, client=client, mode=mode, limits=config.limits, backend=backend)
+        app = create_gateway_app(dataclasses.replace(config, auth=fixed), tools, jwks=jwks, **agent)
+    return Gateway(
+        app=app, client=client, mode=mode, limits=config.limits, backend=backend,
+        agent_tools=len(agent.get("agent_tools", ())) if agent else None,
+    )
+
+
+def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limits) -> dict[str, Any]:
+    """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
+    SMF tools (smf.py) built from the site names file, and its own per-caller limits. The
+    secret and the names file come together; neither alone starts."""
+    from mainframe_rag.gateways import smf
+
+    secret = env.get(AGENT_SECRET_ENV, "")
+    names_file = env.get(smf.NAMES_FILE_ENV, "")
+    if not secret and not names_file:
+        return {}
+    if not secret or not names_file:
+        raise GatewayConfigError(f"{AGENT_SECRET_ENV} and {smf.NAMES_FILE_ENV} are set together or not at all")
+    try:
+        doc = json.loads(Path(names_file).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        raise GatewayConfigError(f"{smf.NAMES_FILE_ENV} must name a readable JSON file") from None
+    sources, templates = smf.load_templates()
+    names = smf.site_names_from_doc(doc, sources, client.backend.allowed_indexes)
+    built = smf.build_smf_tools(names, client.backend, templates)
+    return {
+        "agent_secret": secret,
+        "agent_tools": smf.smf_tools(client, built),
+        "agent_limits": dataclasses.replace(limits, **AGENT_LIMITS),
+    }
 
 
 async def _checked(gateway: Gateway) -> BackendReport:
@@ -1877,6 +1934,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "session_issued": report.session_issued,
                 "templates": len(gateway.backend.templates),
                 "macros": report.macros,
+                **({} if gateway.agent_tools is None else {"agent_tools": gateway.agent_tools}),
             }
         )
     )

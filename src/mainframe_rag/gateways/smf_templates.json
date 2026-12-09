@@ -1,0 +1,108 @@
+{
+  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
+  "sources": {
+    "smf30": {
+      "title": "SMF 30 step-end records",
+      "fields": [
+        "job",
+        "step",
+        "procstep",
+        "program",
+        "completion",
+        "abend",
+        "subtype"
+      ]
+    },
+    "smf14_15": {
+      "title": "SMF 14 and 15 non-VSAM data set records",
+      "fields": [
+        "job",
+        "dataset",
+        "record_type"
+      ]
+    },
+    "smf62_64": {
+      "title": "SMF 62 and 64 VSAM records",
+      "fields": [
+        "job",
+        "dataset",
+        "record_type"
+      ]
+    }
+  },
+  "templates": [
+    {
+      "name": "jobs-by-program",
+      "tool": "smf_jobs_by_program",
+      "description": "Which jobs ran a program, and when (first and last step end seen).",
+      "sources": [
+        "smf30"
+      ],
+      "any_source": false,
+      "params": {
+        "program": "mvs_name"
+      },
+      "optional": {},
+      "terms": {
+        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\" <<smf30.program>>=\"{program}\""
+      },
+      "pipeline": "| stats count AS steps, min(_time) AS first_seen, max(_time) AS last_seen BY <<smf30.job>> | rename <<smf30.job>> AS job | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, steps, first_seen, last_seen"
+    },
+    {
+      "name": "job-steps",
+      "tool": "smf_job_steps",
+      "description": "The steps of one job: step, procedure step, program, completion and abend codes, and when each step ended.",
+      "sources": [
+        "smf30"
+      ],
+      "any_source": false,
+      "params": {
+        "job": "mvs_name"
+      },
+      "optional": {},
+      "terms": {
+        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\" <<smf30.job>>=\"{job}\""
+      },
+      "pipeline": "| sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
+    },
+    {
+      "name": "failed-steps",
+      "tool": "smf_failed_steps",
+      "description": "Steps that ended with a non-zero completion code or an abend, optionally for one job.",
+      "sources": [
+        "smf30"
+      ],
+      "any_source": false,
+      "params": {},
+      "optional": {
+        "job": {
+          "kind": "mvs_name",
+          "terms": "<<smf30.job>>=\"{job}\""
+        }
+      },
+      "terms": {
+        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\""
+      },
+      "pipeline": "| eval mfr_cc=tonumber(<<smf30.completion>>) | where (isnotnull(<<smf30.abend>>) AND <<smf30.abend>>!=\"\") OR mfr_cc>0 | sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
+    },
+    {
+      "name": "jobs-by-dataset",
+      "tool": "smf_jobs_by_dataset",
+      "description": "Which jobs read or wrote a data set, input or output (SMF 14 and 15), or opened or closed it (VSAM, SMF 62 and 64).",
+      "sources": [
+        "smf14_15",
+        "smf62_64"
+      ],
+      "any_source": true,
+      "params": {
+        "dataset": "mvs_dataset"
+      },
+      "optional": {},
+      "terms": {
+        "smf14_15": "sourcetype=\"<<smf14_15.sourcetype>>\" <<smf14_15.dataset>>=\"{dataset}\"",
+        "smf62_64": "sourcetype=\"<<smf62_64.sourcetype>>\" <<smf62_64.dataset>>=\"{dataset}\""
+      },
+      "pipeline": "| eval job=coalesce(<<*.job>>), mfr_type=tonumber(coalesce(<<*.record_type>>)) | eval use=case(mfr_type=14, \"input\", mfr_type=15, \"output\", mfr_type=62, \"vsam_open\", mfr_type=64, \"vsam_close\", true(), \"other\") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen BY job, use | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, use, records, first_seen, last_seen"
+    }
+  ]
+}
