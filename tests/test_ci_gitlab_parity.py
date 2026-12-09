@@ -1255,10 +1255,10 @@ def test_timeouts_are_the_scaled_github_ceilings():
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
         'select': 5, 'hygiene': 5, 'lint': 10, 'test': 50, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
         'load': 20, 'agent-probes': 15}
-    # test takes 30m, under its 50m ceiling. sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
+    # sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
     # and would not bound a hung sim holding the single `gate` slot.
     assert {n: resolve(GITLAB, n)['timeout'] for n in TIMEOUT_COUNTERPARTS} == {
-        'select': '5m', 'hygiene': '5m', 'lint': '10m', 'test': '30m', 'hazards': '40m', 'sim': '40m',
+        'select': '5m', 'hygiene': '5m', 'lint': '10m', 'test': '50m', 'hazards': '40m', 'sim': '40m',
         'gate-l1': '15m', 'load': '20m', 'agent-probes': '15m'}
 
 

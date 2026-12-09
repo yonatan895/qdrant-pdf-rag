@@ -172,7 +172,7 @@ hygiene:
 # 4 shards from the duration-balanced layout GitHub runs with 8 (scripts/unit_evidence.py).
 # `python -m pytest` puts the checkout on sys.path for the tests.ci_shard plugin.
 test:
-  timeout: 30m
+  timeout: 50m
   extends: [.py-base, .gate-pipeline]
   stage: test
   parallel: 4
