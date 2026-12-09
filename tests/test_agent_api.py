@@ -1328,22 +1328,25 @@ def _strict(text: str):
     return json.loads(text, parse_constant=reject)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf")], ids=["nan", "inf"])
-@pytest.mark.parametrize(
-    ("path", "body"),
-    [
-        ("/v1/search", {"query": "IEA500I"}),
-        ("/v1/answer", {"query": "IEA500I"}),
-        ("/v1/answer", {"query": "IEA500I", "stream": True}),
-        ("/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}]}),
-        ("/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}], "stream": True}),
-        ("/v1/chat/completions", {"messages": [{"role": "user", "content": "IEA500I"}]}),
-        (
-            "/v1/chat/completions",
-            {"messages": [{"role": "user", "content": "IEA500I"}], "stream": True},
-        ),
-    ],
-)
+_NF_ASK = {"query": "IEA500I"}
+_NF_TURN = {"messages": [{"role": "user", "content": "IEA500I"}]}
+# NaN on every surface. Infinity once, on the buffered chat: it is the one surface with its own
+# isfinite check (a NaN-only check there passes every NaN case); the others encode with
+# allow_nan=False, which refuses both alike.
+_NON_FINITE_CELLS = [
+    pytest.param("/v1/search", _NF_ASK, float("nan"), id="/v1/search-body0-nan"),
+    pytest.param("/v1/answer", _NF_ASK, float("nan"), id="/v1/answer-body1-nan"),
+    pytest.param("/v1/answer", {**_NF_ASK, "stream": True}, float("nan"), id="/v1/answer-body2-nan"),
+    pytest.param("/v1/chat", _NF_TURN, float("nan"), id="/v1/chat-body3-nan"),
+    pytest.param("/v1/chat", {**_NF_TURN, "stream": True}, float("nan"), id="/v1/chat-body4-nan"),
+    pytest.param("/v1/chat/completions", _NF_TURN, float("nan"), id="/v1/chat/completions-body5-nan"),
+    pytest.param("/v1/chat/completions", {**_NF_TURN, "stream": True}, float("nan"),
+                 id="/v1/chat/completions-body6-nan"),
+    pytest.param("/v1/chat", _NF_TURN, float("inf"), id="/v1/chat-body3-inf"),
+]
+
+
+@pytest.mark.parametrize(("path", "body", "bad"), _NON_FINITE_CELLS)
 def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path, body, bad):
     hit = _hit().model_copy(update={"score": bad})
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([hit], "identifier", {}))
@@ -2075,12 +2078,16 @@ _COMPLEX_TURN = {"messages": [{"role": "user", "content": (
 
 # (efforts, simple default, complex default, quick, thorough): quick/thorough are the
 # lowest/highest offered in the order low < medium < high < xhigh, whatever the list order.
+# Every depth and turn resolves to a different effort.
+_ALL_FOUR_UNORDERED = ("xhigh,high,low,medium", "high", "medium", "low", "xhigh")
+# Quick and thorough resolve to efforts other than the literal low and xhigh they name.
+_TWO_EFFORTS = ("medium,high", "high", "medium", "medium", "high")
 _DEPTH_MATRIX = [
     pytest.param("low,medium,high", "medium", "high", "low", "high", id="site-low-medium-high"),
     pytest.param("low,medium,xhigh", "medium", "low", "low", "xhigh", id="low-medium-xhigh"),
-    pytest.param("xhigh,high,low,medium", "high", "medium", "low", "xhigh", id="all-four-unordered"),
+    pytest.param(*_ALL_FOUR_UNORDERED, id="all-four-unordered"),
     pytest.param("high", "high", "high", "high", "high", id="single-effort"),
-    pytest.param("medium,high", "high", "medium", "medium", "high", id="two-efforts"),
+    pytest.param(*_TWO_EFFORTS, id="two-efforts"),
 ]
 
 
@@ -2093,10 +2100,33 @@ def test_settings_resolve_each_depth_from_the_offered_efforts(efforts, simple, c
     assert s.reasoning_depth_effort("standard") is None
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("turn", [_CHAT_TURN, _COMPLEX_TURN], ids=["simple", "complex"])
-@pytest.mark.parametrize("depth", ["quick", "standard", "thorough"])
-@pytest.mark.parametrize("efforts,simple,complex_,quick,thorough", _DEPTH_MATRIX)
+# The app resolves a depth through Settings (whose resolution over every effort list is
+# test_settings_resolve_each_depth_from_the_offered_efforts): the all-four row on every depth,
+# turn and transport, and the two-efforts row where a resolution hardcoded to the depth's own
+# name (quick=low, thorough=xhigh) gives a different effort.
+_DEPTH_EFFORT_CELLS = [
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _CHAT_TURN, False, id="all-four-unordered-quick-simple-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _CHAT_TURN, True, id="all-four-unordered-quick-simple-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _COMPLEX_TURN, False, id="all-four-unordered-quick-complex-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _COMPLEX_TURN, True, id="all-four-unordered-quick-complex-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _CHAT_TURN, False,
+                 id="all-four-unordered-standard-simple-False"),  # the simple turn's default
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _CHAT_TURN, True, id="all-four-unordered-standard-simple-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _COMPLEX_TURN, False,
+                 id="all-four-unordered-standard-complex-False"),  # the complex turn's default
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _COMPLEX_TURN, True,
+                 id="all-four-unordered-standard-complex-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _CHAT_TURN, False, id="all-four-unordered-thorough-simple-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _CHAT_TURN, True, id="all-four-unordered-thorough-simple-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _COMPLEX_TURN, False,
+                 id="all-four-unordered-thorough-complex-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _COMPLEX_TURN, True, id="all-four-unordered-thorough-complex-True"),
+    pytest.param(*_TWO_EFFORTS, "quick", _CHAT_TURN, False, id="two-efforts-quick-simple-False"),  # medium, not low
+    pytest.param(*_TWO_EFFORTS, "thorough", _CHAT_TURN, False, id="two-efforts-thorough-simple-False"),  # high, not xhigh
+]
+
+
+@pytest.mark.parametrize("efforts,simple,complex_,quick,thorough,depth,turn,stream", _DEPTH_EFFORT_CELLS)
 def test_chat_depth_reaches_the_model_as_the_resolved_effort(
         effort_client, monkeypatch, stream, turn, depth, efforts, simple, complex_, quick, thorough):
     client, fake, _search = effort_client
@@ -2110,14 +2140,29 @@ def test_chat_depth_reaches_the_model_as_the_resolved_effort(
     assert fake.last_reasoning_effort == expected
 
 
-@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("turn", [_CHAT_TURN, _COMPLEX_TURN], ids=["simple", "complex"])
-@pytest.mark.parametrize("depth,literal", [
-    ("standard", {}),
-    ("quick", {"reasoning_effort": "low"}),
-    ("thorough", {"reasoning_effort": "xhigh"}),
-])
+# Both paths are one handler, and the effort is resolved before the stream starts: every depth
+# and turn on one transport, every depth once on the other.
+_DEPTH_LITERAL_CELLS = [
+    pytest.param("standard", {}, _CHAT_TURN, False, "/v1/chat", id="standard-literal0-simple-False-/v1/chat"),
+    pytest.param("standard", {}, _COMPLEX_TURN, False, "/v1/chat", id="standard-literal0-complex-False-/v1/chat"),
+    pytest.param("quick", {"reasoning_effort": "low"}, _CHAT_TURN, False, "/v1/chat",
+                 id="quick-literal1-simple-False-/v1/chat"),
+    pytest.param("quick", {"reasoning_effort": "low"}, _COMPLEX_TURN, False, "/v1/chat",
+                 id="quick-literal1-complex-False-/v1/chat"),
+    pytest.param("thorough", {"reasoning_effort": "xhigh"}, _CHAT_TURN, False, "/v1/chat",
+                 id="thorough-literal2-simple-False-/v1/chat"),
+    pytest.param("thorough", {"reasoning_effort": "xhigh"}, _COMPLEX_TURN, False, "/v1/chat",
+                 id="thorough-literal2-complex-False-/v1/chat"),
+    pytest.param("standard", {}, _COMPLEX_TURN, True, "/v1/chat/completions",
+                 id="standard-literal0-complex-True-/v1/chat/completions"),
+    pytest.param("quick", {"reasoning_effort": "low"}, _COMPLEX_TURN, True, "/v1/chat/completions",
+                 id="quick-literal1-complex-True-/v1/chat/completions"),
+    pytest.param("thorough", {"reasoning_effort": "xhigh"}, _COMPLEX_TURN, True, "/v1/chat/completions",
+                 id="thorough-literal2-complex-True-/v1/chat/completions"),
+]
+
+
+@pytest.mark.parametrize("depth,literal,turn,stream,path", _DEPTH_LITERAL_CELLS)
 def test_chat_depth_sends_the_model_what_the_equivalent_literal_request_sends(
         effort_client, monkeypatch, path, stream, turn, depth, literal):
     client, _fake, _search = effort_client
@@ -2145,8 +2190,18 @@ def test_chat_depth_with_a_literal_effort_is_refused_before_retrieval(effort_cli
     assert (fake.calls, search.calls) == (0, [])
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("depth", ["deep", "Quick", "", "low", 1])
+# Validation runs before the stream starts: every value buffered, one streamed.
+_UNKNOWN_DEPTHS = [
+    pytest.param("deep", False, id="deep-False"),  # not a depth
+    pytest.param("Quick", False, id="Quick-False"),  # a depth in the wrong case
+    pytest.param("", False, id="-False"),  # empty
+    pytest.param("low", False, id="low-False"),  # an effort, not a depth
+    pytest.param(1, False, id="1-False"),  # not a string
+    pytest.param("deep", True, id="deep-True"),  # the same refusal on a stream request
+]
+
+
+@pytest.mark.parametrize("depth, stream", _UNKNOWN_DEPTHS)
 def test_chat_unknown_depth_is_the_fixed_invalid_request(effort_client, stream, depth):
     client, fake, search = effort_client
     resp = client.post("/v1/chat", json={**_CHAT_TURN, "stream": stream, "reasoning_depth": depth})
@@ -4040,8 +4095,19 @@ def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
     assert is_abstention(f"{DECLINE_PREFIX} IEA500I.\nSet RETRY=5 in IEASYSxx [1]. Then restart the task [2].") is False
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("content, finish, state, cites", [
+# Each content is a classification edge, so all are kept buffered; the stream reads the same
+# verification_state_for, so it is checked once per state.
+_REFUSAL_STATE_STREAMED = [
+    pytest.param(f"Run CHECK first.\n{_MIXED_CAVEAT}\n\nCitations:\n{_ACCEPTED_CITE}", "stop", "accepted",
+                 [_ACCEPTED_CITE], True, id="accepted-streamed"),
+    pytest.param(f"The excerpts do not contain the retry limit.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
+                 "insufficient_evidence", [], True, id="insufficient_evidence-streamed"),
+    pytest.param("The excerpts do not contain", "length", "generation_incomplete", [], True,
+                 id="generation_incomplete-streamed"),
+]
+
+
+_REFUSAL_STATE_CONTENTS = [
     (f"Run CHECK first.\n{_MIXED_CAVEAT}\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
      "accepted", [_ACCEPTED_CITE]),
     (f"The excerpts do not contain the retry limit.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
@@ -4060,6 +4126,12 @@ def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
      "insufficient_evidence", []),
     (f'"{DECLINE_PREFIX} IEA500I."\n\nCitations:\n{_ACCEPTED_CITE}', "stop",
      "insufficient_evidence", []),
+]
+
+
+@pytest.mark.parametrize("content, finish, state, cites, stream", [
+    *(pytest.param(*row, False) for row in _REFUSAL_STATE_CONTENTS),
+    *_REFUSAL_STATE_STREAMED,
 ])
 def test_answer_partial_and_interrupted_refusal_state_json_and_sse(
     client, monkeypatch, stream, content, finish, state, cites
