@@ -138,7 +138,8 @@ def class_counts(members: dict[str, str], unread: tuple[str, ...] = (), planted:
     for key, text in members.items():
         if key.split("/")[0] in unread:
             continue
-        records = (text if text.endswith("\n") or not text else text + "\n").split("\n")[:-1]
+        # As the member file is written (helpers_estate.write_libraries): an empty member is one blank record.
+        records = (text if text.endswith("\n") else text + "\n").split("\n")[:-1]
         continued = held = False
         for record, kind in zip(records, record_classes(records), strict=True):
             counts[kind] += 1
@@ -1495,9 +1496,10 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
     read = len(FLOOR)
     absent = ask(floor, "dataset", "RV.NONE.ANYWHERE")
     counts = class_counts(FLOOR)
-    # Counted by hand from the members above: 21 statement records, 27 comments, 1 data record, 1
-    # delimiter, one statement with a symbol.
-    assert counts == {ST: 21, CM: 27, JS: 1, DA: 1, CN: 0, UN: 0, FIELDS: 0, SYMBOLS: 1}
+    # Counted by hand from the members above: 21 statement records, 27 comments, 2 data records (one
+    # after DD *, and the blank record the empty member EMPTYM is written as), 1 delimiter, one
+    # statement with a symbol.
+    assert counts == {ST: 21, CM: 27, JS: 1, DA: 2, CN: 0, UN: 0, FIELDS: 0, SYMBOLS: 1}
     assert floor_lines(absent) == listing.wrap(sentence(read, counts, "RV.JCLLIB, RV.PROCLIB",
                                                         "RV.NONE.ANYWHERE", "VEND.PROCLIB (NOT EXPORTED)"))
     cases = {
@@ -1519,6 +1521,7 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
                                         "RV.PROCLIB(EMPTYM) OCCURS AS A WHOLE NAME IN 1 PLACES:",
                                         "      RV.PROCLIB(EMPTYM) MEMBER NAME"],
         ("dataset", "VEND.PROCLIB"): ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER VEND.PROCLIB.",
+                                      "VEND.PROCLIB IS A LIBRARY NOT READ (NOT EXPORTED), NAMED BY THE MANIFEST.",
                                       "VEND.PROCLIB OCCURS AS A WHOLE NAME IN 1 PLACES:", "      1 MANIFEST VALUES"],
         # Names the tool derives: a data set after symbol substitution, a step path.
         ("program", "RV.FLS.DS"): ["NO ENTRY OF THE PROGRAMS LISTING IS FILED UNDER RV.FLS.DS.",
@@ -1955,6 +1958,17 @@ ANSWER_WORDS = frozenset(re.findall(r"\S+", (
     " UNRESOLVED COVERAGE EXPORTED ROLE DECLARED CONCATENATION")))
 
 
+def unbracket(run: str) -> str:
+    """A run of an answer without the punctuation around it: a full stop, colon or semicolon after
+    it, and a bracket that only opens or closes around it, as in "(50 STATEMENT RECORDS)"."""
+    run = run.rstrip(".;:")
+    if run.startswith("(") and run.count("(") > run.count(")"):
+        run = run[1:]
+    if run.endswith(")") and run.count(")") > run.count("("):
+        run = run[:-1]
+    return run
+
+
 def security_run(root: Path) -> dict[str, Any]:
     """Build the secret members; scan every file and printed line of build, audit, check and every
     query as bytes for any four characters in a row of a marker; ask every marker, every part of
@@ -2003,7 +2017,7 @@ def security_run(root: Path) -> dict[str, Any]:
             for kind in listing.QUERY_KINDS:
                 said = "\n".join(answer(kind, name))
                 asked = name.upper()
-                others = [run.rstrip(".;:") for run in SEPARATORS.split(said.upper())]
+                others = [unbracket(run) for run in SEPARATORS.split(said.upper())]
                 foreign = [run for run in others if run and run not in asked and run not in allowed and not run.isdigit()]
                 if foreign:
                     leaks.append(f"query {kind} {name} prints {foreign[:3]}")
@@ -2053,7 +2067,7 @@ NOT_READ = {
     "RV.JCLLIB/DJ3": ("//DJ3      JOB (A)\n//         SET LIBX=RV.MISS3\n//         JCLLIB ORDER=&LIBX..PROCLIB\n"
                       "//S1       EXEC PGM=IEFBR14"),
     "RV.JCLLIB/L5B": ("//L5B      JOB (A)\n//         SET OK=RV\n"
-                      "//         JCLLIB ORDER=(&OK..PROCLIB,&UNDEF2..LIB,RV.NOTEXP.LIB,&OK..NEWLIB)\n"
+                      "//         JCLLIB ORDER=(&OK..PROCLIB,&UNDEF2..LIB,\n//             RV.NOTEXP.LIB,&OK..NEWLIB)\n"
                       "//S1       EXEC PXE8"),
     "RV.JCLLIB/CALLSK": "//CALLSK   JOB (A)\n/*JOBPARM PROCLIB=PROC09\n//S1       EXEC PXE8",
     "RV.OTHER/NOTREAD": "//NOTREAD  JOB (A)",
@@ -2089,7 +2103,7 @@ def test_every_library_named_as_not_read_is_answerable_by_its_name(tmp_path):
             assert f" {name} IS A LIBRARY NOT READ ({state}), NAMED BY {NAMED_BY[name]}." in said, (kind, name)
     resolved = floor_lines(run_cli("query", "--relations", relations_file, "dataset", "RV.MISS3.PROCLIB")[1])
     assert resolved == ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER RV.MISS3.PROCLIB.",
-                        "RV.MISS3.PROCLIB IS A LIBRARY NOT READ (NOT EXPORTED), NAMED BY JOB RV.JCLLIB(DJ3).",
+                        *listing.wrap("RV.MISS3.PROCLIB IS A LIBRARY NOT READ (NOT EXPORTED), NAMED BY JOB RV.JCLLIB(DJ3)."),
                         "RV.MISS3.PROCLIB OCCURS AS A WHOLE NAME IN 1 PLACES:",
                         "      RV.JCLLIB(DJ3) 1 JCLLIB ENTRIES AS RESOLVED"]
 

@@ -3,7 +3,9 @@
 Rules follow the MVS JCL Reference chapters on statement format (fields,
 continuation, comments) and on the DD statement (in-stream data). A record that
 is a comment, a JES control statement or in-stream data never becomes a
-statement. Records after a null statement and before the next JOB statement are read
+statement. Of a statement record the reader keeps only what it read as the
+statement's identifier, name, operation and operands (Member.kept); nothing of
+any other record, and no comments field or column 72-80, is kept. Records after a null statement and before the next JOB statement are read
 by the same rules but kept apart (Member.after_end): they belong to no job, and are
 read only so that the names they code can still be listed. A JES record that chooses
 the procedure library concatenation is kept as a statement of its own (JES_SELECTION),
@@ -39,7 +41,11 @@ COMMENT = "COMMENT AND JES3 RECORDS"  # a //* record outside data
 JES = "JES2 AND DELIMITER RECORDS"  # a /* record outside data, or a delimiter coded by DLM=
 DATA = "IN-STREAM DATA RECORDS"  # data after DD *, DD DATA, XMIT, //*DATASET, or with no DD before it
 CONTROL = "CNTL GROUP RECORDS"  # records between CNTL and ENDCNTL
-RECORD_CLASSES = (STATEMENT, COMMENT, JES, DATA, CONTROL)
+# A record the reader cannot read as a statement or as data: one of a statement not parsed, one
+# after it or after another operation coding * or DATA up to the delimiter (data or not), a //
+# record in DD * data that codes DLM=. Nothing of it is kept.
+UNDECIDED = "UNDECIDED RECORDS"
+RECORD_CLASSES = (STATEMENT, COMMENT, JES, DATA, CONTROL, UNDECIDED)
 
 # A name-like run: what lies between separators, upper-cased. JCL ends an operand, a subparameter
 # or a quoted value at white space, a comma, an equals sign or an apostrophe, and no data set,
@@ -101,7 +107,7 @@ class Statement:
     op: str
     operands: tuple[Operand, ...]
     in_stream: bool = False  # DD * or DD DATA: its data records were skipped
-    generated: str = ""  # a SYSIN DD * the system generates for data with no DD: the data's first word
+    generated: bool = False  # a SYSIN DD * the system generates for data with no DD before it
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +128,10 @@ class Member:
     # (record numbers, parameter field) of each statement whose parameter field the reader joins
     # over more than one record, as the statement reads it.
     joined: tuple[tuple[tuple[int, ...], str], ...] = ()
+    # Of each record, what the reader kept: for a statement record, its start up to the end of the
+    # operands on it; "" for every other record.
+    kept: tuple[str, ...] = ()
+    comment_fields: int = 0  # statement records holding text after what was kept
 
     @property
     def every(self) -> tuple[Statement, ...]:
@@ -202,6 +212,23 @@ def _operand_field(record: str, start: int) -> str:
     return record[start:LAST_PARAMETER_COLUMN].lstrip(" ").split(" ", 1)[0]
 
 
+def _operand_end(record: str, start: int) -> int:
+    """The column after the operand field of a JES record (_operand_field)."""
+    segment = record[start:LAST_PARAMETER_COLUMN]
+    return start + len(segment) - len(segment.lstrip(" ")) + len(_operand_field(record, start))
+
+
+def _stream_delimiter(rest: str) -> str | None:
+    """Of the first record of a statement not parsed: the delimiter its operands code (DLM=), ""
+    when they start with * or DATA and code none, None when they cannot start in-stream data."""
+    field, _ = _parameter_field(rest, False)
+    parts = [part for _, part in split_top(field)]
+    coded = next((unquote(part[4:]).replace("&&", "&") for part in parts if part.startswith("DLM=")), None)
+    if coded is not None:
+        return coded
+    return "" if parts and parts[0] in ("*", "DATA") else None
+
+
 class _Reader:
     def __init__(self, records: list[str]) -> None:
         self.records = records
@@ -213,12 +240,43 @@ class _Reader:
         self.in_stream_records = 0
         self.broken_at = 0
         self.classes: list[str | None] = [None] * len(records)
+        self.kept: list[str] = [""] * len(records)
         self.joined: list[tuple[tuple[int, ...], str]] = []
 
     def data(self, index: int) -> None:
         """Count the record at `index` as in-stream data."""
         self.in_stream_records += 1
         self.classes[index] = DATA
+
+    def keep(self, index: int, end: int) -> None:
+        """The record at `index` is a statement record: keep its first `end` characters, the
+        identifier, name, operation and the operands it holds, never what follows them."""
+        self.kept[index] = self.records[index][:end].rstrip()
+        self.classes[index] = STATEMENT
+
+    def undecided(self, first: int, last: int) -> None:
+        """The records `first`..`last` (indexes) of a statement not parsed are read as nothing;
+        a comment statement among them stays a comment."""
+        for index in range(first, last + 1):
+            if not self.is_comment(index):
+                self.classes[index] = UNDECIDED
+                self.kept[index] = ""
+
+    def undecided_stream(self, delimiter: str | None, slashes_end: bool) -> None:
+        """What follows a statement that may start in-stream data but was not read as a DD
+        statement: every record up to and with `delimiter` (to the end of the member when it is
+        None), or up to the next // record when `slashes_end`, is undecided: neither a statement
+        nor data, and nothing of it is kept."""
+        while self.index < len(self.records):
+            if self.starts_job(self.index):
+                return
+            record = self.records[self.index]
+            if slashes_end and record.startswith("//") and not self.is_comment(self.index):
+                return
+            self.classes[self.index] = UNDECIDED
+            self.index += 1
+            if delimiter is not None and record.startswith(delimiter):
+                return
 
     def emit(self, statement: Statement) -> None:
         if statement.op == "JOB" and statement.name:
@@ -254,21 +312,26 @@ class _Reader:
         return None
 
     def skip_comment_continuation(self, index: int) -> int:
-        """A nonblank in column 72 continues the comments field on the next record."""
+        """A nonblank in column 72 continues the comments field on the next record, which is then
+        a comment record."""
         while self.records[index][LAST_PARAMETER_COLUMN : LAST_PARAMETER_COLUMN + 1].strip():
             following = self.next_continuation(index)
             if following is None:
                 break
             index = following
+            self.classes[index] = COMMENT
         return index
 
-    def read_parameters(self, first: int, rest: str) -> tuple[str, list[int], int] | None:
-        """The whole parameter field of the statement starting at record `first`, the record
-        number of each of its characters, and the index of its last record; None when a
+    def read_parameters(self, first: int, rest: str,
+                        rest_start: int) -> tuple[str, list[int], int, list[tuple[int, int]]] | None:
+        """The whole parameter field of the statement starting at record `first` (its operands start
+        in column `rest_start` + 1), the record number of each of its characters, the index of its
+        last record, and (index, end) of each record: where the operands on it end. None when a
         continuation is missing or starts outside its columns (`broken_at` is then the last
         record of the statement)."""
         field, quoted = _parameter_field(rest, False)
         lines = [first + 1] * len(field)
+        ends = [(first, rest_start + len(field))]
         index = first
         while True:
             if quoted:
@@ -284,6 +347,7 @@ class _Reader:
                     self.broken_at = following
                     return None
                 more = self.card(following)[CONTINUATION_LAST_COLUMN - 1 :]
+                offset = CONTINUATION_LAST_COLUMN - 1
             elif field.endswith(","):
                 following = self.next_continuation(index)
                 if following is None:
@@ -295,54 +359,68 @@ class _Reader:
                 if not more:
                     # A null statement after a continued record is a blank comments field: the
                     # statement has no more parameters.
-                    return field[:-1], lines[:-1], following
+                    ends.append((following, 2))
+                    return field[:-1], lines[:-1], following, ends
                 if not CONTINUATION_FIRST_COLUMN <= start_column <= CONTINUATION_LAST_COLUMN:
                     # The misplaced record belongs to the statement it fails to continue.
                     self.broken_at = following
                     return None
+                offset = start_column - 1
             else:
-                return field, lines, self.skip_comment_continuation(index)
+                return field, lines, self.skip_comment_continuation(index), ends
             index = following
             part, quoted = _parameter_field(more, quoted)
             field += part
             lines += [index + 1] * len(part)
+            ends.append((index, offset + len(part)))
 
-    def read_if(self, first: int, rest: str) -> tuple[str, tuple[int, ...], int] | None:
+    def read_if(self, first: int, rest: str,
+                rest_start: int) -> tuple[str, tuple[int, ...], int, list[tuple[int, int]]] | None:
         """The relational expression of an IF statement, which may continue over records
-        until THEN, with the record of each of its characters."""
+        until THEN, with the record of each of its characters, its last record, and (index, end)
+        of each record: where the expression, THEN included, ends on it."""
         text = rest
         lines = [first + 1] * len(rest)
         index = first
+        then = _THEN_RE.search(rest)
+        ends = [(first, rest_start + then.end() if then else len(self.card(first)))]
         while not _THEN_RE.search(text):
             following = self.next_continuation(index)
             if following is None:
                 return None
             index = following
-            more = " " + self.card(index)[2:].strip()
+            body = self.card(index)[2:]
+            more = " " + body.strip()
             text += more
             lines += [index + 1] * len(more)
+            then = _THEN_RE.search(body)
+            ends.append((index, 2 + then.end() if then else len(self.card(index))))
         before = _THEN_RE.split(text)[0]
         start = len(before) - len(before.lstrip())
         expression = before.strip()
-        return expression, tuple(lines[start : start + len(expression)]), index
+        return expression, tuple(lines[start : start + len(expression)]), index, ends
 
     def skip_data(self, first: int, operands: tuple[Operand, ...], slashes_end: bool) -> None:
         """Skip records that are data: after DD * (ended by /* or the next // record), after
         DD DATA and XMIT (ended by /*), or up to the DLM delimiter when one is coded. A coded
-        delimiter that never comes leaves the statement counted as not parsed."""
+        delimiter that never comes leaves the statement counted as not parsed. In DD * data that
+        codes a delimiter, the records from the first // record to the delimiter are undecided:
+        JES2 ends the data there, JES3 does not."""
         delimiter = next((unquote(o.value).replace("&&", "&") for o in operands if o.key == "DLM"), None)
+        ambiguous = False
         while self.index < len(self.records):
             record = self.records[self.index]
             if self.starts_job(self.index):
                 return
             if delimiter is not None:
                 if record.startswith(delimiter):
-                    self.classes[self.index] = JES
+                    self.classes[self.index] = UNDECIDED if ambiguous else JES
                     self.index += 1
                     return
                 if slashes_end and record.startswith("//") and not self.is_comment(self.index):
                     # JES2 ends DD * data here, JES3 reads on to the delimiter: not decided here.
                     self.not_parsed.append(NotParsed(self.index + 1, "// record in DD * data that has a DLM"))
+                    ambiguous = True
             elif record.startswith(_DEFAULT_DELIMITER):
                 # A JES2 statement ends DD * data and is still a JES2 statement.
                 selection = self.jes_selection(self.index)
@@ -353,6 +431,8 @@ class _Reader:
             elif slashes_end and record.startswith("//"):
                 return
             self.data(self.index)
+            if ambiguous:
+                self.classes[self.index] = UNDECIDED
             self.index += 1
         if delimiter is not None:
             self.not_parsed.append(NotParsed(first + 1, "delimiter missing"))
@@ -367,40 +447,53 @@ class _Reader:
                 return
             self.data(self.index - 1)
 
+    def fields(self, index: int) -> tuple[str, str, str, int, int]:
+        """(name, operation, rest, the column after the operation, the column before the rest)
+        of the JCL record at `index`; columns count from 0."""
+        card = self.card(index)
+        body = card[2:]
+        if body[:1] == " ":
+            name, after = "", body.lstrip(" ")
+        else:
+            name, _, after = body.partition(" ")
+            after = after.lstrip(" ")
+        op, _, rest = after.partition(" ")
+        rest = rest.lstrip(" ")
+        return name, op, rest, len(card) - len(after) + len(op), len(card) - len(rest)
+
     def head(self, index: int) -> tuple[str, str, str]:
         """(name, operation, rest) of the JCL record at `index`."""
-        body = self.card(index)[2:]
-        if body[:1] == " ":
-            name, rest = "", body.lstrip(" ")
-        else:
-            name, _, rest = body.partition(" ")
-            rest = rest.lstrip(" ")
-        op, _, rest = rest.partition(" ")
-        return name, op, rest.lstrip(" ")
+        name, op, rest, _, _ = self.fields(index)
+        return name, op, rest
 
     def jes_selection(self, first: int) -> Statement | None:
         """The procedure library selection a JES2 /*JOBPARM or JES3 //*MAIN record codes,
         as a statement named "JOBPARM PROCLIB=x" or "MAIN PROC=x"; None when it codes none.
-        A JES3 statement whose operands end with a comma continues on the next //* record."""
+        A JES3 statement whose operands end with a comma continues on the next //* record.
+        A selection's records are statement records, kept up to the end of their operand field."""
         record = self.records[first]
         if record.startswith("/*JOBPARM "):
             found = _JOBPARM_PROCLIB_RE.search(_operand_field(record, len("/*JOBPARM")))
             if found:
+                self.keep(first, _operand_end(record, len("/*JOBPARM")))
                 return Statement(first + 1, f"JOBPARM PROCLIB={found.group(2)}", JES_SELECTION,
                                  (Operand(None, found.group(1), first + 1),))
             return None
         if not record.startswith("//*MAIN "):
             return None
-        index, field = first, _operand_field(record, len("//*MAIN"))
+        index, start, field = first, len("//*MAIN"), _operand_field(record, len("//*MAIN"))
         while True:
             found = _MAIN_PROC_RE.search(field)
             if found:
+                for number in range(first, index + 1):
+                    self.keep(number, _operand_end(self.records[number], len("//*MAIN") if number == first else 3))
                 return Statement(first + 1, f"MAIN PROC={found.group(2)}", JES_SELECTION,
                                  (Operand(None, found.group(1), index + 1),))
             index += 1
             if not (field.endswith(",") and index < len(self.records) and self.records[index].startswith("//*")):
                 return None
-            field = _operand_field(self.records[index], 3)
+            start = 3
+            field = _operand_field(self.records[index], start)
 
     def operands(self, field: str, lines: list[int]) -> tuple[Operand, ...]:
         out = []
@@ -437,37 +530,43 @@ class _Reader:
                 if record.strip() and not record.startswith(("//", "/*")):
                     # Data with no DD statement before it: the system generates //SYSIN DD *.
                     self.data(first)
-                    word = record.split()[0][:LAST_PARAMETER_COLUMN]
                     self.emit(Statement(first + 1, "SYSIN", "DD", (Operand(None, "*", first + 1),),
-                                        in_stream=True, generated=word))
+                                        in_stream=True, generated=True))
                     self.skip_data(first, (), True)
                 continue
             if not self.card(first)[2:].strip():
                 # A null statement ends the job; what follows up to the next JOB statement is
                 # read, as part of no job.
+                self.keep(first, 2)
                 self.index += 1
                 self.ended = True
                 in_control_group = False
                 continue
-            name, op, rest = self.head(first)
+            name, op, rest, op_end, rest_start = self.fields(first)
             if in_control_group and not self.starts_job(first):
                 # Records between CNTL and ENDCNTL are program control statements, not JCL.
                 in_control_group = op != "ENDCNTL"
                 if in_control_group:
                     self.classes[first] = CONTROL
+                else:
+                    self.keep(first, op_end)
                 self.index += 1
                 continue
             if not op:
                 self.not_parsed.append(NotParsed(first + 1, "no operation"))
+                self.undecided(first, first)
                 self.index += 1
                 continue
             if op == "IF":
-                read = self.read_if(first, rest)
+                read = self.read_if(first, rest, rest_start)
                 if read is None:
                     self.not_parsed.append(NotParsed(first + 1, "IF without THEN"))
+                    self.undecided(first, first)
                     self.index += 1
                     continue
-                expression, spans, last = read
+                expression, spans, last, ends = read
+                for index, end in ends:
+                    self.keep(index, end)
                 line = spans[0] if spans else first + 1
                 spans = spans if len(set(spans)) > 1 else ()
                 self.emit(Statement(first + 1, name, op, (Operand(None, expression, line, spans),)))
@@ -475,27 +574,41 @@ class _Reader:
                 continue
             in_control_group = False
             if op in NO_PARAMETER_OPERATIONS:
+                self.keep(first, op_end)
                 self.emit(Statement(first + 1, name, op, ()))
                 self.index = self.skip_comment_continuation(first) + 1
                 continue
-            parameters = self.read_parameters(first, rest)
+            parameters = self.read_parameters(first, rest, rest_start)
             if parameters is None:
                 self.not_parsed.append(NotParsed(first + 1, "broken continuation"))
+                self.undecided(first, self.broken_at)
                 self.index = self.broken_at + 1
+                delimiter = _stream_delimiter(rest)
+                if delimiter is not None:
+                    # It may have started in-stream data: nothing after it is read, up to the
+                    # delimiter it codes, or to the end of the member when its delimiter is unread.
+                    self.undecided_stream(delimiter or None, False)
                 continue
-            field, lines, last = parameters
+            field, lines, last, ends = parameters
+            for index, end in ends:
+                self.keep(index, end)
             spanned = tuple(sorted(set(lines)))
             if len(spanned) > 1:
                 self.joined.append((spanned, field))
             operands = self.operands(field, lines)
             self.index = last + 1
-            in_stream = op == "DD" and bool(operands) and operands[0].key is None and operands[0].value in ("*", "DATA")
+            leading = operands[0].value if operands and operands[0].key is None else ""
+            in_stream = op == "DD" and leading in ("*", "DATA")
             if in_stream:
-                self.skip_data(first, operands, operands[0].value == "*")
+                self.skip_data(first, operands, leading == "*")
             elif op == "XMIT":
                 self.skip_data(first, operands, False)
             elif op == "CNTL":
                 in_control_group = True
+            elif leading in ("*", "DATA"):
+                # Another operation coding * or DATA (a misspelt DD): what follows may be data.
+                dlm = next((unquote(o.value).replace("&&", "&") for o in operands if o.key == "DLM"), None)
+                self.undecided_stream(dlm or _DEFAULT_DELIMITER, leading == "*" and dlm is None)
             self.emit(Statement(first + 1, name, op, operands, in_stream=in_stream))
 
 
@@ -504,14 +617,18 @@ def read_member(records: list[str]) -> Member:
     reader = _Reader(records)
     reader.run()
     classes = tuple(given or _record_class(record) for given, record in zip(reader.classes, records, strict=True))
+    kept = tuple(reader.kept)
+    fields = sum(1 for record, text, kind in zip(records, kept, classes, strict=True)
+                 if kind == STATEMENT and record[len(text):].strip())
     return Member(tuple(reader.statements), tuple(reader.not_parsed), len(records), reader.in_stream_records,
-                  tuple(reader.after_end), classes, tuple(reader.joined))
+                  tuple(reader.after_end), classes, tuple(reader.joined), kept, fields)
 
 
 def _record_class(record: str) -> str:
-    """The class of a record the reader did not take as data or a CNTL group record."""
+    """The class of a record no statement, data or CNTL group took: a // record no statement
+    read is undecided."""
     if record.startswith("//*"):
         return COMMENT
     if record.startswith("//"):
-        return STATEMENT
+        return UNDECIDED
     return JES if record.startswith("/*") else DATA

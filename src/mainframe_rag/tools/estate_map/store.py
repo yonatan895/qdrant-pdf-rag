@@ -21,19 +21,26 @@ from mainframe_rag.tools.estate_map import listing
 from mainframe_rag.tools.estate_map.cards import RECORD_CLASSES
 from mainframe_rag.tools.estate_map.listing import Cover, Entity, cover_of
 from mainframe_rag.tools.estate_map.relations import (
+    CLASS_COUNTS,
+    COMMENT_FIELDS,
+    JCLLIB_RESOLVED,
     JOINED,
     MANIFEST_VALUES,
     MEMBER_NAME,
+    SYMBOL_STATEMENTS,
     EstateError,
     Row,
     Snapshot,
     is_unresolved,
 )
 
-SCHEMA_VERSION = 5
-# The order an answer names the places of the text index in: a member's record classes, its
-# joined statements and its name, by library and member; then the manifest; then the relations.
-_PLACE_ORDER = (*RECORD_CLASSES[:1], JOINED, *RECORD_CLASSES[1:], MEMBER_NAME, MANIFEST_VALUES)
+# Layout 6: the text index and the stored records hold statement records only (layout 5 held every
+# record of every class).
+SCHEMA_VERSION = 6
+# The order an answer names the places of the text index in: a member's statement records, its
+# joined statements, its name and its JCLLIB entries as resolved, by library and member; then the
+# manifest; then the relations.
+_PLACE_ORDER = (*RECORD_CLASSES[:1], JOINED, *RECORD_CLASSES[1:], MEMBER_NAME, JCLLIB_RESOLVED, MANIFEST_VALUES)
 _SCHEMA = (
     "CREATE TABLE snapshot (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE relation (id INTEGER PRIMARY KEY, type TEXT NOT NULL, fields TEXT NOT NULL, resolved INTEGER NOT NULL)",
@@ -117,6 +124,7 @@ def write(snapshot: Snapshot, entities: list[Entity], path: Path) -> None:
             "expanded": str(cover.expanded),
             "without_statement": str(cover.without_statement),
             "not_read": json.dumps([list(item) for item in cover.not_read]),
+            "not_read_by": json.dumps([list(who) for who in cover.named_by]),
             "in_stream_not_read": str(cover.in_stream),
             "counts": json.dumps(snapshot.counts, sort_keys=True),
         }
@@ -164,11 +172,15 @@ def _open(path: Path) -> sqlite3.Connection:
 def read_cover(db: sqlite3.Connection) -> Cover:
     facts = dict(db.execute("SELECT key, value FROM snapshot"))
     libraries = json.loads(facts["libraries"])
+    counts = json.loads(facts["counts"])
     return Cover(facts["snapshot_date"], facts["oldest_library_date"],
                  tuple(name for name, role, _ in libraries if role != "other"), int(facts["members"]),
                  int(facts["unresolved"]), int(facts["not_parsed"]), int(facts["not_expanded"]),
                  int(facts["in_stream_not_read"]), tuple((name, state) for name, state in json.loads(facts["not_read"])),
-                 int(facts["expanded"]), int(facts["without_statement"]), int(json.loads(facts["counts"]).get("records", 0)))
+                 int(facts["expanded"]), int(facts["without_statement"]), int(counts.get("records", 0)),
+                 tuple((place, int(counts.get(key, 0))) for place, key in CLASS_COUNTS.items()),
+                 int(counts.get(COMMENT_FIELDS, 0)), int(counts.get(SYMBOL_STATEMENTS, 0)),
+                 tuple(tuple(who) for who in json.loads(facts["not_read_by"])))
 
 
 def _entities(db: sqlite3.Connection, kind: str, name: str) -> list[tuple[str, str, list[str]]]:
@@ -233,7 +245,8 @@ def sample(path: Path, count: int, seed: int) -> list[str]:
                     "SELECT role, library, member, line, token FROM evidence WHERE relation = ? ORDER BY n", (number,)):
                 text = db.execute("SELECT text FROM line WHERE library = ? AND member = ? AND line = ?",
                                   (library, member, line)).fetchone()
-                out.append(f"  {role.upper()} {library}({member}) LINE {line} HOLDS {token}")
+                # Only statement records are stored, as read: no comment field, no columns 72-80.
+                out.append(f"  {role.upper()} {library}({member}) LINE {line}" + (f" HOLDS {token}" if token else ""))
                 out.append(f"    {text[0] if text else '(RECORD NOT STORED)'}")
         return out
 

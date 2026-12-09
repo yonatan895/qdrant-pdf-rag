@@ -21,6 +21,8 @@ from typing import NamedTuple
 
 from mainframe_rag.tools.estate_map.cards import (
     JES_SELECTION,
+    RECORD_CLASSES,
+    STATEMENT,
     Member,
     Operand,
     Statement,
@@ -83,7 +85,7 @@ EXPRESSION = "(EXPRESSION)"
 # the REF subparameter; "each" every subparameter; "leading" the statement's first operand only;
 # "name" the name field; "in_stream_name" the name field in a jobs library; "symbols" each symbol
 # in it, as coded. A name no field of this table holds is still found by a query: the text index
-# (Snapshot.seen) holds every run of every record read.
+# (Snapshot.seen) holds every run of every statement record read.
 NAME_FIELDS: tuple[Field, ...] = (
     Field("DD", "DSN", "dataset", "value"),
     Field("DD", "DSNAME", "dataset", "value"),
@@ -123,6 +125,13 @@ MANIFEST_KEYS = ("libraries", "default_order", "system_symbols", "exec_keywords"
 # Places of the text index beside the record classes of cards.RECORD_CLASSES.
 JOINED = "STATEMENTS READ OVER CONTINUATION RECORDS"
 MEMBER_NAME = "MEMBER NAME"
+JCLLIB_RESOLVED = "JCLLIB ENTRIES AS RESOLVED"
+# The snapshot count of each record class (cards.RECORD_CLASSES), of the statement records holding
+# text after their operands, and of the statements whose operands hold a symbol.
+CLASS_COUNTS = dict(zip(RECORD_CLASSES, ("statement_records", "comment_records", "jes_records", "data_records",
+                                         "control_records", "undecided_records"), strict=True))
+COMMENT_FIELDS = "comment_fields"
+SYMBOL_STATEMENTS = "statements_with_symbol"
 MANIFEST_VALUES = "MANIFEST VALUES"
 RELATIONS_PLACE = "{kind} RELATIONS"
 
@@ -186,14 +195,16 @@ class Snapshot:
     # (library, member) of every member read: libraries with role jobs or procs.
     members_read: set[tuple[str, str]] = field(default_factory=set)
     # The text index: (run, library, member, place) -> the records (or values) of that place that
-    # hold the run, by number. Places: each record class of a member read, its joined statements
-    # and its name (library and member set), the manifest's values and each kind of relation
-    # (library and member empty).
+    # hold the run, by number. Places: the statement records of a member read, its joined
+    # statements, its name and its JCLLIB entries as resolved (library and member set), the
+    # manifest's values and each kind of relation (library and member empty). Nothing of a record
+    # of another class.
     seen: dict[tuple[str, str, str, str], set[int]] = field(default_factory=dict)
     # The libraries JCLLIB ORDER entries name: as each job resolves an entry, or as coded where no
-    # symbol stands in it; and, as coded, each entry with a symbol not resolved where it stands.
-    orders: set[str] = field(default_factory=set)
-    symbol_orders: set[str] = field(default_factory=set)
+    # symbol stands in it; and, as coded, each entry with a symbol not resolved where it stands;
+    # each with who names it ("JOB <id>", or "MEMBER <LIB(MEMBER)>" for a member no job expanded).
+    orders: dict[str, set[str]] = field(default_factory=dict)
+    symbol_orders: dict[str, set[str]] = field(default_factory=dict)
 
     def saw(self, texts: Iterable[str], library: str, member: str, place: str, number: int,
             besides: frozenset[str] = frozenset()) -> None:
@@ -354,10 +365,16 @@ def _as_coded(text: str, valid: Callable[[str], bool], reason: str) -> str:
     return text if valid(text) else f"{UNRESOLVED}{reason}:{text}"
 
 
+def _has_symbol(statement: Statement) -> bool:
+    """Whether the statement's operands hold a symbol reference (an ampersand and a name)."""
+    return any(match.group(1) for operand in statement.operands for match in _SYMBOL_RE.finditer(operand.value))
+
+
 def _token_of(statement: Statement) -> str:
-    """Text the first record of a statement holds: its name, or its operation."""
+    """Text the first record of a statement holds: its name, or its operation; none for the SYSIN
+    the system generates, whose record is data and is not kept."""
     if statement.generated:
-        return statement.generated
+        return ""
     if statement.op == JES_SELECTION:
         return statement.operands[0].value
     return statement.name or statement.op
@@ -678,7 +695,6 @@ class Estate:
         self.encoding = encoding
         self.snapshot = Snapshot(manifest)
         self.members: dict[tuple[str, str], Member] = {}
-        self.records: dict[tuple[str, str], list[str]] = {}
         self.keywords = EXEC_KEYWORDS | manifest.exec_keywords
         # (library, member, line) of every statement some job's expansion reached.
         self.reached: set[tuple[str, str, int]] = set()
@@ -710,25 +726,29 @@ class Estate:
                 records = read_records(entry, self.encoding)
                 parsed = read_member(records)
                 snap.members_read.add((name, member))
-                self.index_text(name, member, records, parsed)
+                self.index_text(name, member, parsed)
                 self.members[(name, member)] = parsed
-                self.records[(name, member)] = records
                 snap.count("records", parsed.records)
+                for place in parsed.classes:
+                    snap.count(CLASS_COUNTS[place])
+                snap.count(COMMENT_FIELDS, parsed.comment_fields)
+                snap.count(SYMBOL_STATEMENTS, sum(1 for statement in parsed.every if _has_symbol(statement)))
                 snap.count("statements", len(parsed.every))
                 snap.count("in_stream_records", parsed.in_stream_records)
                 for item in parsed.not_parsed:
                     snap.not_parsed.append((name, member, item.line, item.what))
                 self.facts(library, member, parsed)
 
-    def index_text(self, library: str, member: str, records: list[str], parsed: Member) -> None:
-        """Every run of every record of a member read, under the record's class; each run a
-        statement's continuation records hold only once joined; the member's name, alone and as
-        LIB(MEMBER)."""
+    def index_text(self, library: str, member: str, parsed: Member) -> None:
+        """Every run of what the reader kept of each statement record of a member read (never a
+        record of another class, a comments field or columns 72-80); each run a statement's
+        continuation records hold only once joined; the member's name, alone and as LIB(MEMBER)."""
         snap = self.snapshot
-        for number, (record, place) in enumerate(zip(records, parsed.classes, strict=True), 1):
-            snap.saw((record,), library, member, place, number)
+        for number, kept in enumerate(parsed.kept, 1):
+            if kept:
+                snap.saw((kept,), library, member, STATEMENT, number)
         for numbers, joined in parsed.joined:
-            alone = frozenset(run for number in numbers for run in runs(records[number - 1]))
+            alone = frozenset(run for number in numbers for run in runs(parsed.kept[number - 1]))
             snap.saw((joined,), library, member, JOINED, numbers[0], alone)
         snap.saw((member, f"{library}({member})"), library, member, MEMBER_NAME, 1)
 
@@ -895,7 +915,8 @@ class Estate:
                     # No job substituted its symbols: each entry is named as coded.
                     for operand in (o for o in statement.operands if o.key == "ORDER"):
                         for part in (unquote(p) for p in sublist(operand.value)):
-                            (snap.symbol_orders if _LONE_AMPERSAND_RE.search(part) else snap.orders).add(part)
+                            named = snap.symbol_orders if _LONE_AMPERSAND_RE.search(part) else snap.orders
+                            named.setdefault(part, set()).add(f"MEMBER {job_id(lib, member)}")
                 visit = _VISITS.get(statement.op)
                 if visit is None:
                     continue  # an unknown operation: listed as not parsed
@@ -932,12 +953,13 @@ class Estate:
         self.index_values()
         snap = self.snapshot
         snap.not_parsed.sort()
+        # The records of each relation's evidence, as the reader kept them: statement records only.
         for rows in snap.rows.values():
             for refs in rows.values():
                 for ref in refs:
-                    records = self.records.get((ref.library, ref.member))
-                    if records is not None and 0 < ref.line <= len(records):
-                        snap.lines[(ref.library, ref.member, ref.line)] = records[ref.line - 1].rstrip()
+                    read = self.members.get((ref.library, ref.member))
+                    if read is not None and 0 < ref.line <= len(read.kept) and read.kept[ref.line - 1]:
+                        snap.lines[(ref.library, ref.member, ref.line)] = read.kept[ref.line - 1]
         return snap
 
     def flow(self, job: _Job, statements: list[Statement], library: str, member: str, includes: tuple[Ref, ...],
@@ -977,7 +999,7 @@ class Estate:
     def dd_row(self, located: _Located, env: Env, origin: str, calls: tuple[Ref, ...]) -> _Row:
         statement, lib, member = located.statement, located.library, located.member
         record = Ref("overrides", lib, member, statement.line,
-                     statement.generated or statement.name.rpartition(".")[2] or "DD")
+                     "" if statement.generated else statement.name.rpartition(".")[2] or "DD")
         row = _Row(None, None, False, None, Ref("statement", *record[1:]), record, None,
                    (*located.includes, *calls), origin, coded=bool(statement.operands))
         if statement.in_stream:
@@ -1146,7 +1168,10 @@ class Estate:
                         for part in sublist(operand.value):
                             value = self.substitute(unquote(part), env)
                             library = unquote(part) if value.unresolved else value.text
-                            (snap.symbol_orders if value.unresolved else snap.orders).add(library)
+                            named = snap.symbol_orders if value.unresolved else snap.orders
+                            named.setdefault(library, set()).add(f"JOB {job.id}")
+                            if not value.unresolved:
+                                snap.saw((library,), lib, mem, JCLLIB_RESOLVED, statement.line)
                             order.append((library, "jcllib"))
                 job.order = order + job.base
             elif op == "SET":
