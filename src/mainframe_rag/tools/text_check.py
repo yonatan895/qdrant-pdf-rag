@@ -64,6 +64,7 @@ from mainframe_rag.ingest.rules_version import extraction_rules_version
 from mainframe_rag.ingest.text_doc import (
     FIELD_LINE_MAX_CHARS,
     HEADER_LINES,
+    HEADER_SEPARATOR,
     TextDocumentNotUtf8,
     header_fields,
     markdown_lines,
@@ -78,6 +79,9 @@ SCROLL_PAGE = 256
 # lines: their marks and labels lie within it ("English summary:" is the longest label). A field
 # line is edited anywhere, when one blank can bring it within the form's length.
 NEAR_FORM_WINDOW = 32
+# A title line and field lines in the form, each with the value "x": one edited line is judged
+# by header_fields in their place, so the other lines of the file are not read again.
+_FORM_LINES = ("# x", *(HEADER_SEPARATOR.join(f"{label}: x" for label, _ in labels) for labels in HEADER_LINES))
 
 
 class Refused(Exception):
@@ -285,9 +289,11 @@ def _one_blank_edits(line: str, window: int) -> Iterator[str]:
 
 def _near_form(head: Sequence[str]) -> bool:
     """Whether one blank added or removed on one line puts a Markdown file's head in the header
-    block's form; `header_fields` is the only judge. Only the first line out of the form is
-    edited: one of the title and field lines, or the first line under them out of the form,
-    found by halving. So the head is read a bounded number of times, each read linear."""
+    block's form; `header_fields` is the only judge. Only the line out of the form is edited:
+    the one title or field line out of it, judged in place of the same line of `_FORM_LINES`,
+    or else the first line under them out of the form, found by halving. So the head is read a
+    bounded number of times, each read linear, and an edit of a title or field line reads only
+    that line."""
     head = tuple(head)
     first = len(HEADER_LINES) + 1
     if len(head) < first:
@@ -303,14 +309,23 @@ def _near_form(head: Sequence[str]) -> bool:
         n = bad - 1
         return any(header_fields((*head[:n], edited)) and header_fields((*head[:n], edited, *head[n + 1:]))
                    for edited in _one_blank_edits(head[n], NEAR_FORM_WINDOW))
-    for n, line in enumerate(head[:first]):
-        window = NEAR_FORM_WINDOW if n == 0 else FIELD_LINE_MAX_CHARS + 1
-        if n and len(line.rstrip(" \t")) > window:
-            continue
-        for edited in _one_blank_edits(line, window):
-            if header_fields((*head[:n], edited, *head[n + 1:first])):
-                # The lines under the field lines read the same whatever the field lines hold.
-                return bool(header_fields((*head[:n], edited, *head[n + 1:])))
+
+    def alone(n: int, line: str) -> bool:
+        return bool(header_fields((*_FORM_LINES[:n], line, *_FORM_LINES[n + 1:])))
+
+    out = [n for n in range(first) if not alone(n, head[n])]
+    if len(out) != 1:
+        return False
+    n = out[0]
+    # Blanks at the end of a field line are not read, so they are not edited.
+    line = head[n] if n == 0 else head[n].rstrip(" \t")
+    window = NEAR_FORM_WINDOW if n == 0 else FIELD_LINE_MAX_CHARS + 1
+    if len(line) > window and n:
+        return False
+    for edited in _one_blank_edits(line, window):
+        if alone(n, edited):
+            # The lines under the field lines read the same whatever the field lines hold.
+            return bool(header_fields((*head[:n], edited, *head[n + 1:])))
     return False
 
 

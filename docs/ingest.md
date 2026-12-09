@@ -345,7 +345,7 @@ Footer: <running foot line>
 The tool writes a value it was not given as `not stated`, a date as
 `YYYY-MM-DD` or `not stated`, Kind and Status from its closed lists (or
 `not stated`), and no value that is empty, longer than 200 characters, has a
-blank at either end, holds a run of three blanks or a character Python does
+blank at either end, holds a run of three spaces or a character Python does
 not print (a no-break space included). The Source file name takes the same
 check and never holds `, sha256 ` or `, migrated `. It escapes no header
 line.
@@ -982,7 +982,8 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   rest, all eight or none); unindexed, and never read by retrieval or
   serving. Every other point, every PDF's included, has none of them. Such a
   block adds `header_source_file`, `header_source_sha256` and
-  `header_migrated` when its Source splits, and each of
+  `header_migrated` when its Source splits (its migration date
+  `YYYY-MM-DD` or `not stated`, as the tool writes it), and each of
   `header_english_title` and `header_english_summary` when its line is in the
   block (§2). Every chunk of a text document carries `text_kind`
   (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the

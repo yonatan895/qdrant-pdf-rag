@@ -1657,9 +1657,11 @@ def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatc
 
     real = text_check.header_fields
     reads: list[int] = []
+    chars: list[int] = []
 
     def counted(lines):
         reads.append(len(lines))
+        chars.append(sum(map(len, lines)))
         return real(lines)
 
     monkeypatch.setattr(text_check, "header_fields", counted)
@@ -1689,6 +1691,16 @@ def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatc
     reads.clear()
     assert text_check.header_block(long_tail, ()) == "near_form"
     assert len(reads) <= 1 + 2 + 2 * edits_near_start
+
+    # A field line with a stray blank and a long run of blanks at its end, under a long title:
+    # each edit is judged alone, so neither long line is read once per edit.
+    for long_head in ((f"# {HDR_TITLE}", _LINES[0].replace("   ", "    ", 1) + " " * 1_000_000, *_LINES[1:]),
+                      (f"# {HDR_TITLE} " + "t" * 1_000_000, _LINES[0].replace("   ", "    ", 1), *_LINES[1:])):
+        reads.clear()
+        chars.clear()
+        assert text_check.header_block(long_head, ()) == "near_form"
+        one_line_edits = 4 + 2 * (FIELD_LINE_MAX_CHARS + 2)
+        assert sum(chars) <= 4 * sum(map(len, long_head)) + one_line_edits * (FIELD_LINE_MAX_CHARS + 200)
 
 
 class _MeasuredOnly:
