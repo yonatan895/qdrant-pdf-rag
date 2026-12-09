@@ -556,10 +556,9 @@ esac
 """
 
 
-@pytest.mark.parametrize("ui_enabled", ["true", "false"])
 @pytest.mark.parametrize("chat_code", ["200", "502"])
-def test_smoke_proves_a_chat_turn_and_never_asks_the_console(tmp_path, ui_enabled, chat_code):
-    r, calls = _live(tmp_path, _host(tmp_path), {"UI_ENABLED": ui_enabled, "CHAT_CODE": chat_code},
+def test_smoke_proves_a_chat_turn_and_never_asks_the_console(tmp_path, chat_code):
+    r, calls = _live(tmp_path, _host(tmp_path), {"CHAT_CODE": chat_code},
                      curl=_SMOKE_CURL)
     agent = [c for c in calls if c.startswith("curl ") and "127.0.0.1:8080/" in c]
     assert not [c for c in agent if "/ui" in c], agent
@@ -574,11 +573,10 @@ def test_smoke_proves_a_chat_turn_and_never_asks_the_console(tmp_path, ui_enable
         assert "FULL LOCAL PRODUCTION SIMULATION UP" not in r.stdout
 
 
-def test_dryrun_plan_smoke_is_the_chat_api_with_the_console_on_or_off():
-    for ui_enabled in ("true", "false"):
-        smoke = _plan_step(_run({"UI_ENABLED": ui_enabled}).stdout, "smoke")
-        assert "/v1/search" in smoke and "POST http://127.0.0.1:8080/v1/chat" in smoke, smoke
-        assert "/ui" not in smoke, smoke
+def test_dryrun_plan_smoke_is_the_chat_api():
+    smoke = _plan_step(_run({}).stdout, "smoke")
+    assert "/v1/search" in smoke and "POST http://127.0.0.1:8080/v1/chat" in smoke, smoke
+    assert "/ui" not in smoke, smoke
 
 
 @pytest.mark.parametrize("value", [None, "1"])

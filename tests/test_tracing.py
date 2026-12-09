@@ -95,6 +95,8 @@ def _assert_root_join(events, root, request_id):
     ("cancel", "admission", "chat", True),
     ("cancel", "retrieval", "search", False),
     ("cancel", "retrieval", "chat", False),
+    # The answer stream retrieves before its headers: a disconnect during that retrieval.
+    ("cancel", "retrieval", "answer", True),
     # Each of these routes fails before headers.
     ("failure", None, "search", False),
     ("failure", None, "answer", True),
