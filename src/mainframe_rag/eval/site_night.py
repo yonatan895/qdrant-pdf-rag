@@ -1667,12 +1667,13 @@ def _arm_block(c: dict[str, Any], opened: dict[str, Any]) -> str:
                     deltas.append(f"{name.replace('_', ' ')} p50 {cand - max(bases):+g}")
             line += ("; it packs more: gold passage packed " + " ".join(
                 f"{b} +{(packed.get(b) or {}).get('gained')} -{(packed.get(b) or {}).get('lost')}"
-                for b in RUNS) + "; " + ", ".join(deltas))
+                for b in RUNS) + "".join(f"; {d}" for d in deltas))
         out.append(line)
     else:
         worse = c.get("guards_worse") or []
         if worse and all((primary.get(b) or {}).get("better") for b in RUNS):
             out.append(f"    no recommendation: a guard is worse ({', '.join(worse)})")
+            return out[0] + "\n" + "\n".join(out[1:])
         resolution = c.get("resolution")
         points = "-" if not isinstance(resolution, int | float) else f"{100 * resolution:.1f}"
         out.append(f"    no difference shown at this size: {c.get('rows')} rows with "
@@ -1969,6 +1970,9 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         if not cited and unknown:
             cited = None
     answer = row.get("answer")
+    choices = final.get("choices") if isinstance(final, dict) else None
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        final = choices[0]          # a chat stream's terminal chunk carries them in its choice
     raw_hits = final.get("hits") if isinstance(final, dict) else None
     raw_hits = raw_hits if isinstance(raw_hits, list) else None
     research = final.get("research_searches") if isinstance(final, dict) else None

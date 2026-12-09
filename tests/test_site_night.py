@@ -1308,6 +1308,7 @@ def test_the_switch_families_name_settings_and_the_start_up_line_is_read_back() 
     {"SITE_EVAL_WINDOW_MINUTES": "240.5"}, {"SITE_EVAL_PAUSE_S": "x"}, {"SITE_EVAL_PAUSE_S": "61"},
     {"SITE_EVAL_CONCURRENCY": "7"}, {"SITE_EVAL_STOP_AFTER_FAILURES": "13"},
     {"SITE_EVAL_CONCURRENCY": "3", "REQUEST_MAX_CONCURRENT": "2"},        # more than its agent admits
+    {"SITE_EVAL_ARMS": "TOOL_RESEARCH_ENABLED=true"},    # past validate: an integration is never an arm
 ])
 def test_a_configuration_that_does_not_load_ends_the_night_with_a_record_and_a_receipt(
         tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: dict[str, str]) -> None:
@@ -1669,6 +1670,58 @@ def test_the_real_agent_reports_its_settings_and_its_streamed_final_frame_joins_
     assert (fields["gold_packed"], fields["gold_cited"], fields["finish"]) == (True, True, "stop")
     assert (missed["gold_packed"], missed["gold_cited"]) == (False, False)
     assert fields["prompt_tokens"] == 50 and CANARY not in json.dumps(fields)
+
+
+
+def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charged_calls(
+        monkeypatch: pytest.MonkeyPatch, servable_representation_gate: Any) -> None:
+    """The night's own asking (SiteAgent.ask over the real app): streamed /v1/answer with a
+    neighbour hit counts it; a research turn over /v1/chat counts its searches; a plain chat
+    turn with research mode off is answered. Each makes no more model calls than the night
+    charges for its route."""
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.ports import ChatResult
+    from mainframe_rag.retrieve.query import NeighbourHit
+    from tests.helpers_agent_local import agent_client, agent_hit
+
+    gold = agent_hit(text=f"IEA500I gold passage {CANARY}", chunk_id="gold-chunk", doc_id="SA22-0000-00")
+    near = NeighbourHit(**agent_hit(text=f"IEA500I next passage {CANARY}", chunk_id="near-chunk",
+                                    doc_id="SA22-0000-00").model_dump(), neighbour_of="gold-chunk")
+    row = {"id": "GEN-0123456789ab", "query": f"why IEA500I {CANARY}", "query_class": "diagnostic",
+           "expected_behavior": "answer", "expected_doc_ids": ["SA22-0000-00"], "gold_chunk_ids": ["gold-chunk"]}
+
+    class CountingLLM:
+        """Plans one follow-up search, then stops, on a research turn; answers citing gold."""
+
+        def __init__(self, research: bool = False) -> None:
+            self.calls, self.research = 0, research
+
+        def chat(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.research and self.calls == 1:
+                return ChatResult(content='{"query": "IEA500I next"}', finish_reason="stop")
+            if self.research and self.calls == 2:
+                return ChatResult(content='{"done": true}', finish_reason="stop")
+            return ChatResult(content=f"Answer {CANARY}.\n\nCitations:\n- {gold.cite}\n", finish_reason="stop")
+
+    def asker(client: Any, route: str) -> Any:
+        agent = object.__new__(sn.SiteAgent)
+        agent._client, agent._route, agent._cut, agent.settings = client, route, None, ()
+        return agent
+
+    with agent_client(monkeypatch, search=lambda *a, **k: ([gold, near], "nl", {}),
+                      env={"ANSWER_SELECT_ENABLED": "false", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        for route, research in (("answer", False), ("chat", False), ("research", True)):
+            llm = CountingLLM(research)
+            monkeypatch.setattr(app_mod, "llm", llm)
+            monkeypatch.setattr(app_mod.settings, "research_mode_enabled", research)
+            monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0 if research else 0.0)
+            got = asker(c, route).ask(row)
+            assert got.get("error") is None and got["gold_packed"] is True, (route, got)
+            assert (got["packed"], got["docs"], got["neighbours"]) == (2, 1, 1), (route, got)
+            assert got["research"] == (2 if research else 0), (route, got)
+            assert CANARY not in json.dumps(got)
+            assert llm.calls <= sn.call_bounds(app_mod.settings, research=research)[0], (route, llm.calls)
 
 
 _FAKE_AGENT = """
@@ -2765,3 +2818,72 @@ def test_a_kill_at_every_write_of_an_arms_night_closes_it_with_the_same_numbers(
         assert arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects)) == 0, at
         assert _closing(root) == expected, at
         shutil.rmtree(root)
+
+
+
+def test_the_page_renders_a_recommendation_without_token_counts_and_a_worse_guard_alone(
+        tmp_path: Path) -> None:
+    """Rows asked over /v1/chat carry no token counts: the recommendation still renders, with
+    the cost it has. A comparison better on the primary signal with a worse guard says so,
+    and not that no difference was shown."""
+    for refused_more, expected in ((0, "RECOMMENDATION (candidate): put ANSWER_HIT_LIMIT=32"),
+                                   (30, "no recommendation: a guard is worse (not_refused)")):
+        rows, have, arm = _verdict_rows(200, (19, 19), (4, 4), refused_more)
+        for unit in have.values():
+            unit.update(prompt_tokens=None, completion_tokens=None)
+        root = tmp_path / str(refused_more)
+        root.mkdir()
+        sn.append_line(root / sn.LEDGER, {"kind": "comparison", "comparison": 1, "state": "closed",
+                                          "reason": "complete", "rows": 200, **sn.arm_numbers(rows, have, arm)})
+        text = sn.page(root)
+        assert expected in text and ("no difference shown" in text) is False, text
+    assert "it packs more" in sn.page(tmp_path / "0")
+
+
+
+_SETTINGS_AGENT = """
+import http.server, json, sys
+from mainframe_rag.config import Settings
+port = int(sys.argv[sys.argv.index("--port") + 1])
+print(json.dumps({"action": "settings_away_from_default", "settings": Settings().away_from_default()}),
+      flush=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/livez" else 404)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"""
+
+
+def test_the_real_launcher_starts_the_candidate_with_exactly_the_arm_and_the_baseline_without(
+        tmp_path: Path) -> None:
+    """A real Settings in a child of the module's own launcher: the candidate's start-up list
+    is the one the night planned for the arm (the site's own value of the key replaced), it
+    differs from the baseline's in exactly the arm's key, and the baseline's is the serving
+    list."""
+    import sys
+
+    from mainframe_rag.config import Settings
+
+    src = str(Path(sn.__file__).resolve().parents[2])
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": src, "ORT_DISABLE_TELEMETRY": "1",
+           "LLM_BASE_URL": "http://gateway.invalid/v1", "LLM_MODEL_REASONING": "m", "ANSWER_HIT_LIMIT": "20",
+           "FEEDBACK_ENABLED": "true"}
+    with sn._environ(sn.child_env(env)):
+        serving = tuple(Settings().away_from_default())
+    with sn._environ(sn.child_env(env)):
+        arm = sn.arm_plan(env, Settings(), (("ANSWER_HIT_LIMIT", "32"),))
+    agents = sn.SiteAgents(env, tmp_path, start_s=60, argv=[sys.executable, "-c", _SETTINGS_AGENT])
+    candidate = agents.start(sn.CANDIDATE, arm.keys, arm.route)
+    baseline = agents.start("base-1")
+    try:
+        assert candidate is not None and baseline is not None
+        assert candidate.settings == arm.expected and "ANSWER_HIT_LIMIT=32" in candidate.settings
+        assert baseline.settings == serving and "ANSWER_HIT_LIMIT=20" in serving
+        assert arm.applicable(serving)
+    finally:
+        for agent in (candidate, baseline):
+            if agent is not None:
+                agent.stop()
