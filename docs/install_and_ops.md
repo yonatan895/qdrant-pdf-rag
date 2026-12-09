@@ -2450,8 +2450,9 @@ Both forms:
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <B's generation>`,
   then `airgap:deploy` from B's workspace; B's next ordinary ingest embeds only
   added and changed documents. While A is live, B's `airgap:deploy` refusal
-  (`E_RULES_CHANGED`) names this re-point and B's generation when exactly one such
-  kept generation of B's rules served under the alias. Do not rerun the pipeline for this: with
+  (`E_RULES_CHANGED`) names this re-point and every kept generation of B's rules that
+  served under the alias (more than one after a `DENSE_QUANTIZATION` change: pick with
+  `generations.sh list`). Do not rerun the pipeline for this: with
   `INGEST_REINGEST=true` and A live it re-embeds the whole corpus into a third
   generation.
 - **Rehearsed** by `tests/test_integration_sim.py` (`sim` job), the previous

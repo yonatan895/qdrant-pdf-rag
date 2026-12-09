@@ -3063,10 +3063,31 @@ def test_after_going_back_the_refusal_names_the_forward_re_point_to_the_kept_gen
     assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
 
 
-@pytest.mark.parametrize("kept", ["held", "two", "other_rules"])
-def test_without_exactly_one_served_generation_of_these_rules_the_refusal_names_the_re_embed(tree, qdrant, kept):
-    """A held build that never served, two candidates, or a kept generation of yet other rules:
-    no forward re-point is named; the refusal is the build-first one."""
+def test_after_going_back_with_several_kept_generations_the_refusal_names_each_and_the_listing(tree, qdrant):
+    """After a dense quantization change this release has more than one served generation: the
+    refusal names them all and the re-point, never the re-embed."""
+    _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
+    _kept_generation(qdrant, "mainframe_manuals__genB", "6f1d2a54-0b6e-4c1e-9a43-1f2d3c4b5a69")
+    _kept_generation(qdrant, "mainframe_manuals__genB2", "9a8b7c6d-5e4f-4a3b-9c2d-1e0f2a3b4c5d")
+    result = _run(tree, *_layout_env(qdrant))
+    assert result.returncode != 0
+    assert result.stderr.strip().splitlines()[-1] == (
+        "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other extraction "
+        "rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was "
+        "changed. Generations of this release served before and are kept: mainframe_manuals__genB "
+        "mainframe_manuals__genB2. Point the alias forward to the one to serve (sh scripts/airgap/generations.sh "
+        "list lists them; DENSE_QUANTIZATION must then name the chosen one's form), with nothing embedded: sh scripts/airgap/retire_legacy.sh "
+        "--rollback --confirm mainframe_manuals --to <generation>, then run sh scripts/tools/run-task.sh "
+        "airgap:deploy again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the "
+        "whole corpus into another generation (docs/install_and_ops.md#upgrade-across-a-rules-change).")
+    _first_mutation_free(tree)
+    assert _mutations(tree) == []
+
+
+@pytest.mark.parametrize("kept", ["held", "other_rules"])
+def test_without_a_served_generation_of_these_rules_the_refusal_names_the_re_embed(tree, qdrant, kept):
+    """A held build that never served, or a kept generation of yet other rules: no forward
+    re-point is named; the refusal is the build-first one."""
     _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
     if kept == "other_rules":
         _bound_alias(qdrant, rules="fedcba9876543210", gen="mainframe_manuals__genC")
@@ -3083,12 +3104,10 @@ def test_without_exactly_one_served_generation_of_these_rules_the_refusal_names_
     else:
         _kept_generation(qdrant, "mainframe_manuals__genB", "6f1d2a54-0b6e-4c1e-9a43-1f2d3c4b5a69",
                          served=kept != "held")
-        if kept == "two":
-            _kept_generation(qdrant, "mainframe_manuals__genB2", "9a8b7c6d-5e4f-4a3b-9c2d-1e0f2a3b4c5d")
     result = _run(tree, *_layout_env(qdrant))
     assert result.returncode != 0
     assert "INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=86400" in result.stderr
-    assert "point the alias forward" not in result.stderr
+    assert "forward" not in result.stderr
     _first_mutation_free(tree)
     assert _mutations(tree) == []
 

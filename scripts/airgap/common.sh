@@ -841,7 +841,7 @@ layout_exec() {
 check_stored_layout() {
     STORED_RULES_CHANGED=0
     LIVE_GENERATION=""
-    FORWARD_GENERATION=""
+    FORWARD_GENERATIONS=""
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
         echo "==> [dryrun] stored Qdrant layout check skipped (reads the cluster)"
         return 0
@@ -871,7 +871,7 @@ check_stored_layout() {
             LIVE_GENERATION=$(printf '%s\n' "$_check" | sed -n 's/^LIVE \([A-Za-z0-9_][A-Za-z0-9_.-]*\) [0-9a-f]*$/\1/p' | tail -n 1)
             [ -n "$LIVE_GENERATION" ] ||
                 die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: the live generation was not named. Nothing was changed. See $REEMBED_RUNBOOK."
-            FORWARD_GENERATION=$(printf '%s\n' "$_check" | sed -n 's/^FORWARD \([A-Za-z0-9_][A-Za-z0-9_.-]*\)$/\1/p' | tail -n 1)
+            FORWARD_GENERATIONS=$(printf '%s\n' "$_check" | sed -n 's/^FORWARD \([A-Za-z0-9_][A-Za-z0-9_.-]*\)$/\1/p' | tr '\n' ' ' | sed 's/ *$//')
             STORED_RULES_CHANGED=1
             echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built under other extraction rules than this release's ($_rules): this release's agent refuses it until the new generation is built. airgap:pipeline builds it before the deploy when INGEST_REINGEST=true; airgap:deploy alone refuses ($REEMBED_RUNBOOK)" ;;
         no_contract)
@@ -892,15 +892,20 @@ check_stored_layout() {
 # release's agent would refuse the live generation and the rollout would stall
 # while the earlier release's pods keep answering. Records the live generation
 # in $1/stored-rules-changed for pipeline.sh, which then builds first. After
-# going back, when this release's own published generation is kept
-# (FORWARD_GENERATION), the refusal names the forward re-point instead of a
+# going back, when this release's own published generations are kept
+# (FORWARD_GENERATIONS), the refusal names the forward re-point instead of a
 # re-embed into a third generation.
 refuse_rules_change() {
     rm -f "$1/stored-rules-changed"
     [ "${STORED_RULES_CHANGED:-0}" = "1" ] || return 0
     printf '%s\n' "$LIVE_GENERATION" > "$1/stored-rules-changed"
-    [ -z "${FORWARD_GENERATION:-}" ] ||
-        die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. This release's generation $FORWARD_GENERATION served before and is kept: point the alias forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $FORWARD_GENERATION, then run sh scripts/tools/run-task.sh airgap:deploy again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the whole corpus into a third generation ($REEMBED_RUNBOOK)."
+    case "${FORWARD_GENERATIONS:-}" in
+        "") ;;
+        *" "*)
+            die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. Generations of this release served before and are kept: $FORWARD_GENERATIONS. Point the alias forward to the one to serve (sh scripts/airgap/generations.sh list lists them; DENSE_QUANTIZATION must then name the chosen one's form), with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to <generation>, then run sh scripts/tools/run-task.sh airgap:deploy again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the whole corpus into another generation ($REEMBED_RUNBOOK)." ;;
+        *)
+            die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. This release's generation $FORWARD_GENERATIONS served before and is kept: point the alias forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $FORWARD_GENERATIONS, then run sh scripts/tools/run-task.sh airgap:deploy again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the whole corpus into a third generation ($REEMBED_RUNBOOK)." ;;
+    esac
     die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. Build the new generation first while the current release keeps answering: set INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S in airgap.env, then run sh scripts/tools/run-task.sh airgap:pipeline ($REEMBED_RUNBOOK)."
 }
 

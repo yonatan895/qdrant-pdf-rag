@@ -9,9 +9,9 @@ for `check`; copy, retire and rollback refuse an empty key. `check` prints `LAYO
 unreadable exits 3); stages: docs/install_and_ops.md "Upgrade from a legacy flat collection".
 `check --rules V` compares V, the deploying release's extraction-rules version, with the one the live
 generation's representation manifest records: rules_changed (also printed: `LIVE <physical> <rules>`,
-and `FORWARD <physical>` when exactly one other generation the re-point accepts records V: that
-release's own generation, kept after going back) means that release's agent refuses the live
-generation, so the new generation is built first, or the alias is pointed forward to the kept one.
+and `FORWARD <physical>` for each other generation the re-point accepts that records V: that
+release's own generations, kept after going back) means that release's agent refuses the live
+generation, so the new generation is built first, or the alias is pointed forward to a kept one.
 `rollback --to PHYSICAL` re-points the alias at a retained generation it published (going back across
 a rules change: docs/install_and_ops.md "What the re-embed means").
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
@@ -509,10 +509,11 @@ def repoint_refusal(store: Qdrant, logical: str, target: str, aliases: dict[str,
     return None
 
 
-def forward_generation(store: Qdrant, logical: str, rules: str) -> str | None:
-    """The one kept generation, other than the live one, that the re-point accepts and whose
-    manifest records `rules`: after going back, the deploying release's own published generation.
-    None for none, several, or anything unreadable (the caller then names no re-point)."""
+def forward_generations(store: Qdrant, logical: str, rules: str) -> list[str]:
+    """The kept generations, other than the live one, that the re-point accepts and whose manifest
+    records `rules`: after going back, the deploying release's own published generations (more
+    than one after a dense quantization change). Empty when anything is unreadable (the caller
+    then names no re-point)."""
     try:
         aliases = store.aliases()
         live = aliases.get(logical)
@@ -525,8 +526,8 @@ def forward_generation(store: Qdrant, logical: str, rules: str) -> str | None:
                     and live_rules(store, target + COMPLETIONS_SUFFIX) == rules):
                 found.add(target)
     except (Refusal, Unreadable):
-        return None
-    return found.pop() if len(found) == 1 else None
+        return []
+    return sorted(found)
 
 
 def repoint(store: Qdrant, logical: str, target: str) -> None:
@@ -613,8 +614,7 @@ def main(argv: list[str], stdin_key: str) -> int:
             if code == "rules_changed":
                 physical = store.aliases()[args.collection]
                 print(f"LIVE {physical} {live_rules(store, physical + COMPLETIONS_SUFFIX)}")
-                forward = forward_generation(store, args.collection, args.rules)
-                if forward is not None:
+                for forward in forward_generations(store, args.collection, args.rules):
                     print(f"FORWARD {forward}")
             print(f"LAYOUT {code}")
         elif args.command == "copy":
