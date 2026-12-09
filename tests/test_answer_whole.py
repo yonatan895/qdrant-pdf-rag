@@ -1,0 +1,239 @@
+"""Read whole on the answer path: with READ_WHOLE_ENABLED on, the whole text document or library
+member a hit is from is packed, in document order, by a token budget, with named companions.
+Points come from the real reader, chunker and ingest writer in qdrant-client's local store;
+the model is scripted. Expected orders are the chunker's own, never recomputed by the stage."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from mainframe_rag.agent import answer_whole
+from mainframe_rag.agent.answer import priced_excerpt_tokens
+from mainframe_rag.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, execute_answer_core
+from mainframe_rag.agent.core_ports import RetrievalResult
+from mainframe_rag.agent.model_adapter import ModelAdapter
+from mainframe_rag.agent.tokenizer import FallbackTokenizer
+from mainframe_rag.config import Settings
+from mainframe_rag.ports import AsyncReaderAdapter, ChatResult, TokenUsage
+from mainframe_rag.retrieve.query import SearchHit, hit_from_payload
+
+COLLECTION = "whole"
+QUESTION = "How is the widget service restarted?"
+FIRST_FACT = "Set the restart dial to seven before anything else."
+LAST_FACT = "Confirm the lamp is green before you leave the room."
+SYMBOLS = "SYSCLONE symbol definitions for the site."
+
+
+def _settings(**overrides) -> Settings:
+    return Settings(
+        _env_file=None, llm_base_url="http://llm.internal/v1", llm_model_reasoning="test-model",
+        embed_mode="hash", allow_hash_mode=True, qdrant_collection=COLLECTION, dense_dim=2,
+        answer_select_enabled=False, **overrides)
+
+
+def _procedure() -> bytes:
+    """Twelve steps, a page each: the two facts are eleven pages apart, far past the
+    neighbour window of two pages."""
+    filler = "Keep the operator log open and note each reading in it. " * 8
+    steps = []
+    for n in range(1, 13):
+        fact = FIRST_FACT if n == 1 else LAST_FACT if n == 12 else ""
+        steps.append(f"## Step {n}\n\n{fact} {filler}\n\n{filler}")
+    return ("# Widget restart\n\n" + "\n\n".join(steps) + "\n").encode()
+
+
+@pytest.fixture(scope="module")
+def store():
+    """(sync client, chunks by document) for a long procedure, a distractor procedure, a
+    manual page and a converted library of two members."""
+    from qdrant_client import QdrantClient, models
+
+    from mainframe_rag.ingest.chunk import make_chunks
+    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from mainframe_rag.ingest.text_doc import text_document
+
+    client = QdrantClient(":memory:")
+    client.create_collection(
+        COLLECTION, vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
+        sparse_vectors_config={"bm25": models.SparseVectorParams()})
+    settings = _settings()
+    docs: dict[str, list] = {}
+
+    def put(parsed, pages) -> None:
+        chunks = make_chunks(parsed, list(pages), None)
+        upsert_chunks(client, settings, parsed, chunks, [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
+        docs[parsed.doc_id] = chunks
+
+    for name, raw in (("SITE-PROC-RESTART", _procedure()),
+                      ("SITE-PROC-OTHER", b"# Other\n\n## Only\n\nA distractor procedure.\n")):
+        text = text_document(raw, Path(f"{name}.md"))
+        put(text.parsed, text.page_texts)
+    put(ParsedDoc(path=Path("widget-guide.pdf"), sha256="7" * 64, doc_id="widget-guide",
+                  title="Widget Guide", toc=((1, "Restart", 1),), page_count=1),
+        ["Restart\nThe manual's own restart note."])
+    members = ["//MEMA JOB\n" + "\n".join(f"//S{n:03d} EXEC PGM=IEFBR14" for n in range(400)),
+               "SYMDEF(&SYSA='A')\n" + SYMBOLS]
+    put(ParsedDoc(path=Path("SITE-PROCLIB.pdf"), sha256="8" * 64, doc_id="SITE-PROCLIB",
+                  title="Site proclib", toc=((1, "MEMA", 2), (1, "MEMB", 3)), page_count=3),
+        ["", *members])
+    yield client, docs
+    client.close()
+
+
+def _hit(client, chunk) -> SearchHit:
+    [record] = client.retrieve(COLLECTION, ids=[chunk.chunk_id], with_payload=True)
+    return hit_from_payload(str(record.id), record.payload, 0.5)
+
+
+class _Search:
+    def __init__(self, hits):
+        self.hits = hits
+
+    async def __call__(self, query, *, product, version, settings, limit=None):
+        return RetrievalResult(list(self.hits), "nl", {})
+
+
+class _Model:
+    def __init__(self) -> None:
+        self.calls: list = []
+        self.usage = TokenUsage()
+
+    def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+        self.calls.append(messages)
+        return ChatResult(content="An answer [1].", finish_reason="stop", usage=self.usage)
+
+
+def _root():
+    from opentelemetry.sdk.trace import TracerProvider
+
+    return TracerProvider().get_tracer("test").start_span("root")
+
+
+async def _answer(client, hits, reader=None, **overrides):
+    model, root = _Model(), _root()
+    deps = AnswerCoreDeps(
+        settings=_settings(**overrides), llm=ModelAdapter(model), retrieve=_Search(hits),
+        tokenizer=FallbackTokenizer(), neighbours=reader or AsyncReaderAdapter(client))
+    out = await execute_answer_core(AnswerCoreInput(query=QUESTION), deps, parent_span=root)
+    return out, model, dict(root.attributes)
+
+
+def _packed(out) -> list[str]:
+    return [entry.chunk_id for entry in out.evidence.entries]
+
+
+def _ids(chunks) -> list[str]:
+    return [chunk.chunk_id for chunk in chunks]
+
+
+def _price(client, chunks) -> int:
+    return sum(priced_excerpt_tokens(_hit(client, chunk)) for chunk in chunks)
+
+
+@pytest.mark.anyio
+async def test_a_text_document_is_packed_whole_in_document_order_at_its_best_hits_place(store):
+    client, docs = store
+    procedure = docs["SITE-PROC-RESTART"]
+    manual = docs["widget-guide"][0]
+    out, model, attributes = await _answer(
+        client, [_hit(client, manual), _hit(client, procedure[1])], read_whole_enabled=True)
+    assert _packed(out) == [manual.chunk_id, *_ids(procedure)]
+    prompt = model.calls[-1][-1].content
+    assert prompt.index(FIRST_FACT) < prompt.index(LAST_FACT)
+    assert out.answer.startswith("Documents read whole: 1 of 1 found; 0 too long to read whole.\n\n")
+    assert attributes["rag.read_whole_chunks"] == len(procedure)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("short,read,line", [
+    pytest.param(0, True, "Documents read whole: 1 of 1 found; 0 too long to read whole.", id="fits-exactly"),
+    pytest.param(1, False, "Documents read whole: 0 of 1 found; 1 too long to read whole.", id="one-token-short"),
+])
+async def test_the_budget_boundary_reads_a_document_that_fits_and_packs_one_that_does_not_as_before(
+    store, short, read, line
+):
+    client, docs = store
+    procedure = docs["SITE-PROC-RESTART"]
+    out, _, _ = await _answer(client, [_hit(client, procedure[1])], read_whole_enabled=True,
+                              read_whole_token_budget=_price(client, procedure) - short)
+    before, _, _ = await _answer(client, [_hit(client, procedure[1])])
+    assert (_packed(out) == _ids(procedure)) is read
+    if not read:
+        assert _packed(out) == _packed(before) and procedure[-1].chunk_id not in _packed(out)
+    assert out.answer.startswith(line + "\n\n")
+
+
+@pytest.mark.anyio
+async def test_a_member_read_whole_brings_each_named_companion_once_after_it(store):
+    client, docs = store
+    mema, memb = ([c for c in docs["SITE-PROCLIB"] if c.heading_path == name] for name in ("MEMA", "MEMB"))
+    out, _, _ = await _answer(
+        client, [_hit(client, mema[1]), _hit(client, docs["SITE-PROC-OTHER"][0])],
+        read_whole_enabled=True, read_whole_libraries="SITE-PROCLIB",
+        read_whole_companions="SITE-PROCLIB(MEMB),SITE-PROCLIB(MEMB),SITE-PROC-OTHER")
+    assert _packed(out) == [*_ids(mema), *_ids(memb), *_ids(docs["SITE-PROC-OTHER"])]
+    assert out.answer.startswith("Documents read whole: 3 of 3 found; 0 too long to read whole.\n\n")
+
+
+@pytest.mark.anyio
+async def test_a_read_error_packs_the_hits_as_found_and_says_none_was_read_whole(store):
+    client, docs = store
+    procedure = docs["SITE-PROC-RESTART"]
+
+    class _Failing(AsyncReaderAdapter):
+        async def scroll(self, *args, **kwargs):
+            if kwargs.get("limit") == _settings().read_whole_page_size:
+                raise ConnectionError("store-detail-canary")
+            return await super().scroll(*args, **kwargs)
+
+    out, _, attributes = await _answer(client, [_hit(client, procedure[1])], _Failing(client),
+                                       read_whole_enabled=True)
+    before, _, _ = await _answer(client, [_hit(client, procedure[1])])
+    assert _packed(out) == _packed(before)
+    assert out.answer.startswith("Documents read whole: 0 of 1 found; 0 too long to read whole.\n\n")
+    assert attributes["rag.read_whole_reason"] == "lookup_error"
+
+
+@pytest.mark.anyio
+async def test_the_site_probe_reads_one_named_document_whole_and_prints_counts_and_digests_only(store):
+    from mainframe_rag.eval import read_whole_probe
+
+    client, docs = store
+    model, ticks = _Model(), iter(range(0, 100, 1))
+    model.usage = TokenUsage(prompt_tokens=1234)
+    receipt = await read_whole_probe.probe(
+        _settings(), "SITE-PROC-RESTART", None, store=AsyncReaderAdapter(client), model=model,
+        tokenizer=FallbackTokenizer(), release="a" * 40, clock=lambda: next(ticks) / 10)
+    stored = len(docs["SITE-PROC-RESTART"])
+    [record, summary] = [__import__("json").loads(line) for line in receipt.lines()]
+    assert record == {
+        "probe": "read_whole", "check": "read_whole.one_document", "status": "pass",
+        "read_whole": True, "chunks_stored": stored, "chunks_packed": stored, "prompt_tokens": 1234,
+        "stage_ms": 100, "first_token_ms": 100, "total_ms": 200, "finish": "stop",
+        "document": read_whole_probe.digest("SITE-PROC-RESTART"),
+        "release": read_whole_probe.digest("a" * 40), "model": read_whole_probe.digest("test-model")}
+    assert summary["status"] == "pass" and receipt.exit_code() == 0
+    text = "\n".join(receipt.lines())
+    assert not any(s in text for s in (read_whole_probe.QUESTION, FIRST_FACT, "SITE-PROC", "An answer"))
+
+
+@pytest.mark.anyio
+async def test_read_whole_off_never_enters_the_stage_and_changes_nothing(store, monkeypatch):
+    """Seam: with the switch off, every other read-whole key set changes no prompt byte,
+    hit, answer or span attribute."""
+    client, docs = store
+
+    async def never(*args, **kwargs):
+        raise AssertionError("read whole entered with the switch off")
+
+    hits = [_hit(client, docs["SITE-PROCLIB"][1]), _hit(client, docs["SITE-PROC-RESTART"][1])]
+    plain = await _answer(client, hits)
+    monkeypatch.setattr(answer_whole, "read_whole", never)
+    keyed = await _answer(client, hits, read_whole_libraries="SITE-PROCLIB",
+                          read_whole_companions="SITE-PROC-OTHER", read_whole_token_budget=1024,
+                          read_whole_max_documents=1, read_whole_budget_s=1.0)
+    assert (keyed[0], keyed[1].calls, keyed[2]) == (plain[0], plain[1].calls, plain[2])
+    assert not any(key.startswith("rag.read_whole") for key in keyed[2])

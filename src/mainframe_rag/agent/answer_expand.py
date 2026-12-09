@@ -245,6 +245,34 @@ class _Window:
         return run, False
 
 
+def reading_order(source_rev: str, records: Sequence[models.Record]) -> list[models.Record] | None:
+    """Every record of a complete stored set of one source revision (all of a document, or all
+    of one section) in the reading order the rules above prove, else None: a page they cannot
+    order, a record without the identity fields, or a record of another revision. With the
+    whole set known, no later page holds more of a section, so its last page proves an ending
+    as any other page does."""
+    if not records:
+        return []
+    last = 0
+    for record in records:
+        payload = record.payload or {}
+        end = _page(payload.get("page_end"))
+        last = max(last, end if end is not None else _page(payload.get("page_start")) or 0)
+    window = _Window(source_rev, last + 1, records, truncated=False)
+    if not window.whole:
+        return None
+    ordered: list[_Stored] = []
+    for page in window.pages:
+        order = window.page_order(page)
+        if order is None:
+            return None
+        ordered.extend(order)
+    by_id = {str(record.id): record for record in records}
+    if len(ordered) != len(by_id) or len(by_id) != len(records):
+        return None
+    return [by_id[chunk.chunk_id] for chunk in ordered]
+
+
 class _ScopeCheck:
     """A neighbour must be in the request's scope and carry its hit's product and version."""
 

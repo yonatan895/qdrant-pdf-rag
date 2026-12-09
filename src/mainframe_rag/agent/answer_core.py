@@ -17,7 +17,13 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
-from mainframe_rag.agent import answer_expand, answer_research, answer_select, identifier_lookups
+from mainframe_rag.agent import (
+    answer_expand,
+    answer_research,
+    answer_select,
+    answer_whole,
+    identifier_lookups,
+)
 from mainframe_rag.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
@@ -119,6 +125,8 @@ class AnswerCoreInput:
     tool_ledger: ToolLedger | None = None
     # The turn's identifier lookups (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
     identifier_lookups: identifier_lookups.LookupOutcome | None = None
+    # The turn's read-whole stage (READ_WHOLE_ENABLED); None when it did not run.
+    read_whole: answer_whole.WholeOutcome | None = None
 
 
 @dataclass
@@ -327,12 +335,14 @@ async def retrieve_for_answer(
     parent_span: trace.Span | None = None,
     *,
     on_step: Callable[[str, str], None] | None = None,
+    deadline_left: Callable[[], float | None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
-    identifier lookups, then neighbour expansion, each behind its flag. Neither selection nor expansion
-    failures fail the turn (a research follow-up search failure does); `parent_span` gets
-    fixed labels and counts, never text. `on_step` (a chat stream) is handed to research
-    mode's stage."""
+    identifier lookups, neighbour expansion, then read whole, each behind its flag. Neither
+    selection, expansion nor read-whole failures fail the turn (a research follow-up search
+    failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
+    stream) is handed to research mode's stage; `deadline_left` (the request's remaining
+    seconds) bounds read whole."""
     found = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
         found, research = await answer_research.run_research(
@@ -344,21 +354,33 @@ async def retrieve_for_answer(
             source.query, found, lookup=deps.lookup, product=source.product,
             version=source.version, settings=deps.settings, parent_span=parent_span,
         )
-    if not deps.settings.answer_expand_enabled:
-        return found
     ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
-    with start_as_current_span(
-        tracer, "answer.expand", kind=SpanKind.CLIENT, context=ctx,
-        attributes={"rag.expand_parents": len(found.hits)},
-    ):
-        hits, expanded = await answer_expand.expand_hits(
-            deps.neighbours, deps.settings, found.hits,
-            product=source.product, version=source.version,
-            query=plan.query, anchor=plan.anchor,
-        )
-    if parent_span is not None:
-        parent_span.set_attributes(expanded.span_attributes())
-    return replace(found, hits=hits)
+    if deps.settings.answer_expand_enabled:
+        with start_as_current_span(
+            tracer, "answer.expand", kind=SpanKind.CLIENT, context=ctx,
+            attributes={"rag.expand_parents": len(found.hits)},
+        ):
+            hits, expanded = await answer_expand.expand_hits(
+                deps.neighbours, deps.settings, found.hits,
+                product=source.product, version=source.version,
+                query=plan.query, anchor=plan.anchor,
+            )
+        if parent_span is not None:
+            parent_span.set_attributes(expanded.span_attributes())
+        found = replace(found, hits=hits)
+    if deps.settings.read_whole_enabled:
+        with start_as_current_span(
+            tracer, "answer.read_whole", kind=SpanKind.CLIENT, context=ctx,
+            attributes={"rag.read_whole_parents": len(found.hits)},
+        ):
+            hits, whole = await answer_whole.read_whole(
+                deps.neighbours, deps.settings, found.hits,
+                product=source.product, version=source.version, deadline_left=deadline_left,
+            )
+        if parent_span is not None and whole is not None:
+            parent_span.set_attributes(whole.span_attributes())
+        found = replace(found, hits=hits, read_whole=whole)
+    return found
 
 
 async def _retrieve_selected(
@@ -701,10 +723,14 @@ def _lookup_line(
 def _answer_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt, hits: list[SearchHit]
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """The agent-written lines opening this turn's answer: the read's notice, then the
-    identifier-lookup line; and the observation facts (ADR-0012)."""
+    """The agent-written lines opening this turn's answer: the read's notice, the
+    identifier-lookup line, then the read-whole line; and the observation facts (ADR-0012)."""
     notice, facts = _read_notice(input_data, prepared)
-    return _join_notice(notice, _lookup_line(input_data, hits, prepared)), facts
+    notice = _join_notice(notice, _lookup_line(input_data, hits, prepared))
+    whole = input_data.read_whole
+    return _join_notice(
+        notice, None if whole is None else whole.line(prepared.evidence.entries)
+    ), facts
 
 
 def _read_notice(
@@ -778,7 +804,8 @@ async def _retrieve_inputs(
     except Exception as exc:
         raise RetrievalError(exc) from exc
     return replace(
-        source, search_query=plan.search_text, identifier_lookups=found.identifier_lookups
+        source, search_query=plan.search_text, identifier_lookups=found.identifier_lookups,
+        read_whole=found.read_whole,
     ), found
 
 
