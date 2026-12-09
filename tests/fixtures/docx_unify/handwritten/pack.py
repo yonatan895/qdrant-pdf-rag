@@ -1,4 +1,3 @@
-#!/usr/bin/python3
 """Zip every docNN/ directory beside this script into docNN.docx.
 
 Rules followed: [Content_Types].xml is the first entry, then _rels/.rels,
