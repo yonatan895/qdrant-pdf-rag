@@ -10,12 +10,35 @@ on:
       - site-src/**
       - src/**
       - scripts/build_reference.sh
+      - scripts/site_build.py
+      - scripts/airgap/operator_keys.py
+      - scripts/airgap/tunables.py
+      - scripts/airgap/model_config.py
+      - docs/adr/**
+      - docs/agent.md
+      - docs/eval.md
+      - docs/release-notes.md
+      - docs/records/**
+      - tests/fixtures/openapi-chat-body.json
+      - benchmarks/harness-vllm.json
       - .github/workflows/pages.yml
   pull_request:
     paths:
+      - site/**
       - site-src/**
       - src/**
       - scripts/build_reference.sh
+      - scripts/site_build.py
+      - scripts/airgap/operator_keys.py
+      - scripts/airgap/tunables.py
+      - scripts/airgap/model_config.py
+      - docs/adr/**
+      - docs/agent.md
+      - docs/eval.md
+      - docs/release-notes.md
+      - docs/records/**
+      - tests/fixtures/openapi-chat-body.json
+      - benchmarks/harness-vllm.json
       - .github/workflows/pages.yml
   workflow_dispatch:
 

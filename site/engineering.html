@@ -4,54 +4,94 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Engineering - Mainframe RAG</title>
-<meta name="description" content="Testing, supply chain and air-gap delivery.">
+<meta name="description" content="How changes are made, reviewed, verified and delivered for development in the air gap.">
 <meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="css/site.css">
-<script src="js/site.js" defer></script>
+<script src="js/site.js"></script>
 </head>
-<body>
+<body data-page="engineering">
 <a class="skip" href="#main">Skip to content</a>
-<header class="site"><div class="wrap">
-<a class="brand" href="index.html">Mainframe RAG</a>
-<nav aria-label="Primary"><ul><li><a href="index.html">Home</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="evaluation.html">Evaluation</a></li><li><a href="engineering.html" aria-current="page">Engineering</a></li><li><a href="reference/">Reference</a></li></ul></nav>
+<!-- header:start -->
+<header class="site"><div class="wrap bar">
+<a class="brand" href="index.html"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="11" height="4" rx="1"/></svg><span>Mainframe RAG</span></a>
+<nav class="primary" aria-label="Primary"><ul><li><a href="index.html">Overview</a></li><li><a href="architecture.html">How it works</a></li><li><a href="deploy.html">Deploy and operate</a></li><li><a href="evaluation.html">Evaluation</a></li><li><a href="engineering.html" aria-current="page">Engineering</a></li><li><a href="reference.html">Reference</a></li></ul></nav>
+<button class="theme" type="button" hidden aria-live="polite">Theme: system</button>
 </div></header>
-<main id="main"><div class="wrap">
-
+<!-- header:end -->
+<main id="main" class="wrap">
 <h1>Engineering</h1>
-<p class="lede">How the code is tested, how its supply chain is pinned, and what delivering into an air gap taught the design.</p>
+<p class="lede">How changes are made, reviewed and proved. The rules below are written in the repository and apply to people and coding agents alike.</p>
 
-<h2>Testing approach</h2>
-<div class="cards">
-<div class="card"><h3>Hermetic by default</h3><p>Unit tests run without a cluster, a GPU or a network. Air-gap shell tooling is exercised with real Helm rendering and stubbed cluster commands. See <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/testing.md">docs/testing.md</a>.</p></div>
-<div class="card"><h3>Fakes behind the real gateway</h3><p>Local simulation puts local model servers behind the real, digest-pinned gateway, so the production wire contract (single origin, model-id routing, per-leg keys) is what gets tested. CI rehearses deployment with a documented mock model server.</p></div>
-<div class="card"><h3>Property tests</h3><p>Hypothesis property tests sit in the parser&rsquo;s own suite, with a bounded dev profile.</p></div>
-</div>
-<p>Principles recorded in the testing guide: tests lock the claimed path, shared test doubles share builders and pin behavior, and a skipped required check is never counted as a pass.</p>
-
-<h2>Supply chain</h2>
+<h2 id="agreement">The working agreement</h2>
+<p>The working agreement is <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/AGENTS.md">AGENTS.md</a>. Its main rules:</p>
 <ul>
-<li>Container images are pinned by digest, Python dependencies by locked, pinned wheels, and the BM25 weights are baked into the image, so nothing is downloaded at runtime.</li>
-<li>Release bundles carry a checksum manifest with an offline signature. Load re-verifies the signature, then the checksums, then the image digests.</li>
-<li>A license inventory with bundled notices is generated from the pinned artifacts. It records what can be established and explicitly is not a legal approval (<a href="https://github.com/yonatan895/qdrant-pdf-rag/issues/376">#376</a>, <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">docs/licensing.md</a>).</li>
-<li>CI actions are pinned by commit SHA, including the one that deploys this site.</li>
+<li><strong>One concern per change.</strong> A concern is one bounded behaviour from end to end, not one file. Unrelated improvements go elsewhere.</li>
+<li><strong>Impact note first.</strong> Before writing code: the required outcome, the forbidden outcome, the owners touched, a counterexample and the verification plan.</li>
+<li><strong>One owner per contract.</strong> Each behaviour contract lives in one document, updated in the same change as the behaviour. A checked context map says which document owns what.</li>
+<li><strong>No silent changes</strong> to a default, an identity, a chunk type, a dependency or a baseline. Each needs its own approved decision.</li>
+<li><strong>Prove outcomes.</strong> Inspect stored content, not only metadata about it. Never weaken a test or rewrite a baseline to get a green run. A skipped check is not a pass.</li>
+<li><strong>Hard boundaries.</strong> No manuals, vectors, snapshots or secrets in git. No runtime downloads. Search never calls a language model. Client errors carry fixed messages and stable codes.</li>
+<li><strong>Start from value.</strong> A task links what it moves: the active tracker or a robustness item, with its baseline and expected direction, an escaped defect, or a maintainer request. Changes to process (agent instructions, CI, verifier and acceptance files, workflow documents) need the same link and stay word-neutral unless an incident requires more.</li>
 </ul>
-<p>Sources: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/deploy.md">deployment contract</a>, <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">licensing</a>.</p>
 
-<h2>Air-gap delivery</h2>
-<p>Delivery is a five-stage pipeline: pack on a connected host, load into the target environment, deploy, ingest, smoke test, with a pre-flight validation step before any cluster change. The same scripts are rehearsed on a local single-node cluster and in CI without a cluster, so the delivery path is exercised long before it meets a real site.</p>
+<h2 id="review">Review</h2>
 <ul>
-<li><strong>Rehearse what you can, name what you cannot.</strong> A local cluster does not implement OpenShift security constraints, so those are first verified on site and documented as such.</li>
-<li><strong>Prove each model leg before ingesting.</strong> A gateway probe checks every leg from inside the cluster and recommends the rerank ordering.</li>
-<li><strong>Secrets by reference.</strong> Per-leg keys live in one operator-created Secret referenced from the manifests, never in the environment file.</li>
-<li><strong>Fail closed.</strong> Storage classes that cannot satisfy the Qdrant contract are refused, and unpinned optional components refuse to render.</li>
+<li>Every change gets a written review on two axes: <strong>Spec</strong> (does it do what was asked, with evidence) and <strong>Standards</strong> (does it keep the owner contracts, the testing rules and the hard boundaries).</li>
+<li>A finding blocks only when it is in scope and changes what a user sees, the integrity of data, or a security boundary. Other findings are parked for later.</li>
+<li>Reviews are bounded: at most three blockers per review and two re-reviews, after which the maintainer decides.</li>
+<li>Pull requests are drafts. Only the maintainer marks one ready or merges it. The CI and acceptance files are Verifier-owned: acceptance trusts their bytes from the approved base, a change to them needs the maintainer&rsquo;s separate Verifier decision, and a candidate&rsquo;s workflow cannot approve its own replacement verifier.</li>
 </ul>
-<p>Sources: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/architecture.md">architecture guide, section 3</a>, <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/install_and_ops.md">install and operations guide</a>.</p>
+<p>Protocol: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent-workflow.md">docs/agent-workflow.md</a>.</p>
 
-</div></main>
+<h2 id="verification">Verification tiers</h2>
+<p>The check a change needs follows from what it touches. A change that crosses layers takes every row it touches. Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/live-stack.md">docs/live-stack.md</a>.</p>
+<div class="tablewrap"><table>
+<thead><tr><th scope="col">A change to</th><th scope="col">needs at least</th></tr></thead>
+<tbody>
+<tr><th scope="row">Prose only</th><td>The context check, offline, and a review of each claim against the paths it cites.</td></tr>
+<tr><th scope="row">Tests or tooling only</th><td>The relevant tool checks, lint and types, and the focused tests.</td></tr>
+<tr><th scope="row">Operator console browser code</th><td>The console&rsquo;s browser contract tests in an offline headless Chrome (the console is retired but still in the tree).</td></tr>
+<tr><th scope="row">Open WebUI chart helpers</th><td>Script tests and image contracts.</td></tr>
+<tr><th scope="row">HTTP or lifecycle behaviour</th><td>The common checks, and live probes of a running agent.</td></tr>
+<tr><th scope="row">Index publication or retirement</th><td>The common checks, and a disposable Qdrant, no GPU.</td></tr>
+<tr><th scope="row">High availability</th><td>The common checks, and a three-peer pinned Qdrant.</td></tr>
+<tr><th scope="row">Extraction or ranking</th><td>The common checks, a real-corpus census and a retrieval evaluation.</td></tr>
+<tr><th scope="row">Packaging or deployment</th><td>The quality checks and the air-gap dry run, plus the rows the change also touches.</td></tr>
+<tr><th scope="row">A release</th><td>The exact bundle, the frozen holdout and site acceptance.</td></tr>
+</tbody></table></div>
+<p>The common checks are a local verification receipt for the tested commit plus green lint, type and unit-test lanes in CI on that commit.</p>
+
+<h2 id="testing">Testing</h2>
+<ul>
+<li><strong>Hermetic unit tests</strong> run without a cluster, a GPU or a network, and CI runs them in shards.</li>
+<li><strong>Simulation</strong> ingests generated documents into a real Qdrant through the real application, with a mock model server as the only stand-in.</li>
+<li><strong>The local stack</strong> runs local model servers behind the real, digest-pinned LiteLLM gateway, so the production wire contract is what gets tested, and it checks that a trace lands in OpenObserve.</li>
+<li><strong>Property tests</strong> (Hypothesis) sit in the suites that own what they test, for example chunk identity, the agent API and the gateways&rsquo; input checks.</li>
+<li><strong>Test documents are original.</strong> Tests generate their own PDFs; no manual text is used.</li>
+</ul>
+<p>Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/testing.md">docs/testing.md</a>.</p>
+
+<h2 id="supply-chain">Supply chain</h2>
+<ul>
+<li>Third-party images are pinned by digest. The product&rsquo;s images are tagged with the full commit and checked against the signed digests at load.</li>
+<li>Python dependencies come from hash-pinned lock files; BM25 weights are built into the images and checked by SHA-256.</li>
+<li>CI actions, including the one that publishes this site, are pinned by commit.</li>
+<li>A licence inventory with bundled notices is generated from the pinned artifacts. The repository&rsquo;s own code is Apache-2.0; <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">docs/licensing.md</a> records what the third-party review has established and what is still open. It is not legal advice.</li>
+</ul>
+
+<h2 id="gap-dev">Development inside the air gap</h2>
+<p>The air gap has its own GitLab, a downstream fork of this repository (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0009-gap-fork.md">ADR-0009</a>). A separately signed development kit carries one pinned workspace image, with Python, the locked development wheels, Task and Helm. It is built only on the connected side; the air gap verifies and loads it. CI jobs in the gap run on that image.</p>
+<p>The repository also holds the tooling for offline coding agents on a virtual machine in the air gap, behind an outbound network fence and a GitLab broker. Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agents-vm.md">docs/agents-vm.md</a>.</p>
+
+<h2 id="tasks">One entry point</h2>
+<p>Builds, tests and deployment steps run through one pinned task runner: <code>sh scripts/tools/run-task.sh --list</code> names the tasks, and <code>&lt;task&gt; --summary</code> shows each one&rsquo;s inputs and side effects. Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/task-runner.md">docs/task-runner.md</a>.</p>
+</main>
+<!-- footer:start -->
 <footer class="site"><div class="wrap">
+<p class="stamp">Built from the repository&rsquo;s main branch.</p>
 <p><a href="https://github.com/yonatan895/qdrant-pdf-rag">Source repository</a> &middot; <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">Licensing</a> &middot; <a href="data/results.json">Results data (JSON)</a></p>
-<p>Repository code is licensed under Apache-2.0 (see <code>LICENSE</code>), although GitHub lists the repository license as &ldquo;Other&rdquo;. The third-party licensing review (<a href="https://github.com/yonatan895/qdrant-pdf-rag/issues/376">#376</a>) is still open and no owner disposition is recorded; see <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">docs/licensing.md</a> for what is and is not established.</p>
-<p>No vendor manual text, documents or real-corpus answers appear on this site. Product names appear nominatively. No cookies, no analytics, no third-party scripts.</p>
+<p>Repository code is licensed under Apache-2.0. No vendor manual text, documents or answers from real manuals appear on this site; product names appear nominatively. No cookies, no analytics, nothing loaded from another site. These pages store only your theme choice; the Python reference&rsquo;s search also keeps your last search terms in the browser until the next page, to highlight them there.</p>
 </div></footer>
+<!-- footer:end -->
 </body>
 </html>

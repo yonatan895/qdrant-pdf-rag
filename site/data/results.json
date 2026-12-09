@@ -1,112 +1,133 @@
-[
-  {
-    "id": "dev-recall-at-1",
-    "label": "Dev retrieval recall@1",
-    "value": 0.711,
-    "unit": "fraction",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/842#issuecomment-6350544880",
-    "note": "Dev golden, 114 of 127 rows scored; frozen holdout not read."
-  },
-  {
-    "id": "dev-recall-at-5",
-    "label": "Dev retrieval recall@5",
-    "value": 0.956,
-    "unit": "fraction",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/842#issuecomment-6350544880",
-    "note": "Dev golden, 114 of 127 rows scored; frozen holdout not read."
-  },
-  {
-    "id": "dev-mrr",
-    "label": "Dev retrieval MRR",
-    "value": 0.802,
-    "unit": "fraction",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/842#issuecomment-6350544880",
-    "note": "Dev golden, 114 of 127 rows scored; frozen holdout not read."
-  },
-  {
-    "id": "sections-recall-at-5",
-    "label": "Sections suite recall@5",
-    "value": 0.471,
-    "unit": "fraction",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/825#issuecomment-6350545358",
-    "note": "Sections suite, 17 queries; heading-level targets."
-  },
-  {
-    "id": "ann-overlap-shipped",
-    "label": "Dense ANN overlap@8 with exact search, shipped search params",
-    "value": 0.991,
-    "unit": "fraction",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/842#issuecomment-6350544880",
-    "note": "144 real queries; shipped search-time parameters."
-  },
-  {
-    "id": "ann-overlap-default",
-    "label": "Dense ANN overlap@8 with exact search, server default",
-    "value": 0.968,
-    "unit": "fraction",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/842#issuecomment-6350544880",
-    "note": "Same 144 real queries; server-default search parameters."
-  },
-  {
-    "id": "corpus-documents",
-    "label": "Indexed corpus: documents",
-    "value": 452,
-    "unit": "documents",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/865",
-    "note": "Re-embed record."
-  },
-  {
-    "id": "corpus-points",
-    "label": "Indexed corpus: points",
-    "value": 234610,
-    "unit": "points",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/865",
-    "note": "Re-embed record."
-  },
-  {
-    "id": "abstention-correct-declines",
-    "label": "Abstention: correct declines (13 rows)",
-    "value": "7/13",
-    "unit": "declines",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3.8-27B at xhigh reasoning; Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/798#issuecomment-6350578190",
-    "note": "measured 2026-10-22 (G4 session S2), single run; docs/eval.md entry pending with #830; frozen holdout not read"
-  },
-  {
-    "id": "answer-baseline-830",
-    "label": "Answer-tier baseline (failure taxonomy)",
-    "value": "in progress",
-    "unit": "status",
-    "date": "2026-10-22",
-    "commit": "308f70b",
-    "profile": "Qwen3-Embedding-8B dim 4096; corpus alias colab_manuals_qwen3_8b_4096_ced400a7; rerank off",
-    "source_url": "https://github.com/yonatan895/qdrant-pdf-rag/issues/830",
-    "note": "No numbers yet."
-  }
-]
+{
+  "about": "Dated evaluation results shown on the project site's Evaluation page. Each group names the committed records behind its numbers; nothing here is computed for the site.",
+  "groups": [
+    {
+      "id": "retrieval-pinned-baseline",
+      "title": "Retrieval: the pinned real-embedding baseline",
+      "status": "The later of the two retrieval records on this page. The run log in docs/eval.md says this baseline supersedes an unpinned 2026-10-22 record of 114 scored rows, which predated three relabelled rows.",
+      "date": "2026-10-23",
+      "commit": "170ac64",
+      "set": "Dev golden set as labelled on 2026-10-23: 127 rows, 117 scored (frozen holdout not used)",
+      "profile": "Qwen3-Embedding-8B (dim 4096); corpus alias colab_manuals_qwen3_8b_4096_ced400a7 (234,610 points), pinned by snapshot; rerank off",
+      "venue": "Colab G4 lane, retired by ADR-0019 (historical). ADR-0019 makes this file a frozen record: it cannot be run or re-recorded off-site.",
+      "records": [
+        "benchmarks/harness-vllm.json",
+        "docs/eval.md"
+      ],
+      "limits": [
+        "One recorded run.",
+        "The dev set is the set the project tunes against, so these numbers are not an independent estimate."
+      ],
+      "rows": [
+        {
+          "id": "baseline-recall-at-1",
+          "label": "Retrieval recall@1",
+          "value": "0.7265",
+          "note": "Dev set, 117 scored rows."
+        },
+        {
+          "id": "baseline-recall-at-5",
+          "label": "Retrieval recall@5",
+          "value": "0.9573",
+          "note": "Dev set, 117 scored rows."
+        },
+        {
+          "id": "baseline-mrr",
+          "label": "Retrieval MRR",
+          "value": "0.815",
+          "note": "Dev set, 117 scored rows."
+        }
+      ]
+    },
+    {
+      "id": "retrieval-comparative-live",
+      "title": "Retrieval: live run after the comparative merge",
+      "status": "The earlier record, one day older than the baseline above. Its rows are not comparable one for one with the baseline: 114 against 117 scored rows, because three rows were relabelled in between. This record names no session, so the repository does not show whether it is the 2026-10-22 record the run log says was superseded. Its section result has no later record.",
+      "date": "2026-10-22",
+      "commit": "308f70b",
+      "set": "Dev golden set as labelled on 2026-10-22: 127 rows, 114 scored; sections suite: 17 queries with heading-level targets",
+      "profile": "Qwen3-Embedding-8B (dim 4096); corpus alias colab_manuals_qwen3_8b_4096_ced400a7 (234,610 points); shipped retrieval defaults; rerank off",
+      "venue": "Colab G4 lane, retired by ADR-0019 (historical)",
+      "records": [
+        "docs/records/2026-10-22-comparative-live-eval.md"
+      ],
+      "limits": [
+        "Two replicates with identical rows; frozen holdout not read.",
+        "Not a controlled comparison with the previous live run: corpus rules and search parameters differ between them."
+      ],
+      "rows": [
+        {
+          "id": "dev-recall-at-1",
+          "label": "Retrieval recall@1",
+          "value": "0.711",
+          "note": "Dev set, 114 scored rows."
+        },
+        {
+          "id": "dev-recall-at-5",
+          "label": "Retrieval recall@5",
+          "value": "0.956",
+          "note": "Dev set, 114 scored rows."
+        },
+        {
+          "id": "dev-mrr",
+          "label": "Retrieval MRR",
+          "value": "0.802",
+          "note": "Dev set, 114 scored rows."
+        },
+        {
+          "id": "sections-recall-at-5",
+          "label": "Section retrieval recall@5",
+          "value": "0.471",
+          "note": "Sections suite, 17 queries; same runs as the dev rows."
+        }
+      ]
+    },
+    {
+      "id": "answers-effort-arms",
+      "title": "Answers: three reasoning efforts on the same rows",
+      "status": "After these runs the maintainer chose medium effort as the shipped default. The run log records that live confirmation of the changed default has not been run.",
+      "date": "2026-10-22 to 2026-10-23",
+      "commit": "308f70b",
+      "set": "Dev golden set as labelled at that commit: 126 of 127 rows (one not run for lack of session time), including 13 abstain rows",
+      "profile": "Reasoning stand-in Qwen/Qwen3.8-27B, a smaller model than a site runs; Qwen3-Embedding-8B (dim 4096); corpus alias colab_manuals_qwen3_8b_4096_ced400a7 (234,610 points); rerank off; only the reasoning effort differs between arms",
+      "venue": "Colab G4 lane, retired by ADR-0019 (historical)",
+      "records": [
+        "docs/records/2026-10-23-medium-effort-arm.md",
+        "docs/records/2026-10-23-xhigh-answer-baseline.md"
+      ],
+      "limits": [
+        "One run per row at temperature 0.",
+        "Judged by an automated rubric, not by people.",
+        "The highest-effort arm ran in earlier sessions than low and medium, so the arms differ in session as well as effort.",
+        "Medium's gain over low is not significant on its own: 4 rows to 0, p = 0.125.",
+        "The dev set is the tuning set; there is no holdout confirmation."
+      ],
+      "rows": [
+        {
+          "id": "answer-pass-medium",
+          "label": "Answer pass, medium effort",
+          "value": "119 of 126",
+          "note": "No reply cut short; median reply 87.5 s."
+        },
+        {
+          "id": "answer-pass-low",
+          "label": "Answer pass, low effort",
+          "value": "115 of 126",
+          "note": "Median reply 69.7 s."
+        },
+        {
+          "id": "answer-pass-xhigh",
+          "label": "Answer pass, highest effort",
+          "value": "88 of 126",
+          "note": "31 of 126 replies cut short (generation_incomplete); median reply 212.5 s. Run on 2026-10-22 to 2026-10-23, in earlier sessions than low and medium."
+        },
+        {
+          "id": "abstain-declined-medium",
+          "label": "Abstain rows declined, medium effort",
+          "value": "9 of 13",
+          "note": "Low and highest effort declined 7 of 13."
+        }
+      ]
+    }
+  ]
+}
