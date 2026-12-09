@@ -1125,7 +1125,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_WINDOW_MINUTES", _SEC_SITE_EVAL, "int", 240,
-        "Minutes from the scheduled start after which a night stops asking (30..720); a late or "
+        "Minutes from the scheduled start after which no model call starts (30..720); a late or "
         "replaced pod gets only the rest of it.",
         _EX_CHART, helm_path="siteEval.windowMinutes", chart_env=("SITE_EVAL_WINDOW_MINUTES",),
         min_value=30, max_value=720,
@@ -1138,7 +1138,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,
-        "Seconds a call slot waits after each of its calls (0..60).",
+        "Seconds a call slot waits after each generator call and each answer (0..60).",
         _EX_CHART, helm_path="siteEval.pauseSeconds", chart_env=("SITE_EVAL_PAUSE_S",),
         min_value=0, max_value=60,
     ),
@@ -1150,15 +1150,16 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_CONCURRENCY", _SEC_SITE_EVAL, "int", 1,
-        "Answers in flight at once (1..4), each followed by the pause and each counted against the "
-        "ceiling before it is asked; question generation stays one call at a time.",
+        "Answers in flight at once (1..4), never more than the stop allows, each followed by the pause "
+        "and charged against the ceiling before it is asked; question generation stays one call at "
+        "a time. Refused above REQUEST_MAX_CONCURRENT when that is set.",
         _EX_CHART, helm_path="siteEval.concurrency", chart_env=("SITE_EVAL_CONCURRENCY",),
         min_value=1, max_value=4,
     ),
     OperatorKey(
         "SITE_EVAL_STOP_AFTER_FAILURES", _SEC_SITE_EVAL, "int", 3,
-        "Failed model calls in a row, generation and answers alike, that end the night as "
-        "endpoint_pressure (1..10).",
+        "Failed calls in a row (each generator call and each answer counts one, every step alike) "
+        "that end the night as endpoint_pressure; never more are made (1..10).",
         _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
         min_value=1, max_value=10,
     ),

@@ -177,17 +177,19 @@ siteEval:
   enabled: false
   # Daily start, HH:MM on the cluster's CronJob clock (UTC unless the cluster says otherwise).
   start: "01:30"
-  # The night ends at start + windowMinutes, however late its pod started.
+  # No model call starts after start + windowMinutes, however late its pod started.
   windowMinutes: 240
   # Model calls one night may make, summed over every pod of that night.
   maxCalls: 600
-  # Seconds a call slot waits after each of its calls.
+  # Seconds a call slot waits after each generator call and each answer.
   pauseSeconds: 2
   # Generated questions per comparison.
   rows: 200
-  # Answers in flight at once (1..4); question generation stays one call at a time.
+  # Answers in flight at once (1..4), never more than stopAfterFailures allows;
+  # question generation stays one call at a time.
   concurrency: 1
-  # Failed model calls in a row that end the night (1..10).
+  # Failed calls in a row (a generator call or an answer, each one) that end the
+  # night (1..10); never more are made.
   stopAfterFailures: 3
 
 # Open WebUI docs front end (ADR-0007), on by default (ADR-0008). Missing site

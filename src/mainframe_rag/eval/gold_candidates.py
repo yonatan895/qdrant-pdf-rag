@@ -551,10 +551,13 @@ def ask_samples(
     collection: str, count: int, classes: Sequence[str], seed: int, model_label: str,
     max_overlap: float = DEFAULT_MAX_OVERLAP, model_request: dict[str, Any] | None = None,
     seen: set[str] | None = None, want: int | None = None,
+    stop_on: tuple[type[BaseException], ...] = (), outcomes: list[str | None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Ask the model about ``samples`` in order: rows and their manifest. ``seen`` carries
     question keys kept earlier (a batch asked in parts); with ``want``, asking stops once that
-    many rows are kept, and the manifest counts only the samples asked."""
+    many rows are kept, and the manifest counts only the samples asked. An exception of
+    ``stop_on`` raised by the model ends asking before that sample, which is not counted as
+    asked. ``outcomes`` receives each asked sample's drop code, None for a kept row."""
     identities = corpus.identities
     sampled_ids = [s.point.chunk_id for s in samples]
     gold = section_gold(identities, sampled_ids)
@@ -567,11 +570,16 @@ def ask_samples(
     for sample in samples:
         if want is not None and len(rows) >= want:
             break
-        asked.append(sample)
         chunk_id = sample.point.chunk_id
-        code = _candidate(model, sample, texts.get(chunk_id), seen, rows, gold[chunk_id],
-                          model_label=model_label, seed=seed, max_overlap=max_overlap,
-                          model_request=model_request)
+        try:
+            code = _candidate(model, sample, texts.get(chunk_id), seen, rows, gold[chunk_id],
+                              model_label=model_label, seed=seed, max_overlap=max_overlap,
+                              model_request=model_request)
+        except stop_on:
+            break
+        asked.append(sample)
+        if outcomes is not None:
+            outcomes.append(code)
         if code is not None:
             dropped[code] += 1
             log.info("gold candidate dropped chunk_id=%s code=%s", chunk_id, code)

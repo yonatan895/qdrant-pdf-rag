@@ -342,6 +342,13 @@ def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw) or not minimum <= float(raw) <= maximum:
             raise ValueError(f"{name} must be a number from {minimum} to {maximum}")
         result[field] = float(raw) if "." in raw else int(raw)
+    # The night's own agent process admits REQUEST_MAX_CONCURRENT requests (0: any number);
+    # wider batches would be refused, each refusal a failed call. Known here only when both
+    # keys are set; the night refuses the same plan with a record.
+    admitted = values.get("REQUEST_MAX_CONCURRENT", "")
+    width = result.get("concurrency")
+    if isinstance(width, int) and re.fullmatch(r"[0-9]{1,6}", admitted) and 0 < int(admitted) < width:
+        raise ValueError("SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set")
     return result or None
 
 

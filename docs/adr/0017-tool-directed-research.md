@@ -618,8 +618,8 @@ pinned by a test, and a change to any of them is a new decision record:
 
 These limits bind the tool-research stage of one answer. A batch pod that the
 chart renders on a schedule or on an operator's command (the ingest Job, the
-scheduled site evaluation) is not part of the stage; it is decided in its own
-record ([ADR-0020](0020-scheduled-site-evaluation.md)).
+scheduled site evaluation) is not part of the stage (as built, awaiting the
+maintainer's decision; [ADR-0020](0020-scheduled-site-evaluation.md), proposed).
 
 ## Guarantees and what establishes them
 

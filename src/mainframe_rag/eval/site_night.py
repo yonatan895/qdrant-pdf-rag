@@ -9,7 +9,8 @@ the scheduled one and its call ceiling covers every pod of it. Every state is de
 append-only kinds of file on the claim, so a pod can be killed anywhere and the same night run
 again:
 
-    ledger.jsonl                       start, spend, comparison and night records
+    ledger.jsonl                       start, part, comparison and night records
+    nights/<job>/calls.jsonl           every model call charged before it starts, then settled
     nights/<job>/units.jsonl           one record per (row, run) asked
     gold/c<comparison>-p<part>.jsonl   generated questions (mode 0600) and their manifest
 
@@ -29,6 +30,7 @@ import argparse
 import asyncio
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -75,21 +77,35 @@ PART_PASSAGES = 10
 SAMPLES_PER_ROW = 12
 REHEARSAL_PASSAGES = 20
 REHEARSAL_ROWS = 2
+# A rehearsal's sample order is seeded by its night's name above this base, a range no
+# comparison number (a comparison's seed) reaches.
+REHEARSAL_SEED_BASE = 1 << 40
+# Once a comparison's sample order is spent, a passage whose call failed is asked again, up to
+# this many times in all; one that failed every time is set aside, neither answered nor usable,
+# so a passage the model can never answer cannot keep a comparison open for ever.
+PASSAGE_ATTEMPTS = 3
+# A night whose pods have started more often than this ends failed / interrupted: the Job
+# ignores disruptions (podFailurePolicy), so nothing else bounds the pods of one night, and each
+# killed pod can lose the result of the calls it had in flight (charged, never made twice
+# uncharged).
+MAX_POD_STARTS = 4
 # The defaults are the maintainer's (2026-12-08): one answer at a time, and the night ends
 # after three failed calls in a row. Both are site keys; the bounds are as built.
 # At most four answers in flight: the night shares the model and its gateway key with the
-# serving users, and a batch is counted against the ceiling before it is asked, so a larger
-# batch only adds calls made after a stop. Question generation stays one call at a time at
-# every value: its sample order, de-duplication and stop at the wanted rows are sequential.
+# serving users. A batch is never wider than the stop and the ceiling allow (CallGate). Question
+# generation stays one call at a time at every value: its sample order, de-duplication and stop
+# at the wanted rows are sequential.
 MAX_CONCURRENCY = 4
 PRESSURE_STOP = 3
 # 1 ends the night at the first failed call; above 10 a model that fails every call would be
 # asked ten times, each a full timeout plus the pause, before the night ends.
 MAX_STOP_AFTER_FAILURES = 10
 # After two comparisons in a row end too small, nights wait idle; after this many idle nights
-# the next night opens one probe comparison, which is closed too small again as soon as
-# PROBE_PASSAGES answered passages have kept no row (at most PROBE_PASSAGES x the passage
-# bound in calls), and otherwise runs on as an ordinary comparison.
+# the next night opens one probe comparison. While it has kept no row it may make at most
+# PROBE_PASSAGES x the passage bound in calls (Plan.probe_calls), over every night and pod of
+# it: closed too small as soon as PROBE_PASSAGES answered passages kept no row, closed spent
+# (call_ceiling) when its calls are used up first; once it keeps a row it runs on as an
+# ordinary comparison.
 IDLE_NIGHTS_BEFORE_PROBE = 6
 PROBE_PASSAGES = 20
 # The smallest SITE_EVAL_MAX_CALLS that can make progress: the rehearsal's upper bound with
@@ -143,6 +159,7 @@ _ENDS_NIGHT = {
     "complete": ("ran", "complete"),
     "gold_too_small": ("skipped", "gold_too_small"),
     "corpus_changed": ("ran", "corpus_changed"),
+    "call_ceiling": ("ran", "call_ceiling"),       # only a probe that spent its calls
 }
 
 
@@ -158,9 +175,14 @@ class ModelNotListed(Exception):
     """The endpoint's model listing was read and does not name the reasoning model."""
 
 
-class EndpointPressure(Exception):
-    """The plan's number of model calls in a row failed, in whatever step: the night ends. Its own
-    class, so neither the generator's per-passage catch nor a service-error catch takes it."""
+class GateStop(Exception):
+    """The gate refused a call. Carries one closed reason (endpoint_pressure, window_closed,
+    call_ceiling), never a message. Its own class, so neither the generator's per-passage catch
+    nor a service-error catch takes it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class PlanError(Exception):
@@ -169,27 +191,122 @@ class PlanError(Exception):
 
 @dataclass
 class CallGate:
-    """The load envelope every model call of a night passes, generation and asking alike:
-    after each call the pause, and the count of failed calls in a row, which raises
-    EndpointPressure at `stop`. A call made in a batch of answers pauses in its own slot and
-    is counted by the night in row order (count)."""
+    """The one gate every model call of a night passes, question generation and answers alike
+    (ADR-0020 decision 11). Before a call it refuses, in this order: the stop (failed calls in a
+    row have reached the key), the window (no call starts at or after its end), the ceiling (the
+    call's upper-bound cost does not fit under the limit). A batch of answers is admitted as
+    wide as the key allows and no wider than the stop and the ceiling allow: with f failed calls
+    in a row so far, at most stop - f calls are in flight. The admitted calls are charged in the
+    night's call file before any starts and settled after the last ends; each is followed by the
+    pause in its own slot. A kill can lose a charged call's result, never make a call that is
+    not charged; a charge with no settlement counts as that many failed calls. In a batch with a
+    success its failures may be the last ones, so the count in a row restarts at them; a batch
+    that failed entirely adds to it."""
 
     pause_s: float
     sleep: Callable[[float], None]
+    now: Callable[[], float] = time.time
     stop: int = PRESSURE_STOP
+    end: float = math.inf
+    limit: int = MAX_CALLS
+    path: Path | None = None
+    run: Callable[[list[Callable[[], Any]]], list[Any]] | None = None
+    tag: dict[str, Any] = field(default_factory=dict)
+    spent: int = 0
     failed_in_row: int = 0
+    batches: int = 0
 
-    def after(self, ok: bool) -> None:
-        self.sleep(self.pause_s)
-        self.count(ok)
-
-    def count(self, ok: bool) -> None:
-        if ok:
-            self.failed_in_row = 0
-            return
-        self.failed_in_row += 1
+    def refusal(self, cost: int) -> str | None:
+        """Why one call of this cost would be refused now, or None."""
         if self.failed_in_row >= self.stop:
-            raise EndpointPressure
+            return "endpoint_pressure"
+        if self.now() >= self.end:
+            return "window_closed"
+        if self.spent + cost > self.limit:
+            return "call_ceiling"
+        return None
+
+    def call(self, fn: Callable[[], Any], cost: int) -> Any:
+        """One call (question generation): admitted, charged, made, settled, then the pause. An
+        exception from the call is a failed call and is raised again."""
+        reason = self.refusal(cost)
+        if reason is not None:
+            raise GateStop(reason)
+        number = self._charge(1, cost)
+        try:
+            value = fn()
+        except Exception:
+            self._settle(number, 1, 1)
+            self.sleep(self.pause_s)
+            raise
+        self._settle(number, 1, 0)
+        self.sleep(self.pause_s)
+        return value
+
+    def batch(self, calls: Sequence[Callable[[], Any]], cost: int, concurrency: int,
+              ok: Callable[[Any], bool]) -> list[Any]:
+        """The first calls of calls, as many as are admitted together (at least one), made at
+        once, each in its own slot followed by the pause; their results in order. Raises
+        GateStop when not even one is admitted."""
+        reason = self.refusal(cost)
+        if reason is not None:
+            raise GateStop(reason)
+        width = 1
+        while (width < min(concurrency, len(calls))
+               and self.failed_in_row + width + 1 <= self.stop
+               and self.spent + cost * (width + 1) <= self.limit):
+            width += 1
+        number = self._charge(width, cost)
+        slots = [self._slot(call) for call in calls[:width]]
+        if self.run is not None:
+            results = self.run(slots)
+        elif width == 1:
+            results = [slots[0]()]
+        else:
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                futures = [pool.submit(slot) for slot in slots]
+                results = [f.result() for f in futures]
+        self._settle(number, width, sum(1 for r in results if not ok(r)))
+        return results
+
+    def _slot(self, call: Callable[[], Any]) -> Callable[[], Any]:
+        def slot() -> Any:
+            value = call()
+            self.sleep(self.pause_s)          # this slot's pause after its call
+            return value
+        return slot
+
+    def _charge(self, width: int, cost: int) -> int:
+        number = self.batches
+        if self.path is not None:
+            append_line(self.path, {"kind": "charge", "batch": number, "width": width,
+                                    "calls": width * cost, **self.tag})
+        self.batches += 1
+        self.spent += width * cost
+        return number
+
+    def _settle(self, number: int, width: int, failed: int) -> None:
+        if self.path is not None:
+            append_line(self.path, {"kind": "settle", "batch": number, "failed": failed})
+        self._count(width, failed)
+
+    def _count(self, width: int, failed: int) -> None:
+        self.failed_in_row = failed if failed < width else self.failed_in_row + width
+
+    def restore(self, records: Sequence[dict[str, Any]]) -> None:
+        """The spend and the failures in a row of every earlier pod of the night, from its call
+        file: a charge with no settlement counts as failed."""
+        charges = {r["batch"]: r for r in records
+                   if r.get("kind") == "charge" and type(r.get("batch")) is int}
+        settled = {r["batch"]: r.get("failed") for r in records
+                   if r.get("kind") == "settle" and type(r.get("batch")) is int}
+        self.spent = sum(int(c.get("calls", 0)) for c in charges.values())
+        self.batches = max(charges, default=-1) + 1
+        self.failed_in_row = 0
+        for number in sorted(charges):
+            width = int(charges[number].get("width", 1))
+            failed = settled.get(number)
+            self._count(width, failed if type(failed) is int else width)
 
 
 @dataclass(frozen=True)
@@ -216,17 +333,17 @@ class Identity:
 
 @dataclass(frozen=True)
 class GoldPart:
-    """One part's kept rows, the generator's manifest, and the model calls it made (an upper
-    bound). `model_errors` counts sampled passages whose call failed, `failed_calls` the
-    failed calls; `pressure` marks a part the gate stopped (nothing of it is kept)."""
+    """One part's kept rows and the generator's manifest. asked: the sample positions asked, in
+    order; failed: those among them whose call failed (not answered); exhausted: a position
+    asked for lies beyond the sample order; stopped: the gate's reason when it refused a call
+    of the part (the passages finished before it are kept)."""
 
     rows: list[dict[str, Any]]
     manifest: dict[str, Any]
-    calls: int
-    sampled: int
-    model_errors: int
-    failed_calls: int = 0
-    pressure: bool = False
+    asked: list[int]
+    failed: list[int]
+    exhausted: bool = False
+    stopped: str | None = None
 
 
 class IdentitySource(Protocol):
@@ -235,9 +352,9 @@ class IdentitySource(Protocol):
 
 
 class Generator(Protocol):
-    # Asks the passages at [start, start + size) of the comparison's sample order, every call
-    # through `gate`. Raises Unreachable or CorpusRefused.
-    def part(self, *, seed: int, start: int, size: int, want: int | None, seen: set[str],
+    # Asks the passages at the given positions of the sample order of seed, every model call
+    # through gate.call. Raises Unreachable or CorpusRefused.
+    def part(self, *, seed: int, positions: Sequence[int], want: int | None, seen: set[str],
              gate: CallGate) -> GoldPart: ...
 
 
@@ -267,6 +384,23 @@ class Plan:
     def passage_budget(self) -> int:
         """Answered passages a comparison may ask before it is too small."""
         return self.rows * SAMPLES_PER_ROW
+
+    @property
+    def probe_calls(self) -> int:
+        """Model calls a probe comparison may make while it has kept no row, over every night
+        and pod of it: its PROBE_PASSAGES at their upper bound."""
+        return PROBE_PASSAGES * self.passage_calls
+
+
+def rehearsal_seed(job: str) -> int:
+    """The rehearsal's sample order: seeded by its night's own name, in a range no comparison
+    number reaches, so each night's rehearsal asks other passages and no comparison's sample
+    order depends on a rehearsal."""
+    return REHEARSAL_SEED_BASE + int(hashlib.sha256(job.encode()).hexdigest()[:8], 16)
+
+
+def _answered(answer: Any) -> bool:
+    return isinstance(answer, dict) and answer.get("error") is None
 
 
 def _digest(value: Any) -> str:
@@ -351,6 +485,13 @@ def exit_code(state: str) -> int:
     return EXIT_OK if state in ("ran", "idle") else EXIT_CONDITION
 
 
+def _waits(closed: dict[str, Any]) -> bool:
+    """A closed comparison after which, twice in a row, nights wait: too small, or a probe that
+    spent its calls without keeping a row (failed calls are no evidence either way)."""
+    return closed.get("reason") == "gold_too_small" or (
+        closed.get("reason") == "call_ceiling" and closed.get("probe") is True)
+
+
 # ---- the night -----------------------------------------------------------------------------
 
 @dataclass
@@ -363,9 +504,7 @@ class Night:
     agents: AgentLauncher
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
-    spent: int = 0
     anchor: float = 0.0
-    errors: Counter[str] = field(default_factory=Counter)
     # Runs one batch of answers, each call in its own slot, results in the batch's order. None:
     # inline for one, a thread per slot above one. Tests inject a runner on the fake clock.
     batch: Callable[[list[Callable[[], Any]]], list[Any]] | None = None
@@ -373,8 +512,14 @@ class Night:
 
     def __post_init__(self) -> None:
         # One gate for the whole night: a failed generator call and a failed answer count
-        # toward the same failures in a row.
-        self.gate = CallGate(self.plan.pause_s, self.sleep, self.plan.stop_after_failures)
+        # toward the same failures in a row; _begin gives it the window and the call file.
+        self.gate = CallGate(self.plan.pause_s, self.sleep, self.now,
+                             self.plan.stop_after_failures, limit=self.plan.max_calls,
+                             run=self.batch)
+
+    @property
+    def spent(self) -> int:
+        return self.gate.spent
 
     @property
     def by_hand(self) -> bool:
@@ -388,6 +533,10 @@ class Night:
     def units_path(self) -> Path:
         return self.root / "nights" / self.job / "units.jsonl"
 
+    @property
+    def calls_path(self) -> Path:
+        return self.root / "nights" / self.job / "calls.jsonl"
+
     def records(self) -> list[dict[str, Any]]:
         return read_lines(self.ledger_path)[0]
 
@@ -400,24 +549,26 @@ class Night:
         return next((r for r in self.records()
                      if r.get("kind") == "night" and r.get("night") == night), None)
 
-    def _spent(self) -> int:
-        """Model calls of this night over every pod of it: each generation debit (settled by
-        its part's manifest, or by a settle record) plus every unit on file."""
-        records = self.records()
-        settled = {(r.get("comparison"), r.get("part")): r.get("calls", 0)
-                   for r in records if r.get("kind") == "settled"}
+    def _errors(self) -> Counter[str]:
+        """The night's failed calls by closed word, over every pod of it: failed answers from
+        its units, failed generator calls from its call file."""
+        errors = Counter(str(u["error"]) for u in read_lines(self.units_path)[0] if u.get("error"))
+        records = read_lines(self.calls_path)[0]
+        gold = {r.get("batch") for r in records
+                if r.get("kind") == "charge" and r.get("step") == "gold"}
+        failed = sum(int(r.get("failed", 0)) for r in records
+                     if r.get("kind") == "settle" and r.get("batch") in gold)
+        if failed:
+            errors["model_error"] += failed
+        return errors
+
+    def _comparison_charges(self, comparison: int) -> int:
+        """Model calls charged to a comparison's question generation, over every night."""
         total = 0
-        for r in records:
-            if r.get("kind") != "spend" or r.get("night") != self.job:
-                continue
-            key = (r.get("comparison"), r.get("part"))
-            manifest = self._part_manifest(*key)
-            if manifest is not None:
-                total += int(manifest.get("calls", 0))
-            else:
-                total += int(settled.get(key, r.get("calls", 0)))
-        for unit in read_lines(self.units_path)[0]:
-            total += int(unit.get("calls", 0))
+        for path in sorted((self.root / "nights").glob("*/calls.jsonl")):
+            total += sum(int(r.get("calls", 0)) for r in read_lines(path)[0]
+                         if r.get("kind") == "charge" and r.get("comparison") == comparison
+                         and r.get("step") == "gold")
         return total
 
     def _part_path(self, comparison: Any, part: Any) -> Path:
@@ -445,27 +596,46 @@ class Night:
             if tail.isdigit():
                 numbers.add(int(tail))
         for r in self.records():
-            if r.get("kind") == "spend" and r.get("comparison") == comparison:
+            if r.get("kind") == "part" and r.get("comparison") == comparison:
                 numbers.add(int(r.get("part", 0)))
         complete = sorted(n for n in numbers if self._part_manifest(comparison, n) is not None)
         files = {n for n in numbers if self._part_path(comparison, n).exists()}
         return complete, (max(numbers) + 1 if numbers else 0), len(files - set(complete))
 
-    def _progress(self, comparison: int, parts: Sequence[int]) -> tuple[int, int, bool]:
-        """(next position in the sample order, answered passages, sample order exhausted)
-        over a comparison's complete parts. A passage whose call failed is asked (it moves the
-        position) but not answered: it never counts toward the comparison being too small."""
-        cursor = answered = 0
-        exhausted = False
+    def _own_parts(self, comparison: int) -> list[int]:
+        """The complete parts this night opened."""
+        return [p for p in sorted({int(r.get("part", 0)) for r in self.records()
+                                   if r.get("kind") == "part" and r.get("night") == self.job
+                                   and r.get("comparison") == comparison})
+                if self._part_manifest(comparison, p) is not None]
+
+    def _progress(self, comparison: int, parts: Sequence[int]) -> tuple[int, list[int]]:
+        """(answered passages, the next part's sample positions) over a comparison's complete
+        parts. A passage whose call failed is not answered: it never counts toward the
+        comparison being too small, and once the sample order is spent it is asked again, up to
+        PASSAGE_ATTEMPTS times in all. No position left: the order is spent."""
+        asked: set[int] = set()
+        answered: set[int] = set()
+        failures: Counter[int] = Counter()
+        spent_order = False
         for part in parts:
             manifest = self._part_manifest(comparison, part) or {}
-            counts = manifest.get("counts") or {}
-            sampled = int(counts.get("sampled", 0))
-            failed = int((counts.get("dropped") or {}).get("model_error", 0))
-            cursor += sampled
-            answered += max(0, sampled - failed)
-            exhausted = exhausted or bool(manifest.get("exhausted"))
-        return cursor, answered, exhausted
+            failed = {p for p in manifest.get("failed") or [] if type(p) is int}
+            for position in manifest.get("positions") or []:
+                if type(position) is not int:
+                    continue
+                asked.add(position)
+                if position in failed:
+                    failures[position] += 1
+                else:
+                    answered.add(position)
+            spent_order = spent_order or manifest.get("exhausted") is True
+        if not spent_order:
+            cursor = max(asked, default=-1) + 1
+            return len(answered), list(range(cursor, cursor + PART_PASSAGES))
+        again = sorted(p for p, n in failures.items()
+                       if p not in answered and n < PASSAGE_ATTEMPTS)
+        return len(answered), again[:PART_PASSAGES]
 
     def _gold_rows(self, comparison: int, parts: Sequence[int]) -> list[dict[str, Any]]:
         rows: dict[str, dict[str, Any]] = {}
@@ -497,22 +667,20 @@ class Night:
     # -- stop rules --
 
     def _stop(self, cost: int) -> str | None:
-        """The window is the scheduled one (a late start or a replaced pod ends with it); the
-        ceiling counts what the next step can cost before it is spent."""
-        if self.now() >= self.anchor + self.plan.window_minutes * 60:
-            return "window_closed"
-        if self.spent + cost > self.plan.max_calls:
-            return "call_ceiling"
-        return None
+        """The gate's refusal of a step that would cost this much, asked before the step starts
+        (a part, an agent process): the stop, the scheduled window (a late start or a replaced
+        pod ends with it), the ceiling with what the step can cost."""
+        return self.gate.refusal(cost)
 
     # -- records --
 
     def _close(self, state: str, reason: str, **facts: Any) -> int:
         assert state in STATES and reason in REASONS
         record = {"kind": "night", "night": self.job, "state": state, "reason": reason,
-                  "calls": self.spent, "at": int(self.now()), **facts}
-        if self.errors:
-            record["errors"] = dict(sorted(self.errors.items()))
+                  "calls": self.gate.spent, "at": int(self.now()), **facts}
+        errors = self._errors()
+        if errors:
+            record["errors"] = dict(sorted(errors.items()))
         self._log(record)
         return exit_code(state)
 
@@ -527,7 +695,8 @@ class Night:
 
     def _begin(self) -> int | None:
         """The records every run of a night starts with. Returns the night's exit code when it
-        is already decided (finished, or killed after closing its comparison), else None."""
+        is already decided (finished, killed after closing its comparison, or started more
+        often than MAX_POD_STARTS), else None."""
         done = self._terminal(self.job)
         if done is not None:  # a second run of a finished night changes nothing
             return exit_code(str(done.get("state")))
@@ -539,11 +708,12 @@ class Night:
                            "reason": "interrupted", "at": int(self.now())})
         self._log({"kind": "start", "night": self.job, "at": int(self.now())})
         minute = scheduled_minute(self.job)
-        first = min(int(r["at"]) for r in self.records()
-                    if r.get("kind") == "start" and r.get("night") == self.job)
-        self.anchor = float(minute * 60 if minute is not None else first)
-        self.spent = self._spent()
-        self.errors = Counter(str(u["error"]) for u in read_lines(self.units_path)[0] if u.get("error"))
+        starts = [int(r["at"]) for r in self.records()
+                  if r.get("kind") == "start" and r.get("night") == self.job]
+        self.anchor = float(minute * 60 if minute is not None else min(starts))
+        self.gate.end = self.anchor + self.plan.window_minutes * 60
+        self.gate.path = self.calls_path
+        self.gate.restore(read_lines(self.calls_path)[0])
         closed_here = next((c for c in self._comparisons()[1].values()
                             if c.get("night") == self.job and c.get("reason") in _ENDS_NIGHT), None)
         if closed_here is not None:  # killed after closing its comparison, before its own record
@@ -553,6 +723,9 @@ class Night:
                 planned = int(closed_here.get("rows", 0)) * len(RUNS)
                 facts["units"] = f"{planned}/{planned}"
             return self._close(state, reason, **facts)
+        if len(starts) > MAX_POD_STARTS:
+            # The Job ignores disruptions, so only this bounds the pods of one night.
+            return self._close("failed", "interrupted", starts=len(starts))
         return None
 
     def refuse(self, state: str, reason: str) -> int:
@@ -564,19 +737,43 @@ class Night:
         return self._close(state, reason)
 
     def _idle_since_last_close(self) -> int:
-        """Nights that waited idle after the newest comparison closed (in ledger order)."""
+        """Nights that waited idle after the newest comparison closed (in ledger order); a
+        rehearsal's wait is its own."""
         count = 0
         for r in self.records():
             if r.get("kind") == "comparison" and r.get("state") != "open":
                 count = 0
-            elif r.get("kind") == "night" and r.get("reason") == "idle_gold_too_small":
+            elif (r.get("kind") == "night" and r.get("reason") == "idle_gold_too_small"
+                  and r.get("phase") != "rehearsal"):
                 count += 1
         return count
+
+    def _rehearsal_waited(self, release: str) -> int | None:
+        """After two rehearsals in a row under a release kept no row from answered passages,
+        nights wait idle; after IDLE_NIGHTS_BEFORE_PROBE of them the next night rehearses again
+        (over other passages). Returns the waiting night's number, or None to rehearse."""
+        tried: list[str] = []
+        idle = 0
+        for r in self.records():
+            if (r.get("kind") != "night" or r.get("phase") != "rehearsal"
+                    or r.get("release") != release):
+                continue
+            if r.get("reason") == "idle_gold_too_small":
+                idle += 1
+            else:
+                tried.append(str(r.get("reason")))
+                idle = 0
+        if tried[-2:] == ["gold_too_small", "gold_too_small"] and idle < IDLE_NIGHTS_BEFORE_PROBE:
+            return idle + 1
+        return None
 
     def run(self) -> int:
         decided = self._begin()
         if decided is not None:
             return decided
+        if self.now() >= self.gate.end:
+            # A pod that starts after its window reads nothing and calls nothing.
+            return self._close("ran", "window_closed")
         try:
             ident = self.identity.read()
         except Unreachable:
@@ -601,9 +798,9 @@ class Night:
             if same and same[-1].get("reason") == "complete":
                 return self._close("idle", "idle_no_arm", comparison=same[-1]["comparison"])
             probe = False
-            if len(same) >= 2 and all(c.get("reason") == "gold_too_small" for c in same[-2:]):
+            if len(same) >= 2 and all(_waits(c) for c in same[-2:]):
                 # Waiting is left without a person: after IDLE_NIGHTS_BEFORE_PROBE idle
-                # nights, one probe comparison, bounded by PROBE_PASSAGES answered passages.
+                # nights, one probe comparison, bounded in calls by Plan.probe_calls.
                 waited = self._idle_since_last_close()
                 if waited < IDLE_NIGHTS_BEFORE_PROBE:
                     return self._close("idle", "idle_gold_too_small", waited=waited + 1)
@@ -627,27 +824,36 @@ class Night:
 
     def _compare(self, comparison: int, ident: Identity, probe: bool = False) -> int:
         plan = self.plan
-        complete, fresh, _ = self._parts(comparison)
+        complete = self._parts(comparison)[0]
         rows = self._gold_rows(comparison, complete)
         while len(rows) < plan.rows:
-            cursor, answered, exhausted = self._progress(comparison, complete)
+            answered, positions = self._progress(comparison, complete)
             facts = self._gold_facts(len(rows), answered)
             # Too small only on answered passages: a model fault never voids a comparison.
-            if (answered >= plan.passage_budget or exhausted
+            if (answered >= plan.passage_budget or not positions
                     or (probe and not rows and answered >= PROBE_PASSAGES)):
                 self._close_comparison(comparison, "void", "gold_too_small", **facts)
                 return self._close("skipped", "gold_too_small", comparison=comparison, **facts)
-            grant = PART_PASSAGES * plan.passage_calls
+            grant = len(positions) * plan.passage_calls
+            left = plan.probe_calls - self._comparison_charges(comparison) if probe and not rows else None
+            self.gate.limit = plan.max_calls if left is None else min(
+                plan.max_calls, self.gate.spent + max(0, left))
             stop = self._stop(grant)
             if stop is not None:
+                if stop == "call_ceiling" and left is not None and left < grant:
+                    # The probe spent its calls without keeping a row: closed, and the wait
+                    # starts over (failed calls are no evidence about the corpus).
+                    self._close_comparison(comparison, "void", "call_ceiling", probe=True, **facts)
                 return self._close("ran", stop, comparison=comparison, phase="gold", **facts)
-            ended = self._generate(comparison, fresh, seed=comparison, start=cursor,
-                                   size=PART_PASSAGES, want=None, rows=rows)
-            if ended is not None:
-                return self._close(*ended, comparison=comparison, phase="gold", **facts)
-            complete, fresh, _ = self._parts(comparison)
+            ended = self._generate(comparison, self._parts(comparison)[1], seed=comparison,
+                                   positions=positions, want=None, rows=rows)
+            complete = self._parts(comparison)[0]
             rows = self._gold_rows(comparison, complete)
-        facts = self._gold_facts(len(rows), self._progress(comparison, complete)[1])
+            if ended is not None:
+                facts = self._gold_facts(len(rows), self._progress(comparison, complete)[0])
+                return self._close(*ended, comparison=comparison, phase="gold", **facts)
+        self.gate.limit = plan.max_calls
+        facts = self._gold_facts(len(rows), self._progress(comparison, complete)[0])
         rows = rows[: plan.rows]
 
         have = self._units(comparison)
@@ -656,9 +862,6 @@ class Night:
             todo = [r for r in rows if (r["id"], run) not in have]
             if not todo:
                 continue
-            stop = self._stop(plan.unit_calls)
-            if stop:
-                break
             outcome = self._ask_run(comparison, run, todo, ident)
             if outcome in ("agent_not_started", "config_mismatch"):
                 return self._close("failed", outcome, comparison=comparison)
@@ -682,111 +885,73 @@ class Night:
         return self._close("ran", stop or "complete", comparison=comparison,
                            units=f"{on_file}/{planned}", **facts)
 
-    def _generate(self, comparison: int, part: int, *, seed: int, start: int, size: int,
+    def _generate(self, comparison: int, part: int, *, seed: int, positions: Sequence[int],
                   want: int | None, rows: Sequence[dict[str, Any]]) -> tuple[str, str] | None:
-        """Debit, ask one part through the gate, write it under a fresh name, then its
-        manifest. Returns the (state, reason) that ends the night, or None when the part is
-        complete. A part the gate stopped is settled at the calls made and never written: its
-        passages are asked again by a later part."""
+        """Mark the part, ask its positions through the gate, write what was asked under a fresh
+        name, then its manifest. Returns the (state, reason) that ends the night, or None when
+        the part asked every position it could. A part the gate cut keeps the passages finished
+        before the refused call; the rest are asked by a later part."""
         from mainframe_rag.eval.gold_candidates import question_key
 
-        grant = size * self.plan.passage_calls
-        self._log({"kind": "spend", "night": self.job, "comparison": comparison, "part": part,
-                   "calls": grant})
-        self.spent = self._spent()
+        self._log({"kind": "part", "night": self.job, "comparison": comparison, "part": part})
         seen = {question_key(str(r.get("query", ""))) for r in rows}
+        self.gate.tag = {"comparison": comparison, "step": "gold"}
         try:
-            got = self.generator.part(seed=seed, start=start, size=size, want=want, seen=seen,
-                                      gate=self.gate)
+            got = self.generator.part(seed=seed, positions=list(positions), want=want,
+                                      seen=seen, gate=self.gate)
         except Unreachable:
             return "failed", "model_unreachable"
         except CorpusRefused:
-            self._log({"kind": "settled", "comparison": comparison, "part": part, "calls": 0})
-            self.spent = self._spent()
             return "skipped", "corpus_not_servable"
-        if got.failed_calls:
-            self.errors["model_error"] += got.failed_calls
-        if got.pressure:
-            self._log({"kind": "settled", "comparison": comparison, "part": part,
-                       "calls": min(got.calls, grant)})
-            self.spent = self._spent()
-            return "ran" if comparison else "failed", "endpoint_pressure"
-        data = b"".join(json.dumps(r, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
-                        for r in got.rows)
-        path = self._part_path(comparison, part)
-        write_gold(path, data)
-        manifest: dict[str, Any] = {key: got.manifest[key] for key in ("counts", "seed", "rules_version")
-                    if key in got.manifest}
-        manifest.update(rows_sha256=hashlib.sha256(data).hexdigest(),
-                        calls=min(got.calls, grant), label=GOLD_LABEL,
-                        exhausted=want is None and got.sampled < size)
-        write_gold(path.with_name(path.name + ".manifest.json"),
-                   (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8"))
-        self.spent = self._spent()
+        if got.asked or got.exhausted:     # an empty part past the end still marks the order spent
+            data = b"".join(json.dumps(r, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
+                            for r in got.rows)
+            path = self._part_path(comparison, part)
+            write_gold(path, data)
+            manifest: dict[str, Any] = {key: got.manifest[key] for key in ("counts", "seed", "rules_version")
+                                        if key in got.manifest}
+            manifest.update(rows_sha256=hashlib.sha256(data).hexdigest(), label=GOLD_LABEL,
+                            positions=list(got.asked), failed=list(got.failed),
+                            exhausted=got.exhausted, stopped=got.stopped)
+            write_gold(path.with_name(path.name + ".manifest.json"),
+                       (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8"))
+        if got.stopped is not None:
+            failed = comparison == 0 and got.stopped == "endpoint_pressure"
+            return ("failed" if failed else "ran"), got.stopped
         return None
 
     def _ask_run(self, comparison: int, run: str, todo: Sequence[dict[str, Any]],
                  ident: Identity) -> str | None:
-        """One agent process asks every row of one run through the night's gate, in batches of
-        at most plan.concurrency answers: every answer of a batch is counted against the
-        ceiling before the batch is asked, each slot pauses after its call, and the units are
-        written and their failures counted in row order. Up to concurrency - 1 answers of the
-        batch in which the stop is reached have already been made. Returns the reason that
-        ends the night, or None when the run's rows are all on file."""
+        """One agent process asks every row of one run through the night's gate, in batches the
+        gate admits (at most plan.concurrency answers, fewer near the stop or the ceiling); the
+        units are written in row order. No agent process starts when the gate would refuse its
+        first answer. Returns the reason that ends the night, or None when the run's rows are
+        all on file."""
+        stop = self._stop(self.plan.unit_calls)
+        if stop is not None:
+            return stop
         agent = self.agents.start(run)
         if agent is None:
             return "agent_not_started"
         try:
             if tuple(agent.settings) != tuple(ident.settings):
                 return "config_mismatch"
+            self.gate.tag = {"comparison": comparison, "step": "ask"}
             rows = list(todo)
             at = 0
             while at < len(rows):
-                width, stop = 0, None
-                for k in range(min(self.plan.concurrency, len(rows) - at)):
-                    stop = self._stop(self.plan.unit_calls * (k + 1))
-                    if stop:
-                        break
-                    width = k + 1
-                if not width:
-                    return stop
-                batch = rows[at:at + width]
-                at += width
-                answers = self._ask_batch(agent, batch)
-                for row, answer in zip(batch, answers, strict=True):
-                    unit = self._unit(comparison, row, run, ident, answer)
-                    append_line(self.units_path, unit)
-                    self.spent += unit["calls"]
-                    if unit["error"] is not None:
-                        self.errors[unit["error"]] += 1
-                    try:
-                        if self.plan.concurrency == 1:
-                            self.gate.after(unit["error"] is None)
-                        else:
-                            self.gate.count(unit["error"] is None)
-                    except EndpointPressure:
-                        return "endpoint_pressure"
+                batch = rows[at:at + self.plan.concurrency]
+                try:
+                    answers = self.gate.batch([functools.partial(agent.ask, row) for row in batch],
+                                              self.plan.unit_calls, self.plan.concurrency, _answered)
+                except GateStop as stop_:
+                    return stop_.reason
+                for row, answer in zip(batch, answers, strict=False):
+                    append_line(self.units_path, self._unit(comparison, row, run, ident, answer))
+                at += len(answers)
         finally:
             agent.stop()
         return None
-
-    def _ask_batch(self, agent: AgentProcess, batch: list[dict[str, Any]]) -> list[Any]:
-        if self.plan.concurrency == 1:
-            return [agent.ask(row) for row in batch]      # the gate pauses after the record
-
-        def slot(row: dict[str, Any]) -> Callable[[], Any]:
-            def call() -> Any:
-                answer = agent.ask(row)
-                self.gate.sleep(self.gate.pause_s)        # this slot's pause after its call
-                return answer
-            return call
-
-        calls = [slot(row) for row in batch]
-        if self.batch is not None:
-            return self.batch(calls)
-        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
-            futures = [pool.submit(call) for call in calls]
-            return [f.result() for f in futures]
 
     def _unit(self, comparison: int, row: dict[str, Any], run: str, ident: Identity,
               answer: dict[str, Any]) -> dict[str, Any]:
@@ -814,47 +979,54 @@ class Night:
         return unit
 
     def _rehearse(self, ident: Identity) -> int:
-        """Every step at the smallest size: up to REHEARSAL_PASSAGES sampled, REHEARSAL_ROWS
-        kept, each asked in both runs. Its rows are comparison 0, in no comparison's numbers."""
-        own_parts = sorted({int(r.get("part", 0)) for r in self.records()
-                            if r.get("kind") == "spend" and r.get("night") == self.job
-                            and r.get("comparison") == 0})
-        complete = [p for p in own_parts if self._part_manifest(0, p) is not None]
+        """Every step at the smallest size: up to REHEARSAL_PASSAGES sampled from the night's
+        own sample order, REHEARSAL_ROWS kept, each asked in both runs through the gate. Its
+        rows are comparison 0, in no comparison's numbers. It passes when every answer it asked
+        was answered; the stop key alone ends its asking."""
+        facts: dict[str, Any] = {"phase": "rehearsal", "release": ident.release_digest}
+        if not self.by_hand:
+            waited = self._rehearsal_waited(ident.release_digest)
+            if waited is not None:
+                return self._close("idle", "idle_gold_too_small", waited=waited, **facts)
+        complete = self._own_parts(0)
         if not complete:
-            grant = REHEARSAL_PASSAGES * self.plan.passage_calls
-            stop = self._stop(grant)
-            if stop:
-                return self._close("ran", stop, phase="rehearsal")
-            ended = self._generate(0, self._parts(0)[1], seed=0, start=0,
-                                   size=REHEARSAL_PASSAGES, want=REHEARSAL_ROWS, rows=[])
+            positions = list(range(REHEARSAL_PASSAGES))
+            stop = self._stop(len(positions) * self.plan.passage_calls)
+            if stop is not None:
+                return self._close("failed" if stop == "endpoint_pressure" else "ran", stop, **facts)
+            ended = self._generate(0, self._parts(0)[1], seed=rehearsal_seed(self.job),
+                                   positions=positions, want=REHEARSAL_ROWS, rows=[])
             if ended is not None:
-                return self._close(*ended, phase="rehearsal")
-            complete = [p for p in sorted({int(r.get("part", 0)) for r in self.records()
-                                           if r.get("kind") == "spend"
-                                           and r.get("night") == self.job
-                                           and r.get("comparison") == 0})
-                        if self._part_manifest(0, p) is not None]
+                return self._close(*ended, **facts)
+            complete = self._own_parts(0)
+        manifests = [self._part_manifest(0, p) or {} for p in complete]
         rows = self._gold_rows(0, complete)[:REHEARSAL_ROWS]
         if not rows:
-            return self._close("failed", "gold_too_small", phase="rehearsal", kept=0)
+            stopped = next((m["stopped"] for m in manifests if m.get("stopped") in REASONS), None)
+            if stopped is not None:     # a replacement pod of a night the gate ended
+                return self._close("failed" if stopped == "endpoint_pressure" else "ran", stopped, **facts)
+            # Kept nothing from passages it answered: too small (it counts toward the wait). A
+            # passage whose call failed is no evidence about the corpus: the model's fault.
+            failed = any(m.get("failed") for m in manifests)
+            return self._close("failed", "endpoint_pressure" if failed else "gold_too_small",
+                               kept=0, **facts)
         for run in RUNS:
             have = self._units(0, own_night_only=True)
-            if any(u.get("error") for u in have.values()):
-                break
             todo = [r for r in rows if (r["id"], run) not in have]
             if not todo:
                 continue
             outcome = self._ask_run(0, run, todo, ident)
-            if outcome in ("agent_not_started", "config_mismatch"):
-                return self._close("failed", outcome, phase="rehearsal")
-            if outcome in ("window_closed", "call_ceiling"):
-                return self._close("ran", outcome, phase="rehearsal")
+            if outcome in ("agent_not_started", "config_mismatch", "endpoint_pressure"):
+                return self._close("failed", outcome, **facts)
+            if outcome is not None:
+                return self._close("ran", outcome, **facts)
         have = self._units(0, own_night_only=True)
         if any(u.get("error") for u in have.values()):
-            return self._close("failed", "endpoint_pressure", phase="rehearsal")
+            # Asked to the end below the stop, and an answer failed: not a pass.
+            return self._close("failed", "endpoint_pressure", **facts)
         asked = sum(1 for r in rows for run in RUNS if (r["id"], run) in have)
-        return self._close("ran", "rehearsed", release=ident.release_digest, kept=len(rows),
-                           units=f"{asked}/{len(rows) * len(RUNS)}")
+        return self._close("ran", "rehearsed", kept=len(rows),
+                           units=f"{asked}/{len(rows) * len(RUNS)}", **facts)
 
 
 # ---- closed-rule field builders --------------------------------------------------------------
@@ -1157,27 +1329,22 @@ class SiteIdentity:
 
 
 class _GatedModel:
-    """The generator's model with the night's gate: calls counted, the pause after each, a
-    failed call counted toward the three in a row (EndpointPressure leaves the part)."""
+    """The generator's model behind the night's gate: each completion admitted, charged, made,
+    settled and followed by the pause (CallGate.call). A refused call leaves the part
+    (GateStop); a failed one is the generator's model_error for that passage."""
 
-    def __init__(self, model: Any, gate: CallGate) -> None:
+    def __init__(self, model: Any, gate: CallGate, per_call: int) -> None:
         self._model = model
         self._gate = gate
-        self.calls = 0
-        self.failed = 0
+        self._per_call = per_call
+        self.stopped: str | None = None
 
     def complete(self, system: str, user: str) -> str:
-        from mainframe_rag.eval.gold_candidates import ModelCallError
-
-        self.calls += 1
         try:
-            reply = str(self._model.complete(system, user))
-        except ModelCallError:
-            self.failed += 1
-            self._gate.after(False)
+            return str(self._gate.call(lambda: self._model.complete(system, user), self._per_call))
+        except GateStop as stop:
+            self.stopped = stop.reason
             raise
-        self._gate.after(True)
-        return reply
 
 
 class SiteGenerator:
@@ -1192,7 +1359,7 @@ class SiteGenerator:
         self._classes: list[str] = []
         self._samples: dict[int, list[Any]] = {}
 
-    def part(self, *, seed: int, start: int, size: int, want: int | None, seen: set[str],
+    def part(self, *, seed: int, positions: Sequence[int], want: int | None, seen: set[str],
              gate: CallGate) -> GoldPart:
         from mainframe_rag.agent.answer import HttpxLLMClient
         from mainframe_rag.eval import gold_candidates as gc
@@ -1200,7 +1367,8 @@ class SiteGenerator:
 
         settings = self._settings
         model = _GatedModel(self._model if self._model is not None else gc._LLMModel(
-            HttpxLLMClient(settings), settings.llm_reasoning_effort_simple), gate)
+            HttpxLLMClient(settings), settings.llm_reasoning_effort_simple), gate, self._per_call)
+        outcomes: list[str | None] = []
         try:
             if self._corpus is None:
                 if self._client is None:
@@ -1219,28 +1387,28 @@ class SiteGenerator:
                             for c in gc.eligible_classes(p, self._classes)))
             if seed not in self._samples:
                 # The whole eligible corpus in the sampler's order: the order is the same
-                # prefix for any count, so a part is a slice of it at its position.
+                # prefix for any count, so a part is a set of positions in it.
                 self._samples[seed] = gc.stratified_sample(
                     self._corpus.identities, count=len(self._corpus.identities),
                     classes=self._classes, seed=seed)
-            chosen = self._samples[seed][start:start + size]
+            order = self._samples[seed]
+            chosen = [p for p in positions if 0 <= p < len(order)]
             rows, manifest = gc.ask_samples(
-                self._client, model, self._corpus, chosen,
+                self._client, model, self._corpus, [order[p] for p in chosen],
                 collection=settings.qdrant_collection, count=len(chosen) or 1,
                 classes=self._classes, seed=seed, model_label=str(settings.llm_model_reasoning),
-                model_request=gc.describe_model_request(settings), seen=seen, want=want)
-        except EndpointPressure:
-            return GoldPart(rows=[], manifest={}, calls=model.calls * self._per_call, sampled=0,
-                            model_errors=0, failed_calls=model.failed, pressure=True)
+                model_request=gc.describe_model_request(settings), seen=seen, want=want,
+                stop_on=(GateStop,), outcomes=outcomes)
         except (gc.Refused, DatasetError):
             raise CorpusRefused from None
         except _service_errors():
             raise Unreachable from None
-        counts = manifest["counts"]
-        return GoldPart(rows=rows, manifest=manifest, calls=model.calls * self._per_call,
-                        sampled=int(counts["sampled"]),
-                        model_errors=int(counts["dropped"].get("model_error", 0)),
-                        failed_calls=model.failed)
+        asked = chosen[:len(outcomes)]
+        return GoldPart(
+            rows=rows, manifest=manifest, asked=asked,
+            failed=[p for p, code in zip(asked, outcomes, strict=True) if code == "model_error"],
+            exhausted=(model.stopped is None and len(asked) == len(chosen) < len(positions)),
+            stopped=model.stopped)
 
 
 def answer_fields(row: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
