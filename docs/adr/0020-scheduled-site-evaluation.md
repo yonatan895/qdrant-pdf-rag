@@ -103,8 +103,8 @@
       from 01:30 (`SITE_EVAL_START`, on the cluster clock), stop after three failed calls
       in a row (`SITE_EVAL_STOP_AFTER_FAILURES=3`). Each limit holds at whatever value its
       key is set to. As built, and awaiting his decision, the rest of this item:
-      - *One gate.* Every model call of every step (the rehearsal, question generation,
-        answers) passes one gate before it starts. It refuses a call when the failed calls
+      - *One gate.* Every generator call and every answer of every step (the rehearsal,
+        question generation, answers) passes one gate before it starts. It refuses a call when the failed calls
         in a row have reached the key, when the window has ended (no call starts at or
         after its end), or when the call's upper-bound cost would pass the ceiling. With
         `f` failed calls in a row, at most key − `f` calls are in flight, so the count
@@ -115,14 +115,19 @@
         before any of them starts, and settled when they end. A killed pod can lose the
         result of a charged call, never make an uncharged one, so the calls of a night,
         over every pod of it, never pass the key. A charge without a settlement counts as
-        that many failed calls in a row (at a stop of 1, a kill during a call ends the
-        night as `endpoint_pressure`). A kill loses at most one part of generation
+        that many failed calls in a row: an unsettled batch of w answers adds w, so a kill
+        during a batch that reaches the stop (any batch at a stop of 1) ends that night as
+        `endpoint_pressure`. A kill loses at most one part of generation
         (10 passages at their upper bound, 20 calls at the defaults) or one batch of
         answers (concurrency × the calls one answer can make, 3 at the defaults).
       - *What a call is.* A generator call is one completion. An answer is one request to
         the night's own agent process, charged at the model calls it can make (selection
         when on, the streamed answer and its one recovery request: 3 at the defaults, 4
         with `LLM_STREAM`); the pause follows the answer, not each request inside it.
+        The model calls inside an answer are not gated one by one (the night sees one
+        request): an answer admitted before the window's end may make its remaining ones
+        (up to 2, 3 with `LLM_STREAM`) after it, at most that many times the width, and a
+        failed answer counts one toward the stop however many of its calls failed.
         The agent's embedding and rerank requests, its start-up checks, the model listing
         and the store reads are not completions and are not counted; the listing and the
         store are read only when the window is open, and an agent process starts only when
@@ -135,7 +140,8 @@
         call failed is a new call, gated, only after the sample order is spent.
       - *A call in flight at the window's end* may finish. The night reads an answer with a
         900-second timeout per read and a generated question within `ANSWER_TIMEOUT_S`
-        per frame; neither has a total bound that the night enforces. The Job's deadline is
+        per frame; neither has a total bound that the night enforces (the agent ends an
+        answer at `REQUEST_DEADLINE_S` when that is set, up to 3600 s). The Job's deadline is
         the window plus 20 minutes (one read timeout, the pause at its most, the agent's
         stop and the closing reads); a call still in flight then is killed with the pod:
         its charge is on file, the night has no terminal record, and the next night records

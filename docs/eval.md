@@ -1398,8 +1398,9 @@ and awaits his decision.
   with those switches applied, or the night fails as `config_mismatch` (as does a
   configuration that does not load). One derivation clears each switch and everything
   that depends on it (its tool list, endpoint and keys), so a site with any of them on
-  still runs. Every model call of every step passes one gate before it starts: none
-  starts after the window's end, none past the ceiling (each charged before it starts,
+  still runs. Every generator call and every answer of every step passes one gate before
+  it starts: none starts after the window's end (an answer started before may finish its
+  own model calls), none past the ceiling (each charged before it starts,
   over every pod of the night), and the night ends as `endpoint_pressure` when
   `SITE_EVAL_STOP_AFTER_FAILURES` calls in a row have failed, generator calls and answers
   alike; with f failed in a row at most the key − f are in flight. A pause follows each

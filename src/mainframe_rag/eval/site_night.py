@@ -10,7 +10,7 @@ append-only kinds of file on the claim, so a pod can be killed anywhere and the 
 again:
 
     ledger.jsonl                       start, part, comparison and night records
-    nights/<job>/calls.jsonl           every model call charged before it starts, then settled
+    nights/<job>/calls.jsonl           every generator call and answer charged before it starts
     nights/<job>/units.jsonl           one record per (row, run) asked
     gold/c<comparison>-p<part>.jsonl   generated questions (mode 0600) and their manifest
 
@@ -191,8 +191,8 @@ class PlanError(Exception):
 
 @dataclass
 class CallGate:
-    """The one gate every model call of a night passes, question generation and answers alike
-    (ADR-0020 decision 11). Before a call it refuses, in this order: the stop (failed calls in a
+    """The one gate every generator call and every answer of a night passes (ADR-0020 decision
+    11); the model calls inside an answer are the agent's, charged with the answer. Before a call it refuses, in this order: the stop (failed calls in a
     row have reached the key), the window (no call starts at or after its end), the ceiling (the
     call's upper-bound cost does not fit under the limit). A batch of answers is admitted as
     wide as the key allows and no wider than the stop and the ceiling allow: with f failed calls
