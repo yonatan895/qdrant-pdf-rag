@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from mainframe_rag.tools.estate_map import listing
-from mainframe_rag.tools.estate_map.relations import Snapshot, build_snapshot
+from mainframe_rag.tools.estate_map.relations import Snapshot, build_snapshot, read_records
 
 CASES = sorted(path for path in (Path(__file__).parent / "fixtures" / "estate" / "hand").iterdir() if path.is_dir())
 ALWAYS = ("program_run", "proc_use", "dd", "dd_other", "include_use", "proc_override", "override_orphan", "job_card",
@@ -77,9 +77,19 @@ def differences(case: Path, scratch: Path) -> list[str]:
     for rows in snapshot.rows.values():
         for row, refs in rows.items():
             for ref in refs:
-                record = snapshot.lines.get((ref.library, ref.member, ref.line), "")
-                if not ref.token or ref.token not in record[:71]:
+                record = snapshot.lines.get((ref.library, ref.member, ref.line))
+                if record is None:
+                    # Only a statement record is stored; the data record of a SYSIN the system
+                    # generates is evidence that holds no token.
+                    if ref.token:
+                        found.append(f"evidence record {ref.library}({ref.member}) {ref.line} of {row} not stored")
+                elif not ref.token or ref.token not in record:
                     found.append(f"evidence record {ref.library}({ref.member}) {ref.line} of {row} lacks {ref.token!r}")
+    # A stored record is the statement as read: the start of the member's record, up to its operands.
+    for (library, member, line), text in snapshot.lines.items():
+        source = read_records(src / library / member, "utf-8")[line - 1]
+        if not text or not source.startswith(text):
+            found.append(f"stored record {library}({member}) {line} is not the start of the member's record")
     return found + answered(snapshot, expected.get("queries", []))
 
 

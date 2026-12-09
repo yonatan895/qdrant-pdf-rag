@@ -50,18 +50,110 @@ JOB_RE = re.compile(r"JOB ([A-Z0-9@#$.]+\([A-Z0-9@#$]+\)(?:#\d+)?)")
 SEPARATORS = re.compile(r"[\s,=']+")
 
 
-def sentence(read: int, records: int, libraries: str, name: str, unread: str) -> str:
-    """The one sentence of an empty answer of the 2026-12-08 snapshot: no record of any kind, no
-    member name, no manifest value and no relation value holds the characters asked."""
-    return (f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO RECORD OF ANY KIND OF THE {read} MEMBERS READ ({records}"
-            f" RECORDS) OF {libraries}, NO MEMBER NAME, NO VALUE OF THE MANIFEST AND NO VALUE OF A RELATION HOLDS THE"
-            f" CHARACTERS {name}; LIBRARIES NOT READ: {unread}.")
+def sentence(read: int, counts: dict[str, int], libraries: str, name: str, unread: str) -> str:
+    """The one sentence of an empty answer of the 2026-12-08 snapshot: no statement record, no
+    member name, no manifest value and no relation value holds the characters asked; then what was
+    not searched, each with its count; then the libraries not read."""
+    return (f"NOT FOUND IN THE SNAPSHOT OF 2026-12-08: NO STATEMENT OF THE {read} MEMBERS READ ({counts[ST]}"
+            f" STATEMENT RECORDS) OF {libraries}, NO MEMBER NAME, NO VALUE OF THE MANIFEST AND NO VALUE OF A RELATION"
+            f" HOLDS THE CHARACTERS {name}. NOT SEARCHED: {counts[DA]} IN-STREAM DATA RECORDS, {counts[CM]} COMMENT AND"
+            f" JES3 RECORDS, {counts[JS]} JES2 AND DELIMITER RECORDS, {counts[CN]} CNTL GROUP RECORDS, {counts[UN]}"
+            f" UNDECIDED RECORDS, THE COMMENT FIELDS AND COLUMNS 72-80 OF {counts[FIELDS]} STATEMENT RECORDS, AND NAMES"
+            f" WRITTEN WITH A SYMBOL IN {counts[SYMBOLS]} STATEMENTS EXCEPT AS CODED AND AS A JOB SUBSTITUTED THEM;"
+            f" LIBRARIES NOT READ: {unread}.")
 
 
-def records_of(members: dict[str, str], unread: tuple[str, ...] = ()) -> int:
-    """How many records the members written by G.write_libraries hold, counted from their text."""
-    return sum(len((text if text.endswith("\n") else text + "\n").split("\n")) - 1
-               for key, text in members.items() if key.split("/")[0] not in unread)
+# Record classes, as the reading rules name them (written here, not taken from the tool).
+ST, CM, JS, DA, CN, UN = ("STATEMENT RECORDS", "COMMENT AND JES3 RECORDS", "JES2 AND DELIMITER RECORDS",
+                          "IN-STREAM DATA RECORDS", "CNTL GROUP RECORDS", "UNDECIDED RECORDS")
+FIELDS, SYMBOLS = "comment fields", "statements with a symbol"
+_STREAM_DD = re.compile(r"//\S*\s+DD\s+(\*|DATA)(?=[,\s]|$)")
+_DLM = re.compile(r"DLM=('[^']*'|[^\s,]+)")
+_CNTL = re.compile(r"//\S*\s+(CNTL|ENDCNTL)(?=\s|$)")
+_SELECTION = re.compile(r"(?:/\*JOBPARM +\S*?(?<![^,\s])(?:PROCLIB|P)=|//\*MAIN +\S*?(?<![^,\s])PROC=)")
+# A symbol reference: an ampersand and a name, not a doubled ampersand.
+_SYMBOL = re.compile(r"(?<!&)&[A-Z0-9#@$]{1,8}(?![A-Z0-9#@$&])")
+
+
+def record_classes(records: list[str]) -> list[str]:
+    """The class of each record of a well-formed member (no broken statement, no DLM on a DD *):
+    //* comments, /* JES2 records and delimiters, data after DD * (to /* or the next // record),
+    after DD DATA (to /*) or to the delimiter DLM= names, data with no DD before it, the records
+    of a CNTL group; a JES record that selects a procedure library and every other // record are
+    statement records."""
+    out: list[str] = []
+    data: tuple[str, bool] | None = None
+    control = False
+    for record in records:
+        if data is not None:
+            delimiter, slashes = data
+            if record.startswith(delimiter):
+                out.append(JS)
+                data = None
+                continue
+            if not (slashes and record.startswith("//")):
+                out.append(DA)
+                continue
+            data = None
+        if _SELECTION.match(record):
+            out.append(ST)
+        elif record.startswith("//*"):
+            out.append(CM)
+        elif record.startswith("/*"):
+            out.append(JS)
+        elif record.startswith("//"):
+            group = _CNTL.match(record)
+            if control and not (group and group.group(1) == "ENDCNTL"):
+                out.append(CN)
+                continue
+            control = bool(group) and group.group(1) == "CNTL"
+            out.append(ST)
+            stream = _STREAM_DD.match(record)
+            if stream:
+                coded = _DLM.search(record[:71])
+                data = ((coded.group(1).strip("'").replace("&&", "&"), False) if coded
+                        else ("/*", stream.group(1) == "*"))
+        else:
+            out.append(DA)
+            if record.strip():
+                data = ("/*", True)
+    return out
+
+
+def statement_text(record: str, planted: tuple[str, ...] = ()) -> str:
+    """What a statement record holds as name, operation and operands, for members whose comment
+    fields are only the ones planted: columns 1-71 without a planted comment at their end."""
+    text = record[:71].rstrip()
+    for comment in planted:
+        if text.endswith(" " + comment):
+            return text[: -len(comment)].rstrip()
+    return text
+
+
+def class_counts(members: dict[str, str], unread: tuple[str, ...] = (), planted: tuple[str, ...] = ()) -> dict[str, int]:
+    """Records of the members read by class; statement records with text after their operands
+    (a planted comment, or anything in columns 72-80); statements holding a symbol (a statement
+    continues on the next statement record after a comma)."""
+    counts = dict.fromkeys((ST, CM, JS, DA, CN, UN, FIELDS, SYMBOLS), 0)
+    for key, text in members.items():
+        if key.split("/")[0] in unread:
+            continue
+        records = (text if text.endswith("\n") or not text else text + "\n").split("\n")[:-1]
+        continued = held = False
+        for record, kind in zip(records, record_classes(records), strict=True):
+            counts[kind] += 1
+            if kind != ST:
+                continue
+            body = statement_text(record, planted)
+            counts[FIELDS] += body != record.rstrip()
+            symbol = bool(_SYMBOL.search(body.upper())) and not body.startswith(("/*", "//*"))
+            if not continued:
+                held = False
+            if symbol and not held:
+                counts[SYMBOLS] += 1
+                held = True
+            continued = body.endswith(",")
+    return counts
 
 
 def flat(text: str) -> str:
@@ -640,10 +732,12 @@ def test_an_empty_answer_names_the_snapshot_and_its_libraries_and_never_says_not
     expanded = len(read) - not_expanded
     assert lines[2] == f"{expanded} MEMBERS EXPANDED  {not_expanded} MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT"
     assert int(in_stream) > 0
-    # Absence is stated over every record of the members read, counted from the files written.
-    records = sum(len(path.read_text().splitlines()) for path in read)
-    assert " ".join(line.strip() for line in lines[5:]) == sentence(
-        len(read), records, "PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB, TEST.PROCLIB", "NO.SUCH.DATA", unread(built))
+    # Absence is stated over the statement records of the members read, and what was not searched
+    # is counted, from the files written and the comments the generator planted.
+    members = {f"{path.parent.name}/{path.name}": path.read_text() for path in read}
+    assert flat(answer).endswith(" " + sentence(
+        len(read), class_counts(members, planted=tuple(G.TRAP_COMMENTS)),
+        "PROD.INCLLIB, PROD.JCLLIB, PROD.PROCLIB, TEST.PROCLIB", "NO.SUCH.DATA", unread(built)))
     printed = [answer, run_cli("audit", "--relations", built["relations"], "--sample", 50)[1],
                (built["out"] / "coverage.txt").read_text(), *(p.read_text() for p in part_files(built))]
     assert not any(re.search(r"not\s+used|unused", text, re.IGNORECASE) for text in printed)
@@ -678,9 +772,15 @@ def test_audit_prints_sampled_relations_with_the_records_that_hold_them(built):
         if found:
             library, member, number, token = found.groups()
             record = (built["root"] / "estate" / library / member).read_text().split("\n")[int(number) - 1]
-            assert lines[at + 1] == f"    {record}" and token in record[:71]
+            # The record as a statement holds it: no comment field, no columns 72-80.
+            text = statement_text(record, tuple(G.TRAP_COMMENTS))
+            assert lines[at + 1] == f"    {text}" and token in text
             held += 1
     assert held >= 12
+    # No planted comment and no sequence field is printed by an audit of every relation.
+    every = run_cli("audit", "--relations", built["relations"], "--sample", 100000)[1]
+    assert not any(comment in every for comment in G.TRAP_COMMENTS)
+    assert not re.search(r"\b\d{8}$", every, re.MULTILINE)
     other = run_cli("audit", "--relations", built["relations"], "--sample", 12, "--seed", 7)[1]
     assert other != printed and "SEED 7" in other
 
@@ -794,8 +894,8 @@ def test_a_name_in_a_member_no_job_reaches_is_found_and_an_absence_says_what_was
     assert "JOB RV.JCLLIB(TWOJOBS)#1" in ask(probe, "job", "TWOA") and "#2" not in ask(probe, "job", "TWOA")
     absent = ask(probe, "dataset", "RV.NO.SUCH").rstrip("\n").split("\n")
     assert absent[2] == "3 MEMBERS EXPANDED  2 MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT"
-    assert " ".join(line.strip() for line in absent[4:]) == sentence(5, records_of(PROBE), "RV.JCLLIB, RV.PROCLIB",
-                                                                     "RV.NO.SUCH", "NONE")
+    assert flat("\n".join(absent)).endswith(" " + sentence(5, class_counts(PROBE), "RV.JCLLIB, RV.PROCLIB",
+                                                               "RV.NO.SUCH", "NONE"))
     for path in sorted((probe["out"] / "listings").glob("*/*")):
         assert "\n3 MEMBERS EXPANDED  2 MEMBERS READ BUT NOT EXPANDED  0 WITH NO STATEMENT\n" in path.read_text(), path.name
     coverage = (probe["out"] / "coverage.txt").read_text()
@@ -959,7 +1059,7 @@ def test_an_absence_is_stated_only_by_the_one_sentence_of_what_was_searched(plac
     # CALLSK selects a concatenation the manifest does not declare: no library of it was read.
     unread = ["CONCATENATION JOBPARM PROCLIB=PROC09 (NOT DECLARED)", "RV.OTHER (ROLE OTHER)",
               *(f"RV.JL{place}10 (NOT EXPORTED)" for place in PLACES), "VEND.PROCLIB (NOT EXPORTED)"]
-    absence = sentence(read, records_of(places["members"], ("RV.OTHER",)), "RV.JCLLIB, RV.PROCLIB", "RV.NOWHERE",
+    absence = sentence(read, class_counts(places["members"], ("RV.OTHER",)), "RV.JCLLIB, RV.PROCLIB", "RV.NOWHERE",
                        ", ".join(unread))
     # A part names the first few, and how many more the coverage report names.
     coverage = (places["out"] / "coverage.txt").read_text()
@@ -1145,14 +1245,18 @@ def test_a_concatenation_a_job_selects_and_the_manifest_does_not_declare_is_a_li
 
 
 def test_a_relations_file_of_another_layout_is_refused_with_what_to_do_and_the_next_build_works(tmp_path):
-    members = {"OPS.JCLLIB/OPSJ1": "//OPSJ1    JOB (A)\n//S1       EXEC PGM=OPSPGM\n"}
+    """A file of the earlier layout (5, which indexed comments and in-stream data) is refused with the
+    command that rebuilds it; that build and the next query work, and the new file holds no run of
+    the member's in-stream data or comments."""
+    members = {"OPS.JCLLIB/OPSJ1": ("//OPSJ1    JOB (A)\n//* ZQLAYCMT\n//S1       EXEC PGM=OPSPGM  ZQLAYFLD\n"
+                                    "//SYSIN    DD *\nUSER=ZQLAYDAT\n/*\n")}
     manifest = G.write_libraries(tmp_path / "src", members)
     common = ("--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")
     assert run_cli("build", *common)[0] == 0
     relations_file = tmp_path / "out" / "relations.sqlite"
     with contextlib.closing(sqlite3.connect(relations_file)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
-        db.execute("PRAGMA user_version = 4")
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        db.execute("PRAGMA user_version = 5")
         db.commit()
     refused = ("estate_map: refused: relations.sqlite: not a relations file of this version; build the snapshot"
                " again with this version (build --replace)\n")
@@ -1166,7 +1270,9 @@ def test_a_relations_file_of_another_layout_is_refused_with_what_to_do_and_the_n
     rc, printed, err = run_cli("query", "--relations", relations_file, "job", "OPSJ1")
     assert rc == 0 and "\nNAME  OPSJ1\n" in printed and err == ""
     with contextlib.closing(sqlite3.connect(relations_file)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+    stored = relations_file.read_bytes().upper()
+    assert b"OPSPGM" in stored and not any(word in stored for word in (b"ZQLAY", b"LAYCMT", b"LAYFLD", b"LAYDAT"))
 
 
 # --- names a DD holds outside DSN=, and symbols in an IF expression --------------------------
@@ -1202,9 +1308,6 @@ def test_a_data_set_named_outside_dsn_and_a_symbol_in_an_if_expression_are_found
 
 
 # --- every operand that can hold a name, and the floor of an empty answer ------------------------
-# Record classes of the text index, as the reading rules name them (written here, not taken from the tool).
-ST, CM, JS, DA, CN = ("STATEMENT RECORDS", "COMMENT AND JES3 RECORDS", "JES2 AND DELIMITER RECORDS",
-                      "IN-STREAM DATA RECORDS", "CNTL GROUP RECORDS")
 JOINED = "STATEMENTS READ OVER CONTINUATION RECORDS"
 # A quoted PARM= value whose name is cut at column 71 and resumes in column 16 of the next record.
 _SPLIT_HEAD = "//XS{n}     EXEC PGM=RVOPS5,PARM='"
@@ -1314,19 +1417,33 @@ def operands_member() -> tuple[str, list[tuple[str, str, str, bool, str]]]:
 
 
 def test_every_operand_that_can_hold_a_name_is_found_where_the_member_holds_it(tmp_path):
-    """A unique name in each operand: a query finds an entry citing the record that holds it (a
-    field the walk reads), or names the member and the class of the records that hold it, with
-    their count. No answer says NOT FOUND, under any query kind."""
+    """A unique name in each operand of a statement: a query finds an entry citing the record that
+    holds it (a field the walk reads), or names the member and the class of the records that hold
+    it, with their count; no such answer says NOT FOUND, under any query kind. A name only a
+    comment, a JES2 record, in-stream data or a CNTL group holds is not searched: NOT FOUND, with
+    the count of each class not searched, under every kind."""
     text, entries = operands_member()
     assert len(entries) >= 75 and len(entries) < 100  # at least 75 operands; {n} stays two digits
     manifest = G.write_libraries(tmp_path / "src", {"RV.JCLLIB/OPS": text}, order=("RV.PROCLIB",))
     assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
     relations_file = tmp_path / "out" / "relations.sqlite"
     records = [record.upper() for record in text.split("\n")]
+    counts = class_counts({"RV.JCLLIB/OPS": text})
+    assert counts[CM] == counts[JS] - 1 == counts[CN] == 1 and counts[DA] == 2 and counts[UN] == 0
+    # The libraries not read are what the coverage report names (tested elsewhere); read them from the
+    # answer for a name held nowhere.
+    unread = flat(run_cli("query", "--relations", relations_file, "dataset", "RV.NONE.ANYWHERE")[1])
+    unread = unread.rsplit(" LIBRARIES NOT READ: ", 1)[1].removesuffix(".")
     missed = []
     for statement, kind, name, read, where in entries:
         answer = run_cli("query", "--relations", relations_file, kind, name)[1]
         first = statement.split("\n")[0]
+        if where in (CM, JS, DA, CN):
+            for other in listing.QUERY_KINDS:
+                said = run_cli("query", "--relations", relations_file, other, name)[1]
+                if not flat(said).endswith(" " + sentence(1, counts, "RV.JCLLIB", name, unread)):
+                    missed.append(f"{first} -> {other} {name}: not the sentence of a name not searched")
+            continue
         if read:
             line = next(n for n, record in enumerate(records, 1)
                         if re.search(rf"(?<![A-Z0-9@#$.]){re.escape(name)}(?![A-Z0-9@#$])", record))
@@ -1370,28 +1487,27 @@ def floor_lines(answer: str) -> list[str]:
     return lines[next(n for n, line in enumerate(lines) if line.startswith(("NO ENTRY ", "NOT FOUND "))):]
 
 
-def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_named_with_them(floor):
-    """NOT FOUND only when no record of any kind, no member name, no manifest value and no
-    relation value holds the characters; a name that occurs only inside longer names is named
-    with them; each place is named with its class and count; every query kind says the same."""
+def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_counted(floor):
+    """NOT FOUND only when no statement record, no member name, no manifest value and no relation
+    value holds the characters, and then the sentence counts what was not searched; a name that
+    occurs only inside longer names is counted with them, never printed with them; each place is
+    named with its member, class and count; every query kind says the same."""
     read = len(FLOOR)
     absent = ask(floor, "dataset", "RV.NONE.ANYWHERE")
-    assert floor_lines(absent) == listing.wrap(sentence(read, records_of(FLOOR), "RV.JCLLIB, RV.PROCLIB",
+    counts = class_counts(FLOOR)
+    # Counted by hand from the members above: 21 statement records, 27 comments, 1 data record, 1
+    # delimiter, one statement with a symbol.
+    assert counts == {ST: 21, CM: 27, JS: 1, DA: 1, CN: 0, UN: 0, FIELDS: 0, SYMBOLS: 1}
+    assert floor_lines(absent) == listing.wrap(sentence(read, counts, "RV.JCLLIB, RV.PROCLIB",
                                                         "RV.NONE.ANYWHERE", "VEND.PROCLIB (NOT EXPORTED)"))
     cases = {
         ("dataset", "FLQ"): ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER FLQ.",
-                             "FLQ OCCURS INSIDE 1 LONGER NAMES (RV.FLQ.DATA.SET) IN 3 PLACES:",
+                             "FLQ OCCURS INSIDE 1 LONGER NAMES IN 3 PLACES:",
                              "      RV.JCLLIB(FLJ) 1 STATEMENT RECORDS", "      1 DD RELATIONS",
                              "      1 NAME_CODED RELATIONS"],
         ("program", "FLMEM"): ["NO ENTRY OF THE PROGRAMS LISTING IS FILED UNDER FLMEM.",
-                               "FLMEM OCCURS INSIDE 1 LONGER NAMES (/U/RV/FLMEM) IN 1 PLACES:",
+                               "FLMEM OCCURS INSIDE 1 LONGER NAMES IN 1 PLACES:",
                                "      RV.JCLLIB(FLJ) 1 STATEMENT RECORDS"],
-        ("dataset", "RV.FLC.DS"): ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER RV.FLC.DS.",
-                                   "RV.FLC.DS OCCURS AS A WHOLE NAME IN 1 PLACES:",
-                                   "      RV.JCLLIB(FLJ) 1 COMMENT AND JES3 RECORDS"],
-        ("dataset", "RV.FLD.DS"): ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER RV.FLD.DS.",
-                                   "RV.FLD.DS OCCURS AS A WHOLE NAME IN 1 PLACES:",
-                                   "      RV.JCLLIB(FLJ) 1 IN-STREAM DATA RECORDS"],
         # The name field of a cataloged procedure is not the procedure's name, and it is read.
         ("proc", "T3LBL"): ["NO ENTRY OF THE PROCS LISTING IS FILED UNDER T3LBL.",
                             "T3LBL OCCURS AS A WHOLE NAME IN 1 PLACES:", "      RV.PROCLIB(T3MEM) 1 STATEMENT RECORDS"],
@@ -1413,14 +1529,16 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
     }
     for (kind, name), lines in cases.items():
         assert floor_lines(ask(floor, kind, name)) == lines, (kind, name)
+    # A name inside longer names is named by their count and the places that hold them, never by
+    # the longer names themselves.
     many = floor_lines(ask(floor, "dataset", "ZQZ"))
-    assert flat("\n".join(many[:-3])) == (
-        "NO ENTRY OF THE DATASETS LISTING IS FILED UNDER ZQZ. ZQZ OCCURS INSIDE 10 LONGER NAMES (RV.ZQZ.L0,"
-        " RV.ZQZ.L1, RV.ZQZ.L2, RV.ZQZ.L3, RV.ZQZ.L4, RV.ZQZ.L5, RV.ZQZ.L6, RV.ZQZ.L7, 2 MORE) IN 3 PLACES:")
-    assert many[-3:] == ["      RV.JCLLIB(FLJ) 10 STATEMENT RECORDS", "      10 DD RELATIONS", "      10 NAME_CODED RELATIONS"]
-    spread = floor_lines(ask(floor, "symbol", "ZMANY"))
-    assert spread[1] == "ZMANY OCCURS AS A WHOLE NAME IN 26 PLACES:"
-    assert spread[2:] == [f"      RV.PROCLIB(PB{i:02d}) 1 COMMENT AND JES3 RECORDS" for i in range(24)] + ["      2 MORE PLACES"]
+    assert many == ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER ZQZ.", "ZQZ OCCURS INSIDE 10 LONGER NAMES IN 3 PLACES:",
+                    "      RV.JCLLIB(FLJ) 10 STATEMENT RECORDS", "      10 DD RELATIONS", "      10 NAME_CODED RELATIONS"]
+    # A name that only a comment or in-stream data holds is not searched there: NOT FOUND, with the
+    # count of each class that was not searched, the same sentence as for a name held nowhere.
+    for kind, name in (("dataset", "RV.FLC.DS"), ("dataset", "RV.FLD.DS"), ("symbol", "ZMANY"), ("dataset", "/*")):
+        assert floor_lines(ask(floor, kind, name)) == listing.wrap(sentence(
+            read, counts, "RV.JCLLIB, RV.PROCLIB", name, "VEND.PROCLIB (NOT EXPORTED)")), name
     # Every kind says the same after its first line; an absence is the same sentence for every kind.
     for name in ("FLQ", "RV.FLC.DS", "T3LBL", "RV.NONE.ANYWHERE"):
         said = {kind: floor_lines(ask(floor, kind, name)) for kind in listing.QUERY_KINDS}
@@ -1437,8 +1555,8 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
     assert ask(floor, "proc", "//T3LBL") == ask(floor, "proc", "T3LBL")
     assert floor_lines(ask(floor, "proc", "/T3LBL")) == [
         "NO ENTRY OF THE PROCS LISTING IS FILED UNDER /T3LBL.",
-        "/T3LBL OCCURS INSIDE 1 LONGER NAMES (//T3LBL) IN 1 PLACES:", "      RV.PROCLIB(T3MEM) 1 STATEMENT RECORDS"]
-    for name in ("*", "//", "/*", "&HLQ..FLS.DS", "PARM"):
+        "/T3LBL OCCURS INSIDE 1 LONGER NAMES IN 1 PLACES:", "      RV.PROCLIB(T3MEM) 1 STATEMENT RECORDS"]
+    for name in ("*", "//", "&HLQ..FLS.DS", "PARM"):
         assert "NOT FOUND" not in ask(floor, "dataset", name), name
 
 
@@ -1464,6 +1582,64 @@ def test_every_record_has_one_class_and_a_name_split_over_a_continuation_is_read
                                                                   "X)"]
     assert [cards.name_of(run) for run in ("(RV.X", "RV.X)", "(RV.X)", "LIB(MEM)", "GDG(+1)", "(A(B)", "&&T")] == [
         "RV.X", "RV.X", "RV.X", "LIB(MEM)", "GDG(+1)", "A(B)", "&&T"]
+    # What the reader keeps of a record: for a statement record, the prefix that holds its identifier,
+    # name, operation and operands; nothing of any other record.
+    assert member.kept[0] == "//CLJ      JOB (A)" and member.kept[1:3] == ("", "")
+    assert all(record.startswith(kept) for record, kept in zip(records, member.kept, strict=True))
+    assert [bool(kept) for kept in member.kept] == [kind == ST for kind in member.classes]
+
+
+# Records whose text is not a statement's: what the reader keeps (written by hand from the
+# reading rules), and the records it cannot read as a statement or as data.
+KEPT = [
+    ("//S2       EXEC PGM=Y  A COMMENT FIELD", ST, "//S2       EXEC PGM=Y"),
+    ("//S3       EXEC PGM=Z".ljust(72) + "00001000", ST, "//S3       EXEC PGM=Z"),
+    ("//S4       EXEC PGM=Q,PARM='A B'  C", ST, "//S4       EXEC PGM=Q,PARM='A B'"),
+    ("//D1       DD DSN=RV.K.DS,  NOTE ON A CONTINUED RECORD", ST, "//D1       DD DSN=RV.K.DS,"),
+    ("//            DISP=SHR   NOTE", ST, "//            DISP=SHR"),
+    ("//S5       EXEC PGM=W        A COMMENT THAT RUNS TO COLUMN 72".ljust(71) + "X", ST, "//S5       EXEC PGM=W"),
+    ("//            ON THE NEXT RECORD", CM, ""),
+    ("//CK       IF (S5.RC = 0 |", ST, "//CK       IF (S5.RC = 0 |"),
+    ("//            S5.RC = 4) THEN  AFTER THEN", ST, "//            S5.RC = 4) THEN"),
+    ("//         ELSE  AFTER ELSE", ST, "//         ELSE"),
+    ("//         ENDIF AFTER ENDIF", ST, "//         ENDIF"),
+    ("/*JOBPARM P=PROC02  NOTE", ST, "/*JOBPARM P=PROC02"),
+    ("//*MAIN CLASS=A,PROC=02  NOTE", ST, "//*MAIN CLASS=A,PROC=02"),
+    ("/*JOBPARM SYSAFF=*  NOTE", JS, ""),
+    ("//NOOP", UN, ""),
+    ("//         IF RC = 0", UN, ""),
+    ("//BAD      DD DSN=RV.B.DS,", UN, ""),
+    ("//" + " " * 17 + "DISP=SHR", UN, ""),
+    ("//I2       DD *,DLM=$$", ST, "//I2       DD *,DLM=$$"),
+    (" DATA BEFORE", DA, ""),
+    ("//LOOKS    LIKE JCL IN DATA", UN, ""),
+    (" DATA AFTER", UN, ""),
+    ("$$", UN, ""),
+    ("//U1       DDX DATA", ST, "//U1       DDX DATA"),
+    ("//LOOKS    LIKE JCL", UN, ""),
+    ("/*", UN, ""),
+    ("//S6       EXEC PGM=V", ST, "//S6       EXEC PGM=V"),
+    ("NO DD BEFORE ME", DA, ""),
+    ("//I3       DD DATA,", UN, ""),
+    ("//NEXT     DD DSN=RV.N.DS", UN, ""),
+    ("//         DD * AND ALL THAT FOLLOWS", UN, ""),
+]
+
+
+def test_a_statement_record_is_kept_without_its_comments_and_an_undecided_record_is_not_kept():
+    """A statement record is kept up to the end of its operands: no comment field, nothing after
+    THEN, ELSE, ENDIF or a JES operand field, no columns 72-80; a record that only continues a
+    comment is a comment. The records of a statement not parsed, and the records after it or after
+    a statement of another operation coding * or DATA, up to their delimiter (or the end of the
+    member when it cannot be read), and // records in DD * data that codes DLM=, are undecided:
+    nothing of them is kept. The classes partition the records, and the comment fields are counted."""
+    records = [record for record, _, _ in KEPT]
+    member = cards.read_member(records)
+    assert list(member.classes) == [kind for _, kind, _ in KEPT]
+    assert list(member.kept) == [kept for _, _, kept in KEPT]
+    # Eleven statement records hold text after their operands (a comment, column 72, columns 73-80).
+    assert member.comment_fields == 11
+    assert sum(1 for kind in member.classes if kind == UN) == 12
 
 
 LIBS = {
@@ -1558,12 +1734,22 @@ def manifest_values(value: Any) -> list[str]:
     return [value] if isinstance(value, str) else []
 
 
-def floor_counts(out: Path, src: Path) -> dict[str, Any]:
+def _records_and_classes(path: Path) -> tuple[list[str], list[str]]:
+    text = path.read_text()
+    records = (text if text.endswith("\n") or not text else text + "\n").split("\n")[:-1]
+    return records, record_classes(records)
+
+
+def floor_counts(out: Path, src: Path, planted: tuple[str, ...] = ()) -> dict[str, Any]:
     """Query every printed name under every kind; return the counts, and the names NOT FOUND that
     a plain search of the members, their names and the manifest's values finds after all."""
     held, printed = printed_names(out)
     files = sorted(path for path in src.rglob("*") if path.is_file() and path.name != "manifest.json")
-    text = "\n".join([*(path.read_text() for path in files), *(path.name for path in files),
+    # Only statement records are searched: the independent check reads their text, not that of
+    # comments, comment fields or in-stream data.
+    statements = [statement_text(record, planted) for path in files
+                  for record, kind in zip(*_records_and_classes(path), strict=True) if kind == ST]
+    text = "\n".join([*statements, *(path.name for path in files),
                       *manifest_values(json.loads((src / "manifest.json").read_text()))]).upper()
     queries = 0
     absent: dict[str, set[str]] = {"held": set(), "printed": set()}
@@ -1600,30 +1786,388 @@ def test_no_name_the_build_prints_is_not_found_under_any_query_kind(seven, tmp_p
     members = {"RV.JCLLIB/OPS": text, **FLOOR, **LIBS}
     manifest = G.write_libraries(tmp_path / "src", members, order=("RV.PROCLIB", "VEND.PROCLIB"), symbols=("SYSUID",))
     assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
-    for out, src in ((seven["out"], seven["src"]), (tmp_path / "out", tmp_path / "src")):
-        counts = floor_counts(out, src)
+    for out, src, planted in ((seven["out"], seven["src"], tuple(G.TRAP_COMMENTS)), (tmp_path / "out", tmp_path / "src", ())):
+        counts = floor_counts(out, src, planted)
         assert counts["names"] > 400 and counts["queries"] == 6 * counts["names"]
         assert counts["held_not_found"] == [], counts["held_not_found"]
         assert counts["not_exempt"] == [], counts["not_exempt"]
         assert counts["in_text"] == [], counts["in_text"]
 
 
-def test_the_text_index_stays_in_the_relations_file_and_out_of_every_printed_output(built):
-    """The index holds site text: it is part of the relations file (same folder, permissions and
-    replacement), and nothing the build prints, no listing part, no coverage report and no audit
-    shows a name that only a comment holds."""
+def test_the_relations_file_and_every_output_hold_statement_text_only(built):
+    """The text index, the stored records and the relations hold the text of statement records
+    only: no word the generator writes into comments, comment fields or in-stream data (the words
+    holding FAKE, except those of the statements after a null statement) occurs, as bytes, in the
+    relations file, a listing part, the coverage report, the documents list, an audit of every
+    relation or the build summary."""
     assert sorted(p.name for p in built["out"].iterdir()) == [
         "coverage.txt", "documents.json", "listings", "relations.sqlite", "retire.txt"]
     assert sorted(built["summary"]) == ["documents", "libraries", "members", "not_expanded", "not_parsed", "parts",
                                         "relations", "retire", "snapshot", "unresolved"]
     with contextlib.closing(sqlite3.connect(built["relations"])) as db:
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        comments = {run for (run,) in db.execute(
-            "SELECT r.text FROM name_run r JOIN name_seen s ON s.run = r.id JOIN name_place p ON p.id = s.place"
-            " GROUP BY r.id HAVING min(p.class) = 'COMMENT AND JES3 RECORDS' AND max(p.class) = 'COMMENT AND JES3 RECORDS'")}
+        places = {place for (place,) in db.execute("SELECT DISTINCT class FROM name_place")}
     assert {"name_run", "name_place", "name_seen"} <= tables
-    assert len(comments) > 5
-    outputs = [path.read_text() for path in built["out"].rglob("*") if path.is_file() and path.suffix != ".sqlite"]
-    outputs += [run_cli("audit", "--relations", built["relations"], "--sample", 100000)[1], json.dumps(built["summary"])]
-    words = {word for text in outputs for word in SEPARATORS.split(text.upper())}
-    assert comments & words - LISTING_WORDS == set()
+    assert ST in places and {place for place in places if not place.endswith(" RELATIONS")} <= {
+        ST, JOINED, "MEMBER NAME", "MANIFEST VALUES", "JCLLIB ENTRIES AS RESOLVED"}
+    after_null = " ".join(G.AFTER_NULL).upper()
+    words = {word for text in (*G.STAR_TRAPS, *G.DATA_TRAPS, *G.TRAP_COMMENTS, *G.COMMENT_CARDS)
+             for word in re.findall(r"FAKE[A-Z0-9.]*", text.upper()) if word not in after_null}
+    read = b"\n".join(path.read_bytes().upper() for lib in ("PROD.INCLLIB", "PROD.JCLLIB", "PROD.PROCLIB", "TEST.PROCLIB")
+                      for path in (built["root"] / "estate" / lib).iterdir())
+    planted = sorted(word for word in words if word.encode() in read)
+    assert len(planted) >= 8, planted
+    outputs = [(str(path.relative_to(built["out"])), path.read_bytes().upper())
+               for path in built["out"].rglob("*") if path.is_file()]
+    outputs += [("audit", run_cli("audit", "--relations", built["relations"], "--sample", 100000)[1].encode().upper()),
+                ("summary", json.dumps(built["summary"]).encode().upper())]
+    assert sorted((name, word) for name, data in outputs for word in planted if word.encode() in data) == []
+    # The scan reads the relations file: a name only statements hold is in it.
+    assert any(b"PROD.PROCLIB" in data for name, data in outputs if name == "relations.sqlite")
+
+
+# --- no text of in-stream data or comments is stored or printed -------------------------------
+# Markers: eight characters from letters no listing word, operation or keyword of this tool holds
+# four of in a row (checked below), so any four of them in a row in an output is a leak.
+_MARK_LETTERS = "JKQVWXZ"
+
+
+def markers(count: int) -> list[str]:
+    out = []
+    for number in range(count):
+        value, letters = number * 7919 + 4099, ""
+        for _ in range(6):
+            letters += _MARK_LETTERS[value % 7]
+            value //= 7
+        out.append("ZQ" + letters)
+    assert len(set(out)) == count
+    return out
+
+
+def grams(text: str, size: int = 4) -> set[str]:
+    return {text[at : at + size] for at in range(len(text) - size + 1)}
+
+
+def secret_members(m: list[str]) -> dict[str, str]:
+    """Members that hold credentials and comment text in every place a JCL member can hold text
+    that is not a statement's (one marker each), beside statements that name RV.SEC.DATA."""
+    continued = "//S3       EXEC PGM=IEFBR14      A COMMENT TO COLUMN 72".ljust(71) + "X"
+    return {
+        "RV.JCLLIB/SECA": "\n".join([
+            "//SECA     JOB (ACCT),'SEC',CLASS=A",
+            f"//* PASSWORD OF THE NIGHT: {m[0]}",                       # comment statement
+            "/*JOBPARM SYSAFF=*  " + m[1],                              # JES2 record, comment after it
+            "//*MAIN CLASS=A  " + m[2],                                 # JES3 record that selects nothing
+            f"//FTP      EXEC PGM=FTP,PARM='(EXIT'  CRED {m[3]}",       # comment field after a quoted operand
+            "//INPUT    DD *",                                          # DD * ended by /*
+            f"USER:{m[4]}/PASS:{m[5]}",
+            f"PUT RV.SEC.DATA {m[6]}",
+            "/*",
+            "//IN2      DD *",                                          # DD * ended by the next // record
+            f"PASSWORD={m[7]}",
+            "//IN3      DD *,DLM=$$",                                   # DD * ended by its DLM
+            f" DSN SYSTEM(DB2P) USER({m[8]}) USING({m[9]})",
+            "$$",
+            "//IN4      DD DATA",                                       # DD DATA: // records are data
+            f"//FTPUSER  {m[10]}",
+            "/*",
+            "//IN5      DD DATA,DLM='@@'",                              # a quoted delimiter
+            f"// USER={m[11]}",
+            "@@",
+            "//IN6      DD DATA,DLM=&&",                                # a doubled ampersand: the delimiter is &
+            f"KEY {m[12]}",
+            "&",
+            f"//S2       EXEC PGM=RVCTLPGM   {m[13]}",                  # comment field after operands
+            f"//D1       DD DSN=RV.SEC.DATA,   {m[14]}",                # comment field on a continued record
+            f"//            DISP=SHR   {m[15]}",                        # comment field on a continuation
+            continued,                                                  # a comment continued by column 72
+            f"//            {m[16]} GOES ON",
+            f"DATA {m[17]}",                                            # data with no DD, between steps
+            "//S4       EXEC PGM=IEFBR14",
+            f"//CK       IF (S4.RC = 0) THEN {m[18]}",                  # after THEN
+            "//S5       EXEC PGM=IEFBR14",
+            f"//         ELSE {m[19]}",
+            "//S6       EXEC PGM=IEFBR14",
+            f"//         ENDIF {m[20]}",
+            f"/*ROUTE PRINT {m[21]}",
+            "//C1       CNTL",                                          # a CNTL group
+            f"//         PRINTDEV PASSWORD={m[22]}",
+            "//         ENDCNTL",
+            "//S7       EXEC PGM=IEFBR14".ljust(72) + m[23],            # columns 73-80
+            "//IN7      DD *,DLM=$$",                                   # a // record in DD * data with DLM
+            " X",
+            f"//LOOKS    {m[24]}",
+            "$$",
+            "//IP       PROC",                                          # an in-stream procedure
+            f"//P1       EXEC PGM=IEFBR14  {m[25]}",
+            f"//         PEND {m[26]}",
+            "//IN8      DD DATA,",                                      # a DD DATA not parsed, then data
+            f"//NEXT     DD DSN=RV.SEC.NEXT,DISP=SHR {m[27]}",
+            f"//PASS     {m[28]}",
+        ]),
+        "RV.JCLLIB/SECB": "\n".join([                                   # after a null statement
+            "//SECB     JOB (ACCT),CLASS=A", "//S1       EXEC PGM=IEFBR14", "//",
+            f"TRAILING {m[29]}", f"//* {m[30]}", f"//X        EXEC PGM=IEFBR14  {m[31]}"]),
+        # Data first in a member with no JOB statement, and data before the JOB statement.
+        "RV.JCLLIB/SECC": f"{m[32]} FIRST RECORD\n//F1       EXEC PGM=IEFBR14\n",
+        "RV.JCLLIB/SECD": f"ORPHAN {m[33]}\n//SECD     JOB (A)\n//S1       EXEC PGM=IEFBR14\n",
+        "RV.JCLLIB/SECE": "\n".join([
+            "//SECE     JOB (A)",
+            "/*XMIT NODE1 DLM=ZZ", m[34], "ZZ",                         # XMIT data with its delimiter
+            "//*DATASET DDNAME=IN", m[35], "//*ENDDATASET",             # JES3 in-stream data
+            "//U1       DDX DATA", f"//USER    {m[36]}", "/*",           # another operation coding DATA
+            "/*JOBPARM P=PROC02  " + m[37],                             # a selection with a comment after it
+            "//S1       EXEC PGM=IEFBR14",
+            "//IN9      DD *", f"{m[38]}"]),                            # data to the end of the member
+        "RV.JCLLIB/SECF": "\n".join([                                   # a DD * not parsed, its DLM unread
+            "//SECF     JOB (A)", "//S1       EXEC PGM=IEFBR14", "//IN10     DD *,",
+            "//" + " " * 17 + "DLM=QQ", f"//PASS     {m[39]}", "QQ", "//S2       EXEC PGM=IEFBR14"]),
+        # The fourth review's own member, as it wrote it.
+        "RV.JCLLIB/SECJ1": (
+            "//SECJ1    JOB (ACCT),'SEC TEST',CLASS=A\n//* MARKER COMMENT ZQCOMMENTMARK1 ALPHA/BETA:ZQGAMMA\n"
+            "//FTP      EXEC PGM=FTP,PARM='(EXIT'\n//SYSPRINT DD SYSOUT=*\n//INPUT    DD *\nZQHOST.EXAMPLE\n"
+            "ZQUSERMARK ZQPASSMARK99\nPASSWORD=ZQPWVAL77\nUSER:ZQADMIN/PASS:ZQSECRET42\nPUT RV.SEC.DATA ZQREMOTE.FILE\n"
+            "/*\n//DB2      EXEC PGM=IKJEFT01\n//SYSTSIN  DD *\n DSN SYSTEM(DB2P) USER(ZQDBUSER) USING(ZQDBPASS)\n"
+            " jdbc:db2://zqhost:446/ZQDB:user=zqjdbcuser;password=zqjdbcpw;\n/*\n//KEY      DD DATA,DLM=ZZ\n"
+            "ZQKEY-AKIAZQ1234567890ABCD\nZZ\n//* ZQCOMMENT2 SECRETWORD:ZQCMTPW\n//S3       EXEC PGM=IEFBR14\n"
+            "//D1       DD DSN=RV.SEC.DATA,DISP=SHR\n"),
+        "RV.JCLLIB/SECJ2": "ZQORPHAN-DATA/LINE:ZQORPHPW\n//SECJ2    JOB (ACCT),CLASS=A\n//S1       EXEC PGM=IEFBR14\n",
+    }
+
+
+SECRET_MARKERS = 40
+# The fourth review's markers and its 19 queries (each under every kind: 114 answers).
+REVIEW_MARKERS = ("ZQCOMMENTMARK1", "ZQGAMMA", "ZQHOST", "ZQUSERMARK", "ZQPASSMARK99", "ZQPWVAL77", "ZQADMIN",
+                  "ZQSECRET42", "ZQREMOTE", "ZQDBUSER", "ZQDBPASS", "ZQJDBCUSER", "ZQJDBCPW", "AKIAZQ1234567890ABCD",
+                  "ZQCOMMENT2", "ZQCMTPW", "ZQORPHAN", "ZQORPHPW", "ZQKEY")
+REVIEW_QUERIES = ("ZQPASSMARK99", "ZQ", "Z", "A", "USER", "PASSWORD", "PASS", "USING", "AKIA", "/", "@", ":", ";",
+                  "RV.SEC", "ZQADMIN", "ZQJDBC", "SECRETWORD", "ZQORPHAN", "ZQSECRET4")
+COMMON_WORDS = ("USER", "PASS", "PASSWORD", "USING", "SECRET", "KEY", "CRED", "DSN", "PUT", "FTP", "SYSTEM", "DB2P",
+                "JDBC", "DATA", "LOOKS", "NEXT", "TRAILING", "ORPHAN", "ZQ", "Z", "A", "/", ":", ";", "@", "$$", "&",
+                "RV.SEC.DATA", "RV.SEC", "SEC.DATA", "SEC", "RV.SEC.NEXT")
+# The words an answer prints of its own, written here by hand from the answer's layout.
+ANSWER_WORDS = frozenset(re.findall(r"\S+", (
+    "NOT FOUND IN THE SNAPSHOT OF NO STATEMENT MEMBERS READ RECORDS MEMBER NAME VALUE MANIFEST AND A RELATION HOLDS"
+    " CHARACTERS SEARCHED IN-STREAM DATA COMMENT JES3 JES2 DELIMITER CNTL GROUP UNDECIDED FIELDS COLUMNS 72-80"
+    " NAMES WRITTEN WITH SYMBOL STATEMENTS EXCEPT AS CODED JOB SUBSTITUTED THEM LIBRARIES ENTRY LISTING IS FILED"
+    " UNDER OTHER LISTINGS ENTRIES OCCURS WHOLE PLACES INSIDE LONGER MORE OVER CONTINUATION VALUES RELATIONS JCLLIB"
+    " RESOLVED LIBRARY NAMED BY DATASET DATASETS PROC PROCS PROGRAM PROGRAMS INCLUDE INCLUDES SYMBOLS JOBS"
+    " UNRESOLVED COVERAGE EXPORTED ROLE DECLARED CONCATENATION")))
+
+
+def security_run(root: Path) -> dict[str, Any]:
+    """Build the secret members; scan every file and printed line of build, audit, check and every
+    query as bytes for any four characters in a row of a marker; ask every marker, every part of
+    three characters and more of every marker, common words and the data set names that share a
+    record with a marker, under every kind. Returns the counts and every leak found."""
+    m = markers(SECRET_MARKERS)
+    members = secret_members(m)
+    # No four characters of a marker stand in a row in the members' other text, in this tool's
+    # source (every word it can print) or in the answer's words.
+    rest = "\n".join(members.values()).upper()
+    for marker in m:
+        rest = rest.replace(marker, " ")
+    vocabulary = "\n".join([rest, *(path.read_text().upper() for path in PACKAGE.glob("*.py")), *ANSWER_WORDS])
+    assert not {gram for marker in m for gram in grams(marker)} & grams(vocabulary)
+    manifest = G.write_libraries(root / "src", members, order=("RV.PROCLIB",))
+    src = b"\n".join(path.read_bytes().upper() for path in (root / "src").rglob("*") if path.is_file())
+    # The scan sees what was planted: every marker is in the members as written.
+    assert all(marker.encode() in src for marker in (*m, *REVIEW_MARKERS))
+    printed: list[tuple[str, str]] = []
+    rc, out, err = run_cli("build", "--manifest", manifest, "--src", root / "src", "--out", root / "out")
+    assert rc == 0, err
+    printed.append(("build", out + err))
+    relations_file = root / "out" / "relations.sqlite"
+    rc, out, err = run_cli("audit", "--relations", relations_file, "--sample", 100000)
+    printed.append(("audit", out + err))
+    documents = json.loads((root / "out" / "documents.json").read_text())
+    converted = root / "converted.jsonl"
+    converted.write_text("".join(json.dumps({"doc_id": d["doc_id"], "bookmarks": d["parts"], "chunks": d["parts"]}) + "\n"
+                                 for d in documents))
+    rc, out, err = run_cli("check", "--out", root / "out", converted)
+    assert rc == 0
+    printed.append(("check", out + err))
+    names = {*REVIEW_QUERIES, *COMMON_WORDS, *m}
+    for marker in (*m, *REVIEW_MARKERS):
+        names |= {marker[at : at + size] for size in range(3, len(marker) + 1) for at in range(len(marker) - size + 1)}
+    allowed = set(ANSWER_WORDS)
+    for path in [*(root / "out" / "listings").rglob("*"), root / "out" / "coverage.txt"]:
+        if path.is_file():
+            allowed |= {run.rstrip(".;:") for run in SEPARATORS.split(path.read_text().upper())}
+    allowed |= {key.upper() for key in store.relations(relations_file)}
+    allowed |= {f"{key.split('/')[0]}({key.split('/')[1]})" for key in members} | {key.split("/")[1] for key in members}
+    leaks: list[str] = []
+    review_answers = review_leaks = 0
+    with store.reader(relations_file) as answer:
+        for name in sorted(names):
+            for kind in listing.QUERY_KINDS:
+                said = "\n".join(answer(kind, name))
+                asked = name.upper()
+                others = [run.rstrip(".;:") for run in SEPARATORS.split(said.upper())]
+                foreign = [run for run in others if run and run not in asked and run not in allowed and not run.isdigit()]
+                if foreign:
+                    leaks.append(f"query {kind} {name} prints {foreign[:3]}")
+                # What the answer prints beyond the queried characters (scanned again with the files below).
+                beyond = " ".join(run for run in others if run not in asked)
+                printed.append((f"query {kind} {name}", beyond))
+                if name in REVIEW_QUERIES:
+                    review_answers += 1
+                    review_leaks += any(marker in beyond for marker in REVIEW_MARKERS)
+    outputs = [(str(path.relative_to(root / "out")), path.read_bytes().upper())
+               for path in (root / "out").rglob("*") if path.is_file()]
+    outputs += [(what, text.upper().encode()) for what, text in printed]
+    for what, data in outputs:
+        for marker in m:
+            if any(gram.encode() in data for gram in grams(marker)):
+                leaks.append(f"{what} holds part of {marker}")
+        leaks += [f"{what} holds {marker}" for marker in REVIEW_MARKERS if marker.encode() in data]
+    stored = relations_file.read_bytes()
+    assert b"RVCTLPGM" in stored and b"RV.SEC.DATA" in stored  # the scan reads the relations file
+    return {"markers": len(m) + len(REVIEW_MARKERS), "files": sum(1 for _ in (root / "out").rglob("*") if _.is_file()),
+            "printed": len(printed), "queries": len(names) * len(listing.QUERY_KINDS),
+            "review_answers": review_answers, "review_leaks": review_leaks, "leaks": leaks}
+
+
+def test_no_text_of_in_stream_data_or_comments_is_stored_or_printed(tmp_path):
+    """The security property, by a generator: markers planted in in-stream data of every delimiter
+    form, comment statements, comment fields after operands and on continuations, a comment
+    continued by column 72, after THEN, ELSE, ENDIF and PEND, columns 73-80, JES2 and JES3 records,
+    a CNTL group, data with no DD between steps and before or without a JOB statement, after a null
+    statement, // records in DD * data with DLM=, and records after a statement not parsed or of
+    another operation coding DATA. No four characters in a row of any marker occur in the relations
+    file, a listing part, the coverage report, the documents list, the retire list, or the printed
+    lines of build, audit, check and every query; no answer to any marker, any part of a marker,
+    common words or the data set names sharing a record with a marker prints a run that is not the
+    queried characters, a word of the answer or a run the listings print. The fourth review's 114
+    queries print none of its markers."""
+    result = security_run(tmp_path)
+    assert result["leaks"] == []
+    assert result["review_answers"] == 114 and result["review_leaks"] == 0
+    assert result["markers"] == SECRET_MARKERS + len(REVIEW_MARKERS) and result["files"] >= 10
+    assert result["queries"] > 6000
+
+
+# --- a library named as not read is answerable ------------------------------------------------
+NOT_READ = {
+    **LIBS,
+    "RV.JCLLIB/DJ3": ("//DJ3      JOB (A)\n//         SET LIBX=RV.MISS3\n//         JCLLIB ORDER=&LIBX..PROCLIB\n"
+                      "//S1       EXEC PGM=IEFBR14"),
+    "RV.JCLLIB/L5B": ("//L5B      JOB (A)\n//         SET OK=RV\n"
+                      "//         JCLLIB ORDER=(&OK..PROCLIB,&UNDEF2..LIB,RV.NOTEXP.LIB,&OK..NEWLIB)\n"
+                      "//S1       EXEC PXE8"),
+    "RV.JCLLIB/CALLSK": "//CALLSK   JOB (A)\n/*JOBPARM PROCLIB=PROC09\n//S1       EXEC PXE8",
+    "RV.OTHER/NOTREAD": "//NOTREAD  JOB (A)",
+}
+# Who names each library not read, written by hand from the members above and the manifest.
+NAMED_BY = {
+    "CONCATENATION JOBPARM PROCLIB=PROC09": "JOB RV.JCLLIB(CALLSK)", "RV.OTHER": "THE MANIFEST",
+    "RV.MISS3.PROCLIB": "JOB RV.JCLLIB(DJ3)", "RV.MISSING.PROCLIB": "JOB RV.JCLLIB(E6)",
+    "RV.NEWLIB": "JOB RV.JCLLIB(L5B)", "RV.NOTEXP.LIB": "JOB RV.JCLLIB(L5B)", "RV.SOME.LIB": "JOB RV.JCLLIB(E8)",
+    "VEND.PROCLIB": "THE MANIFEST", "&INC..LIB": "JOB RV.JCLLIB(E8)", "&LATER..PROCLIB": "JOB RV.JCLLIB(E7)",
+    "&NOJOB..LIB": "MEMBER RV.JCLLIB(E9)", "&SYSUID..PROCLIB": "JOB RV.JCLLIB(E5)", "&UNDEF2..LIB": "JOB RV.JCLLIB(L5B)",
+}
+
+
+def test_every_library_named_as_not_read_is_answerable_by_its_name(tmp_path):
+    """Every library the cover names as not read, under every query kind, is answered with the
+    jobs (or the manifest) that name it and the words that it was not read, never NOT FOUND; a
+    concatenation no library stands for is asked by its selection key. A JCLLIB entry resolved
+    through a symbol is a place of the index."""
+    manifest = G.write_libraries(tmp_path / "src", NOT_READ, roles={"RV.OTHER": "other"},
+                                 order=("RV.PROCLIB", "VEND.PROCLIB"), symbols=("SYSUID",))
+    rc, _, err = run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")
+    assert rc == 0, err
+    relations_file = tmp_path / "out" / "relations.sqlite"
+    with contextlib.closing(sqlite3.connect(relations_file)) as db:
+        not_read = store.read_cover(db).not_read
+    assert sorted(name for name, _ in not_read) == sorted(NAMED_BY)
+    for name, state in not_read:
+        asked = name.rpartition("=")[2] if name.startswith("CONCATENATION ") else name
+        for kind in listing.QUERY_KINDS:
+            said = flat(run_cli("query", "--relations", relations_file, kind, asked)[1])
+            assert "NOT FOUND" not in said, (kind, name)
+            assert f" {name} IS A LIBRARY NOT READ ({state}), NAMED BY {NAMED_BY[name]}." in said, (kind, name)
+    resolved = floor_lines(run_cli("query", "--relations", relations_file, "dataset", "RV.MISS3.PROCLIB")[1])
+    assert resolved == ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER RV.MISS3.PROCLIB.",
+                        "RV.MISS3.PROCLIB IS A LIBRARY NOT READ (NOT EXPORTED), NAMED BY JOB RV.JCLLIB(DJ3).",
+                        "RV.MISS3.PROCLIB OCCURS AS A WHOLE NAME IN 1 PLACES:",
+                        "      RV.JCLLIB(DJ3) 1 JCLLIB ENTRIES AS RESOLVED"]
+
+
+# --- a name only a symbol substitution would form ---------------------------------------------
+SYMBOLIC = {
+    "RV.PROCLIB/STCX": "//STCX     PROC HLQ=ZQSYS1\n//S        EXEC PGM=ZQSTCPGM\n//D        DD DSN=&HLQ..ZQPARM,DISP=SHR",
+    "RV.JCLLIB/DJ2": "//DJ2      JOB (A)\n//         SET HLQ=ZQH\n//S1       EXEC PGM=IEFBR14\n//STDOUT   DD PATH='/u/&HLQ/zqout'",
+}
+
+
+def test_a_name_only_a_symbol_would_form_gets_the_sentence_that_says_such_names_were_not_searched(tmp_path):
+    """A data set a procedure no job calls would name after its default (and a path a job's SET
+    would form, which no relation holds) is NOT FOUND by the one sentence, whose clause says names
+    written with a symbol were not searched except as coded, with the count of statements holding a
+    symbol; the name as coded is found."""
+    manifest = G.write_libraries(tmp_path / "src", SYMBOLIC, order=("RV.PROCLIB",))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    relations_file = tmp_path / "out" / "relations.sqlite"
+    counts = class_counts(SYMBOLIC)
+    assert counts[SYMBOLS] == 2 and counts[ST] == 7
+    for name in ("ZQSYS1.ZQPARM", "/U/ZQH/ZQOUT"):
+        for kind in listing.QUERY_KINDS:
+            said = flat(run_cli("query", "--relations", relations_file, kind, name)[1])
+            assert said.endswith(" " + sentence(2, counts, "RV.JCLLIB, RV.PROCLIB", name, "NONE")), (kind, name)
+    assert "NOT FOUND" not in run_cli("query", "--relations", relations_file, "dataset", "&HLQ..ZQPARM")[1]
+
+
+# --- the invariant, restated for statements ----------------------------------------------------
+def statement_runs(src: Path, planted: tuple[str, ...]) -> tuple[set[str], set[str]]:
+    """(the runs of the statement records of the members read, the runs of every other text of
+    them: comments, comment fields, columns 72-80, in-stream data, JES2 records, CNTL groups)."""
+    roles = {name: lib["role"] for name, lib in json.loads((src / "manifest.json").read_text())["libraries"].items()}
+    statement: set[str] = set()
+    other: set[str] = set()
+    for library, role in roles.items():
+        if role == "other":
+            continue
+        for path in sorted((src / library).iterdir()):
+            for record, kind in zip(*_records_and_classes(path), strict=True):
+                if kind == ST:
+                    body = statement_text(record, planted)
+                    statement |= {run for run in SEPARATORS.split(body.upper()) if run}
+                    other |= {run for run in SEPARATORS.split(record[len(body):].upper()) if run}
+                else:
+                    other |= {run for run in SEPARATORS.split(record.upper()) if run}
+    return statement, other
+
+
+def test_every_run_of_a_statement_is_found_and_one_only_other_text_holds_is_not_searched(seven, tmp_path):
+    """Every name-like run of a statement record (its text without the comment the generator
+    planted and without columns 72-80) is not NOT FOUND under any kind; every run of comments,
+    comment fields, in-stream data, JES2 records or CNTL groups that no statement run, member name,
+    manifest value or relation value holds answers NOT FOUND, with the count of each class not
+    searched. Built from the seed-7 estate and from the estate of every operand above."""
+    text, _ = operands_member()
+    members = {"RV.JCLLIB/OPS": text, **FLOOR, **LIBS}
+    manifest = G.write_libraries(tmp_path / "src", members, order=("RV.PROCLIB", "VEND.PROCLIB"), symbols=("SYSUID",))
+    assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
+    for out, src, planted in ((seven["out"], seven["src"], tuple(G.TRAP_COMMENTS)), (tmp_path / "out", tmp_path / "src", ())):
+        statement, other = statement_runs(src, planted)
+        held, _ = printed_names(out)
+        files = [path for path in src.rglob("*") if path.is_file() and path.name != "manifest.json"]
+        known = {*statement, *held, *(path.name for path in files), *(f"{p.parent.name}({p.name})" for p in files),
+                 *(run for value in manifest_values(json.loads((src / "manifest.json").read_text()))
+                   for run in SEPARATORS.split(value.upper()))}
+        alone = {run for run in other - statement if re.fullmatch(r"[A-Z@#$][A-Z0-9@#$.&%+-]*", run)
+                 and not any(run in name for name in known)}
+        assert len(statement) > 300 and len(alone) > 5
+        found_none, not_searched = [], []
+        with store.reader(out / "relations.sqlite") as answer:
+            for run in sorted(statement):
+                for kind in listing.QUERY_KINDS:
+                    if "NOT FOUND" in "\n".join(answer(kind, run)):
+                        found_none.append((kind, run))
+            for run in sorted(alone):
+                for kind in listing.QUERY_KINDS:
+                    said = flat("\n".join(answer(kind, run)))
+                    if " NOT FOUND IN THE SNAPSHOT OF 2026-12-08: " not in said or " NOT SEARCHED: " not in said:
+                        not_searched.append((kind, run))
+        assert found_none == [] and not_searched == [], (found_none[:5], not_searched[:5])
