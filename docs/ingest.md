@@ -1094,11 +1094,14 @@ thread pool.
    outcome, **carry** (see the alias-publication item below):
    the document is neither parsed nor embedded, and its marker is copied
    to the staging only after the cloned points verify.
-  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 9 payload-producing
-  modules (`regexes.py`, `ingest/ibm_pdf.py`, `ingest/chrome.py`, `ingest/chunk.py`,
-  `ingest/classify.py`, `ingest/walk.py` (source labels), `ingest/identity.py`
-  (revision keys), `ingest/payload.py` (the stored field mapping) and
-  `ingest/text_doc.py` (the text-document reader)). The set is
+  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 10 modules that
+  produce the payload and the embedded string (`regexes.py`, `ingest/ibm_pdf.py`,
+  `ingest/chrome.py`, `ingest/chunk.py`, `ingest/classify.py`, `ingest/walk.py`
+  (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
+  stored field mapping), `ingest/text_doc.py` (the text-document reader) and
+  `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
+  optional context, body)). Which leg takes the contextual prefix (`embed.embed_batch`,
+  dense only) is outside the set. The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes

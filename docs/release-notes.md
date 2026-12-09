@@ -531,7 +531,7 @@ What an operator does:
 Nothing is removed from the extension surface. The text-to-PDF converter is
 unchanged.
 
-## 2026-12-09 Identifiers from a chunk's own heading and beside Hebrew letters
+## 2026-12-09 Identifiers from a chunk's heading and beside Hebrew letters; embed recipe under the rules version
 
 What an operator does:
 
@@ -552,5 +552,9 @@ What an operator does:
   read, in stored chunks and in questions alike. Every identifier read before
   is still read; on the local manuals no chunk changes
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)).
+- **The embedded string's recipe is now under the rules version.** No
+  embedded string changes; a later edit to the recipe changes the extraction
+  rules version, so it can no longer be resumed into a collection built with
+  the old one ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
 
 Nothing is removed from the extension surface.

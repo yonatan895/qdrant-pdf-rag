@@ -266,7 +266,8 @@ src/mainframe_rag/
     catalog.py        # Publish-time source catalog, one entry per published revision
     bounds.py         # Opt-in embed-input and per-document size bounds; refuse, never truncate
     inventory.py      # Ingest progress tracking
-    embed.py          # vLLM dense & FastEmbed BM25 embedder; embed-text builder
+    embed.py          # vLLM dense & FastEmbed BM25 embedder
+    embed_text.py     # The string each chunk embeds (an extraction-rules module)
     qdrant_io.py      # Collection creation & upsert batching
     payload.py        # The stored point payload (an extraction-rules module)
     run_ingest.py     # Ingest CLI worker orchestration

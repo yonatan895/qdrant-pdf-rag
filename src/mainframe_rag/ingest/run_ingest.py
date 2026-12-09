@@ -101,7 +101,8 @@ from mainframe_rag.ingest.corpus_scan import (
     text_suffixes,
     unreadable_paths,
 )
-from mainframe_rag.ingest.embed import build_embedder, chunk_embed_text, embed_batch
+from mainframe_rag.ingest.embed import build_embedder, embed_batch
+from mainframe_rag.ingest.embed_text import chunk_embed_text
 from mainframe_rag.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
