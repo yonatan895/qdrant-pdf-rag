@@ -540,12 +540,14 @@ What an operator does:
   this release with `INGEST_REINGEST=true`. No chunk text, chunk id, ordinal or
   `chunk_type` changes.
 - **What changes.** A chunk's `message_ids` and `members` also hold the
-  identifiers its own heading leaf names. A converted member library's chunks
-  carry the member's name, a plain-text member's chunks the name in its file
-  name, and a message entry's later chunks the entry's id. A question naming
-  a member now finds the member through the identifier filter also when a
-  manual chunk names it; before, the member's own chunks were filtered out. On
-  the local manuals 410 of 235,086 chunks gain an identifier
+  identifier its own outline leaf (a bookmark or a Markdown heading) names,
+  when the leaf names exactly one. A converted member library's chunks carry
+  the member's name, and a message entry's later chunks the entry's id. A
+  range heading (`ID - ID`), the document title, a cut title and the lead
+  lines of a PDF without an outline add nothing. A question naming a member
+  now finds the member through the identifier filter also when a manual chunk
+  names it; before, the member's own chunks were filtered out. On the local
+  manuals 172 of 235,086 chunks gain an identifier
   ([ingest §4](ingest.md#4-chunking-chunkpy)).
 - **Identifiers beside Hebrew.** A message id, member or completion code
   written straight after a Hebrew letter (`בIEASYS00`, `הIEA500I`) is now

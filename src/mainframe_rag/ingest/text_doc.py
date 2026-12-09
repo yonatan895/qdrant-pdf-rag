@@ -59,6 +59,7 @@ from pathlib import Path
 from mainframe_rag.ingest.ibm_pdf import (
     ParsedDoc,
     _bounded_title,
+    _bounded_toc,
     _metadata_line,
     sanitize_page_text,
 )
@@ -315,8 +316,10 @@ def markdown_lines(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]
     return out
 
 
-def _markdown_pages(lines: list[str]) -> tuple[str | None, list[list[str]], list[tuple[int, str, int]]]:
-    """Title, pages and outline of a Markdown file.
+def _markdown_pages(
+    lines: list[str],
+) -> tuple[str | None, list[list[str]], tuple[tuple[int, str, int], ...], frozenset[int]]:
+    """Title, pages and outline of a Markdown file, and the outline entries whose title was cut.
 
     The first level-1 heading is the title when no other heading precedes it; it is not an
     outline entry. Front matter is never a heading, so a comment line in it is never the
@@ -342,10 +345,11 @@ def _markdown_pages(lines: list[str]) -> tuple[str | None, list[list[str]], list
             if not only_headings:
                 pages.append([])
                 only_headings = True
-            toc.append((level, _bounded_title(_metadata_line(words)), len(pages)))
+            toc.append((level, words, len(pages)))
         seen_heading = True
         pages[-1].append(words)
-    return title, pages, toc
+    bounded, cut = _bounded_toc(toc)
+    return title, pages, bounded, cut
 
 
 def read_text_document(
@@ -398,11 +402,12 @@ def text_document(
     doc_id = path.stem
     title: str | None = None
     pages: list[list[str]] = [lines]
-    toc: list[tuple[int, str, int]] = []
+    toc: tuple[tuple[int, str, int], ...] = ()
+    toc_cut: frozenset[int] = frozenset()
     head: tuple[str, ...] = ()
     markdown = path.suffix.lower() == MARKDOWN_SUFFIX
     if markdown:
-        title, pages, toc = _markdown_pages(lines)
+        title, pages, toc, toc_cut = _markdown_pages(lines)
         blank = next((n for n, line in enumerate(lines) if not line.strip(_BLANKS)), len(lines))
         head = tuple(lines[:blank])
     layout_product, layout_version = "unknown", ""
@@ -416,7 +421,8 @@ def text_document(
         product=product or (layout_product if layout_product != "unknown" else None),
         version=version or layout_version or None,
         vendor=vendor or detect_vendor(path, corpus_root) or "unknown",
-        toc=tuple(toc),
+        toc=toc,
+        toc_cut=toc_cut,
         page_count=len(pages),
         text_kind="markdown" if markdown else "plain_text",
     )

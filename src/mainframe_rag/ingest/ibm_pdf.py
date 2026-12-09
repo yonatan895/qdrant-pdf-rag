@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -70,6 +71,10 @@ class ParsedDoc:
     vendor: str = "unknown"
     toc: tuple[tuple[int, str, int], ...] = ()
     page_count: int = 0
+    # Indices into toc of the entries whose title was cut at TITLE_MAX_CHARS (decided where
+    # the title is bounded). The chunker takes identifiers from an outline leaf only when its
+    # title is whole, so a cut never stores a truncated identifier or half a range.
+    toc_cut: frozenset[int] = frozenset()
     # A text document's header-block fields as (payload key, value) pairs
     # (text_doc.header_fields); empty for a PDF.
     header_fields: tuple[tuple[str, str], ...] = ()
@@ -170,6 +175,20 @@ def _metadata_line(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", sanitize_page_text(text)).strip()
 
 
+def _bounded_toc(
+    entries: Iterable[tuple[int, str, int]],
+) -> tuple[tuple[tuple[int, str, int], ...], frozenset[int]]:
+    """Outline entries with bounded titles, and the indices of those that were cut."""
+    toc: list[tuple[int, str, int]] = []
+    cut: set[int] = set()
+    for level, raw, page in entries:
+        title = _metadata_line(raw)
+        if len(title) > TITLE_MAX_CHARS:
+            cut.add(len(toc))
+        toc.append((level, _bounded_title(title), page))
+    return tuple(toc), frozenset(cut)
+
+
 def _bounded_title(title: str) -> str:
     if len(title) <= TITLE_MAX_CHARS:
         return title
@@ -213,6 +232,7 @@ def parse_pdf(
         vendor_f = vendor or detect_vendor(path, corpus_root)
         product_f = product or (lp if lp != "unknown" else text_product)
         version_f = version or lver or text_version
+        toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
         return ParsedDoc(
             path=path,
             sha256=sha256 or sha256_file(path),
@@ -221,10 +241,8 @@ def parse_pdf(
             product=product_f,
             version=version_f or None,
             vendor=vendor_f or "unknown",
-            toc=tuple(
-                (level, _bounded_title(_metadata_line(title)), page)
-                for level, title, page in doc.get_toc(simple=True)
-            ),
+            toc=toc,
+            toc_cut=toc_cut,
             page_count=doc.page_count,
         )
     finally:

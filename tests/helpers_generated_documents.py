@@ -104,6 +104,73 @@ HEBREW_MARKDOWN = "\n\n".join([
     *["מעדכנים את השורה CLOCK ובודקים שהמערכת עלתה אחרי ההפעלה מחדש. " * 6] * 12,
 ]) + "\n"
 
+# A manual whose outline leaves name two identifiers or more: a chapter over a range of entries,
+# a pair, a "through" range and a cross-reference; and one entry headed by its own id alone.
+RANGES_ID = "ZZ98-0002-00"
+RANGE_CHAPTER = "Chapter 6. XYZ messages (XYZ400I - XYZ699I)"
+RANGE_ENTRIES = ("XYZ400I", "XYZ401E", "XYZ402I")
+MULTI_LEAVES = ("XYZ502I and XYZ503I", "Messages XYZ510I through XYZ519I", "XYZ520I (see XYZ521I)")
+# Longer than the 200 characters kept of a title: the kept part names one id, the whole two.
+CUT_LEAF = "XYZ530I " + "and the invented valve condition reported on the console " * 4 + "XYZ539I"
+SINGLE_ENTRY = "XYZ700I"
+_LINE = (_FILLER * 2)[:150]
+
+
+def _lines_pdf(path: Path, pages: list[list[str]], toc: list[list] | None) -> Path:
+    """One text line per insert, so a long line stays one line (a lead line is read as written)."""
+    doc = pymupdf.open()
+    for lines in pages:
+        page = doc.new_page(width=612, height=1400)
+        for row, line in enumerate(lines):
+            page.insert_text((20, 30 + 9 * row), line, fontsize=7, fontname="cour")
+    if toc:
+        doc.set_toc(toc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def _body(count: int) -> list[str]:
+    lines: list[str] = []
+    for i in range(count):
+        lines.append(_LINE)
+        if i % 7 == 3:
+            lines.append("")
+    return lines
+
+
+def range_manual(directory: Path) -> Path:
+    pages = [["Invented range manual", RANGES_ID, "", *_body(5)]]
+    toc: list[list] = [[1, RANGE_CHAPTER, 2]]
+    for entry in RANGE_ENTRIES:
+        pages.append([f"{entry} THE INVENTED VALVE STOPPED", "", *_body(60)])
+    toc.append([1, "Other messages", len(pages) + 1])
+    for leaf in (*MULTI_LEAVES, CUT_LEAF, SINGLE_ENTRY):
+        pages.append([leaf, "", *_body(60)])
+        pages.append(_body(60))
+        toc.append([2, leaf, len(pages) - 1])
+    return _lines_pdf(directory / f"{RANGES_ID}_ranges.pdf", pages, toc)
+
+
+# A manual without an outline: each section is headed by a page's lead line. One lead line is
+# longer than the 100 characters kept of it, with an identifier across the cut; another names
+# a range.
+NO_OUTLINE_ID = "ZZ97-0003-00"
+LONG_LEAD = (
+    "Chapter 2. Messages XYZ600I to XYZ699I and the operator response for each of the "
+    "conditions ab IGD17040I x"
+)
+RANGE_LEAD = "Section 3 XYZ800I through XYZ899I"
+
+
+def outline_less_manual(directory: Path) -> Path:
+    pages = [["Invented messages without an outline", NO_OUTLINE_ID, "", *_body(30)],
+             [LONG_LEAD, "", *_body(60)], *[_body(60) for _ in range(3)],
+             [RANGE_LEAD, "", *_body(60)], ["XYZ800I THE INVENTED OPERATOR ENTERED A COMMAND", *_body(50)]]
+    return _lines_pdf(directory / f"{NO_OUTLINE_ID}_nooutline.pdf", pages, None)
+
+
 TEXT_MEMBER_STEM = "SITE-PARMLIB-IEASYS03"
 TEXT_MEMBER = "CLOCK=00,\nMAXUSER=250\n"
 
@@ -134,6 +201,8 @@ def generated_documents(directory: Path) -> dict[str, tuple[ParsedDoc, list[Chun
     return {
         "library": _pdf_chunks(library, corpus_root=directory / "library" / "corpus"),
         "manual": _pdf_chunks(message_manual(directory / "manual")),
+        "ranges": _pdf_chunks(range_manual(directory / "ranges")),
+        "no_outline": _pdf_chunks(outline_less_manual(directory / "no_outline")),
         "markdown": _text_chunks(markdown),
         "member": _text_chunks(member),
     }

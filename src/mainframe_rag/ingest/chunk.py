@@ -285,6 +285,10 @@ class Section:
     # ends on its own start page (page_end == page_start + 1).
     start_char: int = 0
     end_char: int | None = None
+    # The title of the outline entry (a PDF bookmark or a Markdown heading) that heads this
+    # section, when the owner stored it whole. None for a section headed by the document
+    # title or by a page's lead line, and for a cut title: no identifier is read from those.
+    leaf: str | None = None
 
 
 # Unit-span kinds (issue #368): "atomic" spans (code statements, table
@@ -481,7 +485,8 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     )
     # Page only: sorted() is stable, so bookmarks sharing a page keep outline
     # (reading) order and the heading stack names their real ancestors.
-    entries = sorted(parsed.toc, key=lambda e: e[2])
+    order = sorted(range(len(parsed.toc)), key=lambda i: parsed.toc[i][2])
+    entries = [parsed.toc[i] for i in order]
 
     # Issue #577: skipped headings (empty, SKIP_ALWAYS, front matter) produce
     # no section, so they must not bound a kept section either — otherwise a
@@ -489,11 +494,14 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     # Filter once with the same rules as the main loop, then bound each kept
     # section at the next kept entry of any level.
     kept: list[tuple[int, str, int]] = []
-    for level, raw_title, page_1based in entries:
+    # Per kept entry: its title when the owner stored it whole (ParsedDoc.toc_cut), else None.
+    kept_leaf: list[str | None] = []
+    for position, (level, raw_title, page_1based) in zip(order, entries, strict=True):
         title = _clean_title(raw_title)
         if not title or _named_skip(title, page_1based, front_matter_limit):
             continue
         kept.append((level, title, page_1based))
+        kept_leaf.append(None if position in parsed.toc_cut else title)
 
     title_counts = Counter(_title_key(title) for _, title, _ in kept)
     unique_titles = frozenset(key for key, n in title_counts.items() if n == 1)
@@ -505,6 +513,8 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     # last message's heading. With the page text available, the page is
     # split at each later bookmark's own title line instead.
     group: list[tuple[int, str, str]] = []
+    # The leaf of each heading path in the group; a path met with two different leaves has none.
+    leaf_of: dict[str, str | None] = {}
     first_kept = min(parsed.page_count, max(0, kept[0][2] - 1)) if kept else parsed.page_count
     sections.extend(_leading_sections(parsed, entries, first_kept, front_matter_limit))
 
@@ -515,6 +525,8 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
         stack.append((level, title))
         heading_path = _join_heading_path([t for _, t in stack])
         group.append((level, title, heading_path))
+        leaf = kept_leaf[idx]
+        leaf_of[heading_path] = leaf if leaf_of.get(heading_path, leaf) == leaf else None
 
         start = max(0, page_1based - 1)
         end = parsed.page_count
@@ -528,14 +540,16 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
                 pieces = _shared_page_pieces(group, page_texts[start], unique_titles)
             if pieces and len(pieces) > 1:
                 for (path, first), (_, nxt) in pairwise(pieces):
-                    sections.append(Section(path, start, start + 1, first, nxt))
+                    sections.append(Section(path, start, start + 1, first, nxt, leaf=leaf_of[path]))
                 path, first = pieces[-1]
-                sections.append(Section(path, start, end, first))
+                sections.append(Section(path, start, end, first, leaf=leaf_of[path]))
             else:
-                sections.append(
-                    Section(heading_path=heading_path, page_start=start, page_end=end)
-                )
+                sections.append(Section(
+                    heading_path=heading_path, page_start=start, page_end=end,
+                    leaf=leaf_of[heading_path],
+                ))
             group = []
+            leaf_of = {}
 
     return sections
 
@@ -1023,6 +1037,26 @@ def _page_label_range(labels: list[str | None]) -> str:
     return f"{first}\u2013{last}"
 
 
+def _leaf_identifiers(leaf: str | None) -> tuple[list[str], list[str]]:
+    """The identifier a section's own outline leaf names, as (message ids, members), when it
+    names exactly one; otherwise nothing.
+
+    A member library's chunks are headed by the member's name, which its text seldom
+    repeats, and a message entry's later chunks by the entry's id: the chunk carries that
+    identifier too. A leaf naming two or more ("IEE messages (IEE400I - IEE699I)", "IEA502I
+    and IEA503I", "IEA520I (see IEA521I)") heads many entries or a cross-reference, so it
+    adds none. Only a real outline leaf stored whole counts (Section.leaf): never the
+    document title, a page's lead line standing in for a heading, a parent heading, or a cut
+    title. Text, ids, ordinals and chunk_type do not depend on this; system_codes stay read
+    from the text alone."""
+    if not leaf:
+        return [], []
+    message_ids, members = find_message_ids(leaf), find_members(leaf)
+    if len({*message_ids, *members}) != 1:
+        return [], []
+    return message_ids, members
+
+
 def make_chunks(
     parsed: ParsedDoc, page_texts: list[str], page_labels: list[str | None] | None = None
 ) -> list[Chunk]:
@@ -1054,15 +1088,7 @@ def make_chunks(
         code_section = _is_code_section(paras)
 
         blocks = _build_blocks(paras, code_section)
-        # A chunk also carries the identifiers its own heading leaf names (the text after
-        # the last " > "; the document title when the path is the title alone): a member
-        # library's chunks are headed by the member's name, which its text seldom repeats,
-        # and a message entry's continuation chunks are headed by the message id. Only the
-        # leaf, so a chapter's name never marks every subsection under it. Text, ids,
-        # ordinals and chunk_type are unchanged; system_codes stay read from the text.
-        leaf = section.heading_path.rpartition(" > ")[2]
-        leaf_message_ids = find_message_ids(leaf)
-        leaf_members = find_members(leaf)
+        leaf_message_ids, leaf_members = _leaf_identifiers(section.leaf)
         for ordinal, (page_start, page_end, text, spans) in enumerate(blocks):
             # UUID pins the span start: the deterministic chunk key contract
             # (revision|heading|page|ordinal) carries the source revision, so
