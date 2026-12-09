@@ -4369,7 +4369,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 |---|---|---|---|
 | `SITE_EVAL_ENABLED` | bool | false | renders the CronJob and its claim, both `rag-site-eval` |
 | `SITE_EVAL_START` | HH:MM | 01:30 | daily start, on the cluster's CronJob clock |
-| `SITE_EVAL_WINDOW_MINUTES` | int 30..720 | 240 | no generator call or answer starts after the end of the scheduled window (an answer started before may finish its own model calls) |
+| `SITE_EVAL_WINDOW_MINUTES` | int 30..720 | 240 | no generator call or answer starts after the end of the scheduled window, and the night's agent process is killed there |
 | `SITE_EVAL_MAX_CALLS` | int 100..20000 | 600 | model calls per night (question generation and answers, each answer at its upper bound), charged before they start, over every pod of the night |
 | `SITE_EVAL_PAUSE_S` | number 0..60 | 2 | pause after every generator call and every answer |
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
@@ -4421,10 +4421,12 @@ would pass `SITE_EVAL_MAX_CALLS`. A generator call is one completion; an answer 
 request to the night's own agent process, charged at the calls it can make (the selection
 call when selection is on, the streamed answer and its one permitted recovery request: 3,
 or 4 with `LLM_STREAM`); the pause follows each generator call and each answer, not each
-request inside an answer. The model calls inside an answer are not gated one by one: an
-answer admitted before the window's end may make its remaining ones (up to 2, 3 with
-`LLM_STREAM`) after it, so at most that many times the width start after the end, and a
-failed answer counts one toward the stop however many of its calls failed. Failures in a
+request inside an answer. The model calls inside an answer (selection, the agent's prompt
+counts, the answer and its recovery) are the agent's: the night kills its agent process
+(SIGKILL to its process group, start-up included) at the window's end, so none of them
+starts after it; an answer cut there is not asked (no unit, not a failed call, its charge
+stays) and a later night asks it. A failed answer counts one toward the stop however many
+of its calls failed. Failures in a
 row count across generation, both runs and the
 boundary between them. With `SITE_EVAL_CONCURRENCY` above 1 the night asks answers in
 batches: with f failed calls in a row, at most `SITE_EVAL_STOP_AFTER_FAILURES` − f are in
@@ -4448,12 +4450,11 @@ store clients retry only a connection that was never made (`HTTP_CONNECT_RETRIES
 failed call is never made again by the night (a failed answer is a unit on file; a passage
 whose call failed is asked again, as a new gated call, only once the sample order is spent).
 
-A call admitted before the window's end may finish after it. The night reads an answer with
-a 900-second timeout per read and a generated question within `ANSWER_TIMEOUT_S` per frame;
-the night enforces no total (the agent ends an answer at `REQUEST_DEADLINE_S` when that is
-set, up to 3600 s), so the Job's deadline, the window plus 20 minutes
-(one read timeout, the pause at its most, the agent's stop and the closing reads), is the
-hard bound: a call still in flight then is killed with the pod, its charge is on file, and
+A generator call admitted before the window's end may finish after it (answers are cut at
+the end). A generated question is read within `ANSWER_TIMEOUT_S` per frame with no total
+the night enforces, and with `LLM_STREAM` its one recovery request can start after the end
+(one request at most), so the Job's deadline, the window plus 20 minutes, is the hard
+bound: a call still in flight then is killed with the pod, its charge is on file, and
 the next night records the night `interrupted`. Validate refuses a ceiling below 100: the
 rehearsal's upper bound with `LLM_STREAM` and selection on is 96 calls, and a smaller
 ceiling could never pass it. The window binds before the ceiling once a call takes more than

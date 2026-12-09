@@ -124,10 +124,12 @@
         the night's own agent process, charged at the model calls it can make (selection
         when on, the streamed answer and its one recovery request: 3 at the defaults, 4
         with `LLM_STREAM`); the pause follows the answer, not each request inside it.
-        The model calls inside an answer are not gated one by one (the night sees one
-        request): an answer admitted before the window's end may make its remaining ones
-        (up to 2, 3 with `LLM_STREAM`) after it, at most that many times the width, and a
-        failed answer counts one toward the stop however many of its calls failed.
+        The model calls inside an answer (selection, the agent's prompt counts, the answer
+        and its recovery) are the agent's: its process, start-up included, is killed
+        (SIGKILL to its process group) at the window's end, so none of them starts after
+        it; an answer cut there is not asked (no unit, not a failed call, its charge
+        stays) and a later night asks it. A failed answer counts one toward the stop
+        however many of its calls failed.
         The agent's embedding and rerank requests, its start-up checks, the model listing
         and the store reads are not completions and are not counted; the listing and the
         store are read only when the window is open, and an agent process starts only when
@@ -138,12 +140,12 @@
         (`HTTP_CONNECT_RETRIES`), so no request is sent twice. A failed call is never
         made again by the night: a failed answer is a unit on file, and a passage whose
         call failed is a new call, gated, only after the sample order is spent.
-      - *A call in flight at the window's end* may finish. The night reads an answer with a
-        900-second timeout per read and a generated question within `ANSWER_TIMEOUT_S`
-        per frame; neither has a total bound that the night enforces (the agent ends an
-        answer at `REQUEST_DEADLINE_S` when that is set, up to 3600 s). The Job's deadline is
-        the window plus 20 minutes (one read timeout, the pause at its most, the agent's
-        stop and the closing reads); a call still in flight then is killed with the pod:
+      - *A generator call in flight at the window's end* may finish; answers in flight are
+        cut there. A generated question is read within `ANSWER_TIMEOUT_S` per frame, with
+        no total the night enforces; with `LLM_STREAM` its one recovery request can start
+        after the end (one request at most: generation is one call at a time). The Job's
+        deadline is the window plus 20 minutes; a call still in flight then is killed with
+        the pod:
         its charge is on file, the night has no terminal record, and the next night records
         it `interrupted`.
       - *Bounds.* `SITE_EVAL_CONCURRENCY` is 1..4 and applies to answers only; four is

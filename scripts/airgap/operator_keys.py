@@ -1125,9 +1125,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_WINDOW_MINUTES", _SEC_SITE_EVAL, "int", 240,
-        "Minutes from the scheduled start after which no generator call or answer starts (30..720); "
-        "an answer started before may finish its own model calls. A late or replaced pod gets only "
-        "the rest of it.",
+        "Minutes from the scheduled start after which no generator call or answer starts and the "
+        "night's agent process is killed (30..720). A late or replaced pod gets only the rest of it.",
         _EX_CHART, helm_path="siteEval.windowMinutes", chart_env=("SITE_EVAL_WINDOW_MINUTES",),
         min_value=30, max_value=720,
     ),

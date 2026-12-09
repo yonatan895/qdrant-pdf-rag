@@ -40,12 +40,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from signal import SIGKILL
 from typing import Any, Protocol
 
 LEDGER = "ledger.jsonl"
@@ -367,6 +369,12 @@ class AgentProcess(Protocol):
 
 class AgentLauncher(Protocol):
     def start(self, run: str) -> AgentProcess | None: ...   # None: no start-up line in time
+
+
+class WindowedLauncher(AgentLauncher, Protocol):
+    # A launcher that kills every agent process it starts at end (by now), so that none of its
+    # model calls starts after the window: an answer it cut comes back as {"cut": True}.
+    def stop_at(self, end: float, now: Callable[[], float]) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -930,9 +938,14 @@ class Night:
         stop = self._stop(self.plan.unit_calls)
         if stop is not None:
             return stop
+        # The agent's own model calls (selection, prompt counts, the answer, its recovery) are
+        # not gated one by one: its process is killed at the window's end, start-up included.
+        stop_at = getattr(self.agents, "stop_at", None)
+        if callable(stop_at):
+            stop_at(self.gate.end, self.now)
         agent = self.agents.start(run)
         if agent is None:
-            return "agent_not_started"
+            return "window_closed" if self.now() >= self.gate.end else "agent_not_started"
         try:
             if tuple(agent.settings) != tuple(ident.settings):
                 return "config_mismatch"
@@ -946,8 +959,16 @@ class Night:
                                               self.plan.unit_calls, self.plan.concurrency, _answered)
                 except GateStop as stop_:
                     return stop_.reason
+                cut = False
                 for row, answer in zip(batch, answers, strict=False):
+                    if isinstance(answer, dict) and answer.get("cut") is True:
+                        # Cut at the window's end: not asked (no unit, not a failed call; the
+                        # charge stays), asked again by a later night.
+                        cut = True
+                        continue
                     append_line(self.units_path, self._unit(comparison, row, run, ident, answer))
+                if cut:
+                    return "window_closed"
                 at += len(answers)
         finally:
             agent.stop()
@@ -1474,15 +1495,48 @@ def error_code(label: str) -> str:
     return streams.get(label, "other")
 
 
+class _WindowCut:
+    """Kills an agent process (and its process group) with SIGKILL at end, as read by now: a
+    draining server would go on making model calls after SIGTERM. fired_at (monotonic) is set
+    before the kill, so an answer that came back as an error after it is known to be cut."""
+
+    def __init__(self, proc: subprocess.Popen[bytes], end: float, now: Callable[[], float]) -> None:
+        self._proc = proc
+        self._end = end
+        self._now = now
+        self._done = threading.Event()
+        self.fired_at: float | None = None
+        self._thread = threading.Thread(target=self._watch, name="site-eval-window-cut", daemon=True)
+        if math.isfinite(end):
+            self._thread.start()
+
+    def _watch(self) -> None:
+        while not self._done.is_set():
+            left = self._end - self._now()
+            if left <= 0:
+                self.fired_at = time.monotonic()
+                with contextlib.suppress(OSError):
+                    os.killpg(self._proc.pid, SIGKILL)
+                with contextlib.suppress(OSError):
+                    self._proc.kill()
+                return
+            # At most a second between reads, so a stepped clock is seen within one.
+            self._done.wait(min(left, 1.0))
+
+    def cancel(self) -> None:
+        self._done.set()
+
+
 class SiteAgent:
     """One agent process on 127.0.0.1; its output goes to a file under /tmp, never the pod log."""
 
     def __init__(self, proc: subprocess.Popen[bytes], port: int, settings: tuple[str, ...],
-                 log_path: Path) -> None:
+                 log_path: Path, cut: _WindowCut | None = None) -> None:
         import httpx2
 
         self._proc = proc
         self._log_path = log_path
+        self._cut = cut
         self.settings = settings
         self._client = httpx2.Client(base_url=f"http://127.0.0.1:{port}",
                                      timeout=AGENT_REQUEST_TIMEOUT_S)
@@ -1492,12 +1546,18 @@ class SiteAgent:
 
         started = time.monotonic()
         judged = run_query(self._client, row, temperature=0.0, stream=True)
+        returned = time.monotonic()
         fields = answer_fields(judged, row)
+        fired = self._cut.fired_at if self._cut is not None else None
+        if fields.get("error") is not None and fired is not None and fired <= returned:
+            return {"cut": True}
         if fields.get("seconds") is None:
             fields["seconds"] = time.monotonic() - started
         return fields
 
     def stop(self) -> None:
+        if self._cut is not None:
+            self._cut.cancel()
         self._client.close()
         self._proc.terminate()
         try:
@@ -1532,6 +1592,11 @@ class SiteAgents:
         self._start_s = start_s
         self._argv = list(argv) if argv is not None else [
             sys.executable, "-m", "uvicorn", "mainframe_rag.agent.app:app", "--host", "127.0.0.1"]
+        self._end = math.inf
+        self._now: Callable[[], float] = time.time
+
+    def stop_at(self, end: float, now: Callable[[], float]) -> None:
+        self._end, self._now = end, now
 
     def start(self, run: str) -> SiteAgent | None:
         import httpx2
@@ -1543,7 +1608,9 @@ class SiteAgents:
         log_path = Path(name)
         with os.fdopen(fd, "wb") as out:
             proc = subprocess.Popen([*self._argv, "--port", str(port)], env=self._env,
-                                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    start_new_session=True)
+        cut = _WindowCut(proc, self._end, self._now)      # armed at spawn: start-up included
         deadline = time.monotonic() + self._start_s
         settings: tuple[str, ...] | None = None
         while time.monotonic() < deadline and proc.poll() is None:
@@ -1552,10 +1619,11 @@ class SiteAgents:
             if settings is not None:
                 try:
                     if httpx2.get(f"http://127.0.0.1:{port}/livez", timeout=2.0).status_code == 200:
-                        return SiteAgent(proc, port, settings, log_path)
+                        return SiteAgent(proc, port, settings, log_path, cut)
                 except httpx2.HTTPError:
                     pass
             time.sleep(0.5)
+        cut.cancel()
         if proc.poll() is None:
             proc.terminate()
             try:

@@ -89,10 +89,9 @@ spec:
           - action: Ignore
             onPodConditions:
               - type: DisruptionTarget
-      # The window plus 20 minutes. No generator call or answer starts after the window's end; one
-      # admitted before it may finish: an answer is read with a 900-second timeout per read,
-      # then come the pause (at most 60 s), the agent's stop (30 s) and the closing reads.
-      # This deadline is the only hard bound on a call still in flight (docs/deploy.md).
+      # The window plus 20 minutes. No generator call or answer starts after the window's end,
+      # and the night's agent process is killed there; a generator call admitted before it may
+      # finish. This deadline is the only hard bound on a call still in flight (docs/deploy.md).
       activeDeadlineSeconds: {{ add (mul (int .Values.siteEval.windowMinutes) 60) 1200 }}
       template:
         metadata:

@@ -178,7 +178,7 @@ siteEval:
   # Daily start, HH:MM on the cluster's CronJob clock (UTC unless the cluster says otherwise).
   start: "01:30"
   # No generator call or answer starts after start + windowMinutes, however late
-  # its pod started; an answer started before may finish its own model calls.
+  # its pod started, and the night's agent process is killed there.
   windowMinutes: 240
   # Model calls one night may make, summed over every pod of that night.
   maxCalls: 600
