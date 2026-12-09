@@ -370,20 +370,20 @@ Recognition is never a gate.
 
 | Payload key | Value of | State |
 |---|---|---|
-| `header_kind` | Kind | built, names pending |
-| `header_area` | Area | built, names pending |
-| `header_audience` | Audience | built, names pending |
-| `header_owner` | Owner | built, names pending |
-| `header_status` | Status | built, names pending |
-| `header_reviewed` | Reviewed | built, names pending |
-| `header_review_by` | Review by | built, names pending |
-| `header_source` | Source, whole: the file name, digest and migration date as one string | built, names pending |
-| `header_source_file` | the Source file name, when Source splits | built and pending |
-| `header_source_sha256` | the Source digest, when Source splits | built and pending |
-| `header_migrated` | the Source migration date (`YYYY-MM-DD` or `not stated`), when Source splits | built and pending |
-| `header_english_title` | English title, when the line is in the block | built, names pending |
-| `header_english_summary` | English summary, when the line is in the block | built, names pending |
-| `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built and pending |
+| `header_kind` | Kind | built; names approved |
+| `header_area` | Area | built; names approved |
+| `header_audience` | Audience | built; names approved |
+| `header_owner` | Owner | built; names approved |
+| `header_status` | Status | built; names approved |
+| `header_reviewed` | Reviewed | built; names approved |
+| `header_review_by` | Review by | built; names approved |
+| `header_source` | Source, whole: the file name, digest and migration date as one string | built; names approved |
+| `header_source_file` | the Source file name, when Source splits | built; approved |
+| `header_source_sha256` | the Source digest, when Source splits | built; approved |
+| `header_migrated` | the Source migration date (`YYYY-MM-DD` or `not stated`), when Source splits | built; approved |
+| `header_english_title` | English title, when the line is in the block | built; names approved |
+| `header_english_summary` | English summary, when the line is in the block | built; names approved |
+| `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built; approved |
 
 - **Three spaces, exactly.** The fields of a line are joined by three
   spaces; four, a tab, two spaces after a colon, or a blank at either end of
