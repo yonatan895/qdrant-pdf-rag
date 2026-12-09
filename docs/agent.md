@@ -773,10 +773,12 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
   (the looked-up identifiers, at most 40, then `, +N more`) and
   `Not checked (too many identifiers or out of time): <count>.` (identifiers beyond the
   lookup bound, cancelled by the budget, or whose lookup failed; one count). An excerpt
-  "has an entry for" an identifier exactly when a line of its retained text, after leading
-  punctuation, begins with the identifier (the ranking's entry-headed rule), or, for a
-  document number, the excerpt is from the document the number names; a mention elsewhere
-  does not count. The first part is read from the retained text of the excerpts the final
+  "has an entry for" an identifier when a line of its retained text, after leading
+  punctuation, begins with the identifier as a whole word (the ranking's entry-headed rule),
+  or, for a system completion code, with its S-prefixed form (`S0C4` for `0C4`, `SB37`
+  for `B37`), or, for a document number, when the excerpt is from the document the number
+  names. Nothing else counts: a mention elsewhere does not, and a line opening with a bare
+  `064` is not an entry for wait state `W064`. The first part is read from the retained text of the excerpts the final
   prompt carries (after selection, expansion, the packed cap and prompt trimming), not from
   the lookup results, so an entry found but dropped is named too, and an entry stored under
   its family form (`IEASYSxx` for a pasted `IEASYS00`, `DFS058` for `DFS058I`) is named

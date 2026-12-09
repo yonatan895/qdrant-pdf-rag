@@ -87,9 +87,9 @@ def excerpt_heads(texts: Iterable[str]) -> frozenset[str]:
 
     `entry_headed`'s rule: after leading non-word characters, the line's leading word, and
     each part of it that ends before a hyphen (`GC99-1234-01` heads `GC99-1234-01` and
-    `GC99-1234`), plus the canonical completion code a leading token spells (`S0C4` heads
-    `0C4`, as the paste side reads it). An identifier heads a line when its upper-cased form
-    is in the set."""
+    `GC99-1234`), plus, for a leading token that is the S-prefixed form of a system
+    completion code, the code itself (`S0C4` heads `0C4`, the manuals' own heading form).
+    An identifier heads a line when its upper-cased form is in the set."""
     heads: set[str] = set()
     for text in texts:
         for line in text.split("\n"):
@@ -98,7 +98,8 @@ def excerpt_heads(texts: Iterable[str]) -> frozenset[str]:
                 continue
             token = match.group(1).upper()
             heads.add(token)
-            heads.update(find_system_codes(token))
+            if token.startswith("S") and find_system_codes(token) == [token[1:]]:
+                heads.add(token[1:])
             cut = token.find("-")
             while cut > 0:
                 heads.add(token[:cut])
@@ -109,8 +110,8 @@ def excerpt_heads(texts: Iterable[str]) -> frozenset[str]:
 def begun_by(supplied: Sequence[tuple[str, str]]) -> Callable[[PastedIdentifier], bool]:
     """Whether an excerpt, given as (retained text, doc_id), begins with an identifier: a line
     of its text begins with it, or, for a document number, the excerpt is from that document.
-    A completion code also counts under the spelling the paste side canonicalised (`S0C4` for
-    `0C4`, a bare `064` for `W064`); being lenient here only shortens the line. A mention
+    A system completion code also counts when a line begins with its S-prefixed form (`S0C4`
+    for `0C4`); a bare `064` is not an entry for wait state `W064`. A mention
     elsewhere (a running header, a cross-reference) does not count. One pass over
     the text; each question after that is a set lookup."""
     heads = excerpt_heads(text for text, _ in supplied)
@@ -120,8 +121,6 @@ def begun_by(supplied: Sequence[tuple[str, str]]) -> Callable[[PastedIdentifier]
         value = identifier.value.upper()
         if value in heads:
             return True
-        if identifier.family == "system_code" and value.startswith("W"):
-            return value[1:] in heads  # a wait-state entry is headed by its bare code
         return identifier.family == "doc_number" and bool(
             doc_ids & set(lookup_filter(identifier).doc_ids)
         )

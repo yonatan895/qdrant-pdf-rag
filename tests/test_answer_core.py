@@ -3560,11 +3560,12 @@ def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
     assert LookupOutcome(identifiers=1, looked_up=(mid("ZQX100E"),), absent=0, failed=0,
                          added=0).line(supplied) is None
     # Completion codes as the paste side canonicalised them: an entry headed S0C4 is one for
-    # 0C4, a bare 064 for wait state W064; a 0C4 entry is not one for B37.
+    # 0C4 and SB37 for B37; a row opening with a bare 064 is not one for wait state W064.
     codes = tuple(PastedIdentifier("system_code", c) for c in ("0C4", "W064", "B37"))
     assert LookupOutcome(identifiers=3, looked_up=codes, absent=0, failed=0, added=0).line(
-        [("S0C4\nExplanation: synthetic.", "D"), ("064\nExplanation: synthetic.", "D")]
-    ) == "No supplied excerpt has an entry for: B37."
+        [("S0C4\nExplanation: synthetic.", "D"), ("SB37\nExplanation: synthetic.", "D"),
+         ("064   Synthetic return-code table row.", "D")]
+    ) == "No supplied excerpt has an entry for: W064."
     assert outcome.span_attributes() == {
         "rag.identifier_lookup_identifiers": len(looked_up) + 5,
         "rag.identifier_lookup_searches": len(looked_up),
