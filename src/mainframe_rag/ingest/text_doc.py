@@ -37,11 +37,15 @@ proportion to its length.
 Header block (`header_fields`, `read_header`): a Markdown file that opens with the unified
 form's title line and its three field lines stores the eight values of those lines as payload
 fields on every chunk, Source also split into its three parts when it reads in the tool's
-form, and each English line the block holds, read from the same sanitised lines as every
-other structure rule. The lines stay stored as text, and no other file has the fields. Ingest
-and `text_check plan` read the block only after the file's size, pages and line bounds and
-the heading-name refusal, so a file one of them refuses is never read for its block. Every chunk of a text document also stores `text_kind` (`markdown` or
-`plain_text`), and no PDF's does.
+form with a migration date the tool writes, and each English line the block holds, read from
+the same sanitised lines as every other structure rule. The lines stay stored as text, and no
+other file has the fields. The ingest parse worker and `text_check plan` read the block only
+after the file's size, pages and line bounds and the heading-name refusal, so a file one of
+them refuses is never read for its block; the retirement check and `text_check stored` read
+it with no bound, at the same linear cost. Every chunk of a text document also stores
+`text_kind` (`markdown` or `plain_text`), and no PDF's does.
+
+In the header rules a space is U+0020; a blank is a space or a tab.
 
 Identity: the document id is the file stem, always. Product and version come from the
 corpus layout or the run's labels, never from the text, and never from the header block.
@@ -53,6 +57,7 @@ import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from itertools import islice
 from pathlib import Path
 
@@ -94,10 +99,11 @@ _FRONT_MATTER_OPEN = ("---",)
 _FRONT_MATTER_CLOSE = ("---", "...")
 # The unified form's header block, restated from the Word migration tool's documented form
 # (never imported): after the title line, these three lines in this order. A field is its
-# label, a colon, one blank and its value, and a value has no blank at either end; the fields
-# of a line are joined by exactly three blanks (U+0020); blanks at the end of the line are
-# ignored. A label paired with None must hold a value and is not stored: the doc id is the
-# file stem, and the Document value is never compared with it.
+# label, a colon, one space and its value, and a value has no blank at either end; the fields
+# of a line are joined by exactly three spaces, and only Source may hold three spaces in a
+# row (a tab inside a value is kept as written); blanks at the end of the line are ignored. A
+# label paired with None must hold a value and is not stored: the doc id is the file stem,
+# and the Document value is never compared with it.
 HEADER_LINES: tuple[tuple[tuple[str, str | None], ...], ...] = (
     (("Document", None), ("Kind", "header_kind"), ("Area", "header_area")),
     (("Audience", "header_audience"), ("Owner", "header_owner"), ("Status", "header_status")),
@@ -119,13 +125,18 @@ FIELD_LINE_MAX_CHARS = max(
 _EMPTY_VALUE_CHARS = " \t\u00a0\u2007\u202f\u200e\u200f\u061c"
 # Source is also stored split, read from the right as the tool documents it: `, migrated `
 # and the date, then `, sha256 ` and 64 lowercase hex digits; the file name is what is left.
-# Each part is stored as written. A value that does not split that way stores no split key.
+# Each part is stored as written. It splits only when the date is one the tool writes:
+# YYYY-MM-DD in ASCII digits naming a real calendar date, or `not stated`. A value that does
+# not split that way keeps Source whole and stores no split key; nothing else is lost.
 SOURCE_SPLIT_KEYS = ("header_source_file", "header_source_sha256", "header_migrated")
 _SOURCE_MIGRATED = ", migrated "
 _SOURCE_SHA256 = ", sha256 "
 _SHA256_DIGITS = frozenset("0123456789abcdef")
+_DATE_DIGITS = frozenset("0123456789")
+_NOT_STATED = "not stated"
 # The English lines the block may hold, once each and in this order: the label, the key and the
-# bound of the value, which is the rest of the line after the label, trimmed of blanks. Each is
+# bound of the value, which is the rest of the line after the label (with or without a blank
+# after the colon), trimmed of blanks. Each is
 # stored only with the eight fields; one empty or over its bound stores no key of its own, and
 # the other fields are still stored (one of the eight over its bound stores no field at all).
 HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
@@ -133,9 +144,9 @@ HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
     ("English summary:", "header_english_summary", 2048),
 )
 # The carried lines the block may hold after the English lines, stored as text only: a running
-# head, a running foot, and a document property whose name starts with a character that is not
-# white space.
-_HEADER_CARRIED = ("Header: ", "Footer: ")
+# head or foot (its label and colon, with or without a blank after it, as the English lines),
+# and a document property whose name starts with a character that is not white space.
+_HEADER_CARRIED = ("Header:", "Footer:")
 _HEADER_PROPERTY = "Property "
 
 
@@ -213,7 +224,7 @@ def _field_values(line: str, labels: tuple[tuple[str, str | None], ...]) -> list
     for part, (label, _) in zip(parts, labels, strict=True):
         name = f"{label}: "
         value = part[len(name):]
-        # Only the last value of a line can hold three blanks; only Source may.
+        # Only the last value of a line can hold three spaces in a row; only Source may.
         if (not part.startswith(name) or _empty(value) or value[0] in _BLANKS or value[-1] in _BLANKS
                 or len(value) > HEADER_VALUE_MAX_CHARS or (label != "Source" and HEADER_SEPARATOR in value)):
             return None
@@ -221,11 +232,28 @@ def _field_values(line: str, labels: tuple[tuple[str, str | None], ...]) -> list
     return values
 
 
+def _tool_date(value: str) -> bool:
+    """Whether `value` is a date as the tool writes one: `not stated`, or YYYY-MM-DD in ASCII
+    digits naming a real calendar date."""
+    if value == _NOT_STATED:
+        return True
+    if len(value) != 10 or value[4] != "-" or value[7] != "-":
+        return False
+    digits = value[:4] + value[5:7] + value[8:]
+    if not _DATE_DIGITS.issuperset(digits):
+        return False
+    try:
+        date(int(value[:4]), int(value[5:7]), int(value[8:]))
+    except ValueError:
+        return False
+    return True
+
+
 def _source_parts(source: str) -> tuple[tuple[str, str], ...]:
     """Source's file name, digest and migration date, read from the right, or ()."""
     rest, migrated_sep, migrated = source.rpartition(_SOURCE_MIGRATED)
     name, digest_sep, digest = rest.rpartition(_SOURCE_SHA256)
-    if (not migrated_sep or not digest_sep or _empty(name) or _empty(migrated) or len(digest) != 64
+    if (not migrated_sep or not digest_sep or _empty(name) or not _tool_date(migrated) or len(digest) != 64
             or not _SHA256_DIGITS.issuperset(digest)):
         return ()
     return tuple(zip(SOURCE_SPLIT_KEYS, (name, digest, migrated), strict=True))
@@ -239,9 +267,10 @@ def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
     `HEADER_VALUE_MAX_CHARS`. The lines after them, up to the first blank line or the end of
     the file, are only the `HEADER_ENGLISH` lines, once each and in that order, then carried
     lines. Anything else gives (): the eight fields or none, and never a refusal. Source adds
-    its three parts when it splits (`_source_parts`), and each English line with a value within
-    its bound adds its own field. No value is parsed: dates, kinds and statuses are stored as
-    written. Each line is read in a fixed number of passes."""
+    its three parts when it splits (`_source_parts`, which reads the migration date only to
+    decide that), and each English line with a value within its bound adds its own field. Every
+    value is stored as written: no date, kind or status is checked or changed. Each line is
+    read in a fixed number of passes."""
     if len(lines) <= len(HEADER_LINES):
         return ()
     title = _heading(lines[0])

@@ -354,15 +354,16 @@ The rule: a Markdown file has header fields when, on the lines the reader
 reads structure from (after 1. and 2. above, in the same order of operations
 as every other structure rule), its first line is a level-1 heading and its
 next three lines are the three field lines above in this form: the labels in
-this order and letter case, each followed by a colon, one blank and its
+this order and letter case, each followed by a colon, one space and its
 value; a value with no blank at either end, not empty, at most 512
 characters and, except Source (the rest of its line), free of a run of three
-blanks; the fields of a line joined by exactly three blanks; blanks at the
+spaces; the fields of a line joined by exactly three spaces; blanks at the
 end of the line ignored. The lines after them up to the first blank line or
 the end of the file are only a line starting `English title:`, then a line
 starting `English summary:` (each optional, at most once, in that order),
-then any number of lines starting `Header: `, `Footer: `, or `Property ` and a
-character that is not white space.
+then any number of lines starting `Header:`, `Footer:` (with or without a
+space after the colon), or `Property ` and a character that is not white
+space. In this section a space is U+0020 and a blank is a space or a tab.
 Any other file has none of the fields. In a recognised block, Source adds its
 three parts when it splits, and each English line adds its own field (below).
 Recognition is never a gate.
@@ -379,15 +380,16 @@ Recognition is never a gate.
 | `header_source` | Source, whole: the file name, digest and migration date as one string | built, names pending |
 | `header_source_file` | the Source file name, when Source splits | built and pending |
 | `header_source_sha256` | the Source digest, when Source splits | built and pending |
-| `header_migrated` | the Source migration date, when Source splits | built and pending |
+| `header_migrated` | the Source migration date (`YYYY-MM-DD` or `not stated`), when Source splits | built and pending |
 | `header_english_title` | English title, when the line is in the block | built, names pending |
 | `header_english_summary` | English summary, when the line is in the block | built, names pending |
 | `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built and pending |
 
-- **Three blanks, exactly.** The fields of a line are joined by three
-  blanks; four, or two blanks after a colon, or a blank at either end of a
-  value, is not the form and stores no field. Blanks at the end of a field
-  line are ignored.
+- **Three spaces, exactly.** The fields of a line are joined by three
+  spaces; four, a tab, two spaces after a colon, or a blank at either end of
+  a value, is not the form and stores no field. A tab inside a value is kept
+  as written (`Area: a<TAB><TAB><TAB>b` stores `a<TAB><TAB><TAB>b`). Blanks
+  at the end of a field line are ignored.
 - **Empty values.** A value made only of blanks, no-break spaces (U+00A0,
   U+2007, U+202F) and direction marks (U+200E, U+200F, U+061C) is empty: the
   block stores no field. Otherwise a value is stored as written, after the
@@ -402,6 +404,10 @@ Recognition is never a gate.
   emptied line) are each the English title line, and likewise for the
   summary: the value is the rest of the line, trimmed of blanks. None costs
   the eight fields or the other English line.
+- **Running lines with or without the space.** `Header: <line>` and
+  `Header:<line>` (an editor trimmed the space, or the line is empty) are
+  both a running head line, and likewise `Footer:`: the label and its colon,
+  then anything. They are text only, so either form stores the same fields.
 - **Kind and Status are free strings.** They are stored as written, also
   outside the tool's closed lists (a Hebrew Kind, `draft`); never a gate.
 - **The Document value is not compared** with the file name, and not stored:
@@ -410,11 +416,18 @@ Recognition is never a gate.
   A later reader treats `not stated` as absent.
 - **Source split.** Source is read from the right, as the tool documents it:
   `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`; the file
-  name is what is left and may hold a comma. The three parts are stored as
-  written, the date unparsed. A Source that does not split that way (a
-  digest of another length or letter case, the parts out of order, no file
-  name or no date) stores `header_source` whole and no split key; the other
-  fields are stored, never a refusal.
+  name is what is left and may hold a comma. It splits only when the date is
+  one the tool writes: `YYYY-MM-DD` in ASCII digits naming a real calendar
+  date, or `not stated`. The three parts are then stored as written. Any
+  other Source (other text after `, migrated `, such as a two-digit year,
+  month 13, other separators, digits of another script, or text after the
+  date; a digest of another length or letter case; the parts out of order;
+  no file name) stores `header_source` whole and no split key, and the other
+  fields are stored, never a refusal: the whole value keeps every character,
+  where not recognising the block would lose the other fields. Only the
+  migration date gates the split; Reviewed and Review by are stored as
+  written, never checked. `text_check plan` says which: `header_source_form`
+  is `split`, `whole` or `none` (no fields).
 - **`text_kind`** lets a later citation form for documents without pages
   tell a text document's chunks from a PDF's: no other stored key does
   (`page_label` is empty on PDFs without printed labels as well).
@@ -424,13 +437,19 @@ Recognition is never a gate.
   blank line, text or front matter before it), a near form (other
   separators, letter case or punctuation), a `.txt` file and every PDF store
   none of the `header_` keys: they are absent, never empty or null.
+  `text_check plan` reads `near_form` for a block that one space added, or
+  one blank removed, on one line would put in the form, and
+  `not_recognised` for any other Markdown file without fields.
 - **Cost.** A field line longer than its longest form (three values at 512,
   1,571 characters; blanks at its end not counted) is not the form, and
   nothing in it but those end blanks is read; every other header line is
   read in a fixed number of passes, so reading the block costs no more than
-  reading its lines. Ingest and `text_check plan` read the block only after
-  the file's size, pages and line bounds and the heading-name refusal: a
-  file one of them refuses is never read for its block.
+  reading its lines. The ingest parse worker and `text_check plan` read the
+  block only after the file's size, pages and line bounds and the
+  heading-name refusal: a file one of them refuses is never read for its
+  block. The retirement check and `text_check stored` read it with no bound,
+  at the same linear cost. Plan's near-form check reads the head a bounded
+  number of times.
 - **Flat keys with a common prefix:** every payload index, filter and
   `with_payload` list of this repository names flat top-level keys (§8), so a
   later index or filter on `header_status` is the same change as one on
