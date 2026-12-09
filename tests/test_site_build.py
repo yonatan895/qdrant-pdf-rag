@@ -317,9 +317,10 @@ def test_the_api_page_has_a_summary_for_every_route_and_names_what_it_leaves_out
     routes = page.split('<table class="routes', 1)[1].split("</tbody>", 1)[0]
     cells = re.findall(r"</a></td><td>(.*?)</td></tr>", routes)
     assert cells and all(re.sub(r"<[^>]+>", "", cell).strip() for cell in cells)
-    assert "Not listed here" in page and "<code>/ui</code>" in page and "<code>/openapi.json</code>" in page
+    assert "Not listed here" in page and "<code>/openapi.json</code>" in page
+    assert "<code>/ui</code>" not in page
     routes_found, models, _ = sb.read_api(ROOT)
-    assert models["UiFeedbackRequest"][1] == "src/mainframe_rag/webui/routes.py"
+    assert models["UiFeedbackRequest"][1] == "src/mainframe_rag/feedback/rating.py"
     assert models["UiFeedbackRequest"][0]
-    assert "Defined in <code>src/mainframe_rag/webui/routes.py</code>" in page
+    assert "Defined in <code>src/mainframe_rag/feedback/rating.py</code>" in page
     assert len(cells) == len(routes_found)

@@ -593,14 +593,8 @@ def load_registry(repo: Path):
     return keys, sections
 
 
-# Sections whose keys remain only until a recorded retirement is carried out.
-RETIRING = {
-    "Operator console selection (default on)": (
-        "ADR-0018 retires the operator console, and its removal has not shipped. Until it does, the chart's "
-        "default still turns the console on (UI_ENABLED true, ui.enabled: true): the agent pod serves it inside the "
-        "cluster, with no Route unless one is enabled. Open WebUI is the front end people use."
-    ),
-}
+# Sections whose keys remain only until a recorded retirement is carried out: none today.
+RETIRING: dict[str, str] = {}
 
 
 def _value(value: object) -> str:
@@ -746,13 +740,9 @@ ROUTE_OWNERS = {
     ("POST", "/v1/search"): ("docs/agent.md", "1. Endpoints", "No LLM involved."),
     ("POST", "/v1/answer"): ("docs/agent.md", "1. Endpoints", ""),
 }
-# Routers the application includes. Their routes are not on the page; the reason is given.
-INCLUDED_ROUTERS = {
-    "webui_router": (
-        "the operator console. ADR-0018 retires it and its removal has not shipped: on main the chart still "
-        "turns it on by default (<code>ui.enabled: true</code>), served by the agent pod inside the cluster"
-    ),
-}
+# Routers the application includes, each with the reason its routes are not on the page: none today.
+# An included router that is not named here fails the build.
+INCLUDED_ROUTERS: dict[str, str] = {}
 FRAMEWORK_ROUTES = (("openapi_url", "/openapi.json"), ("docs_url", "/docs"), ("redoc_url", "/redoc"))
 
 

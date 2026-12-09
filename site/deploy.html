@@ -77,7 +77,7 @@
 <path class="edge off" d="M30 225 H20 V445 H655 V400 H673" marker-end="url(#dp-arrow)"/>
 <path class="edge" d="M775 120 V148" marker-end="url(#dp-arrow)"/>
 </svg>
-<figcaption>A deployment with its defaults. Dashed parts are off by default. Ingest also calls the embedding model through the gateway; the feedback service and metrics, both off by default, are left out, and so is the retired operator console that the agent pod still serves by default (see the table). Drawn for this page from the chart&rsquo;s values and templates.</figcaption>
+<figcaption>A deployment with its defaults. Dashed parts are off by default. Ingest also calls the embedding model through the gateway; the feedback service and metrics, both off by default, are left out. Drawn for this page from the chart&rsquo;s values and templates.</figcaption>
 </figure>
 
 <h2 id="what-runs">What runs</h2>
@@ -89,7 +89,6 @@
 <tr><th scope="row">Open WebUI</th><td>on, 1 replica</td><td>The front end people use (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0008-open-webui-main-docs-platform.md">ADR-0008</a>). Users sign in with OIDC. It reaches the manuals only through the repository&rsquo;s docs Pipe over the agent&rsquo;s chat route; its own retrieval features are off, and its outbound traffic is limited to the agent, DNS and the identity provider, and, when team tools are on, to the team gateways and the model gateway. Rendering fails if a required site input is missing.</td></tr>
 <tr><th scope="row">Ingest job</th><td>run on demand</td><td>Builds and publishes a new index from the corpus volume.</td></tr>
 <tr><th scope="row">OpenObserve</th><td>on</td><td>Trace backend for the product&rsquo;s own components (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0006-openobserve-traces-metrics-backend.md">ADR-0006</a>).</td></tr>
-<tr><th scope="row">Operator console</th><td>on in the chart&rsquo;s defaults</td><td>Retired by ADR-0018; its removal has not shipped. Until it does, the chart turns it on by default (<code>ui.enabled: true</code>) and the agent pod serves it at <code>/ui</code> inside the cluster, with no Route unless one is enabled.</td></tr>
 <tr><th scope="row">Agent NetworkPolicy</th><td>on</td><td>Limits who can reach the agent.</td></tr>
 <tr><th scope="row">Splunk gateway</th><td>off</td><td>Team tool: runs approved search templates through the site&rsquo;s Splunk MCP Server, never free-form searches (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0015-splunk-gateway-over-splunk-mcp.md">ADR-0015</a>).</td></tr>
 <tr><th scope="row">GitLab gateway</th><td>off</td><td>Team tool: read-only access to allowlisted projects with one team token (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0014-gitlab-team-token-gateway.md">ADR-0014</a>).</td></tr>
@@ -98,7 +97,7 @@
 <tr><th scope="row">Answer feedback service</th><td>off</td><td>Stores ratings with question and answer text in its own store, never in telemetry (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0005-answer-feedback-data-boundary.md">ADR-0005</a>).</td></tr>
 <tr><th scope="row">Metrics</th><td>off</td><td>A Prometheus endpoint and collector.</td></tr>
 </tbody></table></div>
-<p>Team tools are offered in Open WebUI through separate &ldquo;Team&rdquo; models; the docs model stays tool-free (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0010-team-tools-on-open-webui.md">ADR-0010</a>). The older operator console is retired (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0018-retire-operator-console.md">ADR-0018</a>). Its removal has not shipped, so the chart&rsquo;s defaults still run it, as the table shows.</p>
+<p>Team tools are offered in Open WebUI through separate &ldquo;Team&rdquo; models; the docs model stays tool-free (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0010-team-tools-on-open-webui.md">ADR-0010</a>). The older operator console is retired and removed (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0018-retire-operator-console.md">ADR-0018</a>).</p>
 
 <h2 id="boundaries">Boundaries</h2>
 <ul>
