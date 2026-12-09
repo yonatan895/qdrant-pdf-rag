@@ -1673,7 +1673,9 @@ thread pool.
      generation of other extraction rules an ordinary run refuses (`extraction-rules
      mismatch`) before any write: no publish state, no copy of live, no record, so the
      earlier release's own ingest still runs afterwards; only a build recorded for these
-     inputs (step 1) resumes. `--reingest` re-embeds every document and carries nothing:
+     inputs (step 1) resumes. This refusal comes before step 1's refusal of a record for
+     other inputs. A live generation whose points carry no `rules_v` (before rules
+     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-embeds every document and carries nothing:
      nothing is carried across a rules change, whatever the key. `dense_quantization` decides only the form that staging
      is created in, so an upgrade with the key set builds once, in the key's form.
   4. A live generation of these inputs: a real `--reingest` or retirements build a repair
