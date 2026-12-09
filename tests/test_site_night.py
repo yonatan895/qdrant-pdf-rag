@@ -864,17 +864,48 @@ def test_failed_generator_calls_never_count_toward_a_comparison_being_too_small(
     assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
 
 
-def test_three_failed_calls_in_a_row_end_the_night_across_the_two_runs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("start_calls", [0, 1])
+def test_three_failed_calls_in_a_row_end_the_night_across_the_two_runs(
+        tmp_path: Path, start_calls: int) -> None:
     """The count of failed calls belongs to the night, not to one agent process: two failed
-    answers at the end of base-1 and one at the start of base-2 end it."""
-    world = World()
+    answers at the end of base-1 and one at the start of base-2 end it, also when each agent
+    start is charged its start-up count (a start is no evidence that the endpoint recovered)."""
+    plan = dataclasses.replace(PLAN, **({"start_calls": start_calls} if start_calls else {}))
+    world = World(start_calls=start_calls)
     rehearsed(tmp_path, world)
     world.asks, world.error_asks = 0, {PLAN.rows - 1, PLAN.rows, PLAN.rows + 1}
-    assert run(tmp_path, world, job(1)) == 0
+    assert run(tmp_path, world, job(1), plan) == 0
     assert (last(tmp_path)["reason"], last(tmp_path)["errors"]) == (
         "endpoint_pressure", {"upstream_error": 3})
     assert world.asks == PLAN.rows + 1
     assert not comparisons(tmp_path)    # the comparison stays open
+
+
+def test_the_failed_calls_in_a_row_survive_a_kill_and_the_replacement_pods_agent_start(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two failed answers, then the pod is killed before its next batch: the replacement pod
+    restores the two, its agent start (charged its start-up count) does not clear them, and
+    the next failed answer ends the night at the key."""
+    plan = dataclasses.replace(PLAN, start_calls=1)
+    world = World(start_calls=1)
+    rehearsed(tmp_path, world)
+    world.asks, world.error_asks = 0, {5, 6, 7}
+    real_append = sn.append_line
+
+    def append(path: Path, record: dict[str, Any]) -> None:
+        if record.get("kind") == "charge" and record.get("step") == "ask" and world.asks == 6:
+            raise Kill
+        real_append(path, record)
+
+    world.clock.at_job(job(1))
+    monkeypatch.setattr(sn, "append_line", append)
+    with pytest.raises(Kill):
+        night(tmp_path, world, job(1), plan).run()
+    monkeypatch.undo()
+    assert night(tmp_path, world, job(1), plan).run() == 0
+    assert (last(tmp_path)["reason"], last(tmp_path)["errors"]) == (
+        "endpoint_pressure", {"upstream_error": 3})
+    assert world.asks == 7
 
 
 @pytest.mark.parametrize("stop", [1, 3, 5])
