@@ -4636,7 +4636,7 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED must be true/false"),
     # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
 ])
 def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, message):
     r = _zos_deploy(tree, **{**_TOOLS_ON, **env})

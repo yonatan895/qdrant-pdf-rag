@@ -4738,7 +4738,7 @@ def test_tool_research_with_zos_reads_on_takes_the_reads_audit_key_named_again_o
 
 @pytest.mark.parametrize(("top", "zos", "want"), [
     pytest.param({"route": {"enabled": True}}, None,
-                 "zosRead.enabled=true refused with route.enabled=true (AGENT_ROUTE)", id="agent Route on"),
+                 "at '/route': additional properties 'enabled' not allowed", id="agent Route on"),
     pytest.param({"networkPolicy": {"enabled": False}}, None,
                  "zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY)",
                  id="agent NetworkPolicy off"),

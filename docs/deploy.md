@@ -1061,8 +1061,10 @@ checksums **after**.
   only `dist/.bootstrap-staging`, rerun the complete verified bundle and require
   signature/member verification before load. Bootstrap never deletes a leftover
   stage on its own initiative; operator files remain through recovery.
-  An older base bundle's retired `oauth-proxy-image.tar` member is still
-  accepted and copied; `airgap:load` never pushes it (ADR-0018).
+  A bundle packed before ADR-0018 still lists the retired
+  `oauth-proxy-image.tar`; it is not this release's: bootstrap and the gap
+  release tool refuse its member set (one list, `release_facts.py`), and
+  `airgap:load` never pushes the member.
 - <a id="reference-docs"></a>**Reference docs.** `reference-docs.tar.gz`
   is a required signed member: the project's own docs from the packed commit
   (`README.md`, `AGENTS.md`, `LICENSE`, `docs/` with the ADRs and
@@ -2886,7 +2888,8 @@ release value or script output changes, whatever the keys below hold.
   no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
   z/OS read's own, so
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
-  `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
+  `ZOS_READ_APPROVED_ROLES`, no Route to the agent (the chart renders none and the Route exposure
+  check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
   listed, and every listed z/OS tool registered by the bridge (`dataset_read` in

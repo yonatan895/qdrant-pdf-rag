@@ -3548,7 +3548,7 @@ _TOOLS_REFUSALS = [
      "TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')"),
     # The z/OS read's own guards, from their one owner (ADR-0017 D4): roles and caller paths.
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),

@@ -3058,7 +3058,7 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
     # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
     # A read in the mode is admitted by the mode's secret, so these deployment guards are all
     # that stands before it: each still refuses with the read listed and the mode's Secret set.
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),

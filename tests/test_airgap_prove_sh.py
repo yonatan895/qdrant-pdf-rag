@@ -28,6 +28,7 @@ from tests.helpers_airgap import (
     make_bin_tree,
     release_anchor,
     release_identity,
+    retired_keys_listed,
     run_sh,
     sha256_bytes,
     system_path,
@@ -147,9 +148,9 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
-        - name: cookie
+        - name: keys
           secret:
-            secretName: rag-agent-oauth-cookie
+            secretName: agent-keys
 """
 
 
@@ -180,7 +181,7 @@ def live_pod_spec(image: str) -> dict:
                 {"serviceAccountToken": {"path": "token", "expirationSeconds": 3600}},
                 {"downwardAPI": {"items": [{"path": "namespace", "fieldRef": {
                     "apiVersion": "v1", "fieldPath": "metadata.namespace"}}]}}]}},
-            {"name": "cookie", "secret": {"secretName": "rag-agent-oauth-cookie", "defaultMode": 420}},
+            {"name": "keys", "secret": {"secretName": "agent-keys", "defaultMode": 420}},
         ],
     }
 
@@ -718,7 +719,7 @@ def test_one_function_selects_every_role_for_deploy_and_prove() -> None:
     snippet = ('set -eu\n. scripts/airgap/image_identity.sh\nselect_release_images\n'
                'for r in splunk_gateway gitlab_gateway zos_bridge; do release_runs "$r" && printf "%s " "$r"; done\n'
                'printf "|%s|%s|%s\\n" "$DEPLOY_IMAGES" "$RUNNING_IMAGES" "$LATE_IMAGES"\n')
-    base = {"OTEL_BUNDLED": "0", "OTEL_COLLECTOR": "0", "AGENT_ROUTE": "false", "OPENWEBUI_ENABLED": "false",
+    base = {"OTEL_BUNDLED": "0", "OTEL_COLLECTOR": "0", "OPENWEBUI_ENABLED": "false",
             "FEEDBACK_ENABLED": "false", "PATH": os.environ["PATH"]}
     switches = {"splunk_gateway": "SPLUNK_GATEWAY_ENABLED", "gitlab_gateway": "GITLAB_GATEWAY_ENABLED",
                 "zos_bridge": "ZOS_READ_ENABLED"}
@@ -1041,7 +1042,7 @@ def _init_container_added(spec):
     (_mount_added, "containers[agent].volumeMounts[/app/src/pkg/mod.py], spec.volumes[patch]"),
     (_mount_writable, "containers[agent].volumeMounts[/etc/gateway-ca]"),
     (_volume_source_changed, "spec.volumes[tmp]"),
-    (_volume_mode_changed, "spec.volumes[cookie]"),
+    (_volume_mode_changed, "spec.volumes[keys]"),
     (_command_set, "containers[agent].command"),
     (_args_set, "containers[agent].args"),
     (_working_directory_set, "containers[agent].workingDir"),
@@ -1152,6 +1153,20 @@ def test_the_checks_left_to_a_person_are_one_list_in_both_documents_and_in_the_r
 
 
 # --- how a run ends ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_the_retired_agent_route_key_is_refused_before_any_read(site: Site, value: str) -> None:
+    """No Route reaches the agent (ADR-0018): prove refuses the key, either spelling, with the fixed
+    migration text and never the value, before it reads the registry or the cluster."""
+    result = site.run(AGENT_ROUTE=value)
+    assert result.returncode != 0
+    assert retired_keys_listed(result.stderr) == ["AGENT_ROUTE"], result.stderr
+    assert "AGENT_ROUTE (retired in " in result.stderr and ": remove it" in result.stderr
+    assert result.stderr.rstrip().splitlines()[-1] == "NOT PROVED: stopped at the inputs (before any check)"
+    assert site.calls() == [] and site.calls("skopeo.log") == []
+    # The next ordinary run, with the key removed, proves the release.
+    assert site.run().returncode == 0
 
 
 def test_a_refusal_while_the_operator_file_is_read_still_ends_with_the_verdict(site: Site) -> None:

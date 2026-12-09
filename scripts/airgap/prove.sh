@@ -36,7 +36,6 @@ refuse_retired_keys
 resolve_aliases
 require_env INTERNAL_REGISTRY NAMESPACE STORAGE_CLASS
 resolve_observability
-resolve_agent_route
 resolve_feedback
 resolve_openwebui
 resolve_splunk_gateway

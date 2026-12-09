@@ -70,7 +70,7 @@ def bundle_dir(tmp_path):
         "otelcol-image.tar": b"mock-otelcol",
         f"app-ingest-{head}.tar": b"mock-ingest",
         f"app-agent-{head}.tar": b"mock-agent",
-        "oauth-proxy-image.tar": b"mock-oauth-proxy",
+        "openwebui-image.tar": b"mock-openwebui",
         "MANIFEST.txt": (f"sha: {head}\n" + task_manifest() + "origin: upstream\n").encode(),
         **task_members(),
         "PACKING_RECORD.txt": b"record\n",
@@ -96,6 +96,14 @@ def _drop_member(bundle_dir):
     sign_sums(bundle_dir)
 
 
+def _add_retired_member(bundle_dir):
+    """The console sidecar image a bundle packed before ADR-0018 carried, signed into the list."""
+    (bundle_dir / "oauth-proxy-image.tar").write_bytes(b"mock-oauth-proxy")
+    with (bundle_dir / "SHA256SUMS").open("a") as sums:
+        sums.write(f"{_sha256(b'mock-oauth-proxy')}  oauth-proxy-image.tar\n")
+    sign_sums(bundle_dir)
+
+
 @pytest.mark.parametrize(("tamper", "needle", "pinned_pub"), [
     (lambda bundle: (bundle / "SHA256SUMS").unlink(), "SHA256SUMS not found", False),
     (lambda bundle: (bundle / "qdrant-image.tar").write_bytes(b"corrupt"), "FAIL", False),
@@ -104,9 +112,11 @@ def _drop_member(bundle_dir):
      "signature verification failed", False),
     # A validly signed bundle that omits a required member is not accepted.
     (_drop_member, "exactly the required bundle members", False),
+    # The retired console sidecar is no member of this release's bundle (ADR-0018).
+    (_add_retired_member, "exactly the required bundle members", False),
     (lambda bundle: None, "does not match SNEAKERNET_TRUSTED_PUB", True),
 ], ids=["missing-sums", "corrupt-member", "injected-sums-line", "omitted-notice-member",
-        "trusted-pub-mismatch"])
+        "retired-sidecar-member", "trusted-pub-mismatch"])
 def test_bootstrap_refuses_a_damaged_or_untrusted_bundle(bundle_dir, tamper, needle, pinned_pub):
     tamper(bundle_dir)
     env = _offline_env(bundle_dir) if pinned_pub else {"PATH": "/usr/bin:/bin"}
@@ -280,7 +290,7 @@ def test_bootstrap_actual_runner_without_build_or_app_tools_and_rerun(bundle_dir
     assert "INTERNAL_REGISTRY=example" in (workspace / "airgap.env").read_text()
     dist_dir = workspace / "dist"
     assert len(list(dist_dir.glob("app-agent-*.tar"))) == 1
-    assert (dist_dir / "oauth-proxy-image.tar").is_file()
+    assert (dist_dir / "openwebui-image.tar").is_file()
     assert (dist_dir / "THIRD-PARTY-NOTICES.txt").read_bytes() == b"notices\n"
     # The signed reference docs member is unpacked beside it, readable without tools.
     docs = dist_dir / "reference-docs"

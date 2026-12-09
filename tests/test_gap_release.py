@@ -2739,7 +2739,7 @@ def _agent_pod(name: str, image: str, **changes: object) -> dict:
         meta["deletionTimestamp"] = "2026-12-08T00:00:00Z"
     return {"kind": "Pod", "metadata": meta, "status": {
         "phase": changes.get("phase", "Running"),
-        "containerStatuses": [{"name": "oauth-proxy", "ready": True, "imageID": "r/proxy@sha256:" + "8" * 64}, status]}}
+        "containerStatuses": [{"name": "sidecar", "ready": True, "imageID": "r/proxy@sha256:" + "8" * 64}, status]}}
 
 
 _BASE_IMAGE = "kind-registry:5000/qdrant-pdf-rag-agent@sha256:" + "a" * 64
