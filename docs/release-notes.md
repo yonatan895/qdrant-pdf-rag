@@ -689,4 +689,8 @@ What an operator may notice:
   generation and a `dense_quantization` field in its JSON form.
 - With the key set to a form the live generation does not have, an ingest run over an
   unchanged corpus builds and publishes a new generation instead of re-verifying the
-  live one.
+  live one. Every change of the key builds one more full-size generation (a copy of
+  live), two if changed while a candidate is held; each stays until disposed of.
+- With the key unset, a publish run reads the collection configuration up to three
+  more times than before (once on a recheck, twice on a fresh publish, three times on
+  a publish that clones): reads only.

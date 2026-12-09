@@ -1200,6 +1200,14 @@ cannot schedule on one node — proven).
     reranked results, rescore reads from a cold disk.
   - Before any serving namespace sets the key, a generation built with it in a test
     namespace is compared with a `scalar_int8` one on real questions (never the holdout).
+  - What a change costs. Every change of the key, setting it back included, builds one more
+    full-size data generation, a copy of live; a change made while a candidate is held costs
+    two (the held candidate switches in its own form, then the next run builds the key's).
+    Each stays in Qdrant until it is disposed of (`generations.sh dispose`), so check the
+    data claim has room for one more full copy before changing the key. With the key unset
+    a publish run reads the collection configuration up to three more times than before the
+    key existed (once on a recheck, twice on a fresh publish, three times on a publish that
+    clones): reads only, plus one or two `dense_quantization` log lines.
   - What a run does. The key is read only when a data generation is created: a first
     build, and the clone that starts every distinct staging generation. A live generation
     is never re-quantized in place. Every publish run logs
