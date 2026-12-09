@@ -858,6 +858,7 @@ NOT_COMPLETE = ("FAIL: the agent rollout is not complete (desired {}, updated {}
                 "observed: {}); a release that is still rolling out is not proved")
 
 
+# Each case is a distinct set of refusal lines (a rollout in progress gives the first case's lines).
 @pytest.mark.parametrize(("state", "lines"), [
     (_previous_revision_ready_while_the_current_is_not, [
         NOT_COMPLETE.format(1, 1, 1, 2, "yes"),
@@ -1041,6 +1042,8 @@ def _init_container_added(spec):
     spec["initContainers"] = [{"name": "prepare", "image": "reg.internal/other:1"}]
 
 
+# One case per compared field (command, args, envFrom, env, volumeMounts, image, workingDir,
+# volumes): a name-set change, a value change for env and volumeMounts, both container groups.
 @pytest.mark.parametrize(("change", "paths"), [
     (_env_added, "containers[agent].env[PYTHONPATH]"),
     (_env_changed, "containers[agent].env[QDRANT_URL]"),
@@ -1319,6 +1322,7 @@ def test_the_listing_never_follows_a_link_out_of_the_tree(site: Site) -> None:
     assert lines[-1] == ["end", len(lines) - 2]
 
 
+# One case per rule of the listing form (the process line, entries, the closing count).
 @pytest.mark.parametrize("damage", [
     lambda lines: lines[:-1],                                    # no closing count
     lambda lines: [*lines[:-1], b'["end", 99]'],                 # a count that is not the entries

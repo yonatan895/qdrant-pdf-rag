@@ -4446,7 +4446,9 @@ def _second_chart(tree):
     return ()
 
 
-# case -> (operator input for both scripts, the refusal both print)
+# case -> (operator input for both scripts, the refusal both print). One case per shared
+# preflight stage and per check outside them; the other missing-key refusals of the same stage
+# are owned by deploy's own missing-key tests.
 _PARITY_CASES = {
     "openobserve-weak-password": (lambda t: (("OO_PASSWORD_B64", b64("Short1!")),), "E_OPENOBSERVE_WEAK_PASSWORD"),
     "gateway-leg-key": (lambda t: (("GATEWAY_API_KEY_SECRET", "gateway-keys"), ("MISSING_KEY", "embed-api-key")),
@@ -4458,6 +4460,8 @@ _PARITY_CASES = {
                                                                                    port="https")))),
                            "Route shortcut exposes a protected Service"),
     "app-ownership": (_foreign_owner, "ownership preflight refused"),
+    "disabled-servicemonitor-unreadable": (lambda t: (("SM_READ", "fail"),),
+                                           "cannot read disabled ServiceMonitor rag-agent (unexpected client error)"),
     "qdrant-volume-size": (lambda t: _live_statefulset(t, data="40Gi", snapshots="60Gi"), "QDRANT_DATA_SIZE"),
     "two-qdrant-charts": (_second_chart, "exactly one vendored Qdrant chart is required"),
     # Dry-run: the registry read-back that precedes the render reads no registry.

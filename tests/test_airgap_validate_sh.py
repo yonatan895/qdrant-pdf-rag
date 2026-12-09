@@ -171,6 +171,8 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
     assert not log.exists(), "a refused flag must not run any stage"
 
 
+# Each case is the only validate-level test of its own fixed refusal; mapper rows with a
+# test_map_values.py owner are not repeated here.
 @pytest.mark.parametrize("extra_env,exit_code,messages", [
     pytest.param({'QDRANT_REPLICATION_FACTOR': None}, 1, ('collection distribution policy is incomplete', 'QDRANT_REPLICATION_FACTOR'),
                  id='validate_partial_policy_fails_closed'),
@@ -2376,6 +2378,8 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
     assert "IDP_EGRESS" not in on.stdout  # bearer mode has no IdP egress
 
 
+# validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
+# checks and the unreadable CA file).
 @pytest.mark.parametrize(("env", "message"), [
     ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),

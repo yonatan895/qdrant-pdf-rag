@@ -181,7 +181,8 @@ def test_pack_sha_mismatch_fails_closed(pack_tree):
 
 
 @pytest.mark.parametrize("role", [
-    "devkit",  # the special recipe; each image's own pin is the image_inventory unit tests'
+    "agent",   # an image recipe whose base digest differs from its pin (ingest takes the same branch)
+    "devkit",  # the special recipe: a base that is not the approved digest-pinned base
 ])
 def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
     """The shipped Containerfile FROM must equal images.txt and the lock.
