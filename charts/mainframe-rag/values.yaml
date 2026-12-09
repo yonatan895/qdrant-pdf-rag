@@ -47,12 +47,6 @@ images:
     repository: otel/opentelemetry-collector-contrib
     tag: 0.160.0
     pullPolicy: IfNotPresent
-  # Console OAuth sidecar (ADR-0004); load.sh pushes it as
-  # <registry>/openshift4/ose-oauth-proxy:v4.14.
-  oauthProxy:
-    repository: openshift4/ose-oauth-proxy
-    tag: v4.14
-    pullPolicy: IfNotPresent
   # Hardened derivative of the upstream Open WebUI slim release (ADR-0007).
   openwebui:
     repository: qdrant-pdf-rag-openwebui
@@ -135,17 +129,15 @@ metrics:
     # Null follows metrics.enabled; true with metrics off is rejected. Booleans only.
     enabled: null
 
-# Optional console Route via the oauth-proxy sidecar (ADR-0004); reencrypt with
-# the namespace service CA. The cookie Secret rag-agent-oauth-cookie is
-# operator-created and checked by deploy.sh, never a chart value.
+# Reencrypt settings of the Open WebUI Route (the namespace service CA). No Route
+# reaches the agent (ADR-0018); route.enabled is refused.
 route:
-  enabled: false
   timeoutSeconds: 300
   destinationCA: ""
 
 # Agent ingress NetworkPolicy, default on: the unauthenticated 8080 is reachable
 # only from this namespace, monitoring (when metrics.enabled and zosRead is off) and
-# allowedNamespaces (DNS-1123 names); 8443 (route.enabled) also from the router. Policies are additive, so site
+# allowedNamespaces (DNS-1123 names). Policies are additive, so site
 # policies may widen it. Ingress only, agent pods only. enabled=false requires an
 # empty allowedNamespaces.
 networkPolicy:
@@ -296,7 +288,7 @@ teamTools:
 # (Read-only z/OS dataset reads). Off: nothing renders. One bridge replica: its
 # logon breaker is per process and cluster-admin binds one EgressIP to
 # app: rag-mcp-ftp (the chart never renders one). Refused at render: an
-# Open WebUI role not in approvedRoles, route.enabled, networkPolicy off,
+# Open WebUI role not in approvedRoles, networkPolicy off,
 # allowedNamespaces; Open WebUI off without dryRun, or on without the Pipe's
 # audit tag.
 zosRead:

@@ -17,7 +17,7 @@ Models (reasoning, dense embed, reranker) are served by the **platform team's in
 |---|---|
 | `charts/qdrant-*.tgz` | Vendored Qdrant Helm chart (Apache-2.0); never `helm repo add` in the air-gap |
 | `charts/qdrant-openshift.values.yaml` | Qdrant OpenShift values: 3-replica StatefulSet, unprivileged, RWO block, ClusterIP only |
-| `charts/mainframe-rag/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); `AGENT_ROUTE=true` renders the OAuth sidecar and a reencrypt Route — fails closed while the oauth-proxy pin is `sha256:PENDING` |
+| `charts/mainframe-rag/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); no Route reaches the agent (ADR-0018) |
 | `src/mainframe_rag/ingest/` | PDF walk, IBM-style parse, chrome strip, chunk, classify, embed, Qdrant IO |
 | `src/mainframe_rag/retrieve/` | Hybrid search (dense + BM25 prefetch, batched query, weighted RRF), query-class screen, optional cross-encoder rerank (`RERANK_ENDPOINT_ORDER`), diversification, filters |
 | `src/mainframe_rag/agent/` | Async FastAPI `/healthz` + `/livez`, `/v1/search`, `/v1/answer`, multi-turn `/v1/chat` + `/v1/chat/completions` (shared `answer_core`, optional SSE streaming), exact-evidence `GET /v1/evidence/{reference}` and `GET /v1/sources` (contract: `docs/evidence-contract.md`), opt-in `GET /metrics` |
@@ -134,8 +134,8 @@ factory.
 
 ## Endpoints
 
-The agent listens on 8080 (ClusterIP `rag-agent:8080`; the external console
-Route is `AGENT_ROUTE=true`). Local ports: Qdrant 6333, reasoning 8000, embed
+The agent listens on 8080 (ClusterIP `rag-agent:8080`; no Route reaches
+it). Local ports: Qdrant 6333, reasoning 8000, embed
 8001, rerank 8002, LiteLLM gateway 4000, OpenObserve on the `local:stack` port.
 Minimal readiness probe:
 

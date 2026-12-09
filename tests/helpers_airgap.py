@@ -39,24 +39,6 @@ def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = S
     return os.pathsep.join(dirs)
 
 
-def set_oauth_proxy_pin(tree: Path, digest: str) -> None:
-    """Select an explicit OAuth pin state independently of the production pin."""
-    path = tree / "images.txt"
-    updated, count = re.subn(
-        r"^(registry\.redhat\.io/openshift4/ose-oauth-proxy:\S+)[ \t]+\S+$",
-        lambda match: f"{match[1]} {digest}", path.read_text(), flags=re.MULTILINE,
-    )
-    assert count == 1
-    path.write_text(updated)
-    record = tree / "licenses" / "inventory.json"
-    if record.is_file():  # keep the license record bound to the explicit pin state
-        inventory = json.loads(record.read_text())
-        for component in inventory["components"]:
-            if component["id"] == "image:oauth-proxy":
-                component["bind"]["digest"] = digest
-        record.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n")
-
-
 def set_openwebui_pin(tree: Path, digest: str) -> None:
     """Select an explicit Open WebUI pin state (ADR-0007), independently
     of the production pin, keeping its license record bound to the same state."""
@@ -800,7 +782,7 @@ INGEST_ALIAS_PUBLISH=true
 # The fixed refusal for the retired console switch (ADR-0018 D4): any non-empty
 # value, false included, stops the stage before any cluster call.
 UI_ENABLED_RETIRED_LINE = (
-    "  UI_ENABLED (retired in ADR-0018): remove it; the operator console was removed "
+    "  UI_ENABLED (retired in 8a5e606): remove it; the operator console was removed "
     "and Open WebUI is the only front end"
 )
 

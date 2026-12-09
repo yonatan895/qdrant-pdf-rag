@@ -15,7 +15,6 @@ ROLE_TARGETS = {
     "agent": ("Deployment", "rag-agent", "agent"),
     "openobserve": ("Deployment", "openobserve", "openobserve"),
     "otelcol": ("Deployment", "otelcol", "otelcol"),
-    "oauth_proxy": ("Deployment", "rag-agent", "oauth-proxy"),
     # Optional docs front end (ADR-0007): the hardened Open WebUI image.
     "openwebui": ("Deployment", "rag-openwebui", "openwebui"),
     # Its allow-list proxy sidecar (ADR-0007 E1): same Deployment, own container.

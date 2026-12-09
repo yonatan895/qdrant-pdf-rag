@@ -680,10 +680,17 @@ def scan_logs(logs: dict[str, str], canaries: dict[str, str]) -> Verdict:
               canaries=len(canaries), leaks=hits)
 
 
-def check_console(ui_status: int, ui_content_type: str, healthz_status: int) -> Verdict:
-    """The operator console (/ui) and the agent health endpoint still answer next to Open WebUI."""
-    ok = ui_status == 200 and ui_content_type.startswith("text/html") and healthz_status == 200
-    return _v("console-alongside", ok, ui_status=ui_status, healthz_status=healthz_status)
+def check_api_alongside(probe: dict) -> Verdict:
+    """The agent API answers on its own next to Open WebUI: /healthz is ready and one direct /v1/chat
+    turn finishes `stop` with content and non-inferred citations. `probe` is the in-pod summary
+    (statuses and counts only)."""
+    ok = (probe.get("healthz") == 200 and probe.get("chat") == 200 and probe.get("finish_reason_stop") is True
+          and probe.get("content_chars", 0) > 0 and probe.get("citations", 0) > 0
+          and probe.get("citations_inferred") is False)
+    return _v("api-alongside", ok, healthz_status=probe.get("healthz"), chat_status=probe.get("chat"),
+              finish_reason_stop=probe.get("finish_reason_stop") is True,
+              content_chars=probe.get("content_chars", 0), citations=probe.get("citations", 0),
+              citations_inferred=probe.get("citations_inferred"))
 
 
 # None may remain after the K1 rollback (docs/deploy.md); the claim rag-openwebui-data is kept.
@@ -707,11 +714,11 @@ def check_rollback_recorded(chat_ids: list[str], claim_uid: str) -> Verdict:
     return _v("rollback-recorded", bool(chat_ids) and bool(claim_uid), chats=len(chat_ids), claim=bool(claim_uid))
 
 
-def check_rollback_off(remaining: list[str], claim_before: str, claim_after: str, pods: int, console_ok: bool) -> Verdict:
-    """K1 off: no Open WebUI object or pod remains, the claim is the same object, the console still answers."""
+def check_rollback_off(remaining: list[str], claim_before: str, claim_after: str, pods: int, api_ok: bool) -> Verdict:
+    """K1 off: no Open WebUI object or pod remains, the claim is the same object, the agent API still answers."""
     kept = bool(claim_before) and claim_after == claim_before
-    ok = not remaining and kept and pods == 0 and console_ok
-    return _v("rollback-off", ok, remaining=sorted(remaining), claim_kept=kept, pods=pods, console_ok=console_ok)
+    ok = not remaining and kept and pods == 0 and api_ok
+    return _v("rollback-off", ok, remaining=sorted(remaining), claim_kept=kept, pods=pods, api_ok=api_ok)
 
 
 def check_rollback_on(before: dict, after: dict, repo_sha256: str, next_chat_ok: bool) -> Verdict:

@@ -57,7 +57,7 @@ def test_dryrun_plan_orders_stages():
     assert "run_local_gateway.sh" in steps[3]
     assert "probe_gateway.py" in steps[4]
     assert "uvicorn" in steps[6]
-    assert "UI_ENABLED=true" in steps[6]
+    assert "UI_ENABLED" not in steps[6]  # the console switch left with the console
 
 
 def test_plan_step_matcher_ignores_stage_words_in_paths_and_arguments():
@@ -82,7 +82,7 @@ def test_plan_step_matcher_ignores_stage_words_in_paths_and_arguments():
 
 def test_dryrun_plan_reflects_operator_overrides(tmp_path):
     r = _run({
-        "GATEWAY_PROBE_MAX_TOKENS": "512", "UI_ENABLED": "false", "OTEL_TRACE_TIMEOUT": "7",
+        "GATEWAY_PROBE_MAX_TOKENS": "512", "OTEL_TRACE_TIMEOUT": "7",
         "LOCAL_AGENT_PORT": "9099", "CORPUS_DIR": str(tmp_path), "RERANK_ENABLED": "false",
     })
     assert r.returncode == 0, r.stderr
@@ -90,7 +90,6 @@ def test_dryrun_plan_reflects_operator_overrides(tmp_path):
     probe = _plan_step(r.stdout, "probe")
     agent = _plan_step(r.stdout, "agent")
     assert "--max-tokens 512" in probe
-    assert "UI_ENABLED=false" in agent
     ingest = _plan_step(r.stdout, "ingest")
     assert str(tmp_path) in ingest and "skipped" not in ingest
     # A shared service name would merge agent and ingest in one OpenObserve.
@@ -542,6 +541,45 @@ def _live(tmp_path: Path, host: dict[str, str], extra: dict[str, str] | None = N
 
 def _ingest_calls(calls: list[str]) -> list[str]:
     return [c for c in calls if "mainframe_rag.ingest.run_ingest" in c]
+
+
+# Records every call. The agent port is free until the agent starts (its first /healthz finds no
+# listener), the console is not mounted (every /ui path 404) and /v1/chat answers CHAT_CODE.
+_SMOKE_CURL = """#!/bin/sh
+printf 'curl %s\\n' "$*" >> "$CALLS"
+case "$*" in
+    *127.0.0.1:8080/healthz*)
+        if [ -f "$CALLS.agent-up" ]; then printf '200'; else : > "$CALLS.agent-up"; printf '000'; fi ;;
+    */ui*) printf '404' ;;
+    */v1/chat*) printf '%s' "${CHAT_CODE:?}" ;;
+    *) printf '200' ;;
+esac
+"""
+
+
+@pytest.mark.parametrize("ui_enabled", ["true", "false"])
+@pytest.mark.parametrize("chat_code", ["200", "502"])
+def test_smoke_proves_a_chat_turn_and_never_asks_the_console(tmp_path, ui_enabled, chat_code):
+    r, calls = _live(tmp_path, _host(tmp_path), {"UI_ENABLED": ui_enabled, "CHAT_CODE": chat_code},
+                     curl=_SMOKE_CURL)
+    agent = [c for c in calls if c.startswith("curl ") and "127.0.0.1:8080/" in c]
+    assert not [c for c in agent if "/ui" in c], agent
+    chat = [c for c in agent if "127.0.0.1:8080/v1/chat" in c]
+    assert len(chat) == 1 and "-X POST" in chat[0], (agent, r.stderr[-2000:])
+    if chat_code == "200":
+        assert r.returncode == 0, r.stderr
+        assert "FULL LOCAL PRODUCTION SIMULATION UP" in r.stdout
+    else:
+        assert r.returncode != 0
+        assert "smoke chat returned HTTP 502" in r.stderr
+        assert "FULL LOCAL PRODUCTION SIMULATION UP" not in r.stdout
+
+
+def test_dryrun_plan_smoke_is_the_chat_api_with_the_console_on_or_off():
+    for ui_enabled in ("true", "false"):
+        smoke = _plan_step(_run({"UI_ENABLED": ui_enabled}).stdout, "smoke")
+        assert "/v1/search" in smoke and "POST http://127.0.0.1:8080/v1/chat" in smoke, smoke
+        assert "/ui" not in smoke, smoke
 
 
 @pytest.mark.parametrize("value", [None, "1"])

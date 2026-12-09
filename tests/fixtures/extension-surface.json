@@ -8,7 +8,6 @@
       "AGENT_MEMORY_REQUEST",
       "AGENT_NETWORK_POLICY",
       "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES",
-      "AGENT_ROUTE",
       "ANSWER_CODING_MODE_ENABLED",
       "ANSWER_EXPAND_ENABLED",
       "ANSWER_HIT_LIMIT",
@@ -211,6 +210,7 @@
       "ZOWE_MCP_TIMEOUT_S"
     ],
     "retired_env_keys": [
+      "AGENT_ROUTE",
       "JAEGER_ENABLED",
       "JAEGER_QUERY_URL",
       "OPENSHIFT_NAMESPACE",
@@ -333,10 +333,6 @@
       "mainframe-rag:images.ingest.pullPolicy",
       "mainframe-rag:images.ingest.repository",
       "mainframe-rag:images.ingest.tag",
-      "mainframe-rag:images.oauthProxy.digest",
-      "mainframe-rag:images.oauthProxy.pullPolicy",
-      "mainframe-rag:images.oauthProxy.repository",
-      "mainframe-rag:images.oauthProxy.tag",
       "mainframe-rag:images.openobserve.pullPolicy",
       "mainframe-rag:images.openobserve.repository",
       "mainframe-rag:images.openobserve.tag",
@@ -452,7 +448,6 @@
       "mainframe-rag:resources.feedback.requests.cpu",
       "mainframe-rag:resources.feedback.requests.memory",
       "mainframe-rag:route.destinationCA",
-      "mainframe-rag:route.enabled",
       "mainframe-rag:route.timeoutSeconds",
       "mainframe-rag:storage.className",
       "mainframe-rag:teamTools.gitlab.approvedRoles",
@@ -582,9 +577,6 @@
       "manifest ingest",
       "manifest ingest_config_digest",
       "manifest ingest_digest",
-      "manifest oauth_proxy",
-      "manifest oauth_proxy_config_digest",
-      "manifest oauth_proxy_digest",
       "manifest openobserve",
       "manifest openobserve_config_digest",
       "manifest openobserve_digest",
@@ -620,7 +612,6 @@
       "member app-agent-{IMAGE_SHA}.tar",
       "member app-ingest-{IMAGE_SHA}.tar",
       "member bootstrap.sh",
-      "member oauth-proxy-image.tar",
       "member openobserve-image.tar",
       "member openwebui-image.tar",
       "member openwebui-proxy-image.tar",
@@ -639,7 +630,7 @@
   },
   "removed": {
     "airgap_env_keys": [
-      "UI_ENABLED"
+      "AGENT_ROUTE"
     ],
     "retired_env_keys": [],
     "task_names": [
@@ -649,10 +640,19 @@
       "local:colab:stop"
     ],
     "chart_values": [
-      "mainframe-rag:ui.enabled"
+      "mainframe-rag:images.oauthProxy.digest",
+      "mainframe-rag:images.oauthProxy.pullPolicy",
+      "mainframe-rag:images.oauthProxy.repository",
+      "mainframe-rag:images.oauthProxy.tag",
+      "mainframe-rag:route.enabled"
     ],
     "script_flags": [],
     "gap_paths": [],
-    "bundle_layout": []
+    "bundle_layout": [
+      "manifest oauth_proxy",
+      "manifest oauth_proxy_config_digest",
+      "manifest oauth_proxy_digest",
+      "member oauth-proxy-image.tar"
+    ]
   }
 }

@@ -57,7 +57,7 @@ resources:
 
 This fixed group is Kind-only; OpenShift keeps project-assigned identities.
 Use explicit local `QDRANT_SHARD_NUMBER=1`, `QDRANT_REPLICATION_FACTOR=1`,
-`QDRANT_WRITE_CONSISTENCY_FACTOR=1`, `AGENT_ROUTE=false`, three agent replicas (the chart default),
+`QDRANT_WRITE_CONSISTENCY_FACTOR=1`, three agent replicas (the chart default),
 real-model dimension 1024 and the verified immutable `EMBED_MODEL_REVISION`.
 The recorded claims are 20Gi each for Qdrant data/snapshots and 10Gi for OpenObserve.
 Include old generation, staging, safety snapshots and optimizer scratch in disk
@@ -272,7 +272,7 @@ source SHA, image digest, model view/revision, port and session owner. Stop only
 those recorded services and the selected cluster's workloads. After a restart,
 repeat readiness, TLS DNS, strict acceptance and Windows listener checks. Preserve the old generation until explicitly retired.
 
-Kind does not prove OpenShift SCC, OAuth/Route, Service CA or site network/storage
+Kind does not prove OpenShift SCC, Route, Service CA or site network/storage
 controls; those belong to [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance).
 Any unavailable internal GitLab/Quay/namespace qualification remains **NOT RUN**. Record the exact missing
 environment and closure checks in the dated evidence; never promote from a local
@@ -280,6 +280,6 @@ search or the pipeline banner alone.
 
 The `local:check` trap requires `insufficient_evidence`, no citations and an answer
 that satisfies the shared answer abstention predicate. An uncited
-`unverified_draft` is not a refusal. Console acceptance examines every data-bearing
-SSE event, including unnamed (`message`) events, and permits only token events
-followed by exactly one terminal final; comment heartbeats are allowed.
+`unverified_draft` is not a refusal. The follow-up streams `/v1/chat`: every data
+frame must be a chat chunk, exactly one `stop` finish carries the citations, then
+one `[DONE]`; an error or later frame fails; comment heartbeats are allowed.

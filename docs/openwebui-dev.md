@@ -78,7 +78,7 @@ Every rule in `checks.py` has a counterexample in
 | retention purge (S2) | an aged chat and an orphan upload are removed by the chart's own `purge_chats.py`, the canary is gone from every file on the claim, a fresh chat survives, and the next ordinary chat answers |
 | log canary (S4) | no question canary, password or key occurs in the Open WebUI, agent, router or Dex logs |
 | blocked paths | the allow-list paths answer the proxy's 403 `denied`; an allowed path still answers 200 |
-| console alongside | `/ui` and `/healthz` of the agent answer before and after the Open WebUI restart |
+| API alongside | inside the agent pod, `/healthz` answers 200 and a direct `/v1/chat` turn finishes `stop` with content and non-inferred citations, before and after the Open WebUI restart |
 
 <a id="team-tools-lane"></a>
 **Team tools** (ADR-0010 T4, same lane, after the checks above:
@@ -158,7 +158,7 @@ proxy images come from the bundle through `airgap:load`. It follows the
   checks as the lane above, run against the objects the operator deploy created.
 - **Rollback K1:** `operator record` stores the chats and the claim uid. `OPENWEBUI_ENABLED=false`
   plus `airgap:deploy` is followed by `operator off`: no Open WebUI object or pod remains, the
-  claim is the same object, and the console answers. Then `OPENWEBUI_ENABLED=true` plus
+  claim is the same object, and the agent API answers (the API-alongside check). Then `OPENWEBUI_ENABLED=true` plus
   `airgap:deploy` (the Pipe is reinstalled from the kept key) is followed by `operator on`: the
   same claim, every recorded chat, the grant, the repository Pipe, and an answered next chat.
 - **Copy-out and restore** (after K1): `operator record`, then `operator copy-out` runs

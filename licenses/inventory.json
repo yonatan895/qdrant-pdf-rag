@@ -135,32 +135,6 @@
       "status": "approved"
     },
     {
-      "approval_ref": "gh:yonatan895/qdrant-pdf-rag#376 maintainer decisions comment 2026-10-23",
-      "bind": {
-        "digest": "sha256:b86cefe58f2f74904a71d0c1a064beb7a2a94caa979f4c472e6b936eec79850d",
-        "images_txt": "registry.redhat.io/openshift4/ose-oauth-proxy:v4.14"
-      },
-      "class": "proprietary",
-      "decision": {
-        "date": "2026-10-23",
-        "disposition": "approved for transfer as an external dependency: shipped as the Red Hat image, not built or modified by this repository; if transfer becomes a problem the maintainer raises it with the platform team",
-        "escalation": "maintainer -> platform team",
-        "owner": "yonatan895"
-      },
-      "distributed_by_repo": true,
-      "id": "image:oauth-proxy",
-      "kind": "image",
-      "license_declared": "MIT upstream project (openshift/oauth-proxy LICENSE at release-4.14 03840babdd3aaf8524a655e805c4cb0f9ec22526, checked 2026-10-31), pulled from registry.redhat.io under Red Hat registry terms",
-      "license_spdx": "MIT AND LicenseRef-Red-Hat-Registry-Terms",
-      "name": "OpenShift oauth-proxy sidecar",
-      "obligation": "External dependency: the Red Hat image is transferred unmodified and not built here; image layer licenses are not enumerated (#371).",
-      "ships_in": [
-        "oauth-proxy-image.tar (when bundled)"
-      ],
-      "spdx_basis": "upstream-project-license",
-      "status": "approved"
-    },
-    {
       "approval_ref": "gh:yonatan895/qdrant-pdf-rag#1070 issuecomment-6420326886 (ADR-0008 direction, 2026-10-26) and issuecomment-6420723791 (fail-closed); ADR-0007 L1 (accepted 2026-10-24, relay gh:yonatan895/qdrant-pdf-rag#1085 issuecomment-6388915196); ADR-0008 (accepted 2026-10-26)",
       "bind": {
         "digest": "sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676",

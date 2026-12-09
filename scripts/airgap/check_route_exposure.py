@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fail-closed Route exposure checks for the optional console and Open WebUI (ADR-0007 R3).
+"""Fail-closed Route exposure checks: no Route reaches the agent (ADR-0018), and Open WebUI
+only through its own Route (ADR-0007 R3).
 
-[--openwebui=enabled|disabled[:CA_FILE:HOST]] inventory NS enabled|disabled SVC... | classify NS
-CA_FILE SVC... | verify NS CA_FILE | verify-openwebui NS CA_FILE HOST. --openwebui is for
-inventory/classify only, and its CA_FILE:HOST form needs enabled. stdin is kubectl JSON that
-may hold TLS keys: only fixed fields are read, only validated names echoed; empty is a refusal."""
+[--openwebui=enabled|disabled[:CA_FILE:HOST]] inventory NS SVC... | verify-openwebui NS CA_FILE
+HOST. stdin is kubectl JSON that may hold TLS keys: only fixed fields are read, only validated
+names echoed; empty is a refusal."""
 import json
 import re
 import sys
@@ -62,10 +62,12 @@ def _backends(spec):
     return names
 
 
-def inventory(document, namespace, mode, protected, ca_text=None, openwebui=None):
-    """Refuse any non-owned Route backing a protected Service, or owned-Route backends the release
-    will not own; return the owned Routes' state lines (present/incompatible). `openwebui` is
-    None (front end not considered) or (mode, ca_text, host); rag-openwebui is then protected."""
+def inventory(document, namespace, protected, openwebui=None):
+    """Refuse any Route backing a protected Service but the owned rag-openwebui Route; return
+    the state lines. A chart-owned rag-agent Route is the retired console Route (ADR-0018):
+    'owned-route-present' (deploy deletes it before the release); a foreign one refuses.
+    `openwebui` is None (front end not considered) or (mode, ca_text, host); rag-openwebui is
+    then protected."""
     owned_state = ''
     owui_state = ''
     if openwebui is not None:
@@ -93,45 +95,12 @@ def inventory(document, namespace, mode, protected, ca_text=None, openwebui=None
         if name == OWNED:
             check_ownership(item, namespace)
             owned_state = 'owned-route-present'
-            if mode == 'enabled' and spec.get('alternateBackends'):
-                _fail('Route rag-agent has alternateBackends the release does not own; '
-                      'delete the Route (oc delete route rag-agent) and re-run so it is recreated')
-            if ca_text is not None:
-                try:
-                    verify(item, namespace, ca_text)
-                except ValueError:
-                    owned_state = 'owned-route-incompatible'
             continue
         exposed = sorted(set(_backends(spec)) & protected)
         if exposed:
-            _fail(f'Route {_label(name)} exposes a protected Service outside the OAuth-protected '
-                  f'{OWNED} Route; remove or retarget it (never expose the agent HTTP port or Qdrant directly)')
+            _fail(f'Route {_label(name)} exposes a protected Service; remove or retarget it '
+                  '(no Route may reach the agent HTTP port, Qdrant or the feedback store)')
     return '\n'.join(state for state in (owned_state, owui_state) if state)
-
-
-def verify(document, namespace, ca_text):
-    items = _route_items(document, namespace)
-    if len(items) != 1 or items[0]['metadata'].get('name') != OWNED:
-        _fail('Route rag-agent is missing or not unique')
-    spec = items[0]['spec']
-    to = spec.get('to') or {}
-    problems = []
-    if to.get('kind', 'Service') != 'Service' or to.get('name') != OWNED:
-        problems.append('to')
-    if spec.get('alternateBackends'):
-        problems.append('alternateBackends')
-    if (spec.get('port') or {}).get('targetPort') != 'oauth':
-        problems.append('port.targetPort')
-    tls = spec.get('tls') or {}
-    if tls.get('termination') != 'reencrypt':
-        problems.append('tls.termination')
-    if tls.get('insecureEdgeTerminationPolicy') != 'Redirect':
-        problems.append('tls.insecureEdgeTerminationPolicy')
-    live_ca = tls.get('destinationCACertificate')
-    if not ca_text.strip() or not isinstance(live_ca, str) or live_ca.strip() != ca_text.strip():
-        problems.append('tls.destinationCACertificate')
-    if problems:
-        _fail('live Route rag-agent differs from the OAuth reencrypt contract in: ' + ', '.join(problems))
 
 
 def verify_openwebui(document, namespace, ca_text, host):
@@ -185,18 +154,10 @@ def main(argv):
         document = json.loads(raw)
         argv, openwebui = _openwebui_option(argv)
         command = argv[1] if len(argv) > 1 else ''
-        if command == 'inventory' and len(argv) >= 4 and argv[3] in ('enabled', 'disabled'):
-            protected = {OWNED, *argv[4:]}
-            state = inventory(document, argv[2], argv[3], protected, openwebui=openwebui)
+        if command == 'inventory' and len(argv) >= 3:
+            state = inventory(document, argv[2], {OWNED, *argv[3:]}, openwebui=openwebui)
             if state:
                 print(state)
-        elif command == 'classify' and len(argv) >= 4:
-            state = inventory(document, argv[2], 'enabled', {OWNED, *argv[4:]},
-                              Path(argv[3]).read_text(encoding='utf-8'), openwebui=openwebui)
-            if state:
-                print(state)
-        elif command == 'verify' and len(argv) == 4 and openwebui is None:
-            verify(document, argv[2], Path(argv[3]).read_text(encoding='utf-8'))
         elif command == 'verify-openwebui' and len(argv) == 5 and openwebui is None:
             verify_openwebui(document, argv[2], Path(argv[3]).read_text(encoding='utf-8'), argv[4])
         else:

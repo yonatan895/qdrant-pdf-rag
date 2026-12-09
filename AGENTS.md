@@ -66,8 +66,8 @@ unless an incident requires more: [process budget](docs/agent-workflow.md#proces
 - Qdrant stays unprivileged, ClusterIP-only, with RWO block data/scratch and
   `restricted-v2`; no public Qdrant Route or `anyuid` workaround. Corpus storage
   may be read-only NFS. Serving credentials are read-only; ingest/admin actions
-  use writer credentials. The optional console Route requires OAuth and its
-  documented pin/Secret checks.
+  use writer credentials. No Route reaches the agent; Open WebUI's keeps its
+  pin/Secret checks.
 - Search never calls an LLM; answers/chat use the designated reasoning
   model. [HTTP and model contracts](docs/agent.md#http-model-contract) own the
   per-operation retry/fallback rules. Client errors contain fixed messages and

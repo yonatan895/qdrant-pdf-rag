@@ -57,7 +57,6 @@ FIXED_TAG_IMAGE_KEYS: tuple[str, ...] = (
     "qdrant_digest",
     "openobserve_digest",
     "otelcol_digest",
-    "oauth_proxy_digest",
     "openwebui_digest",
     "openwebui_proxy_digest",
 )
@@ -939,8 +938,6 @@ def render_gap_packing_record(
         f"  - OpenObserve Image:   {base_manifest.get('openobserve', '')} (copied from base)",
         f"  - otelcol-contrib:     {base_manifest.get('otelcol', '')} (copied from base)",
     ]
-    if "oauth-proxy-image.tar" in optional_images:
-        lines.append(f"  - oauth-proxy Image:   {base_manifest.get('oauth_proxy', '')} (copied from base)")
     if "openwebui-image.tar" in optional_images:
         lines.append(f"  - Open WebUI Image:    {base_manifest.get('openwebui', '')} (copied from base)")
     if "openwebui-proxy-image.tar" in optional_images:
