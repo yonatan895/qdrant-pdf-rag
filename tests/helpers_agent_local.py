@@ -20,6 +20,10 @@ _AGENT_ENV = {
     "ALLOW_HASH_MODE": "true",
     "LLM_BASE_URL": "http://llm.internal/v1",
     "LLM_MODEL_REASONING": "test-reasoning-model",
+    # The model host above does not exist. With the default connect retries every app start
+    # would sleep through them before its start-up token count fails; tests of the retries
+    # set the value themselves.
+    "HTTP_CONNECT_RETRIES": "0",
 }
 
 
