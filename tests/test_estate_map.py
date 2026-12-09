@@ -1397,6 +1397,11 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
                             "T3LBL OCCURS AS A WHOLE NAME IN 1 PLACES:", "      RV.PROCLIB(T3MEM) 1 STATEMENT RECORDS"],
         ("include", "EMPTYM"): ["NO ENTRY OF THE INCLUDES LISTING IS FILED UNDER EMPTYM.",
                                 "EMPTYM OCCURS AS A WHOLE NAME IN 1 PLACES:", "      RV.PROCLIB(EMPTYM) MEMBER NAME"],
+        # A member read is also known by its library and name; a place holding a name whole is not
+        # named again among the places that hold it inside a longer name.
+        ("job", "RV.PROCLIB(EMPTYM)"): ["NO ENTRY OF THE JOBS LISTING IS FILED UNDER RV.PROCLIB(EMPTYM).",
+                                        "RV.PROCLIB(EMPTYM) OCCURS AS A WHOLE NAME IN 1 PLACES:",
+                                        "      RV.PROCLIB(EMPTYM) MEMBER NAME"],
         ("dataset", "VEND.PROCLIB"): ["NO ENTRY OF THE DATASETS LISTING IS FILED UNDER VEND.PROCLIB.",
                                       "VEND.PROCLIB OCCURS AS A WHOLE NAME IN 1 PLACES:", "      1 MANIFEST VALUES"],
         # Names the tool derives: a data set after symbol substitution, a step path.
@@ -1425,8 +1430,16 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
     assert "NO ENTRY" not in ask(floor, "dataset", "RV.FLQ.DATA.SET")
     for bad in ("A B", "A,B", "A=B", "''", " "):
         rc, printed, err = run_cli("query", "--relations", floor["relations"], "dataset", bad)
-        assert (rc, printed) == (2, "") and err == ("estate_map: refused: the name is not one name: it holds a blank,"
-                                                    " a comma, an equals sign or an apostrophe\n"), bad
+        assert (rc, printed) == (2, "") and err == ("estate_map: refused: the name is not one name: it is empty or"
+                                                    " holds a blank, a comma, an equals sign or an apostrophe\n"), bad
+    # The index holds the records' characters as read: a query with part of a record's identifier,
+    # or the identifier alone, is never NOT FOUND, and one with the whole identifier is the name.
+    assert ask(floor, "proc", "//T3LBL") == ask(floor, "proc", "T3LBL")
+    assert floor_lines(ask(floor, "proc", "/T3LBL")) == [
+        "NO ENTRY OF THE PROCS LISTING IS FILED UNDER /T3LBL.",
+        "/T3LBL OCCURS INSIDE 1 LONGER NAMES (//T3LBL) IN 1 PLACES:", "      RV.PROCLIB(T3MEM) 1 STATEMENT RECORDS"]
+    for name in ("*", "//", "/*", "&HLQ..FLS.DS", "PARM"):
+        assert "NOT FOUND" not in ask(floor, "dataset", name), name
 
 
 def test_every_record_has_one_class_and_a_name_split_over_a_continuation_is_read_whole():
@@ -1443,8 +1456,11 @@ def test_every_record_has_one_class_and_a_name_split_over_a_continuation_is_read
     assert sorted(joined) == [(4, 5), (15, 16)]
     assert "RV.ZSPLIT07.DS" in cards.runs(joined[(15, 16)])
     assert not any("RV.ZSPLIT07.DS" in cards.runs(record) for record in records)
-    assert cards.runs("//*C1 //*") == ["C1"] and cards.runs("/*JOBPARM X") == ["JOBPARM", "X"]
-    assert cards.runs("//A DD DSN='T3+weird',VOL=(,REF=X)") == ["A", "DD", "DSN", "T3+WEIRD", "VOL", "(", "REF",
+    # Runs are the text as read; the identifier a record starts with is not part of the name.
+    assert cards.runs("//*C1 //*") == ["//*C1", "//*"] and cards.runs("/*JOBPARM X") == ["/*JOBPARM", "X"]
+    assert [cards.name_of(run) for run in ("//*C1", "//*", "/*JOBPARM", "//A", "/U/A", "//")] == [
+        "C1", "//*", "JOBPARM", "A", "/U/A", "//"]
+    assert cards.runs("//A DD DSN='T3+weird',VOL=(,REF=X)") == ["//A", "DD", "DSN", "T3+WEIRD", "VOL", "(", "REF",
                                                                   "X)"]
     assert [cards.name_of(run) for run in ("(RV.X", "RV.X)", "(RV.X)", "LIB(MEM)", "GDG(+1)", "(A(B)", "&&T")] == [
         "RV.X", "RV.X", "RV.X", "LIB(MEM)", "GDG(+1)", "A(B)", "&&T"]
