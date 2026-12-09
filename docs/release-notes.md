@@ -723,8 +723,11 @@ after sourcing, differs from the one literal written on its one assignment
 line, with reads on or off: `sh` changed such a value while sourcing the file
 (`TEAM.A$#B.LIB` became `TEAM.A0B.LIB`), so the bridge got a name the
 operator never wrote. Before the next run, write each of these values once,
-on one line, single-quoted when it holds `$`; a list spread over several
-lines, even single-quoted, is now refused. Values from the process
+on one line, single-quoted when it holds `$`; forms that worked before are now
+refused: a list spread over several lines (even single-quoted), a
+`readonly` assignment, a trailing `;`, two assignments on one line, a
+self-default such as `KEY="${KEY:-...}"`, and a `#` glued to the closing
+quote (which `sh` folded into the name). Values from the process
 environment alone are not checked.
 
 Nothing is removed from the extension surface.
