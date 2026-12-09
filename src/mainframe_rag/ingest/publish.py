@@ -656,10 +656,12 @@ def resolve_publish_staging(
        spent: with a changed corpus it raises; otherwise it starts no forced build.
     3. Live built from other inputs (its publication fingerprints differ: extraction rules,
        embedding, labels or corpus) takes the distinct staging these inputs name, cloned
-       from live; the build's own gates then decide what it carries, embeds or refuses (a
-       live of other extraction rules: refused without `--reingest`, every document
-       re-embedded and nothing carried with it). The dense quantization key decides only
-       the form that staging is created in, never whether a build starts.
+       from live; the build's own gates then decide what it carries, embeds or refuses. A
+       live of other extraction rules never gets here without `--reingest`: the caller
+       (run_ingest's resolution) refuses that run before any write, with no publish state,
+       copy or record; with `--reingest` every document is re-embedded and nothing is
+       carried. The dense quantization key decides only the form that staging is created
+       in, never whether a build starts.
     4. Live built from these inputs: a real `--reingest` or retirements build a separate
        repair generation (live is never built into); otherwise a known live form that
        differs from the key builds a separate generation by clone and carry (live itself is

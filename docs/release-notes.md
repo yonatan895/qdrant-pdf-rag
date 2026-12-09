@@ -583,7 +583,10 @@ What an operator does:
   nothing, verifies the build again, switches and deploys. Change nothing
   under the corpus between the two runs: a changed corpus is refused. A rerun
   after the switch (a run killed before the deploy) deploys and embeds
-  nothing; going back refuses a generation that never served.
+  nothing; going back refuses a generation that never served. An ordinary
+  ingest of this release while the earlier generation serves is refused before
+  any write (no publish-state file, no copy), so the earlier release's own
+  ingest keeps working.
   `airgap:deploy` alone refuses (`E_RULES_CHANGED`) before any change.
   Answers stop from the alias switch until this release's agent is Ready
   (minutes). Remove `INGEST_REINGEST` afterwards. Both generations stay in

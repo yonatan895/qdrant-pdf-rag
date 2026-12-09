@@ -2351,6 +2351,13 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   suggests removing that file: do not. Removing it throws away the held build
   (the short step then re-embeds everything into another generation) and A's
   ingest still refuses, now on B's inventory records.
+- **An ordinary ingest of B while A serves** (`airgap:ingest` from B's workspace) is
+  refused (`extraction-rules mismatch`) before any write: no publish-state file, no copy
+  of A's generation, so A's own ingest still runs. Earlier releases refused it only after
+  writing both; such a leftover (A's ingest then refuses with `publish state records
+  staging … for different inputs`) is consumed by the upgrade run of the release that
+  left it: with `INGEST_REINGEST=true` it resumes the recorded copy, re-embeds every
+  document into it, publishes it and clears the state file, with no further copy.
 - **The short step** embeds nothing and parses nothing. It reads every corpus
   file once (to prove the corpus is the one built), checks the sealed
   generation's content seal and every document's completion again (a full read

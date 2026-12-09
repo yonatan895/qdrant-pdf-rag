@@ -3160,6 +3160,11 @@ def _upgrade_corpus(root: Path) -> Path:
     return root
 
 
+def _volume(work: Path) -> dict[str, bytes]:
+    """The ingest-work volume's files (inventory, publish state, record, locks), by name."""
+    return {p.name: p.read_bytes() for p in sorted(work.iterdir()) if p.is_file()}
+
+
 def test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back(
     qdrant_url, mock_url, earlier_release_tree, tmp_path
 ):
@@ -3196,13 +3201,22 @@ def test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back(
         check = _layout(qdrant_url, "check", "--rules", rules_b)
         assert check[-2:] == [f"LIVE {gen_a} {rules_a}", "LAYOUT rules_changed"]
 
-        # 2. B's ordinary ingest refuses and changes nothing that serves.
+        # 2. B's ordinary ingest refuses before any write: no copy of A, nothing on ingest-work.
+        names, volume = _collections(qdrant_url), _volume(work)
         rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-ordinary.log")
         assert rc != 0, "an ordinary ingest across a rules change must refuse"
+        assert "extraction-rules mismatch" in (logs / "b-ordinary.log").read_text()
         assert not any(r.get("status") == "upserted" for r in records)
         assert _alias_target(qdrant_url) == gen_a
+        assert _collections(qdrant_url) == names and _volume(work) == volume
         assert not _changed(a_data, _stored(qdrant_url, gen_a))
         assert not _changed(a_control, _stored(qdrant_url, gen_a + "__completions"))
+        # A's own ordinary ingest still runs afterwards: steady over its generation.
+        rc, records = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-after-refusal.log")
+        assert rc == 0, (logs / "a-after-refusal.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records)
+        assert _alias_target(qdrant_url) == gen_a and _collections(qdrant_url) == names
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
 
         # 5a. B's agent refuses A's generation at startup, before the switch.
         url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent-early.log")
@@ -3287,6 +3301,12 @@ def test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back(
         assert _alias_target(qdrant_url) == gen_a
         assert not _changed(a_data, _stored(qdrant_url, gen_a))
         assert _search(url_a).status_code == 200
+        # B's ordinary ingest while A is live again is refused before any write, so the
+        # forward re-point below leaves B's next run nothing to trip on.
+        names, volume = _collections(qdrant_url), _volume(work)
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-while-back.log")
+        assert rc != 0 and "extraction-rules mismatch" in (logs / "b-while-back.log").read_text()
+        assert _collections(qdrant_url) == names and _volume(work) == volume
         assert _layout(qdrant_url, "rollback", "--to", gen_b)[-1].startswith(
             f"STATE re-pointed: alias {UPGRADE_ALIAS} -> {gen_b}")
         names = _collections(qdrant_url)

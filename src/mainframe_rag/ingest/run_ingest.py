@@ -1660,12 +1660,7 @@ def _preflight(
             "build the corpus into a new collection."
         )
     if stored_v is not None and stored_v != rules_v and not force_reingest:
-        raise RuntimeError(
-            f"extraction-rules mismatch: collection {settings.qdrant_collection!r} holds "
-            f"payloads extracted under rules {stored_v!r}, this tree computes {rules_v!r}. "
-            "Re-ingest required: re-run with --reingest to re-extract every doc "
-            "(never serve mixed-rule payloads)."
-        )
+        raise RuntimeError(_rules_mismatch(settings.qdrant_collection, stored_v, rules_v))
     # Identity attestation is unconditional (issue #391 F2): --reingest
     # bypasses rejection of stored data, never the requirement to name
     # the representation it writes.
@@ -2542,6 +2537,16 @@ class _Resolution:
     forced_published: bool = False
 
 
+def _rules_mismatch(collection: str, stored_v: str, rules_v: str) -> str:
+    """The fixed extraction-rules refusal: `collection` holds payloads of other rules."""
+    return (
+        f"extraction-rules mismatch: collection {collection!r} holds "
+        f"payloads extracted under rules {stored_v!r}, this tree computes {rules_v!r}. "
+        "Re-ingest required: re-run with --reingest to re-extract every doc "
+        "(never serve mixed-rule payloads)."
+    )
+
+
 def _resolve_publication(
     client: QdrantReader,
     src: Path,
@@ -2610,6 +2615,17 @@ def _resolve_publication(
             expected = BuildBinding(state["build_id"], alias, live, gen_fp, corp_fp)
             if live_binding != expected:
                 raise RuntimeError("published build does not match its recorded identity; refusing finalization")
+        # The rules decision comes first, before any write: an ordinary run over a live
+        # generation of other extraction rules is refused here, so it leaves no publish state,
+        # no copy of live and no record (the preflight gate would refuse the same build only
+        # after both). A build recorded for these inputs (step 1) still resumes; --reingest is
+        # the deliberate override and is unchanged. A live generation of these inputs' fingerprint
+        # has these rules (the fingerprint covers them), so a steady run reads nothing more.
+        recorded_here = state is not None and state.get("gen_fp") == gen_fp and state.get("corpus_fp") == corp_fp
+        if not force_reingest and not recorded_here and live_binding is not None and live_binding.gen_fp != gen_fp:
+            live_v = stored_rules_version(client, settings.model_copy(update={"qdrant_collection": live}))
+            if live_v and live_v != rules_v:
+                raise RuntimeError(_rules_mismatch(alias, live_v, rules_v))
 
     prior_inventory = load_inventory(progress)
     # Check whether an in-flight publish state binds the authorized removal plan (S424-F2):

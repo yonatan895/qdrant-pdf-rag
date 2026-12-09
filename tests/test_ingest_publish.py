@@ -6012,6 +6012,41 @@ def _published_under_old_rules(tmp_path, monkeypatch):
     return fake, corpus, progress, gen_a
 
 
+_WRITES = ("create_collection", "delete_collection", "upsert", "delete", "set_payload", "overwrite_payload",
+           "delete_payload", "create_payload_index", "delete_payload_index", "update_collection",
+           "update_collection_aliases", "create_snapshot", "delete_snapshot", "recover_snapshot",
+           "batch_update_points", "update_vectors")
+
+
+def _counting_writes(monkeypatch, fake) -> list[str]:
+    """Every write call the store receives from now on, by method name."""
+    calls: list[str] = []
+    for name in _WRITES:
+        method = getattr(fake, name, None)
+        if method is None:
+            continue
+
+        def counted(*args, _name=name, _method=method, **kwargs):
+            calls.append(_name)
+            return _method(*args, **kwargs)
+
+        monkeypatch.setattr(fake, name, counted)
+    return calls
+
+
+def _store_state(fake) -> dict:
+    """Everything the store holds: each collection's points, the aliases, the forms."""
+    return {"collections": {n: repr(v) for n, v in sorted(fake.collections.items())},
+            "aliases": dict(sorted(fake.aliases.items())),
+            "forms": repr(sorted((getattr(fake, "quantization", None) or {}).items()))}
+
+
+def _work_volume(progress: Path) -> dict[str, bytes]:
+    """Every file beside the inventory (the ingest-work volume): inventory, publish state,
+    forced record, locks."""
+    return {p.name: p.read_bytes() for p in sorted(progress.parent.iterdir()) if p.is_file()}
+
+
 def _all_markers(fake: PublishFake, physical: str) -> list[dict]:
     return [m for d in (DOC_A, DOC_B, DOC_C) for m in _doc_markers(fake, physical, d)]
 
@@ -6040,13 +6075,15 @@ def test_with_the_key_unset_every_collection_a_run_creates_is_the_int8_one(tmp_p
 @pytest.mark.parametrize("key", ["scalar_int8", "turboquant_bits4"])
 def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carries_nothing(
         tmp_path, monkeypatch, capsys, key):
-    """The extraction-rules decision comes before the key: a live generation an earlier
+    """The extraction-rules decision comes before the key, and before any write: a live generation an earlier
     release built is never live of this release's inputs, so a key that differs from its form
     starts nothing there. The ordinary run is refused exactly as with the key unset, with
     nothing parsed and the alias where it was; --reingest then builds ONE generation, in the
     key's form, re-embedding every document and carrying nothing from the other rules'
     generation; the runs after it build nothing."""
-    refusals, left = [], []
+    from mainframe_rag.ingest.rules_version import extraction_rules_version
+
+    refusals = []
     for name, selected in (("unset", None), ("key", key)):
         fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path / name, monkeypatch)
         if selected is None:
@@ -6055,22 +6092,20 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
             monkeypatch.setenv("DENSE_QUANTIZATION", selected)
         parsed = _capture_parses(monkeypatch)
         _quantization_lines(capsys)
+        before, writes = _store_state(fake), _counting_writes(monkeypatch, fake)
         with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
             _run_main(monkeypatch, corpus, progress)
-        refusals.append(re.sub(r"mainframe_manuals__gen\w+", "<staging>", str(refused.value)))
-        # The refused run's single-writer lock lives in its traceback's frames; a Job's process
-        # ends there, this one drops them so the next run may take the lock.
+        refusals.append(str(refused.value))
         del refused
         gc.collect()
-        assert parsed == [] and fake.aliases[ALIAS] == gen_a
-        # The rules path clones the live generation before its gate refuses, key or no key:
-        # the same collections are left behind either way.
-        left.append(sorted(("live" if n.startswith(gen_a) else "staging")
-                           + ("__completions" if n.endswith("__completions") else "") for n in fake.collections))
-        assert _quantization_lines(capsys) == [{
-            "action": "dense_quantization", "alias": ALIAS, "live": gen_a, "live_form": "scalar_int8",
-            "selected": selected or "scalar_int8"}]
-    assert refusals[0] == refusals[1] and left[0] == left[1]
+        # The rules decision is made before any write, key or no key: no clone at all, no
+        # publish state, and the key's form is never even read.
+        assert parsed == [] and writes == [] and _store_state(fake) == before
+        assert _gen_collections(fake) == [gen_a] and _quantization_lines(capsys) == []
+    assert refusals[0] == refusals[1] == (
+        f"extraction-rules mismatch: collection {ALIAS!r} holds payloads extracted under rules "
+        f"{_OLD_RULES!r}, this tree computes {extraction_rules_version()!r}. Re-ingest required: "
+        "re-run with --reingest to re-extract every doc (never serve mixed-rule payloads).")
 
     builds = _counting_builds(monkeypatch)
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
@@ -6085,6 +6120,85 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
         assert _run_main(monkeypatch, corpus, progress, *extra) == 0
         assert fake.aliases[ALIAS] == gen_b and builds == [gen_b] and sorted(fake.collections) == names
     assert _gen_collections(fake) == sorted([gen_a, gen_b])
+
+
+def test_a_refused_run_over_other_rules_leaves_store_and_work_volume_as_found(tmp_path, monkeypatch):
+    """An ordinary run of this release over the earlier release's generation is refused
+    before any write: the store and the ingest-work volume are byte for byte as they were,
+    so the earlier release's own ordinary ingest runs afterwards and publishes as usual."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    store, volume = _store_state(fake), _work_volume(progress)
+    writes = _counting_writes(monkeypatch, fake)
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+        _run_main(monkeypatch, corpus, progress)
+    del refused
+    gc.collect()
+    assert writes == [] and _store_state(fake) == store and _work_volume(progress) == volume
+
+    _rules(monkeypatch, _OLD_RULES)
+    parsed = _capture_parses(monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen_a2 = fake.aliases[ALIAS]
+    assert gen_a2 != gen_a and parsed == ["doc_c"]
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+
+
+def test_a_copy_left_by_an_earlier_refused_run_becomes_the_upgrades_generation(tmp_path, monkeypatch):
+    """A site's ingest-work may hold what an ordinary run refused AFTER its writes left (a
+    publish state naming a copy of live, built before the refusal moved ahead of them): the
+    upgrade's own --reingest resumes that recorded copy, re-embeds into it and publishes it,
+    with no other collection created and the state cleared."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    real = run_ingest.stored_rules_version
+    # The earlier order: the live generation's rules were not read before the copy.
+    monkeypatch.setattr(run_ingest, "stored_rules_version",
+                        lambda client, s: None if s.qdrant_collection == gen_a else real(client, s))
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+        _run_main(monkeypatch, corpus, progress)
+    del refused
+    gc.collect()
+    monkeypatch.setattr(run_ingest, "stored_rules_version", real)
+    state = json.loads(publish_state_path(progress, ALIAS).read_text())
+    left = state["staging"]
+    assert _gen_collections(fake) == sorted([gen_a, left])
+
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == left and sorted(parsed) == ["doc_a", "doc_b"]
+    assert _gen_collections(fake) == sorted([gen_a, left])
+    assert not publish_state_path(progress, ALIAS).exists()
+
+
+def test_going_back_a_refused_run_then_forward_leaves_no_dead_end(tmp_path, monkeypatch):
+    """A publishes; this release re-embeds (--reingest) into B; the alias goes back to A; an
+    ordinary run of this release is refused and writes nothing; the alias goes forward to B;
+    B's next ordinary ingest with one added document embeds that one document and publishes."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a
+
+    fake.aliases[ALIAS] = gen_a
+    store, volume = _store_state(fake), _work_volume(progress)
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+        _run_main(monkeypatch, corpus, progress)
+    del refused
+    gc.collect()
+    assert _store_state(fake) == store and _work_volume(progress) == volume
+
+    fake.aliases[ALIAS] = gen_b
+    parsed = _capture_parses(monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen_b2 = fake.aliases[ALIAS]
+    assert gen_b2 not in (gen_a, gen_b) and parsed == ["doc_c"]
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen_b2, doc, gen_b)
 
 
 @pytest.mark.parametrize("hold", [False, True], ids=["one_command", "held_then_short_step"])
