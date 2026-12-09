@@ -66,11 +66,10 @@
     "images": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["agent", "ingest", "oauthProxy"],
+      "required": ["agent", "ingest"],
       "properties": {
         "agent": { "$ref": "#/definitions/appImage" },
         "ingest": { "$ref": "#/definitions/appImage" },
-        "oauthProxy": { "$ref": "#/definitions/image" },
         "openobserve": { "$ref": "#/definitions/image" },
         "otelcol": { "$ref": "#/definitions/image" },
         "openwebui": { "$ref": "#/definitions/image" },
@@ -354,9 +353,8 @@
     "route": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "timeoutSeconds"],
+      "required": ["timeoutSeconds"],
       "properties": {
-        "enabled": { "type": "boolean" },
         "timeoutSeconds": {
           "type": "integer",
           "minimum": 1,
@@ -366,21 +364,7 @@
           "type": "string",
           "description": "Namespace service-CA bundle (non-secret generated value, D8)."
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": { "enabled": { "const": true } },
-            "required": ["enabled"]
-          },
-          "then": {
-            "properties": {
-              "destinationCA": { "minLength": 1, "pattern": ".*\\S.*" }
-            },
-            "required": ["destinationCA"]
-          }
-        }
-      ]
+      }
     },
     "feedback": {
       "type": "object",

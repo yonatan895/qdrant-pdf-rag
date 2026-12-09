@@ -822,7 +822,6 @@ def test_config_check_mirrors_the_zos_read_refusals():
     assert zos_errors(enabled) == []
     for chosen, rule in (
         ({"OPENWEBUI_OIDC_ADMIN_ROLES": "zq-site-admins"}, "must be listed in ZOS_READ_APPROVED_ROLES"),
-        ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
         ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
         ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"}, "refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"),
         ({"ZOS_FTP_TRANSPORT_MODE": "zq-auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),

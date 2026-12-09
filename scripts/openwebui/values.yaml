@@ -7,7 +7,6 @@ images:
   ingest: {repository: unused.local/qdrant-pdf-rag-ingest, tag: "0000000000000000000000000000000000000000", pullPolicy: Never}
   openobserve: {repository: unused.local/openobserve, tag: v0, pullPolicy: Never}
   otelcol: {repository: unused.local/otelcol, tag: v0, pullPolicy: Never}
-  oauthProxy: {repository: unused.local/ose-oauth-proxy, tag: v0, pullPolicy: Never}
   # Loaded into the node under these local tags; digests are checked at load.
   openwebui: {repository: "@OWUI_REPO@", tag: "@OWUI_TAG@", pullPolicy: Never}
   openwebuiProxy: {repository: "@NGINX_REPO@", tag: "@NGINX_TAG@", pullPolicy: Never}
@@ -21,7 +20,7 @@ tracing: {enabled: false, endpoint: "", deploymentEnvironment: "", serviceName: 
 metrics: {enabled: false}
 networkPolicy: {enabled: true, allowedNamespaces: []}
 # Kind has no Route API: the timeout feeds the router stand-in; the schema needs a CA, which is unused here.
-route: {enabled: false, timeoutSeconds: 300, destinationCA: "not-rendered-in-kind"}
+route: {timeoutSeconds: 300, destinationCA: "not-rendered-in-kind"}
 storage: {className: standard}
 pullSecret: {name: ""}
 openwebui:

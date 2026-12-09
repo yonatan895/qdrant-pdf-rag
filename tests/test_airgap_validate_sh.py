@@ -186,8 +186,8 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
                  id='validate_gateway_secret_bad_name_fails_closed'),
     pytest.param({'GATEWAY_BASE_URL': 'sample-api/v1'}, None, ('GATEWAY_BASE_URL must begin with http:// or https://',),
                  id='shared_gateway_invalid_url_refuses'),
-    pytest.param({'AGENT_ROUTE': 'maybe'}, None, ('AGENT_ROUTE must be true/false',),
-                 id='validate_route_invalid_boolean_refused_even_in_dryrun'),
+    pytest.param({'AGENT_ROUTE': 'maybe'}, None, ('AGENT_ROUTE (retired in ',),
+                 id='validate_retired_route_key_refused_even_in_dryrun'),
     pytest.param({'AGENT_NETWORK_POLICY': 'maybe'}, None, ('AGENT_NETWORK_POLICY must be true/false',),
                  id='validate_network_policy_invalid_boolean_refused'),
     pytest.param({'AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES': 'ok, spaced'}, None,
@@ -1841,8 +1841,6 @@ def test_validate_live_feedback_off_reads_no_feedback_secret(tree):
 
 # ----------------------------------------------------- console Route
 
-GOOD_PIN = "sha256:" + "b" * 64
-OAUTH_REF = f"registry.redhat.io/openshift4/ose-oauth-proxy@{GOOD_PIN}"
 SERVICE_CA = "-----BEGIN CERTIFICATE-----\nU0VSVklDRS1DQQ==\n-----END CERTIFICATE-----"
 
 ROUTE_KUBECTL = """#!/bin/sh
@@ -1851,13 +1849,6 @@ case "$*" in
   *'get routes.route.openshift.io '*)
     [ "${ROUTES_READ_FAIL:-}" != 1 ] || { echo 'Error from server (Forbidden): routes forbidden' >&2; exit 1; }
     if [ -n "${ROUTES_FILE:-}" ]; then cat "$ROUTES_FILE"; else echo '{"kind":"List","items":[]}'; fi ;;
-  *'get secret rag-agent-oauth-cookie'*'go-template='*)
-    [ "${MISSING_COOKIE_KEY:-}" = 1 ] || echo present ;;
-  *'get secret rag-agent-oauth-cookie'*)
-    case "${COOKIE_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "rag-agent-oauth-cookie" not found' >&2; exit 1 ;;
-      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
-    esac ;;
   *'get configmap openshift-service-ca.crt'*) printf '%s\\n' "${SERVICE_CA:-}" ;;
   *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
 esac
@@ -1865,14 +1856,7 @@ exit 0
 """
 
 
-def _route_tree(tree, pin=GOOD_PIN):
-    import re
-
-    images = (tree / "images.txt")
-    images.write_text((REPO / "images.txt").read_text())
-    images.write_text(re.sub(
-        r"^(registry\.redhat\.io/openshift4/ose-oauth-proxy:\S+)[ \t]+\S+$",
-        lambda m: f"{m[1]} {pin}", images.read_text(), flags=re.MULTILINE))
+def _route_tree(tree):
     write_stub(tree / "bin" / "kubectl", ROUTE_KUBECTL)
     return tree
 
@@ -1884,7 +1868,7 @@ def _manifest(tree, *lines):
 
 
 def _route_run(tree, live=True, **env):
-    values = {"AGENT_ROUTE": "true", "SERVICE_CA": SERVICE_CA}
+    values = {"SERVICE_CA": SERVICE_CA}
     if live:
         values["AIRGAP_DRYRUN"] = "0"
     values.update(env)
@@ -1920,48 +1904,6 @@ def test_validate_reports_the_feedback_selection(tree):
     assert on.returncode == 0, on.stderr
     assert "Feedback service:  on: StatefulSet rag-feedback (1 replica)" in on.stdout
     assert "retention 90 days, token from Secret fb (key service-token)" in on.stdout
-
-
-@pytest.mark.parametrize(("pin", "route_on"), [
-    (GOOD_PIN, True),
-    ("sha256:PENDING", True),
-    ("sha256:PENDING", False),
-], ids=["recorded", "pending-refused", "route-off-ignores-pin"])
-def test_validate_route_pin_state(tree, pin, route_on):
-    _route_tree(tree, pin=pin)
-    r = _route_run(tree, live=False) if route_on else _run(tree, {"AGENT_ROUTE": "false"})
-    if pin == GOOD_PIN:
-        assert r.returncode == 0, r.stderr
-        assert "oauth-proxy pin recorded; matches the chart" in r.stdout
-        assert "--email-domain=*" in r.stdout
-    elif route_on:
-        assert r.returncode != 0
-        assert "oauth-proxy digest recorded" in r.stderr
-    else:
-        assert r.returncode == 0, r.stderr
-
-
-def test_validate_route_pin_tag_must_match_chart(tree):
-    _route_tree(tree)
-    images = tree / "images.txt"
-    images.write_text(images.read_text().replace("ose-oauth-proxy:v4.14", "ose-oauth-proxy:v4.99"))
-    r = _route_run(tree, live=False)
-    assert r.returncode != 0
-    assert "does not match the chart" in r.stderr
-
-
-@pytest.mark.parametrize(("lines", "rc", "needle"), [
-    ((), 1, "packed without the oauth-proxy image"),
-    (("oauth_proxy: registry.redhat.io/openshift4/ose-oauth-proxy@sha256:" + "c" * 64,),
-     1, "differs from images.txt"),
-    ((f"oauth_proxy: {OAUTH_REF}",), 0, "and the packed bundle"),
-], ids=["absent", "other-pin", "matching-pin"])
-def test_validate_route_manifest_pin_state(tree, lines, rc, needle):
-    _route_tree(tree)
-    _manifest(tree, *lines)
-    r = _route_run(tree, live=False)
-    assert r.returncode == rc, r.stderr
-    assert needle in (r.stdout if rc == 0 else r.stderr)
 
 
 # ----------------------------------------- optional Open WebUI image
@@ -2086,46 +2028,10 @@ def test_validate_openwebui_refuses_chart_or_bundle_mismatch(tree, edit, needle)
     assert needle in r.stderr
 
 
-def test_validate_route_live_success(tree):
+@pytest.mark.parametrize("backend", ["rag-agent", "qdrant-headless"])
+def test_validate_live_refuses_foreign_route_to_protected_service(tree, backend):
     _route_tree(tree)
-    r = _route_run(tree)
-    assert r.returncode == 0, r.stderr
-    assert "has a nonempty cookie-secret key" in r.stdout
-    assert "Namespace service CA readable" in r.stdout
-
-
-def test_validate_route_live_cookie_secret_failures(tree):
-    _route_tree(tree)
-    for env, message in (({"COOKIE_SECRET": "forbidden"}, "may not read Secret 'rag-agent-oauth-cookie'"),
-                         ({"MISSING_COOKIE_KEY": "1"}, "missing or empty: cookie-secret")):
-        r = _route_run(tree, **env)
-        assert r.returncode != 0
-        assert message in r.stderr
-
-
-def test_validate_route_live_service_ca_must_be_pem(tree):
-    _route_tree(tree)
-    r = _route_run(tree, SERVICE_CA="garbage")
-    assert r.returncode != 0
-    assert "not a PEM certificate bundle" in r.stderr
-
-
-def test_validate_route_live_requires_route_api(tree):
-    _route_tree(tree)
-    r = _route_run(tree, NO_ROUTE_API="1")
-    assert r.returncode != 0
-    assert "does not serve routes.route.openshift.io" in r.stderr
-
-
-@pytest.mark.parametrize(("route_on", "backend"), [(True, "rag-agent"), (False, "qdrant-headless")])
-def test_validate_live_refuses_foreign_route_to_protected_service(tree, route_on, backend):
-    _route_tree(tree)
-    env = {"ROUTES_FILE": _routes_file(tree, ("public-console", backend))}
-    if route_on:
-        r = _route_run(tree, **env)
-    else:
-        write_stub(tree / "bin" / "kubectl", ROUTE_KUBECTL)
-        r = _run(tree, {"AIRGAP_DRYRUN": "0", **env})
+    r = _route_run(tree, ROUTES_FILE=_routes_file(tree, ("public-console", backend)))
     assert r.returncode != 0
     assert "Route public-console exposes a protected Service" in r.stderr
 
@@ -2265,6 +2171,78 @@ def test_validate_accepts_empty_and_commented_retired_keys_then_refuses_the_fill
     bad = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, empty + "REGISTRY_INTERNAL=x\n")})
     assert bad.returncode != 0
     assert retired_keys_listed(bad.stderr) == ["REGISTRY_INTERNAL"]
+
+
+# --- The retired console Route (ADR-0018) ---------------------------------
+
+
+@pytest.mark.parametrize("source", ["file", "environment"])
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_validate_refuses_any_agent_route_value_before_any_tool(tree, value, source):
+    """Both spellings a site file can carry are refused before any cluster or
+    registry call, with the fixed migration text and never the value."""
+    env = {"AIRGAP_ENV": _write_env_file(tree, f"AGENT_ROUTE={value}\n")} if source == "file" else {
+        "AGENT_ROUTE": value}
+    tools = {name: (tree / "bin" / name).read_bytes() for name in ("skopeo", "helm", "kubectl", "oc")
+             if (tree / "bin" / name).exists()}
+    r, calls = _run_with_recording_stubs(tree, {**env, "AIRGAP_DRYRUN": "0"})
+    assert r.returncode != 0, r.stdout
+    assert retired_keys_listed(r.stderr) == ["AGENT_ROUTE"], r.stderr
+    assert "AGENT_ROUTE (retired in " in r.stderr and ": remove it" in r.stderr
+    assert "1. Validating" not in r.stdout
+    assert calls == []
+    # Next ordinary run: the key emptied, validate proceeds.
+    for name, content in tools.items():
+        (tree / "bin" / name).write_bytes(content)
+    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, "AGENT_ROUTE=\n")})
+    assert good.returncode == 0, good.stderr
+
+
+COOKIE_KUBECTL = """#!/bin/sh
+case "$*" in
+  *'get secret rag-agent-oauth-cookie '*)
+    [ "${COOKIE_READ_FAIL:-}" != 1 ] || { echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1; }
+    [ "${COOKIE_PRESENT:-}" != 1 ] || echo secret/rag-agent-oauth-cookie ;;
+  *'get deployment.apps/rag-agent '*) printf '%s' "${LIVE_AGENT_SECRETS:-}" ;;
+  *'get pods '*'secret.secretName'*) printf '%s' "${LIVE_POD_SECRETS:-}" ;;
+  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
+esac
+exit 0
+"""
+
+
+def _cookie_run(tree, **env):
+    write_stub(tree / "bin" / "kubectl", COOKIE_KUBECTL)
+    return _run(tree, {"AIRGAP_DRYRUN": "0", "KC": "kubectl", **env})
+
+
+def test_validate_passes_while_the_running_release_still_mounts_the_cookie_secret(tree):
+    """The first upgrade from a Route-on release: the old pods still use the Secret."""
+    r = _cookie_run(tree, COOKIE_PRESENT="1", LIVE_AGENT_SECRETS="rag-agent-tls rag-agent-oauth-cookie")
+    assert r.returncode == 0, r.stderr
+
+
+def test_validate_passes_while_pods_of_the_previous_release_still_mount_the_cookie_secret(tree):
+    """A failed upgrade replaced the Deployment spec; the old pods still use the Secret."""
+    r = _cookie_run(tree, COOKIE_PRESENT="1", LIVE_AGENT_SECRETS="rag-agent-tls",
+                    LIVE_POD_SECRETS="rag-agent-tls rag-agent-oauth-cookie")
+    assert r.returncode == 0, r.stderr
+
+
+def test_validate_refuses_a_leftover_cookie_secret_then_passes_once_it_is_deleted(tree):
+    r = _cookie_run(tree, COOKIE_PRESENT="1", LIVE_AGENT_SECRETS="")
+    assert r.returncode != 0
+    assert "Secret rag-agent-oauth-cookie" in r.stderr
+    assert "kubectl -n mainframe-rag delete secret rag-agent-oauth-cookie" in r.stderr
+    # Next ordinary run after the operator deleted it.
+    assert _cookie_run(tree).returncode == 0
+
+
+def test_validate_refuses_when_the_cookie_secret_cannot_be_read(tree):
+    r = _cookie_run(tree, COOKIE_READ_FAIL="1")
+    assert r.returncode != 0
+    assert "rag-agent-oauth-cookie" in r.stderr
+    assert "secrets is forbidden" not in r.stderr  # fixed text, never the client's
 
 
 _JAEGER_LINE = "OTEL_EXPORTER_OTLP_ENDPOINT (retired in d7765dc): points at the retired in-cluster Jaeger"
@@ -2762,7 +2740,8 @@ def test_validate_reports_the_zos_read_selection(tree):
 
 @pytest.mark.parametrize(("env", "message"), [
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+    # The retired console Route key is refused for any value (ADR-0018).
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),

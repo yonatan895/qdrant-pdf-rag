@@ -668,6 +668,22 @@ def test_operator_mode_refuses_a_port_the_chart_cannot_render_and_a_missing_work
     assert _acceptance(tmp_path, "operator", "bogus").returncode == 2
 
 
+def test_the_kind_lane_values_pass_the_chart_schema(tmp_path):
+    """The lane renders the chart with values.yaml; a key the schema no longer has
+    (the retired console Route and sidecar image, ADR-0018) would stop it."""
+    out = tmp_path / "values.yaml"
+    env = {**os.environ, "OWUI_IMAGE": "owui.local/openwebui:v1", "NGINX_IMAGE": "owui.local/nginx:v1",
+           "OWUI_HOST": "owui.localhost", "POD_CIDR": "10.244.0.0/16", "DEX_ISSUER": "https://dex.localhost"}
+    script = f'HERE={DIR}; REPO={ROOT}; . {DIR}/lib.sh; render_values {out}'
+    assert subprocess.run(["sh", "-c", script], env=env, check=False).returncode == 0
+    proc = subprocess.run(["helm", "template", "rag", str(ROOT / "charts" / "mainframe-rag"), "--namespace", "ns1",
+                           "-f", str(out), "--show-only", "templates/openwebui-route.yaml"],
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    values = yaml.safe_load(out.read_text())
+    assert "oauthProxy" not in values["images"] and "enabled" not in values["route"]
+
+
 def _route_json(tmp_path, *sets):
     proc = subprocess.run(["helm", "template", "rag", str(ROOT / "charts" / "mainframe-rag"), "--namespace", "ns1",
                            "-f", str(ROOT / "charts" / "mainframe-rag" / "ci" / "openwebui-site-values.yaml"),

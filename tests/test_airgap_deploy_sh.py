@@ -36,7 +36,6 @@ from tests.helpers_airgap import (
     rendered_container,
     rendered_env,
     run_sh,
-    set_oauth_proxy_pin,
     set_openwebui_pin,
     sha256_bytes,
     system_path,
@@ -101,15 +100,26 @@ case "$*" in
   'api-resources -o name')
     [ "${{DISCOVERY_FAIL:-}}" != 1 ] || exit 1
     printf '%s\\n' routes.route.openshift.io servicemonitors.monitoring.coreos.com ;;
+  *'get secret rag-agent-oauth-cookie '*)
+    [ "${{COOKIE_READ_FAIL:-}}" != 1 ] || {{ echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1; }}
+    [ "${{COOKIE_PRESENT:-}}" != 1 ] || echo secret/rag-agent-oauth-cookie ;;
+  *'get deployment.apps/rag-agent '*)
+    printf '%s' "${{LIVE_AGENT_SECRETS:-}}" ;;
+  *'get pods '*'secret.secretName'*)
+    printf '%s' "${{LIVE_POD_SECRETS:-}}" ;;
+  *'get service/rag-agent '*)
+    printf '%s' "${{LIVE_SERVING_CERT:-}}" ;;
+  *'get secret rag-agent-tls '*)
+    [ "${{TLS_READ_FAIL:-}}" != 1 ] || exit 1
+    printf '%s' "${{TLS_SECRET:-}}" ;;
+  *'delete secret rag-agent-tls'*)
+    [ "${{TLS_DELETE_FAIL:-}}" != 1 ] || exit 1 ;;
   *'delete route.route.openshift.io/rag-agent'*)
     [ "${{DELETE_FAIL:-}}" != 1 ] || exit 1 ;;
   *'get routes.route.openshift.io '*)
     [ "${{ROUTES_READ_FAIL:-}}" != 1 ] || exit 1
     if [ -n "${{ROUTES_FILE:-}}" ]; then cat "$ROUTES_FILE";
     else printf '%s\\n' '{{"apiVersion":"v1","kind":"List","items":[]}}'; fi ;;
-  *'get route.route.openshift.io/rag-agent '*'-o json'*)
-    [ "${{ROUTE_LIVE_FILE:-}}" != "" ] || exit 1
-    cat "$ROUTE_LIVE_FILE" ;;
   *'exec -i deploy/rag-openwebui '*'provision_prompts.py'*)
     tee "${{OWUI_PROMPTS_EXEC_STDIN:-/dev/null}}" >/dev/null
     [ "${{OWUI_PROMPTS_EXEC_FAIL:-}}" != 1 ] || {{ echo 'FAIL: shared prompt provisioning refused: x' >&2; exit 1; }}
@@ -1009,39 +1019,6 @@ def test_gateway_keys_wired_when_secret_set(tree):
     assert "Gateway keys wired" in r.stdout
 
 
-def test_agent_route_renders_oauth_sidecar_and_reencrypt_route(tree):
-    """ADR-0004: AGENT_ROUTE=true renders the openshift-ui overlay (oauth
-    sidecar on the internal registry ref) and applies a reencrypt Route to
-    the console port; the dry-run keeps rendering cluster-free."""
-    tmp_path, _ = tree
-    set_oauth_proxy_pin(tmp_path, "sha256:" + "b" * 64)
-    # Route-on dry-run renders the chart Route, which
-    # needs the namespace service CA as a generated value.
-    ca_file = tmp_path / "route-ca.crt"
-    ca_file.write_text("-----BEGIN CERTIFICATE-----\nDRYRUN\n-----END CERTIFICATE-----\n")
-    r = _run(
-        tree,
-        ("AGENT_ROUTE", "true"),
-        ("AIRGAP_DRYRUN", "1"),
-        ("ROUTE_DESTINATION_CA_FILE", str(ca_file)),
-    )
-    assert r.returncode == 0, r.stderr
-    rendered = (tmp_path / "dist" / "agent-rendered.yaml").read_text()
-    assert "reg.internal/openshift4/ose-oauth-proxy:v4.14" in rendered
-    assert "__OAUTH_PROXY_IMAGE__" not in rendered
-    assert "Route rag-agent -> svc port oauth, reencrypt, timeout 300s" in r.stdout
-
-
-def test_agent_route_fails_closed_on_pending_oauth_pin(tree):
-    """An explicitly pending pin: enabling the console Route
-    without a recorded digest must stop the deploy with the fix spelled out."""
-    set_oauth_proxy_pin(tree[0], "sha256:PENDING")
-    r = _run(tree, ("AGENT_ROUTE", "true"))
-    assert r.returncode != 0
-    assert "oauth-proxy digest recorded" in r.stderr
-    assert "sha256:PENDING" in r.stderr
-
-
 def _policy_inventory(tree, **meta_extra):
     meta = {"name": "rag-agent-ingress", "namespace": "ns", **meta_extra}
     path = tree[0] / "existing-policy.json"
@@ -1456,82 +1433,19 @@ def _route_list(tree, *routes):
     return _write_json(tree, "routes.json", {"apiVersion": "v1", "kind": "List", "items": list(routes)})
 
 
-def _live(tree, route=None):
-    return _write_json(tree, "live-route.json", route or _route())
-
-
-def _route_on(tree, *extra, live=None):
-    """Live (non-dry-run) Route-on deploy against stubs."""
-    set_oauth_proxy_pin(tree[0], GOOD_PIN)
-    return _run(tree, ("AGENT_ROUTE", "true"), ("SERVICE_CA", SERVICE_CA),
-                ("ROUTE_LIVE_FILE", live or _live(tree)), *extra)
-
-
-def test_route_on_live_deploy_verifies_the_actual_route_and_renders_the_cluster_ca(tree):
-    r = _route_on(tree)
-    assert r.returncode == 0, r.stderr
-    assert "Route rag-agent verified" in r.stdout
-    log = _helm_log(tree)
-    assert "delete" not in log
-    # Stored content, not metadata: the rendered Route carries the CA read
-    # from the namespace ConfigMap.
-    route = (tree[0] / "dist/agent-route.yaml").read_text()
-    assert "U0VSVklDRS1DQQ==" in route
-    assert "targetPort: oauth" in route and "termination: reencrypt" in route
-
-
-@pytest.mark.parametrize("drift", [
-    {"port": "http"},
-    {"ca": "-----BEGIN CERTIFICATE-----\nT0xELUNB\n-----END CERTIFICATE-----"},
-    {"alternates": ("qdrant",)},
-], ids=["http-port", "stale-ca", "alternate-backend"])
-def test_route_not_converged_after_release_is_deleted_and_fails(tree, drift):
-    # Whatever the adopted Route still looks like after the release, it is
-    # removed rather than left as a public unauthenticated console.
-    r = _route_on(tree, live=_live(tree, _route(**drift)))
-    assert r.returncode != 0
-    assert "did not converge" in r.stderr
-    log = _helm_log(tree)
-    assert log.index("delete\nroute.route.openshift.io/rag-agent") > log.index("upgrade")
-    assert "rollout" not in log  # fails before any readiness wait
-
-
-def test_unconverged_route_that_cannot_be_deleted_says_so_loudly(tree):
-    r = _route_on(tree, ("DELETE_FAIL", "1"), live=_live(tree, _route(port="http")))
-    assert r.returncode != 0
-    assert "could not be deleted" in r.stderr and "delete route rag-agent" in r.stderr
-
-
-def test_route_unreadable_after_release_is_not_a_pass(tree):
-    set_oauth_proxy_pin(tree[0], GOOD_PIN)
-    r = _run(tree, ("AGENT_ROUTE", "true"), ("SERVICE_CA", SERVICE_CA))
-    assert r.returncode != 0
-    assert "exposure is NOT verified" in r.stderr
-
-
-def test_route_refusal_then_corrected_run_succeeds(tree):
-    # Next ordinary run: the refused/removed state leaves nothing behind.
-    assert _route_on(tree, live=_live(tree, _route(port="http"))).returncode != 0
-    assert _route_on(tree).returncode == 0
-
-
 @pytest.mark.parametrize(("backend", "port", "route_on"), [
-    ("rag-agent", "oauth", True), ("rag-agent", "oauth", False),
+    ("rag-agent", "http", False),
     ("qdrant", "6333", False), ("qdrant-headless", "6333", False),
     # The content store is a protected Service whether or not it is enabled.
     ("rag-feedback", "8080", False), ("rag-feedback", "8080", True),
     # The console front end is a protected Service too.
     ("rag-openwebui", "https", True), ("rag-openwebui", "https", False),
-], ids=["agent-route-on", "agent-route-off", "qdrant", "qdrant-headless",
+], ids=["agent", "qdrant", "qdrant-headless",
         "feedback-off", "feedback-on", "openwebui-route-on", "openwebui-route-off"])
 def test_other_routes_to_a_protected_service_refuse_before_any_mutation(tree, backend, port, route_on):
     routes = _route_list(tree, _route("shortcut", to=backend, port=port))
-    if route_on and backend == "rag-openwebui":
+    if route_on:
         r = _owui_deploy(tree, ("ROUTES_FILE", routes))
-    elif route_on:
-        set_oauth_proxy_pin(tree[0], GOOD_PIN)
-        r = _run(tree, ("ROUTES_FILE", routes), ("ROUTE_LIVE_FILE", _live(tree)),
-                 ("AGENT_ROUTE", "true"), ("SERVICE_CA", SERVICE_CA))
     else:
         r = _run(tree, ("ROUTES_FILE", routes))
     assert r.returncode != 0
@@ -1539,20 +1453,11 @@ def test_other_routes_to_a_protected_service_refuse_before_any_mutation(tree, ba
     assert _mutations(tree) == []
 
 
-@pytest.mark.parametrize(("route", "route_on", "message"), [
-    (("docs", "docs-site", ("qdrant",)), False, "Route docs exposes"),
-    (("rag-agent", "rag-agent", ("qdrant",)), True, "alternateBackends"),
-], ids=["foreign-route", "owned-route"])
-def test_route_with_a_protected_alternate_backend_refuses_before_mutation(tree, route, route_on, message):
-    name, to, alternates = route
-    routes = _route_list(tree, _route(name, to=to, alternates=alternates))
-    extra = []
-    if route_on:
-        set_oauth_proxy_pin(tree[0], GOOD_PIN)
-        extra = [("AGENT_ROUTE", "true"), ("SERVICE_CA", SERVICE_CA), ("ROUTE_LIVE_FILE", _live(tree))]
-    r = _run(tree, ("ROUTES_FILE", routes), *extra)
+def test_route_with_a_protected_alternate_backend_refuses_before_mutation(tree):
+    routes = _route_list(tree, _route("docs", to="docs-site", alternates=("qdrant",)))
+    r = _run(tree, ("ROUTES_FILE", routes))
     assert r.returncode != 0
-    assert message in r.stderr
+    assert "Route docs exposes" in r.stderr
     assert _mutations(tree) == []
 
 
@@ -1867,14 +1772,12 @@ def test_unrelated_routes_do_not_block_the_deploy(tree):
     assert "delete" not in _helm_log(tree)
 
 
-def test_owned_route_with_unowned_alternate_backend_refuses_before_mutation(tree):
+def test_owned_route_with_a_protected_alternate_backend_is_removed_before_the_release(tree):
     routes = _route_list(tree, _route(alternates=("qdrant",)))
-    set_oauth_proxy_pin(tree[0], GOOD_PIN)
-    r = _run(tree, ("AGENT_ROUTE", "true"), ("SERVICE_CA", SERVICE_CA),
-             ("ROUTES_FILE", routes), ("ROUTE_LIVE_FILE", _live(tree)))
-    assert r.returncode != 0
-    assert "alternateBackends" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
+    r = _run(tree, ("ROUTES_FILE", routes))
+    assert r.returncode == 0, r.stderr
+    log = _helm_log(tree)
+    assert log.index("delete\nroute.route.openshift.io/rag-agent") < log.index("upgrade")
 
 
 def test_route_off_retires_existing_public_route_before_the_first_mutation(tree):
@@ -1896,7 +1799,7 @@ def test_route_off_removal_failure_blocks_the_release(tree):
     routes = _route_list(tree, _route(port="http"))
     r = _run(tree, ("ROUTES_FILE", routes), ("DELETE_FAIL", "1"))
     assert r.returncode != 0
-    assert "cannot remove disabled or incompatible owned Route" in r.stderr
+    assert "cannot remove the retired owned Route rag-agent before the release" in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 
@@ -1928,17 +1831,9 @@ def test_route_inventory_failure_never_echoes_route_data(tree):
     assert secret not in r.stdout + r.stderr + (tree[0] / "helm-args.log").read_text()
 
 
-def test_missing_cookie_secret_key_blocks_route_before_mutation(tree):
-    r = _route_on(tree, ("MISSING_KEY", "cookie-secret"))
-    assert r.returncode != 0
-    assert "required Secret key is missing or empty: cookie-secret" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
 @pytest.mark.parametrize("ca", ["not a certificate"])
 def test_unusable_service_ca_blocks_route_before_mutation(tree, ca):
-    set_oauth_proxy_pin(tree[0], GOOD_PIN)
-    r = _run(tree, ("AGENT_ROUTE", "true"), ("SERVICE_CA", ca), ("ROUTE_LIVE_FILE", _live(tree)))
+    r = _owui_deploy(tree, ("SERVICE_CA", ca))
     assert r.returncode != 0
     assert "not a PEM certificate bundle" in r.stderr
     assert "upgrade" not in _helm_log(tree)
@@ -2676,64 +2571,37 @@ def test_release_identity_requires_status_on_each_target_replica(tree):
     assert "pod qdrant-2 container qdrant runs an unknown digest" in result.stderr
 
 
-@pytest.mark.parametrize(("failure", "compatible"), [
-    ("QDRANT_HELM_FAIL", False), ("ROUTE_READ_FAIL", True),
-], ids=["direct-access-before-release", "valid-oauth-unreadable-after-release"])
-def test_existing_owned_route_failure_paths_preserve_only_compatible_exposure(tree, failure, compatible):
-    existing = _route() if compatible else _route(port="http", termination="edge")
-    existing["spec"].update(host="operator.example", wildcardPolicy="None")
+def test_owned_route_removed_before_a_failing_release_stays_gone_and_the_next_run_recovers(tree):
+    """The retired Route goes before the first release step, so a failed release
+    leaves no agent Route behind; the operator's own Route is never touched."""
+    existing = _route(port="http", termination="edge")
     owned_state = tree[0] / "owned-route-state.json"
     owned_state.write_text(json.dumps(existing))
-    # A named Route state for the process-boundary fake, separate from the inventory snapshot.
     kubectl = tree[0] / "bin/kubectl"
-    script = kubectl.read_text().replace(
+    kubectl.write_text(kubectl.read_text().replace(
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1 ;;',
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1\n'
-        '    [ -z "${OWNED_ROUTE_STATE:-}" ] || rm -f "$OWNED_ROUTE_STATE" ;;')
-    script = script.replace('[ "${ROUTE_LIVE_FILE:-}" != "" ] || exit 1',
-                            '[ "${ROUTE_READ_FAIL:-}" != 1 ] || exit 1\n'
-                            '    [ "${ROUTE_LIVE_FILE:-}" != "" ] || exit 1')
-    kubectl.write_text(script)
+        '    [ -z "${OWNED_ROUTE_STATE:-}" ] || rm -f "$OWNED_ROUTE_STATE" ;;', 1))
     helm = tree[0] / "bin/helm"
     helm.write_text(helm.read_text().replace('upgrade) exit 0 ;;', '''upgrade)
         case "$*" in
-          *'--install mainframe-rag '*)
-            [ "${APP_HELM_FAIL:-}" != 1 ] || exit 1
-            [ -z "${OWNED_ROUTE_STATE:-}" ] || cp "$ROUTE_LIVE_FILE" "$OWNED_ROUTE_STATE" ;;
+          *'--install mainframe-rag '*) exit 0 ;;
           *) [ "${QDRANT_HELM_FAIL:-}" != 1 ] || exit 1 ;;
         esac
         exit 0 ;;'''))
-    live = _live(tree, existing if compatible else _route())
-    routes = _route_list(tree, existing, _route("operator-docs", to="docs-site"))
-    operator_state = tree[0] / "operator-docs-state.json"
-    operator_state.write_text(json.dumps(_route("operator-docs", to="docs-site")))
-    operator_before = operator_state.read_bytes()
-    result = _route_on(tree, ("ROUTES_FILE", routes), ("OWNED_ROUTE_STATE", str(owned_state)),
-                       (failure, "1"), live=live)
+    operator = _route("operator-docs", to="docs-site")
+    result = _run(tree, ("ROUTES_FILE", _route_list(tree, existing, operator)),
+                  ("OWNED_ROUTE_STATE", str(owned_state)), ("QDRANT_HELM_FAIL", "1"))
     assert result.returncode != 0
     log = _helm_log(tree)
-    delete = "delete\nroute.route.openshift.io/rag-agent"
-    if compatible:
-        assert delete not in log
-        assert json.loads(owned_state.read_text()) == existing
-    else:
-        assert log.index(delete) < log.index("upgrade")
-        if owned_state.exists():
-            assert json.loads(owned_state.read_text())["spec"]["port"]["targetPort"] == "oauth"
-        if failure in ("QDRANT_HELM_FAIL", "APP_HELM_FAIL"):
-            assert not owned_state.exists()
-    assert operator_state.read_bytes() == operator_before
-    assert "Route rag-agent -> svc port oauth" not in result.stdout
-    if failure == "ROUTE_READ_FAIL":
-        assert "exposure is NOT verified" in result.stderr
-        assert "Route rag-agent verified:" not in result.stdout
-    # The next ordinary operation recovers; no diagnostic history is deleted.
+    assert log.index("delete\nroute.route.openshift.io/rag-agent") < log.index("upgrade")
+    assert not owned_state.exists()
+    assert "route.route.openshift.io/operator-docs" not in log
+    # The next ordinary operation: nothing left to remove, the release proceeds.
     tree[1].write_text("")
-    recovered = _route_on(tree, ("ROUTES_FILE", _route_list(tree, _route())),
-                          ("OWNED_ROUTE_STATE", str(owned_state)), live=_live(tree))
+    recovered = _run(tree, ("ROUTES_FILE", _route_list(tree, operator)))
     assert recovered.returncode == 0, recovered.stderr
-    assert json.loads(owned_state.read_text())["spec"]["port"]["targetPort"] == "oauth"
-    assert operator_state.read_bytes() == operator_before
+    assert "delete\nroute.route.openshift.io/rag-agent" not in _helm_log(tree)
 
 
 @pytest.mark.parametrize("meta", [
@@ -2744,7 +2612,7 @@ def test_existing_owned_route_failure_paths_preserve_only_compatible_exposure(tr
 def test_named_operator_owned_route_is_not_retired_or_adopted(tree, meta):
     route = _route(port="http", termination="edge")
     route["metadata"].update(meta)
-    result = _route_on(tree, ("ROUTES_FILE", _route_list(tree, route)))
+    result = _run(tree, ("ROUTES_FILE", _route_list(tree, route)))
     assert result.returncode != 0
     assert "delete" not in _helm_log(tree) and "upgrade" not in _helm_log(tree)
 
@@ -2762,16 +2630,6 @@ def test_deploy_registry_structure_is_validated_before_mutation(tree, malformed)
     assert result.returncode != 0
     assert "not a single-image manifest" in result.stderr
     assert _mutations(tree) == []
-
-
-def test_post_release_operator_ownership_is_not_deleted_on_route_drift(tree):
-    foreign = _route(port="http")
-    foreign["metadata"]["annotations"] = {"meta.helm.sh/release-name": "operator-release"}
-    result = _route_on(tree, live=_live(tree, foreign))
-    assert result.returncode != 0
-    assert "ownership is not established" in result.stderr
-    assert "exposure is NOT verified" in result.stderr
-    assert "delete" not in _helm_log(tree)
 
 
 # ------------------------------------------------ feedback service
@@ -3307,17 +3165,6 @@ AGENT_SIZING = {
     "AGENT_CPU_REQUEST": "500m", "AGENT_MEMORY_REQUEST": "1Gi",
     "AGENT_CPU_LIMIT": "3", "AGENT_MEMORY_LIMIT": "3Gi",
 }
-OAUTH_PROXY_RESOURCES = {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"cpu": "200m", "memory": "128Mi"}}
-
-
-def _agent_route_dryrun(tree):
-    tmp_path, _ = tree
-    set_oauth_proxy_pin(tmp_path, "sha256:" + "b" * 64)
-    ca_file = tmp_path / "route-ca.crt"
-    ca_file.write_text("-----BEGIN CERTIFICATE-----\nDRYRUN\n-----END CERTIFICATE-----\n")
-    return (("AGENT_ROUTE", "true"), ("AIRGAP_DRYRUN", "1"), ("ROUTE_DESTINATION_CA_FILE", str(ca_file)))
-
-
 def _rendered_docs(tree) -> list:
     import yaml
 
@@ -3326,16 +3173,15 @@ def _rendered_docs(tree) -> list:
 
 def test_agent_sizing_keys_reach_only_the_agent_container(tree):
     """Unset keys render the chart default; set keys change the agent
-    container's resources and nothing else (the oauth-proxy sidecar included)."""
+    container's resources and nothing else."""
     import yaml
 
-    route = _agent_route_dryrun(tree)
+    route = (("AIRGAP_DRYRUN", "1"),)
     r = _run(tree, *route)
     assert r.returncode == 0, r.stderr
     default_text = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     chart = yaml.safe_load((REPO / "charts/mainframe-rag/values.yaml").read_text())["resources"]["agent"]
     assert rendered_container(default_text, "agent")["resources"] == chart
-    assert rendered_container(default_text, "oauth-proxy")["resources"] == OAUTH_PROXY_RESOURCES
     default_docs = _rendered_docs(tree)
     agent_deployment = next(d for d in default_docs if d.get("kind") == "Deployment"
                             and d["metadata"]["name"] == "rag-agent")
@@ -3344,14 +3190,12 @@ def test_agent_sizing_keys_reach_only_the_agent_container(tree):
     assert {k: rendered_env(default_text, "agent")[k] for k in
             ("MALLOC_ARENA_MAX", "MALLOC_TRIM_THRESHOLD_", "MALLOC_MMAP_THRESHOLD_")} == {
         "MALLOC_ARENA_MAX": "2", "MALLOC_TRIM_THRESHOLD_": "131072", "MALLOC_MMAP_THRESHOLD_": "131072"}
-    assert "MALLOC_ARENA_MAX" not in str(rendered_container(default_text, "oauth-proxy"))
 
     r = _run(tree, *route, *AGENT_SIZING.items())
     assert r.returncode == 0, r.stderr
     sized_text = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert rendered_container(sized_text, "agent")["resources"] == {
         "requests": {"cpu": "500m", "memory": "1Gi"}, "limits": {"cpu": "3", "memory": "3Gi"}}
-    assert rendered_container(sized_text, "oauth-proxy")["resources"] == OAUTH_PROXY_RESOURCES
     # Every other rendered field is unchanged: restore the agent's resources and compare.
     sized_docs = _rendered_docs(tree)
     for doc in sized_docs:
@@ -4489,8 +4333,8 @@ _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 gu
     ({"ZOS_READ_APPROVED_ROLES": "staff"},
      ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES "
      "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); role names are not shown")),
-    # ADR-0012 D3 guard (c).
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    # ADR-0012 D3 guard (c); the retired console Route key is refused for any value (ADR-0018).
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
@@ -4512,9 +4356,9 @@ def test_unsafe_or_invalid_zos_read_selection_fails_before_any_mutation(tree, en
 def test_the_next_ordinary_deploy_after_a_refused_one_is_accepted(tree):
     """A refusal leaves nothing behind: the same tree deploys once the unsafe
     setting is gone."""
-    refused = _zos_deploy(tree, AGENT_ROUTE="true")
+    refused = _zos_deploy(tree, AGENT_NETWORK_POLICY="false")
     assert refused.returncode != 0
-    assert "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C in refused.stderr
+    assert "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C in refused.stderr
     assert "upgrade" not in _helm_log(tree)
     r = _zos_deploy(tree)
     assert r.returncode == 0, r.stderr
@@ -5038,3 +4882,115 @@ def test_a_research_stage_budget_the_agent_would_not_start_with_fails_before_any
     assert "upgrade" in _helm_log(tree)
     agent = rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent")
     assert {name: agent[name] for name in (*keys, "REQUEST_DEADLINE_S")} == {**keys, "REQUEST_DEADLINE_S": "211"}
+
+
+
+# ------------------------------------------- retired console Route (ADR-0018)
+
+
+@pytest.mark.parametrize("source", ["file", "environment"])
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_retired_agent_route_key_refuses_deploy_before_any_delete_or_apply(tree, value, source):
+    """A site that still sets the key (the old example set false) is stopped before any
+    client call, so a live Route, its Secrets and the release stay untouched."""
+    from tests.helpers_airgap import retired_keys_listed
+
+    env_file = tree[0] / "site.env"
+    env_file.write_text(f"AGENT_ROUTE={value}\n")
+    selected = (("AIRGAP_ENV", str(env_file)),) if source == "file" else (("AGENT_ROUTE", value),)
+    r = _run(tree, ("ROUTES_FILE", _route_list(tree, _route())), ("COOKIE_PRESENT", "1"), *selected)
+    assert r.returncode != 0
+    assert retired_keys_listed(r.stderr) == ["AGENT_ROUTE"], r.stderr
+    assert ": remove it" in r.stderr
+    assert _helm_log(tree) == ""  # no get, delete, apply or upgrade
+
+
+def test_next_deploy_without_the_key_removes_an_owned_route_before_the_release(tree):
+    r = _run(tree, ("ROUTES_FILE", _route_list(tree, _route())))
+    assert r.returncode == 0, r.stderr
+    log = _helm_log(tree)
+    assert log.index("delete\nroute.route.openshift.io/rag-agent") < log.index("upgrade")
+    assert "Route rag-agent verified" not in r.stdout
+
+
+def test_first_upgrade_keeps_the_mounted_cookie_secret_and_names_its_delete_after_rollout(tree):
+    """The running Route-on release still mounts it, and a rollback needs it: deploy never
+    deletes it and prints the one command once the release is out."""
+    r = _run(tree, ("COOKIE_PRESENT", "1"), ("LIVE_AGENT_SECRETS", "rag-agent-tls rag-agent-oauth-cookie"))
+    assert r.returncode == 0, r.stderr
+    assert "delete\nsecret\nrag-agent-oauth-cookie" not in _helm_log(tree)
+    assert "delete secret rag-agent-oauth-cookie" in r.stdout
+    # Only a successful rollout names it: a failed one leaves the old release's Secret alone.
+    tree[1].write_text("")
+    failed = _run(tree, ("COOKIE_PRESENT", "1"), ("LIVE_AGENT_SECRETS", "rag-agent-tls rag-agent-oauth-cookie"),
+                  ("ROLLOUT_FAIL", "1"))
+    assert failed.returncode != 0
+    assert "rag-agent-oauth-cookie" not in failed.stdout
+    assert "rag-agent-oauth-cookie" not in _helm_log(tree).replace("get\nsecret\nrag-agent-oauth-cookie", "")
+
+
+def test_unused_cookie_secret_refuses_the_next_deploy_before_any_change(tree):
+    r = _run(tree, ("COOKIE_PRESENT", "1"), ("LIVE_AGENT_SECRETS", "rag-agent-tls"))
+    assert r.returncode != 0
+    assert "delete secret rag-agent-oauth-cookie" in r.stderr
+    assert _mutations(tree) == []
+    # Next ordinary run once the operator deleted it.
+    tree[1].write_text("")
+    again = _run(tree, ("LIVE_AGENT_SECRETS", "rag-agent-tls"))
+    assert again.returncode == 0, again.stderr
+
+
+def test_a_retry_after_a_failed_first_rollout_keeps_the_cookie_secret_the_old_pods_mount(tree):
+    """The failed upgrade already replaced the Deployment spec, but the previous release's
+    pods still run with the Secret and a rollback needs it: the retry is not refused."""
+    retry = _run(tree, ("COOKIE_PRESENT", "1"), ("LIVE_AGENT_SECRETS", "rag-agent-tls"),
+                 ("LIVE_POD_SECRETS", "rag-agent-tls rag-agent-oauth-cookie"))
+    assert retry.returncode == 0, retry.stderr
+    assert "delete secret rag-agent-oauth-cookie" in retry.stdout
+    assert "delete\nsecret\nrag-agent-oauth-cookie" not in _helm_log(tree)
+    # Once no pod mounts it, the next run refuses until the operator deletes it.
+    tree[1].write_text("")
+    after = _run(tree, ("COOKIE_PRESENT", "1"), ("LIVE_AGENT_SECRETS", "rag-agent-tls"), ("LIVE_POD_SECRETS", "rag-agent-tls"))
+    assert after.returncode != 0
+    assert "delete secret rag-agent-oauth-cookie" in after.stderr
+    assert _mutations(tree) == []
+
+
+def test_unreadable_cookie_secret_refuses_before_any_change(tree):
+    r = _run(tree, ("COOKIE_READ_FAIL", "1"))
+    assert r.returncode != 0
+    assert "rag-agent-oauth-cookie" in r.stderr and "secrets is forbidden" not in r.stderr
+    assert _mutations(tree) == []
+
+
+def test_service_ca_serving_secret_is_deleted_after_the_release(tree):
+    r = _run(tree, ("TLS_SECRET", "rag-agent-tls/rag-agent"))
+    assert r.returncode == 0, r.stderr
+    log = _helm_log(tree)
+    delete = log.index("delete\nsecret\nrag-agent-tls")
+    assert delete > log.index("upgrade") and delete > log.rindex("rollout")
+    # Next ordinary run: nothing left to delete.
+    tree[1].write_text("")
+    again = _run(tree)
+    assert again.returncode == 0, again.stderr
+    assert "rag-agent-tls" not in _helm_log(tree).replace("get\nsecret\nrag-agent-tls", "")
+
+
+def test_serving_secret_not_issued_for_the_agent_is_left_in_place(tree):
+    r = _run(tree, ("TLS_SECRET", "rag-agent-tls/"))
+    assert r.returncode == 0, r.stderr
+    assert "delete\nsecret\nrag-agent-tls" not in _helm_log(tree)
+    assert "rag-agent-tls" in r.stdout
+
+
+def test_serving_secret_that_cannot_be_deleted_fails_with_the_command(tree):
+    r = _run(tree, ("TLS_SECRET", "rag-agent-tls/rag-agent"), ("TLS_DELETE_FAIL", "1"))
+    assert r.returncode != 0
+    assert "delete secret rag-agent-tls" in r.stderr
+
+
+def test_serving_secret_still_requested_by_the_service_is_not_deleted(tree):
+    r = _run(tree, ("TLS_SECRET", "rag-agent-tls/rag-agent"), ("LIVE_SERVING_CERT", "rag-agent-tls"))
+    assert r.returncode != 0
+    assert "delete\nsecret\nrag-agent-tls" not in _helm_log(tree)
+    assert "still requests" in r.stderr

@@ -71,11 +71,6 @@ def base_values() -> dict:
                 "tag": "0.160.0",
                 "pullPolicy": "IfNotPresent",
             },
-            "oauthProxy": {
-                "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/openshift4/ose-oauth-proxy",
-                "tag": "v4.14",
-                "pullPolicy": "IfNotPresent",
-            },
         },
         "qdrantRelease": "qdrant",
         "models": {
@@ -107,7 +102,7 @@ def base_values() -> dict:
         # tests override this opt-out with their own.
         "openwebui": {"enabled": False},
         "networkPolicy": {"enabled": True, "allowedNamespaces": []},
-        "route": {"enabled": False, "timeoutSeconds": 300, "destinationCA": ""},
+        "route": {"timeoutSeconds": 300, "destinationCA": ""},
         "storage": {"className": BASE_ENV["STORAGE_CLASS"]},
         "ingest": {
             "enabled": False,

@@ -114,10 +114,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   text `serving_build_tombstoned: the serving alias names a build that data
   disposal tombstoned; recovery: docs/ingest.md#tombstoned-serving-build` and
   never changes `status` or the HTTP code.
-- Through the Route, `/healthz` requires OAuth: the sidecar skips auth only
-  for `/livez`. `/healthz` stays uncached and unlimited on the pod port
-  (kubelet and in-cluster callers admitted by NetworkPolicy), so its upstream
-  work is reachable only by those callers.
+- No Route reaches the agent (ADR-0018). `/healthz` stays uncached and
+  unlimited on the pod port (kubelet and in-cluster callers admitted by
+  NetworkPolicy), so its upstream work is reachable only by those callers.
 - `GET /livez` (liveness) — always `200 {"status": "alive"}` while the
   process serves. Data-serving readiness belongs to `/healthz`; the
   deployment livenessProbe points here so a non-servable generation never
@@ -253,10 +252,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   envelope on `/ui/chat/stream`; `/ui/chat` renders the fixed banner instead
   (422 for `prompt_budget_exceeded` and `unsupported_reasoning_effort`, else 502).
   Every `/ui` path serves the stable `404 not_found` envelope while
-  `UI_ENABLED` is false; the oauth-proxy sidecar authenticates external ingress
-  when `AGENT_ROUTE=true` (ADR-0004 §3). The production chart sets
-  `UI_ENABLED=true`, so only the external Route is OAuth-protected — the
-  ClusterIP 8080 `/ui` stays reachable to in-cluster tools of the release
+  `UI_ENABLED` is false. No Route reaches the agent (ADR-0018). The production
+  chart sets `UI_ENABLED=true`, so the ClusterIP 8080 `/ui` stays reachable to in-cluster tools of the release
   namespace and of `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`; other
   namespaces are denied by the default-on ingress NetworkPolicy
   ([deploy.md](deploy.md#agent-networkpolicy)).
@@ -462,7 +459,7 @@ retention: [observability](observability.md#data-tiers).
   - Other fixed codes: 422 `invalid_request`, 503 `feedback_unavailable` (an
     unexpected service status is logged by status only), 404 `feedback_disabled`.
   - No rater identity is recorded or accepted: the service refuses a `rater`
-    field (422). The agent port is reachable without the OAuth proxy (from the
+    field (422). The agent port is unauthenticated (reachable from the
     release namespace and any allowed namespace), so a
     forwarded-user header proves nothing; attribution needs proven header
     provenance from the deployment (PR B).
@@ -1583,7 +1580,7 @@ default applies, including `SSL_CERT_FILE` (the gateway-CA convention in
 never reaches shell history), must be printable ASCII without whitespace, is
 sent only over https or to a loopback host, and is never printed or logged.
 The server does not authenticate `/v1/*` itself today; the
-key is for an authenticating proxy or the OAuth route. No retries, no
+key is for an authenticating proxy in front of the agent. No retries, no
 redirects. Each request has `--timeout` (1-600 s; defaults health 10, search
 60, answer 180) applied to connect, idle reads and, between chunks, total
 wall-clock; responses are capped at 8 MiB.
@@ -1640,7 +1637,7 @@ separate CLI and agent processes against disposable Qdrant and generated PDFs:
 health, search, grounded JSON/SSE answers, overlong-request rejection and
 Ctrl-C upstream closure, each followed by a successful ordinary operation.
 Its deterministic model proves transport and lifecycle behavior. Live-model
-quality, OpenShift Route/OAuth credentials and expert evidence review
+quality, OpenShift deployment and expert evidence review
 remain separate acceptance.
 
 <a id="serving-contract"></a>

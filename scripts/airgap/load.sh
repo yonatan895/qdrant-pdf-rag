@@ -37,14 +37,14 @@ case "$ARTDIR" in
     *) ARTDIR="$(pwd)/$ARTDIR" ;;
 esac
 
-# Optional members (the console's oauth-proxy, ADR-0004; Open WebUI and its
-# allow-list proxy, ADR-0007) are packed only once their digests are recorded.
-# Workspace upgrades retain old archives, so only the current signed inventory
-# selects them; every selected member is verified below.
+# Optional members (Open WebUI and its allow-list proxy, ADR-0007) are packed only
+# once their digests are recorded. Workspace upgrades retain old archives, so only
+# the current signed inventory selects them; every selected member is verified below.
+# The retired console sidecar (oauth-proxy-image.tar, ADR-0018) is never loaded, even
+# when a bundle derived from an older base still lists it.
 # The list is read once, here. A list the reader refuses stops a dry-run now and
 # a real run after the signature check below, so a tampered list still reads as
 # a failed signature.
-OAUTH_TAR=""
 OPENWEBUI_TAR=""
 OPENWEBUI_PROXY_TAR=""
 SUMS_REFUSED=0
@@ -54,13 +54,11 @@ if [ -f "$ARTDIR/SHA256SUMS" ]; then
     for member in $_listed; do
         LISTED_MEMBERS="$LISTED_MEMBERS$member "
         case "$member" in
-            oauth-proxy-image.tar) OAUTH_TAR=$member ;;
             openwebui-image.tar) OPENWEBUI_TAR=$member ;;
             openwebui-proxy-image.tar) OPENWEBUI_PROXY_TAR=$member ;;
         esac
     done
 elif [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
-    [ ! -f "$ARTDIR/oauth-proxy-image.tar" ] || OAUTH_TAR="oauth-proxy-image.tar"
     [ ! -f "$ARTDIR/openwebui-image.tar" ] || OPENWEBUI_TAR="openwebui-image.tar"
     [ ! -f "$ARTDIR/openwebui-proxy-image.tar" ] || OPENWEBUI_PROXY_TAR="openwebui-proxy-image.tar"
 fi
@@ -68,7 +66,6 @@ refuse_sums() {
     die "SHA256SUMS is not the checksum list this release writes (each line: 64 lowercase hex characters, two spaces, one member name; each member once) — do not trust this bundle; nothing was pushed"
 }
 LOADED_COUNT=5
-[ -n "$OAUTH_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_PROXY_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 
@@ -80,9 +77,6 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/otelcol-image.tar docker://$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-ingest-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-agent-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/qdrant-pdf-rag-agent:$IMAGE_SHA"
-    if [ -n "$OAUTH_TAR" ]; then
-        echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OAUTH_TAR docker://$INTERNAL_REGISTRY/openshift4/ose-oauth-proxy:v4.14"
-    fi
     if [ -n "$OPENWEBUI_TAR" ]; then
         echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_TAR docker://$INTERNAL_REGISTRY/qdrant-pdf-rag-openwebui:v0.13.4-slim"
     fi
@@ -165,9 +159,6 @@ check_image_digest openobserve-image.tar openobserve_digest
 check_image_digest otelcol-image.tar otelcol_digest
 check_image_digest "app-ingest-$IMAGE_SHA.tar" ingest_digest
 check_image_digest "app-agent-$IMAGE_SHA.tar" agent_digest
-if [ -n "$OAUTH_TAR" ]; then
-    check_image_digest "$OAUTH_TAR" oauth_proxy_digest
-fi
 if [ -n "$OPENWEBUI_TAR" ]; then
     check_image_digest "$OPENWEBUI_TAR" openwebui_digest
 fi
@@ -201,10 +192,6 @@ check_skopeo_tmpdir() {
         _member_bytes=$(wc -c < "$ARTDIR/$_member")
         [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
     done
-    if [ -n "$OAUTH_TAR" ]; then
-        _member_bytes=$(wc -c < "$ARTDIR/$OAUTH_TAR")
-        [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
-    fi
     if [ -n "$OPENWEBUI_TAR" ]; then
         _member_bytes=$(wc -c < "$ARTDIR/$OPENWEBUI_TAR")
         [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
@@ -270,9 +257,6 @@ load otelcol-image.tar "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:
 load "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA" ingest_digest
 load "app-agent-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-agent:$IMAGE_SHA" agent_digest
 # Optional images: the tags the chart's images.* values render.
-if [ -n "$OAUTH_TAR" ]; then
-    load "$OAUTH_TAR" "$INTERNAL_REGISTRY/openshift4/ose-oauth-proxy:v4.14" oauth_proxy_digest
-fi
 if [ -n "$OPENWEBUI_TAR" ]; then
     load "$OPENWEBUI_TAR" "$INTERNAL_REGISTRY/qdrant-pdf-rag-openwebui:v0.13.4-slim" openwebui_digest
 fi

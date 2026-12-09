@@ -152,7 +152,7 @@ pre-create that chart-owned Secret or pass its writer key to serving pods.
 Prepare a new `airgap.env` from its repository example. Set all operator inputs
 explicitly using [the deployment recipe](release-verification.md#deploy-candidate):
 namespace `rag-kind`, registry `rag-kind.test:5000`, storage class `standard`,
-`AGENT_ROUTE=false`, the new pull/gateway Secret and CA names, model URLs
+the new pull/gateway Secret and CA names, model URLs
 `https://rag-kind.test:8444/v1`, exact served IDs and dimension 1024, immutable
 embedding revision, `RERANK_ENABLED=false`, the chart’s enabled console, and
 `CHAT_CONDENSE_ENABLED=true` for pronoun follow-ups. The latter is an explicit
@@ -232,7 +232,7 @@ kubeconfig and logs under `KIND_STATE` for repeatable restarts. Containers from
 other rehearsals and anonymous model servers must not remain as hidden dependencies.
 
 This verifies the local Kind deployment. It does not qualify OpenShift SCC,
-OAuth Routes, multi-node failure tolerance or production release promotion.
+Routes, multi-node failure tolerance or production release promotion.
 
 If host package installation requires unavailable sudo credentials, Ubuntu
 operators can provision the registry-password tool without changing the host:

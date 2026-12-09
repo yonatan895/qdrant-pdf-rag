@@ -73,6 +73,13 @@ def tree(tmp_path):
             shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
         else:
             shutil.copy2(source, target)
+    # The real test modules prove the real ADR retirements (the snapshot test checks them in
+    # place). The copied tree carries only the names they prove, so a test here can still
+    # retire an input that no test names.
+    notes = surface.NOTE.finditer((ROOT / surface.RELEASE_NOTES).read_text(encoding="utf-8"))
+    proved = sorted(surface._split(n["category"], n["item"])[1] for n in notes if n["adr"])
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    (tmp_path / "tests" / "test_real_retirements.py").write_text(f"PROVED = {proved!r}\n", encoding="utf-8")
     return tmp_path
 
 
