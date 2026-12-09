@@ -1250,12 +1250,12 @@ def test_timeout_and_plugin_rules_each_catch_their_weakening(rule, name):
 
 def test_timeouts_are_the_scaled_github_ceilings():
     # Independent expectation: GitHub's timeout-minutes (select 5, check-context 5,
-    # lint 10, unit 15 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
+    # lint 10, unit 25 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
     # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
-        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 30, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
+        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 50, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
         'load': 20, 'agent-probes': 15}
-    # sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
+    # test takes 30m, under its 50m ceiling. sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
     # and would not bound a hung sim holding the single `gate` slot.
     assert {n: resolve(GITLAB, n)['timeout'] for n in TIMEOUT_COUNTERPARTS} == {
         'select': '5m', 'hygiene': '5m', 'lint': '10m', 'test': '30m', 'hazards': '40m', 'sim': '40m',
