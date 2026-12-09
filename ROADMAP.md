@@ -318,8 +318,9 @@ issue first — this section records what exists so agents stop re-proposing it.
   deps `jinja2` + `python-multipart`.
 - **Console retirement (ADR-0018, accepted 2026-12-03):**
   [ADR-0018](docs/adr/0018-retire-operator-console.md) retires the console,
-  its OAuth Route and its tests in five ordered removal steps. Do not extend
-  the console; the code stays until those steps ship.
+  its OAuth Route and its tests in five ordered removal steps. The console
+  application and its tests are removed; `/ui` answers the standard 404
+  envelope.
 
 ---
 

@@ -1,7 +1,7 @@
 """Agent-side feedback client: never on the answer's critical path.
 
 Answer records go through a bounded queue; drops and failures are counted, never
-raised. Console ratings are forwarded synchronously because the operator waits.
+raised. Ratings are forwarded synchronously because the rater waits.
 """
 
 from __future__ import annotations

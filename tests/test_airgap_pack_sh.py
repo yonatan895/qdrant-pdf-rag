@@ -27,7 +27,6 @@ from tests.helpers_airgap import (
     make_bin_tree,
     plant_stdlib_shadows,
     run_sh,
-    set_oauth_proxy_pin,
     set_openwebui_pin,
     sha256_bytes,
     skopeo_stub,
@@ -60,7 +59,7 @@ STUB_SKOPEO = skopeo_stub("a", materialize=True).replace(
     '      cp "$PACK_TEST_IMAGES/$n" "$dest"')
 assert "PACK_TEST_IMAGES" in STUB_SKOPEO
 
-THIRD_PARTY_MEMBERS = ("qdrant-image", "openobserve-image", "otelcol-image", "oauth-proxy-image",
+THIRD_PARTY_MEMBERS = ("qdrant-image", "openobserve-image", "otelcol-image",
                        "openwebui-image", "openwebui-proxy-image")
 
 
@@ -115,13 +114,9 @@ def pack_tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "pack.sh", "bootstrap.sh"])
     copy_task_tools(tmp_path)
     shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
-    # Four-image tests exercise the pending state explicitly, even after a
-    # production pin is recorded. The recorded-pin test covers all five images.
-    set_oauth_proxy_pin(tmp_path, "sha256:PENDING")
     shutil.copy(REPO / "requirements.lock.txt", tmp_path / "requirements.lock.txt")
     shutil.copytree(REPO / "locks", tmp_path / "locks")
     copy_license_inputs(tmp_path)
-    set_oauth_proxy_pin(tmp_path, "sha256:PENDING")
     set_openwebui_pin(tmp_path, "sha256:PENDING")
     for script in ("dependency_lock.py", "image_inventory.py"):
         shutil.copy(REPO / "scripts" / script, tmp_path / "scripts" / script)
@@ -411,7 +406,8 @@ def test_pack_success_builds_verified_tarball(pack_tree):
         }
         notices = archive.extractfile("THIRD-PARTY-NOTICES.txt").read().decode()
     assert "THIRD-PARTY-NOTICES.txt" in (dist / "SHA256SUMS").read_text()
-    assert "Apache License" in notices and "Zero-Clause BSD" in notices and "MIT License" in notices
+    # The Zero-Clause BSD text came only from the console's vendored htmx, removed with it (ADR-0018).
+    assert "Apache License" in notices and "MIT License" in notices
     assert "Components awaiting owner decision: 0" in notices
     assert "pymupdf==" not in notices.split("COMPONENTS")[0]
     # The approval line states the packed inventory's own state: the fixture rebinds image pins,
@@ -501,88 +497,30 @@ def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors
                                      "trust anchor for the bundle's origin (upstream)")
 
 
-def test_pack_bundles_oauth_proxy_once_digest_recorded(pack_tree):
-    tmp_path, skopeo_log, head, _key = pack_tree
-    set_oauth_proxy_pin(tmp_path, "sha256:" + "b" * 64)
-    # The recorded pin is committed state: the pack tree must be clean.
-    subprocess.run(["git", "commit", "-qam", "record oauth-proxy pin"], cwd=tmp_path, check=True)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True,
-                          capture_output=True, text=True).stdout.strip()
-    # Model signed-source export: without attachment omission, OCI archive
-    # export fails before the archive can be materialized.
-    guard = '''signed_source=0
-remove_signatures=0
-for arg in "$@"; do
-  case "$arg" in
-    docker://registry.redhat.io/openshift4/ose-oauth-proxy@*) signed_source=1 ;;
-    --remove-signatures) remove_signatures=1 ;;
-  esac
-done
-if [ "$signed_source" = 1 ] && [ "$remove_signatures" != 1 ]; then
-  echo "OCI archives cannot store signature attachments" >&2
-  exit 1
-fi
-'''
-    (tmp_path / "bin" / "skopeo").write_text(STUB_SKOPEO.replace("#!/bin/sh\n", "#!/bin/sh\n" + guard, 1))
+def test_pack_carries_no_oauth_proxy_pin_or_member(pack_tree):
+    """ADR-0018: the console sidecar is no longer pinned, packed, listed or signed."""
+    tmp_path, skopeo_log, _head, _key = pack_tree
+    assert "ose-oauth-proxy" not in (REPO / "images.txt").read_text()
     r, _ = _run_pack(pack_tree)
     assert r.returncode == 0, r.stderr
     dist = tmp_path / "dist"
-    assert (dist / "oauth-proxy-image.tar").is_file()
-    assert skopeo_log.read_text().splitlines().count("--remove-signatures") == 1
-    manifest = (dist / "MANIFEST.txt").read_text()
-    assert "oauth_proxy: registry.redhat.io/openshift4/ose-oauth-proxy@sha256:" + "b" * 64 in manifest
-    images = write_pack_images(tmp_path)
-    assert f"oauth_proxy_digest: {images['oauth-proxy-image'][0]}\n" in manifest
-    assert f"oauth_proxy_config_digest: {images['oauth-proxy-image'][1]}\n" in manifest
-    assert "oauth-proxy-image.tar" in (dist / "SHA256SUMS").read_text()
-    with tarfile.open(dist / f"qdrant-pdf-rag-{head}.tar") as tf:
-        assert "oauth-proxy-image.tar" in tf.getnames()
-    sbom = json.loads((dist / "sbom.json").read_text())
-    assert {img["name"] for img in sbom["images"]} == {
-        "qdrant",
-        "openobserve",
-        "otelcol",
-        "app-ingest",
-        "app-agent",
-        "oauth-proxy",
-    }
+    assert not (dist / "oauth-proxy-image.tar").exists()
+    assert "oauth" not in (dist / "MANIFEST.txt").read_text()
+    assert "oauth" not in (dist / "SHA256SUMS").read_text()
+    assert "ose-oauth-proxy" not in skopeo_log.read_text()
+    assert "oauth-proxy" not in r.stdout
 
-    sig = subprocess.run(
-        ["openssl", "dgst", "-sha256", "-verify", "sneakernet-signing.pub",
-         "-signature", "SHA256SUMS.sig", "SHA256SUMS"],
-        cwd=dist,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert sig.returncode == 0, sig.stdout + sig.stderr
 
-    sums = subprocess.run(
-        ["sha256sum", "-c", "SHA256SUMS"], cwd=dist, capture_output=True, text=True, check=False
-    )
-    assert sums.returncode == 0, sums.stdout + sums.stderr
-
-    outer = subprocess.run(
-        ["sha256sum", "-c", f"qdrant-pdf-rag-{head}.tar.sha256"],
-        cwd=dist,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert outer.returncode == 0, outer.stdout + outer.stderr
-
-    # The bundle clones and traverses (the runbook's first operator step).
-    clone = tmp_path / "bundle-clone"
-    subprocess.run(
-        ["git", "clone", "--quiet", str(dist / "repo.bundle"), str(clone)], check=True
-    )
-    logged = subprocess.run(
-        ["git", "-C", str(clone), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert logged == head
+def test_pack_refuses_a_re_added_oauth_proxy_pin_before_any_copy(pack_tree):
+    """The packer's fixed refusal is the migration for the retired member and MANIFEST fields."""
+    tmp_path, skopeo_log, _head, _key = pack_tree
+    images = tmp_path / "images.txt"
+    images.write_text(images.read_text() + "registry.redhat.io/openshift4/ose-oauth-proxy:v4.14 sha256:" + "b" * 64 + "\n")
+    subprocess.run(["git", "commit", "-qam", "re-add the console sidecar pin"], cwd=tmp_path, check=True)
+    r, _ = _run_pack(pack_tree)
+    assert r.returncode != 0
+    assert "oauth-proxy-image.tar" in r.stderr and "ADR-0018" in r.stderr
+    assert not skopeo_log.exists() or "ose-oauth-proxy" not in skopeo_log.read_text()
 
 
 def test_pack_bundles_openwebui_once_digest_recorded(pack_tree):

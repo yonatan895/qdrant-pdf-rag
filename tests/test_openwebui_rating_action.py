@@ -264,8 +264,7 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         monkeypatch, synthetic_pdf, servable_representation_gate):
     """The rating names exactly the request id of the answer record the agent stored."""
     from mainframe_rag.agent import app as app_mod
-    from tests.test_feedback_agent import RecordingFeedback
-    from tests.test_webui import _client
+    from tests.test_feedback_agent import RecordingFeedback, _client
 
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")
     monkeypatch.setenv("FEEDBACK_URL", "http://feedback.internal")
@@ -273,7 +272,7 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     RecordingFeedback.instances = []
     monkeypatch.setattr(app_mod, "FeedbackClient", RecordingFeedback)
-    for client in _client(monkeypatch, ui_enabled=False, synthetic_pdf=synthetic_pdf):
+    for client in _client(monkeypatch):
         def forward(request: httpx.Request, client: Any = client) -> httpx.Response:
             resp = client.post(request.url.path, content=request.content,
                                headers={"content-type": "application/json"})

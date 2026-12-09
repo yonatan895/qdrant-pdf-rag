@@ -33,7 +33,6 @@ ABSENT = "absent"
 ORIGINS: tuple[str, ...] = ("upstream", "gap")
 GAP_FIELDS: tuple[str, ...] = ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
-    "oauth-proxy-image.tar",
     "openwebui-image.tar",
     "openwebui-proxy-image.tar",
 )
@@ -171,7 +170,7 @@ def gap_fields(text: str, release_origin: str) -> dict[str, str]:
 
 
 def image(text: str, role: str) -> ImageFacts:
-    """The image facts of one role (qdrant, agent, ingest, openobserve, otelcol, oauth_proxy, ...)."""
+    """The image facts of one role (qdrant, agent, ingest, openobserve, otelcol, openwebui, ...)."""
     known = facts(text)
     return ImageFacts(known.get(role), known.get(f"{role}_digest"), known.get(f"{role}_config_digest"))
 

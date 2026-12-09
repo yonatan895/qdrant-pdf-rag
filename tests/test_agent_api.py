@@ -145,8 +145,7 @@ def test_answer_hit_limit_sets_every_answer_retrieval_and_never_search(
     opener, follow_up = "What does IEA500I mean?", "What should the operator do next?"
     with agent_client(
         monkeypatch, llm=FakeLLM(), search=search,
-        env={**env, "UI_ENABLED": "true", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "true",
-             "ANSWER_SELECT_ENABLED": "false"},
+        env={**env, "CHAT_FOLLOWUP_ANCHOR_ENABLED": "true", "ANSWER_SELECT_ENABLED": "false"},
     ) as c:
         for path, payload in (
             ("/v1/search", {"query": "s1"}),
@@ -159,10 +158,9 @@ def test_answer_hit_limit_sets_every_answer_retrieval_and_never_search(
                 {"role": "user", "content": follow_up}]}),
         ):
             assert c.post(path, json=payload).status_code == 200, path
-        assert c.post("/ui/chat", data={"message": "u1", "messages": ""}).status_code == 200
     assert limits == [
         ("s1", 8), ("s2", 20), ("a1", depth), ("c1", depth), ("c2", depth),
-        (follow_up, depth), (opener, depth), ("u1", depth),
+        (follow_up, depth), (opener, depth),
     ]
 
 
@@ -186,7 +184,6 @@ _SELECT_PLAIN_OPENER = "How do I restart the widget service?"
         {"role": "assistant", "content": "Earlier."},
         {"role": "user", "content": _SELECT_FOLLOW_UP}]}},
      [(_SELECT_FOLLOW_UP, 24), (_SELECT_PLAIN_OPENER, 24)]),
-    ("/ui/chat", {"data": {"message": "u1", "messages": ""}}, [("u1", 24)]),
 ])
 def test_candidate_selection_widens_answer_retrievals_only(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, payload, asked
@@ -199,8 +196,8 @@ def test_candidate_selection_widens_answer_retrievals_only(
 
     with agent_client(
         monkeypatch, llm=FakeLLM(), search=search,
-        env={"UI_ENABLED": "true", "ANSWER_SELECT_ENABLED": "true",
-             "ANSWER_SELECT_CANDIDATES": "24", "ANSWER_HIT_LIMIT": "8"},
+        env={"ANSWER_SELECT_ENABLED": "true", "ANSWER_SELECT_CANDIDATES": "24",
+             "ANSWER_HIT_LIMIT": "8"},
     ) as c:
         assert c.post(path, **payload).status_code == 200
     assert sorted(limits) == sorted(asked)

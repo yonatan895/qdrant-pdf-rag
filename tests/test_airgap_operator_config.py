@@ -540,18 +540,17 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     assert check_sync(tmp_path) == []
 
     common = tmp_path / "scripts/airgap/common.sh"
-    common.write_text(common.read_text(encoding="utf-8").replace(" UI_ENABLED", ""), encoding="utf-8")
+    before = common.read_text(encoding="utf-8")
+    assert before.count(" TRACE_TIMEOUT ") == 1  # only in OPERATOR_ENV_KEYS
+    common.write_text(before.replace(" TRACE_TIMEOUT ", " "), encoding="utf-8")
     findings = check_sync(tmp_path)
-    assert any("OPERATOR_ENV_KEYS" in f and "UI_ENABLED" in f for f in findings)
+    assert any("OPERATOR_ENV_KEYS" in f and "TRACE_TIMEOUT" in f for f in findings)
 
     # Drop a key from _RETIRED_ENV_KEYS in common.sh: the exported retired-key
     # guard must match model_config.RETIRED_KEYS, not a hand-kept copy.
-    common.write_text(
-        common.read_text(encoding="utf-8").replace(
-            ' REGISTRY_INTERNAL VLLM_BASE_URL"', ' REGISTRY_INTERNAL"'
-        ),
-        encoding="utf-8",
-    )
+    before = common.read_text(encoding="utf-8")
+    assert before.count(' UI_ENABLED VLLM_BASE_URL"') == 1
+    common.write_text(before.replace(' UI_ENABLED VLLM_BASE_URL"', ' UI_ENABLED"'), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
 
@@ -822,7 +821,6 @@ def test_config_check_mirrors_the_zos_read_refusals():
     assert zos_errors(enabled) == []
     for chosen, rule in (
         ({"OPENWEBUI_OIDC_ADMIN_ROLES": "zq-site-admins"}, "must be listed in ZOS_READ_APPROVED_ROLES"),
-        ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
         ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
         ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"}, "refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"),
         ({"ZOS_FTP_TRANSPORT_MODE": "zq-auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),

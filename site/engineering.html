@@ -25,7 +25,6 @@
 <div class="card"><h3>Hermetic by default</h3><p>Unit tests run without a cluster, a GPU or a network. Air-gap shell tooling is exercised with real Helm rendering and stubbed cluster commands. See <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/testing.md">docs/testing.md</a>.</p></div>
 <div class="card"><h3>Fakes behind the real gateway</h3><p>Local simulation puts local model servers behind the real, digest-pinned gateway, so the production wire contract (single origin, model-id routing, per-leg keys) is what gets tested. CI rehearses deployment with a documented mock model server.</p></div>
 <div class="card"><h3>Property tests</h3><p>Hypothesis property tests sit in the parser&rsquo;s own suite, with a bounded dev profile.</p></div>
-<div class="card"><h3>Executed browser contracts</h3><p>The shipped console scripts and templates run in a real headless Chrome against the real routes with a scripted model. Chrome for Testing and its driver are pinned by version and archive digest, and any skipped test fails the job.</p></div>
 </div>
 <p>Principles recorded in the testing guide: tests lock the claimed path, shared test doubles share builders and pin behavior, and a skipped required check is never counted as a pass.</p>
 

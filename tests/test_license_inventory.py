@@ -118,10 +118,10 @@ def test_recorded_decisions_match_the_maintainer_dispositions():
         assert entry["status"] == "approved" and entry["approval_ref"]
         bound = entry["bind"]["files"][0]
         assert bound["notice"] and bound["source_url"].startswith("https://raw.githubusercontent.com/")
-    for cid in ("image:qdrant", "image:ubi9-python-314-minimal", "image:oauth-proxy",
-                "asset:ibm-plex", "model:bm25-sparse-weights"):
+    for cid in ("image:qdrant", "image:ubi9-python-314-minimal", "model:bm25-sparse-weights"):
         assert by_id[cid]["status"] == "approved" and by_id[cid]["decision"]["owner"] == "yonatan895"
-    assert by_id["asset:ibm-plex"]["class"] == "permissive"
+    # The console's vendored assets left with it (ADR-0018).
+    assert "asset:htmx" not in by_id and "asset:ibm-plex" not in by_id
     # ADR-0006: AGPL OpenObserve is network-copyleft but approved for the
     # unmodified binary; otelcol-contrib is permissive. Both are bound to images.txt.
     assert by_id["image:openobserve"]["class"] == "network-copyleft"
@@ -129,7 +129,7 @@ def test_recorded_decisions_match_the_maintainer_dispositions():
     assert by_id["image:otelcol-contrib"]["license_spdx"] == "Apache-2.0"
     assert "image:jaeger" not in by_id  # OpenObserve is the only trace backend (ADR-0006)
     assert by_id["image:openobserve"]["bind"]["images_txt"].endswith("openobserve:v1.1.2")
-    assert by_id["image:oauth-proxy"]["decision"]["escalation"] == "maintainer -> platform team"
+    assert "image:oauth-proxy" not in by_id  # the console sidecar is retired (ADR-0018)
     assert by_id["model:bm25-sparse-weights"]["license_spdx"] == "Apache-2.0"
     rpm_list = REPO / "licenses/ubi9-python-314-minimal.rpms.txt"
     assert len([ln for ln in rpm_list.read_text().splitlines() if ln and not ln.startswith("#")]) == 116
@@ -447,17 +447,9 @@ def test_reference_docs_manifest_drift_fails_the_gate(tree, capsys, change):
     assert run(tree, capsys)[0] == 0
 
 
-def test_oauth_proxy_record_names_the_upstream_mit_licence_and_the_registry_terms():
-    """The upstream openshift/oauth-proxy LICENSE is MIT; the image
-    is still pulled under Red Hat registry terms, so the record keeps both and stays
-    proprietary-class."""
-    entry = next(e for e in real_inventory()["components"] if e["id"] == "image:oauth-proxy")
-    assert entry["license_spdx"] == "MIT AND LicenseRef-Red-Hat-Registry-Terms"
-    assert entry["class"] == "proprietary" and entry["status"] == "approved"
-
-
 def test_unrecorded_vendored_asset_and_second_chart_are_flagged(tree, capsys):
-    vendor = tree / "src/mainframe_rag/webui/static/vendor"
+    vendor = tree / "src/mainframe_rag/static/vendor"
+    vendor.mkdir(parents=True)
     (vendor / "extra-lib.js").write_text("// new vendored library\n")
     shutil.copy(next((tree / "charts").glob("qdrant-*.tgz")), tree / "charts" / "qdrant-9.9.9.tgz")
     code, out = run(tree, capsys)
@@ -567,7 +559,7 @@ def test_notices_carry_real_texts_and_open_decisions_and_refuse_a_missing_member
     # An open decision (here a withdrawn pymupdf disposition) must stay visible in the notices.
     next(e for e in inventory["python"] if e["name"] == "pymupdf")["status"] = "pending-owner-decision"
     text = li.render_notices(REPO, inventory, tmp_path)
-    assert "Apache License" in text and "Zero-Clause BSD" in text
+    assert "Apache License" in text
     assert "### skills:mattpocock: LICENSE.mattpocock-skills" in text
     assert "Copyright (c) 2026 Matt Pocock" in text
     assert "### skills:pstack: LICENSE.pstack-skills" in text

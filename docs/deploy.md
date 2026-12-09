@@ -40,16 +40,14 @@ Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload 
 generation's representation contract, **and** the rerank leg when
 `RERANK_ENABLED=true` (HTTP 503 for any non-servable state);
 `/livez` is the process-only liveness probe. Kubelet probes reach the pod port
-directly, not the OAuth sidecar; the sidecar's only unauthenticated path is
-`--skip-auth-regex=^/livez$` (no upstream work), so an anonymous Route caller
-cannot trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
+directly. No Route reaches the agent (ADR-0018), so no anonymous external caller
+can trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
 No agent, ingest, OpenObserve or otelcol pod automounts a
-ServiceAccount token (`automountServiceAccountToken: false`); with the Route
-on, a projected token is mounted only into the `oauth-proxy` container.
+ServiceAccount token (`automountServiceAccountToken: false`).
 It does not prove that reasoning
 works. Run the gateway probe before ingesting when using the
 modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
-console/answer checks in the operator runbook to verify the user experience.
+answer checks in the operator runbook to verify the user experience.
 
 <a id="prove"></a>
 **After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
@@ -159,7 +157,7 @@ Production transfer additionally requires [the manual release gate](release-veri
 and its [completed evidence record](release-record.md). The existing scripts
 do not enforce that record; their success banner is pipeline acceptance only.
 Missing or failed gate checks block transfer of the candidate bundle. OpenShift
-SCC, OAuth Route, Service CA and isolation checks have no pre-transfer lane; they
+SCC, Route, Service CA and isolation checks have no pre-transfer lane; they
 block go-live under [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance).
 
 ## 2. Environment precedence
@@ -185,7 +183,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`model_config.RETIRED_KEYS`; values are never printed): set
   `INTERNAL_REGISTRY`, `NAMESPACE` and `EMBED_BASE_URL` (or `GATEWAY_BASE_URL`),
   and remove the Jaeger keys (`OTEL_EXPORTER_OTLP_ENDPOINT`/`TRACE_QUERY_URL`
-  replace them).
+  replace them). `UI_ENABLED` is refused the same way: remove it (the operator
+  console is removed; [release notes](release-notes.md)).
 - `require_env` collects **all** missing keys before failing, so one run
   tells the operator everything to fill in. `EMBED_MODEL_REVISION` is a
   required key on every air-gap launch path (vllm mode refuses a blank
@@ -194,7 +193,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   string); storage classes containing `nfs` (any case) die — both
   `STORAGE_CLASS` and `SNAPSHOT_STORAGE_CLASS` are checked (the latter
   defaults to the former); the corpus PVC is not.
-- Operator booleans `UI_ENABLED`, `CONTEXTUAL_EMBED_ENABLED`,
+- Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_ALIAS_PUBLISH`, `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_CONDENSE_ENABLED`, `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`
   `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
@@ -404,34 +403,34 @@ remain unchanged. Route configuration is not needed to render an ingest Job.
 
 Compatibility and lifecycle decisions:
 
-- Console Route reconciliation. `AGENT_ROUTE` is a strict boolean
-  (`AGENT_ROUTE must be true/false`). `validate.sh` and `deploy.sh` share one
-  preflight (`common.sh`, `check_route_exposure.py`): with `AGENT_ROUTE=true` the
-  `images.txt` oauth-proxy pin must be recorded, match the chart's
-  `images.oauthProxy` repository/tag and, when a packed MANIFEST is reachable,
-  equal its `oauth_proxy` member; `rag-agent-oauth-cookie` must carry a nonempty
-  `cookie-secret` key (its byte length is enforced by oauth-proxy at start; the
-  rollout wait surfaces a rejected value) and the namespace service CA must be a
-  PEM bundle. Every Route in the namespace is listed before mutation (a deployer
-  that cannot list Routes fails closed): any Route other than the owned
-  `rag-agent` Route whose backend or `alternateBackends` is the agent or a
-  Qdrant Service is refused in both Route-on and Route-off, and the owned Route
-  with `alternateBackends` is refused when Route-on. Before release work,
-  deploy classifies the owned Route against the generated OAuth contract and
-  deletes a confirmed incompatible Route; a valid Route and its operator
-  host/certificate fields stay. Foreign ownership is refused. After the application
-  release, deploy re-reads the live Route and requires Service `rag-agent`,
-  `targetPort: oauth`, `reencrypt`, `insecureEdgeTerminationPolicy: Redirect`,
-  the generated destination CA and no alternates; a readable owned mismatch
-  is deleted and fails. An unreadable Route or changed ownership fails with an
-  unknown/unverified exposure diagnostic; this does not prove absent exposure
-  and does not authorize deleting an operator object. With Route-off an
-  existing owned Route is deleted before the first release mutation, not after
-  the rollout wait. Not covered here (site evidence, see the issue): the OAuth
-  login itself, who is authorized (`--email-domain=*` admits any authenticated
-  cluster user; deploy prints a notice; the opt-in SAR cohort check is deferred) and, for the unauthenticated 8080 Service port, whether the
-  agent ingress NetworkPolicy below is actually enforced and not widened by
-  site policies.
+- Retired console Route (ADR-0018). No Route reaches the agent: the chart
+  renders no `rag-agent` Route or ServiceAccount, no oauth-proxy sidecar and
+  no Service port 8443 or serving-cert annotation. `AGENT_ROUTE` is a retired
+  `airgap.env` key: any non-empty value makes validate and deploy refuse before
+  any cluster call. The chart schema refuses `route.enabled` and
+  `images.oauthProxy`, and `map_values.py` refuses release values that set
+  them. `validate.sh` and `deploy.sh` share one preflight (`common.sh`,
+  `check_route_exposure.py`). Every Route in the namespace is listed before
+  mutation (a deployer that cannot list Routes fails closed): any Route other
+  than the owned `rag-openwebui` Route whose backend or `alternateBackends` is
+  the agent, a Qdrant or the feedback Service is refused, and so is a
+  `rag-agent` Route the release does not own. A chart-owned `rag-agent` Route
+  is deleted before the first release mutation, so a failed rollout keeps no
+  known path to the agent. After a successful rollout deploy deletes the
+  service-CA serving Secret `rag-agent-tls` only when its
+  `service.beta.openshift.io/originating-service-name` annotation is
+  `rag-agent` and the Service no longer requests it; another Secret of that
+  name stays with a notice, and a Service still requesting it fails the deploy
+  with the command to run. Deploy never deletes the operator's cookie Secret
+  `rag-agent-oauth-cookie`: while the live `rag-agent` Deployment or a pod mounts it
+  (the first upgrade, or a retry after it failed) validate and deploy pass and deploy prints the delete
+  command after the rollout, since a rollback to the previous bundle needs it.
+  Once no release mounts it, validate and deploy refuse until it is deleted;
+  an unreadable check refuses too. Procedure:
+  [upgrading from a release with the agent Route](install_and_ops.md#442-upgrading-from-a-release-with-the-agent-route).
+  Not covered here (site evidence): whether the agent ingress NetworkPolicy
+  below is enforced for the unauthenticated 8080 port and not widened by site
+  policies.
 
 <a id="agent-networkpolicy"></a>
 - Agent ingress NetworkPolicy (**default on**, a maintainer-approved
@@ -440,8 +439,7 @@ Compatibility and lifecycle decisions:
   selects only `app: rag-agent` pods and only `Ingress` (Qdrant, OpenObserve, the
   ingest Job and all egress are untouched; the OpenObserve egress-deny policy
   is a separate object that this toggle does not disable). Rules: pods of the release
-  namespace reach 8080 (and 8443 when `AGENT_ROUTE=true`); the OpenShift
-  router (`network.openshift.io/policy-group: ingress`) reaches 8443 only;
+  namespace reach 8080; no router rule exists (no Route reaches the agent);
   with `METRICS_ENABLED=true` the monitoring namespaces
   (`policy-group: monitoring` or namespace
   `openshift-user-workload-monitoring`) reach 8080, whether or not the chart
@@ -453,15 +451,15 @@ Compatibility and lifecycle decisions:
   another namespace calling `rag-agent:8080` such as an out-of-namespace MCP
   server, is denied until listed or the policy is disabled. A malformed
   selection, or a list with the policy disabled, fails before any mutation.
-  Kubelet probes and the sidecar's loopback hop are expected to be unaffected
+  Kubelet probes are expected to be unaffected
   (pod readiness after the policy is site acceptance). Missing platform labels
-  show as the router's 503 on the Route or failed scrapes while pods stay Ready;
+  show as failed scrapes while pods stay Ready;
   `AGENT_NETWORK_POLICY=false` is the opt-out. The policy is
   a member of the fixed ownership inventory (`check_app_ownership.py`), so the
   next ordinary deploy adopts its own policy; disabling it makes Helm remove the
   owned object with the release upgrade (no extra cleanup entry). Not proven by
   this repository, and site-gated: CNI enforcement, the platform
-  labels on the router/monitoring namespaces, denial from another namespace
+  label on the monitoring namespaces, denial from another namespace
   (service and pod IP), and coexistence with site policies. NetworkPolicies
   are additive, so a site allow-all or broad allow policy that also selects the
   agent pods voids the restriction; a site default-deny is not satisfied by
@@ -572,8 +570,8 @@ Compatibility and lifecycle decisions:
 - The first adoption also inventories disabled legacy optional objects using
   cluster API discovery. Discovery/read/ownership failures stop before either
   release changes. Once selected workloads are ready, deployment deletes only
-  the checked legacy Jaeger leftovers (Jaeger is retired), console Route/ServiceAccount
-  and ServiceMonitor. This covers objects absent from the first Helm release's
+  the checked legacy Jaeger leftovers (Jaeger is retired), the retired console Route/ServiceAccount
+  (always inventoried, ADR-0018) and ServiceMonitor. This covers objects absent from the first Helm release's
   history. The cleanup inventory never permits a PVC.
 - The one exception is a disabled ServiceMonitor read that returns
   `Forbidden`. OpenShift's namespace admin role has no `monitoring.coreos.com`
@@ -593,26 +591,18 @@ Compatibility and lifecycle decisions:
   first-party pods and `imagePullSecrets=null` for Qdrant. An absent gateway
   Secret omits key env entries. Selected refs require nonempty keys before
   mutation: by default agent `llm/embed/rerank-api-key`, ingest
-  `embed/context-llm-api-key`, pull `.dockerconfigjson`, OAuth `cookie-secret`.
+  `embed/context-llm-api-key`, pull `.dockerconfigjson`.
   With `GATEWAY_API_KEY_SECRET_KEY` set, every model leg references that one
   data-key name instead, and deploy/ingest check that selected key. It requires
   `GATEWAY_API_KEY_SECRET`; neither setting contains credential material.
   No key values enter generated files or logs. Plaintext gateway key settings
   remain rejected by `enforce_product_rules`.
 - `GATEWAY_CA_CONFIGMAP` remains a reference to `ca-bundle.crt`, mounted only
-  in application containers. `AGENT_ROUTE=true` requires the recorded OAuth
-  image digest and cookie Secret. Deploy reads the public namespace Service CA
-  into generated values and Helm reconciles the reencrypt Route, OAuth port,
-  sidecar and ServiceAccount, including an existing Route's CA/timeout.
-  Route-on deployment therefore requires its namespace and operator Secrets
-  to exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
-- `UI_ENABLED=false` renders the API-only POC profile: the
-  Deployment carries `UI_ENABLED="false"` and the application serves its
-  stable 404 envelope on every `/ui` path with zero model/retrieval calls.
-  Unset keeps the default `/ui` served. UI selection is independent of
-  `AGENT_ROUTE`: disabling the console never removes OAuth/TLS/access
-  controls, and Route-off is not a UI-off claim. Invalid nonempty values
-  fail before mutation (`UI_ENABLED must be true/false`).
+  in application containers. With Open WebUI on, deploy reads the public namespace
+  Service CA into generated values and Helm reconciles the `rag-openwebui`
+  reencrypt Route, including an existing Route's CA/timeout
+  (`route.destinationCA`, `route.timeoutSeconds`); its namespace and
+  operator Secrets must exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
 - Qdrant's tag still strips `-unprivileged` before the upstream chart appends it.
   Snapshot class falls back to `STORAGE_CLASS`. Rehearsal-only sizing inputs
   (`QDRANT_STORAGE_SIZE`, `QDRANT_EXTRA_VALUES`, `QDRANT_TAG`, `INGEST_WORK_SIZE`,
@@ -640,7 +630,7 @@ Compatibility and lifecycle decisions:
   `QDRANT_CPU_LIMIT`, `QDRANT_MEMORY_LIMIT` (`resources.{requests,limits}`).
   Ingest Job (`ingest.resources`): `INGEST_CPU_REQUEST`, `INGEST_MEMORY_REQUEST`,
   `INGEST_CPU_LIMIT`, `INGEST_MEMORY_LIMIT`. Agent container
-  (`resources.agent`; the oauth-proxy sidecar keeps its own sizes):
+  (`resources.agent`):
   `AGENT_CPU_REQUEST`, `AGENT_MEMORY_REQUEST`, `AGENT_CPU_LIMIT`,
   `AGENT_MEMORY_LIMIT`. The agent defaults (requests 250m/512Mi, limits
   2 CPU/2Gi) come from a load measurement: concurrent image chats
@@ -652,8 +642,7 @@ Compatibility and lifecycle decisions:
   (RollingUpdate, 25% max surge rounded up, 25% max unavailable rounded down),
   which at 3 replicas adds one pod and removes none. At the defaults that is
   3 x 2Gi = 6Gi of memory limits (8Gi during a rollout) and 3 x 512Mi = 1.5Gi
-  of requests (2Gi during a rollout). With the console Route on, each pod also
-  runs the oauth-proxy sidecar (64Mi request, 128Mi limit). Splunk gateway
+  of requests (2Gi during a rollout). Splunk gateway
   (`teamTools.splunk.resources`, [Splunk gateway](#splunk-gateway-deploy)):
   `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`,
   `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT`, validated like the
@@ -774,8 +763,7 @@ they do not authorize production promotion.
 ## 4. Signing and provenance
 
 The connected host packs one tarball: git bundle, Qdrant + OpenObserve
-+ otelcol-contrib + ingest + agent image archives (plus the oauth-proxy sidecar image once its
-`images.txt` digest is recorded; [image format](#bundle-image-format)), vendored chart, bootstrap script,
++ otelcol-contrib + ingest + agent image archives ([image format](#bundle-image-format)), vendored chart, bootstrap script,
 `MANIFEST.txt`, `PACKING_RECORD.txt`, digest enumeration, `THIRD-PARTY-NOTICES.txt`
 ([licensing](licensing.md); pack fails closed on an unrecorded dependency, image
 digest or notice change, and bootstrap requires the member), the
@@ -887,13 +875,12 @@ checksums **after**.
   so load, deploy, ingest, validate and retire-legacy never run
   on TOFU alone outside the connected opt-out described there.
 - Load re-verifies the signature, then checksums, then the `IMAGE_SHA`
-  against the manifest, then all six base image digests (plus the
-  oauth-proxy digest when the bundle carries it) — and pushes under fixed
+  against the manifest, then all six base image digests — and pushes under fixed
   names: `qdrant/qdrant:v1.19.2-unprivileged`,
   `openobserve/openobserve:v1.1.2`,
   `otel/opentelemetry-collector-contrib:0.160.0`,
-  `qdrant-pdf-rag-ingest:<SHA>`, `qdrant-pdf-rag-agent:<SHA>`, and
-  `openshift4/ose-oauth-proxy:v4.14` when bundled. Full SHA only, never
+  `qdrant-pdf-rag-ingest:<SHA>`, and `qdrant-pdf-rag-agent:<SHA>`; an older bundle's
+  `oauth-proxy-image.tar` is never pushed. Full SHA only, never
   `latest` or short SHAs. `INSECURE_REGISTRY=true` disables TLS
   verify on the pack-pull side *or* the load-push side depending on which
   script reads it.
@@ -1069,8 +1056,10 @@ checksums **after**.
   only `dist/.bootstrap-staging`, rerun the complete verified bundle and require
   signature/member verification before load. Bootstrap never deletes a leftover
   stage on its own initiative; operator files remain through recovery.
-  The copy list includes `oauth-proxy-image.tar` when the bundle contains it;
-  no manual sidecar-image copy is needed before `airgap:load`.
+  A bundle packed before ADR-0018 still lists the retired
+  `oauth-proxy-image.tar`; it is not this release's: bootstrap and the gap
+  release tool refuse its member set (one list, `release_facts.py`), and
+  `airgap:load` never pushes the member.
 - <a id="reference-docs"></a>**Reference docs.** `reference-docs.tar.gz`
   is a required signed member: the project's own docs from the packed commit
   (`README.md`, `AGENTS.md`, `LICENSE`, `docs/` with the ADRs and
@@ -1379,7 +1368,7 @@ cannot schedule on one node — proven).
     Job brings back whatever agent it deploys, at its own replica count. An older agent (before the
     reader-aware release) keeps serving a build that is being retired and
     reports a retired one as 503, which is why the launcher refuses it.
-- First-party pods (agent, the oauth-proxy sidecar, the ingest Job, OpenObserve, otelcol)
+- First-party pods (agent, the ingest Job, OpenObserve, otelcol)
   declare their own hardening so it does not depend on `restricted-v2`
   alone: pod `runAsNonRoot: true` and
   `seccompProfile: RuntimeDefault`; every container
@@ -1397,9 +1386,7 @@ cannot schedule on one node — proven).
   ingest's security settings and has its own `/tmp` emptyDir, without corpus
   or work PVC attachments. Render tests check these declarations;
   current-candidate image/pipeline/lifecycle execution must establish write-path
-  coverage. The pinned OAuth sidecar retains the four original controls;
-  its read-only-root/write-path qualification and actual `restricted-v2`
-  admission remain separate site acceptance.
+  coverage.
 - OpenObserve is the bundled trace backend (see [Trace and metrics backend](#trace-backend)):
   1 replica, project-assigned UID and volume group from `restricted-v2`, 10Gi RWO volume, OTLP/HTTP
   on 5080 only, UI on port-forward only. Tracing off disables it.
@@ -1420,9 +1407,9 @@ cannot schedule on one node — proven).
   syntax, the release values (`map_values.py`: full 40-hex `IMAGE_SHA`,
   `OPENWEBUI_IDP_CA_FILE` PEM, every selection rule), `helm lint` and the
   render checks, every referenced Secret key (gateway legs, `PULL_SECRET`,
-  `OPENWEBUI_SECRET`, feedback, Splunk, z/OS, cookie), the
+  `OPENWEBUI_SECRET`, feedback, Splunk, z/OS), the retired console cookie Secret, the
   `openobserve-credentials` keys and root-password rule, the namespace service
-  CA when the console Route or Open WebUI is on, object ownership (rendered and
+  CA when Open WebUI is on, object ownership (rendered and
   disabled inventories), Route exposure, the stored Qdrant layout and the
   Qdrant volume sizes. A missing namespace is refused wherever validate reads a
   Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
@@ -1750,17 +1737,12 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   install only from the baked wheelhouse (`--no-index`). Amendment 2026-12-08
   (maintainer's decision): the air-gap images install only from the wheelhouse
   mounted for the install step (`--no-index`); the image holds no copy of it.
-- The oauth-proxy digest is recorded in `images.txt`. Connected packaging
-  requires `skopeo login registry.redhat.io`; GitHub's `airgap-package` job
-  requires `REDHAT_REGISTRY_USER` and `REDHAT_REGISTRY_PASSWORD` secrets
-  belonging to a registry service account and fails closed if either is absent
-  or login fails. Personal pull secrets stay local. The OAuth copy uses
-  `--remove-signatures` because OCI archives cannot store Red Hat's upstream
-  signature attachments. Source digest verification, archive digests, and the
-  offline bundle signature still apply; upstream signature attachments are not
-  part of the handoff. The explicit PENDING state still skips the member and
-  makes `AGENT_ROUTE=true` fail closed. A tag bump for `ose-oauth-proxy`
-  must change all three sites: `images.txt`, `deploy.sh`, `load.sh`.
+- The console sidecar (`ose-oauth-proxy`) is retired (ADR-0018): `images.txt`
+  no longer pins it and pack refuses a re-added pin, so bundles carry no
+  `oauth-proxy-image.tar` and no `oauth_proxy`, `oauth_proxy_digest` or
+  `oauth_proxy_config_digest` MANIFEST fields, and `pack.sh` pulls nothing
+  from `registry.redhat.io`. `load.sh` no longer pushes
+  `openshift4/ose-oauth-proxy`; a copy already in Quay is the site's to prune.
 - OpenObserve OSS and otelcol-contrib are pinned and bundled by
   [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md). Their
   digests live in [`images.txt`](../images.txt), the deployment constant owner;
@@ -1796,7 +1778,6 @@ and CI tooling have different owners and pull credentials.
 | Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
 | OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | as the agent; the chart references it by digest only (`images.openobserve.digest`) | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
 | otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as the agent | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve |
-| OAuth sidecar (optional) | `openshift4/ose-oauth-proxy:v4.14` | as the agent; absent while `images.txt` says `sha256:PENDING` | `load.sh` | cluster pods |
 | Open WebUI front end (default on, ADR-0007/ADR-0008) | `qdrant-pdf-rag-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
@@ -1844,7 +1825,7 @@ containers, a writable host or cluster access.
 | Runner | Tags `gate` (ready merge request and tag pipelines) and `wip` (branch and draft merge request pipelines), or one tag for all from the project variable `CI_RUNNER_TAG`; linux-amd64; an executor that starts job and service images from the approved registry with a service alias; reads `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` from the runner; maximum job timeout at least 40 minutes; no route to PyPI, Docker Hub or GitHub | all GitLab jobs |
 | Python packages | none acquired: the dev kit job image holds the dev lock installed, and `prepare_python.py --kit` installs only the checkout, with no index | `.py-base` |
 | Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the five runtime paths; pull access for cluster and runner; organization layout may differ from upstream paths | `load.sh`, runner |
-| OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; Route only with OAuth | deploy, ingest |
+| OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; no Route to the agent or Qdrant | deploy, ingest |
 | Models | Platform-owned HTTP gateway and per-leg Secret references; no models hosted here | agent, ingest |
 
 Site qualification of the actual versions and permissions is separate site work and
@@ -1906,7 +1887,7 @@ GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
 lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
 in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
-probes only (no e2e, deploy, multi-peer docker, browser, GHCR, or
+probes only (no e2e, deploy, multi-peer docker, GHCR, or
 PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
 `agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
 GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
@@ -1941,7 +1922,7 @@ probe report the named witnesses GitHub's acceptance requires of that lane
 `tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
 live in `.github/workflows/e2e.yml`.
 
-- `ci.yml`/`load.yml`/`ha.yml`/`agent-probes.yml`/`browser.yml` run on
+- `ci.yml`/`load.yml`/`ha.yml`/`agent-probes.yml` run on
   `pull_request` and nightly (`schedule`, staggered UTC) plus
   `workflow_dispatch`, never on push to `main`;
   candidate acceptance reads only `pull_request`-event runs. Triggers, path
@@ -1957,9 +1938,8 @@ live in `.github/workflows/e2e.yml`.
   verification.
 - Policy: least-privilege permissions, timeouts, a top-level concurrency group
   (cancel-in-progress on PRs; main runs share `ci-main` and never cancel) and
-  SHA-pinned third-party actions. `load.yml`/`ha.yml`/`browser.yml` fail closed
-  on skips (`qa:ha` requires at least one pass; the browser lane uses a
-  digest-pinned Chrome for Testing). `coverage.yml` is advisory and never a
+  SHA-pinned third-party actions. `load.yml`/`ha.yml` fail closed
+  on skips (`qa:ha` requires at least one pass). `coverage.yml` is advisory and never a
   required check. `bench.yml` is never a PR gate and keeps its measurement
   phases sequential. No GPU work is added, and neither the runner nor path
   classification authorizes new network access or cluster operations.
@@ -1994,7 +1974,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
 | `kind-gap-rehearsal` | Not gating until its first green run on `main`; a green run on the commit a release is cut from is required before a gap release that replaces a layer is promoted. Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
-| Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, OAuth, Routes, node pulls and egress are verified on the site |
+| Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, Routes, node pulls and egress are verified on the site |
 
 <a id="kind-rerank-lane"></a>
 #### Rerank rehearsal (`kind-rerank`)
@@ -2139,8 +2119,6 @@ same; production's platform gateway must provide equivalent protection.
 The production SCC fixes remove fixed Qdrant/OpenObserve identities and make the
 application's required work paths group-0 writable. OpenObserve uses `Recreate`
 for its single RWO volume, avoiding concurrent-writer locks during redeployment.
-The dedicated OAuth pin and registry service-account authentication make the
-sidecar part of the signed candidate, rather than an unresolved release input.
 
 ### Image identity across archive and registry formats
 
@@ -2152,7 +2130,7 @@ those manifest digests can differ. Verify the archive signature/checksums and
 its manifest against the bundle first, then verify identical image config/rootfs
 diffIDs across the load, and the running digest against the loaded registry.
 Do not compare an archive digest blindly to a registry digest or accept a tag
-alone. Capture all five images, including every OAuth sidecar.
+alone. Capture all five images.
 Implemented, as one chain bound to the signed MANIFEST:
 
 1. `pack.sh` records `<image>_config_digest` for all five images next to the
@@ -2170,7 +2148,7 @@ Implemented, as one chain bound to the signed MANIFEST:
    `python3`. `image_manifest.py` owns config-digest and layer structure parsing
    for pack/load/deploy/ingest; load additionally binds the archive manifest
    checksum and compares layer counts across serialization.
-3. The first-party images (agent, ingest, OpenObserve, otelcol, oauth-proxy) are then rendered
+3. The first-party images (agent, ingest, OpenObserve, otelcol) are then rendered
    as `repository@sha256:<registry manifest digest>` (`IMAGE_DIGEST_<ROLE>` →
    `map_values.py` → `images.<name>.digest`; the chart keeps the SHA tag only as
    the informational release identity). The digest only ever comes from this
@@ -2209,8 +2187,8 @@ main factory is the only product image builder. App references use one exact
 `ghcr.io/<owner-lowercase>/qdrant-pdf-rag-{ingest,agent}:<full-git-sha>` across tag,
 push, render, pack and load (retag local `mainframe-rag/*` images before push).
 Never short SHAs, latest product tags, `helm repo add` or builds in the gap.
-Tests explicitly supply pending/recorded OAuth pins; do not assume the production
-pin is pending. Lockfile/pin bumps are dedicated changes; refresh wheelhouse/BM25 on CPython 3.14
+Tests explicitly supply pending/recorded Open WebUI pins; do not assume the
+production pin is pending. Lockfile/pin bumps are dedicated changes; refresh wheelhouse/BM25 on CPython 3.14
 and rebuild connected images. Do not add unused dependencies or unpublished
 extras such as `types-httpx2`; LiteLLM remains outside product dependencies.
 
@@ -2342,10 +2320,10 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
 assistant: the Open WebUI model users pick, the Route host (suggested example
 `rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name and the user docs. Code
 identifiers stay `mainframe_rag`, `mainframe-rag` and the Pipe (Function) ID `mainframe_rag_docs`; Open
-WebUI's own branding stays unmodified (ADR-0007 L1) and the console keeps its title.
+WebUI's own branding stays unmodified (ADR-0007 L1).
 
 Open WebUI is the main docs platform and is **on by default**
-(ADR-0008); the console stays the frozen fallback. It is a front end for the docs corpus and a
+(ADR-0008), the only front end: there is no UI fallback (ADR-0018). It is a front end for the docs corpus and a
 client of the agent: its only models are the repository docs Pipe's answer-depth entries
 over `/v1/chat` ([answer depth](#owui-answer-depth)). It
 holds no gateway key and no model connection (unless a team tool is enabled:
@@ -2617,7 +2595,7 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    Contract: [Open WebUI ratings](agent.md#openwebui-ratings).
 5. Give all signed-in users read access to each Rosetta model (one per answer depth, below) in
    the Open WebUI admin UI (the default visibility is an open Kind-trial item). Then sign in as an ordinary user and ask one
-   question: citations show as source chips, and the console still works.
+   question: citations show as source chips.
 
 <a id="owui-answer-depth"></a>
 **Answer depth.** The docs Pipe is an Open WebUI manifold: one Function whose entries
@@ -2904,7 +2882,8 @@ release value or script output changes, whatever the keys below hold.
   no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
   z/OS read's own, so
   every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
-  `ZOS_READ_APPROVED_ROLES`, no agent Route, the agent NetworkPolicy on with no extra namespace,
+  `ZOS_READ_APPROVED_ROLES`, no Route to the agent (the chart renders none and the Route exposure
+  check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
   listed, and every listed z/OS tool registered by the bridge (`dataset_read` in
@@ -3019,7 +2998,7 @@ off with the rollback flag below until a qualified import is deployed.
 **Rollback (K1).** Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. Helm removes the
 Deployment, Service, Route, NetworkPolicy and ConfigMap. The claim `rag-openwebui-data` is kept
 (`helm.sh/resource-policy: keep`), and nothing purges it while the front end is off. The agent
-and the console are unchanged. Open WebUI chats cannot move into the console. A database that a
+is unchanged. A database that a
 newer pin has migrated rolls back only through the copy of the volume taken before the upgrade.
 Open WebUI runs its database migrations at start (`ENABLE_DB_MIGRATIONS`, default on): the
 first v0.13.4 start adds tables (comments, notifications, refresh-token sessions, chat view
@@ -3985,8 +3964,10 @@ addresses and paths are never shown):
 - Open WebUI off: `OPENWEBUI_ENABLED=false` with reads on is accepted only
   with `ZOS_READ_DRY_RUN=true`. Without the Pipe there is no sign-in role list
   and no audit tag, so live reads would have neither.
-- D3 guard (c): `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` or any
-  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`.
+- D3 guard (c): `AGENT_NETWORK_POLICY=false` or any
+  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. No Route reaches the agent
+  (ADR-0018): the retired-key refusal of `AGENT_ROUTE`, on or off, replaces
+  the former Route condition.
 - D3(c) amendment (ADR-0012), not a refusal:
   with `METRICS_ENABLED=true` and reads on, `rag-agent-ingress` admits no
   monitoring namespace to the agent port and the agent `ServiceMonitor` is not
@@ -4291,8 +4272,8 @@ the serving Deployment does not receive this writer-side setting.
 used by `validate.sh` and `map_values.py`), generated `networkPolicy.enabled` /
 `networkPolicy.allowedNamespaces`, schema validation, and the chart template.
 It renders only into the application release (the ingest Job render does not
-depend on it). The default-on change is documented under the console Route
-bullet in the compatibility decisions above, which owns the rules.
+depend on it). The default-on change is documented under the agent ingress
+NetworkPolicy bullet in the compatibility decisions above, which owns the rules.
 
 **Feedback service:** `FEEDBACK_ENABLED` (default false),
 `FEEDBACK_SECRET`, `FEEDBACK_STORAGE_SIZE` (default 10Gi) and
@@ -4453,8 +4434,8 @@ the new default; the last column restores the behaviour before this change.
 | `ANSWER_SELECT_ENABLED` (`answerSelectEnabled`) | off (no key) | on | `ANSWER_SELECT_ENABLED=false` |
 | `ANSWER_EXPAND_ENABLED` (`answerExpandEnabled`) | off (no key) | on | `ANSWER_EXPAND_ENABLED=false` |
 
-- **Selection cost.** One extra lowest-effort reasoning call per answer, chat
-  or console turn whose question names no identifier and is not a trap, over
+- **Selection cost.** One extra lowest-effort reasoning call per answer or chat
+  turn whose question names no identifier and is not a trap, over
   a 40-hit retrieval (`answer_select_candidates`, about 1,000 characters per
   candidate in that prompt). Confirm the reasoning key's rate limit and
   quota first. A failed, timed-out or unusable selection packs the retrieval
@@ -4488,7 +4469,7 @@ set true, and so would the pod's Settings. An explicit
 `CHAT_CONDENSE_ENABLED=true` with the anchor unset turns the anchor default off,
 so a deployment that condensed before then keeps condensing. Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
-inputs `ANSWER_HIT_LIMIT` (hits per answer, chat and console
+inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and
 `RETRIEVE_MAX_CHUNKS_PER_DOC` (chunks kept per manual, `/v1/search` included)
 map to `models.reasoning.answerHitLimit` and `retrieveMaxChunksPerDoc`; unset
@@ -4508,7 +4489,7 @@ code-fence tag applies to every answer regardless of the setting). `ANSWER_SELEC
 ([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` maps to
 `models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
 default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). Enable condensation deliberately when qualifying pronoun-only
-console follow-ups; require a grounded answer after the extra reasoning call.
+chat follow-ups; require a grounded answer after the extra reasoning call.
 The local gateway's authenticated `/tokenize` passthrough enforces the per-leg
 key's model allowlist. Use `probe_gateway.py --require-tokenizer --stream
 --require-reasoning` and the [strict local check](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
@@ -4517,7 +4498,7 @@ the documented estimator fallback; that is not exact prompt-budget evidence.
 
 The pipeline's final banner reports only the stages it executed. Dry runs say
 live acceptance **NOT RUN**; a skipped ingest stays **NOT RUN**. Successful
-smoke stages do not certify grounded answers, console follow-ups or an exact
+smoke stages do not certify grounded answers, chat follow-ups or an exact
 production release. Complete the applicable live-stack acceptance separately.
 
 <a id="adfs-claims-check"></a>

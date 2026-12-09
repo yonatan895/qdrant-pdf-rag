@@ -17,11 +17,10 @@ Models (reasoning, dense embed, reranker) are served by the **platform team's in
 |---|---|
 | `charts/qdrant-*.tgz` | Vendored Qdrant Helm chart (Apache-2.0); never `helm repo add` in the air-gap |
 | `charts/qdrant-openshift.values.yaml` | Qdrant OpenShift values: 3-replica StatefulSet, unprivileged, RWO block, ClusterIP only |
-| `charts/mainframe-rag/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); `AGENT_ROUTE=true` renders the OAuth sidecar and a reencrypt Route — fails closed while the oauth-proxy pin is `sha256:PENDING` |
+| `charts/mainframe-rag/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); no Route reaches the agent (ADR-0018) |
 | `src/mainframe_rag/ingest/` | PDF walk, IBM-style parse, chrome strip, chunk, classify, embed, Qdrant IO |
 | `src/mainframe_rag/retrieve/` | Hybrid search (dense + BM25 prefetch, batched query, weighted RRF), query-class screen, optional cross-encoder rerank (`RERANK_ENDPOINT_ORDER`), diversification, filters |
 | `src/mainframe_rag/agent/` | Async FastAPI `/healthz` + `/livez`, `/v1/search`, `/v1/answer`, multi-turn `/v1/chat` + `/v1/chat/completions` (shared `answer_core`, optional SSE streaming), exact-evidence `GET /v1/evidence/{reference}` and `GET /v1/sources` (contract: `docs/evidence-contract.md`), opt-in `GET /metrics` |
-| `src/mainframe_rag/webui/` | Operator console served at `/ui` (ADR-0004): Jinja2 + vendored HTMX/SSE, browser-only state, strict CSP, `UI_ENABLED` fail-closed |
 | `src/mainframe_rag/feedback/` | Answer-feedback store, single-writer service and agent-side client (ADR-0005); default off; the service is an optional chart StatefulSet (`FEEDBACK_ENABLED`) |
 | `src/mainframe_rag/mcp/` | Read-only Zowe live-state bridge (default off; mock backend for sim; serve via `python -m mainframe_rag.mcp`) |
 | `src/mainframe_rag/ops/` | Read-only operations CLI (`mainframe-rag-ops health, search, answer`; HTTP consumer of `/healthz`, `/v1/search`, `/v1/answer` only; contract: `docs/agent.md` Operations CLI) |
@@ -60,7 +59,7 @@ the default reasoning/embedding pair.
 
 ## Live State (Optional, Default Off)
 
-- **Splunk (system of record):** caller-supplied context — pass `splunk_context` with `/v1/answer`, `/v1/chat`, or a console request; the agent never crawls Splunk itself.
+- **Splunk (system of record):** caller-supplied context — pass `splunk_context` with `/v1/answer` or `/v1/chat`; the agent never crawls Splunk itself.
 - **Zowe MCP (agent-fetched):** bridge/client code for read-only observations (`zowe_mcp_enabled=false` default, unwired from endpoints; only exact-target job status is approved by ADR-0003, and a read-only z/OS pilot — `dataset_read` default, opt-in `job_status` and DD-scoped `jes_spool_read` — is proposed in ADR-0012; mock backend in sim). Answer-context and Helm sidecar integration remain incomplete. See [docs/architecture.md](docs/architecture.md).
 
 ---
@@ -135,8 +134,8 @@ factory.
 
 ## Endpoints
 
-The agent listens on 8080 (ClusterIP `rag-agent:8080`; the external console
-Route is `AGENT_ROUTE=true`). Local ports: Qdrant 6333, reasoning 8000, embed
+The agent listens on 8080 (ClusterIP `rag-agent:8080`; no Route reaches
+it). Local ports: Qdrant 6333, reasoning 8000, embed
 8001, rerank 8002, LiteLLM gateway 4000, OpenObserve on the `local:stack` port.
 Minimal readiness probe:
 
@@ -144,7 +143,7 @@ Minimal readiness probe:
 curl -s http://localhost:8080/healthz   # {"status":"ok",...}; degraded = HTTP 503
 ```
 
-Endpoint shapes, the error envelope, SSE framing, console and metrics contracts
+Endpoint shapes, the error envelope, SSE framing and metrics contracts
 live in [docs/agent.md](docs/agent.md) and
 [install and operations §5](docs/install_and_ops.md#5-day-2-operations--maintenance);
 that guide carries the copy-paste probes for `/v1/search`, `/v1/answer`,

@@ -249,6 +249,27 @@ def test_chat_completions_streaming_sse(chat_client):
     assert len(final_chunk["choices"][0]["citations"]) == 1
 
 
+def test_live_check_reads_the_agents_own_chat_follow_up_stream(chat_client, monkeypatch):
+    """scripts/check_live.py's follow-up parser against the real /v1/chat stream: a grounded
+    multi-turn answer passes, and a stream the model broke mid-answer fails."""
+    from scripts.check_live import chat_final, grounded
+
+    messages = [{"role": "user", "content": "What is IEA500I?"},
+                {"role": "assistant", "content": "Follow the recovery procedure."},
+                {"role": "user", "content": "What should the operator do next?"}]
+    res = chat_client.post("/v1/chat", json={"messages": messages, "stream": True})
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/event-stream")
+    final = chat_final(res.text)
+    assert grounded(final), {key: final.get(key) for key in ("verification_state", "finish_reason")}
+    assert "Follow the recovery procedure" in final["answer"]
+
+    monkeypatch.setattr(app_mod, "llm", ExplodingChatLLM())
+    broken = chat_client.post("/v1/chat", json={"messages": messages, "stream": True})
+    assert broken.status_code == 200
+    with pytest.raises(ValueError):
+        chat_final(broken.text)
+
+
 @pytest.mark.parametrize("path,stream,query,field", [
     ("/v1/chat", False, "IEA500I", "llm_reasoning_effort_simple"),
     ("/v1/chat/completions", True, "diagnose abend S0C4 with registers and spool dump",
@@ -618,7 +639,7 @@ class _OneFenceChatLLM:
     ("spl", "index=zos_smf sourcetype=smf30 earliest=-24h latest=now | stats count by host"),
 ])
 def test_chat_json_content_keeps_the_script_as_a_tagged_fence(chat_client, monkeypatch, lang, code):
-    """Placed before the validated list: the console's re-append format."""
+    """Placed before the validated list as a tagged fence."""
     monkeypatch.setattr(app_mod, "llm", _OneFenceChatLLM(lang, code))
     data = chat_client.post(
         "/v1/chat/completions",
@@ -1129,18 +1150,10 @@ def test_research_turn_with_no_hits_reports_its_one_search(chat_client, monkeypa
     assert _research_count(resp, stream) == 1
 
 
-def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch):
+def test_research_mode_not_on_answer_or_search(chat_client, monkeypatch):
     """ADR-0013 D1, D5 pt 6."""
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
-
-    ui_resp = chat_client.post(
-        "/ui/chat/stream",
-        json={"messages": [{"role": "user", "content": "Hello"}], "research_mode": True},
-    )
-    assert ui_resp.status_code == 422
-    assert ui_resp.json()["code"] == "invalid_request"
 
     llm_calls = 0
     orig_llm = app_mod.llm

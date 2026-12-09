@@ -15,22 +15,49 @@ from mainframe_rag.agent import app as app_mod
 from mainframe_rag.config import Settings
 from mainframe_rag.feedback.client import FeedbackClient
 from mainframe_rag.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating
+from mainframe_rag.ports import ChatResult, TokenUsage
 from tests.fakes import parse_sse_events as _parse_sse_events
-from tests.test_webui import _client
+from tests.helpers_agent_local import agent_client, agent_hit
 
 QUERY = "IEA500I"
 
-# Every path an answer is finalized on: API (JSON and stream) and console.
+# Every path an answer is finalized on: answer and chat, JSON and stream.
 _CALLS = [
     ("answer", lambda c: c.post("/v1/answer", json={"query": QUERY})),
     ("answer_stream", lambda c: c.post("/v1/answer?stream=true", json={"query": QUERY})),
     ("chat", lambda c: c.post("/v1/chat", json={"messages": [{"role": "user", "content": QUERY}]})),
     ("chat_stream", lambda c: c.post("/v1/chat", json={"messages": [{"role": "user", "content": QUERY}],
                                                          "stream": True})),
-    ("console", lambda c: c.post("/ui/chat/stream", json={"messages": [{"role": "user", "content": QUERY}]})),
-    ("console", lambda c: c.post("/ui/chat", data={"message": QUERY, "messages": ""},
-                                 headers={"HX-Request": "true"})),
 ]
+_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
+
+
+class _AnswerLLM:
+    """A model that answers with one citation of the synthetic hit, JSON or streamed."""
+
+    def chat(self, messages, reasoning_effort=None, temperature=None):
+        return ChatResult(
+            content=f"Reissue the command after initialization.\n\nCitations:\n- {_CITE}\n",
+            finish_reason="stop",
+            usage=TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        yield {"type": "token", "delta": "Reissue the ", "ttft_ms": 5}
+        yield {"type": "token", "delta": f"command after initialization.\n\nCitations:\n- {_CITE}\n"}
+        yield {"type": "done", "finish_reason": "stop",
+               "usage": TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15), "ttft_ms": 5}
+
+
+def _search(*_args, **_kwargs):
+    hit = agent_hit(text="IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED, REASON=yy")
+    return [hit], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
+
+
+def _client(monkeypatch, llm=None):
+    """The real agent over the hermetic env, one synthetic hit per search and a citing model."""
+    with agent_client(monkeypatch, llm=llm or _AnswerLLM(), search=_search) as client:
+        yield client
 
 
 class RecordingFeedback:
@@ -64,7 +91,7 @@ def feedback_client(monkeypatch, synthetic_pdf, servable_representation_gate):
     monkeypatch.setenv("FEEDBACK_API_KEY", "feedback-test-token")
     RecordingFeedback.instances = []
     monkeypatch.setattr(app_mod, "FeedbackClient", RecordingFeedback)
-    yield from _client(monkeypatch, ui_enabled=True, synthetic_pdf=synthetic_pdf)
+    yield from _client(monkeypatch)
 
 
 def _records():
@@ -88,7 +115,7 @@ def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, endpoi
     assert all(v is None or isinstance(v, (bool, int, float, str)) for v in telemetry.values())
     if endpoint == "answer":
         assert record.request_id == response.json()["request_id"]
-    if endpoint == "console" and "stream" in response.request.url.path:
+    if endpoint == "answer_stream":
         [final] = [p for n, p in _parse_sse_events(response.text) if n == "final"]
         assert record.request_id == final["request_id"]
 
@@ -101,7 +128,7 @@ def test_disabled_feedback_builds_no_client_and_records_nothing(monkeypatch, syn
         raise AssertionError("no feedback client may exist when FEEDBACK_ENABLED is off")
 
     monkeypatch.setattr(app_mod, "FeedbackClient", refuse)
-    for client in _client(monkeypatch, ui_enabled=True, synthetic_pdf=synthetic_pdf):
+    for client in _client(monkeypatch):
         assert app_mod.feedback is None
         assert client.post("/v1/answer", json={"query": QUERY}).status_code == 200
 
@@ -272,22 +299,17 @@ async def test_unreachable_service_is_unavailable_and_logs_no_text(caplog):
 
 
 RID = "0123456789ab"
-# The console's JSON rating route and the UI-agnostic one Open WebUI's rating
-# Action posts to share one model, outcomes and fixed codes.
-JSON_RATING_ROUTES = ["/ui/feedback", "/v1/feedback"]
 
 
-@pytest.mark.parametrize("route", JSON_RATING_ROUTES)
 @pytest.mark.parametrize("outcome,status,code", [
     ("ok", 201, None),
     ("unknown", 404, "unknown_answer"),
     ("invalid", 422, "invalid_request"),
     ("unavailable", 503, "feedback_unavailable"),
 ])
-def test_console_rating_maps_store_outcomes_to_fixed_responses(feedback_client, outcome, status, code,
-                                                               route):
+def test_rating_maps_store_outcomes_to_fixed_responses(feedback_client, outcome, status, code):
     RecordingFeedback.instances[0].outcome = outcome
-    response = feedback_client.post(route, json={
+    response = feedback_client.post("/v1/feedback", json={
         "request_id": RID, "rating": "bad", "reasons": ["incomplete"], "comment": "SYNTHETIC"})
     assert response.status_code == status
     if code is not None:
@@ -297,11 +319,10 @@ def test_console_rating_maps_store_outcomes_to_fixed_responses(feedback_client, 
         RID, "bad", ["incomplete"], "SYNTHETIC")
 
 
-@pytest.mark.parametrize("route", JSON_RATING_ROUTES)
-def test_rater_is_never_taken_from_a_forwarded_header(feedback_client, route):
+def test_rater_is_never_taken_from_a_forwarded_header(feedback_client):
     """The agent port is reachable without the OAuth proxy, so a forwarded
     user header proves nothing."""
-    feedback_client.post(route, json={"request_id": RID, "rating": "good"},
+    feedback_client.post("/v1/feedback", json={"request_id": RID, "rating": "good"},
                          headers={"X-Forwarded-User": "operator-a",
                                   "X-OpenWebUI-User-Id": "owui-user-a"})
     forwarded = RecordingFeedback.instances[0].ratings[-1].model_dump()
@@ -309,70 +330,73 @@ def test_rater_is_never_taken_from_a_forwarded_header(feedback_client, route):
     assert "owui-user-a" not in json.dumps(forwarded)
 
 
-@pytest.mark.parametrize("route", ["json", "form"])
-def test_duplicate_reasons_are_a_fixed_422_never_a_500(feedback_client, route):
-    if route == "json":
-        response = feedback_client.post("/ui/feedback", json={
-            "request_id": RID, "rating": "bad", "reasons": ["wrong", "wrong"]})
-        assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
-    else:
-        response = feedback_client.post("/ui/feedback/form", data={
-            "request_id": RID, "rating": "bad", "reasons": ["wrong", "wrong"]},
-            headers={"HX-Request": "true"})
-        assert response.status_code == 200 and "the rating is invalid" in response.text
-    assert RecordingFeedback.instances[0].ratings == []
-
-
-@pytest.mark.parametrize("outcome,text", [
-    ("unknown", "not recorded, or not yet"),
-    ("unavailable", "feedback is temporarily unavailable"),
-])
-def test_htmx_rating_failures_are_swappable_and_say_why(feedback_client, outcome, text):
-    """htmx 1.9 swaps only 2xx/3xx (not 204): a failure fragment must be 200,
-    exactly like the /ui/chat banner, or the operator sees nothing."""
-    RecordingFeedback.instances[0].outcome = outcome
-    response = feedback_client.post("/ui/feedback/form", data={"request_id": RID, "rating": "bad"},
-                                    headers={"HX-Request": "true"})
-    assert response.status_code == 200 and text in response.text
-    assert "<html" not in response.text and "<div" not in response.text  # text for the status slot
-
-
-def test_htmx_rating_form_keeps_itself_so_a_failed_rating_can_be_retried(feedback_client):
-    page = feedback_client.post("/ui/chat", data={"message": QUERY, "messages": ""},
-                                headers={"HX-Request": "true"})
-    form = page.text[page.text.index('<form class="turn-feedback"'):]
-    form = form[:form.index("</form>")]
-    assert 'hx-target="find .feedback-status"' in form and 'hx-swap="innerHTML"' in form
-    assert 'class="feedback-status" role="status"' in form and "outerHTML" not in form
-
-
-def test_every_rate_outcome_has_a_fixed_console_response():
+def test_every_rate_outcome_has_a_fixed_response():
     from typing import get_args
 
     from mainframe_rag.feedback.client import RateOutcome
-    from mainframe_rag.webui.routes import _FEEDBACK_OUTCOMES
+    from mainframe_rag.feedback.rating import FEEDBACK_OUTCOMES
 
-    assert set(_FEEDBACK_OUTCOMES) == set(get_args(RateOutcome))
-
-
-def test_no_js_rating_opens_a_full_page_and_keeps_the_console(feedback_client):
-    page = feedback_client.post("/ui/chat", data={"message": QUERY, "messages": ""},
-                                headers={"HX-Request": "true"})
-    assert 'action="/ui/feedback/form"' in page.text and 'target="_blank"' in page.text
-    [record] = _records()
-    RecordingFeedback.instances[0].outcome = "unavailable"
-    failed = feedback_client.post("/ui/feedback/form", data={"request_id": record.request_id,
-                                                             "rating": "bad"})
-    assert failed.status_code == 503
-    assert failed.text.startswith("<!doctype html>") and "feedback is temporarily unavailable" in failed.text
-    RecordingFeedback.instances[0].outcome = "ok"
-    rated = feedback_client.post("/ui/feedback/form", data={"request_id": record.request_id,
-                                                            "rating": "good"})
-    assert rated.status_code == 201 and rated.text.startswith("<!doctype html>")
-    assert "Rated: good" in rated.text
+    assert set(FEEDBACK_OUTCOMES) == set(get_args(RateOutcome))
 
 
-@pytest.mark.parametrize("route", JSON_RATING_ROUTES)
+def test_rating_contract_loads_without_the_console():
+    """The /v1/feedback contract belongs to the feedback package: it imports with no
+    console module, template engine or application singleton (ADR-0005)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    probe = (
+        "import sys\n"
+        "from mainframe_rag.feedback.rating import (FEEDBACK_DISABLED_TEXT, FEEDBACK_OUTCOMES,\n"
+        "    UiFeedbackRequest, rate, rating_response)\n"
+        "loaded = sorted(m for m in sys.modules if m == 'jinja2' or m.startswith(\n"
+        "    ('mainframe_rag.webui', 'mainframe_rag.agent.app', 'jinja2.')))\n"
+        "assert not loaded, loaded\n"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
+                          env={"PYTHONPATH": str(src), "PATH": ""})
+    assert done.returncode == 0, done.stderr
+
+
+def test_rating_route_uses_the_feedback_package_contract_and_keeps_rating(feedback_client):
+    """The rating route takes the feedback package's body model, and an
+    ordinary rating after a store outage records like any other."""
+    from typing import get_type_hints
+
+    from mainframe_rag.feedback import rating
+
+    assert get_type_hints(app_mod.rate_answer)["req"] is rating.UiFeedbackRequest
+    store = RecordingFeedback.instances[0]
+    store.outcome = "unavailable"
+    failed = feedback_client.post("/v1/feedback", json={"request_id": RID, "rating": "good"})
+    assert (failed.status_code, failed.json()["code"]) == (503, "feedback_unavailable")
+    store.outcome = "ok"
+    response = feedback_client.post("/v1/feedback", json={"request_id": RID, "rating": "neutral",
+                                                          "reasons": ["too_slow"]})
+    assert (response.status_code, response.json()) == (201, {"status": "recorded"})
+    assert [(r.request_id, r.rating, r.reasons) for r in store.ratings] == [
+        (RID, "good", []), (RID, "neutral", ["too_slow"])]
+
+
+def test_openapi_describes_the_rating_route_as_before():
+    """Open WebUI's rating Action depends on this wire shape: /openapi.json still
+    publishes the pinned /v1/feedback operation and body schema (prose aside)."""
+    from pathlib import Path
+
+    pinned = json.loads((Path(__file__).parent / "fixtures" / "openapi-feedback.json").read_text())
+    app_mod.app.openapi_schema = None
+    spec = app_mod.app.openapi()
+    operation = dict(spec["paths"]["/v1/feedback"]["post"])
+    assert operation.pop("description")
+    assert operation == pinned["operation"]
+    for name, schema in pinned["schemas"].items():
+        published = dict(spec["components"]["schemas"][name])
+        assert published.pop("description")
+        assert published == schema, name
+
+
 @pytest.mark.parametrize("body", [
     {"request_id": "not-an-id", "rating": "good"},
     {"request_id": RID, "rating": "excellent"},
@@ -381,23 +405,22 @@ def test_no_js_rating_opens_a_full_page_and_keeps_the_console(feedback_client):
     {"request_id": RID, "rating": "good", "comment": "x" * 2001},
     {"request_id": RID, "rating": "bad", "reasons": ["wrong", "wrong"]},
 ])
-def test_invalid_console_rating_never_reaches_the_store(feedback_client, body, route):
-    response = feedback_client.post(route, json=body)
+def test_invalid_rating_never_reaches_the_store(feedback_client, body):
+    response = feedback_client.post("/v1/feedback", json=body)
     assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
     assert RecordingFeedback.instances[0].ratings == []
 
 
-def test_ui_agnostic_rating_route_works_with_the_console_disabled(monkeypatch, synthetic_pdf,
-                                                                 servable_representation_gate):
-    """Open WebUI's rating Action posts to /v1/feedback, which must not depend
-    on the console and says feedback_disabled like the console route."""
+def test_rating_route_records_and_says_feedback_disabled_when_off(monkeypatch, synthetic_pdf,
+                                                                  servable_representation_gate):
+    """Open WebUI's rating Action posts to /v1/feedback: it records a rating, and
+    with feedback off it answers the fixed feedback_disabled refusal."""
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")
     monkeypatch.setenv("FEEDBACK_URL", "http://feedback.internal")
     monkeypatch.setenv("FEEDBACK_API_KEY", "feedback-test-token")
     RecordingFeedback.instances = []
     monkeypatch.setattr(app_mod, "FeedbackClient", RecordingFeedback)
-    for client in _client(monkeypatch, ui_enabled=False, synthetic_pdf=synthetic_pdf):
-        assert client.post("/ui/feedback", json={"request_id": RID, "rating": "good"}).status_code == 404
+    for client in _client(monkeypatch):
         response = client.post("/v1/feedback", json={"request_id": RID, "rating": "good"})
         assert (response.status_code, response.json()) == (201, {"status": "recorded"})
         [rating] = RecordingFeedback.instances[0].ratings
@@ -405,15 +428,6 @@ def test_ui_agnostic_rating_route_works_with_the_console_disabled(monkeypatch, s
         monkeypatch.setattr(app_mod, "feedback", None)
         response = client.post("/v1/feedback", json={"request_id": RID, "rating": "good"})
         assert (response.status_code, response.json()["code"]) == (404, "feedback_disabled")
-
-
-def test_console_page_offers_rating_only_when_enabled(feedback_client, monkeypatch, synthetic_pdf,
-                                                     servable_representation_gate):
-    assert 'data-feedback="on"' in feedback_client.get("/ui").text
-    monkeypatch.setattr(app_mod, "feedback", None)
-    assert 'data-feedback="off"' in feedback_client.get("/ui").text
-    response = feedback_client.post("/ui/feedback", json={"request_id": RID, "rating": "good"})
-    assert response.status_code == 404 and response.json()["code"] == "feedback_disabled"
 
 
 @pytest.mark.parametrize("endpoint,call", _CALLS)
@@ -444,38 +458,12 @@ def test_record_carries_supplied_evidence_identities_and_finalize_time(feedback_
     assert record.telemetry["extraction_rules_version"] == extraction_rules_version()
 
 
-def test_fallback_console_answer_renders_a_rating_form_that_round_trips(feedback_client):
-    page = feedback_client.post("/ui/chat", data={"message": QUERY, "messages": ""},
-                                headers={"HX-Request": "true"})
-    [record] = _records()
-    assert f'name="request_id" value="{record.request_id}"' in page.text
-    rated = feedback_client.post("/ui/feedback/form", data={
-        "request_id": record.request_id, "rating": "bad", "reasons": ["incomplete", "too_slow"],
-        "comment": "SYNTHETIC"}, headers={"HX-Request": "true"})
-    assert rated.status_code == 200 and "Rated: bad" in rated.text
-    [rating] = RecordingFeedback.instances[0].ratings
-    assert (rating.request_id, rating.rating, rating.reasons) == (record.request_id, "bad",
-                                                                   ["incomplete", "too_slow"])
-    invalid = feedback_client.post("/ui/feedback/form", data={"request_id": "nope", "rating": "bad"},
-                                   headers={"HX-Request": "true"})
-    assert invalid.status_code == 200 and "the rating is invalid" in invalid.text
-    assert len(RecordingFeedback.instances[0].ratings) == 1
-
-
-def test_fallback_console_renders_no_rating_form_when_disabled(monkeypatch, synthetic_pdf,
-                                                               servable_representation_gate):
-    monkeypatch.delenv("FEEDBACK_ENABLED", raising=False)
-    for client in _client(monkeypatch, ui_enabled=True, synthetic_pdf=synthetic_pdf):
-        page = client.post("/ui/chat", data={"message": QUERY, "messages": ""}, headers={"HX-Request": "true"})
-        assert page.status_code == 200 and "feedback/form" not in page.text
-
-
 def test_shutdown_unpublishes_the_client(monkeypatch, synthetic_pdf, servable_representation_gate):
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")
     monkeypatch.setenv("FEEDBACK_URL", "http://feedback.internal")
     monkeypatch.setenv("FEEDBACK_API_KEY", "feedback-test-token")
     monkeypatch.setattr(app_mod, "FeedbackClient", RecordingFeedback)
-    for _ in _client(monkeypatch, ui_enabled=True, synthetic_pdf=synthetic_pdf):
+    for _ in _client(monkeypatch):
         assert app_mod.feedback is not None
     assert app_mod.feedback is None
 
@@ -484,8 +472,8 @@ def test_answer_path_logs_never_carry_query_or_answer_text(feedback_client, capl
     canary = "SYNTHETIC-CANARY-QUERY-7731"
     with caplog.at_level("DEBUG"):
         feedback_client.post("/v1/answer", json={"query": f"{QUERY} {canary}"})
-        feedback_client.post("/ui/chat/stream", json={"messages": [{"role": "user",
-                                                                    "content": f"{QUERY} {canary}"}]})
+        feedback_client.post("/v1/chat", json={"messages": [{"role": "user", "content": f"{QUERY} {canary}"}],
+                                                "stream": True})
     assert [r.query for r in _records()] == [f"{QUERY} {canary}"] * 2
     assert canary not in caplog.text
 
@@ -508,22 +496,6 @@ async def test_shutdown_counts_every_undelivered_record_as_dropped(monkeypatch):
         await asyncio.sleep(0.05)  # the worker is now blocked on the first delivery
         await client.aclose()
     assert outcomes == ["dropped"] * 3
-
-
-def test_console_js_vocabulary_matches_the_store():
-    import re
-    from pathlib import Path
-
-    from mainframe_rag.feedback.store import RATINGS, REASONS
-
-    js = (Path(app_mod.__file__).parents[1] / "webui/static/js/console.js").read_text()
-
-    def values(name):
-        block = re.search(name + r" = \[(.*?)\];", js, re.DOTALL).group(1)
-        return tuple(re.findall(r'\["([a-z_]+)",', block))
-
-    assert values("FEEDBACK_RATINGS") == RATINGS
-    assert values("FEEDBACK_REASONS") == REASONS
 
 
 @pytest.mark.anyio

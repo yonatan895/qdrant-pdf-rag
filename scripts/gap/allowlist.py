@@ -81,9 +81,8 @@ LAYER_DIRS: frozenset[str] = frozenset({"/src", "/scripts"})
 
 # Refused inside /src/**: vendored assets are licence-tracked (licenses/inventory.json) and their
 # licence records are copied from the base, so a changed asset would ship without its licence check.
-SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
-    ("/src/mainframe_rag/webui/static/vendor/*", "vendored third-party asset: its licence record and notices are copied from the base"),
-)
+# No vendored asset ships under /src today.
+SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = ()
 
 # Explicit exclusions inside /scripts/** that MUST be refused:
 # each feeds an earlier Containerfile step or a copied bundle member.

@@ -1,7 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
 # Agent pods only, ingress only (Qdrant, OpenObserve, the ingest Job and egress
 # are untouched). Selector, ports and peers track the Deployment, Service and
-# ServiceMonitor; kubelet probes and the oauth-proxy hop are not pod ingress.
+# ServiceMonitor; kubelet probes are not pod ingress. No Route reaches the agent.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -22,20 +22,6 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
-        {{- if .Values.route.enabled }}
-        - protocol: TCP
-          port: 8443
-        {{- end }}
-    {{- if .Values.route.enabled }}
-    # The OpenShift router reaches only the OAuth port (the Route targets it).
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              network.openshift.io/policy-group: ingress
-      ports:
-        - protocol: TCP
-          port: 8443
-    {{- end }}
     {{- if include "mainframe-rag.agentPlatformScrape" . }}
     # Monitoring scrapes /metrics on 8080 (ServiceMonitor or a platform-owned
     # scrape): the policy-group label OR the user-workload namespace by name.

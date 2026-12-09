@@ -233,7 +233,6 @@ class _SelectingLLM(FakeLLM):
     ("/v1/answer", True, "v1.answer"),
     ("/v1/chat", False, "v1.chat"),
     ("/v1/chat", True, "v1.chat"),
-    ("/ui/chat", False, "ui.chat"),
 ])
 @pytest.mark.parametrize("reply,attributes,kept", [
     ("[2]", {"rag.select_mode": "selected", "rag.select_selected": 1}, 1),
@@ -254,11 +253,8 @@ def test_candidate_selection_records_only_labels_and_counts(
     monkeypatch.setattr(app_mod, "llm", llm)
     monkeypatch.setattr(app_mod.settings, "answer_select_enabled", True)
     monkeypatch.setattr(app_mod.settings, "answer_hit_limit", 1)
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
     with caplog.at_level(logging.INFO):
-        if path == "/ui/chat":
-            resp = c.post(path, data={"message": CANARY_QUERY, "messages": ""})
-        elif path == "/v1/answer":
+        if path == "/v1/answer":
             resp = c.post(path, json={"query": CANARY_QUERY, "stream": stream})
         else:
             resp = c.post(path, json={"messages": [{"role": "user", "content": CANARY_QUERY}],
@@ -347,7 +343,6 @@ class _FailingStore:
     ("/v1/answer", True, "v1.answer"),
     ("/v1/chat", False, "v1.chat"),
     ("/v1/chat", True, "v1.chat"),
-    ("/ui/chat", False, "ui.chat"),
 ])
 @pytest.mark.parametrize("fails,attributes,hit_count", [
     (False, {"rag.expand_mode": "expanded", "rag.expand_added": 2, "rag.expand_hits": 1,
@@ -371,11 +366,8 @@ def test_neighbour_expansion_records_only_labels_and_counts(
     monkeypatch.setattr(app_mod, "retrieve_search", MagicSearch(hits=[corpus.hit("A#1")]))
     monkeypatch.setattr(app_mod, "qdrant", _FailingStore() if fails else StoredChunksFake(corpus.payloads))
     monkeypatch.setattr(app_mod.settings, "answer_expand_enabled", True)
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
     with caplog.at_level(logging.INFO):
-        if path == "/ui/chat":
-            resp = c.post(path, data={"message": CANARY_QUERY, "messages": ""})
-        elif path == "/v1/answer":
+        if path == "/v1/answer":
             resp = c.post(path, json={"query": CANARY_QUERY, "stream": stream})
         else:
             resp = c.post(path, json={"messages": [{"role": "user", "content": CANARY_QUERY}],
@@ -807,10 +799,9 @@ def test_failure_hides_canaries_but_keeps_error_type(client, caplog, monkeypatch
         ("/v1/chat", False, "chat", "sync_condensation"),
         ("/v1/chat", True, "chat", "awaited_condensation"),
         ("/v1/chat/completions", True, "chat", "awaited_retrieval"),
-        ("/ui/chat", False, "console", "sync_retrieval"),
-        ("/ui/chat", False, "console", "awaited_condensation"),
-        ("/ui/chat/stream", True, "console", "sync_retrieval"),
-        ("/ui/chat/stream", True, "console", "awaited_condensation"),
+        ("/v1/chat", False, "chat", "sync_retrieval"),
+        ("/v1/chat", False, "chat", "awaited_condensation"),
+        ("/v1/chat", True, "chat", "sync_retrieval"),
     ],
 )
 def test_attachment_failures_hide_canaries(
@@ -835,7 +826,6 @@ def test_attachment_failures_hide_canaries(
         monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", True)
     else:
         monkeypatch.setattr(app_mod, "retrieve_search", fail)
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
     messages = [
         {"role": "user", "content": "Original synthetic question"},
         {"role": "assistant", "content": "Original synthetic answer"},
@@ -846,30 +836,21 @@ def test_attachment_failures_hide_canaries(
         "traceparent": "00-1234567890abcdef1234567890abcdef-abcdef1234567890-01",
     }
     with caplog.at_level(logging.INFO):
-        if path == "/ui/chat":
-            response = connection.post(path, headers=headers, data={
-                "message": CANARY_QUERY, "messages": json.dumps(messages[:-1]),
-            })
-        else:
-            payload = {} if endpoint == "console" else {"stream": stream}
-            payload.update({"query": CANARY_QUERY} if endpoint == "answer" else {"messages": messages})
-            response = connection.post(path, headers=headers, json=payload)
+        payload = {"stream": stream}
+        payload.update({"query": CANARY_QUERY} if endpoint == "answer" else {"messages": messages})
+        response = connection.post(path, headers=headers, json=payload)
     # Anchored follow-ups run the literal and anchor legs concurrently, so both call
     # retrieve_search before fail-fast surfaces the single failure.
     expected_calls = (
         [failure, failure]
-        if endpoint in {"chat", "console"} and not condensation
+        if endpoint == "chat" and not condensation
         else [failure]
     )
     assert calls == expected_calls
-    # The console retrieves before its stream opens: the failure is the JSON envelope, never
-    # a post-header error frame. A /v1/chat* stream has started its response before it
-    # retrieves: the same code and message are its one error frame, and everything recorded
-    # below (root span, RED labels, request count) is what the envelope's request records.
-    if path == "/ui/chat":
-        assert response.status_code == 502
-        assert "The reasoning agent could not complete this request." in response.text
-    elif endpoint == "chat" and stream:
+    # A /v1/chat* stream has started its response before it retrieves: the same code and
+    # message are its one error frame, and everything recorded below (root span, RED labels,
+    # request count) is what the envelope's request records.
+    if endpoint == "chat" and stream:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         frames = [json.loads(line[len("data: "):]) for line in response.text.splitlines()
@@ -894,7 +875,7 @@ def test_attachment_failures_hide_canaries(
         assert canary not in logs_blob, f"{canary} leaked into stdout JSON"
         assert canary not in metrics_blob, f"{canary} leaked into metric labels"
     assert _metric_label_keys(metric_reader) <= FINITE_METRIC_LABELS
-    root_name = "ui.chat" if endpoint == "console" else f"v1.{endpoint}"
+    root_name = f"v1.{endpoint}"
     roots = [span for span in spans if span.name == root_name]
     assert len(roots) == 1
     root = roots[0]

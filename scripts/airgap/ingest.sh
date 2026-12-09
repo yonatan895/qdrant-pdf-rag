@@ -66,7 +66,7 @@ fi
 echo "==> Helm: explicit ingest Job (corpus PVC: $CORPUS_PVC)"
 # Opt out of deploy-owned parts: the Route, Open WebUI (its Route needs the service CA
 # only deploy fetches), the Splunk and GitLab gateways (need Open WebUI) and z/OS reads (live reads need it).
-AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false map_app_values --out dist/mainframe-rag-ingest-values.yaml
+OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false map_app_values --out dist/mainframe-rag-ingest-values.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/ingest-rendered.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \

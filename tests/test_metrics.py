@@ -21,8 +21,8 @@ def test_endpoint_for_path():
         ("/v1/search", "search"),
         ("/v1/search/", "search"),
         ("/v1/answer", "answer"),
-        ("/ui/chat", "console"),
-        ("/ui/chat/stream", "console"),
+        ("/ui/chat", None),
+        ("/ui/chat/stream", None),
         ("/metrics", None),
         ("/healthz", None),
         ("/ui/healthz", None),
@@ -177,7 +177,6 @@ def test_verification_label_is_bounded(monkeypatch, state):
 @pytest.fixture
 def outcome_client(client, monkeypatch):
     from mainframe_rag.agent.tokenizer import FallbackTokenizer
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
     monkeypatch.setattr(app_mod, "tokenizer", FallbackTokenizer())
     return client
 
@@ -209,11 +208,9 @@ class _OutcomeLLM:
 
 
 def _post_outcome(client, path, stream):
-    if path == "/ui/chat":
-        return client.post(path, data={"message": "IEA500I SECRET-query"})
     payload = ({"query": "IEA500I SECRET-query"} if path == "/v1/answer" else
                {"messages": [{"role": "user", "content": "IEA500I SECRET-query"}]})
-    return client.post(path, json=payload if path == "/ui/chat/stream" else {**payload, "stream": stream})
+    return client.post(path, json={**payload, "stream": stream})
 
 
 @pytest.mark.parametrize("path,stream,endpoint,state", [
@@ -222,11 +219,9 @@ def _post_outcome(client, path, stream):
     ("/v1/chat", False, "chat", "generation_incomplete"),
     ("/v1/chat", True, "chat", "accepted"),
     ("/v1/chat", True, "chat", "unverified_draft"),
-    ("/ui/chat", False, "console", "empty"),
-    ("/ui/chat/stream", True, "console", "accepted"),
+    ("/v1/chat", False, "chat", "empty"),
     ("/v1/answer", False, "answer", "error"),
     ("/v1/chat", True, "chat", "error"),
-    ("/ui/chat/stream", True, "console", "error"),
 ])
 def test_finalized_outcome_series(outcome_client, monkeypatch, path, stream, endpoint, state):
     monkeypatch.setattr(app_mod, "llm", _OutcomeLLM(state))
@@ -254,25 +249,22 @@ def test_finalized_outcome_series(outcome_client, monkeypatch, path, stream, end
 @pytest.mark.anyio
 @pytest.mark.parametrize("endpoint,close_after", [
     ("answer", "token"), ("answer", "final"), ("answer", "error"),
-    ("chat", "token"), ("console", "final"),
+    ("chat", "token"),
 ])
 async def test_stream_close_records_once(outcome_client, monkeypatch, endpoint, close_after):
     from fastapi import Request, Response
 
-    from mainframe_rag.webui import routes
     from tests.test_stream_truncation import _chat_request, _scope
 
     monkeypatch.setattr(app_mod, "llm", _OutcomeLLM("error" if close_after == "error" else "accepted"))
     reader = _hermetic_instruments(monkeypatch)
-    path = {"answer": "/v1/answer", "chat": "/v1/chat", "console": "/ui/chat/stream"}[endpoint]
+    path = {"answer": "/v1/answer", "chat": "/v1/chat"}[endpoint]
     request = Request(_scope(path))
     messages = [{"role": "user", "content": "IEA500I"}]
     if endpoint == "answer":
         response = await app_mod.v1_answer(request, app_mod.AnswerRequest(query="IEA500I"), Response(), stream=True)
-    elif endpoint == "chat":
-        response = await app_mod.chat_completions(_chat_request({"messages": messages, "stream": True}, request), Response())
     else:
-        response = await routes.ui_chat_stream(request, routes.UiChatRequest(messages=messages))
+        response = await app_mod.chat_completions(_chat_request({"messages": messages, "stream": True}, request), Response())
     body = response.body_iterator
     async for chunk in body:
         if close_after == "token" or (
@@ -291,20 +283,20 @@ async def test_stream_close_records_once(outcome_client, monkeypatch, endpoint, 
     assert sum(p.count for p in _points(reader, "rag.request.duration")) == 1
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_console_validation_only_counts_when_enabled(outcome_client, monkeypatch, enabled):
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", enabled)
+def test_removed_console_paths_answer_the_standard_404_and_record_no_red_sample(client, monkeypatch):
+    """The operator console is gone (ADR-0018): its paths are unknown paths, answered with the
+    app's fixed 404 envelope, and they record no RED sample, while a product request still does."""
     reader = _hermetic_instruments(monkeypatch)
-    response = outcome_client.post("/ui/chat/stream", json={})
-    assert response.status_code == (422 if enabled else 404)
-    if enabled:
-        points = _points(reader, "rag.requests.total")
-        assert len(points) == 1 and points[0].value == 1
-        assert dict(points[0].attributes) == {
-            "endpoint": "console", "outcome": "invalid_request", "query_class": "unknown",
-        }
-    else:
-        assert reader.get_metrics_data() is None
+    paths = ["/ui", "/ui/chat", "/ui/chat/stream", "/ui/feedback", "/ui/static/x"]
+    for path in paths:
+        for response in (client.get(path),
+                         client.post(path, json={"messages": [{"role": "user", "content": "IEA500I"}]})):
+            assert (response.status_code, response.json()) == (
+                404, {"code": "not_found", "message": "not found"}), (path, response.request.method)
+    assert reader.get_metrics_data() is None
+    assert client.post("/v1/search", json={"query": "IEA500I"}).status_code == 200
+    [point] = _points(reader, "rag.requests.total")
+    assert (dict(point.attributes)["endpoint"], point.value) == ("search", 1)
 
 
 def test_broken_metrics_instrument_does_not_break_request(outcome_client, monkeypatch):
@@ -316,7 +308,7 @@ def test_broken_metrics_instrument_does_not_break_request(outcome_client, monkey
 
     monkeypatch.setattr(metrics_mod, "_instruments", SimpleNamespace(requests=BrokenCounter()))
     monkeypatch.setattr(app_mod, "llm", _OutcomeLLM("accepted"))
-    response = _post_outcome(outcome_client, "/ui/chat/stream", True)
+    response = _post_outcome(outcome_client, "/v1/chat", True)
     assert response.status_code == 200
     assert '"accepted"' in response.text
 

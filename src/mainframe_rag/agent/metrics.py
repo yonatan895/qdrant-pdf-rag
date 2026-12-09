@@ -32,14 +32,13 @@ TTFT_BOUNDARIES_MS: tuple[float, ...] = (
 )
 HITS_BOUNDARIES: tuple[float, ...] = (0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 40.0)
 
-# The only endpoints RED instruments observe; scrapes, probes and /ui pages stay out.
+# The only endpoints RED instruments observe; scrapes and probes stay out.
 _METRIC_ENDPOINTS: dict[str, tuple[str, ...]] = {
     "search": ("/v1/search",),
     "evidence": (),  # prefix route /v1/evidence/{reference}, see endpoint_for_path
     "sources": ("/v1/sources",),
     "answer": ("/v1/answer",),
     "chat": ("/v1/chat", "/v1/chat/completions"),
-    "console": ("/ui/chat", "/ui/chat/stream"),
 }
 
 # Labels never carry the reference segment.
@@ -125,7 +124,7 @@ def create_instruments(meter: Meter | None = None) -> Instruments:
         ),
         feedback_ratings=meter.create_counter(
             "rag.feedback.ratings",
-            description=("Accepted console rating submissions (re-ratings included; the store keeps the "
+            description=("Accepted rating submissions (re-ratings included; the store keeps the "
                          "latest per answer) by rating, reason, endpoint and answer state"),
             unit="1",
         ),

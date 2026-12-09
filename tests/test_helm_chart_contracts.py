@@ -65,7 +65,6 @@ def test_base_contract_with_independent_controls():
         "IMAGE_SHA": IMAGE_SHA,
         "OTEL_DEPLOYMENT_ENVIRONMENT": "",
         "METRICS_ENABLED": "false",
-        "UI_ENABLED": "true",
         "CHAT_CONDENSE_ENABLED": "false",
         "RERANK_ENABLED": "false",
         "RERANK_BASE_URL": "",
@@ -92,7 +91,7 @@ def test_base_contract_with_independent_controls():
     }
     assert new_env["DENSE_DIM"]["value"] == "768" and isinstance(new_env["DENSE_DIM"]["value"], str)
     assert new_env["METRICS_ENABLED"]["value"] == "false"
-    assert new_env["UI_ENABLED"]["value"] == "true"
+    assert "UI_ENABLED" not in new_env  # the console switch is retired (ADR-0018)
     assert new_env["RERANK_ENABLED"]["value"] == "false"
     assert new_env["RERANK_ENDPOINT_ORDER"]["value"] == "score_first"
     assert "OTEL_SERVICE_NAME" not in new_env
@@ -159,95 +158,6 @@ def test_nondefault_namespace_registry_and_rerank():
     }
     for key, value in expected.items():
         assert env_map(new["Deployment", "rag-agent"])[key]["value"] == value
-
-def test_route_oauth_contract():
-    """OAuth sidecar, ServiceAccount, reencrypt Route and protected ports."""
-    new = run_new_template(
-        {
-            "route": {"enabled": True, "timeoutSeconds": 300, "destinationCA": FAKE_CA},
-            "images": {
-                "oauthProxy": {
-                    "repository": "reg.internal/openshift4/ose-oauth-proxy",
-                    "tag": "v4.14",
-                }
-            },
-        }
-    )
-    assert ("ServiceAccount", "rag-agent") in new
-    new_sa = new["ServiceAccount", "rag-agent"]
-
-    redirect = json.loads(
-        new_sa["metadata"]["annotations"][
-            "serviceaccounts.openshift.io/oauth-redirectreference.primary"
-        ]
-    )
-    assert redirect == {
-        "kind": "OAuthRedirectReference",
-        "apiVersion": "v1",
-        "reference": {"kind": "Route", "name": "rag-agent"},
-    }
-    svc = new["Service", "rag-agent"]
-    assert svc["metadata"]["annotations"] == {
-        "service.beta.openshift.io/serving-cert-secret-name": "rag-agent-tls"
-    }
-    ports = {(p["name"], p["port"], p["targetPort"]) for p in svc["spec"]["ports"]}
-    assert ports == {("oauth", 8443, "oauth"), ("http", 8080, "http")}
-    dep = new["Deployment", "rag-agent"]
-    assert dep["spec"]["template"]["spec"]["serviceAccountName"] == "rag-agent"
-    oauth = container_map(dep)["oauth-proxy"]
-    assert oauth["image"] == "reg.internal/openshift4/ose-oauth-proxy:v4.14"
-    assert oauth["args"] == [
-        "--provider=openshift",
-        "--https-address=:8443",
-        "--upstream=http://127.0.0.1:8080",
-        "--tls-cert=/etc/tls/private/tls.crt",
-        "--tls-key=/etc/tls/private/tls.key",
-        "--cookie-secret-file=/etc/oauth/cookie-secret",
-        "--email-domain=*",
-        "--openshift-service-account=rag-agent",
-        "--skip-auth-regex=^/livez$",
-    ]
-    assert oauth["ports"] == [{"name": "oauth", "containerPort": 8443}]
-    assert oauth["resources"] == {
-        "requests": {"cpu": "50m", "memory": "64Mi"},
-        "limits": {"cpu": "200m", "memory": "128Mi"},
-    }
-    vols = {v["name"]: v for v in dep["spec"]["template"]["spec"]["volumes"]}
-    assert vols["oauth-tls"] == {"name": "oauth-tls", "secret": {"secretName": "rag-agent-tls"}}
-    assert vols["oauth-cookie"] == {
-        "name": "oauth-cookie",
-        "secret": {"secretName": "rag-agent-oauth-cookie"},
-    }
-    route = new["Route", "rag-agent"]
-    assert route["apiVersion"] == "route.openshift.io/v1"
-    assert route["metadata"]["namespace"] == "ns"
-    assert route["metadata"]["annotations"] == {"haproxy.router.openshift.io/timeout": "300s"}
-    assert route["spec"]["to"] == {"kind": "Service", "name": "rag-agent"}
-    assert route["spec"]["port"] == {"targetPort": "oauth"}
-    assert route["spec"]["tls"]["termination"] == "reencrypt"
-    assert route["spec"]["tls"]["insecureEdgeTerminationPolicy"] == "Redirect"
-    assert "FAKE-CA-BUNDLE" in route["spec"]["tls"]["destinationCACertificate"]
-    off = run_new_template({})
-    assert ("ServiceAccount", "rag-agent") not in off
-    assert ("Route", "rag-agent") not in off
-    assert "serviceAccountName" not in off["Deployment", "rag-agent"]["spec"]["template"]["spec"]
-
-def test_oauth_skip_regex_exempts_only_the_work_free_liveness_path():
-    """The unauthenticated OAuth bypass must never reach /healthz, which does Qdrant,
-    embedding and serving-gate work per request; kubelet probes hit the pod port."""
-    import re
-
-    docs = run_new_template({"route": {"enabled": True, "destinationCA": FAKE_CA}})
-    oauth = container_map(docs["Deployment", "rag-agent"])["oauth-proxy"]
-    patterns = [a.split("=", 1)[1] for a in oauth["args"] if a.startswith("--skip-auth-regex=")]
-    assert patterns, "livez bypass pinned"
-    for path in ("/healthz", "/healthz/", "/healthzx", "/ui", "/v1/search", "/metrics"):
-        assert not any(re.search(p, path) for p in patterns), path
-    assert any(re.search(p, "/livez") for p in patterns)
-    # The kubelet probes target the container port, not the oauth sidecar.
-    agent = container_map(docs["Deployment", "rag-agent"])["agent"]
-    assert agent["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
-
 
 def test_servicemonitor_contract():
     new = run_new_template({"metrics": {"enabled": True}})
@@ -435,7 +345,6 @@ def test_schema_rejects_invalid_selected_configuration():
         ({"gateway": {"apiKeySecretName": "Bad_Name!"}}, "apiKeySecretName"),
         ({"models": {"rerank": {"endpointOrder": "nope"}}}, "endpointOrder"),
         ({"metrics": {"enabled": "false"}}, "metrics"),
-        ({"ui": {"enabled": "false"}}, "ui"),
         ({"models": {"reasoning": {"model": "foo", "baseUrl": ""}}}, "reasoning"),
         ({"route": {"enabled": True, "destinationCA": ""}}, "destinationCA"),
         ({"route": {"enabled": True, "timeoutSeconds": 0}}, "timeoutSeconds"),
@@ -451,6 +360,10 @@ def test_schema_rejects_invalid_selected_configuration():
         ({"tracing": {"jaeger": {"enabled": False}}}, "jaeger"),
         ({"images": {"jaeger": {"repository": "x", "tag": "v1"}}}, "jaeger"),
         ({"metrics": {"collector": {"enabled": "false"}}}, "enabled"),
+        # The retired console Route and its sidecar (ADR-0018) are refused, not ignored.
+        ({"route": {"enabled": True}}, "enabled"),
+        ({"route": {"enabled": False}}, "enabled"),
+        ({"images": {"oauthProxy": {"repository": "x", "tag": "v1"}}}, "oauthProxy"),
     ]
     for mutate, needle in cases:
         values = base_values()
@@ -793,26 +706,20 @@ def test_direct_chart_refuses_invalid_values(path, bad):
     assert path.rsplit(".", 1)[-1] in result.stderr
 
 
-@pytest.mark.parametrize("route_enabled", [False, True])
-def test_ui_off_by_route_matrix(route_enabled):
-    """UI selection is independent of the Route: an API-only install keeps
-    Route/OAuth/TLS wiring exactly as selected, and Route-off is not UI-off."""
-    extra = {"ui": {"enabled": False}}
-    if route_enabled:
-        extra["route"] = {"enabled": True, "timeoutSeconds": 300, "destinationCA": FAKE_CA}
-        extra["images"] = {
-            "oauthProxy": {
-                "repository": "reg.internal/openshift4/ose-oauth-proxy",
-                "tag": "v4.14",
-            }
-        }
-    new = run_new_template(extra)
-    assert env_map(new["Deployment", "rag-agent"])["UI_ENABLED"]["value"] == "false"
-    assert (("Route", "rag-agent") in new) == route_enabled
-    assert (("ServiceAccount", "rag-agent") in new) == route_enabled
-    if route_enabled:
-        containers = container_map(new["Deployment", "rag-agent"])
-        assert "oauth-proxy" in containers
+@pytest.mark.parametrize("enabled", [True, False])
+def test_schema_refuses_the_retired_ui_value(enabled):
+    """ADR-0018: the chart value ui.enabled is retired. A values file that still sets it is
+    refused by the schema, whatever its value, and the default render's agent container
+    carries no UI_ENABLED."""
+    r = _helm_template_with_values(merge_values(base_values(), {"ui": {"enabled": enabled}}))
+    assert r.returncode != 0
+    assert "additional properties 'ui' not allowed" in r.stderr
+    new = run_new_template({})
+    agent = container_map(new["Deployment", "rag-agent"])["agent"]
+    assert "UI_ENABLED" not in {entry["name"] for entry in agent["env"]}
+    # The agent renders alone: no Route reaches it and no sidecar runs beside it.
+    assert ("Route", "rag-agent") not in new and ("ServiceAccount", "rag-agent") not in new
+    assert list(container_map(new["Deployment", "rag-agent"])) == ["agent"]
 
 
 def test_direct_peers_are_typed_and_ingest_only():
@@ -860,7 +767,6 @@ def _hardening_violations(pod_spec: dict) -> list[str]:
 def test_every_rendered_pod_is_hardened_without_fixed_identities():
     docs = run_new_template(
         {
-            "route": {"enabled": True, "destinationCA": FAKE_CA},
             "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
             **FEEDBACK_ON,
         }
@@ -878,22 +784,18 @@ def test_every_rendered_pod_is_hardened_without_fixed_identities():
         ("Job", "ingest"),
     }
     assert pods["StatefulSet", "rag-feedback"]["automountServiceAccountToken"] is False
-    assert {c['name'] for c in pods['Deployment', 'rag-agent']['containers']} == {'agent', 'oauth-proxy'}
+    assert {c['name'] for c in pods['Deployment', 'rag-agent']['containers']} == {'agent'}
     for key, pod in pods.items():
         assert _hardening_violations(pod) == [], key
 
 
-@pytest.mark.parametrize("route", [False, True])
-def test_no_workload_automounts_a_service_account_token(route):
-    """Pods with no Kubernetes API use mount no token; with the Route on,
-    only the oauth-proxy container gets a projected token."""
+def test_no_workload_automounts_a_service_account_token():
+    """Pods with no Kubernetes API use mount no token; no sidecar needs one (ADR-0018)."""
     extra = {
         "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
         "metrics": {"enabled": True},
         **FEEDBACK_ON,
     }
-    if route:
-        extra["route"] = {"enabled": True, "destinationCA": FAKE_CA}
     docs = run_new_template(extra)
     pods = {
         key: doc["spec"]["template"]["spec"]
@@ -903,7 +805,6 @@ def test_no_workload_automounts_a_service_account_token(route):
     assert {k[1] for k in pods} >= {"rag-agent", "openobserve", "otelcol", "ingest", "rag-feedback"}
     for key, pod in pods.items():
         assert pod.get("automountServiceAccountToken") is False, key
-    agent = pods["Deployment", "rag-agent"]
     sa_path = "/var/run/secrets/kubernetes.io/serviceaccount"
     mounting = {
         c["name"]
@@ -912,30 +813,8 @@ def test_no_workload_automounts_a_service_account_token(route):
         for m in c.get("volumeMounts", [])
         if m["mountPath"] == sa_path
     }
-    assert mounting == ({"oauth-proxy"} if route else set())
-    if route:
-        vol = next(v for v in agent["volumes"] if v["name"] == "oauth-sa-token")
-        # The oauth-proxy's full projection: bearer token, kube root CA,
-        # optional service CA, and the pod namespace. Dropping any item
-        # (notably ca.crt or namespace) breaks its in-cluster auth.
-        assert vol["projected"]["sources"] == [
-            {"serviceAccountToken": {"path": "token", "expirationSeconds": 3607}},
-            {"configMap": {
-                "name": "kube-root-ca.crt",
-                "items": [{"key": "ca.crt", "path": "ca.crt"}],
-            }},
-            {"configMap": {
-                "name": "openshift-service-ca.crt",
-                "optional": True,
-                "items": [{"key": "service-ca.crt", "path": "service-ca.crt"}],
-            }},
-            {"downwardAPI": {
-                "items": [{
-                    "path": "namespace",
-                    "fieldRef": {"fieldPath": "metadata.namespace"},
-                }],
-            }},
-        ]
+    assert mounting == set()
+    assert "serviceAccountName" not in pods["Deployment", "rag-agent"]
 
 
 def _assert_app_read_only_paths(pod, container_name, writable_paths):
@@ -958,8 +837,7 @@ def _assert_app_read_only_paths(pod, container_name, writable_paths):
 def test_app_read_only_roots_keep_only_declared_writable_paths():
     """Baked source/weights stay read-only; temporary/work writes have mounts. Chart
     boundary only: whether the paths cover runtime writes is image evidence."""
-    extras = {"route": {"enabled": True, "destinationCA": FAKE_CA},
-              "gateway": {"caConfigMapName": "model-ca"}, **FEEDBACK_ON}
+    extras = {"gateway": {"caConfigMapName": "model-ca"}, **FEEDBACK_ON}
     docs = run_new_template({**extras, "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
     for key, container_name, writable_paths in (
         (("Deployment", "rag-agent"), "agent", {"/tmp"}),
@@ -973,13 +851,12 @@ def test_app_read_only_roots_keep_only_declared_writable_paths():
 def test_verified_digest_renders_images_by_digest_keeping_tag_env():
     """A digest makes the pod image repository@digest; the SHA tag
     stays only the informational release identity (GIT_SHA-style env)."""
-    digests = {k: "sha256:" + c * 64 for k, c in (("agent", "a"), ("openobserve", "b"), ("oauthProxy", "c"))}
-    extra = {"images": {k: {"digest": v} for k, v in digests.items()}, "route": {"enabled": True, "destinationCA": FAKE_CA}}
+    digests = {k: "sha256:" + c * 64 for k, c in (("agent", "a"), ("openobserve", "b"))}
+    extra = {"images": {k: {"digest": v} for k, v in digests.items()}}
     docs = run_new_template(extra)
     text = json.dumps(list(docs.values()), default=str)
     assert f"reg.internal/qdrant-pdf-rag-agent@{digests['agent']}" in text
     assert f"reg.internal/openobserve/openobserve@{digests['openobserve']}" in text
-    assert f"reg.internal/openshift4/ose-oauth-proxy@{digests['oauthProxy']}" in text
     assert f"qdrant-pdf-rag-agent:{IMAGE_SHA}" not in text
     assert env_map(docs[("Deployment", "rag-agent")])["IMAGE_SHA"]["value"] == IMAGE_SHA  # informational tag stays
 
@@ -992,8 +869,8 @@ MONITORING_LABEL = {"network.openshift.io/policy-group": "monitoring"}
 UWM_NAME = {"kubernetes.io/metadata.name": "openshift-user-workload-monitoring"}
 
 
-def _route_values(**extra):
-    return {"route": {"enabled": True, "destinationCA": FAKE_CA}, **extra}
+def _policy_values(**extra):
+    return dict(extra)
 
 
 def policy_allows(policy, source_ns, ns_labels, port, pod_labels=None, release_ns="ns"):
@@ -1041,16 +918,6 @@ def test_networkpolicy_default_on_is_agent_only_ingress_only():
     assert not set(policy["spec"]["podSelector"]["matchLabels"].items()) <= set(oo.items())
 
 
-def test_networkpolicy_route_adds_router_to_oauth_port_only():
-    policy = run_new_template(_route_values())[POLICY_KEY]
-    assert policy["spec"]["ingress"] == [
-        {"from": [{"podSelector": {}}],
-         "ports": [{"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]},
-        {"from": [{"namespaceSelector": {"matchLabels": ROUTER_LABEL}}],
-         "ports": [{"protocol": "TCP", "port": 8443}]},
-    ]
-
-
 def test_networkpolicy_metrics_admits_monitoring_by_label_or_uwm_name():
     """The collector scrape is the same-namespace rule; monitoring is admitted on
     the HTTP port by label or by UWM name, keyed on exposition, not the monitor."""
@@ -1071,7 +938,7 @@ def test_networkpolicy_metrics_admits_monitoring_by_label_or_uwm_name():
 
 def test_networkpolicy_allowed_namespaces_reach_http_only():
     names = ["mcp", "tools-1"]
-    policy = run_new_template(_route_values(networkPolicy={'allowedNamespaces': names}))[POLICY_KEY]
+    policy = run_new_template(_policy_values(networkPolicy={'allowedNamespaces': names}))[POLICY_KEY]
     assert policy["spec"]["ingress"][-1] == {
         "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": n}}}
                  for n in names],
@@ -1080,7 +947,7 @@ def test_networkpolicy_allowed_namespaces_reach_http_only():
 
 
 def test_networkpolicy_semantics_for_the_documented_counterexamples():
-    policy = run_new_template(_route_values(
+    policy = run_new_template(_policy_values(
         metrics={"enabled": True}, networkPolicy={"allowedNamespaces": ["mcp"]}))[POLICY_KEY]
     router = _ns("openshift-ingress", **ROUTER_LABEL)
     monitoring = _ns("openshift-monitoring", **MONITORING_LABEL)
@@ -1088,29 +955,27 @@ def test_networkpolicy_semantics_for_the_documented_counterexamples():
     mcp = _ns("mcp")
     stranger = _ns("someone-else")
     here = ("ns", {"kubernetes.io/metadata.name": "ns"})
-    # The router reaches the OAuth port and nothing else.
-    assert policy_allows(policy, *router, 8443)
+    # No Route reaches the agent (ADR-0018): the router is denied on every port.
     assert not policy_allows(policy, *router, 8080)
+    assert not policy_allows(policy, *router, 8443)
     # Monitoring scrapes /metrics on 8080 only.
     for source in (monitoring, uwm):
         assert policy_allows(policy, *source, 8080)
         assert not policy_allows(policy, *source, 8443)
-    # Same-namespace consumers keep both ports.
+    # Same-namespace consumers reach the HTTP port; the retired OAuth port is closed.
     assert policy_allows(policy, *here, 8080)
-    assert policy_allows(policy, *here, 8443)
+    assert not policy_allows(policy, *here, 8443)
     # An allowed namespace reaches the HTTP port only.
     assert policy_allows(policy, *mcp, 8080)
     assert not policy_allows(policy, *mcp, 8443)
     # Any other namespace is denied on both ports.
     assert not policy_allows(policy, *stranger, 8080)
     assert not policy_allows(policy, *stranger, 8443)
-    # Only the exact policy-group value counts.
-    assert not policy_allows(policy, *_ns("x", **{"network.openshift.io/policy-group": "other"}), 8443)
 
 
 def test_networkpolicy_disabled_renders_nothing_and_leaves_the_rest_unchanged():
-    on = run_new_template(_route_values(metrics={"enabled": True}))
-    off = run_new_template(_route_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
+    on = run_new_template(_policy_values(metrics={"enabled": True}))
+    off = run_new_template(_policy_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
     assert POLICY_KEY in on and POLICY_KEY not in off
     assert {k: v for k, v in on.items() if k != POLICY_KEY} == off
 
@@ -1542,7 +1407,7 @@ def test_openwebui_enabled_adds_its_objects_and_leaves_the_rest_unchanged(owui_c
     assert set(on) - set(default) == OWUI_KEYS
     for key, doc in default.items():
         assert on[key] == doc, key
-    # Not tied to the console Route: route.enabled stays false and no oauth-proxy appears.
+    # No Route reaches the agent (ADR-0018): Open WebUI adds no agent Route or sidecar.
     assert ("Route", "rag-agent") not in on
     assert list(container_map(on["Deployment", "rag-agent"])) == ["agent"]
 
@@ -2499,7 +2364,7 @@ def test_openwebui_schema_refuses_invalid_selection(owui_chart, patch, needle):
 
 def test_openwebui_requires_the_namespace_service_ca(owui_chart):
     values = _owui_values()
-    values["route"] = {"enabled": False, "timeoutSeconds": 300, "destinationCA": "  "}
+    values["route"] = {"timeoutSeconds": 300, "destinationCA": "  "}
     r = _helm_template_with_values(values, chart=owui_chart)
     assert r.returncode != 0 and "destinationCA" in r.stderr
 
@@ -4471,15 +4336,13 @@ def test_zos_reads_off_keep_the_platform_scrape_exactly(zos_chart, metrics):
         assert peers == [] and ("ServiceMonitor", "rag-agent") not in off
 
 
-def test_agent_ingress_rule_sources_are_the_four_known_ones():
+def test_agent_ingress_rule_sources_are_the_three_known_ones():
     """Enumerates every ingress rule source in the agent policy template, so a new
     one must be classified against the z/OS guard below before it can land."""
     text = (CHART / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
-    assert text.count("- from:") == 4
+    assert text.count("- from:") == 3
     guards = re.findall(r"\{\{-\s*(?:if|with)\s+([^}]*?)\s*\}\}", text)
     assert guards == [".Values.networkPolicy.enabled",  # the policy itself (refused off with reads on)
-                      ".Values.route.enabled",  # OAuth port in the same-namespace rule
-                      ".Values.route.enabled",  # the router (refused with reads on)
                       'include "mainframe-rag.agentPlatformScrape" .',  # monitoring (off with reads on)
                       ".Values.networkPolicy.allowedNamespaces"]  # extra namespaces (refused with reads on)
 
@@ -4490,7 +4353,8 @@ def test_agent_ingress_rule_sources_are_the_four_known_ones():
     ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}, None),
     ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": False}}}, None),
     ({"metrics": {"enabled": True}, "feedback": {"enabled": True, "secretName": "fb"}}, None),
-    ({"route": {"enabled": True}}, "refused with route.enabled=true"),
+    # No Route reaches the agent (ADR-0018): the schema refuses the retired value.
+    ({"route": {"enabled": True}}, "at '/route': additional properties 'enabled' not allowed"),
     ({"networkPolicy": {"allowedNamespaces": ["zq-tools"]}}, "refused with networkPolicy.allowedNamespaces set"),
     ({"networkPolicy": {"enabled": False}}, "refused with networkPolicy.enabled=false"),
 ], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback", "route",
@@ -4544,9 +4408,8 @@ def test_zos_reads_accept_approved_roles_that_cover_both_lists(zos_chart):
 
 
 @pytest.mark.parametrize("top,want", [
-    ({"route": {"enabled": True}},
-     ("zosRead.enabled=true refused with route.enabled=true (AGENT_ROUTE): z/OS reads are limited to signed-in "
-     "team members (ADR-0012 D3 guard (c))")),
+    # The console Route is retired (ADR-0018): the schema refuses it before guard (c).
+    ({"route": {"enabled": True}}, "at '/route': additional properties 'enabled' not allowed"),
     ({"networkPolicy": {"enabled": False}},
      ("zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): z/OS reads are limited "
      "to signed-in team members (ADR-0012 D3 guard (c))")),
@@ -4886,7 +4749,7 @@ def test_tool_research_with_zos_reads_on_takes_the_reads_audit_key_named_again_o
 
 @pytest.mark.parametrize(("top", "zos", "want"), [
     pytest.param({"route": {"enabled": True}}, None,
-                 "zosRead.enabled=true refused with route.enabled=true (AGENT_ROUTE)", id="agent Route on"),
+                 "at '/route': additional properties 'enabled' not allowed", id="agent Route on"),
     pytest.param({"networkPolicy": {"enabled": False}}, None,
                  "zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY)",
                  id="agent NetworkPolicy off"),
@@ -4995,3 +4858,23 @@ def test_tool_research_switch_renders_with_the_shipped_pipe():
     for constant, name, rendered in (("TOOL_RESEARCH_SECRET_ENV", "RAG_TOOL_RESEARCH_ENTRY_SECRET", owui),
                                      ("TOOL_RESEARCH_AUDIT_KEY_ENV", "RAG_TOOL_RESEARCH_AUDIT_KEY", alone)):
         assert f'{constant} = "{name}"' in pipe and "secretKeyRef" in rendered[name]["valueFrom"]
+
+
+def test_no_render_reaches_the_agent_through_a_route_or_an_oauth_port(owui_chart):
+    """ADR-0018 (replacing the ADR-0012 D3(c) render refusal): with every optional component
+    on, nothing routes to the agent Service, which exposes only its in-cluster HTTP port."""
+    docs = _owui(owui_chart, {**FEEDBACK_ON, "metrics": {"enabled": True}})
+    backends = {(key[1], doc["spec"]["to"]["name"]) for key, doc in docs.items() if key[0] == "Route"}
+    assert backends == {("rag-openwebui", "rag-openwebui")}
+    assert ("ServiceAccount", "rag-agent") not in docs
+    svc = docs["Service", "rag-agent"]
+    assert svc["spec"]["ports"] == [{"name": "http", "port": 8080, "targetPort": "http"}]
+    assert "annotations" not in svc["metadata"]
+    pod = docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]
+    assert [c["name"] for c in pod["containers"]] == ["agent"]
+    assert "serviceAccountName" not in pod
+    assert not [v for v in pod["volumes"] if "secret" in v]
+    policy = docs[POLICY_KEY]["spec"]["ingress"]
+    assert {p["port"] for rule in policy for p in rule["ports"]} == {8080}
+    assert not [rule for rule in policy for peer in rule["from"]
+                if peer.get("namespaceSelector", {}).get("matchLabels") == ROUTER_LABEL]

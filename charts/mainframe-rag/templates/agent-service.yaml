@@ -7,20 +7,11 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: rag-agent
-  {{- if .Values.route.enabled }}
-  annotations:
-    service.beta.openshift.io/serving-cert-secret-name: rag-agent-tls
-  {{- end }}
 spec:
   type: ClusterIP
   selector:
     app: rag-agent
   ports:
-    {{- if .Values.route.enabled }}
-    - name: oauth
-      port: 8443
-      targetPort: oauth
-    {{- end }}
     - name: http
       port: 8080
       targetPort: http

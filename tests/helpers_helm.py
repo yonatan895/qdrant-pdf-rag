@@ -71,11 +71,6 @@ def base_values() -> dict:
                 "tag": "0.160.0",
                 "pullPolicy": "IfNotPresent",
             },
-            "oauthProxy": {
-                "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/openshift4/ose-oauth-proxy",
-                "tag": "v4.14",
-                "pullPolicy": "IfNotPresent",
-            },
         },
         "qdrantRelease": "qdrant",
         "models": {
@@ -102,12 +97,11 @@ def base_values() -> dict:
         },
         "openobserve": {"credentialsSecretName": "openobserve-credentials"},
         "metrics": {"enabled": False},
-        "ui": {"enabled": True},
         # Open WebUI is default-on and fails closed without site inputs; front-end
         # tests override this opt-out with their own.
         "openwebui": {"enabled": False},
         "networkPolicy": {"enabled": True, "allowedNamespaces": []},
-        "route": {"enabled": False, "timeoutSeconds": 300, "destinationCA": ""},
+        "route": {"timeoutSeconds": 300, "destinationCA": ""},
         "storage": {"className": BASE_ENV["STORAGE_CLASS"]},
         "ingest": {
             "enabled": False,

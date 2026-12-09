@@ -319,7 +319,7 @@ class Settings(BaseSettings):
     llm_token_count_source: TokenCountSource = Field(default="auto")
     llm_stream: bool = Field(default=False, description="Stream chat completions to measure TTFT")
 
-    # Multi-turn chat engine and operator console
+    # Multi-turn chat engine
     chat_condense_enabled: bool = False
     # Search an identifier-free follow-up also as the previous user message; exclusive
     # with condensation (_one_follow_up_mode).
@@ -344,9 +344,8 @@ class Settings(BaseSettings):
     chat_image_read_timeout_s: float = Field(default=60.0, gt=0, le=600)
     # Tokens priced per image (counts are text-only); a site sets its probe measurement.
     llm_image_token_reserve: int = Field(default=6144, ge=256, le=65536)
-    ui_enabled: bool = False
 
-    # Console feedback (ADR-0005), best-effort off the answer path. No rater identity:
+    # Answer feedback (ADR-0005), best-effort off the answer path. No rater identity:
     # the agent port is reachable without the OAuth proxy.
     feedback_enabled: bool = False
     feedback_url: str | None = None

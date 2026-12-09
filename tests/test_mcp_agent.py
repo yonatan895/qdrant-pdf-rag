@@ -328,7 +328,7 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     methods_by_path: dict[str, set[str]] = {}
     for path, operations in app_mod.app.openapi()["paths"].items():
         methods_by_path.setdefault(path, set()).update(m.upper() for m in operations)
-    for route in [*app_mod.app.routes, *app_mod.webui_router.routes]:
+    for route in app_mod.app.routes:
         if hasattr(route, "path"):
             methods_by_path.setdefault(route.path, set()).update(getattr(route, "methods", None) or ())
     all_methods = set().union(*methods_by_path.values())
@@ -339,10 +339,6 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
         "/v1/answer",
         "/v1/chat",
         "/v1/chat/completions",
-        "/ui/chat",
-        "/ui/chat/stream",
-        "/ui/feedback",
-        "/ui/feedback/form",
         "/v1/feedback",
     }
 
@@ -384,10 +380,9 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert "read_named_dataset" in inspect.getsource(app_mod._attach_tool_research)
     assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
     assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
-    # The chat preparation the console shares (the local checks and all the remote work before
-    # the answer) attaches no read and names nothing of z/OS but the carried marker's check.
-    for shared in (app_mod.prepare_chat_core, app_mod._prepare_chat_local,
-                   app_mod._prepare_chat_remote):
+    # The chat preparation (the local checks and all the remote work before the answer)
+    # attaches no read and names nothing of z/OS but the carried marker's check.
+    for shared in (app_mod._prepare_chat_local, app_mod._prepare_chat_remote):
         assert "zos" not in inspect.getsource(shared).replace(
             "_messages_carry_zos_observation", "")
 
