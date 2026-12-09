@@ -517,9 +517,11 @@ What an operator does:
   Status, Reviewed, Review by and Source values, and its English title and
   summary lines when present, as fields on every chunk (`header_kind` ...
   `header_english_summary`) as well as text, with Source also split into
-  its file name, digest and migration date. Every chunk of a text document
+  its file name, digest and migration date when that date is as the tool
+  writes it (`YYYY-MM-DD` or `not stated`). Every chunk of a text document
   records how it was read (`text_kind`). `text_check plan` reports per file
-  whether the block was recognised and how many fields it gives. Nothing
+  whether the block was recognised (or is one stray blank from it,
+  `near_form`), whether Source splits, and how many fields it gives. Nothing
   filters, ranks, answers or cites with them yet. They ride this re-embed, so
   a later index or filter on the keys as stored needs none; a change to their
   names, form, values or recognition would need another. A document without

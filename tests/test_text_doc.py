@@ -6,6 +6,9 @@ their own lines, never read back from the reader.
 
 from __future__ import annotations
 
+import calendar
+import itertools
+import math
 import random
 import re
 import uuid
@@ -1371,16 +1374,19 @@ def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys)
     # The plan line says, per file, whether the block was recognised and how many fields
     # would be stored: a closed word and a count, never a value.
     out_of_form = _write(root, "SITE-HDR-NEAR-1.md", text.replace("   Kind: ", "  Kind: "))
+    whole = _write(root, "SITE-HDR-WHOLE-1.md", text.replace("migrated 2026-12-08", "migrated 2026-12-08, extra"))
     plain = _write(root, "SITE-HDR-PLAIN-1.txt", text)
     without = _write(root, "SITE-HDR-NONE-1.md", "# T\n\n## S\n\nbody\n")
-    assert text_check.main(["plan", str(path), str(out_of_form), str(plain), str(without)]) == 0
+    assert text_check.main(["plan", str(path), str(whole), str(out_of_form), str(plain), str(without)]) == 0
     captured = capsys.readouterr()
     receipts = {r["doc_id"]: r for r in map(json.loads, captured.out.splitlines())}
-    assert {d: (r["result"], r["header_block"], r["header_fields"]) for d, r in receipts.items()} == {
-        HDR_STEM: ("ok", "recognised", 13),
-        "SITE-HDR-NEAR-1": ("ok", "not_recognised", 0),
-        "SITE-HDR-PLAIN-1": ("ok", "plain_text", 0),
-        "SITE-HDR-NONE-1": ("ok", "not_recognised", 0),
+    assert {d: (r["result"], r["header_block"], r["header_fields"], r["header_source_form"])
+            for d, r in receipts.items()} == {
+        HDR_STEM: ("ok", "recognised", 13, "split"),
+        "SITE-HDR-WHOLE-1": ("ok", "recognised", 10, "whole"),
+        "SITE-HDR-NEAR-1": ("ok", "near_form", 0, "none"),
+        "SITE-HDR-PLAIN-1": ("ok", "plain_text", 0, "none"),
+        "SITE-HDR-NONE-1": ("ok", "not_recognised", 0, "none"),
     }
     assert marker not in captured.out + captured.err
 
@@ -1399,9 +1405,8 @@ def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys)
                      id="hebrew-file-name-and-not-stated"),
         pytest.param(f"a, sha256 b.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08",
                      {**SOURCE_SPLIT, "header_source_file": "a, sha256 b.docx"}, id="read-from-the-right"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-02-30",
-                     {**SOURCE_SPLIT, "header_source_file": "x.docx", "header_migrated": "2026-02-30"},
-                     id="date-stored-as-written"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-02-30", None, id="not-a-calendar-date"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated soon, maybe", None, id="not-a-date"),
         pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08   ",
                      {**SOURCE_SPLIT, "header_source_file": "x.docx"}, id="blanks-at-the-line-end"),
         pytest.param(f"x.docx, migrated 2026-12-08, sha256 {SOURCE_SHA}", None, id="parts-out-of-order"),
@@ -1455,6 +1460,247 @@ def test_many_carried_lines_under_the_block_are_each_read_once(tmp_path):
     text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail, "", "## Steps", "", "Body text."]) + "\n"
     parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
     assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT}
+
+
+# ------------- header block: running lines, the migration date, plan's words for a block ---
+
+_RUNNING = ("Header", "Footer")
+
+
+def _running_line(label: str, value: str, blank: bool) -> str:
+    """A running head or foot line as the tool writes it (a blank after the colon), or as an
+    editor leaves it (the blank gone)."""
+    return f"{label}: {value}" if blank else f"{label}:{value}"
+
+
+def _as_written_by_the_tool(text: str) -> str:
+    """A chunk's text with each running line in the tool's form: one blank after the colon,
+    none at the end of the line."""
+    out = []
+    for line in text.split("\n"):
+        label, colon, rest = line.partition(":")
+        out.append(f"{label}: {rest.lstrip(' ')}".rstrip(" ") if colon and label in _RUNNING else line)
+    return "\n".join(out)
+
+
+def _tails():
+    """Every tail under the field lines: no English line, either or both, then up to three lines
+    in any order from a property, a running head and a running foot, each running line with a
+    value or empty."""
+    for english in ([], [HDR_BODY[0]], [HDR_BODY[1]], list(HDR_BODY[:2])):
+        for size in range(4):
+            for kinds in itertools.product(("Property", *_RUNNING), repeat=size):
+                running = sum(kind in _RUNNING for kind in kinds)
+                for values in itertools.product(("Ops", ""), repeat=running):
+                    yield english, kinds, values
+
+
+def test_a_running_line_with_or_without_its_blank_stores_the_same_payload(tmp_path):
+    """Header: and Footer: lines are read with or without the blank after the colon, as the
+    English lines are: across every tail the block can have, every mix of the two forms stores
+    the same fields, and every other stored key is the same but the file's own digest and the
+    chunk text, which keeps each line as written (with the offsets of its units)."""
+    english_keys = dict(zip(HDR_BODY[:2], HDR_ENGLISH, strict=True))
+    pairs = 0
+    for english, kinds, values in _tails():
+        expected = {**_expected_fields(), **SOURCE_SPLIT,
+                    **{english_keys[line]: ENGLISH_VALUES[english_keys[line]] for line in english}}
+        seen = None
+        running = sum(kind in _RUNNING for kind in kinds)
+        for blanks in itertools.product((True, False), repeat=running):
+            value, blank, lines = iter(values), iter(blanks), []
+            for kind in kinds:
+                lines.append("Property subject: backup" if kind == "Property"
+                             else _running_line(kind, next(value), next(blank)))
+            text = "\n".join([f"# {HDR_TITLE}", *_LINES, *english, *lines, "", "## Steps", "", "Body."]) + "\n"
+            payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
+            assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
+            shape = [({k: v for k, v in p.items() if k not in ("sha256", "source_rev", "text", "units")},
+                      _as_written_by_the_tool(p["text"]), [unit[2] for unit in p.get("units") or ()])
+                     for p in payloads]
+            if seen is None:
+                seen = shape
+            else:
+                assert shape == seen, (english, kinds, values, blanks)
+                pairs += 1
+    assert pairs > 1000, "the forms were compared"
+
+
+@pytest.mark.parametrize(
+    ("line", "recognised"),
+    [
+        pytest.param("Header:Operations", True, id="header-value-without-the-blank"),
+        pytest.param("Footer:", True, id="empty-footer-without-the-blank"),
+        pytest.param("Footer: ", True, id="empty-footer-with-the-blank"),
+        pytest.param("Footer:\tpage 1", True, id="tab-after-the-colon"),
+        pytest.param("Header:   Operations", True, id="blanks-after-the-colon"),
+        pytest.param("Header : Operations", False, id="blank-before-the-colon"),
+        pytest.param("header: Operations", False, id="lower-case-label"),
+        pytest.param("Headers: Operations", False, id="other-label"),
+        pytest.param("Header Operations", False, id="no-colon"),
+    ],
+)
+def test_a_running_line_is_its_label_and_a_colon_then_anything(tmp_path, line, recognised):
+    text = "\n".join([f"# {HDR_TITLE}", *_LINES, line, "", "## Steps", "", "Body."]) + "\n"
+    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
+    assert dict(parsed.header_fields) == ({**_expected_fields(), **SOURCE_SPLIT} if recognised else {})
+
+
+def _migration_dates() -> tuple[list[str], list[str]]:
+    """The dates the tool writes (YYYY-MM-DD, a real calendar date, or not stated) and the
+    near misses around them."""
+    valid = ["not stated", "2026-12-08", "2024-02-29", "2000-02-29", "0001-01-01", "9999-12-31"]
+    valid += [f"2026-{m:02d}-{d:02d}" for m in range(1, 13) for d in (1, 28, calendar.monthrange(2026, m)[1])]
+    near = ["26-12-08", "026-12-08", "02026-12-08", "2026-1-08", "2026-12-8", "20261208", "2026-12",
+            "2026-13-08", "2026-00-08", "2026-12-00", "2026-12-32", "2026-04-31", "2026-02-29", "1900-02-29",
+            "0000-01-01", "Not stated", "NOT STATED", "not  stated", "not_stated", "not stated.", "unknown",
+            "soon, maybe", "תשפ״ו-י״ב-ח׳", "-2026-12-08", "+2026-12-08", "x2026-12-08"]
+    near += ["2026" + sep + "12" + sep + "08" for sep in " /._:\u2010\u2011\u2013\u2014\u2212"]
+    near += ["2026-12-08" + tail for tail in (", extra", ", migrated 2026-12-08x", " x", "T00:00", "Z", ".", RLM)]
+    near += [RLM + "2026-12-08", "2026-12-08 00:00"]
+    # Digits of other scripts are digits to str.isdigit and to \d, never to the tool.
+    for zero in (0x660, 0x6F0, 0x966, 0xFF10, 0x1D7CE):
+        near.append("2026-12-08".translate({ord(str(d)): chr(zero + d) for d in range(10)}))
+    return valid, near
+
+
+_VALID_DATES, _NEAR_DATES = _migration_dates()
+
+
+@pytest.mark.parametrize("migrated", _VALID_DATES + _NEAR_DATES)
+def test_source_splits_only_on_a_migration_date_the_tool_writes(tmp_path, migrated):
+    """Source splits only when its date is YYYY-MM-DD (ASCII digits, a real calendar date) or
+    `not stated`. Any other text after `, migrated ` keeps Source whole in header_source, with
+    no split key, and the rest of the block is stored: nothing is lost and nothing refused."""
+    source = f"x.docx, sha256 {SOURCE_SHA}, migrated {migrated}"
+    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", _unified_text(source=source)))
+    split = ({"header_source_file": "x.docx", "header_source_sha256": SOURCE_SHA, "header_migrated": migrated}
+             if migrated in _VALID_DATES else {})
+    assert payloads
+    for payload in payloads:
+        assert {k: payload[k] for k in payload if k.startswith("header_")} == {
+            **_expected_fields(source=source), **ENGLISH_VALUES, **split}
+
+
+@pytest.mark.parametrize("migrated", ["2026-12-08", "not stated", "2026-13-08", "٢٠٢٦-١٢-٠٨", "2026-12-08, extra"])
+def test_the_worker_stores_the_split_only_for_a_tool_date(tmp_path, monkeypatch, migrated):
+    _worker_settings(monkeypatch)
+    root = tmp_path / "corpus"
+    root.mkdir()
+    source = f"x.docx, sha256 {SOURCE_SHA}, migrated {migrated}"
+    stored = _stored_points(_write(root, f"{HDR_STEM}.md", _unified_text(source=source)), root)
+    assert stored
+    for _, payload in stored:
+        assert payload["header_source"] == source
+        assert ("header_migrated" in payload) is (migrated in _VALID_DATES)
+        assert payload.get("header_migrated", migrated) == migrated
+        assert set(SOURCE_SPLIT) & set(payload) == (set(SOURCE_SPLIT) if migrated in _VALID_DATES else set())
+
+
+def _block_word(lines) -> str:
+    from mainframe_rag.ingest.text_doc import header_fields
+    from mainframe_rag.tools.text_check import header_block
+
+    head = tuple(lines)
+    return header_block(head, header_fields(head))
+
+
+_HEADS = [
+    pytest.param([f"# {HDR_TITLE}", *_LINES], id="field-lines-only"),
+    pytest.param([f"# {HDR_TITLE}", *_LINES, *HDR_BODY[:4], "Footer: page"], id="english-and-running-lines"),
+]
+
+
+@pytest.mark.parametrize("head", _HEADS)
+def test_one_stray_blank_anywhere_in_a_block_reads_near_form_never_no_block(head):
+    """plan tells a block one blank away from the form from a file without one: a space or a
+    tab added at any position of any line, or any one space or tab removed, reads `recognised`
+    (the edit is inside a value or at a line end) or `near_form`, never `not_recognised`."""
+    assert _block_word(head) == "recognised"
+    words: dict[str, int] = {}
+    for n, line in enumerate(head):
+        for p in range(len(line) + 1):
+            edits = [line[:p] + " " + line[p:], line[:p] + "\t" + line[p:]]
+            if p < len(line) and line[p] in " \t":
+                edits.append(line[:p] + line[p + 1:])
+            for edited in edits:
+                word = _block_word([*head[:n], edited, *head[n + 1:]])
+                assert word in ("recognised", "near_form"), (n, p, edited)
+                words[word] = words.get(word, 0) + 1
+    assert words["near_form"] > 100 and words["recognised"] > 100
+
+
+def test_more_than_one_blank_away_or_no_block_reads_not_recognised():
+    head = [f"# {HDR_TITLE}", *_LINES]
+
+    def wider(line: str, by: int = 1) -> str:
+        return line.replace("   ", "   " + " " * by, 1)
+
+    for i, j in itertools.combinations(range(1, 4), 2):
+        two = list(head)
+        two[i], two[j] = wider(two[i]), wider(two[j])
+        assert _block_word(two) == "not_recognised", (i, j)
+    assert _block_word([head[0], wider(head[1], 2), *head[2:]]) == "not_recognised"
+    assert _block_word([*head[:3], wider(head[3]), "Property  subject: x"]) == "not_recognised"
+    assert _block_word([*head, "Header: x", HDR_BODY[0]]) == "not_recognised", "an English line after a running one"
+    assert _block_word([f"# {HDR_TITLE}", "Some text."]) == "not_recognised"
+    assert _block_word([f"# {HDR_TITLE}"]) == "not_recognised"
+    assert _block_word([]) == "not_recognised"
+
+
+def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatch):
+    """The check edits only the first line out of the form, a field line only when one blank
+    can bring it within the form's length, and any other line only near its start; the line is
+    found by halving. So it reads the head a bounded number of times, each read linear."""
+    from mainframe_rag.ingest.text_doc import FIELD_LINE_MAX_CHARS
+    from mainframe_rag.tools import text_check
+
+    real = text_check.header_fields
+    reads: list[int] = []
+    chars: list[int] = []
+
+    def counted(lines):
+        reads.append(len(lines))
+        chars.append(sum(map(len, lines)))
+        return real(lines)
+
+    monkeypatch.setattr(text_check, "header_fields", counted)
+    window = text_check.NEAR_FORM_WINDOW
+    edits_near_start = 2 * (window + 1)
+    edits_of_field_lines = 3 * 2 * (FIELD_LINE_MAX_CHARS + 2)
+
+    over = (f"# {HDR_TITLE}", "Document: " + "x" * 1_000_000, *_LINES[1:])
+    assert text_check.header_block(over, ()) == "not_recognised"
+    assert len(reads) <= edits_near_start + edits_of_field_lines
+
+    many = (f"# {HDR_TITLE}", *_LINES, *(f"Property p{n}: v" for n in range(40_000)), "Property  x: y")
+    reads.clear()
+    assert text_check.header_block(many, ()) == "near_form"
+    halving = math.ceil(math.log2(len(many))) + 1
+    assert len(reads) <= 1 + halving + 2 * edits_near_start
+    assert sum(1 for n in reads if n > 4) <= halving + 2 * edits_near_start
+
+    stray = (f"# {HDR_TITLE}", _LINES[0].replace("   ", "    ", 1), *_LINES[1:],
+             *(f"Property p{n}: v" for n in range(40_000)))
+    reads.clear()
+    assert text_check.header_block(stray, ()) == "near_form"
+    assert sum(1 for n in reads if n > 4) == 1, "the whole head is read once, for the edit that fixes the field lines"
+    assert len(reads) <= 1 + edits_near_start + edits_of_field_lines
+
+    long_tail = (f"# {HDR_TITLE}", *_LINES, "Header : " + "h" * 1_000_000)
+    reads.clear()
+    assert text_check.header_block(long_tail, ()) == "near_form"
+    assert len(reads) <= 1 + 2 + 2 * edits_near_start
+
+    # A field line with a stray blank and a long run of blanks at its end, under a long title:
+    # each edit is judged alone, so neither long line is read once per edit.
+    for long_head in ((f"# {HDR_TITLE}", _LINES[0].replace("   ", "    ", 1) + " " * 1_000_000, *_LINES[1:]),
+                      (f"# {HDR_TITLE} " + "t" * 1_000_000, _LINES[0].replace("   ", "    ", 1), *_LINES[1:])):
+        reads.clear()
+        chars.clear()
+        assert text_check.header_block(long_head, ()) == "near_form"
+        one_line_edits = 4 + 2 * (FIELD_LINE_MAX_CHARS + 2)
+        assert sum(chars) <= 4 * sum(map(len, long_head)) + one_line_edits * (FIELD_LINE_MAX_CHARS + 200)
 
 
 class _MeasuredOnly:

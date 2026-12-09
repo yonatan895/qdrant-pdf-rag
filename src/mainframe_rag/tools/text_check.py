@@ -14,9 +14,11 @@ plan, before a file is placed in the corpus, needs no service. It runs ingest's 
 reader and chunker and reports what ingest would refuse (the name, bytes that are not
 UTF-8, a heading ingest skips by name, the size and line bounds, no text), the pages,
 outline entries and chunks it would store, whether a Markdown file's header block is
-recognised (header_block: recognised, not_recognised or plain_text) and how many header
-keys each chunk would carry (header_fields: the eight, the three parts of Source when it
-splits, and each English line stored, so 0 or 8 to 13; never a value), and the numbers of the lines
+recognised (header_block: recognised, near_form when one blank added or removed on one
+line would make it so, not_recognised, or plain_text), whether its Source is stored split
+or only whole (header_source_form: split, whole, or none without fields), and how many
+header keys each chunk would carry (header_fields: the eight, the three parts of Source
+when it splits, and each English line stored, so 0 or 8 to 13; never a value), and the numbers of the lines
 that look like literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
 not look for credentials: review those lines before the file enters the corpus.
 
@@ -51,7 +53,7 @@ import hashlib
 import json
 import sys
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +62,11 @@ from mainframe_rag.ingest.ibm_pdf import sanitize_page_text
 from mainframe_rag.ingest.identity import parsed_source_rev
 from mainframe_rag.ingest.rules_version import extraction_rules_version
 from mainframe_rag.ingest.text_doc import (
+    FIELD_LINE_MAX_CHARS,
+    HEADER_LINES,
+    HEADER_SEPARATOR,
     TextDocumentNotUtf8,
+    header_fields,
     markdown_lines,
     read_header,
     text_document,
@@ -69,6 +75,13 @@ from mainframe_rag.ingest.walk import MARKDOWN_SUFFIX, is_text_document
 
 PAYLOAD_KEYS = ["doc_id", "text", "sha256", "source_rev", "rules_v", "vendor", "product", "version"]
 SCROLL_PAGE = 256
+# How far into a line plan's near-form check edits the title line and the lines under the field
+# lines: their marks and labels lie within it ("English summary:" is the longest label). A field
+# line is edited anywhere, when one blank can bring it within the form's length.
+NEAR_FORM_WINDOW = 32
+# A title line and field lines in the form, each with the value "x": one edited line is judged
+# by header_fields in their place, so the other lines of the file are not read again.
+_FORM_LINES = ("# x", *(HEADER_SEPARATOR.join(f"{label}: x" for label, _ in labels) for labels in HEADER_LINES))
 
 
 class Refused(Exception):
@@ -265,6 +278,66 @@ def run(
     return receipt
 
 
+def _one_blank_edits(line: str, window: int) -> Iterator[str]:
+    """`line` with one space added, or one space or tab removed, before position `window`."""
+    for p in range(min(len(line), window) + 1):
+        yield line[:p] + " " + line[p:]
+        # Removing any one of a run of the same blank gives one line: try the run's first.
+        if p < len(line) and line[p] in " \t" and (p == 0 or line[p - 1] != line[p]):
+            yield line[:p] + line[p + 1:]
+
+
+def _near_form(head: Sequence[str]) -> bool:
+    """Whether one blank added or removed on one line puts a Markdown file's head in the header
+    block's form; `header_fields` is the only judge. Only the line out of the form is edited:
+    the one title or field line out of it, judged in place of the same line of `_FORM_LINES`,
+    or else the first line under them out of the form, found by halving. So the head is read a
+    bounded number of times, each read linear, and an edit of a title or field line reads only
+    that line."""
+    head = tuple(head)
+    first = len(HEADER_LINES) + 1
+    if len(head) < first:
+        return False
+    if header_fields(head[:first]):
+        good, bad = first, len(head)  # the head reads to `good` lines and not to `bad`
+        while bad - good > 1:
+            middle = (good + bad) // 2
+            if header_fields(head[:middle]):
+                good = middle
+            else:
+                bad = middle
+        n = bad - 1
+        return any(header_fields((*head[:n], edited)) and header_fields((*head[:n], edited, *head[n + 1:]))
+                   for edited in _one_blank_edits(head[n], NEAR_FORM_WINDOW))
+
+    def alone(n: int, line: str) -> bool:
+        return bool(header_fields((*_FORM_LINES[:n], line, *_FORM_LINES[n + 1:])))
+
+    out = [n for n in range(first) if not alone(n, head[n])]
+    if len(out) != 1:
+        return False
+    n = out[0]
+    # Blanks at the end of a field line are not read, so they are not edited.
+    line = head[n] if n == 0 else head[n].rstrip(" \t")
+    window = NEAR_FORM_WINDOW if n == 0 else FIELD_LINE_MAX_CHARS + 1
+    if len(line) > window and n:
+        return False
+    for edited in _one_blank_edits(line, window):
+        if alone(n, edited):
+            # The lines under the field lines read the same whatever the field lines hold.
+            return bool(header_fields((*head[:n], edited, *head[n + 1:])))
+    return False
+
+
+def header_block(head: Sequence[str], fields: Sequence[tuple[str, str]]) -> str:
+    """plan's word for a Markdown file's header block: `recognised` when it has fields,
+    `near_form` when one blank added or removed on one line would give it them, else
+    `not_recognised`."""
+    if fields:
+        return "recognised"
+    return "near_form" if _near_form(head) else "not_recognised"
+
+
 def plan(path: Path) -> dict[str, Any]:
     """What ingest would make of one file, with the worker's own refusals (run_ingest)."""
     from mainframe_rag.config import load_settings
@@ -303,6 +376,7 @@ def plan(path: Path) -> dict[str, Any]:
     except DocumentTooLarge as exc:
         return {**receipt, "result": "refused", "refusal": f"over_bound_{exc.dimension}"}
     # As in ingest, the header block is read only after every refusal above.
+    head = text.head
     text = read_header(text)
     chunks = make_chunks(text.parsed, list(text.page_texts), None)
     types: dict[str, int] = {}
@@ -312,11 +386,13 @@ def plan(path: Path) -> dict[str, Any]:
     receipt.update(
         pages=text.parsed.page_count, outline_entries=len(text.parsed.toc), chunks=len(chunks),
         chunk_types=types, title_is_doc_id=text.parsed.title == text.parsed.doc_id,
-        # Whether the header block was recognised, as a closed word, and how many header_ keys
-        # every chunk would carry; never a value (docs/ingest.md, "Header block fields").
-        header_block=("recognised" if text.parsed.header_fields else "not_recognised") if markdown
-        else "plain_text",
+        # Whether the header block was recognised, whether Source splits, as closed words, and
+        # how many header_ keys every chunk would carry; never a value (docs/ingest.md, "Header
+        # block fields").
+        header_block=header_block(head, text.parsed.header_fields) if markdown else "plain_text",
         header_fields=len(text.parsed.header_fields),
+        header_source_form=("split" if any(key == "header_migrated" for key, _ in text.parsed.header_fields)
+                            else "whole" if text.parsed.header_fields else "none"),
     )
     if not chunks:
         return {**receipt, "result": "refused", "refusal": "no_text"}

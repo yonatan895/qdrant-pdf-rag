@@ -1196,14 +1196,15 @@ enters this way once it is saved or converted to Markdown.
   (`header_english_title`, `header_english_summary`) when the block holds
   them; Source is also stored in its three parts (`header_source_file`,
   `header_source_sha256`, `header_migrated`) when it reads as the tool
-  writes it. Every chunk of a text document also records how it was read
+  writes it, its migration date `YYYY-MM-DD` or `not stated` (any other
+  Source is stored whole only). Every chunk of a text document also records how it was read
   (`text_kind`: `markdown` or `plain_text`). Nothing uses them yet: no
   search, ranking, answer, citation or user interface reads them. They are
   stored now so that a later release can filter or flag documents by status,
   owner or review date without another re-embed. Keep the three lines
   exactly as the tool writes them: a block edited out of that form (a blank
-  line moved in, two or four blanks instead of three, a blank added at the
-  start or end of a value, a renamed label, an emptied value) is stored as
+  line moved in, two or four spaces instead of three, a space or tab added
+  at the start or end of a value, a renamed label, an emptied value) is stored as
   text only, without fields, and the document is never refused for it. A
   re-review that changes a value is an ordinary edit: the next run stores the
   new values on every chunk
@@ -1261,13 +1262,18 @@ a `NOTES.MD` is a document too.
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. `header_block` says whether a
-Markdown file's header block is recognised (`recognised`, `not_recognised`,
-or `plain_text` for a `.txt` file) and `header_fields` how many `header_`
-keys each chunk would carry: 0, or the eight fields, plus the three parts of
-Source when it splits and one for each English line with a value (13 for a
-block in the tool's full form). A migrated
-document that reads `not_recognised` has a block out of the tool's form:
-correct it before placing the file, or it is stored without fields. Exit 0 only when every file is
+Markdown file's header block is recognised (`recognised`; `near_form` when
+one space added, or one space or tab removed, on one line would make it so;
+`not_recognised`; or `plain_text` for a `.txt` file), `header_source_form`
+whether its Source is stored split into its three parts (`split`), only
+whole because its migration date or another part is not as the tool writes
+it (`whole`), or not at all (`none`), and `header_fields` how many
+`header_` keys each chunk would carry: 0, or the eight fields, plus the three
+parts of Source when it splits and one for each English line with a value
+(13 for a block in the tool's full form). A migrated document that reads
+`near_form` has a stray blank in its block, and one that reads
+`not_recognised` a block out of the tool's form (or none): correct it before
+placing the file, or it is stored without fields. Exit 0 only when every file is
 `ok`. The two size limits are read from the environment the check runs in,
 not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
 `INGEST_MAX_TEXT_LINE_CHARS` first when they are set. A refused file in the
