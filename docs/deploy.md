@@ -2954,7 +2954,11 @@ release value or script output changes, whatever the keys below hold.
   registration. The mode alone, or a list with a tool the bridge does not register, is accepted
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
-- **Before turning it on.** For `dataset_read` only: z/OS reads are deployed and their probes
+- **Before turning it on.** Each tool is switched on only after its qualification receipt
+  (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>`, read-only,
+  works with the mode still off, and exits 0 only when every row meets the thresholds
+  ([tool-research qualification](eval.md#tool-research-qualification); the thresholds are
+  proposed, pending the maintainer). For `dataset_read` only: z/OS reads are deployed and their probes
   pass ([z/OS reads](#zos-read-deploy)). The manuals search needs none of that. The agent
   refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
   the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
