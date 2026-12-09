@@ -14,7 +14,7 @@ def test_ca_mount_targets_only_application_containers():
 
     docs = run_new_template({
         'gateway': {'caConfigMapName': 'test-gateway-ca'},
-        'route': {'enabled': True, 'destinationCA': FAKE_CA},
+        'route': {'destinationCA': FAKE_CA},
         'ingest': {'enabled': True, 'corpusPVC': 'corpus'},
         'metrics': {'enabled': True},
     })

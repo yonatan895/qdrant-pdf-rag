@@ -1360,12 +1360,14 @@ class SiteIdentity:
         from qdrant_client import AsyncQdrantClient
 
         from mainframe_rag.agent.serving import ServingGate
+        from mainframe_rag.config import qdrant_pool_limits
         from mainframe_rag.ingest.rules_version import extraction_rules_version
 
         async def read() -> Any:
             client = AsyncQdrantClient(url=self._settings.qdrant_url,
                                        api_key=self._settings.qdrant_api_key,
-                                       timeout=self._settings.qdrant_timeout_s)
+                                       timeout=self._settings.qdrant_timeout_s,
+                                       limits=qdrant_pool_limits(self._settings.qdrant_url))
             try:
                 return await ServingGate(0.0).generation(
                     client, self._settings, extraction_rules_version(), fresh=True)
@@ -1448,9 +1450,12 @@ class SiteGenerator:
                 if self._client is None:
                     from qdrant_client import QdrantClient
 
+                    from mainframe_rag.config import qdrant_pool_limits
+
                     self._client = QdrantClient(url=settings.qdrant_url,
                                                 api_key=settings.qdrant_api_key,
-                                                timeout=settings.qdrant_timeout_s)
+                                                timeout=settings.qdrant_timeout_s,
+                                                limits=qdrant_pool_limits(settings.qdrant_url))
                 corpus = gc.scan_corpus(self._client, collection=settings.qdrant_collection,
                                         classes=("diagnostic",))
                 self._classes = [c for c in gc.TARGET_CLASSES if any(
