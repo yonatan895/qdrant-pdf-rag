@@ -2449,7 +2449,9 @@ Both forms:
   the alias forward again, with nothing embedded:
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <B's generation>`,
   then `airgap:deploy` from B's workspace; B's next ordinary ingest embeds only
-  added and changed documents. Do not rerun the pipeline for this: with
+  added and changed documents. While A is live, B's `airgap:deploy` refusal
+  (`E_RULES_CHANGED`) names this re-point and B's generation when exactly one such
+  kept generation of B's rules served under the alias. Do not rerun the pipeline for this: with
   `INGEST_REINGEST=true` and A live it re-embeds the whole corpus into a third
   generation.
 - **Rehearsed** by `tests/test_integration_sim.py` (`sim` job), the previous
@@ -2670,7 +2672,7 @@ Qdrant 1.19 reports an alias name as an existing collection):
 | Alias -> T without a build-bound publication record | refuse `E_UNBOUND_PUBLICATION` |
 | Alias -> `mainframe_manuals_d53595e_keep` (after a rollback) | refuse `E_ROLLED_BACK` |
 | Alias -> T bound, but `T__completions` holds no readable representation manifest | refuse `E_NO_CONTRACT` |
-| Alias -> T bound, built under other extraction rules than this release's (`rules_changed`) | validate names it and passes; deploy refuses `E_RULES_CHANGED`; the pipeline builds first ([upgrade across a rules change](#upgrade-across-a-rules-change)) |
+| Alias -> T bound, built under other extraction rules than this release's (`rules_changed`) | validate names it and passes; deploy refuses `E_RULES_CHANGED` (after going back, naming the forward re-point to this release's kept generation); the pipeline builds first ([upgrade across a rules change](#upgrade-across-a-rules-change)) |
 | StatefulSet present but no running `rag-agent` pod can read the store, or any read fails | refuse `E_LAYOUT_UNVERIFIED` |
 
 `airgap:validate` (with cluster access) and `airgap:deploy` apply it before

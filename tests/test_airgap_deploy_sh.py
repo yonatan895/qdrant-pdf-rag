@@ -3022,6 +3022,77 @@ def test_a_generation_built_under_other_rules_refuses_before_any_mutation(tree, 
     assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
 
 
+def _kept_generation(qdrant, gen, build_id, *, served=True):
+    """A generation this checkout published under the alias and then left (going back): its
+    publication record with a build identity, its manifest under this checkout's rules, and,
+    when it served, the two build aliases its switch created."""
+    from mainframe_rag.ingest.build import build_aliases
+    from mainframe_rag.ingest.publish import publication_metadata_point_id
+
+    live = qdrant.aliases["mainframe_manuals"]
+    _bound_alias(qdrant, gen=gen)
+    qdrant.aliases["mainframe_manuals"] = live
+    record = qdrant.collections[gen + "__completions"]["points"][publication_metadata_point_id(gen + "__completions")]
+    record["payload"]["build_id"] = build_id
+    if served:
+        data_alias, control_alias = build_aliases("mainframe_manuals", build_id)
+        qdrant.aliases[data_alias] = gen
+        qdrant.aliases[control_alias] = gen + "__completions"
+
+
+def test_after_going_back_the_refusal_names_the_forward_re_point_to_the_kept_generation(tree, qdrant):
+    """Gone back to the earlier release's generation, with this release's published generation
+    kept: deploy still refuses before any change, but names the re-point forward (nothing
+    embedded), not the re-embed into a third generation."""
+    _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
+    _kept_generation(qdrant, "mainframe_manuals__genB", "6f1d2a54-0b6e-4c1e-9a43-1f2d3c4b5a69")
+    result = _run(tree, *_layout_env(qdrant))
+    assert result.returncode != 0
+    assert result.stderr.strip().splitlines()[-1] == (
+        "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other extraction "
+        "rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was "
+        "changed. This release's generation mainframe_manuals__genB served before and is kept: point the alias "
+        "forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm "
+        "mainframe_manuals --to mainframe_manuals__genB, then run sh scripts/tools/run-task.sh airgap:deploy "
+        "again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the whole corpus "
+        "into a third generation (docs/install_and_ops.md#upgrade-across-a-rules-change).")
+    tmp_path, _ = tree
+    assert (tmp_path / "dist" / "stored-rules-changed").read_text() == "mainframe_manuals__genA\n"
+    _first_mutation_free(tree)
+    assert _mutations(tree) == []
+    assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
+
+
+@pytest.mark.parametrize("kept", ["held", "two", "other_rules"])
+def test_without_exactly_one_served_generation_of_these_rules_the_refusal_names_the_re_embed(tree, qdrant, kept):
+    """A held build that never served, two candidates, or a kept generation of yet other rules:
+    no forward re-point is named; the refusal is the build-first one."""
+    _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
+    if kept == "other_rules":
+        _bound_alias(qdrant, rules="fedcba9876543210", gen="mainframe_manuals__genC")
+        qdrant.aliases["mainframe_manuals"] = "mainframe_manuals__genA"
+        record = qdrant.collections["mainframe_manuals__genC__completions"]["points"]
+        from mainframe_rag.ingest.build import build_aliases
+        from mainframe_rag.ingest.publish import publication_metadata_point_id
+
+        build_id = "0d6c7a1e-5b2f-4e3a-8c9d-7e6f5a4b3c2d"
+        record[publication_metadata_point_id("mainframe_manuals__genC__completions")]["payload"]["build_id"] = build_id
+        data_alias, control_alias = build_aliases("mainframe_manuals", build_id)
+        qdrant.aliases[data_alias] = "mainframe_manuals__genC"
+        qdrant.aliases[control_alias] = "mainframe_manuals__genC__completions"
+    else:
+        _kept_generation(qdrant, "mainframe_manuals__genB", "6f1d2a54-0b6e-4c1e-9a43-1f2d3c4b5a69",
+                         served=kept != "held")
+        if kept == "two":
+            _kept_generation(qdrant, "mainframe_manuals__genB2", "9a8b7c6d-5e4f-4a3b-9c2d-1e0f2a3b4c5d")
+    result = _run(tree, *_layout_env(qdrant))
+    assert result.returncode != 0
+    assert "INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=86400" in result.stderr
+    assert "point the alias forward" not in result.stderr
+    _first_mutation_free(tree)
+    assert _mutations(tree) == []
+
+
 def test_the_same_rules_pass_and_clear_an_earlier_refusal_record(tree, qdrant):
     tmp_path, _ = tree
     (tmp_path / "dist").mkdir(exist_ok=True)

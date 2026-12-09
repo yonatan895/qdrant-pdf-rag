@@ -8,8 +8,10 @@ for `check`; copy, retire and rollback refuse an empty key. `check` prints `LAYO
 (empty, ok, flat_legacy, rolled_back, unbound_alias; with --rules also rules_changed and no_contract;
 unreadable exits 3); stages: docs/install_and_ops.md "Upgrade from a legacy flat collection".
 `check --rules V` compares V, the deploying release's extraction-rules version, with the one the live
-generation's representation manifest records: rules_changed (also printed: `LIVE <physical> <rules>`)
-means that release's agent refuses the live generation, so the new generation is built first.
+generation's representation manifest records: rules_changed (also printed: `LIVE <physical> <rules>`,
+and `FORWARD <physical>` when exactly one other generation the re-point accepts records V: that
+release's own generation, kept after going back) means that release's agent refuses the live
+generation, so the new generation is built first, or the alias is pointed forward to the kept one.
 `rollback --to PHYSICAL` re-points the alias at a retained generation it published (going back across
 a rules change: docs/install_and_ops.md "What the re-embed means").
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
@@ -476,6 +478,57 @@ def build_alias_names(logical: str, build_id: str) -> tuple[str, str]:
     return data, data + COMPLETIONS_SUFFIX
 
 
+def repoint_refusal(store: Qdrant, logical: str, target: str, aliases: dict[str, str]) -> str | None:
+    """Why `target` is not a generation `logical` may be re-pointed to, or None when it is: its
+    publication record names both, it has its build identity and both build aliases (it served),
+    and a readable representation manifest. Read-only."""
+    control = target + COMPLETIONS_SUFFIX
+    record = store.retrieve(control, publication_point_id(control)) if store.exists(control) else None
+    payload = (record or {}).get("payload") or {}
+    if (payload.get("record_type") != PUBLICATION_PREFIX or payload.get("logical_alias") != logical
+            or payload.get("data_collection") != target):
+        return f"E_REPOINT_TARGET: {target} is not a generation published under {logical}; nothing changed"
+    build_id = payload.get("build_id")
+    try:
+        canonical = isinstance(build_id, str) and str(uuid.UUID(build_id)) == build_id
+    except ValueError:
+        canonical = False
+    if not canonical or not isinstance(build_id, str):
+        return f"E_REPOINT_TARGET: {target} has no build identity; nothing changed"
+    data_alias, control_alias = build_alias_names(logical, build_id)
+    if data_alias not in aliases and control_alias not in aliases:
+        return (
+            f"E_REPOINT_NOT_PUBLISHED: {target} was built but never switched to (a held or interrupted "
+            "build): going back takes a generation that served. Nothing changed. To switch to it, run the "
+            "ingest of the release that built it again without INGEST_HOLD_BEFORE_SWITCH (the short step: "
+            'docs/install_and_ops.md "Upgrade across a rules change")')
+    if aliases.get(data_alias) != target or aliases.get(control_alias) != control:
+        return f"E_REPOINT_TARGET: the build aliases of {target} name another collection; nothing changed"
+    if live_rules(store, control) is None:
+        return f"E_REPOINT_NO_CONTRACT: {target} has no readable representation manifest; nothing changed"
+    return None
+
+
+def forward_generation(store: Qdrant, logical: str, rules: str) -> str | None:
+    """The one kept generation, other than the live one, that the re-point accepts and whose
+    manifest records `rules`: after going back, the deploying release's own published generation.
+    None for none, several, or anything unreadable (the caller then names no re-point)."""
+    try:
+        aliases = store.aliases()
+        live = aliases.get(logical)
+        prefix = logical + "__build_"
+        found = set()
+        for name, target in sorted(aliases.items()):
+            if not name.startswith(prefix) or name.endswith(COMPLETIONS_SUFFIX) or target in (live, None):
+                continue
+            if (repoint_refusal(store, logical, target, aliases) is None
+                    and live_rules(store, target + COMPLETIONS_SUFFIX) == rules):
+                found.add(target)
+    except (Refusal, Unreadable):
+        return None
+    return found.pop() if len(found) == 1 else None
+
+
 def repoint(store: Qdrant, logical: str, target: str) -> None:
     """One atomic alias call: `logical` -> `target`, a retained generation this alias published
     (its publication record names both) with a readable manifest. The generation the alias leaves
@@ -488,30 +541,9 @@ def repoint(store: Qdrant, logical: str, target: str) -> None:
         raise Refusal(f"E_REPOINT_NO_ALIAS: {logical} is not an alias; nothing changed")
     if target in aliases:
         raise Refusal(f"E_REPOINT_TARGET: {target} is an alias, not a generation; nothing changed")
-    control = target + COMPLETIONS_SUFFIX
-    record = store.retrieve(control, publication_point_id(control)) if store.exists(control) else None
-    payload = (record or {}).get("payload") or {}
-    if (payload.get("record_type") != PUBLICATION_PREFIX or payload.get("logical_alias") != logical
-            or payload.get("data_collection") != target):
-        raise Refusal(f"E_REPOINT_TARGET: {target} is not a generation published under {logical}; nothing changed")
-    build_id = payload.get("build_id")
-    try:
-        canonical = isinstance(build_id, str) and str(uuid.UUID(build_id)) == build_id
-    except ValueError:
-        canonical = False
-    if not canonical or not isinstance(build_id, str):
-        raise Refusal(f"E_REPOINT_TARGET: {target} has no build identity; nothing changed")
-    data_alias, control_alias = build_alias_names(logical, build_id)
-    if data_alias not in aliases and control_alias not in aliases:
-        raise Refusal(
-            f"E_REPOINT_NOT_PUBLISHED: {target} was built but never switched to (a held or interrupted "
-            "build): going back takes a generation that served. Nothing changed. To switch to it, run the "
-            "ingest of the release that built it again without INGEST_HOLD_BEFORE_SWITCH (the short step: "
-            'docs/install_and_ops.md "Upgrade across a rules change")')
-    if aliases.get(data_alias) != target or aliases.get(control_alias) != control:
-        raise Refusal(f"E_REPOINT_TARGET: the build aliases of {target} name another collection; nothing changed")
-    if live_rules(store, control) is None:
-        raise Refusal(f"E_REPOINT_NO_CONTRACT: {target} has no readable representation manifest; nothing changed")
+    refusal = repoint_refusal(store, logical, target, aliases)
+    if refusal is not None:
+        raise Refusal(refusal)
     actions = [{"delete_alias": {"alias_name": logical}},
                {"create_alias": {"collection_name": target, "alias_name": logical}}]
     if store.call("POST", "/collections/aliases", {"actions": actions}) is not True:
@@ -581,6 +613,9 @@ def main(argv: list[str], stdin_key: str) -> int:
             if code == "rules_changed":
                 physical = store.aliases()[args.collection]
                 print(f"LIVE {physical} {live_rules(store, physical + COMPLETIONS_SUFFIX)}")
+                forward = forward_generation(store, args.collection, args.rules)
+                if forward is not None:
+                    print(f"FORWARD {forward}")
             print(f"LAYOUT {code}")
         elif args.command == "copy":
             copy_stage(store, args.collection)
