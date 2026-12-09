@@ -110,7 +110,7 @@ def test_merged_and_nested_tables_keep_every_cell(tmp_path: Path) -> None:
     body = table([[p(r("Step")), p(r("Action"))], [p(r("1")), inner + p(r("after"))]])
     body += f"<w:tbl><w:tblPr/><w:tr>{merged}</w:tr><w:tr><w:tc>{p(r('x'))}</w:tc><w:tc>{p(r('y'))}</w:tc></w:tr></w:tbl>"
     got = [x for x in lines_of(tmp_path, body) if x["kind"] == "tbl"]
-    assert got[0]["rows"] == [["Step", "Action"], ["1", "a ; b / c ; d\nafter"]]
+    assert got[0]["rows"] == [["Step", "Action"], ["1", "a\nb\nc\nd\nafter"]]
     assert got[0]["nested"] == 1
     assert (got[1]["rows"], got[1]["merged"]) == ([["wide"], ["x", "y"]], True)
 
@@ -1855,13 +1855,14 @@ def test_a_refusal_prints_a_file_name_with_its_control_characters_escaped(tmp_pa
 
 
 def test_lines_laid_out_in_columns_are_not_inferred_headings(tmp_path: Path) -> None:
-    """All capitals, bold or a larger size make no heading of a line laid out in columns (a run of
-    blanks or a tab inside it) or one that starts with a blank: a JCL card or a column listing."""
+    """All capitals make no heading of a line laid out in columns (a run of blanks or a tab inside it)
+    or one that starts with a blank: a JCL card or a column listing. (Bold or a larger size still
+    infer a heading there, for a person: see the generated heading cases.)"""
     from mainframe_rag.tools.docx_unify import structure
 
     body = (p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("RESTART THE READER")) + p(r("Tk body text here"))
             + "".join(p(r(_xml_text(c))) for c in _CARDS) + p(r("//STEP02\tEXEC PGM=IEFBR14"))
-            + p(r("  INDENTED CAPITALS LINE")) + p(r("TWO  BLANK CAPITALS", "<w:b/>")))
+            + p(r("  INDENTED CAPITALS LINE")) + p(r("TWO  BLANK CAPITALS")))
     doc = extracted(tmp_path, body)
     roles = structure.propose(doc, structure.load_settings(None))
     got = {x["text"]: roles[x["n"]][0] for x in doc["lines"]}
@@ -2271,3 +2272,132 @@ def test_every_header_block_value_from_the_document_comes_back_or_is_flagged(cas
         assert "header_block_value_changed" not in because
     if written != value:
         assert run["report"]["changed_blanks"]["header_value_edge_blanks_dropped"] == 3, case
+
+
+# ---- unstyled headings laid out with a tab, two blanks or a leading blank (generated)
+_HEAD_WORDS = (("Step 1", "Prepare"), ("פרק 2", "הכנה"), ("שלב א", "גיבוי"), ("Chapter 4", "Restore"),
+               ("BACKUP", "PROCEDURE"), ("3.1", "Backup"))
+_HEAD_SEPS = ("tab", "two_blanks", "leading_blank")
+_HEAD_EMPHASIS = {"bold_and_large": '<w:b/><w:sz w:val="32"/>', "large": '<w:sz w:val="32"/>', "bold": "<w:b/>"}
+
+
+def _head_runs(a: str, b: str, sep: str, rpr: str) -> str:
+    if sep == "tab":
+        return r(a, rpr) + f"<w:r><w:rPr>{rpr}</w:rPr><w:tab/></w:r>" + r(b, rpr)
+    return r(f"{a}  {b}", rpr) if sep == "two_blanks" else r(f" {a} {b}", rpr)
+
+
+@pytest.mark.parametrize("emphasis", sorted(_HEAD_EMPHASIS))
+def test_an_unstyled_heading_laid_out_with_blanks_or_a_tab_is_an_inferred_heading_for_a_person(
+        emphasis: str, tmp_path: Path) -> None:
+    """Bold or a larger size infer a heading from a line with no style, also when it is laid out with
+    a tab, two blanks or a leading blank (a Hebrew chapter line, a numbered step): the heading is
+    inferred and the document needs a person, never body text marked explicit."""
+    body = p(r("Tk Heads"), '<w:pStyle w:val="Title"/>')
+    heads = []
+    for a, b in _HEAD_WORDS:
+        for sep in _HEAD_SEPS:
+            heads.append((a, b, sep))
+            body += p(_head_runs(a, b, sep, _HEAD_EMPHASIS[emphasis]))
+            body += p(r("Tk ordinary body text of a normal size that explains the step in a full sentence."))
+    run = _render(tmp_path, body)
+    assert run["codes"] == [0, 0, 0, 0]
+    lines = [x for x in run["doc"]["lines"] if x["where"] == "body" and "Tk ordinary" not in x["text"]][1:]
+    assert len(lines) == len(heads)
+    for line, case in zip(lines, heads, strict=True):
+        role, _, explicit = run["roles"][line["n"]]
+        assert role in ("SECTION", "PROC") and not explicit, (case, run["roles"][line["n"]])
+        assert line["n"] in run["report"]["headings"]["inferred_at_lines"], case
+    assert "inferred_headings" in run["report"]["needs_person_because"]
+
+
+@pytest.mark.parametrize("sep", _HEAD_SEPS)
+def test_a_card_laid_out_in_columns_in_capitals_is_not_an_inferred_heading(sep: str, tmp_path: Path) -> None:
+    """All capitals alone make no heading of a line laid out in columns: a JCL card, a control card
+    or a command typed in capitals at body size and weight stays text."""
+    from mainframe_rag.tools.docx_unify import structure
+
+    cards = [("//STEP01", "EXEC PGM=IEBGENER"), ("GENERATE", "MAXFLDS=1"), ("F TKJOB,APPL=STATUS", "00010000"),
+             ("RESTART", "READER"), ("DISPLAY", "ACTIVE")]
+    body = p(r("Tk Cards"), '<w:pStyle w:val="Title"/>') + p(r("Tk body text of the procedure, long enough to set the size."))
+    body += "".join(p(_head_runs(a, b, sep, "")) for a, b in cards)
+    doc = extracted(tmp_path, body)
+    roles = structure.propose(doc, structure.load_settings(None))
+    got = [roles[x["n"]][0] for x in doc["lines"] if x["where"] == "body"][1:]
+    assert got == ["TEXT"] * (1 + len(cards)), got
+
+
+# ---- nested tables (generated): every inner-cell line is a line, or the join is counted
+def _nested(depth: int, lines: list[str], tag: str) -> str:
+    """A 2x2 table whose cells hold a paragraph, a paragraph with a line break and, above depth 1,
+    another such table; every line it writes is appended to `lines`."""
+    rows = []
+    for rr in range(2):
+        row = []
+        for cc in range(2):
+            a, b, c = (f"Tk{tag}d{depth}r{rr}c{cc}l{k}" for k in range(3))
+            lines += [a, b, c]
+            cell = p(r(a)) + p(r(b) + _BR + r(c))
+            if depth > 1:
+                cell += _nested(depth - 1, lines, f"{tag}{rr}{cc}")
+            row.append(cell)
+        rows.append(row)
+    return table(rows, borders=False)
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("role", ["T_LAYOUT", "T_BOX", "T_DATA", "T_STEPS"])
+def test_every_line_of_a_nested_table_cell_is_its_own_line_or_its_join_is_counted(
+        role: str, depth: int, tmp_path: Path) -> None:
+    """A table inside a table cell never glues one inner cell's last line to the next one's first:
+    unwrapped (layout, box) every inner line is a Markdown line and a stored line of its own; in a
+    row (data, steps) the lines are joined by one blank, each join counted and flagged."""
+    lines: list[str] = []
+    outer = p(r("Tk outer")) + _nested(depth, lines, "n")
+    doc = extracted(tmp_path, p(r("Tk Nested"), '<w:pStyle w:val="Title"/>') + table([[outer, p(r("Tk side"))]]))
+    roles = {x["n"]: (("TITLE" if x["n"] == 1 else role if x["kind"] == "tbl" else "TEXT"), "person", True)
+             for x in doc["lines"]}
+    markdown = unified.render(doc, roles, "SITE-TEST-01", {})
+    check = unified.word_check(markdown, "SITE-TEST-01.md", doc, roles)
+    assert check["result"] == "pass"
+    report = unified.report(doc, roles, "SITE-TEST-01", check, [])
+    written = ["Tk outer", *lines]
+    if role in ("T_LAYOUT", "T_BOX"):
+        md, stored = markdown.split("\n"), _stored_body(markdown)
+        for line in written:
+            assert line in md and line in stored, (role, depth, line)
+        assert "cell_lines_joined" not in report["changed_blanks"]
+    else:
+        assert ("| " + " ".join(written) + " | Tk side |") in markdown.split("\n")
+        assert report["changed_blanks"]["cell_lines_joined"] == len(written) - 1
+        assert "lines_joined" in report["needs_person_because"]
+
+
+# ---- an element between two characters other than blanks keeps them apart (punctuation, points, geresh)
+_LEFTS = {"comma": "TKA,", "hebrew point": "לְךָ", "geresh": "צ׳", "parenthesis": "(TKA)"}
+
+
+@pytest.mark.parametrize("site", ["symbol", "picture", "note reference", "page number", "placeholder"])
+def test_an_element_next_to_punctuation_or_a_hebrew_point_keeps_the_words_apart(site: str, tmp_path: Path) -> None:
+    rels = [("rIdImg1", REL + "image", "media/image1.png")]
+    element = {"symbol": '<w:r><w:sym w:font="Wingdings" w:char="F0E0"/></w:r>',
+               "picture": picture(1, "rIdImg1", "Tk panel"), "note reference": _note_ref(1),
+               "page number": "<w:r><w:pgNum/></w:r>",
+               "placeholder": ('<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent>' + r("Tk click")
+                               + "</w:sdtContent></w:sdt>")}[site]
+    body = "".join(p(r(left) + element + r("עוֹלָם" if name == "hebrew point" else "TKB")) for name, left in _LEFTS.items())
+    doc = extracted(tmp_path, body, rels=rels, media=1, footnotes=_notes_part([p(r("Tk note"))]))
+    got = [x["text"] for x in doc["lines"] if x["where"] == "body"]
+    assert got == [f"{left} {'עוֹלָם' if name == 'hebrew point' else 'TKB'}" for name, left in _LEFTS.items()], site
+
+
+def test_an_in_line_vml_text_box_keeps_the_words_apart_and_a_floating_one_leaves_the_word_whole(
+        tmp_path: Path) -> None:
+    def vml(style: str) -> str:
+        return (f'<w:r><w:pict><v:shape style="{style}"><v:textbox><w:txbxContent>' + p(r("Tk vbox"))
+                + "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>")
+
+    doc = extracted(tmp_path, p(r("Tkleft") + vml("width:90pt;height:20pt") + r("Tkright"))
+                    + p(r("Com") + vml("position:absolute;margin-left:0;width:90pt") + r("pare")))
+    got = [x["text"] for x in doc["lines"]]
+    assert "Tkleft Tkright" in got and "Compare" in got and got.count("Tk vbox") == 2, got
