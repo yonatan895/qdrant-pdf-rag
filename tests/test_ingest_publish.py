@@ -5593,6 +5593,9 @@ def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire
     second = _live_fields(fake, TEXT_DOC)
     assert len(second) == len(first)
     assert second == [_hdr_expected(marker, "superseded", "2026-12-08")] * len(second), "no point keeps the old values"
+    assert {(p.payload.get("header_english_title"), p.payload.get("header_english_summary"))
+            for p in fake.alias_target_points(ALIAS) if p.payload["doc_id"] == TEXT_DOC} == {
+        ("Weekly backup", "Back up the orders database.")}
     stored_lines = _stored_lines(fake, TEXT_DOC)
     assert f"Audience: operators   Owner: {marker}   Status: superseded" in stored_lines
     assert not [line for line in stored_lines if "Status: current" in line]

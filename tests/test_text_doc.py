@@ -1043,9 +1043,12 @@ def test_a_title_or_heading_the_cite_cannot_carry_is_cleaned_at_serving_as_for_a
 #   Document: <doc id>   Kind: <kind>   Area: <area>
 #   Audience: <who>   Owner: <named person or team>   Status: <status>
 #   Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+#   English title: <one line>
+#   English summary: <one line>
 #
 # The values stored are those of Kind, Area, Audience, Owner, Status, Reviewed, Review by and
-# Source (docs/ingest.md section 2, "Header block fields").
+# Source, all or none, and of each English line the block holds (docs/ingest.md section 2,
+# "Header block fields").
 
 HDR_STEM = "SITE-HDR-GIBUY-20261208"
 HDR_TITLE = "Weekly backup of the orders database"
@@ -1077,6 +1080,9 @@ HDR_BODY = [
     "",
     "Check that the return code is 0 and record the end time in the shift log.",
 ]
+HDR_ENGLISH = ("header_english_title", "header_english_summary")
+ENGLISH_VALUES = dict(zip(HDR_ENGLISH, (HDR_BODY[0].removeprefix("English title: "),
+                                        HDR_BODY[1].removeprefix("English summary: ")), strict=True))
 ZWSP = "\N{ZERO WIDTH SPACE}"
 BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
 
@@ -1113,13 +1119,14 @@ def _header_keys(payloads: list[dict]) -> set[str]:
     return {key for payload in payloads for key in payload if key.startswith("header_")}
 
 
-def test_a_header_block_in_the_tool_form_is_stored_on_every_chunk_as_eight_fields(tmp_path):
+def test_a_header_block_in_the_tool_form_is_stored_on_every_chunk_as_its_fields(tmp_path):
     path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text())
     payloads = _payloads(path)
     assert len(payloads) >= 3, "several chunks, each carries the fields"
     for payload in payloads:
         assert {k: payload[k] for k in HDR_FIELDS} == _expected_fields()
-        assert _header_keys([payload]) == set(HDR_FIELDS)
+        assert {k: payload[k] for k in HDR_ENGLISH} == ENGLISH_VALUES
+        assert _header_keys([payload]) == {*HDR_FIELDS, *HDR_ENGLISH}
     # The header lines stay stored as text, as written: no line disappears from a chunk.
     stored_lines = {line for payload in payloads for line in payload["text"].split("\n")}
     assert set(_field_lines()) <= stored_lines
@@ -1145,7 +1152,7 @@ def test_header_fields_never_move_a_chunk_key_a_stored_character_or_the_revision
 
     path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text())
     text = read_text_document(path)
-    assert dict(text.parsed.header_fields) == _expected_fields()
+    assert dict(text.parsed.header_fields) == {**_expected_fields(), **ENGLISH_VALUES}
     chunks = make_chunks(text.parsed, list(text.page_texts), None)
     assert [c.chunk_id for c in chunks] == BASE_CHUNK_IDS
     assert hashlib.sha256("\0".join(c.text for c in chunks).encode("utf-8")).hexdigest() == BASE_TEXTS_SHA256
@@ -1248,18 +1255,49 @@ def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_pa
 
 
 @pytest.mark.parametrize(
-    "tail",
+    ("tail", "english"),
     [
-        pytest.param(["", "## Preparation", "", "Body text."], id="no-english-or-carried-lines"),
-        pytest.param([], id="the-block-ends-the-file"),
+        pytest.param(["", "## Preparation", "", "Body text."], {}, id="no-english-or-carried-lines"),
+        pytest.param([], {}, id="the-block-ends-the-file"),
         pytest.param(["English summary: x", "Footer: page", "Property title: y", "Header: z", "", "Body."],
-                     id="optional-lines-in-the-tool-order"),
+                     {"header_english_summary": "x"}, id="optional-lines-in-the-tool-order"),
+        pytest.param(["English title: Backup", "", "Body."], {"header_english_title": "Backup"}, id="title-only"),
     ],
 )
-def test_the_lines_under_the_field_lines_are_optional(tmp_path, tail):
+def test_the_lines_under_the_field_lines_are_optional(tmp_path, tail, english):
     text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail]) + "\n"
     parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
-    assert dict(parsed.header_fields) == _expected_fields()
+    assert dict(parsed.header_fields) == {**_expected_fields(), **english}
+
+
+@pytest.mark.parametrize(
+    ("title", "summary", "english"),
+    [
+        pytest.param("Weekly backup (CICSPRD1)", "Stop the region: run WKBKUP01.", None, id="latin-with-colon"),
+        pytest.param("Backup גיבוי שבועי", "Run WKBKUP01   then check RC=0", None, id="mixed-and-three-blanks"),
+        pytest.param("#5 > | ```", "\\# ~~~ x", None, id="marks-as-written"),
+        pytest.param("t" * 512, "s" * 2048, None, id="at-the-bounds"),
+        pytest.param("t" * 513, "s", {"header_english_summary": "s"}, id="title-over-its-bound"),
+        pytest.param("t", "s" * 2049, {"header_english_title": "t"}, id="summary-over-its-bound"),
+        pytest.param("  ", "s", {"header_english_summary": "s"}, id="blank-title"),
+        pytest.param("  t  ", "  s  ", {"header_english_title": "t", "header_english_summary": "s"}, id="trimmed"),
+    ],
+)
+def test_each_english_line_is_stored_alone_and_never_costs_the_other_fields(tmp_path, title, summary, english):
+    """An English line over its bound or without a value stores no key of its own; the eight
+    fields and the other English line are still stored, and the document is never refused."""
+    text = "\n".join([f"# {HDR_TITLE}", *_LINES, f"English title: {title}", f"English summary: {summary}",
+                      "", "## Steps", "", "Body text."]) + "\n"
+    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
+    expected = {**_expected_fields(),
+                **(english if english is not None else {"header_english_title": title,
+                                                         "header_english_summary": summary})}
+    assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
+
+
+def test_the_english_lines_are_stored_only_with_the_eight_fields(tmp_path):
+    text = _unified_text([f"# {HDR_TITLE}", _LINES[0], _LINES[1]])
+    assert "English title: " in text and not _header_keys(_payloads(_write(tmp_path, f"{HDR_STEM}.md", text)))
 
 
 def test_a_character_removed_before_structure_does_not_hide_the_block(tmp_path):
@@ -1289,12 +1327,26 @@ def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys)
     _worker_settings(monkeypatch)
     root = tmp_path / "corpus"
     root.mkdir()
-    path = _write(root, f"{HDR_STEM}.md", _unified_text(owner=marker, area=marker + "-AREA"))
+    text = _unified_text(owner=marker, area=marker + "-AREA").replace(
+        HDR_BODY[1], f"English summary: {marker} summary")
+    path = _write(root, f"{HDR_STEM}.md", text)
     stored = _stored_points(path, root)
     assert stored and all(p["header_owner"] == marker for _, p in stored)
+    assert all(p["header_english_summary"] == f"{marker} summary" for _, p in stored)
     receipt = text_check.check_stored(path.read_bytes(), path, stored)
     assert receipt["result"] == "pass" and marker not in json.dumps(receipt, ensure_ascii=False)
-    assert text_check.main(["plan", str(path)]) == 0
+    # The plan line says, per file, whether the block was recognised and how many fields
+    # would be stored: a closed word and a count, never a value.
+    out_of_form = _write(root, "SITE-HDR-NEAR-1.md", text.replace("   Kind: ", "  Kind: "))
+    plain = _write(root, "SITE-HDR-PLAIN-1.txt", text)
+    without = _write(root, "SITE-HDR-NONE-1.md", "# T\n\n## S\n\nbody\n")
+    assert text_check.main(["plan", str(path), str(out_of_form), str(plain), str(without)]) == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out)["result"] == "ok"
+    receipts = {r["doc_id"]: r for r in map(json.loads, captured.out.splitlines())}
+    assert {d: (r["result"], r["header_block"], r["header_fields"]) for d, r in receipts.items()} == {
+        HDR_STEM: ("ok", "recognised", 10),
+        "SITE-HDR-NEAR-1": ("ok", "not_recognised", 0),
+        "SITE-HDR-PLAIN-1": ("ok", "plain_text", 0),
+        "SITE-HDR-NONE-1": ("ok", "not_recognised", 0),
+    }
     assert marker not in captured.out + captured.err

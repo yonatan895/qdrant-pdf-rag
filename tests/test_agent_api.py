@@ -4566,6 +4566,7 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
         "header_kind": "procedure", "header_area": marker, "header_audience": marker, "header_owner": marker,
         "header_status": "current", "header_reviewed": "2026-11-30", "header_review_by": "2027-05-30",
         "header_source": f"{marker}.docx, sha256 {'a' * 64}, migrated 2026-12-08",
+        "header_english_title": marker, "header_english_summary": f"{marker} summary",
     }
     assert not {k for k in (*query_mod.RETRIEVE_PAYLOAD_FIELDS, *IDENTITY_FIELDS) if k.startswith("header_")}
     caplog.set_level(logging.DEBUG)
