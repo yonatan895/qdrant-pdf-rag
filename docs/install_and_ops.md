@@ -1715,6 +1715,56 @@ no longer match, so remove that build's `publish-<alias>.json` as
 [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
 run again.
 
+<a id="site-book-check"></a>
+**The site book check (read-only, before ingest).** Over a folder of unified
+documents it says which are owned, versioned and current, and whether one
+procedure is present twice. It reads the files with ingest's own reader and
+needs no service; it is never an ingest gate:
+
+```bash
+python3 -m mainframe_rag.tools.book_check /work/corpus/site/procedures \
+  --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
+```
+
+It prints one receipt of counts, never a title, name or value:
+`documents`; `form` (`in_form`, `near_form`, `not_recognised`,
+`plain_text`, `not_utf8`, as `text_check plan` reads the header block)
+and `not_in_form`; `status` (`current`, `superseded`, `unknown`, `not
+stated`, `other`); `owned` and `versioned`; `owner_from` and
+`version_from`: `property` (the Word tool's report beside the document,
+`DOC-ID.report.json`, says the value came from a document property),
+`header` (the header states it, with no such report) or `missing`;
+`in_property_line_only` (the header says `not stated` but a carried
+`Property` line named in the tool's `header_properties` holds a value:
+render again); `same_procedure_groups`, `documents_in_groups`,
+`superseded_by_version`, `same_version`, `groups_not_ordered` and
+`stated_current_but_superseded`. The listing (JSON lines, one per document:
+path, doc id, title, owner, version, status, Source file, where each value
+came from, its group and its `currency`) holds names and values: it stays on
+the operator's machine and must be written outside the folder checked.
+
+Two documents are taken for one procedure when their titles are equal or their
+Source file names are equal (each in any case, blanks collapsed), followed
+through. This merges two procedures that share a generic title or a Word file
+name (the listing shows the group) and misses one renamed and retitled between
+versions. When two or more documents of one procedure are present, the one with
+the highest version is `highest_version` and the others `superseded` (with
+`superseded_by`); two holding the highest are `same_version`. A version is
+ordered only when it reads as numbers joined by dots (an optional leading
+`v`; `1.10` is after `1.9`, `2` equals `2.0`); any other version, or
+none, leaves the group `not_compared`. Either way it is a finding to fix
+before ingest: keep one document per procedure. Exit 0 when every document is
+in the form and no procedure is present twice, 1 on any finding, 2 on a
+refusal.
+
+**The site book by hand.** When the site keeps its unified documents in a
+repository: pull it into its corpus folder (or copy a clean export there),
+run the book check on that folder and fix its findings, then run the
+ordinary ingest (3. below). A new version written under the same document id
+replaces the old file, and the next ingest stores the new revision; a new
+version under a new document id leaves the old one in the corpus until it
+is removed and retired (4. below).
+
 **After ingest: is the document's text what is stored?** A read-only check,
 run in the agent pod (it has the serving Qdrant address and the read-only
 key). The file travels over the `oc exec` stream only and no copy is left in

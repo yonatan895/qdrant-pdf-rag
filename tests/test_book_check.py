@@ -1,0 +1,97 @@
+"""The site book check, one outcome at a time: the receipt and the listing, the same procedure
+present twice, the version order, and its refusals. Every document is written by the test; no
+site text."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mainframe_rag.tools.book_check import main as book_check
+from mainframe_rag.tools.book_check import version_key
+
+SHA = "a" * 64
+
+
+def unified(folder: Path, doc_id: str, title: str, *, owner: str = "not stated", status: str = "not stated",
+            source: str = "in.docx", extra: tuple[str, ...] = ()) -> Path:
+    """A document in the unified form, as the Word tool writes it."""
+    path = folder / f"{doc_id}.md"
+    path.write_text("\n".join([
+        f"# {title}",
+        f"Document: {doc_id}   Kind: procedure   Area: not stated",
+        f"Audience: not stated   Owner: {owner}   Status: {status}",
+        f"Reviewed: not stated   Review by: not stated   Source: {source}, sha256 {SHA}, migrated not stated",
+        "English title: not stated",
+        "English summary: not stated",
+        *extra,
+        "",
+        "Tk body line.",
+        "",
+    ]), encoding="utf-8")
+    return path
+
+
+def run(folder: Path, listing: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, dict, list[dict]]:
+    code = book_check([str(folder), "--listing", str(listing)])
+    out = capsys.readouterr().out
+    rows = [json.loads(line) for line in listing.read_text(encoding="utf-8").splitlines()] if listing.exists() else []
+    return code, json.loads(out) if out else {}, rows
+
+
+def test_the_receipt_counts_owners_by_source_and_the_listing_holds_the_values(tmp_path: Path, capsys) -> None:
+    """Owner from a document property (the Word tool's report says so), from the header table, or
+    missing; a missing owner that a carried property line holds is counted to render again; a file
+    out of the form is counted. The receipt holds no title, name or value."""
+    book = tmp_path / "book"
+    book.mkdir()
+    unified(book, "SITE-PROC-A", "נוהל גיבוי", owner="צוות אחסון", status="current", source="a.docx")
+    (book / "SITE-PROC-A.report.json").write_text(json.dumps({"header_from": {"owner": {"from": "property"}}}),
+                                                  encoding="utf-8")
+    unified(book, "SITE-PROC-B", "Tk restart", owner="Tk operations", status="unknown", source="b.docx")
+    unified(book, "SITE-PROC-C", "Tk shutdown", source="c.docx", extra=("Property owner: Tk shift",))
+    (book / "SITE-NOTE-D.txt").write_text("Tk plain note\n", encoding="utf-8")
+    code, got, rows = run(book, tmp_path / "listing.jsonl", capsys)
+    assert code == 1
+    assert (got["documents"], got["not_in_form"], got["owned"]) == (4, 1, 2)
+    assert got["owner_from"] == {"header": 1, "missing": 1, "property": 1}
+    assert got["in_property_line_only"]["owner"] == 1
+    assert got["status"] == {"current": 1, "superseded": 0, "unknown": 1, "not stated": 1, "other": 0}
+    assert got["same_procedure_groups"] == 0
+    printed = json.dumps(got, ensure_ascii=False)
+    assert not any(text in printed for text in ("גיבוי", "אחסון", "Tk operations", "Tk restart", "Tk shift"))
+    by_id = {row["doc_id"]: row for row in rows}
+    assert (by_id["SITE-PROC-A"]["owner"], by_id["SITE-PROC-A"]["owner_from"]) == ("צוות אחסון", "property")
+    assert (by_id["SITE-PROC-B"]["owner_from"], by_id["SITE-NOTE-D"]["form"]) == ("header", "plain_text")
+
+
+def test_one_procedure_present_twice_is_found_by_title_or_by_source_file(tmp_path: Path, capsys) -> None:
+    """Equal titles (any case) group two documents; an equal Source file name groups a third with a
+    new title; with a version missing the group is not ordered, never guessed."""
+    book = tmp_path / "book"
+    book.mkdir()
+    unified(book, "SITE-PROC-A1", "Tk backup", source="backup.docx")
+    unified(book, "SITE-PROC-A2", "TK  BACKUP", source="backup-new.docx")
+    unified(book, "SITE-PROC-A3", "Tk backup, renamed", source="Backup-New.docx")
+    unified(book, "SITE-PROC-Z", "Tk other", source="other.docx")
+    code, got, rows = run(book, tmp_path / "listing.jsonl", capsys)
+    assert code == 1
+    assert (got["same_procedure_groups"], got["documents_in_groups"], got["groups_not_ordered"]) == (1, 3, 1)
+    by_id = {row["doc_id"]: row for row in rows}
+    assert by_id["SITE-PROC-A1"]["same_procedure_as"] == ["SITE-PROC-A2", "SITE-PROC-A3"]
+    assert {by_id[d]["currency"] for d in ("SITE-PROC-A1", "SITE-PROC-A2", "SITE-PROC-A3")} == {"not_compared"}
+    assert "group" not in by_id["SITE-PROC-Z"]
+
+
+def test_versions_order_as_dotted_numbers_and_nothing_else_is_ordered() -> None:
+    assert version_key("1.10") > version_key("1.9")
+    assert version_key("v2") == version_key("2.0") == (2,)
+    assert [version_key(v) for v in ("2a", "draft", "", None, "1..2")] == [None] * 5
+
+
+def test_a_listing_inside_the_checked_folder_is_refused(tmp_path: Path, capsys) -> None:
+    unified(tmp_path, "SITE-PROC-A", "Tk a")
+    assert book_check([str(tmp_path), "--listing", str(tmp_path / "listing.jsonl")]) == 2
+    assert "outside the folder" in capsys.readouterr().err

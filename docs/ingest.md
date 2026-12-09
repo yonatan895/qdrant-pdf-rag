@@ -325,7 +325,10 @@ viewer hides it (`\# x` typed by hand is stored as `# x`, `\\server\share`
 as `\server\share`).
 
 Header block fields (`text_doc.header_fields`). The Word migration tool
-writes a header block under the title line. Its form, restated from the
+writes a header block under the title line (it can fill a field from the Word
+document's properties; the read-only [site book check](install_and_ops.md#site-book-check)
+reads a folder of such documents before ingest; ingest reads neither and
+gates on neither). Its form, restated from the
 tool's documented unified form (the tool is never imported):
 
 ```text
