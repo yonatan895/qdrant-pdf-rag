@@ -892,6 +892,92 @@ def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switc
     assert sorted(fake.collections) == names
 
 
+def _counting_builds(monkeypatch) -> list[str]:
+    from mainframe_rag.ingest import run_ingest
+
+    builds: list[str] = []
+    real_inner = run_ingest._run_impl
+
+    def counting_inner(*args, **kwargs):
+        if kwargs.get("staging") is not None:
+            builds.append(kwargs["staging"].staging)
+        return real_inner(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_run_impl", counting_inner)
+    return builds
+
+
+def _upserted(progress: Path) -> list[str]:
+    import json
+
+    return [json.loads(line)["doc_id"] for line in progress.read_text().splitlines()
+            if line.strip() and json.loads(line).get("status") == "upserted"]
+
+
+@pytest.mark.parametrize("killed", [None, "before_the_record", "before_the_sidecar_cleanup"])
+def test_a_forced_rerun_after_its_build_published_builds_nothing_until_an_ordinary_run(
+        tmp_path, monkeypatch, killed):
+    """INGEST_REINGEST left set after the re-embed published (the same command rerun after a
+    kill between the switch and the deploy, at either window after the switch): the rerun
+    re-certifies what serves and builds, embeds and allocates nothing, however often it runs.
+    The first ordinary run ends that; a --reingest after it is a deliberate re-embed again."""
+    from mainframe_rag.ingest import publish as publish_mod
+    from mainframe_rag.ingest import run_ingest
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    builds = _counting_builds(monkeypatch)
+    if killed is not None:
+        target = "write_forced_record" if killed == "before_the_record" else "clear_publish_state"
+        real = getattr(run_ingest, target, None)
+
+        def killed_once(*args, **kwargs):
+            monkeypatch.setattr(run_ingest, target, real)
+            raise RuntimeError("injected kill after the switch")
+
+        monkeypatch.setattr(run_ingest, target, killed_once, raising=False)
+        with pytest.raises(RuntimeError, match="injected kill"):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    else:
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    forced = fake.aliases[ALIAS]
+    assert builds == [forced]
+    names = sorted(fake.collections)
+    points = [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[forced]]
+    embedded = len(_upserted(progress))
+    for _ in range(2):
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+        assert builds == [forced], "a rerun re-embedded what this re-embed already published"
+        assert fake.aliases[ALIAS] == forced and sorted(fake.collections) == names
+        assert [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[forced]] == points
+        assert len(_upserted(progress)) == embedded
+    assert not publish_mod.publish_state_path(progress, ALIAS).exists()
+    # The next ordinary run: nothing built.
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert builds == [forced] and fake.aliases[ALIAS] == forced
+    # After it, --reingest is a deliberate re-embed again.
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert len(builds) == 2 and fake.aliases[ALIAS] != forced
+
+
+def test_a_forced_rerun_with_a_changed_corpus_after_its_build_published_refuses(tmp_path, monkeypatch):
+    """INGEST_REINGEST still set and a document added after the re-embed published: refused
+    before any write; the ordinary run then embeds the added document only."""
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    forced = fake.aliases[ALIAS]
+    names = sorted(fake.collections)
+    embedded = _upserted(progress)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with pytest.raises(RuntimeError, match=(
+            f"INGEST_REINGEST .--reingest. is still set, and the re-embed it asked for is published "
+            f"as {forced!r}")):
+        _run_main(monkeypatch, corpus, progress, "--reingest")
+    assert fake.aliases[ALIAS] == forced and sorted(fake.collections) == names
+    assert _upserted(progress) == embedded
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _upserted(progress)[len(embedded):] == [DOC_B]
+
+
 def test_a_held_build_refuses_a_changed_corpus_with_nothing_published(tmp_path, monkeypatch):
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]

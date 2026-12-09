@@ -504,7 +504,9 @@ What an operator does:
   and stops before the switch with nothing deployed, the earlier release still
   answering; later, at the console, the same pipeline without the key embeds
   nothing, verifies the build again, switches and deploys. Change nothing
-  under the corpus between the two runs: a changed corpus is refused.
+  under the corpus between the two runs: a changed corpus is refused. A rerun
+  after the switch (a run killed before the deploy) deploys and embeds
+  nothing; going back refuses a generation that never served.
   `airgap:deploy` alone refuses (`E_RULES_CHANGED`) before any change.
   Answers stop from the alias switch until this release's agent is Ready
   (minutes). Remove `INGEST_REINGEST` afterwards. Both generations stay in

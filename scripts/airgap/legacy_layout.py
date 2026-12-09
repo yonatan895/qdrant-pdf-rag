@@ -469,6 +469,13 @@ def _report(store: Qdrant, logical: str, out) -> None:
     out(f"RUNBOOK {RUNBOOK}")
 
 
+def build_alias_names(logical: str, build_id: str) -> tuple[str, str]:
+    """The two immutable aliases a publication creates at its switch (mirrors the package's
+    build.build_aliases; pinned by tests). A held or interrupted build has neither."""
+    data = f"{logical}__build_{uuid.UUID(build_id)}"
+    return data, data + COMPLETIONS_SUFFIX
+
+
 def repoint(store: Qdrant, logical: str, target: str) -> None:
     """One atomic alias call: `logical` -> `target`, a retained generation this alias published
     (its publication record names both) with a readable manifest. The generation the alias leaves
@@ -487,6 +494,22 @@ def repoint(store: Qdrant, logical: str, target: str) -> None:
     if (payload.get("record_type") != PUBLICATION_PREFIX or payload.get("logical_alias") != logical
             or payload.get("data_collection") != target):
         raise Refusal(f"E_REPOINT_TARGET: {target} is not a generation published under {logical}; nothing changed")
+    build_id = payload.get("build_id")
+    try:
+        canonical = isinstance(build_id, str) and str(uuid.UUID(build_id)) == build_id
+    except ValueError:
+        canonical = False
+    if not canonical or not isinstance(build_id, str):
+        raise Refusal(f"E_REPOINT_TARGET: {target} has no build identity; nothing changed")
+    data_alias, control_alias = build_alias_names(logical, build_id)
+    if data_alias not in aliases and control_alias not in aliases:
+        raise Refusal(
+            f"E_REPOINT_NOT_PUBLISHED: {target} was built but never switched to (a held or interrupted "
+            "build): going back takes a generation that served. Nothing changed. To switch to it, run the "
+            "ingest of the release that built it again without INGEST_HOLD_BEFORE_SWITCH (the short step: "
+            'docs/install_and_ops.md "Upgrade across a rules change")')
+    if aliases.get(data_alias) != target or aliases.get(control_alias) != control:
+        raise Refusal(f"E_REPOINT_TARGET: the build aliases of {target} name another collection; nothing changed")
     if live_rules(store, control) is None:
         raise Refusal(f"E_REPOINT_NO_CONTRACT: {target} has no readable representation manifest; nothing changed")
     actions = [{"delete_alias": {"alias_name": logical}},

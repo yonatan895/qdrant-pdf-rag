@@ -3132,13 +3132,17 @@ def _search(url: str, query: str = UPGRADE_QUERY) -> httpx2.Response:
     return httpx2.post(f"{url}/v1/search", json={"query": query}, timeout=30)
 
 
-def _layout(qdrant_url: str, *args: str) -> list[str]:
+def _layout_run(qdrant_url: str, *args: str) -> subprocess.CompletedProcess:
     """scripts/airgap/legacy_layout.py, the deploy preflight and the going-back step, as run."""
-    out = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-I", str(REPO_ROOT / "scripts" / "airgap" / "legacy_layout.py"), *args,
          "--collection", UPGRADE_ALIAS],
         input="sim-writer-key\n", env={"QDRANT_URL": qdrant_url, "PATH": os.environ.get("PATH", "")},
         capture_output=True, text=True, check=False)
+
+
+def _layout(qdrant_url: str, *args: str) -> list[str]:
+    out = _layout_run(qdrant_url, *args)
     assert out.returncode == 0, out.stdout + out.stderr
     return out.stdout.splitlines()
 
@@ -3368,6 +3372,11 @@ def test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back(
         assert any(json.loads(c_control[pid][0]).get("record_type") == "publication-metadata" for pid in c_control), (
             "the held build is sealed")
         names = _collections(qdrant_url)
+        # The going-back step refuses the held build: it never served, and the short step's final
+        # check and A's safety snapshot have not happened.
+        refused = _layout_run(qdrant_url, "rollback", "--to", candidate)
+        assert refused.returncode != 0 and "E_REPOINT_NOT_PUBLISHED" in refused.stderr, refused.stdout + refused.stderr
+        a_unchanged()
 
         # 2. A second held run embeds nothing and changes nothing.
         rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-held-2.log", env=hold)
@@ -3407,6 +3416,18 @@ def test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back(
         print(f"\n[upgrade, two steps] held build {held_s:.1f}s ({len(polls)} polls, all answered); "
               f"short step {short_s:.1f}s, no document embedded")
 
+        # 5b. Killed between the switch and the deploy, the same command again (INGEST_REINGEST is
+        # still set): it finishes, embedding, building and allocating nothing, however often.
+        switched_names = _collections(qdrant_url)
+        for attempt in range(2):
+            rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest",
+                                      log=logs / f"b-rerun-after-switch-{attempt}.log")
+            assert rc == 0, (logs / f"b-rerun-after-switch-{attempt}.log").read_text()[-2000:]
+            assert not any(r.get("status") == "upserted" for r in records), records
+            assert _alias_target(qdrant_url) == candidate
+            assert _collections(qdrant_url) == switched_names
+            assert not _changed(c_data, _stored(qdrant_url, candidate))
+
         # 6. B's deploy fails (no agent of B starts): A's pods, still running, give the fixed 503.
         deadline = time.monotonic() + 20
         while (answer := _search(url_a)).status_code == 200 and time.monotonic() < deadline:
@@ -3422,6 +3443,30 @@ def test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back(
         assert [hit["doc_id"] for hit in answer.json()["hits"]] == first_docs
         a_unchanged()
         assert not _changed(c_data, _stored(qdrant_url, candidate))
+
+        # 7. Retrying the upgrade after going back: re-point forward to the kept new generation
+        # (nothing embedded), and B's agent (its deploy) serves it.
+        assert _layout(qdrant_url, "rollback", "--to", candidate)[-1] == (
+            f"STATE re-pointed: alias {UPGRADE_ALIAS} -> {candidate} (was {gen_a}, kept)")
+        url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent-retry.log")
+        agents.append(proc)
+        assert url_b is not None, (logs / "b-agent-retry.log").read_text()[-2000:]
+        assert UPGRADE_TEXT_ID in {hit["doc_id"] for hit in _search(url_b, UPGRADE_TEXT_QUERY).json()["hits"]}
+
+        # 8. The next ordinary operation after the finished upgrade: one added document is the
+        # only one embedded, and B answers from it.
+        (corpus / "late-notes.md").write_text("# Late note\n\nThe QWVLATE window follows ZQXRUN.\n")
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-add-one.log")
+        assert rc == 0, (logs / "b-add-one.log").read_text()[-2000:]
+        assert [r["doc_id"] for r in records if r.get("status") == "upserted"] == ["late-notes"], records
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if "late-notes" in {hit["doc_id"] for hit in _search(url_b, "QWVLATE window").json()["hits"]}:
+                break
+            time.sleep(0.3)
+        else:
+            raise AssertionError("B did not answer from the added document")
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
     finally:
         for proc in agents:
             _stop(proc)

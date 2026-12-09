@@ -1585,6 +1585,14 @@ thread pool.
   builds nothing, verifies the seal and every document's completion again, snapshots live and
   switches. Other inputs (a changed corpus) refuse as for any recorded build. The two-step
   re-embed of [install_and_ops](install_and_ops.md#upgrade-across-a-rules-change) is built on it.
+- **`--reingest` asks once:** when a forced build publishes, a record beside the sidecar on
+  `ingest-work` (`publish-<alias>.forced-published.json`, written before the sidecar is removed)
+  names the generation, fingerprints and build. A later `--reingest` run that finds that
+  generation serving with the same representation re-certifies it read-only
+  (`reingest_already_published`) and builds nothing; with a changed corpus it refuses
+  before any write. The first successful ordinary run removes the record, so a deliberate
+  re-embed is an ordinary run, then `--reingest`. Only this release's ingest reads the
+  record: an earlier release and the generations registry never do.
 - **Rollback / disposal (operator actions, never automatic):** superseded
   data/control pairs and immutable build aliases remain retained; safety
   snapshots remain until an operator deletes them with the guarded

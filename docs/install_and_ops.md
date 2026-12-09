@@ -1937,8 +1937,14 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   untouched. Put the same files back and run the short step, or start a new
   build: removing the state file on `ingest-work` abandons the held build, whose
   sealed generation then stays in Qdrant as a retained generation until it is
-  disposed of ([retained generations](deploy.md#generations-job)). A's own
-  ingest refuses while a build is held.
+  disposed of ([retained generations](deploy.md#generations-job)).
+- **A during the hold:** query A and restart A's agent as usual. Do not add,
+  retire or re-embed documents with A: its ingest refuses (`publish state
+  records staging … for different inputs`), because B's build writes its
+  publish-state file on `ingest-work` before its first embed. A's message
+  suggests removing that file: do not. Removing it throws away the held build
+  (the short step then re-embeds everything into another generation) and A's
+  ingest still refuses, now on B's inventory records.
 - **The short step** embeds nothing and parses nothing. It reads every corpus
   file once (to prove the corpus is the one built), checks the sealed
   generation's content seal and every document's completion again (a full read
@@ -1973,38 +1979,66 @@ Both forms:
   `E_REEMBED_NOT_DEPLOYED` and skips the deploy, the alias has not moved and A
   keeps answering. Rerun the pipeline after fixing the cause; the same corpus
   and settings resume the build.
-- **A failed deploy after the switch** (`E_DEPLOY_AFTER_SWITCH`): no agent
-  answers until `airgap:deploy` succeeds (not the pipeline: with
-  `INGEST_REINGEST=true` it would re-embed again), or go back. Nothing goes
+- **A failed or killed run after the switch** (`E_DEPLOY_AFTER_SWITCH`, or a
+  session lost between the switch and the deploy): no agent answers until B's
+  deploy succeeds. Run the same pipeline again, with the same `airgap.env`: the
+  deploy passes the rules check now and runs, and the ingest after it finds
+  this re-embed published and only re-checks it (`reingest_already_published`
+  in the Job log), embedding and building nothing. Or go back. Nothing goes
   back by itself.
 - **Afterwards:** remove `INGEST_REINGEST` from `airgap.env` (the pipeline
-  prints the reminder); left on, every later ingest re-embeds the whole
-  corpus. Then `sh scripts/airgap/prove.sh`.
+  prints the reminder), then `sh scripts/airgap/prove.sh`. The next ordinary
+  ingest ends this re-embed (it clears the record of it on `ingest-work`) and
+  embeds only added and changed documents. While `INGEST_REINGEST` stays set
+  after the re-embed published, an ingest of the same corpus re-checks and
+  embeds nothing, and one with a changed corpus refuses (`INGEST_REINGEST
+  (--reingest) is still set, and the re-embed it asked for is published …`),
+  before any write. To re-embed everything again on purpose later, run one
+  ordinary ingest first, then the one with `INGEST_REINGEST=true`.
 - **Two generations are kept.** A's generation stays in Qdrant with its own
   contract, protected by the keep rule as the newest superseded build
   (`generations.sh list` marks it `KEEP_N`): the claims hold two full copies
   until it is disposed of ([retained generations](deploy.md#generations-job)).
+- **Safety snapshots:** each run that reaches the switch takes one snapshot of
+  A's data collection (A's full size) before switching, so every attempt
+  interrupted between the snapshot and the switch leaves one more.
+  `sh scripts/airgap/generations.sh list` shows them under A's build with
+  their sizes on every peer. `generations.sh dispose-snapshots --build-id <A's
+  build id>` removes all data snapshots of A, never all but the newest, and it
+  refuses while A is the newest superseded build (`KEEP_N`, also with
+  `--allow-below-keep`): they stay until A is no longer kept, so size the
+  snapshot volume for them.
 - **Going back** (the pipeline prints this line with A's generation): with no
   ingest Job running, from B's workspace,
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
-  (one atomic alias call, only to a generation published under the alias with
-  a readable manifest; through the agent pod, or with `--qdrant-url` and a
-  port-forward), then `airgap:deploy` from A's workspace. In that order: A's
+  (one atomic alias call, only to a generation that served under the alias:
+  published, with its build aliases and a readable manifest; through the agent
+  pod, or with `--qdrant-url` and a port-forward), then `airgap:deploy` from
+  A's workspace. A held or interrupted build that never switched is refused
+  (`E_REPOINT_NOT_PUBLISHED`, nothing changed): switch to it with the short
+  step instead. In that order: A's
   agent refuses B's generation, so deploying A first stalls its rollout. A's
   pods still running after a failed deploy answer again within seconds of
   the re-point; B's pods answer the fixed 503 from the re-point until A's
   deploy replaces them; B's generation is kept. After going back, A's
   ordinary ingest refuses (`fails verification … operator intervention
   required`) and changes nothing, because the inventory on `ingest-work`
-  holds B's records: add documents again after re-upgrading
-  (`--to <B's generation>`, then B's `airgap:deploy`; B's next ordinary ingest
-  embeds nothing).
+  holds B's records: add documents again after re-upgrading.
+- **Retrying the upgrade after going back:** B's generation is kept, so point
+  the alias forward again, with nothing embedded:
+  `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <B's generation>`,
+  then `airgap:deploy` from B's workspace; B's next ordinary ingest embeds only
+  added and changed documents. Do not rerun the pipeline for this: with
+  `INGEST_REINGEST=true` and A live it re-embeds the whole corpus into a third
+  generation.
 - **Rehearsed** by `tests/test_integration_sim.py` (`sim` job), the previous
   release's code and this checkout against one store, every step above but
   the cluster scripts: `test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back`
   (one command) and
   `test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back`
-  (two steps). The scripts' order and refusals are pinned in
+  (two steps, with a rerun after the switch, the refused re-point to the held
+  build, going back, the forward retry and one added document). The publication
+  side is pinned in `tests/test_ingest_publish.py`; the scripts' order and refusals in
   `tests/test_airgap_pipeline_sh.py` and `tests/test_airgap_deploy_sh.py`.
 
 <a id="upgrade-without-reingest"></a>

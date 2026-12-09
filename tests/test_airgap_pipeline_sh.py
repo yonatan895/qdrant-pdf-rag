@@ -212,7 +212,7 @@ def test_a_failed_deploy_after_the_switch_names_the_rerun_and_the_way_back(pipe_
     assert r.returncode != 0
     assert stages == ["validate", "load", "deploy-refused", "ingest", "deploy"]
     assert "E_DEPLOY_AFTER_SWITCH" in r.stderr
-    assert "not the pipeline" in r.stderr
+    assert "airgap:pipeline again with the same airgap.env" in r.stderr
     assert "--to mainframe_manuals__genA" in r.stderr
 
 

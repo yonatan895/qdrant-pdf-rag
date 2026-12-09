@@ -97,7 +97,7 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
     echo ""
     echo ">>> STAGE 3/5: STACK DEPLOYMENT (after the switch to the new generation)"
     sh scripts/airgap/deploy.sh ||
-        die "E_DEPLOY_AFTER_SWITCH: the new generation is live but this release's deploy did not complete, so no agent answers until it does. Fix the cause named above and run sh scripts/tools/run-task.sh airgap:deploy (not the pipeline: with INGEST_REINGEST=true it would re-embed again), or go back: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $LIVE_BEFORE, then airgap:deploy from the earlier release's workspace ($REEMBED_RUNBOOK)."
+        die "E_DEPLOY_AFTER_SWITCH: the new generation is live but this release's deploy did not complete, so no agent answers until it does. Fix the cause named above and run sh scripts/tools/run-task.sh airgap:pipeline again with the same airgap.env (it deploys, and its ingest finds this re-embed published and embeds nothing), or go back: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $LIVE_BEFORE, then airgap:deploy from the earlier release's workspace ($REEMBED_RUNBOOK)."
 fi
 
 echo "==> Gateway readiness from the agent pod"
