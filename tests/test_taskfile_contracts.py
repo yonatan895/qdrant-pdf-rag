@@ -1234,7 +1234,7 @@ class TaskContractsTests(unittest.TestCase):
             "--local-port", "16333", "--remote-port", "6333", "--kubectl", "kubectl",
             "--kubeconfig", "/private kube/config", "--context", "kind-rag-kind"])
 
-    def test_agent_stream_port_and_ui(self):
+    def test_agent_stream_and_port(self):
         self.make_venv_fake()
         env = self.tool_env()
         proc = self.run_task("local:agent", extra_env=env)
@@ -1245,10 +1245,11 @@ class TaskContractsTests(unittest.TestCase):
         self.assertIn("--port", calls[0]["argv"])
         self.assertEqual(calls[0]["argv"][calls[0]["argv"].index("--port") + 1], "8080")
         self.reset_log()
+        # The console switch left with the console: the task no longer forwards UI_ENABLED.
         proc = self.run_task("local:agent", "UI_ENABLED=true", "PORT=9090", extra_env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout)
         calls = self.pip_calls()
-        self.assertEnvSubset(calls[0], {"LLM_STREAM": "true", "UI_ENABLED": "true"})
+        self.assertEnvSubset(calls[0], {"LLM_STREAM": "true", "UI_ENABLED": None})
         self.assertEqual(calls[0]["argv"][calls[0]["argv"].index("--port") + 1], "9090")
 
     def test_sim_and_load_use_fixed_tiers(self):
