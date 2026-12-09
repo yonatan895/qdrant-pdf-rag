@@ -482,7 +482,7 @@ def _start_rerank_mock(tag, fault="healthy"):
         else:
             os.environ["MOCK_RERANK_FAULT"] = saved
     server = ThreadingHTTPServer(("127.0.0.1", 0), module.Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 

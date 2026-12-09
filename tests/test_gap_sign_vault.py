@@ -381,7 +381,7 @@ def _vault_stub(priv: Path, pub: Path, *, key_type: str = "rsa-3072", exportable
                 {"data": {"signature": sign_vault.raw_sig_to_vault(raw, version=3)}}).encode())
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}", calls
