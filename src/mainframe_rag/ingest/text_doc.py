@@ -39,8 +39,8 @@ form's title line and its three field lines stores the eight values of those lin
 fields on every chunk, Source also split into its three parts when it reads in the tool's
 form, and each English line the block holds, read from the same sanitised lines as every
 other structure rule. The lines stay stored as text, and no other file has the fields. Ingest
-and `text_check plan` read the block only after the file's bounds, so a refused file's block
-is never read. Every chunk of a text document also stores `text_kind` (`markdown` or
+and `text_check plan` read the block only after the file's size, pages and line bounds and
+the heading-name refusal, so a file one of them refuses is never read for its block. Every chunk of a text document also stores `text_kind` (`markdown` or
 `plain_text`), and no PDF's does.
 
 Identity: the document id is the file stem, always. Product and version come from the
@@ -106,8 +106,9 @@ HEADER_LINES: tuple[tuple[tuple[str, str | None], ...], ...] = (
 HEADER_VALUE_MAX_CHARS = 512
 HEADER_SEPARATOR = "   "
 # The longest field line of the form: its labels with their colons and blanks, three values at
-# the bound and the separators. A longer line (blanks at its end not counted) is not the form
-# and none of its characters is read, so a header costs at most one pass over lines this long.
+# the bound and the separators. A longer line (blanks at its end not counted) is not the form,
+# and nothing in it but the blanks at its end is read, so a header costs at most one pass over
+# lines this long.
 FIELD_LINE_MAX_CHARS = max(
     sum(len(label) + 2 + HEADER_VALUE_MAX_CHARS for label, _ in labels)
     + len(HEADER_SEPARATOR) * (len(labels) - 1)
@@ -133,7 +134,7 @@ HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
 )
 # The carried lines the block may hold after the English lines, stored as text only: a running
 # head, a running foot, and a document property whose name starts with a character that is not
-# a blank.
+# white space.
 _HEADER_CARRIED = ("Header: ", "Footer: ")
 _HEADER_PROPERTY = "Property "
 

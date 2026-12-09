@@ -361,7 +361,8 @@ blanks; the fields of a line joined by exactly three blanks; blanks at the
 end of the line ignored. The lines after them up to the first blank line or
 the end of the file are only a line starting `English title:`, then a line
 starting `English summary:` (each optional, at most once, in that order),
-then any number of `Property <name>: `, `Header: ` and `Footer: ` lines.
+then any number of lines starting `Header: `, `Footer: `, or `Property ` and a
+character that is not white space.
 Any other file has none of the fields. In a recognised block, Source adds its
 three parts when it splits, and each English line adds its own field (below).
 Recognition is never a gate.
@@ -423,11 +424,13 @@ Recognition is never a gate.
   blank line, text or front matter before it), a near form (other
   separators, letter case or punctuation), a `.txt` file and every PDF store
   none of the `header_` keys: they are absent, never empty or null.
-- **Cost.** A field line longer than its longest form (three values at 512)
-  is measured and not read, and every other header line is read in a fixed
-  number of passes, so reading the block costs no more than reading its
-  lines. Ingest and `text_check plan` read the block only after the file's
-  bounds: a refused file's block is never read.
+- **Cost.** A field line longer than its longest form (three values at 512,
+  1,571 characters; blanks at its end not counted) is not the form, and
+  nothing in it but those end blanks is read; every other header line is
+  read in a fixed number of passes, so reading the block costs no more than
+  reading its lines. Ingest and `text_check plan` read the block only after
+  the file's size, pages and line bounds and the heading-name refusal: a
+  file one of them refuses is never read for its block.
 - **Flat keys with a common prefix:** every payload index, filter and
   `with_payload` list of this repository names flat top-level keys (§8), so a
   later index or filter on `header_status` is the same change as one on
@@ -1903,7 +1906,7 @@ complete publication safety remains partial.
 
 | Identity / input | Producer → persisted state → consumers | Lifetime / distinction |
 |---|---|---|
-| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector. A text document's id is its file stem (§2, Text documents); its source revision, chunk ids and stored fields use the same mappings as a PDF's, and no header-block field is an input to any of them |
+| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector. A text document's id is its file stem (§2, Text documents); its source revision, chunk ids and stored fields use the same mappings as a PDF's (a text document adds `text_kind` and its header-block fields), and neither is an input to any of them |
 | Source revision | `source_rev_key` → chunk payload, inventory, completion → locks/deletes/refresh planning | Normalized labels and source content; mount location is not identity; labels containing `\|` are refused at ingest (§9) |
 | Representation | `representation.build_manifest` and `compare_manifests` → fixed-ID contract and completion digest → ingest preflight, serving | `REEMBED_FIELDS` in code is the authoritative field policy; no second hash-field list here |
 | Physical build/publication | `doc_generation_id`, publication fingerprints → physical collection, its completion collection, alias → reader gate | Deterministic naming binds inputs; it neither makes storage immutable nor serializes publishers |

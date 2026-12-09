@@ -4531,15 +4531,16 @@ def test_answer_completion_usage_400_trims_and_untrimmable_422_without_cooldown(
 
 
 def _stable(value):
-    """A response body without the per-request id and the measured timings."""
+    """A response body without the per-request ids, the creation time and the measured timings."""
     if isinstance(value, dict):
-        return {k: _stable(v) for k, v in value.items() if k not in _UNSTABLE_KEYS}
+        return {k: _stable(v) for k, v in value.items()
+                if k not in _UNSTABLE_KEYS and not (k == "id" and str(v).startswith("chatcmpl-"))}
     if isinstance(value, list):
         return [_stable(v) for v in value]
     return value
 
 
-_UNSTABLE_KEYS = {"request_id", "timing_ms"}
+_UNSTABLE_KEYS = {"request_id", "timing_ms", "created"}
 
 
 def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
@@ -4593,12 +4594,26 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
         with agent_client(monkeypatch, llm=llm, search=search,
                           env={"ANSWER_EXPAND_ENABLED": "true", "METRICS_ENABLED": "true"}) as c:
             monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
-            for path, body in (("/v1/search", {"query": "IEA500I"}),
-                               ("/v1/answer", {"query": "IEA500I restart the widget service"})):
+            question = "IEA500I restart the widget service"
+            chat = {"messages": [{"role": "user", "content": question}]}
+            for name, path, body in (
+                ("/v1/search", "/v1/search", {"query": "IEA500I"}),
+                ("/v1/answer", "/v1/answer", {"query": question}),
+                ("answer-stream", "/v1/answer", {"query": question, "stream": True}),
+                ("chat", "/v1/chat", chat),
+                ("chat-stream", "/v1/chat", {**chat, "stream": True}),
+                ("completions", "/v1/chat/completions", chat),
+                ("completions-stream", "/v1/chat/completions", {**chat, "stream": True}),
+            ):
+                llm.last_messages = []
                 resp = c.post(path, json=body)
-                assert resp.status_code == 200
-                out[path] = _stable(resp.json())
-            out["prompt"] = [(m.role, m.content) for m in llm.last_messages]
+                assert resp.status_code == 200, name
+                out[name] = (_stable(resp.json()) if not body.get("stream")
+                             else [_stable(json.loads(line[len("data: "):])) for line in resp.text.splitlines()
+                                   if line.startswith("data: {")])
+                out[f"prompt {name}"] = [(m.role, m.content) for m in llm.last_messages]
+            assert all(out[f"prompt {name}"] for name in ("/v1/answer", "chat", "completions-stream"))
+            assert all(out[name] for name in ("answer-stream", "chat-stream", "completions-stream"))
             metrics = c.get("/metrics")
             assert metrics.status_code == 200 and 'otel_scope_name="mainframe-rag"' in metrics.text, (
                 "the application's own series were read")
