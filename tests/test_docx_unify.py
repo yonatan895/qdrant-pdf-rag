@@ -1719,7 +1719,7 @@ _SHOWN_BETWEEN = {  # each stands between two words where Word shows something t
 @pytest.mark.parametrize("site", sorted(_SHOWN_BETWEEN))
 def test_every_element_shown_between_two_words_keeps_them_apart(site: str, tmp_path: Path) -> None:
     doc = extracted(tmp_path, p(r("Tkleft") + _SHOWN_BETWEEN[site] + r("Tkright")))
-    assert [x["text"] for x in doc["lines"] if x["where"] == "body"][0] == "Tkleft Tkright", site
+    assert next(x["text"] for x in doc["lines"] if x["where"] == "body") == "Tkleft Tkright", site
     assert doc["counts"]["census"]["changed_blanks"]["object_between_words_as_blank"] == 1, site
 
 
@@ -2134,7 +2134,8 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
         fields.update(dict(x.split(": ", 1) for x in parts))
     name, _, rest = fields["Source"].rpartition(", sha256 ")
     assert (name, rest) == ("in.docx", f"{sha}, migrated not stated")
-    for flag, value in (("--area", " Tk lead"), ("--area", "Tk trail "), ("--owner", "a   b"), ("--audience", "a\xa0b")):
+    for flag, value in (("--area", " Tk lead"), ("--area", "Tk trail "), ("--owner", "a   b"), ("--audience", "a\xa0b"),
+                        ("--owner", chr(0x200F) + chr(0x200E)), ("--area", chr(0x61C))):  # marks only: an empty value
         assert "header field" in _refused(capsys, [*argv, "--replace", flag, value])
     spaced = package(tmp_path / "a   b.docx", p(r("Tk body")))
     assert cli(["extract", str(spaced), "--out", str(tmp_path / "s.lines.json")]) == 0
@@ -2142,7 +2143,7 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
     err = _refused(capsys, ["render", str(tmp_path / "s.lines.json"), "--roles", str(tmp_path / "s.roles.txt"),
                             "--doc-id", "SITE-TEST-02", "--out-dir", str(tmp_path)])
     assert "source file name" in err
-    for name, refused in (("Tk prop", False), ("Tk: prop", True), ("Tk prop:", True)):
+    for name, refused in (("Tk prop", False), ("Tk: prop", True), ("Tk prop:", True), (" Tk prop", True)):
         custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
                   'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
                   f'fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="{name}"><vt:lpwstr>Tk value</vt:lpwstr>'
