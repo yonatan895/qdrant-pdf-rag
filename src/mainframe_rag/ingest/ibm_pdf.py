@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -20,7 +21,10 @@ PRODUCT_VERSION_RE = re.compile(
     r"\b(z/?OS|z/?VM|z/?VSE|z/?TPF)\s+(?:V(\d+)\s*R(\d+)|(\d+\.\d+))",
     re.IGNORECASE,
 )
-GENERIC_VR_RE = re.compile(r"\bV(\d+)\s*\.?\s*R(\d+)\b")
+# One blank run, then the dot and its own blank run only when the dot is there: the same matches
+# and groups as `\bV(\d+)\s*\.?\s*R(\d+)\b`, without trying every split of a blank run between
+# two blank quantifiers (a cost that grew with the square of the run).
+GENERIC_VR_RE = re.compile(r"\bV(\d+)\s*(?:\.\s*)?R(\d+)\b")
 # Deliberately anchored, not regexes.DOCNO_RE: filename stems need the
 # start anchor + trailing-guard, and doc_id feeds UUID5 point ids — folding
 # this into the text-search form risks identity churn, not a cleanup.
@@ -67,6 +71,19 @@ class ParsedDoc:
     vendor: str = "unknown"
     toc: tuple[tuple[int, str, int], ...] = ()
     page_count: int = 0
+    # Indices into toc of the entries whose title was cut at TITLE_MAX_CHARS (decided where
+    # the title is bounded). The chunker takes identifiers from an outline leaf only when its
+    # title is whole, so a cut never stores a truncated identifier or half a range.
+    toc_cut: frozenset[int] = frozenset()
+    # The title is the text document's file name (text_doc: a plain-text file, or a Markdown file
+    # without a leading level-1 heading), never cut (a longer name is refused). For the chunker it
+    # is the heading of every chunk without an outline leaf of its own. False for every PDF.
+    title_from_name: bool = False
+    # A text document's header-block fields as (payload key, value) pairs
+    # (text_doc.header_fields); empty for a PDF.
+    header_fields: tuple[tuple[str, str], ...] = ()
+    # How a text document was read, "markdown" or "plain_text" (text_doc); empty for a PDF.
+    text_kind: str = ""
 
 
 def sha256_file(path: Path) -> str:
@@ -162,6 +179,20 @@ def _metadata_line(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", sanitize_page_text(text)).strip()
 
 
+def _bounded_toc(
+    entries: Iterable[tuple[int, str, int]],
+) -> tuple[tuple[tuple[int, str, int], ...], frozenset[int]]:
+    """Outline entries with bounded titles, and the indices of those that were cut."""
+    toc: list[tuple[int, str, int]] = []
+    cut: set[int] = set()
+    for level, raw, page in entries:
+        title = _metadata_line(raw)
+        if len(title) > TITLE_MAX_CHARS:
+            cut.add(len(toc))
+        toc.append((level, _bounded_title(title), page))
+    return tuple(toc), frozenset(cut)
+
+
 def _bounded_title(title: str) -> str:
     if len(title) <= TITLE_MAX_CHARS:
         return title
@@ -205,6 +236,7 @@ def parse_pdf(
         vendor_f = vendor or detect_vendor(path, corpus_root)
         product_f = product or (lp if lp != "unknown" else text_product)
         version_f = version or lver or text_version
+        toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
         return ParsedDoc(
             path=path,
             sha256=sha256 or sha256_file(path),
@@ -213,10 +245,8 @@ def parse_pdf(
             product=product_f,
             version=version_f or None,
             vendor=vendor_f or "unknown",
-            toc=tuple(
-                (level, _bounded_title(_metadata_line(title)), page)
-                for level, title, page in doc.get_toc(simple=True)
-            ),
+            toc=toc,
+            toc_cut=toc_cut,
             page_count=doc.page_count,
         )
     finally:

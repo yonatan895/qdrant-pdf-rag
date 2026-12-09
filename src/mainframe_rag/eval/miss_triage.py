@@ -294,7 +294,7 @@ def show_blocks(client: QdrantReader, collection: str, args: Sequence[str]) -> I
     """Stored chunks as the reader judges them: the embedded string
     (build_embed_text over the stored payload, unclipped). A plain argument
     is a chunk id; DOC_ID@PAGE_LABEL is every chunk on that printed page."""
-    from mainframe_rag.ingest.embed import build_embed_text
+    from mainframe_rag.ingest.embed_text import build_embed_text
 
     for arg in args:
         if "@" in arg:

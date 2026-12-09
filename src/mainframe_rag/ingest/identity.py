@@ -202,10 +202,15 @@ def prescan_doc_ids(paths: list[str]) -> dict[str, str | None]:
     Unreadable files map to None and are excluded from collision grouping —
     prescan validates identity, never file health. Serial open + first-four-
     pages text per file; the parent already reads every byte for hashing,
-    workers reopen for the full parse."""
+    workers reopen for the full parse. A text document's id is its file stem
+    (`text_doc.read_text_document`), so it is never opened here."""
     from mainframe_rag.ingest.ibm_pdf import resolve_doc_id
+    from mainframe_rag.ingest.walk import is_text_document
 
-    return {path_str: resolve_doc_id(Path(path_str)) for path_str in paths}
+    return {
+        path_str: Path(path_str).stem if is_text_document(Path(path_str)) else resolve_doc_id(Path(path_str))
+        for path_str in paths
+    }
 
 
 class AmbiguousRevisionError(RuntimeError):

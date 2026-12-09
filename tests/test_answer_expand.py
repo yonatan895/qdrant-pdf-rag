@@ -719,7 +719,7 @@ async def test_recovered_order_never_disagrees_with_the_chunkers_own_order(store
 
 
 @pytest.mark.anyio
-async def test_on_the_real_chunker_only_chunks_whose_own_text_names_the_id_are_packed():
+async def test_on_the_real_chunker_only_chunks_whose_text_or_heading_names_the_id_are_packed():
     from pathlib import Path
 
     from mainframe_rag.ingest.chunk import make_chunks
@@ -736,7 +736,7 @@ async def test_on_the_real_chunker_only_chunks_whose_own_text_names_the_id_are_p
                        toc=toc, page_count=len(pages))
     chunks = make_chunks(parsed, pages, ["1", "2", "3"])
     assert [(c.heading_path.rsplit(" > ", 1)[-1], c.ordinal, c.message_ids) for c in chunks] == [
-        ("WID200E", 0, ["WID200E"]), ("WID200E", 1, []), ("WID200E", 2, ["WID200E"]),
+        ("WID200E", 0, ["WID200E"]), ("WID200E", 1, ["WID200E"]), ("WID200E", 2, ["WID200E"]),
         ("WID201E", 0, ["WID201E"])]
     payloads = {c.chunk_id: point_payload(parsed, c, "test-rules") for c in chunks}
     order = [c.chunk_id for c in chunks]
@@ -750,9 +750,10 @@ async def test_on_the_real_chunker_only_chunks_whose_own_text_names_the_id_are_p
             SearchPlan("literal", query), AnswerCoreInput(query=query), deps, root)
         return [order.index(h.chunk_id) for h in found.hits[1:]], _expand_attributes(root)
 
+    # The entry's own continuation is headed by its id; only the next entry is left out.
     packed, attributes = await neighbours_of_the_first_chunk("What does WID200E mean?")
-    assert packed == [2]
-    assert attributes["rag.expand_identifier_skipped"] == 2
+    assert packed == [1, 2]
+    assert attributes["rag.expand_identifier_skipped"] == 1
     packed, attributes = await neighbours_of_the_first_chunk(PLAIN_Q)
     assert packed == [1, 2, 3]
     assert "rag.expand_identifier_skipped" not in attributes

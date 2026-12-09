@@ -106,7 +106,12 @@ so lexical and semantic candidates are scoped identically before any fusion.
 - `build_filter` ANDs its clauses: exact `product`, exact `version`, and
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
   `members`, `system_codes`). Empty input yields no filter rather than a
-  match-nothing.
+  match-nothing. Ingest reads `message_ids` and `members` from a chunk's
+  text and from its own outline leaf (in a text document without one, its
+  file name) when that names exactly one identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so a member
+  library's chunk passes the filter on its own name although its text does not
+  repeat it, also when a manual chunk that names the member keeps the filter
+  non-empty; a range heading (`ID - ID`) marks none of its chunks.
 - Doc-number filters are edition-aware: a full edition
   (`SC23-6858-01`) filters exactly; a suffix-less stem (`SC23-6858`), a
   wildcard (`-xx`), or a partial edition (`-0`, narrowed to `-00..-09`)
@@ -538,6 +543,16 @@ One shared pattern set (`regexes.py`) feeds both ingest payloads and query
 parsing: a token matches on both sides or neither — there is never an
 asymmetric false positive, only term matching. Tune before widening any of
 these; widening changes both corpus extraction and query parsing at once.
+
+Word boundaries of the message, member and code patterns (and of the query-side
+`MEMBER_QUERY_RE`) are ASCII: an identifier is not preceded or followed by an
+ASCII letter, digit or underscore. Python's `\b` counts every Unicode letter
+as a word character, so an identifier written straight after a Hebrew
+one-letter prefix (`בIEASYS00`, `הIEA500I`, `בהS0C4`) was read on neither
+side; it is now read on both. Every identifier `\b` read is still read at the
+same place; a new match always has a non-ASCII word character directly before
+or after it. `DOCNO_RE` and the file-name doc-number pattern keep `\b`: they
+feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
 
 - **Doc numbers** `DOCNO_RE`: 2–4 letters, 2 digits, dash, 4 digits, optional
   2-digit suffix (`SA22-7592-05`). The filename-anchored variant used at

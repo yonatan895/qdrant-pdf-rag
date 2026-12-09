@@ -4524,3 +4524,105 @@ def test_answer_completion_usage_400_trims_and_untrimmable_422_without_cooldown(
             ]
             assert answer_logs and answer_logs[-1]["budget_verified"] is True
             assert all(upstream_secret not in line for line in stderr_lines)
+
+
+
+def _stable(value):
+    """A response body without the per-request ids, the creation time and the measured timings."""
+    if isinstance(value, dict):
+        return {k: _stable(v) for k, v in value.items()
+                if k not in _UNSTABLE_KEYS and not (k == "id" and str(v).startswith("chatcmpl-"))}
+    if isinstance(value, list):
+        return [_stable(v) for v in value]
+    return value
+
+
+_UNSTABLE_KEYS = {"request_id", "timing_ms", "created"}
+
+
+def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
+    monkeypatch, servable_representation_gate, caplog
+):
+    """The stored header-block fields of a text document (docs/ingest.md section 2) are inert:
+    the same stored hits with and without them give the same bytes everywhere a stored chunk
+    goes. The retrieval double hands back the whole payload whatever projection is asked for,
+    so the allowlists of the conversion are what is tested, not only the projection."""
+    import logging
+
+    from qdrant_client import models
+
+    from mainframe_rag.agent.answer_expand import IDENTITY_FIELDS
+    from mainframe_rag.agent.evidence import BuildBinding, build_evidence
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve import query as query_mod
+    from tests.fakes import EmbedderFake, QdrantFake, StoredChunksFake
+    from tests.test_answer_expand import Corpus
+    from tests.test_evidence_service import BUILD_A, LOGICAL
+
+    marker = "MARKER-HDR-7QX"
+    header = {
+        "header_kind": "procedure", "header_area": marker, "header_audience": marker, "header_owner": marker,
+        "header_status": "current", "header_reviewed": "2026-11-30", "header_review_by": "2027-05-30",
+        "header_source": f"{marker}.docx, sha256 {'a' * 64}, migrated 2026-12-08",
+        "header_english_title": marker, "header_english_summary": f"{marker} summary",
+        "header_source_file": f"{marker}.docx", "header_source_sha256": "a" * 64, "header_migrated": marker,
+        "text_kind": marker,
+    }
+    assert not {k for k in (*query_mod.RETRIEVE_PAYLOAD_FIELDS, *IDENTITY_FIELDS) if k.startswith("header_")}
+    assert "text_kind" not in {*query_mod.RETRIEVE_PAYLOAD_FIELDS, *IDENTITY_FIELDS}
+    caplog.set_level(logging.DEBUG)
+
+    def served(with_fields: bool) -> dict:
+        scope = {f"A#{n}": {"message_ids": ["IEA500I"], "sha256": "c" * 64, **(header if with_fields else {})}
+                 for n in range(3)}
+        corpus = Corpus().add([("A", [(3, 3)] * 3)], scope=scope)
+        # Retrieval finds the middle chunk; its neighbours come from the stored payloads.
+        middle = corpus.ids["A#1"]
+        points = [models.ScoredPoint(id=middle, version=1, score=1.0, payload=dict(corpus.payloads[middle]))]
+        assert (set(header) <= set(points[0].payload)) is with_fields
+        retrieval = QdrantFake(points, points)
+
+        async def search(_qdrant, _embedder, collection, query, **kwargs):
+            return await query_mod.async_search(
+                AsyncReaderAdapter(retrieval), EmbedderFake(), collection, query, **{**kwargs, "reranker": None})
+
+        llm = FakeLLM()
+        out: dict = {}
+        with agent_client(monkeypatch, llm=llm, search=search,
+                          env={"ANSWER_EXPAND_ENABLED": "true", "METRICS_ENABLED": "true"}) as c:
+            monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
+            question = "IEA500I restart the widget service"
+            chat = {"messages": [{"role": "user", "content": question}]}
+            for name, path, body in (
+                ("/v1/search", "/v1/search", {"query": "IEA500I"}),
+                ("/v1/answer", "/v1/answer", {"query": question}),
+                ("answer-stream", "/v1/answer", {"query": question, "stream": True}),
+                ("chat", "/v1/chat", chat),
+                ("chat-stream", "/v1/chat", {**chat, "stream": True}),
+                ("completions", "/v1/chat/completions", chat),
+                ("completions-stream", "/v1/chat/completions", {**chat, "stream": True}),
+            ):
+                llm.last_messages = []
+                resp = c.post(path, json=body)
+                assert resp.status_code == 200, name
+                out[name] = (_stable(resp.json()) if not body.get("stream")
+                             else [_stable(json.loads(line[len("data: "):])) for line in resp.text.splitlines()
+                                   if line.startswith("data: {")])
+                out[f"prompt {name}"] = [(m.role, m.content) for m in llm.last_messages]
+            assert all(out[f"prompt {name}"] for name in ("/v1/answer", "chat", "completions-stream"))
+            assert all(out[name] for name in ("answer-stream", "chat-stream", "completions-stream"))
+            metrics = c.get("/metrics")
+            assert metrics.status_code == 200 and 'otel_scope_name="mainframe-rag"' in metrics.text, (
+                "the application's own series were read")
+            assert marker not in metrics.text
+        out["cites"] = [hit["cite"] for hit in out["/v1/search"]["hits"]]
+        binding = BuildBinding(BUILD_A, LOGICAL, "p", "0123456789abcdef", "c" * 12)
+        out["evidence"] = [build_evidence(binding, cid, p).reference for cid, p in corpus.payloads.items()]
+        return out
+
+    without, with_fields = served(False), served(True)
+    assert without["cites"] and len(without["/v1/answer"]["supplied_evidence"]) == 3, "the neighbours were read"
+    assert caplog.records, "the log was captured"
+    assert with_fields == without
+    assert marker not in repr(with_fields)
+    assert marker not in caplog.text

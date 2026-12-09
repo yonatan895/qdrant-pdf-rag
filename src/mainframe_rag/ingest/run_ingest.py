@@ -98,14 +98,16 @@ from mainframe_rag.ingest.corpus_scan import (
     private_verified_copy,
     require_inside_root,
     scan_corpus,
+    text_suffixes,
     unreadable_paths,
 )
-from mainframe_rag.ingest.embed import build_embedder, chunk_embed_text, embed_batch
+from mainframe_rag.ingest.embed import build_embedder, embed_batch
+from mainframe_rag.ingest.embed_text import chunk_embed_text
 from mainframe_rag.ingest.ibm_pdf import (
+    FILENAME_DOCNO_RE,
     ParsedDoc,
-    _bounded_title,
+    _bounded_toc,
     _extract_page_texts,
-    _metadata_line,
     extract_doc_id,
     extract_product_version,
     extract_title,
@@ -114,6 +116,7 @@ from mainframe_rag.ingest.ibm_pdf import (
 )
 from mainframe_rag.ingest.identity import (
     RevisionCollisionError,
+    corpus_relpath,
     find_collisions,
     parsed_source_rev,
     plan_duplicates,
@@ -177,9 +180,11 @@ from mainframe_rag.ingest.representation import (
     require_attested_revision,
 )
 from mainframe_rag.ingest.rules_version import extraction_rules_version
-from mainframe_rag.ingest.walk import detect_vendor, infer_from_path
+from mainframe_rag.ingest.text_doc import TextDocument, read_header, read_text_document
+from mainframe_rag.ingest.walk import detect_vendor, infer_from_path, is_text_document
 from mainframe_rag.logs import configure_logging
 from mainframe_rag.ports import QdrantPoints, QdrantReader, SparseVector
+from mainframe_rag.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
 from mainframe_rag.tracing import setup_tracing, shutdown_tracing, start_as_current_span, start_span
 
 log = logging.getLogger("ingest")
@@ -370,6 +375,160 @@ def require_visible_doc_id(parsed: ParsedDoc) -> None:
         raise DocIdRefused
 
 
+TEXT_DOC_ID_CODE = "text_doc_id_refused"
+TEXT_DOC_ID_MAX_CHARS = 100
+# A text document's id is its file stem. A citation recognises a filename-stem id by this
+# shape (`agent.cites`), so a stem outside it would store a document no answer can cite.
+_TEXT_DOC_ID_RE = re.compile(r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+")
+
+
+class TextDocIdRefused(ValueError):
+    """A text document whose file stem cannot be its document id. Fixed message and stable
+    code: the name, path and text never appear in it."""
+
+    code = TEXT_DOC_ID_CODE
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"{TEXT_DOC_ID_CODE}: text document name is not a usable document id (ASCII letters "
+            "and digits joined by - _ or ., at least two parts, at most "
+            f"{TEXT_DOC_ID_MAX_CHARS} characters, no IBM form number); document refused"
+        )
+
+
+def require_text_doc_id(path: Path) -> None:
+    """Refuse (never rename) a text document whose stem is not a citable document id or
+    reads as an IBM form number, which would file it as that manual."""
+    stem = path.stem
+    if (
+        len(stem) > TEXT_DOC_ID_MAX_CHARS
+        or not _TEXT_DOC_ID_RE.fullmatch(stem)
+        or FILENAME_DOCNO_RE.match(stem.upper())
+        or DOCNO_RE.search(stem)
+    ):
+        raise TextDocIdRefused
+
+
+TEXT_HEADING_SKIPPED_CODE = "text_heading_skipped"
+
+
+class TextHeadingSkipped(ValueError):
+    """A text document with headings the chunker skips by name: their text would be dropped
+    or filed under another heading. Counts only; no heading text."""
+
+    code = TEXT_HEADING_SKIPPED_CODE
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        super().__init__(
+            f"{TEXT_HEADING_SKIPPED_CODE}: {count} heading(s) have a name ingest skips (ending in "
+            "notices, trademarks, reader's comments, bibliography, copyright or index, or exactly "
+            "contents, figures, tables or summary of changes); rename them; document refused"
+        )
+
+
+def require_kept_headings(parsed: ParsedDoc) -> None:
+    """Refuse a text document any of whose headings the outline rules skip by name
+    (`chunk._named_skip`). In a PDF those are a manual's front and back matter; in a text
+    document they are the author's sections, and nothing of them may be lost."""
+    skipped = sum(
+        1 for _, title, _ in parsed.toc if SKIP_ALWAYS_RE.search(title) or FRONT_MATTER_RE.search(title)
+    )
+    if skipped:
+        raise TextHeadingSkipped(skipped)
+
+
+TEXT_PDF_SAME_STEM_CODE = "text_pdf_same_stem"
+
+
+class TextPdfSameStemError(RuntimeError):
+    """Fail-closed planning refusal: a text document and a PDF in one walk share a file
+    stem. The stem is the text document's id, and a PDF converted from the same source is
+    the same document, so ingesting both would store it twice. Corpus-relative paths only."""
+
+    code = TEXT_PDF_SAME_STEM_CODE
+
+    def __init__(self, pairs: list[tuple[str, str]]) -> None:
+        self.pairs = pairs
+        lines = [
+            (
+                f"{TEXT_PDF_SAME_STEM_CODE}: a text document (.md or .txt) and a PDF (.pdf) share "
+                "a file stem (refusing before any delete/upsert):"
+            )
+        ]
+        lines.extend(f"  {text_rel} and {pdf_rel}." for text_rel, pdf_rel in pairs)
+        lines.append(
+            "The stem is the text document's id, and a PDF converted from that text is the same "
+            "document. Keep one of the two in the corpus: move the .md or .txt file out of the "
+            "corpus to keep the PDF. To keep the text document, remove the .pdf and retire the "
+            "PDF's document id in that run; when that id is the stem, the text file stays out of "
+            "the corpus for that run and is placed again in a later one."
+        )
+        super().__init__("\n".join(lines))
+
+
+def find_text_pdf_same_stem(walk_entries: list[tuple[str, str]], src: Path) -> list[tuple[str, str]]:
+    """(text relpath, PDF relpath) for every text document whose stem a walked PDF also has,
+    sorted; pure and order-independent."""
+    pdf_by_stem: dict[str, list[str]] = {}
+    for path_str, _ in walk_entries:
+        if not is_text_document(Path(path_str)):
+            pdf_by_stem.setdefault(Path(path_str).stem, []).append(corpus_relpath(path_str, src))
+    return sorted(
+        (corpus_relpath(path_str, src), pdf_rel)
+        for path_str, _ in walk_entries
+        if is_text_document(Path(path_str))
+        for pdf_rel in pdf_by_stem.get(Path(path_str).stem, ())
+    )
+
+
+TEXT_SAME_BYTES_CODE = "text_same_bytes"
+
+
+class TextSameBytesError(RuntimeError):
+    """Fail-closed planning refusal: a text document holds the same bytes as a walked file
+    with another stem. Each stem would be a document id, but equal bytes under equal labels
+    are one source revision with one set of chunk keys, so one name would be dropped without
+    a record. Copies under one stem stay the ordinary duplicate. Corpus-relative paths only."""
+
+    code = TEXT_SAME_BYTES_CODE
+
+    def __init__(self, groups: list[tuple[str, ...]]) -> None:
+        self.groups = groups
+        lines = [
+            (
+                f"{TEXT_SAME_BYTES_CODE}: text documents with different names hold the same "
+                "bytes (refusing before any delete/upsert):"
+            )
+        ]
+        lines.extend("  " + " and ".join(group) + "." for group in groups)
+        lines.append(
+            "Each name is a document id and equal bytes can be stored once. Keep one of the "
+            "files in the corpus."
+        )
+        super().__init__("\n".join(lines))
+
+
+def _walked_text(settings: Settings) -> tuple[str, ...]:
+    return text_suffixes(
+        markdown=settings.ingest_text_md_enabled, plain=settings.ingest_text_txt_enabled
+    )
+
+
+def find_text_same_bytes(walk_entries: list[tuple[str, str]], src: Path) -> list[tuple[str, ...]]:
+    """Sorted corpus-relative paths of every group of walked files with one digest, more than
+    one stem and at least one text document; pure and order-independent."""
+    by_sha: dict[str, list[str]] = {}
+    for path_str, sha in walk_entries:
+        if sha:
+            by_sha.setdefault(sha, []).append(path_str)
+    return sorted(
+        tuple(sorted(corpus_relpath(p, src) for p in group))
+        for group in by_sha.values()
+        if len({Path(p).stem for p in group}) > 1 and any(is_text_document(Path(p)) for p in group)
+    )
+
+
 def walked_source_rev(parsed: ParsedDoc) -> str:
     """The source revision of a parsed walked document, after the hidden-
     character doc_id refusal (issue #1022): the one key the build path
@@ -402,6 +561,7 @@ def _parse_open_pdf(
     vendor_f = vendor or detect_vendor(path, corpus_root)
     product_f = product or (lp if lp != "unknown" else text_product)
     version_f = version or lver or text_version
+    toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
     return ParsedDoc(
         path=path,
         sha256=sha256 or sha256_file(path),
@@ -410,11 +570,29 @@ def _parse_open_pdf(
         product=product_f,
         version=version_f or None,
         vendor=vendor_f or "unknown",
-        toc=tuple(
-            (level, _bounded_title(_metadata_line(title)), page)
-            for level, title, page in doc.get_toc(simple=True)
-        ),
+        toc=toc,
+        toc_cut=toc_cut,
         page_count=doc.page_count,
+    )
+
+
+def read_walked_text(
+    path: Path,
+    sha: str,
+    *,
+    vendor: str | None,
+    product: str | None,
+    version: str | None,
+    corpus_root: Path | None,
+    header: bool = True,
+) -> TextDocument:
+    """Read one walked text document with the run's CLI labels, its corpus root and its
+    walk digest: the text counterpart of the PDF mapping in `parse_walked`, which also
+    goes through it. No PDF library touches the file. header=False leaves the header block
+    for `text_doc.read_header` (the parse worker reads it after the bounds)."""
+    return read_text_document(
+        path, vendor=vendor, product=product, version=version,
+        corpus_root=corpus_root, sha256=sha, header=header,
     )
 
 
@@ -428,12 +606,18 @@ def parse_walked(
     corpus_root: Path | None,
     doc: Any = None,
 ) -> ParsedDoc:
-    """Parse one walked PDF with the run's CLI labels, its corpus root and
+    """Parse one walked document with the run's CLI labels, its corpus root and
     its walk digest: the one label/identity input mapping behind the build
     path (`_parse_one`) and the retirement-conflict check (issue #986), so a
     file cannot be labelled one way when stored and another when retired (the
     #839 drift). Its key is `walked_source_rev(parsed)`. Both only compose
-    `parse_pdf` and `parsed_source_rev`, so no stored key changes."""
+    `parse_pdf` and `parsed_source_rev`, so no stored key changes. A text
+    document (`walk.is_text_document`) goes to `read_walked_text`."""
+    if is_text_document(Path(path)):
+        return read_walked_text(
+            Path(path), sha, vendor=vendor, product=product, version=version,
+            corpus_root=corpus_root,
+        ).parsed
     if doc is not None:
         return _parse_open_pdf(
             doc, path, vendor=vendor, product=product, version=version,
@@ -482,7 +666,12 @@ def _parse_one(
         # Per-document bounds (issue #374): each refusal is an explicit
         # error record before the stage it bounds — no partial ingest, no
         # completion. 0 = unbounded (legacy).
-        require_document_within("pdf_bytes", path.stat().st_size, settings.ingest_max_pdf_bytes)
+        text_document = is_text_document(path)
+        if text_document:
+            require_text_doc_id(path)
+            require_document_within("text_bytes", path.stat().st_size, settings.ingest_max_text_bytes)
+        else:
+            require_document_within("pdf_bytes", path.stat().st_size, settings.ingest_max_pdf_bytes)
         work_path, work_root = path, Path(corpus_root) if corpus_root else None
         if corpus_root and sha:
             try:
@@ -490,23 +679,47 @@ def _parse_one(
             except OSError:  # scratch dir cannot be made: fixed text, no path
                 raise ParseScratchError from None
             work_path, work_root = private_verified_copy(path, corpus_root, sha, tmp_dir)
-        doc = pymupdf.open(work_path)
-        try:
-            parsed = parse_walked(
-                work_path,
-                sha,
-                vendor=vendor,
-                product=product,
-                version=version,
-                corpus_root=work_root,
-                doc=doc,
+        page_labels: list[str | None] | None
+        if text_document:
+            # The text entry (docs/ingest.md section 2): the reader's pages go to the
+            # chunker as they are. No PDF is opened, and chrome stripping is not applied
+            # (a text file has no running header, footer or folio to strip).
+            text = read_walked_text(
+                work_path, sha, vendor=vendor, product=product, version=version,
+                corpus_root=work_root, header=False,
             )
+            parsed = text.parsed
             source_rev = walked_source_rev(parsed)
             require_document_within("pages", parsed.page_count, settings.ingest_max_doc_pages)
-            page_texts, page_labels = _extract_page_texts(doc)
-        finally:
-            doc.close()
-        stripped = strip_chrome(page_texts)
+            require_document_within(
+                "text_line_chars",
+                max((len(line) for page in text.page_texts for line in page.split("\n")), default=0),
+                settings.ingest_max_text_line_chars,
+            )
+            require_kept_headings(parsed)
+            # The header block is read only after every refusal above, so a refused file's
+            # header lines are never read (docs/ingest.md section 2, "Header block fields").
+            text = read_header(text)
+            parsed = text.parsed
+            stripped, page_labels = list(text.page_texts), None
+        else:
+            doc = pymupdf.open(work_path)
+            try:
+                parsed = parse_walked(
+                    work_path,
+                    sha,
+                    vendor=vendor,
+                    product=product,
+                    version=version,
+                    corpus_root=work_root,
+                    doc=doc,
+                )
+                source_rev = walked_source_rev(parsed)
+                require_document_within("pages", parsed.page_count, settings.ingest_max_doc_pages)
+                page_texts, page_labels = _extract_page_texts(doc)
+            finally:
+                doc.close()
+            stripped = strip_chrome(page_texts)
         chunks = make_chunks(parsed, stripped, page_labels)
         require_document_within("chunks", len(chunks), settings.ingest_max_doc_chunks)
         # Embed-input bound for the WHOLE document before any embed or
@@ -1023,7 +1236,15 @@ def _gate_planned_entries(src: Path, walk_entries: list[tuple[str, str]]) -> lis
     onto the deterministic winner (logged, never ingested twice), and
     distinct revisions claiming one doc_id abort fail-closed before any
     parse worker spawns, delete runs, or point upserts. Unreadable files
-    never join the collision map — the parse worker owns that error."""
+    never join the collision map — the parse worker owns that error. A text
+    document and a PDF sharing a file stem are refused first, whatever id the
+    PDF resolves to; then a text document whose bytes another name also holds."""
+    same_stem = find_text_pdf_same_stem(walk_entries, src)
+    if same_stem:
+        raise TextPdfSameStemError(same_stem)
+    same_bytes = find_text_same_bytes(walk_entries, src)
+    if same_bytes:
+        raise TextSameBytesError(same_bytes)
     kept, duplicates = plan_duplicates(walk_entries, src)
     for dup in duplicates:
         log.info(
@@ -1108,13 +1329,13 @@ def _plan(
     ordinary staging-bound skip is carried when `carry_marker` accepts the
     ancestor's marker and the cloned points verify against it here."""
     if prewalked is None:
-        scanned = scan_corpus(src, limit=limit)
+        scanned = scan_corpus(src, limit=limit, text=_walked_text(settings))
         walk_entries, unreadable = scanned.entries, scanned.unreadable
     else:
         if limit is not None:
             raise RuntimeError("pre-hashed walk and --limit are mutually exclusive.")
         walk_entries = prewalked
-        unreadable = unreadable_paths(src)
+        unreadable = unreadable_paths(src, _walked_text(settings))
     # Identity gate (issue #361): dedup byte-identical copies and
     # abort on cross-revision doc_id collisions before any parse,
     # delete, or upsert. Deterministic for identical inputs.
@@ -2178,7 +2399,7 @@ def _run_publish(
             "ingest refuses --limit on a real run: publication certifies the "
             "whole corpus; rerun without --limit (a --dry-run may plan a prefix)."
         )
-    scanned = scan_corpus(src)
+    scanned = scan_corpus(src, text=_walked_text(settings))
     if not scanned.entries and scanned.unreadable:
         # Every PDF is unreadable (#1002): per-file error records and a
         # nonzero exit through the normal path; nothing is staged or published.

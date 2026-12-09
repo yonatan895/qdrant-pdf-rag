@@ -68,4 +68,10 @@ def point_payload(
         payload["units"] = [[span.start, span.end, span.kind] for span in chunk.units]
     if context:
         payload["context"] = context
+    # A text document's reading kind and header-block fields (docs/ingest.md section 2, "Header
+    # block fields"), on every chunk; a PDF has neither, and a document without a recognised
+    # block has none of the header keys.
+    if parsed.text_kind:
+        payload["text_kind"] = parsed.text_kind
+    payload.update(parsed.header_fields)
     return payload

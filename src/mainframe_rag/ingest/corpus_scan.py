@@ -1,8 +1,12 @@
-"""Corpus planning scan: confinement and readability around `walk_pdfs`.
+"""Corpus planning scan: confinement and readability around `walk_documents`.
 
-`walk_pdfs` (a rules-version module) follows file symlinks anywhere and its `rglob` hides
-unreadable directories; publication certifies the whole corpus, so the planner refuses both
-before any parse. Messages carry corpus-relative paths and fixed text only."""
+`walk_documents` (a rules-version module) follows file symlinks anywhere and its `rglob`
+hides unreadable directories; publication certifies the whole corpus, so the planner refuses
+both before any parse. Messages carry corpus-relative paths and fixed text only.
+
+Which text documents a run walks beside the PDFs is the operator's two switches, turned into
+suffixes here and nowhere else (`text_suffixes`): the plan, the publication prewalk and the
+readability probe all take that one answer."""
 
 from __future__ import annotations
 
@@ -14,9 +18,22 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mainframe_rag.ingest.ibm_pdf import sha256_file
-from mainframe_rag.ingest.walk import _IGNORED_DIRS, walk_pdfs
+from mainframe_rag.ingest.walk import (
+    _IGNORED_DIRS,
+    MARKDOWN_SUFFIX,
+    PDF_SUFFIX,
+    PLAIN_TEXT_SUFFIX,
+    walk_documents,
+)
 
 log = logging.getLogger(__name__)
+
+
+def text_suffixes(*, markdown: bool, plain: bool) -> tuple[str, ...]:
+    """The text suffixes a run walks: `ingest_text_md_enabled` and `ingest_text_txt_enabled`
+    (operator keys INGEST_TEXT_MD_ENABLED and INGEST_TEXT_TXT_ENABLED)."""
+    return (*((MARKDOWN_SUFFIX,) if markdown else ()), *((PLAIN_TEXT_SUFFIX,) if plain else ()))
+
 
 UNREADABLE_FILE_TYPE = "UnreadableFile"
 UNREADABLE_FILE_MESSAGE = "source file unreadable (permission or I/O error); document not ingested"
@@ -130,7 +147,7 @@ def private_verified_copy(path: Path, corpus_root: str, walk_sha: str, tmp_dir: 
 
 @dataclass(frozen=True)
 class CorpusScan:
-    entries: list[tuple[str, str]]  # (path, sha256) of readable PDFs
+    entries: list[tuple[str, str]]  # (path, sha256) of readable documents
     unreadable: list[str]
 
 
@@ -141,8 +158,8 @@ def _rel(path: Path | str, root: Path) -> str:
         return "<outside-root>"
 
 
-def _traversal_problems(root: Path) -> list[str]:
-    """Unlistable directories and un-stat-able PDF names, both of which `rglob` hides."""
+def _traversal_problems(root: Path, suffixes: tuple[str, ...]) -> list[str]:
+    """Unlistable directories and un-stat-able document names, both of which `rglob` hides."""
     bad: list[str] = []
 
     def onerror(exc: OSError) -> None:
@@ -164,7 +181,7 @@ def _traversal_problems(root: Path) -> list[str]:
             kept.append(name)
         dirnames[:] = kept
         for name in filenames:
-            if name.startswith(".") or not name.lower().endswith(".pdf"):
+            if name.startswith(".") or not name.lower().endswith(suffixes):
                 continue
             try:
                 os.stat(here / name)
@@ -175,13 +192,14 @@ def _traversal_problems(root: Path) -> list[str]:
     return sorted(set(bad))
 
 
-def confined_pdfs(src: Path) -> list[Path]:
-    """`walk_pdfs(src)` unchanged when every PDF resolves inside the root and the tree is
-    fully traversable; otherwise raises a typed `CorpusScanError`."""
-    bad_tree = _traversal_problems(src)
+def confined_documents(src: Path, text: tuple[str, ...] = ()) -> list[Path]:
+    """`walk_documents(src, text)` unchanged when every document resolves inside the root and
+    the tree is fully traversable; otherwise raises a typed `CorpusScanError`. With no text
+    suffix the corpus is its PDFs."""
+    bad_tree = _traversal_problems(src, (PDF_SUFFIX, *text))
     if bad_tree:
         raise UnreadableSubtreeError(bad_tree)
-    pdfs = walk_pdfs(src)
+    pdfs = walk_documents(src, text)
     real_root = src.resolve()
     outside = [p for p in pdfs if not p.resolve().is_relative_to(real_root)]
     if outside:
@@ -203,9 +221,9 @@ def split_readable(pdfs: list[Path]) -> tuple[list[Path], list[Path]]:
     return readable, unreadable
 
 
-def scan_corpus(src: Path, *, limit: int | None = None) -> CorpusScan:
+def scan_corpus(src: Path, *, limit: int | None = None, text: tuple[str, ...] = ()) -> CorpusScan:
     """Confined walk + hash; an unreadable file is reported, not raised."""
-    pdfs = confined_pdfs(src)
+    pdfs = confined_documents(src, text)
     if limit:
         pdfs = pdfs[:limit]
     entries: list[tuple[str, str]] = []
@@ -218,6 +236,6 @@ def scan_corpus(src: Path, *, limit: int | None = None) -> CorpusScan:
     return CorpusScan(entries, unreadable)
 
 
-def unreadable_paths(src: Path) -> list[str]:
+def unreadable_paths(src: Path, text: tuple[str, ...] = ()) -> list[str]:
     """Readability probe for a pre-hashed (publication) walk."""
-    return [str(p) for p in split_readable(confined_pdfs(src))[1]]
+    return [str(p) for p in split_readable(confined_documents(src, text))[1]]
