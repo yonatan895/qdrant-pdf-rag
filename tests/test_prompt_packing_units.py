@@ -624,20 +624,64 @@ def test_reserves_above_the_window_refuse_the_request_not_the_start():
                        settings=settings, complexity="simple")
 
 
-def test_a_count_that_never_falls_stops_at_the_trim_round_bound():
-    """The bound grows with the excerpt count (4 + 2n rounds for an answer, plus one
-    confirming count); it is what holds 384 excerpts at the ceilings to 773 counts."""
+def _verify_limit(settings) -> int:
+    return (settings.llm_max_model_len - settings.llm_reserved_output_tokens
+            - settings.llm_thinking_reserve_tokens_simple - settings.llm_token_safety_margin)
+
+
+def _passages(count: int) -> list[SearchHit]:
+    return [_hit(f"Synthetic passage {n}. " * 20, chunk_type="narrative", index=f"c{n}", page=str(n))
+            for n in range(1, count + 1)]
+
+
+class _SequenceTokenizer:
+    """Remote-style counter that answers the given counts in order, the last one repeating."""
+
+    remote_confirmed = True
+
+    def __init__(self, *counts: int) -> None:
+        self.counts, self.calls = list(counts), 0
+
+    def count_messages(self, messages, *, reasoning_effort=None) -> int:
+        self.calls += 1
+        return self.counts[min(self.calls, len(self.counts)) - 1]
+
+
+def test_a_count_that_never_falls_ends_after_three_rounds_that_did_not_fall():
+    """The first count, three that are not lower, then the one confirming count of a loop
+    whose rounds ran out, and its refusal; the bound (4 + 2n rounds) is not reached."""
     from mainframe_rag.agent.answer import _trim_round_limit
 
     settings = _tokenizer_settings()
-    limit = (settings.llm_max_model_len - settings.llm_reserved_output_tokens
-             - settings.llm_thinking_reserve_tokens_simple - settings.llm_token_safety_margin)
-    tokenizer = _FixedTokenizer(limit + 1)
-    hits = [_hit(f"Synthetic passage {n}. " * 20, chunk_type="narrative", index=f"c{n}", page=str(n))
-            for n in range(1, 7)]
+    tokenizer = _FixedTokenizer(_verify_limit(settings) + 1)
     with pytest.raises(PromptBudgetExceeded):
-        build_messages("q", hits, tokenizer=tokenizer, settings=settings, complexity="simple")
-    assert tokenizer.calls == _trim_round_limit(6) + 1 == 17
+        build_messages("q", _passages(6), tokenizer=tokenizer, settings=settings, complexity="simple")
+    assert tokenizer.calls == 1 + 3 + 1 < _trim_round_limit(6) + 1
+
+
+def test_a_count_that_rises_once_then_falls_packs_what_the_loop_packed_without_the_early_exit(
+    monkeypatch,
+):
+    """One count-source switch can raise a count once; the loop still converges, to the
+    prompt it reaches with the early exit switched off."""
+    from mainframe_rag.agent import answer
+
+    settings = _tokenizer_settings()
+    limit = _verify_limit(settings)
+    counts = (limit + 900, limit + 1500, limit + 300, limit - 10)
+
+    def pack():
+        tokenizer = _SequenceTokenizer(*counts)
+        prepared = build_messages("q", _passages(6), tokenizer=tokenizer, settings=settings,
+                                  complexity="simple")
+        return prepared, tokenizer.calls
+
+    with_exit, calls = pack()
+    monkeypatch.setattr(answer, "_MAX_NOT_FALLING_ROUNDS", 10**6)
+    without_exit, calls_without = pack()
+    assert (with_exit.budget_verified, with_exit.prompt_tokens, calls) == (True, limit - 10, 4)
+    assert ([m.content for m in with_exit.messages], calls) == (
+        [m.content for m in without_exit.messages], calls_without)
 
 
 # Requested-passage range selection with truthful source offsets.

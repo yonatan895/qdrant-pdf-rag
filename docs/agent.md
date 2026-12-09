@@ -943,7 +943,10 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
   under 80 chars, else suffix) so large overshoots converge in O(1) remote count
   calls within the `4 + 2*len(packed excerpts)` safety bound (the bound scales
   with the trimmable evidence so `prompt_budget_exceeded` means nothing was left
-  to trim).
+  to trim). The loop gives up earlier when three consecutive trim rounds each
+  count no lower than the round before (one count-source switch may raise a
+  count once), and ends exactly as when its rounds run out: one confirming count,
+  then the same refusal.
   Chat packing (`build_chat_messages`) uses the same discipline under one
   deterministic retention policy applied to both planning and recount:
   the system prompt, scope, active question and the most recent prior turn
@@ -1459,10 +1462,10 @@ confirming count; at the ceilings (256 packed plus 128 expanded, 384) that is
 773 counts for an answer. A count that falls as excerpts drop converges in 2
 counts (counts 3.5 and 6 times the estimate: 311 and 173 of 384 excerpts kept);
 packing 384 whole chunks takes about 1 s and 22 MB. A count that never falls
-reaches the bound: 773 counts and 165 s of CPU at 384 excerpts, 69 s at 256 and
-17 s at 128, growing with the square of `n` because each round rebuilds the
-prompt. Packing runs in a worker thread (`asyncio.to_thread`), so the request
-deadline ends the response but not that thread. Five prior turns of about
+ends after three rounds that did not fall: 5 counts and 0.3 s of CPU at 384
+excerpts (0.6 s for a chat with 199 older turns), where the bound alone allowed
+773 counts and 165 s. Packing runs in a worker thread (`asyncio.to_thread`),
+which the request deadline does not stop. Five prior turns of about
 207,000 characters (1,034,530 in all, under the 1,048,576 body cap) are each cut
 to 200,000 with the history marker and packed with 384
 excerpts in one count (about 465,000 tokens, under 1 s). The nightly
