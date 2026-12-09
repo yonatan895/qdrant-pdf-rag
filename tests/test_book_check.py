@@ -16,7 +16,7 @@ SHA = "a" * 64
 
 
 def unified(folder: Path, doc_id: str, title: str, *, owner: str = "not stated", status: str = "not stated",
-            source: str = "in.docx", extra: tuple[str, ...] = ()) -> Path:
+            source: str = "in.docx", version: str = "not stated", extra: tuple[str, ...] = ()) -> Path:
     """A document in the unified form, as the Word tool writes it."""
     path = folder / f"{doc_id}.md"
     path.write_text("\n".join([
@@ -24,6 +24,7 @@ def unified(folder: Path, doc_id: str, title: str, *, owner: str = "not stated",
         f"Document: {doc_id}   Kind: procedure   Area: not stated",
         f"Audience: not stated   Owner: {owner}   Status: {status}",
         f"Reviewed: not stated   Review by: not stated   Source: {source}, sha256 {SHA}, migrated not stated",
+        f"Version: {version}",
         "English title: not stated",
         "English summary: not stated",
         *extra,
@@ -83,6 +84,24 @@ def test_one_procedure_present_twice_is_found_by_title_or_by_source_file(tmp_pat
     assert by_id["SITE-PROC-A1"]["same_procedure_as"] == ["SITE-PROC-A2", "SITE-PROC-A3"]
     assert {by_id[d]["currency"] for d in ("SITE-PROC-A1", "SITE-PROC-A2", "SITE-PROC-A3")} == {"not_compared"}
     assert "group" not in by_id["SITE-PROC-Z"]
+
+
+def test_of_two_versions_of_one_procedure_the_highest_is_current_and_the_other_superseded(
+        tmp_path: Path, capsys) -> None:
+    book = tmp_path / "book"
+    book.mkdir()
+    unified(book, "SITE-PROC-B-1-9", "נוהל שחזור", owner="Tk team", status="current", source="restore.docx",
+            version="1.9")
+    unified(book, "SITE-PROC-B-1-10", "נוהל שחזור", owner="Tk team", status="current", source="restore.docx",
+            version="1.10")
+    code, got, rows = run(book, tmp_path / "listing.jsonl", capsys)
+    assert code == 1
+    assert (got["versioned"], got["version_from"]) == (2, {"header": 2})
+    assert (got["superseded_by_version"], got["stated_current_but_superseded"], got["groups_not_ordered"]) == (1, 1, 0)
+    by_id = {row["doc_id"]: row for row in rows}
+    assert by_id["SITE-PROC-B-1-10"]["currency"] == "highest_version"
+    assert (by_id["SITE-PROC-B-1-9"]["currency"], by_id["SITE-PROC-B-1-9"]["superseded_by"]) == (
+        "superseded", ["SITE-PROC-B-1-10"])
 
 
 def test_versions_order_as_dotted_numbers_and_nothing_else_is_ordered() -> None:

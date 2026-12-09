@@ -251,7 +251,7 @@ def test_the_unified_form_has_the_header_block_and_closed_scaffolding_only(tmp_p
         "Document: SITE-TEST-01   Kind: not stated   Area: not stated\n"
         "Audience: not stated   Owner: not stated   Status: not stated\n"
         f"Reviewed: not stated   Review by: not stated   Source: in.docx, sha256 {src['sha256']}, migrated not stated\n"
-        "English title: not stated\nEnglish summary: not stated\n\n"
+        "Version: not stated\nEnglish title: not stated\nEnglish summary: not stated\n\n"
         "## Restart the scheduler\n\nWarning: never twice\n\n1. Open the console\n\n"
         f"2. {unified.IMAGE_NO_TEXT}\n\n| Step | Check |\n\n| 1 | Status is A\\|B |\n")
     assert run["report"]["image_only_lines"] == [5]
@@ -317,7 +317,7 @@ def test_the_owner_comes_from_a_mapped_document_property_and_the_report_says_whi
                    extra={"docProps/custom.xml": custom})
     md, rep = _render_with(tmp_path, docx)
     assert md[2] == "Audience: not stated   Owner: צוות אחסון   Status: not stated"
-    assert rep["header_from"] == {"owner": {"from": "property", "position": 3, "kind": "custom", "unusable": 0}}
+    assert rep["header_from"]["owner"] == {"from": "property", "position": 3, "kind": "custom", "unusable": 0}
     md, rep = _render_with(tmp_path, package(tmp_path / "plain.docx", p(r("Tk body")), core_title="Runbook"))
     assert "Owner: not stated" in md[2]
     assert rep["header_from"]["owner"]["from"] == "none"
@@ -342,6 +342,20 @@ def test_a_core_property_can_be_mapped_and_an_unusable_value_is_passed_over(tmp_
     assert rep["header_from"]["owner"] == {"from": "property", "position": 2, "kind": "core", "unusable": 1}
 
 
+def test_the_version_comes_from_the_first_mapped_property_the_document_holds(tmp_path: Path) -> None:
+    """A Hebrew custom version property comes before the core version on the default list; a
+    document with only the core version gets that one."""
+    both = package(tmp_path / "both.docx", p(r("Tk body")), extra={
+        "docProps/core.xml": _core_properties(version="9"),
+        "docProps/custom.xml": _custom_properties(("גרסה", "3.2"))})
+    md, rep = _render_with(tmp_path, both)
+    assert md[4] == "Version: 3.2"
+    assert rep["header_from"]["version"] == {"from": "property", "position": 3, "kind": "custom", "unusable": 0}
+    md, rep = _render_with(tmp_path, package(tmp_path / "core.docx", p(r("Tk body")), extra={
+        "docProps/core.xml": _core_properties(version="9")}))
+    assert md[4] == "Version: 9" and rep["header_from"]["version"]["kind"] == "core"
+
+
 def test_the_check_names_missing_and_extra_words_by_line_number_only(tmp_path: Path, capsys) -> None:
     run = _render(tmp_path, p(r("Alpha bravo charlie")) + p(r("Delta echo foxtrot")), core_title="Phonetic test")
     out = tmp_path / "out"
@@ -351,8 +365,8 @@ def test_the_check_names_missing_and_extra_words_by_line_number_only(tmp_path: P
     capsys.readouterr()
     for changed, missing_at, extra_at in (
         (original.replace("bravo ", ""), [2], []),
-        (original.replace("Delta", "Delta golf"), [], [10]),
-        (original.replace("Alpha bravo charlie", "Alpha charlie").replace("Delta", "bravo Delta"), [2], [8]),
+        (original.replace("Delta", "Delta golf"), [], [11]),
+        (original.replace("Alpha bravo charlie", "Alpha charlie").replace("Delta", "bravo Delta"), [2], [9]),
     ):
         md.write_text(changed, encoding="utf-8")
         assert cli(["check", str(md), "--lines", str(lines_file), "--roles", str(roles_file)]) == 1
@@ -2171,7 +2185,7 @@ HEADER_BLOCK_LABELS = (("Document", "Kind", "Area"), ("Audience", "Owner", "Stat
 
 def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None:
     """docs/install_and_ops.md, the unified form: the title line; three field lines of 'Label:
-    value' fields joined by three blanks in a fixed order; two English lines; the optional
+    value' fields joined by three blanks in a fixed order; the Version line; two English lines; the optional
     Property, Header and Footer lines; one blank line. An empty value is 'not stated', a date
     YYYY-MM-DD; no value is escaped: one that cannot be written as it is, is refused."""
     docx = package(tmp_path / "in.docx", p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk body")),
@@ -2185,11 +2199,12 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
     assert cli(argv) == 0
     sha = json.loads(lines.read_text(encoding="utf-8"))["source"]["sha256"]
     md = (tmp_path / "SITE-TEST-01.md").read_text(encoding="utf-8").split("\n")
-    assert md[:9] == [
+    assert md[:10] == [
         "# Tk Backup",
         "Document: SITE-TEST-01   Kind: procedure   Area: Tk area",
         "Audience: not stated   Owner: Tk owner, ops   Status: current",
         f"Reviewed: 2026-01-02   Review by: not stated   Source: in.docx, sha256 {sha}, migrated not stated",
+        "Version: not stated",
         "English title: not stated",
         "English summary: not stated",
         "Header: Tk head",
@@ -2229,7 +2244,7 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
         else:
             assert cli(argv) == 0
             md = (tmp_path / "SITE-TEST-03.md").read_text(encoding="utf-8").split("\n")
-            assert md[6] == "Property Tk prop: Tk value"
+            assert md[7] == "Property Tk prop: Tk value"
 
 
 # ---- every header value comes back as the author's value, or the document is refused or flagged
@@ -2237,7 +2252,7 @@ def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]]
     """The header block as the ingest reader recognises it, restated from its documented form
     apart from render: line 1 a level-1 heading; lines 2 to 4 the three field lines (labels in
     order, three blanks between fields, values not empty); then, up to the first blank line, an
-    optional English title line, an optional English summary line, then Property, Header and
+    optional Version line, an optional English title line, an optional English summary line, then Property, Header and
     Footer lines. Values are stored trimmed (the reader's tightened form stores no fields for a field
     value with a blank at either end; the tool never writes one, so on its output the two agree);
     a value of the three field lines over 512 characters
@@ -2259,7 +2274,7 @@ def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]]
     k = 4
     if any(len(v) > 512 for v in fields.values()):
         return None
-    for label, bound in (("English title", 512), ("English summary", 2048)):
+    for label, bound in (("Version", 512), ("English title", 512), ("English summary", 2048)):
         if md[k].startswith(label + ": "):
             if len(value := md[k][len(label) + 2:].strip()) <= bound:
                 fields[label] = value
@@ -2572,7 +2587,7 @@ _RT_CARDS = [  # one card per paragraph, as an operator copies them (columns 73-
 ]
 _RT_HEADER = {"kind": "procedure", "area": "גיבוי לילה", "audience": "Tk operators", "owner": "צוות" + chr(0x200F) + " RUN",
               "status": "current", "reviewed": "2026-11-02", "review_by": "2027-05-02", "migrated": "2026-11-30",
-              "english_title": "Tk nightly backup, part 2: restore", "english_summary": "Tk restores the night's copy."}
+              "version": "2.1", "english_title": "Tk nightly backup, part 2: restore", "english_summary": "Tk restores the night's copy."}
 
 
 def test_the_tools_markdown_is_stored_by_the_real_reader_as_the_author_wrote_it(

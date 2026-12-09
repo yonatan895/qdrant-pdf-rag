@@ -47,6 +47,7 @@ _FIELD_LINES = (
     re.compile(rf"Audience: (?P<audience>{_VALUE})   Owner: (?P<owner>{_VALUE})   Status: (?P<status>{_one_of(STATUSES)})"),
     re.compile(rf"Reviewed: (?P<reviewed>{_DATE})   Review by: (?P<review_by>{_DATE})   Source: (?P<name>{_VALUE}), "
                rf"sha256 (?P<sha>[0-9a-f]{{64}}), migrated (?P<migrated>{_DATE})"),
+    re.compile(rf"Version: (?P<version>{_VALUE})"),
     re.compile(rf"English title: (?P<english_title>{_VALUE})"),
     re.compile(rf"English summary: (?P<english_summary>{_VALUE})"),
 )
@@ -406,7 +407,7 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
     'not stated'; nothing is inferred into them."""
     title, _ = title_of(doc, roles, doc_id)
     f = {k: fields.get(k) or NOT_STATED for k in ("kind", "area", "audience", "owner", "status",
-                                                  "reviewed", "review_by", "migrated",
+                                                  "reviewed", "review_by", "migrated", "version",
                                                   "english_title", "english_summary")}
     src = doc["source"]
     name = src["name"]
@@ -419,6 +420,7 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
            f"Audience: {f['audience']}   Owner: {f['owner']}   Status: {f['status']}",
            (f"Reviewed: {f['reviewed']}   Review by: {f['review_by']}   Source: {name}, "
             f"sha256 {src['sha256']}, migrated {f['migrated']}"),
+           f"Version: {f['version']}",
            f"English title: {f['english_title']}",
            f"English summary: {f['english_summary']}"]
     for line in doc["lines"]:

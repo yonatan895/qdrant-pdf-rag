@@ -18,7 +18,7 @@ recognised (header_block: recognised, near_form when one blank added or removed 
 line would make it so, not_recognised, or plain_text), whether its Source is stored split
 or only whole (header_source_form: split, whole, or none without fields), and how many
 header keys each chunk would carry (header_fields: the eight, the three parts of Source
-when it splits, and each English line stored, so 0 or 8 to 13; never a value), and the numbers of the lines
+when it splits, the Version line and each English line stored, so 0 or 8 to 14; never a value), and the numbers of the lines
 that look like literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
 not look for credentials: review those lines before the file enters the corpus.
 

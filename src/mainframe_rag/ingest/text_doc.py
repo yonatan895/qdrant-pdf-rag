@@ -37,7 +37,7 @@ proportion to its length.
 Header block (`header_fields`, `read_header`): a Markdown file that opens with the unified
 form's title line and its three field lines stores the eight values of those lines as payload
 fields on every chunk, Source also split into its three parts when it reads in the tool's
-form with a migration date the tool writes, and each English line the block holds, read from
+form with a migration date the tool writes, and its Version line and each English line the block holds, read from
 the same sanitised lines as every other structure rule. The lines stay stored as text, and no
 other file has the fields. The ingest parse worker and `text_check plan` read the block only
 after the file's size, pages and line bounds and the heading-name refusal, so a file one of
@@ -48,7 +48,8 @@ it with no bound, at the same linear cost. Every chunk of a text document also s
 In the header rules a space is U+0020; a blank is a space or a tab.
 
 Identity: the document id is the file stem, always. Product and version come from the
-corpus layout or the run's labels, never from the text, and never from the header block.
+corpus layout or the run's labels, never from the text, and never from the header block: the
+block's Version line is the document's own version, stored as `header_version` only.
 """
 
 from __future__ import annotations
@@ -135,15 +136,19 @@ _SOURCE_SHA256 = ", sha256 "
 _SHA256_DIGITS = frozenset("0123456789abcdef")
 _DATE_DIGITS = frozenset("0123456789")
 _NOT_STATED = "not stated"
-# The English lines the block may hold, once each and in this order: the label, the key and the
+# The optional lines the block may hold, once each and in this order: the version, then the
+# English lines. Each is the label, the key and the
 # bound of the value, which is the rest of the line after the label (with or without a blank
 # after the colon), trimmed of blanks. Each is
 # stored only with the eight fields; one empty or over its bound stores no key of its own, and
 # the other fields are still stored (one of the eight over its bound stores no field at all).
+# A block without a Version line (written before the line existed) is read as before.
+HEADER_VERSION: tuple[str, str, int] = ("Version:", "header_version", HEADER_VALUE_MAX_CHARS)
 HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
     ("English title:", "header_english_title", HEADER_VALUE_MAX_CHARS),
     ("English summary:", "header_english_summary", 2048),
 )
+HEADER_OPTIONAL: tuple[tuple[str, str, int], ...] = (HEADER_VERSION, *HEADER_ENGLISH)
 # The carried lines the block may hold after the English lines, stored as text only: a running
 # head or foot (its label and colon, with or without a blank after it, as the English lines),
 # and a document property whose name starts with a character that is not white space.
@@ -266,10 +271,11 @@ def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
     `lines` are the file's lines after sanitising. The first is a level-1 heading and the next
     three are `HEADER_LINES` in the form (`_field_values`), every value non-empty and at most
     `HEADER_VALUE_MAX_CHARS`. The lines after them, up to the first blank line or the end of
-    the file, are only the `HEADER_ENGLISH` lines, once each and in that order, then carried
+    the file, are only the `HEADER_OPTIONAL` lines, once each and in that order, then carried
     lines. Anything else gives (): the eight fields or none, and never a refusal. Source adds
     its three parts when it splits (`_source_parts`, which reads the migration date only to
-    decide that), and each English line with a value within its bound adds its own field. Every
+    decide that), and the Version line and each English line with a value within its bound add
+    their own field. Every
     value is stored as written: no date, kind or status is checked or changed. Each line is
     read in a fixed number of passes."""
     if len(lines) <= len(HEADER_LINES):
@@ -289,11 +295,11 @@ def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
             if label == "Source":
                 source = value
     fields.extend(_source_parts(source))
-    allowed = 0  # the first HEADER_ENGLISH line still allowed; past the last, carried lines only
+    allowed = 0  # the first HEADER_OPTIONAL line still allowed; past the last, carried lines only
     for line in islice(lines, 1 + len(HEADER_LINES), None):
         if not line.strip(_BLANKS):
             break
-        for n, (label, key, bound) in enumerate(HEADER_ENGLISH):
+        for n, (label, key, bound) in enumerate(HEADER_OPTIONAL):
             if n >= allowed and line.startswith(label):
                 allowed = n + 1
                 value = line[len(label):].strip(_BLANKS)
@@ -304,7 +310,7 @@ def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
             if not (line.startswith(_HEADER_CARRIED) or (
                     line.startswith(_HEADER_PROPERTY) and line[len(_HEADER_PROPERTY):len(_HEADER_PROPERTY) + 1].strip())):
                 return ()
-            allowed = len(HEADER_ENGLISH)
+            allowed = len(HEADER_OPTIONAL)
     return tuple(fields)
 
 

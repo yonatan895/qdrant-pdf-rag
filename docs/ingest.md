@@ -336,6 +336,7 @@ tool's documented unified form (the tool is never imported):
 Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
 Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
 Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+Version: <the document's version>
 English title: <one line>
 English summary: <one line>
 Property <name>: <value>
@@ -362,13 +363,15 @@ value; a value with no blank at either end, not empty, at most 512
 characters and, except Source (the rest of its line), free of a run of three
 spaces; the fields of a line joined by exactly three spaces; blanks at the
 end of the line ignored. The lines after them up to the first blank line or
-the end of the file are only a line starting `English title:`, then a line
-starting `English summary:` (each optional, at most once, in that order),
+the end of the file are only a line starting `Version:`, then a line starting
+`English title:`, then a line starting `English summary:` (each optional, at
+most once, in that order),
 then any number of lines starting `Header:`, `Footer:` (with or without a
 space after the colon), or `Property ` and a character that is not white
 space. In this section a space is U+0020 and a blank is a space or a tab.
 Any other file has none of the fields. In a recognised block, Source adds its
-three parts when it splits, and each English line adds its own field (below).
+three parts when it splits, and the Version line and each English line add
+their own field (below).
 Recognition is never a gate.
 
 | Payload key | Value of | State |
@@ -384,6 +387,7 @@ Recognition is never a gate.
 | `header_source_file` | the Source file name, when Source splits | built; approved |
 | `header_source_sha256` | the Source digest, when Source splits | built; approved |
 | `header_migrated` | the Source migration date (`YYYY-MM-DD` or `not stated`), when Source splits | built; approved |
+| `header_version` | Version, the document's own version, when the line is in the block (never the layout `version` label) | built; name approved |
 | `header_english_title` | English title, when the line is in the block | built; names approved |
 | `header_english_summary` | English summary, when the line is in the block | built; names approved |
 | `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built; approved |
@@ -402,6 +406,14 @@ Recognition is never a gate.
   characters stores no field at all; an English line over its own bound (512
   for the title, 2,048 for the summary) or without a value loses only its own
   key. The tool writes at most 200. Neither ever refuses the document.
+- **The Version line** is read as the English lines are (`Version: <value>`,
+  `Version: ` and `Version:`, the value trimmed of blanks, at most 512
+  characters, else no key of its own) and stored as written. A block written
+  before the line existed has none and keeps its other fields. It is the
+  document's own version; the payload's `version` stays the corpus layout's
+  label. An ingest release that predates the line reads a block holding it as
+  out of form and stores none of its fields: render with this release's tool
+  only for this release's ingest.
 - **English lines in any documented form.** `English title: <value>`,
   `English title: ` and `English title:` (an editor trimmed the blank of an
   emptied line) are each the English title line, and likewise for the
@@ -1022,13 +1034,15 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `header_kind, header_area, header_audience, header_owner, header_status,
   header_reviewed, header_review_by, header_source`, on every chunk (§2,
   "Header block fields": flat keys for the same index and filter path as the
-  rest, all eight or none); unindexed, and never read by retrieval or
-  serving. Every other point, every PDF's included, has none of them. Such a
+  rest, all eight or none); unindexed, and never filtered or ranked on (the
+  currency line, off by default, reads `header_version`, `header_owner` and
+  `header_status` of cited chunks: [agent](agent.md#the-currency-line)).
+  Every other point, every PDF's included, has none of them. Such a
   block adds `header_source_file`, `header_source_sha256` and
   `header_migrated` when its Source splits (its migration date
   `YYYY-MM-DD` or `not stated`, as the tool writes it), and each of
-  `header_english_title` and `header_english_summary` when its line is in the
-  block (§2). Every chunk of a text document carries `text_kind`
+  `header_version`, `header_english_title` and `header_english_summary` when
+  its line is in the block (§2). Every chunk of a text document carries `text_kind`
   (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)

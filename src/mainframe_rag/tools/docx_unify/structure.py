@@ -51,13 +51,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # body. A field the site file names replaces that field's list; an empty list turns it off.
     "header_properties": {
         "owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"],
+        "version": ["Version", "Document version", "גרסה", "גירסה", "core:version"],
     },
 }
 HEADER_FIELDS = ("kind", "area", "audience", "owner", "status", "reviewed", "review_by", "migrated",
-                 "english_title", "english_summary")
+                 "version", "english_title", "english_summary")
 # The header fields a document property may supply (header_properties), and the core properties
 # a mapping may name after "core:" (extract.MAPPABLE_CORE_PROPERTIES).
-PROPERTY_FIELDS = ("owner",)
+PROPERTY_FIELDS = ("owner", "version")
 CORE_PREFIX = "core:"
 MAPPABLE_CORE = ("creator", "lastModifiedBy", "revision", "version")
 _LISTS = ("warning_labels", "precondition_labels", "step_labels", "warning_openers",

@@ -1341,6 +1341,7 @@ The unified form:
 Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
 Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
 Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+Version: <the document's version>
 English title: <one line>
 English summary: <one line>
 Property <name>: <value>
@@ -1353,7 +1354,7 @@ Footer: <running foot line>
 The fields come from `--kind`, `--area`, `--audience`, `--owner`,
 `--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
 `--english-summary`, or the settings' `header_defaults`; otherwise they read
-`not stated`. Owner may also come from the Word document's properties
+`not stated`. Owner and Version may also come from the Word document's properties
 (`header_properties`, below). Precedence, highest first: the field's option on
 the render command (the one statement made for this document alone), the first
 mapped document property, `header_defaults` (a family-wide fallback), `not
@@ -1369,7 +1370,8 @@ carried core property such as `subject` matches by its name too) or
 `core:` and one of `creator`, `lastModifiedBy`, `revision`, `version`
 (read from the core properties, never carried as lines). A value the field
 check refuses (over 200 characters, not printable) is passed over and counted.
-The default list is `"owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"]`;
+The default lists are `"owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"]`
+and `"version": ["Version", "Document version", "גרסה", "גירסה", "core:version"]`;
 a field the site file names replaces that field's list, and an empty list
 turns it off. `core:creator` and `core:lastModifiedBy` name whoever made or
 last saved the file and `core:revision` is Word's save counter, so none is in
@@ -1386,15 +1388,16 @@ marks, and two image markers, `[image without text: the instruction in this
 image is not available as text]` and `[image, alternative text: ...]`.
 
 **The header block** is a contract with ingest, which stores the values of
-its three field lines and its two English lines as fields; Property, Header
+its three field lines, its Version line and its two English lines as fields; Property, Header
 and Footer lines are stored as text only. Its exact form:
 
 - It stands right after the title line (line 1, `# <title>`) and ends at the
   first empty line; the body follows.
-- Lines 2 to 6 are always written, in this order:
+- Lines 2 to 7 are always written, in this order:
   - `Document: <doc id>   Kind: <kind>   Area: <area>`
   - `Audience: <who>   Owner: <owner>   Status: <status>`
   - `Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>`
+  - `Version: <value>`
   - `English title: <value>`
   - `English summary: <value>`
 - Then optional lines, in the document's order: one `Property <name>: <value>`
@@ -1434,9 +1437,11 @@ and Footer lines are stored as text only. Its exact form:
   characters, and none but Source holding a run of three blanks; otherwise it
   stores no field for the block. The tool writes at most 200 characters a
   value. Source is also stored in its three parts, read from the right as
-  above. Then, up to the first empty line, an optional `English title:`
-  line and an optional `English summary:` line, once each and in that order
-  (one over its bound, 512 or 2,048 characters, loses only its own field),
+  above. Then, up to the first empty line, an optional `Version:` line, an
+  optional `English title:` line and an optional `English summary:` line,
+  once each and in that order (one over its bound, 512, 512 or 2,048
+  characters, loses only its own field; a block without the Version line, as
+  an earlier tool wrote it, keeps its other fields),
   and any number of lines starting `Property ` and a character that is not
   white space, `Header:` or `Footer:` (with or without a blank after the
   colon; the tool writes one), stored as text only (the tool writes property
@@ -1702,8 +1707,8 @@ whether its Source is stored split into its three parts (`split`), only
 whole because its migration date or another part is not as the tool writes
 it (`whole`), or not at all (`none`), and `header_fields` how many
 `header_` keys each chunk would carry: 0, or the eight fields, plus the three
-parts of Source when it splits and one for each English line with a value
-(13 for a block in the tool's full form). A migrated document that reads
+parts of Source when it splits and one for the Version line and each English
+line with a value (14 for a block in the tool's full form). A migrated document that reads
 `near_form` has a stray blank in its block, and one that reads
 `not_recognised` a block out of the tool's form (or none): correct it before
 placing the file, or it is stored without fields. Exit 0 only when every file is
