@@ -15,9 +15,12 @@ on:
       - scripts/airgap/tunables.py
       - scripts/airgap/model_config.py
       - docs/adr/**
+      - docs/agent.md
+      - docs/eval.md
       - docs/release-notes.md
       - docs/records/**
       - tests/fixtures/openapi-chat-body.json
+      - benchmarks/harness-vllm.json
       - .github/workflows/pages.yml
   pull_request:
     paths:
@@ -30,9 +33,12 @@ on:
       - scripts/airgap/tunables.py
       - scripts/airgap/model_config.py
       - docs/adr/**
+      - docs/agent.md
+      - docs/eval.md
       - docs/release-notes.md
       - docs/records/**
       - tests/fixtures/openapi-chat-body.json
+      - benchmarks/harness-vllm.json
       - .github/workflows/pages.yml
   workflow_dispatch:
 
