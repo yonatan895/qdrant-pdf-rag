@@ -246,6 +246,26 @@ def parse_dataset_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(entries)
 
 
+def parse_library_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
+    """Validate and canonicalize operator-configured whole-library entries (ADR-0012 D2 as
+    amended): each an exact partitioned dataset name with no member, under the same name rule as
+    the exact list. An entry admits a request for one exact member of that library, never the
+    library itself, a listing, or any other name."""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for item in _split_list(raw):
+        try:
+            dsn, mem = parse_dataset_target(item)
+        except _InvalidParamsError as exc:
+            raise ValueError(f"invalid library allowlist entry: {exc}") from exc
+        if mem is not None:
+            raise ValueError("invalid library allowlist entry: a library entry names no member")
+        if dsn not in seen:
+            seen.add(dsn)
+            entries.append(dsn)
+    return tuple(entries)
+
+
 def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
     """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset (non-empty)."""
     items = _split_list(raw)
@@ -297,6 +317,8 @@ class FTPConfig:
     ca_file: str | None = None
     encoding: str = "latin-1"  # TYPE A output code page; latin-1 maps every byte, never fails
     dataset_allowlist: tuple[str, ...] = ()
+    # Whole libraries: any one exact member of a listed library (ADR-0012 D2 as amended).
+    library_allowlist: tuple[str, ...] = ()
     enabled_tools: tuple[str, ...] = DEFAULT_ENABLED_TOOLS
     jes_jobname_prefixes: tuple[str, ...] = ()
     jes_owner_prefixes: tuple[str, ...] = ()
@@ -333,6 +355,9 @@ class FTPConfig:
         object.__setattr__(self, "enabled_tools", parse_enabled_tools(self.enabled_tools))
         object.__setattr__(
             self, "dataset_allowlist", parse_dataset_allowlist(self.dataset_allowlist)
+        )
+        object.__setattr__(
+            self, "library_allowlist", parse_library_allowlist(self.library_allowlist)
         )
         object.__setattr__(
             self, "jes_jobname_prefixes", parse_jes_prefixes(self.jes_jobname_prefixes)
@@ -1047,9 +1072,12 @@ class FTPSession:
 
 
 def _check_dataset_policy(config: FTPConfig, dataset: str, member: str | None = None) -> tuple[str, str | None]:
+    """Admit an exact entry of the dataset allowlist, or one named member of a library on the
+    library allowlist (exact name equality, never a prefix); a bare library is not a member."""
     dsn, mem = parse_dataset_target(dataset, member)
     canonical = canonical_dataset_name(dsn, mem)
-    if canonical not in config.dataset_allowlist:
+    listed_member = mem is not None and dsn in config.library_allowlist
+    if canonical not in config.dataset_allowlist and not listed_member:
         raise _DeniedError("dataset is not on the allowlist")
     return dsn, mem
 

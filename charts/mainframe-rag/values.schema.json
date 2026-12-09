@@ -689,6 +689,12 @@
           "uniqueItems": true,
           "items": { "type": "string", "maxLength": 54, "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7}){0,21}(\\([A-Z#$@][A-Z0-9#$@]{0,7}\\))?$" }
         },
+        "libraryAllowlist": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Exact library (partitioned dataset) names, no member: each admits a read of one named member (ADR-0012 D2 as amended).",
+          "items": { "type": "string", "maxLength": 44, "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7}){0,21}$" }
+        },
         "enabledTools": {
           "type": "array",
           "uniqueItems": true,

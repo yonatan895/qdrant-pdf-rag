@@ -734,3 +734,36 @@ What an operator may notice:
 
 Nothing is removed from the extension surface.
 
+## 2026-12-09 ADR-0012 A library on the z/OS read allowlist admits each of its members by exact name
+
+ADR-0012 is accepted, and its D2 is amended: beside the exact list, a new
+optional `airgap.env` key `ZOS_READ_LIBRARY_ALLOWLIST` (chart value
+`zosRead.libraryAllowlist`, bridge variable `MCP_LIBRARY_ALLOWLIST`) names
+whole libraries, such as a PROCLIB or a PARMLIB, by exact partitioned dataset
+name. A request for one named member of a listed library, `LIB(MEMBER)`, is
+read; the bare library, a listing, a wildcard, a prefix match and any other
+name are still refused, and each read is still one `RETR`. An entry that names
+a member, a wildcard, a quote or a relative generation is refused at validate
+and render. With z/OS reads on, at least one of the two lists is required; with both
+empty the refusal message is unchanged. Unset, nothing changes: the key is
+empty by default, the bridge Deployment renders as before, and the existing
+exact list works as it did. Every member of a listed library, including one
+added later, is readable by every sign-in holder: list a library only after
+the premise review ([what the bridge may read](deploy.md#zos-read-deploy)).
+
+Validate and deploy now refuse an `airgap.env` whose
+`ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
+`ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value,
+after sourcing, differs from the one literal written on its one assignment
+line, with reads on or off: `sh` changed such a value while sourcing the file
+(`TEAM.A$#B.LIB` became `TEAM.A0B.LIB`), so the bridge got a name the
+operator never wrote. Before the next run, write each of these values once,
+on one line, single-quoted when it holds `$`; forms that worked before are now
+refused: a list spread over several lines (even single-quoted), a
+`readonly` assignment, a trailing `;`, two assignments on one line, a
+self-default such as `KEY="${KEY:-...}"`, and a `#` glued to the closing
+quote (which `sh` folded into the name). Values from the process
+environment alone are not checked.
+
+Nothing is removed from the extension surface.
+

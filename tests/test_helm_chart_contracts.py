@@ -4126,6 +4126,23 @@ def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansi
     assert parse_dataset_allowlist(_expand_k8s_env(raw, earlier)) == tuple(tricky)
 
 
+def test_zos_library_list_renders_only_when_set_and_reaches_the_bridge_parser(zos_chart):
+    """The member list alone renders no MCP_LIBRARY_ALLOWLIST (an existing site's bridge is
+    unchanged); a library list alone satisfies the required input and reaches the parser exactly."""
+    from mainframe_rag.mcp.bridge import parse_library_allowlist
+
+    assert "MCP_LIBRARY_ALLOWLIST" not in env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
+    libraries = ["SYS1.PROCLIB", "TEAM.A$$B.LIB", "#A.@B$"]
+    docs = _zos(zos_chart, {"datasetAllowlist": [], "libraryAllowlist": libraries})
+    container = container_map(docs["Deployment", "rag-mcp-ftp"])["bridge"]
+    earlier = {e["name"]: e.get("value", "secret") for e in container["env"]}
+    env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_DATASET_ALLOWLIST"]["value"] == ""
+    raw = env["MCP_LIBRARY_ALLOWLIST"]["value"]
+    assert raw == "SYS1.PROCLIB,TEAM.A$$$$B.LIB,#A.@B$$"
+    assert parse_library_allowlist(_expand_k8s_env(raw, earlier)) == tuple(libraries)
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])
@@ -4469,6 +4486,8 @@ def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp,
     ("zosRead.datasetAllowlist", ["SYS1.GDG(-1)"]),
     ("zosRead.datasetAllowlist", ["'SYS1.PARMLIB'"]),
     ("zosRead.datasetAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
+    ("zosRead.libraryAllowlist", ["SYS1.PARMLIB(IEASYS00)"]),  # a member: the one pattern difference
+    ("zosRead.libraryAllowlist", "SYS1.PARMLIB"),  # not a list
     ("zosRead.enabledTools", ["write_dataset"]),
     ("zosRead.jesJobnamePrefixes", ["PAY*"]),
     ("zosRead.ftp.hostIp", "192.0.2.0/24"),

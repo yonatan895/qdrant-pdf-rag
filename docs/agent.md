@@ -2559,8 +2559,11 @@ trap queries stay on the manuals path.
   (`python -m mainframe_rag.mcp`) registers `MCP_ENABLED_TOOLS` (default
   `dataset_read` only; opt-in `dataset_read,job_status,jes_spool_read`;
   `uss_read` remains unapproved and is refused even if named). `dataset_read`
-  enforces an operator-configured exact-name allowlist (`MCP_DATASET_ALLOWLIST`),
-  validates qualifiers and members before any FTP command (refusing quotes,
+  enforces an operator-configured exact-name allowlist (`MCP_DATASET_ALLOWLIST`)
+  and a library list of exact partitioned dataset names
+  (`MCP_LIBRARY_ALLOWLIST`, ADR-0012 D2 as amended), which admits one named
+  member `LIB(MEMBER)` of a listed library, never the bare library or a prefix
+  match; it validates qualifiers and members before any FTP command (refusing quotes,
   wildcards, relative GDG references, and PDS-without-member `NLST` fallback).
   Opt-in `job_status` and `jes_spool_read` require exact targets checked against
   bridge-side JES jobname/owner prefix allowlists (`MCP_JES_JOBNAME_PREFIXES`,

@@ -41,8 +41,8 @@ TEAM_TOOLS_KEYS = [
 ZOS_KEYS = (
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_READ_SECRET", "ZOS_READ_AUDIT_SECRET", "ZOS_READ_AUDIT_SECRET_KEY",
     "ZOS_READ_APPROVED_ROLES", "ZOS_READ_PIPE_SECRET",
-    "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_ENABLED_TOOLS", "ZOS_READ_JES_JOBNAME_PREFIXES",
-    "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
+    "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_ENABLED_TOOLS",
+    "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
 )
@@ -3098,6 +3098,8 @@ def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
 
 ZOS_TRICKY_ALLOWLIST = "SYS1.PARMLIB(IEASYS00), team.a$b.jcl(#run@1),TEAM.NOTES,X.$(MCP)"
+_ZOS_LIBRARY_SHAPE = ("ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names, comma-separated (no member, "
+                      "wildcard, quote, relative generation or blank inside a name); names are not shown")
 ZOS_CANONICAL_ALLOWLIST = ["SYS1.PARMLIB(IEASYS00)", "TEAM.A$B.JCL(#RUN@1)", "TEAM.NOTES", "X.$(MCP)"]
 _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"
 _ZOS_ROLES = ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
@@ -3136,6 +3138,7 @@ def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch,
     for key, value in {
         "ZOS_READ_ENABLED": "false", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos-read",
         "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_APPROVED_ROLES": "nobody", "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST,
+        "ZOS_READ_LIBRARY_ALLOWLIST": "SYS1.PROCLIB",
         "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
         "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.44", "ZOS_FTP_PORT": "2121",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
@@ -3157,7 +3160,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
         "pipeSecret": {"secretName": "zos-pipe"},
         "approvedRoles": [*OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(","),
                           *OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",")],
-        "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST,
+        "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST, "libraryAllowlist": [],
         "enabledTools": ["dataset_read"], "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
         "ftp": {"host": "192.0.2.44", "port": 21, "hostIp": "192.0.2.44",
                 "passivePorts": {"first": 50000, "last": 50100},
@@ -3237,6 +3240,11 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.*"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.GDG(-1)"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_DATASET_ALLOWLIST": "'ZQ1.PARMLIB'"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
+    ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARMLIB(IEASYS00)"}, _ZOS_LIBRARY_SHAPE),
+    # Both lists empty: the message is the one the exact list always had.
+    ({"ZOS_READ_DATASET_ALLOWLIST": None, "ZOS_READ_LIBRARY_ALLOWLIST": None},
+     ("ZOS_READ_ENABLED=true but required inputs are missing: ZOS_READ_DATASET_ALLOWLIST. Set them, or keep "
+      "ZOS_READ_ENABLED=false")),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"},
      "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
     ({"ZOS_READ_ENABLED_TOOLS": "zq_write"},
@@ -3304,6 +3312,21 @@ def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_pat
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
     assert "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names" in r.stderr
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED="false", ZOS_READ_LIBRARY_ALLOWLIST="ZQ1.PARMLIB(IEASYS00)")
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert _ZOS_LIBRARY_SHAPE in r.stderr
+
+
+def test_zos_reads_library_list_alone_or_beside_the_exact_list(monkeypatch, mapper_env, tmp_path):
+    """Either list satisfies the required input; names are canonical, first spelling once."""
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_DATASET_ALLOWLIST=None,
+             ZOS_READ_LIBRARY_ALLOWLIST=" sys1.parmlib , Team.Proc.Lib\nSYS1.PARMLIB,")
+    zos = mapped(mapper_env)["zosRead"]
+    assert zos["datasetAllowlist"] == [] and zos["libraryAllowlist"] == ["SYS1.PARMLIB", "TEAM.PROC.LIB"]
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_LIBRARY_ALLOWLIST="SITE.PROCLIB")
+    zos = mapped(mapper_env)["zosRead"]
+    assert zos["datasetAllowlist"] == ZOS_CANONICAL_ALLOWLIST and zos["libraryAllowlist"] == ["SITE.PROCLIB"]
 
 
 @pytest.mark.parametrize("monitor", [None, "true"], ids=["monitor-follows-metrics", "monitor-explicit"])
@@ -3373,6 +3396,7 @@ def test_zos_reads_sizing_defaults_mirror_the_chart_values():
 
     assert SIZING_DEFAULTS["ZOS_BRIDGE"] == CHART_VALUES["zosRead"]["resources"]
     assert CHART_VALUES["zosRead"]["enabled"] is False and CHART_VALUES["zosRead"]["enabledTools"] == ["dataset_read"]
+    assert CHART_VALUES["zosRead"]["datasetAllowlist"] == [] and CHART_VALUES["zosRead"]["libraryAllowlist"] == []
 
 
 _ZOS_NAME_CASES = [
@@ -3401,6 +3425,25 @@ def test_zos_allowlist_rule_is_the_bridges_own(name):
     except ValueError:
         got = None
     assert got == want
+
+
+def test_zos_library_rule_is_the_bridges_own():
+    """The dataset name rule (pinned above) plus no member: each outcome agrees on both sides."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.mcp import bridge
+
+    for raw, want in ((" sys1.proc, A$#@.B-1\nSYS1.PROC,", ["SYS1.PROC", "A$#@.B-1"]),
+                      ("SYS1.PARMLIB(IEASYS00)", None), ("SYS1.PARMLIB(*)", None), ("SYS1.*", None)):
+        try:
+            got_bridge = list(bridge.parse_library_allowlist(raw))
+        except ValueError:
+            got_bridge = None
+        try:
+            got_config = model_config.zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", raw)
+        except ValueError:
+            got_config = None
+        assert got_bridge == got_config == want, raw
 
 
 def test_zos_tool_and_prefix_rules_are_the_bridges_own():

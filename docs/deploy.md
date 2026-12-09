@@ -4005,7 +4005,8 @@ repeats the refusals for a direct `helm` render in
   the RACF ID is bound to one egress address. Environment: `MCP_FTP_HOST`,
   `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
-  `MCP_DATASET_ALLOWLIST`, `MCP_ENABLED_TOOLS` and the optional JES prefix
+  `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
+  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS` and the optional JES prefix
   lists. The credentials are Secret references only: `MCP_FTP_USER` and
   `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
   READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
@@ -4052,6 +4053,43 @@ repeats the refusals for a direct `helm` render in
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
   `app: rag-mcp-ftp`, and the site binds the RACF ID to its terminal alias
   (D4, D8(b)). The label is part of that site contract.
+
+**What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
+by default; reads on need at least one.
+- `ZOS_READ_DATASET_ALLOWLIST` (`zosRead.datasetAllowlist`): exact
+  sequential dataset or `DSN(MEMBER)` names. A request is read only when its
+  name equals an entry.
+- `ZOS_READ_LIBRARY_ALLOWLIST` (`zosRead.libraryAllowlist`): exact library
+  (partitioned dataset) names, such as a PROCLIB or a PARMLIB, with no member.
+  A request for `LIB(MEMBER)` is read when `LIB` equals an entry, for any
+  member name that passes the bridge's name rule. The entry is a whole name,
+  never a prefix: `SYS1.PROC` does not admit `SYS1.PROCLIB(X)`, and a name
+  one qualifier longer or shorter is a different dataset. A request for the
+  bare library is refused (no `NLST` listing), and an entry with a member,
+  wildcard, quote or relative generation is refused at validate and render.
+
+In `airgap.env`, write each of the two lists and the two JES prefix lists
+once, on one line (optionally `export` and leading blanks), as one literal:
+unquoted text without blanks, one single-quoted string or one double-quoted
+string, followed by the line end or by blanks and an optional `#` comment
+(a `#` right after a closing quote is not a comment, so that line is refused).
+Single-quote a value that holds `$`, for example
+`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`. The file is sourced by `sh`,
+which would turn `$#` or `$$`, a backslash or a continued line into another
+name, so after sourcing, validate and deploy compare each of the four values
+the file set with its literal (quotes removed, nothing else interpreted) and
+refuse the file unless they are byte-identical. A value set by `eval`,
+`read`, `${KEY:=...}`, another sourced file, a second assignment line or a
+quoted value spread over lines (even single-quoted) is refused the same way.
+A value that comes only from the process environment, not from the file, has
+no literal to compare with and is not checked.
+
+Either way each read is one `RETR` of one named member or dataset, with the
+same size, decoding, screening, breaker and audit rules, and the same fixed
+messages and codes. Names are upper-cased, so case is not a different dataset.
+Every member of a listed library, including one added later, is readable by
+every sign-in holder: list a library only when every holder may read all of
+it with their own ID (the D3(a) premise review covers both lists).
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,
@@ -4104,13 +4142,22 @@ addresses and paths are never shown):
   (the site security owner's written acceptance) is refused, and so is `ftps`
   without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
 - D2 and D7: a dataset name that is not exact (wildcard, quote, relative
-  generation), `ZOS_READ_ENABLED_TOOLS` outside `dataset_read`, `job_status`
-  and `jes_spool_read` (`uss_read` stays unapproved), and JES tools without a
-  jobname or owner prefix. The name, prefix and tool rules are the bridge's
+  generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
+  outside `dataset_read`, `job_status` and `jes_spool_read` (`uss_read`
+  stays unapproved), and JES tools without a jobname or owner prefix. The name, prefix and tool rules are the bridge's
   own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`.
-- Missing `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it
-  defaults to an IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
+- Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
+  (the message names `ZOS_READ_DATASET_ALLOWLIST`, as it did before the library
+  list), or missing `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it defaults to an
+  IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
   that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
+- A `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
+  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value the
+  env file set that is not byte-identical to its one one-line literal, reads
+  on or off: `sh` changed it when sourcing the file, or the file set it
+  without such a line, so the bridge would get a name the operator did not
+  write. The message names the key and the file, asks for the value written
+  once on one line, single-quoted when it holds `$`, and never shows it.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
   suppresses the answer record on observation-bearing turns instead.
 

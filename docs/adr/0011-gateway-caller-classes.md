@@ -11,7 +11,7 @@
   Accepting it enables nothing: no gateway, entry point, Route, credential
   or fence rule is added by it. Each agent-class gateway still needs its own
   decision record ("Required follow-up"). Amended by
-  [ADR-0012](0012-zos-dataset-read-pilot.md) (proposed): named exception E3
+  [ADR-0012](0012-zos-dataset-read-pilot.md) (accepted 2026-12-09): named exception E3
   for a read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
   DD-scoped `jes_spool_read`). Amended by
   [ADR-0014](0014-gitlab-team-token-gateway.md) (accepted 2026-12-07): named exception E4

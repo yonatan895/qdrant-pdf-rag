@@ -224,6 +224,7 @@
       "ZOS_READ_ENABLED_TOOLS",
       "ZOS_READ_JES_JOBNAME_PREFIXES",
       "ZOS_READ_JES_OWNER_PREFIXES",
+      "ZOS_READ_LIBRARY_ALLOWLIST",
       "ZOS_READ_PIPE_SECRET",
       "ZOS_READ_SECRET",
       "ZOWE_MCP_TIMEOUT_S"
@@ -536,6 +537,7 @@
       "mainframe-rag:zosRead.ftp.transportMode",
       "mainframe-rag:zosRead.jesJobnamePrefixes",
       "mainframe-rag:zosRead.jesOwnerPrefixes",
+      "mainframe-rag:zosRead.libraryAllowlist",
       "mainframe-rag:zosRead.pipeSecret.secretName",
       "mainframe-rag:zosRead.resources.limits.cpu",
       "mainframe-rag:zosRead.resources.limits.memory",

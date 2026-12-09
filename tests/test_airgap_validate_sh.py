@@ -2787,6 +2787,119 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
 
 
+@pytest.mark.parametrize(("line", "message"), [
+    ("ZOS_READ_LIBRARY_ALLOWLIST='ZQ1.PARMLIB(IEASYS00)'",
+     ("ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names, comma-separated (no member, wildcard, quote, "
+      "relative generation or blank inside a name); names are not shown")),
+    ("ZOS_READ_LIBRARY_ALLOWLIST=", "required inputs are missing: ZOS_READ_DATASET_ALLOWLIST."),
+], ids=["member", "both-empty"])
+def test_validate_takes_the_library_list_from_the_env_file(tree, line, message):
+    """A library entry naming a member, and both lists empty, refuse without a name."""
+    env_file = tree / "zoslib.env"
+    env_file.write_text(line + "\n", encoding="utf-8")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None)
+    assert r.returncode != 0 and message in r.stderr
+    assert "ZQ1" not in r.stderr + r.stdout
+
+
+def _zos_literal_message(key: str) -> str:
+    return (f"{key} in {{}} must be written once, on one line, as one literal that sh keeps unchanged "
+            f"(single-quoted when it contains \"$\": sh turns A$#B into A0B), for example {key}='A$#B'")
+
+
+def _refuses_zos_line(tree, key, text):
+    """Validate with reads off refuses the env file before any tool runs and shows no name."""
+    env_file = tree / "zosliteral.env"
+    env_file.write_text(text, encoding="utf-8")
+    helm_log = tree / "helm.log"
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_ENABLED="false", HELM_LOG=str(helm_log),
+                      **{key: None})
+    assert r.returncode != 0
+    assert f"FAIL: {_zos_literal_message(key).format(env_file)}" in r.stderr
+    assert "TEAM" not in r.stderr + r.stdout and not helm_log.exists()
+
+
+# Each form below is one sh changes while sourcing (TEAM.A$#B.LIB becomes TEAM.A0B.LIB, or the
+# quote and the "#" stay in the name); validate refuses it with the same fixed message.
+@pytest.mark.parametrize(("key", "text"), [
+    ("ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_DATASET_ALLOWLIST=TEAM.A$#B.SEQ\n"),
+    ("ZOS_READ_LIBRARY_ALLOWLIST", 'ZOS_READ_LIBRARY_ALLOWLIST="SITE.LIB,\nTEAM.A$#B.LIB"\n'),
+    ("ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST=SITE.LIB,TEAM.A\\\n$#B.LIB\n"),
+    ("ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_JOBNAME_PREFIXES='TEAM'\\\n$#B\n"),
+    ("ZOS_READ_JES_OWNER_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES='TEAM'#$#\n"),
+], ids=["unquoted-dollar", "double-quoted-two-lines", "backslash-continuation", "quote-then-continuation",
+        "hash-glued-to-quote"])
+def test_validate_refuses_a_zos_name_list_that_sourcing_changes(tree, key, text):
+    _refuses_zos_line(tree, key, text)
+
+
+@pytest.mark.parametrize("text", [
+    "eval 'ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB'\n",
+    "read -r ZOS_READ_LIBRARY_ALLOWLIST <<E\nTEAM.A$#B.LIB\nE\n",
+    ". {other}\n",
+    ': "${ZOS_READ_LIBRARY_ALLOWLIST:=TEAM.A$#B.LIB}"\n',
+], ids=["eval", "read", "sourced-file", "default-expansion"])
+def test_validate_refuses_a_zos_name_list_set_without_its_own_assignment_line(tree, text):
+    """A value the file sets by shell code has no literal to compare with, so it is refused."""
+    other = tree / "other.env"
+    other.write_text("ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB\n", encoding="utf-8")
+    _refuses_zos_line(tree, "ZOS_READ_LIBRARY_ALLOWLIST", text.replace("{other}", str(other)))
+
+
+def test_validate_refuses_a_single_quoted_zos_name_list_over_two_lines(tree):
+    """sh keeps it unchanged, but the rule is one literal on one line."""
+    _refuses_zos_line(tree, "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST='SITE.LIB,\nTEAM.A$#B.LIB'\n")
+
+
+def test_zos_name_lists_from_the_env_file_reach_the_bridge_policy_byte_for_byte(tree, monkeypatch):
+    """Names written as one literal sh keeps unchanged (single-quoted with $ # @, $ and $#) pass
+    validate, which sources the file, maps it and renders the chart; after kubelet's $$ collapse the bridge's own env loader holds exactly what the
+    operator wrote, and its policy admits a member of each library."""
+    import yaml
+
+    from mainframe_rag.mcp import bridge
+    from mainframe_rag.mcp.__main__ import _config_from_env
+
+    libraries = ["A$B.LIB", "C#D.LIB", "E@F.LIB", "G$$H.LIB", "J$#K.LIB"]
+    env_file = tree / "zoslib.env"
+    # Each line is one literal sh keeps unchanged: export with leading blanks and a comment after a
+    # blank, a double-quoted value without "$", an unquoted one, and a CRLF line end.
+    env_file.write_text(f"  export ZOS_READ_LIBRARY_ALLOWLIST='{','.join(libraries)}'  # PROCLIBs $x\n"
+                        'ZOS_READ_DATASET_ALLOWLIST="Q#@.SEQ"\n'
+                        "ZOS_READ_JES_JOBNAME_PREFIXES=P#@\nZOS_READ_JES_OWNER_PREFIXES='O@$$'\r\n",
+                        encoding="utf-8")
+    rendered = tree / "rendered.yaml"
+    real_helm = shutil.which("helm")
+    # The pinned Helm, keeping a copy of what validate renders into its --output-dir.
+    write_stub(tree / "bin" / "helm", f"""#!/bin/sh
+if [ "$1" = template ]; then
+    "{real_helm}" "$@"; rc=$?; out=""; prev=""
+    for a in "$@"; do [ "$prev" = --output-dir ] && out=$a; prev=$a; done
+    [ -z "$out" ] || cat "$out"/*/templates/*.yaml >> "{rendered}"
+    exit $rc
+fi
+case "$1" in lint|version) exec "{real_helm}" "$@" ;; upgrade) exit 0 ;; *) exit 2 ;; esac
+""")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None)
+    assert r.returncode == 0, r.stderr
+    deps = [d for d in yaml.safe_load_all(rendered.read_text()) if isinstance(d, dict)
+            and d.get("kind") == "Deployment" and d["metadata"]["name"] == "rag-mcp-ftp"]
+    assert deps and all(d == deps[0] for d in deps)
+    bridge_dep = deps[0]
+    env = {e["name"]: e["value"] for e in bridge_dep["spec"]["template"]["spec"]["containers"][0]["env"]
+           if "value" in e}
+    for key in [k for k in os.environ if k.startswith("MCP_")]:
+        monkeypatch.delenv(key)
+    for name in ("MCP_DATASET_ALLOWLIST", "MCP_LIBRARY_ALLOWLIST", "MCP_JES_JOBNAME_PREFIXES",
+                 "MCP_JES_OWNER_PREFIXES"):
+        monkeypatch.setenv(name, re.sub(r"\$\$", "$", env[name]))  # kubelet: $$ is one $
+    cfg = _config_from_env()
+    assert cfg.library_allowlist == tuple(libraries) and cfg.dataset_allowlist == ("Q#@.SEQ",)
+    assert cfg.jes_jobname_prefixes == ("P#@",) and cfg.jes_owner_prefixes == ("O@$$",)
+    for library in libraries:
+        assert bridge._check_dataset_policy(cfg, f"{library}(M1)") == (library, "M1")
+
+
 def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
     r = _zos_validate(tree, METRICS_ENABLED="true")
     assert r.returncode == 0, r.stderr
