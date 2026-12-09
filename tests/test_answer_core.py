@@ -3230,6 +3230,18 @@ def _loads_pdf_at_import(module, memo):
     return memo[module]
 
 
+def _callables_reaching_the_deferred_pdf_imports(seen):
+    """(definitions in `seen` that can run a pinned deferred PDF import, module-level uses of them)."""
+    refs = [(module, outer, name) for module in seen for outer, name in _module_facts(module)["refs"]]
+    reaching = {scope.split(".")[0] for _, scope, _ in SERVING_REACHABLE_DEFERRED_PDF_IMPORTS}
+    while True:
+        grown = reaching | {outer for _, outer, name in refs if name in reaching and outer}
+        if grown == reaching:
+            break
+        reaching = grown
+    return reaching, [(m, n) for m, outer, n in refs if outer is None and n in reaching]
+
+
 def _serving_closure(entries=SERVING_ENTRY_MODULES):
     """Walk every import (module level and deferred) from the serving entries.
     Returns (closure modules, import-time PDF edges, deferred PDF edges)."""
@@ -3263,6 +3275,11 @@ def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entr
                         ("load_pipe", "importlib.util.spec_from_file_location('mfr_eval_docs_pipe', path)"))}
     pipe = (SRC.parent / "charts/mainframe-rag/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
     assert not any(library in pipe.lower() for library in PDF_LIBRARIES)
+    # The edges above exist for serving too; what keeps them unrun is that only the ingest
+    # writer's functions reach them. The same must hold over everything the night imports.
+    reaching, at_module_level = _callables_reaching_the_deferred_pdf_imports(seen)
+    assert reaching <= INGEST_ONLY_CALLABLES
+    assert at_module_level == []
 
 
 def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_deferred_imports():
@@ -3280,12 +3297,6 @@ def test_only_ingest_only_callables_reach_the_deferred_pymupdf_imports():
     """A serving caller of upsert_chunks would load PyMuPDF at request time with both import
     checks green: only the pinned ingest-only callables may reach the deferred imports."""
     seen, _, _ = _serving_closure()
-    refs = [(module, outer, name) for module in seen for outer, name in _module_facts(module)["refs"]]
-    reaching = {scope.split(".")[0] for _, scope, _ in SERVING_REACHABLE_DEFERRED_PDF_IMPORTS}
-    while True:
-        grown = reaching | {outer for _, outer, name in refs if name in reaching and outer}
-        if grown == reaching:
-            break
-        reaching = grown
+    reaching, at_module_level = _callables_reaching_the_deferred_pdf_imports(seen)
     assert reaching == INGEST_ONLY_CALLABLES
-    assert [(m, n) for m, outer, n in refs if outer is None and n in reaching] == []
+    assert at_module_level == []
