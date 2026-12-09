@@ -1421,7 +1421,7 @@ app configures logging stay plain text (for the agent, the two before its
 lifespan), as does Python `warnings` output.
 
 Spans mirror the log contract (one request = one trace: a
-`v1.search`/`v1.answer`/`v1.chat`/`ui.chat` root → (`chat.condense` before
+`v1.search`/`v1.answer`/`v1.chat` root → (`chat.condense` before
 retrieval on an eligible chat follow-up) → retrieve
 embed/prefetch/RRF/rerank/diversify → (`answer.select` when
 [candidate selection](#candidate-selection) calls the model, or

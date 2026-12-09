@@ -88,7 +88,7 @@ measured host and gateway only; never a decision input.
 
 Operations and Kinds (14, matching the OBS-1B tree plus `chat.condense` and `answer.research_round`):
 
-- SERVER roots: `v1.search`, `v1.answer`, `v1.chat`, `ui.chat`
+- SERVER roots: `v1.search`, `v1.answer`, `v1.chat`
 - CLIENT legs: `retrieve.embed`, `retrieve.prefetch`, `retrieve.rerank`, `llm.chat`, `chat.condense`
 - INTERNAL stages: `retrieve.search`, `retrieve.rrf`, `retrieve.diversify`, `prompt.build`, `answer.research_round`, `answer.tool_step`
 
@@ -97,7 +97,7 @@ rejections, which leave no trace — see below):
 
 - `v1.search`: `rag.query_kind`, `rag.hits`, `rag.limit`
 - `v1.answer`: plus `rag.stream`, `rag.evidence`, `rag.citations`, `rag.has_script`
-- `v1.chat`, `ui.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `condensed` | `anchored`; a fixed label, never text; `literal` also covers a condensation that bypassed or fell back, `condensed` only a searched rewrite; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..2`), `rag.research_searches` (`1..3`), and `rag.research_stop_reason` (closed vocabulary, never text); on opted-in tool-research turns (ADR-0017, absent when off or unrequested), `rag.tool_research_steps` (`0..6`), `rag.tool_research_calls` (`0..2`), `rag.tool_research_searches` (`0..2`, the model-written manuals searches) and `rag.tool_research_stop_reason` (closed vocabulary, never text; `packed_cap` and `no_new_hits` are research mode's labels for the same stops; `packed_cap` here: no room is left under the cap and the manuals search is no longer offered, so the loop ended without a planning call because no other tool was left to offer, or the model asked for the search anyway; `search_limit` and `source_call_limit` name the other two ceilings in the same way)
+- `v1.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `condensed` | `anchored`; a fixed label, never text; `literal` also covers a condensation that bypassed or fell back, `condensed` only a searched rewrite; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..2`), `rag.research_searches` (`1..3`), and `rag.research_stop_reason` (closed vocabulary, never text); on opted-in tool-research turns (ADR-0017, absent when off or unrequested), `rag.tool_research_steps` (`0..6`), `rag.tool_research_calls` (`0..2`), `rag.tool_research_searches` (`0..2`, the model-written manuals searches) and `rag.tool_research_stop_reason` (closed vocabulary, never text; `packed_cap` and `no_new_hits` are research mode's labels for the same stops; `packed_cap` here: no room is left under the cap and the manuals search is no longer offered, so the loop ended without a planning call because no other tool was left to offer, or the model asked for the search anyway; `search_limit` and `source_call_limit` name the other two ceilings in the same way)
 
 Stage tags used by the queries: `retrieve.search` (`rag.query_kind`,
 `rag.split_mode`, `rag.hits`, `rag.rerank_active`), `answer.research_round`
