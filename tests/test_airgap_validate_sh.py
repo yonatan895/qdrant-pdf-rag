@@ -2862,6 +2862,8 @@ DEPLOY_ONLY_PREFLIGHT = {
                                "an undeclared stage before any client call, with nothing changed",
     "check_manifest_sha": "validate.sh compares IMAGE_SHA with the packed MANIFEST itself, in dry-run too",
     "describe_openwebui": "a report line, not a check",
+    "refuse_rules_change": "validate reaches the same rules comparison (check_stored_layout) and only "
+                           "names it: the pipeline must pass validate to build the new generation first",
     "select_release_images": "names the roles for deploy's registry read-back and rollout check; "
                              "it sets two variables and cannot refuse",
     "release_runs": "asks select_release_images' list whether this release runs a role, for the notice that "

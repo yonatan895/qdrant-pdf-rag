@@ -204,6 +204,10 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("INGEST_MAX_TEXT_BYTES", "int", 8388608, _INGEST, "operational",
             "Bytes of one text document; a larger one is refused, never cut.",
             minimum=1024, maximum=67108864),
+    # The two-step re-embed (docs/install_and_ops.md#upgrade-across-a-rules-change).
+    Tunable("INGEST_HOLD_BEFORE_SWITCH", "bool", False, _INGEST, "operational",
+            "Ingest builds, seals and verifies the new generation, then stops before the alias "
+            "switch; the same run without the key switches."),
     Tunable("INGEST_MAX_TEXT_LINE_CHARS", "int", 16384, _INGEST, "operational",
             "Characters of one line of a text document; a document with a longer line is refused, never cut.",
             minimum=256, maximum=1000000),

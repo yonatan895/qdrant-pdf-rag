@@ -6,6 +6,7 @@
 #   sh scripts/airgap/retire_legacy.sh --stage copy   --confirm mainframe_manuals [--space-verified]
 #   sh scripts/airgap/retire_legacy.sh --stage retire --confirm mainframe_manuals [--space-verified] [--no-keep-ok]
 #   sh scripts/airgap/retire_legacy.sh --rollback     --confirm mainframe_manuals [--qdrant-url http://127.0.0.1:<port>]
+#   sh scripts/airgap/retire_legacy.sh --rollback     --confirm mainframe_manuals --to <physical> [--qdrant-url ...]
 #
 # copy (before the window; d53595e keeps serving): verified points-API copies
 #   mainframe_manuals_d53595e_keep(__completions), manifest re-keyed so the
@@ -16,7 +17,10 @@
 #   crash continues; a snapshot this run did not record is never used.
 # rollback: one atomic alias call mainframe_manuals -> the kept copy. Through
 #   the agent pod, or with --qdrant-url through `port-forward svc/<qdrant>`
-#   when no agent runs (the runbook's rollback path).
+#   when no agent runs (the runbook's rollback path). With --to, the alias goes
+#   back to <physical>, a retained generation it published (going back across
+#   an extraction-rules change; the generation it leaves is kept):
+#   $REEMBED_RUNBOOK (common.sh).
 # Uses the writer key (`api-key`), sent on stdin, never printed.
 # Runbook: $LAYOUT_RUNBOOK (common.sh).
 
@@ -24,18 +28,20 @@
 
 refuse_retired_keys
 
-usage="usage: $0 --stage copy|retire --confirm $LEGACY_COLLECTION [--space-verified] [--no-keep-ok] | --rollback --confirm $LEGACY_COLLECTION [--qdrant-url http://127.0.0.1:<port>]"
+usage="usage: $0 --stage copy|retire --confirm $LEGACY_COLLECTION [--space-verified] [--no-keep-ok] | --rollback --confirm $LEGACY_COLLECTION [--to <physical>] [--qdrant-url http://127.0.0.1:<port>]"
 MODE=""
+REPOINT_TO=""
 CONFIRM=""
 QDRANT_LOCAL_URL=""
 SPACE_VERIFIED=0
 NO_KEEP_OK=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --confirm|--stage|--qdrant-url)
+        --confirm|--stage|--qdrant-url|--to)
             [ "$#" -ge 2 ] || die "E_RETIRE_ARGS: $1 needs a value; $usage"
             case "$1" in
                 --confirm) CONFIRM=$2 ;;
+                --to) REPOINT_TO=$2 ;;
                 --qdrant-url) QDRANT_LOCAL_URL=$2 ;;
                 --stage)
                     case "$2" in
@@ -55,6 +61,11 @@ done
     die "E_RETIRE_STAGE: choose --stage copy (before the window, nothing deleted) or --stage retire (deletes; the window), each with --confirm $LEGACY_COLLECTION ($LAYOUT_RUNBOOK)"
 [ "$CONFIRM" = "$LEGACY_COLLECTION" ] ||
     die "E_RETIRE_CONFIRM: this step changes stored data; run it with --confirm $LEGACY_COLLECTION ($LAYOUT_RUNBOOK)"
+if [ -n "$REPOINT_TO" ]; then
+    [ "$MODE" = rollback ] || die "E_RETIRE_ARGS: --to is only for --rollback"
+    printf '%s\n' "$REPOINT_TO" | grep -Eqx '[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}' ||
+        die "E_RETIRE_ARGS: --to names a physical collection (letters, digits, '_', '.', '-')"
+fi
 if [ -n "$QDRANT_LOCAL_URL" ]; then
     [ "$MODE" = rollback ] || die "E_RETIRE_ARGS: --qdrant-url is only for --rollback"
     # The writer key goes to this URL: loopback only (a port-forward).
@@ -74,7 +85,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     case "$MODE" in
         copy) echo "[dryrun] would check free space, copy $LEGACY_COLLECTION(__completions) to $KEEP(__completions), verify ids and re-key the manifest; nothing deleted" ;;
         retire) echo "[dryrun] would check free space, snapshot both collections on every peer, bind and record the snapshots, then delete both" ;;
-        *) echo "[dryrun] would point alias $LEGACY_COLLECTION at $KEEP in one atomic call" ;;
+        *) echo "[dryrun] would point alias $LEGACY_COLLECTION at ${REPOINT_TO:-$KEEP} in one atomic call" ;;
     esac
     exit 0
 fi
@@ -115,6 +126,7 @@ if [ "$MODE" = retire ]; then
     fi
     [ "$NO_KEEP_OK" != 1 ] || set -- "$@" --no-keep-ok
 fi
+[ -z "$REPOINT_TO" ] || set -- "$@" --to "$REPOINT_TO"
 
 if [ "$MODE" != rollback ]; then
     _layout=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" 2>/dev/null |
@@ -169,7 +181,12 @@ case "$_rc" in
         case "$MODE" in
             copy) next_step "in the maintenance window: sh scripts/airgap/retire_legacy.sh --stage retire --confirm $LEGACY_COLLECTION ($LAYOUT_RUNBOOK)" ;;
             retire) next_step "deploy this release (sh scripts/tools/run-task.sh airgap:deploy), then a full ingest ($LAYOUT_RUNBOOK)" ;;
-            *) next_step "redeploy d53595e from its own workspace, then verify ($LAYOUT_RUNBOOK)" ;;
+            *)
+                if [ -n "$REPOINT_TO" ]; then
+                    next_step "run airgap:deploy from the workspace of the release that built $REPOINT_TO, then verify ($REEMBED_RUNBOOK)"
+                else
+                    next_step "redeploy d53595e from its own workspace, then verify ($LAYOUT_RUNBOOK)"
+                fi ;;
         esac ;;
     4) die "$MODE refused (see the FAIL line above); fix the named condition and re-run ($LAYOUT_RUNBOOK)" ;;
     3) die "$MODE stopped on a Qdrant read or write failure; re-run the same command, it continues where it stopped. If the space check now refuses because the kept copy counts as used, confirm the claims and add --space-verified" ;;

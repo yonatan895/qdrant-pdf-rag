@@ -66,6 +66,7 @@
       "INGEST_AUTHORIZE_FROM_CATALOG",
       "INGEST_CPU_LIMIT",
       "INGEST_CPU_REQUEST",
+      "INGEST_HOLD_BEFORE_SWITCH",
       "INGEST_MAX_TEXT_BYTES",
       "INGEST_MAX_TEXT_LINE_CHARS",
       "INGEST_MEMORY_LIMIT",
@@ -558,6 +559,7 @@
       "retire_legacy.sh --rollback",
       "retire_legacy.sh --space-verified",
       "retire_legacy.sh --stage",
+      "retire_legacy.sh --to",
       "retire_legacy.sh -h"
     ],
     "gap_paths": [

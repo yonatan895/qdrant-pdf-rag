@@ -508,6 +508,66 @@ def test_rollback_without_an_agent_pod_runs_through_a_port_forward(tree, qdrant)
     _assert_no_secret(tree, result)
 
 
+def _two_generations(qdrant):
+    """Two generations published under L, each with its publication record and manifest
+    (an upgrade across an extraction-rules change: A, then B, live)."""
+    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from mainframe_rag.ingest.representation import manifest_point_id
+
+    for gen, rules in (("mainframe_manuals__genA", "a" * 16), ("mainframe_manuals__genB", "b" * 16)):
+        control = gen + "__completions"
+        qdrant.add_collection(gen, _points(5))
+        qdrant.add_collection(control, [
+            {"id": publication_metadata_point_id(control), "vector": {"dense": [0.0] * 4},
+             "payload": {"record_type": "publication-metadata", "build_schema": 3, "build_id": gen,
+                         "logical_alias": L, "data_collection": gen}},
+            {"id": manifest_point_id(control), "vector": {"dense": [0.0] * 4},
+             "payload": {"record_type": "representation-manifest", "state": "committed",
+                         "manifest": {"extraction_rules": rules}}}])
+    qdrant.aliases[L] = "mainframe_manuals__genB"
+
+
+def test_going_back_re_points_the_alias_at_a_retained_generation_atomically(tree, qdrant):
+    _two_generations(qdrant)
+    before = {name: dict(c["points"]) for name, c in qdrant.collections.items()}
+    result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", "mainframe_manuals__genA")
+    assert result.returncode == 0, result.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genA"
+    assert ("STATE re-pointed: alias mainframe_manuals -> mainframe_manuals__genA "
+            "(was mainframe_manuals__genB, kept)") in result.stdout
+    assert "airgap:deploy from the workspace of the release that built mainframe_manuals__genA" in result.stdout
+    assert {name: dict(c["points"]) for name, c in qdrant.collections.items()} == before
+    assert qdrant.ops.count("aliases_update") == 1
+    again = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", "mainframe_manuals__genA")
+    assert again.returncode == 0 and "already" in again.stdout
+    assert qdrant.ops.count("aliases_update") == 1
+    _assert_no_secret(tree, result)
+
+
+@pytest.mark.parametrize(("target", "code"), [
+    ("mainframe_manuals__genX", "E_REPOINT_TARGET"),   # absent
+    (K, "E_REPOINT_TARGET"),                            # not published under the alias
+    (L, "E_REPOINT_TARGET"),                            # the alias itself
+])
+def test_going_back_refuses_anything_but_a_generation_of_the_alias(tree, qdrant, target, code):
+    _two_generations(qdrant)
+    qdrant.add_collection(K, _points(3))
+    qdrant.add_collection(KC, [])
+    result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", target)
+    assert result.returncode != 0
+    assert code in result.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genB"
+    assert "aliases_update" not in qdrant.ops
+
+
+def test_going_back_needs_the_rollback_mode_and_a_collection_name(tree, qdrant):
+    for args in (("--stage", "copy", "--confirm", L, "--to", "mainframe_manuals__genA"),
+                 ("--rollback", "--confirm", L, "--to", "bad name")):
+        result = _run(tree, qdrant, *args)
+        assert result.returncode != 0 and "E_RETIRE_ARGS" in result.stderr
+    assert qdrant.ops == []
+
+
 def test_rollback_without_a_kept_copy_refuses(tree, qdrant):
     result = _run(tree, qdrant, "--rollback", "--confirm", L)
     assert result.returncode != 0

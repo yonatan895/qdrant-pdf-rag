@@ -140,6 +140,118 @@ def test_pipeline_live_gateway_probe_gates_ingest(pipe_tree, probe_exit, skip_in
     assert "OPERATIONAL & ACCEPTED" not in r.stdout
 
 
+# --- Upgrade across an extraction-rules change: build first, then deploy -------------------
+
+REFUSING_DEPLOY = """#!/bin/sh
+# deploy.sh's rules-change refusal (made before any cluster change): the record, then exit 1.
+if [ ! -e deploy-refused-once ]; then
+    : > deploy-refused-once
+    echo deploy-refused >> "$STAGE_LOG"
+    mkdir -p dist
+    printf '%s\n' mainframe_manuals__genA > dist/stored-rules-changed
+    echo "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA" >&2
+    exit 1
+fi
+echo deploy >> "$STAGE_LOG"
+exit "${SECOND_DEPLOY_EXIT:-0}"
+"""
+
+
+def _rules_change_pipeline(pipe_tree, *args, ingest_exit=0, **env):
+    log = pipe_tree / "stages.log"
+    for stage, body in (("validate", ""), ("load", ""), ("smoke", ""),
+                        ("ingest", f"exit {ingest_exit}\n")):
+        write_stub(pipe_tree / "scripts" / "airgap" / f"{stage}.sh",
+                   f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n{body}')
+    write_stub(pipe_tree / "scripts" / "airgap" / "deploy.sh", REFUSING_DEPLOY)
+    write_stub(pipe_tree / "bin" / "custom-kc", '#!/bin/sh\necho probe >> "$STAGE_LOG"\n')
+    r = _run_pipeline(pipe_tree, *args, extra_env={
+        "AIRGAP_DRYRUN": "0", "KC": "custom-kc", "STAGE_LOG": str(log), "CORPUS_PVC": "corpus",
+        "INGEST_REINGEST": "true", "INGEST_TIMEOUT": "86400", **env})
+    return r, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_a_rules_change_builds_the_new_generation_before_the_deploy(pipe_tree):
+    r, stages = _rules_change_pipeline(pipe_tree)
+    assert r.returncode == 0, r.stderr
+    assert stages == ["validate", "load", "deploy-refused", "ingest", "deploy", "probe", "smoke"]
+    assert "CORPUS INGESTION FIRST (PVC: corpus)" in r.stdout
+    assert ("retire_legacy.sh --rollback --confirm mainframe_manuals --to mainframe_manuals__genA, then"
+            in r.stdout)
+    assert "STAGE 4/5: CORPUS INGESTION (DONE before the deploy)" in r.stdout
+    assert "Remove INGEST_REINGEST from airgap.env now" in r.stdout
+    assert "deployment, ingest and smoke passed" in r.stdout
+
+
+@pytest.mark.parametrize(("env", "args", "named"), [
+    ({"INGEST_REINGEST": "false"}, (), "INGEST_REINGEST=true;"),
+    ({"INGEST_REINGEST": ""}, (), "INGEST_REINGEST=true;"),
+    ({"CORPUS_PVC": ""}, (), "CORPUS_PVC;"),
+    ({"INGEST_TIMEOUT": "3600"}, (), "INGEST_TIMEOUT=86400;"),
+    ({"INGEST_TIMEOUT": ""}, (), "INGEST_TIMEOUT=86400;"),
+    ({}, ("--skip-ingest",), "no --skip-ingest;"),
+])
+def test_a_rules_change_without_the_operators_word_refuses_before_any_ingest(pipe_tree, env, args, named):
+    r, stages = _rules_change_pipeline(pipe_tree, *args, **env)
+    assert r.returncode != 0
+    assert stages == ["validate", "load", "deploy-refused"]
+    assert "E_RULES_CHANGED: the new generation must be built before this release is deployed" in r.stderr
+    assert named in r.stderr
+    assert "the current release keeps answering" in r.stderr
+
+
+def test_a_failed_ingest_skips_the_deploy_and_names_the_state(pipe_tree):
+    r, stages = _rules_change_pipeline(pipe_tree, ingest_exit=1)
+    assert r.returncode != 0
+    assert stages == ["validate", "load", "deploy-refused", "ingest"]
+    assert "E_REEMBED_NOT_DEPLOYED" in r.stderr and "keeps answering" in r.stderr
+
+
+def test_a_failed_deploy_after_the_switch_names_the_rerun_and_the_way_back(pipe_tree):
+    r, stages = _rules_change_pipeline(pipe_tree, SECOND_DEPLOY_EXIT="1")
+    assert r.returncode != 0
+    assert stages == ["validate", "load", "deploy-refused", "ingest", "deploy"]
+    assert "E_DEPLOY_AFTER_SWITCH" in r.stderr
+    assert "not the pipeline" in r.stderr
+    assert "--to mainframe_manuals__genA" in r.stderr
+
+
+def test_a_held_build_ends_the_pipeline_before_the_switch_with_nothing_deployed(pipe_tree):
+    r, stages = _rules_change_pipeline(pipe_tree, INGEST_HOLD_BEFORE_SWITCH="true")
+    assert r.returncode == 0, r.stderr
+    assert stages == ["validate", "load", "deploy-refused", "ingest"]
+    assert ("HELD before the switch: the new generation is built, sealed and verified; the alias still "
+            "names mainframe_manuals__genA and the current release keeps answering. Nothing was deployed."
+            in r.stdout)
+    assert "remove INGEST_HOLD_BEFORE_SWITCH from airgap.env (keep INGEST_REINGEST=true)" in r.stdout
+    assert "Remove INGEST_REINGEST from airgap.env now" not in r.stdout
+
+
+def test_a_held_ordinary_ingest_says_nothing_was_published(pipe_tree):
+    log = pipe_tree / "stages.log"
+    for stage in ("validate", "load", "deploy", "ingest", "smoke"):
+        write_stub(pipe_tree / "scripts" / "airgap" / f"{stage}.sh", f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n')
+    write_stub(pipe_tree / "bin" / "custom-kc", '#!/bin/sh\necho probe >> "$STAGE_LOG"\n')
+    r = _run_pipeline(pipe_tree, extra_env={"AIRGAP_DRYRUN": "0", "KC": "custom-kc", "STAGE_LOG": str(log),
+                                            "CORPUS_PVC": "corpus", "INGEST_HOLD_BEFORE_SWITCH": "true"})
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().splitlines() == ["validate", "load", "deploy", "probe", "ingest", "smoke"]
+    assert "INGEST_HOLD_BEFORE_SWITCH=true: the run stopped before the switch" in r.stdout
+
+
+def test_any_other_deploy_failure_stops_the_pipeline_without_an_ingest(pipe_tree):
+    log = pipe_tree / "stages.log"
+    for stage in ("validate", "load", "ingest", "smoke"):
+        write_stub(pipe_tree / "scripts" / "airgap" / f"{stage}.sh", f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n')
+    write_stub(pipe_tree / "scripts" / "airgap" / "deploy.sh", '#!/bin/sh\necho deploy >> "$STAGE_LOG"\nexit 7\n')
+    (pipe_tree / "dist").mkdir(exist_ok=True)
+    (pipe_tree / "dist" / "stored-rules-changed").write_text("stale-record\n")  # an earlier run's
+    r = _run_pipeline(pipe_tree, extra_env={"AIRGAP_DRYRUN": "0", "STAGE_LOG": str(log), "CORPUS_PVC": "corpus",
+                                            "INGEST_REINGEST": "true", "INGEST_TIMEOUT": "86400"})
+    assert r.returncode == 7
+    assert log.read_text().splitlines() == ["validate", "load", "deploy"]
+
+
 def test_pipeline_dryrun_including_load(pipe_tree):
     # load.sh honours dryrun without --skip-load.
     r = _run_pipeline(pipe_tree, extra_env={"CORPUS_PVC": "test-corpus"})

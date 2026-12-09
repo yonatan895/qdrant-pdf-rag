@@ -3081,6 +3081,13 @@ def _build_and_cut_over(
         control_records=snap.completions.raw_records,
     ):
         raise RuntimeError("new publication lacks its source catalog")
+    if settings.ingest_hold_before_switch:
+        # Two-step publication: the sidecar and any approved removals stay recorded, so the
+        # identical rerun without the hold resumes this sealed build (no parse, no embed),
+        # verifies it again, snapshots the live generation and switches. Nothing that serves
+        # was changed.
+        log.info(json.dumps({"action": "publish_held", "alias": alias, "staging": staging, "live": live}))
+        return 0
     summary = swap_alias_to(client, settings, staging, live, build_id=build_id)
     summary["docs"] = str(len(prewalked))
     summary["staging_mode"] = mode

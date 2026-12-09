@@ -91,6 +91,17 @@ def write_stub(path: Path, content: str) -> Path:
     return path
 
 
+def copy_rule_modules(tree: Path) -> None:
+    """src/mainframe_rag's rules_version.py and its rule modules, as a release checkout has them."""
+    from mainframe_rag.ingest.rules_version import rule_module_paths
+
+    pkg = REPO / "src" / "mainframe_rag"
+    for path in (pkg / "ingest" / "rules_version.py", *rule_module_paths()):
+        rel = Path(path).relative_to(pkg)
+        (tree / "src" / "mainframe_rag" / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, tree / "src" / "mainframe_rag" / rel)
+
+
 def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     """Create bin/ + scripts/airgap/ and copy the named scripts from the repo."""
     (tmp_path / "bin").mkdir(exist_ok=True)
@@ -98,8 +109,10 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "validate.sh", "generations.sh")):
         shutil.copytree(REPO / "charts/mainframe-rag", tmp_path / "charts/mainframe-rag", dirs_exist_ok=True)
     if "deploy.sh" in scripts or "validate.sh" in scripts:
-        # legacy_layout.py: the stored-layout preflight runs from both.
+        # legacy_layout.py: the stored-layout preflight runs from both; it holds the live
+        # generation to this checkout's extraction-rules version (the rule modules).
         scripts = [*scripts, "check_app_ownership.py", "check_route_exposure.py", "legacy_layout.py"]
+        copy_rule_modules(tmp_path)
     if "common.sh" in scripts:
         # resolve_observability evaluates the values mapper's decisions;
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.

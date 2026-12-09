@@ -93,6 +93,7 @@ if [ "$AGENT_ROUTE" = "true" ]; then
     cp dist/app-helm-render/mainframe-rag/templates/route.yaml dist/agent-route.yaml
 fi
 preflight_cluster_state dist
+refuse_rules_change dist
 
 echo "==> Namespace: $NAMESPACE"
 if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then

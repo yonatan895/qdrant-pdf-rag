@@ -842,6 +842,70 @@ def test_interrupted_same_contract_repair_resumes_recorded_build(tmp_path, monke
     assert _gen_collections(fake) == sorted([live, staging])
 
 
+def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switches(tmp_path, monkeypatch):
+    """INGEST_HOLD_BEFORE_SWITCH: the build is sealed and stays recorded, and nothing that
+    serves moves (alias, live points, no safety snapshot); a second held run builds nothing;
+    the same run without the hold builds nothing either, snapshots live and switches to
+    exactly the held content."""
+    import json
+
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+    points_before = [(p.id, dict(p.payload or {})) for p in fake.collections[live]]
+    builds: list[str] = []
+    real_inner = run_ingest._run_impl
+
+    def counting_inner(*args, **kwargs):
+        if kwargs.get("staging") is not None:
+            builds.append(kwargs["staging"].staging)
+        return real_inner(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_run_impl", counting_inner)
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    state_path = publish_state_path(progress, ALIAS)
+    staging = json.loads(state_path.read_text())["staging"]
+    assert builds == [staging] and staging != live
+    assert fake.aliases[ALIAS] == live and fake.snapshots == {}
+    assert [(p.id, dict(p.payload or {})) for p in fake.collections[live]] == points_before
+    held = [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[staging]]
+    assert held
+
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert builds == [staging], "a second held run resumes the sealed build without building"
+    assert fake.aliases[ALIAS] == live and fake.snapshots == {}
+
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert builds == [staging], "the switch builds nothing"
+    assert fake.aliases[ALIAS] == staging
+    assert list(fake.snapshots) == [live]
+    assert [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[staging]] == held
+    assert not state_path.exists()
+    # The next ordinary run: steady state, nothing built, nothing allocated.
+    names = sorted(fake.collections)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert builds == [staging] and fake.aliases[ALIAS] == staging
+    assert sorted(fake.collections) == names
+
+
+def test_a_held_build_refuses_a_changed_corpus_with_nothing_published(tmp_path, monkeypatch):
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    names = sorted(fake.collections)
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with pytest.raises(RuntimeError, match="for different inputs"):
+        _run_main(monkeypatch, corpus, progress, "--reingest")
+    assert fake.aliases[ALIAS] == live and fake.snapshots == {}
+    assert sorted(fake.collections) == names
+
+
 def test_subsequent_ordinary_run_recognizes_repair_steady_state(tmp_path, monkeypatch):
     """After a forced repair, an ordinary rerun of the same inputs matches live by
     gen_fp and corpus_fp, re-verifies read-only and allocates no staging."""
