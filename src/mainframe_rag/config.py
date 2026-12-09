@@ -250,6 +250,10 @@ class Settings(BaseSettings):
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=32)
     answer_expand_per_hit: int = Field(default=4, ge=1, le=8)
+    # A chat answer citing a document with a stored header ends with one code-written currency
+    # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
+    # Off: no header field is read and nothing changes.
+    answer_currency_line_enabled: bool = False
     # One exact lookup per distinct identifier of a long pasted message, after the ordinary
     # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,
     # within _budget_s; appended hits under the _packed_excerpts cap. Off: no lookup, no line.

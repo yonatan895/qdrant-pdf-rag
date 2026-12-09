@@ -2920,6 +2920,20 @@ and every answer are unchanged.
   `evidence_omitted` in the response counts excerpts the prompt budget trimmed.
 - **Going back.** Remove the lines and re-run `airgap:deploy`.
 
+<a id="currency-line"></a>
+**The currency line.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_CURRENCY_LINE_ENABLED`
+(`true`/`false`). Unset renders no variable: manifests, release values, the
+output of validate and deploy, and every answer are unchanged. With it on, a
+chat answer that cites a document whose stored chunks carry the unified
+form's header ends with one line per such document, such as `Document
+SITE-PROC-BACKUP-2026: version 3.2, owner Storage team, status current.`
+([agent contract](agent.md#the-currency-line)). The values come from the
+cited chunks' own stored header; no model call or other read is added. The
+line is only as good as the header: run the book check before ingest
+([install and ops](install_and_ops.md), "The site book check"). Going back:
+remove the line and re-run `airgap:deploy`.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode

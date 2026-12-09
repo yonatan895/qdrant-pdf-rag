@@ -160,6 +160,10 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
             minimum=32, maximum=16384),
+    # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
+    Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
+            "A chat answer citing a document with a stored header ends with one code-written line per "
+            "such document: its version, owner and status (docs/deploy.md#currency-line)."),
     # Identifier lookups of a long pasted message (docs/agent.md#long-messages).
     Tunable("IDENTIFIER_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
             "A message over the query length gets one exact lookup per distinct identifier its "

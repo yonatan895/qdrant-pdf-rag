@@ -99,6 +99,7 @@ from mainframe_rag.agent.chat_turn import (
     too_large_message,
 )
 from mainframe_rag.agent.core_ports import RetrievalResult
+from mainframe_rag.agent.currency import currency_lines, currency_text
 from mainframe_rag.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -2905,6 +2906,10 @@ def _chat_final_frames(
         return
 
     if output.citations:
+        if settings.answer_currency_line_enabled and (
+                lines := currency_lines(output.citations, output.hits)):
+            # its own delta before the list, so a client still reads the last delta as that list
+            yield format_openai_chunk(chat_id, llm_model, delta_content=currency_text(lines))
         cites_delta = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
 
@@ -3372,6 +3377,8 @@ async def _chat_response(req, response, owner):
     if output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
     if output.citations:
+        if settings.answer_currency_line_enabled:
+            content += currency_text(currency_lines(output.citations, output.hits))
         content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
 
     with use_span(root_span, end_on_exit=False):

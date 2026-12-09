@@ -4813,3 +4813,46 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
     assert with_fields == without
     assert marker not in repr(with_fields)
     assert marker not in caplog.text
+
+
+def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_stored_header(
+    monkeypatch, servable_representation_gate
+):
+    """With ANSWER_CURRENCY_LINE_ENABLED the retrieval asks for the three header fields, and a chat
+    answer (buffered and streamed) gets one code-written line per cited document with a stored
+    header, just before the citations; a cited PDF gets none. Values are shown as a title is."""
+    from qdrant_client import models
+
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve import query as query_mod
+    from tests.fakes import EmbedderFake, QdrantFake
+
+    site = {"doc_id": "SITE-PROC-A", "title": "נוהל גיבוי", "heading_path": "Restart", "page_start": 0,
+            "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "IEA500I restart the widget",
+            "product": "site", "version": "", "message_ids": ["IEA500I"], "header_version": "3.2",
+            "header_owner": "צוות <אחסון>", "header_status": "current"}
+    pdf = {**{k: v for k, v in site.items() if not k.startswith("header_")}, "doc_id": "SA22-0000-00",
+           "title": "Synthetic Reference", "page_label": "1-6"}
+    points = [models.ScoredPoint(id=f"00000000-0000-0000-0000-00000000000{n}", version=1, score=1.0, payload=p)
+              for n, p in enumerate((site, pdf), 1)]
+    cites = [query_mod.hit_from_payload(str(p.id), p.payload, 1.0).cite for p in points]
+    listed = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in cites)
+    retrieval = QdrantFake(points, points)
+
+    async def search(_qdrant, _embedder, collection, query, **kwargs):
+        return await query_mod.async_search(
+            AsyncReaderAdapter(retrieval), EmbedderFake(), collection, query, **{**kwargs, "reranker": None})
+
+    line = "Document SITE-PROC-A: version 3.2, owner צוות &lt;אחסון&gt;, status current."
+    llm = ChatStub("Restart the widget.\n\nCitations:\n" + "\n".join(f"- {c}" for c in cites))
+    chat = {"messages": [{"role": "user", "content": "IEA500I restart the widget service"}]}
+    with agent_client(monkeypatch, llm=llm, search=search,
+                      env={"ANSWER_CURRENCY_LINE_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        content = c.post("/v1/chat", json=chat).json()["choices"][0]["message"]["content"]
+        stream = c.post("/v1/chat", json={**chat, "stream": True}).text
+    assert set(query_mod.CURRENCY_PAYLOAD_FIELDS) <= set(retrieval.batch_requests[0].with_payload)
+    assert content.endswith(f"\n\n{line}{listed}")
+    assert content.count("Document ") == 1
+    frames = [json.loads(x[len("data: "):]) for x in stream.splitlines() if x.startswith("data: {")]
+    texts = [f["choices"][0]["delta"].get("content") for f in frames if f.get("choices")]
+    assert [t for t in texts if t][-2:] == [f"\n\n{line}", listed]
