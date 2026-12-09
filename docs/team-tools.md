@@ -515,8 +515,8 @@ Contract / scope: the read-only Splunk gateway process, templates only, over the
 Status: implemented with evidence (process, client, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#splunk-gateway-deploy, default off; site checks pending
 Source of authority: ADR-0010 (TD2, TD3, TD5, TD6, TD7), ADR-0015 (approved by the maintainer 2026-11-25 in session, accepted by merging; bearer mode B2 approved as a named exception)
 Decision owner: src/mainframe_rag/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl, backend_from_config)
-Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); SPLUNK_MCP_TOKEN; SPLUNK_AUTH_MODE; SPLUNK_GATEWAY_BEARER_SECRET (bearer mode)
-Producers -> persisted state -> consumers: Open WebUI tool call -> gateway (one in-memory MCP session) -> Splunk MCP Server run-query tool -> framed rows to the model; at start-up, the knowledge-object tool's macro definitions -> the macro check (held in memory only for the check)
+Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); SPLUNK_MCP_TOKEN; SPLUNK_AUTH_MODE; SPLUNK_GATEWAY_BEARER_SECRET (bearer mode); SPLUNK_GATEWAY_AGENT_SECRET and SPLUNK_SMF_NAMES_FILE (the agent's caller, default unset)
+Producers -> persisted state -> consumers: Open WebUI tool call, or the agent's tool-research Splunk search -> gateway (one in-memory MCP session) -> Splunk MCP Server run-query tool -> framed rows to the model; at start-up, the knowledge-object tool's macro definitions -> the macro check (held in memory only for the check)
 Evidence: tests/test_gateway_splunk.py (fake Splunk MCP Server following MCP 2025-06-18; records each request and the exact SPL; any non-POST is a recorded violation)
 ```
 
@@ -558,6 +558,41 @@ gateway-wide caps default to `max_concurrent_total` 3 (Splunk's default
 user) and `rate_per_minute_total` 60 (ADR-0015 D10). They are per pod: run
 one replica, or divide them by the replica count. A key set in the file's
 `limits` keeps its value. In both modes `tool_timeout_s` defaults to 60.
+
+<a id="splunk-agent-caller"></a>
+**The agent's caller (ADR-0017 D4; ADR-0015 status note 2026-12-10).**
+Default off. With `SPLUNK_GATEWAY_AGENT_SECRET` and `SPLUNK_SMF_NAMES_FILE` both
+set (one without the other refuses start-up, as does an agent secret equal to the
+bearer secret), a request whose `Authorization: Bearer` equals the agent secret
+is the caller `service:rag-agent`, in either caller mode and beside it; any other
+request reaches the caller mode unchanged, with an `X-Rag-Audit-Tag` header
+removed. The agent caller is served only the SMF tools (`smf_jobs_by_program`,
+`smf_job_steps`, `smf_failed_steps`, `smf_jobs_by_dataset`) and never the
+configured templates; other callers never see the SMF tools. A tag it sends must
+be exactly one 64-hex value (else `401`), and a tool call without one is refused
+(`an audit tag is required`) before any search; listing needs none. The search's
+`sub_hash` is the tag's first 16 characters, so each search is attributable per
+person. Its limits are its own (3 in flight, 60 a minute) under the shared
+gateway-wide caps, which now count both callers. The start line adds
+`agent_tools` (the SMF tools served) only while the caller is configured.
+
+**SMF templates.** `gateways/smf_templates.json` holds the four templates' SPL
+text with slots for site names; `gateways/smf.py` fills them at start-up from
+`SPLUNK_SMF_NAMES_FILE`, a JSON object with up to three blocks, `smf30` (SMF 30
+subtype 4 step ends: `job`, `step`, `procstep`, `program`, `completion`,
+`abend`, `subtype`), `smf14_15` and `smf62_64` (`job`, `dataset`,
+`record_type`), each with `index` (one of `backend.allowed_indexes`),
+`sourcetype` and `retention_days` (1..366). Field names are plain Splunk field
+names, never a reserved word; a block with any other key, value or type refuses
+start-up, naming the key and never its value. A template whose blocks are absent
+is not served, so the agent does not offer it. Parameters are typed (`mvs_name`:
+1 to 8 of A-Z 0-9 # $ @, not starting with a digit; `mvs_dataset`: two or more
+such qualifiers joined by dots, at most 44) and rejected, never escaped (ADR-0015
+D3); `days` (1 to the shortest retention of the template's sources, within
+`backend.max_window_s`) becomes `earliest=-<days>d latest=now`. The composed SPL
+passes the same lint as every template. A result as long as the row cap ends with
+the fixed line "The search reached its row cap: more rows may match than are
+shown." after the frame.
 
 **Token (E1).** `SPLUNK_MCP_TOKEN` holds the encrypted token the Splunk MCP
 Server app issued for the token user. It must be visible ASCII with no space.

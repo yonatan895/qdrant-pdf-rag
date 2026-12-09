@@ -30,6 +30,14 @@
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
   sentences around it, in D4, D10, G2 and C17 and in ADR-0012, are marked
   pending the maintainer's approval where they stand.
+  Status note 2026-12-10: D10 step 5, the Splunk tool, is built default-off
+  (`splunk_search`: four fixed SMF templates through the Splunk gateway, D2's
+  Splunk ceiling of 2, the agent as the gateway's second caller), with the
+  ADR-0001 and ADR-0015 amendments (C4, C22a, C23) and the
+  `docs/architecture.md` update. D6's precondition, the paced check and an
+  approved operation deadline before a Splunk tool is offered, is not met by
+  the build and is not enforced in code: listing the tool remains the site's
+  step after them (D8). No decision of this record changes.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
