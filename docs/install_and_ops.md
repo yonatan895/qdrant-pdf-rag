@@ -2390,14 +2390,18 @@ Both forms:
   deploy succeeds. Run the same pipeline again, with the same `airgap.env`: the
   deploy passes the rules check now and runs, and the ingest after it finds
   this re-embed published and only re-checks it (`reingest_already_published`
-  in the Job log), embedding and building nothing. Or go back. Nothing goes
-  back by itself.
+  in the Job log), embedding and building nothing. That holds while the
+  `ingest-work` volume is kept: the record of the published re-embed lives on
+  it, and with the volume replaced or the record removed the rerun re-embeds
+  the whole corpus into another generation and switches to it. Or go back.
+  Nothing goes back by itself.
 - **Afterwards:** remove `INGEST_REINGEST` from `airgap.env` (the pipeline
   prints the reminder), then `sh scripts/airgap/prove.sh`. The next ordinary
   ingest ends this re-embed (it clears the record of it on `ingest-work`) and
   embeds only added and changed documents. While `INGEST_REINGEST` stays set
   after the re-embed published, an ingest of the same corpus re-checks and
-  embeds nothing, and one with a changed corpus refuses (`INGEST_REINGEST
+  embeds nothing (while `ingest-work`, which holds that record, is kept), and
+  one with a changed corpus refuses (`INGEST_REINGEST
   (--reingest) is still set, and the re-embed it asked for is published …`),
   before any write. To re-embed everything again on purpose later, run one
   ordinary ingest first, then the one with `INGEST_REINGEST=true`.
