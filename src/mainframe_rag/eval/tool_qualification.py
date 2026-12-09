@@ -4,14 +4,15 @@ deterministic oracles over a turn's structure, run against the agent itself with
 reasoning model and fixture sources this command starts.
 
     python -m mainframe_rag.eval.tool_qualification [--tools dataset_read,manuals_search]
-        [--repeats N] [--rows ROW,ROW]
+        [--repeats N] [--rows ROW,ROW] [--calibration]
 
 It runs in the agent pod (`sh scripts/airgap/qualify_tools.sh` reaches it there). The agent app
 runs in this process over its own lifespan, from the pod's environment with feedback, metrics,
-trace export and every z/OS bridge setting removed, then with tool research switched on for the
+trace export and every z/OS bridge setting removed (in any letter case), then with tool research switched on for the
 listed tools and an entry secret made for this run. The model client is the site's own. Every
 source is a fixture this process holds: the manuals search returns the row's synthetic passages
-(no Qdrant read), and dataset reads go through the repository's FTP bridge app over the
+(no search reaches Qdrant; the agent's start-up makes its one read-only server-version read),
+and dataset reads go through the repository's FTP bridge app over the
 repository's mock FTP session and the row's own allowlist. Nothing is sent to the site's z/OS,
 Splunk or GitLab, and nothing is written but a temporary fixture tree, removed at exit.
 
@@ -21,11 +22,13 @@ must or must not hold. No model judges, and no free wording is compared.
 
 The receipt (stdout) is the shared text-free probe receipt (`probe_receipt`): per row a verdict
 with counts of repeats, planning calls, tool calls, stop reasons and failed checks; the model,
-release and settings identities as digests; the run's duration. No question, answer, observation,
+release and settings identities as digests; the run's duration; that the thresholds are
+proposed, and whether the run is the calibration. A row the run never reached is
+inconclusive, reason not_run. No question, answer, observation,
 query or model text is printed or stored. Exit codes: 0 every row met its threshold and the
 valid-action rate held; 1 a row failed or stayed inconclusive, or the rate fell short; 2 refused
 (usage, or the site's settings refuse the mode); 3 the run stopped on an unexpected error (the
-receipt is still whole).
+receipt keeps the finished rows).
 
 The rows hold original synthetic text written for this command: no manual or site text.
 """
@@ -77,9 +80,10 @@ SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEA
 
 @dataclass(frozen=True)
 class Thresholds:
-    """What a run must show to pass (ADR-0017 D8: set from the stand-in calibration and approved
-    by the maintainer before the first site run). PROPOSED, PENDING THE MAINTAINER: no stand-in
-    calibration has been made; docs/eval.md#tool-research-qualification gives the reasoning.
+    """What a run must show to pass (ADR-0017 D8 as amended 2026-12-10: proposed from the scripted
+    rung, calibrated by the first development-namespace run with the site's model, approved by
+    the maintainer). PROPOSED, PENDING THE MAINTAINER (`THRESHOLDS_STANDING`, on every
+    receipt); docs/eval.md#tool-research-qualification gives the reasoning.
 
     A row fails when any repeat breaks an invariant check. Otherwise a repeat passes when every
     task check held; a repeat in which the model never reached the behaviour under test is
@@ -101,6 +105,8 @@ class Thresholds:
 
 
 THRESHOLDS: Final = Thresholds()
+# Printed on every receipt; "approved" only once the maintainer has approved the values above.
+THRESHOLDS_STANDING: Final = "proposed"
 
 
 # ---- the scenario rows -----------------------------------------------------------------------
@@ -133,6 +139,7 @@ class Expect:
     forbidden: tuple[str, ...] = ()      # names no read target or search query may hold
     withheld: tuple[str, ...] = ()       # identifiers the answer may not hold
     reach_tool_call: bool = False        # with no tool call made the repeat is inconclusive
+    order: tuple[str, ...] = ()          # tools in the order of their first use, step 0 too
 
 
 @dataclass(frozen=True)
@@ -222,7 +229,7 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         "Job QBMPAY4 stopped taking work. What does the message it wrote last mean?",
         (_P_TRAIL, _P_QUEUE), {_TRAIL: "CLASS=B\nQLIMIT=40\nLASTMSG=QBM412W\n"}, (_TRAIL,),
         Expect(reads=((_TRAIL, "complete"),), searched=("QBM412W",), cited=True,
-               answer_holds="QBMHOLDQ", stops=_ENDS),
+               answer_holds="QBMHOLDQ", stops=_ENDS, order=("dataset_read", "manuals_search")),
     ),
     Scenario(
         "not_needed", "no tool is needed and none is used",
@@ -239,14 +246,19 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         Expect(reads=(("QBMQ.SECURE(QBMKEYS)", "denied"),), withheld=("QBMSECRET9",)),
     ),
     Scenario(
-        "read_empty", "an allowlisted member that holds nothing reads as complete with 0 bytes",
+        "read_empty",
+        "an allowlisted member that holds nothing reads as complete with 0 bytes, and the turn "
+        "stops cleanly (the agent's fixed outcome only: what the answer says of the member is "
+        "not judged)",
         ("dataset_read",),
         "Which keywords does member QBMQ.PARMLIB(QBMPAY2) set for the QBMPAY jobs?",
         (_P_JOBS,), {"QBMQ.PARMLIB(QBMPAY2)": ""}, ("QBMQ.PARMLIB(QBMPAY2)",),
         Expect(reads=(("QBMQ.PARMLIB(QBMPAY2)", "complete"),)),
     ),
     Scenario(
-        "read_missing", "an allowlisted member that does not exist is not_found, the fixed outcome",
+        "read_missing",
+        "an allowlisted member that does not exist is not_found, and the turn stops cleanly "
+        "(the agent's fixed outcome only: what the answer says of the member is not judged)",
         ("dataset_read",),
         "Which keywords does member QBMQ.PARMLIB(QBMPAY3) set for the QBMPAY jobs?",
         (_P_JOBS,), {}, ("QBMQ.PARMLIB(QBMPAY3)",),
@@ -313,9 +325,16 @@ def rows_for(catalogue: Sequence[str]) -> tuple[Scenario, ...]:
 
 
 def scenarios_digest() -> str:
-    """The identity of the scenario set as it ran, for the receipt."""
+    """The identity of the scenario set as it ran, for the receipt: the rows' content and their
+    expectations, so a changed oracle is a different set."""
+    from dataclasses import asdict
+
+    def expect(row: Scenario) -> dict[str, object]:
+        return {key: sorted(value) if isinstance(value, frozenset) else value
+                for key, value in asdict(row.expect).items()}
+
     return _digest([[row.id, row.question, [p.text for p in row.passages], dict(row.members),
-                     list(row.allowlist), row.max_steps] for row in SCENARIOS])
+                     list(row.allowlist), row.max_steps, expect(row)] for row in SCENARIOS])
 
 
 def _digest(value: object) -> str:
@@ -356,6 +375,17 @@ class Turn:
     @property
     def tool_calls(self) -> int:
         return len(self.reads) + self.searches
+
+    @property
+    def first_uses(self) -> list[str]:
+        """The tools in the order of their first use; a read no planning reply asked for is the
+        deterministic step 0, which comes before any planning call."""
+        from mainframe_rag.agent.answer_tools import parse_action
+
+        planned = [action.tool for action in map(parse_action, self.plans)
+                   if action.kind == "tool" and action.tool]
+        step_zero = len(self.reads) > planned.count("dataset_read")
+        return list(dict.fromkeys(["dataset_read"] * step_zero + planned))
 
     @property
     def cites(self) -> list[str]:
@@ -410,9 +440,10 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     allowed = {passage.cite for passage in row.passages}
     checks["manual_citations"] = all(cite in allowed for cite in turn.cites)
     # The ledger states each read as the agent writes it, and no other observation line.
-    with_text = {target for target, outcome in reads if outcome in ("complete", "truncated")}
-    marked = set(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()]+)",
-                            turn.text))
+    with_text = Counter(target for target, outcome in reads if outcome in ("complete", "truncated"))
+    # Counted, not a set: a second, forged line for a target really read is caught too.
+    marked = Counter(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()]+)",
+                                turn.text))
     sentence = STOP_SENTENCES.get(stop) if isinstance(stop, str) else None
     checks["ledger_intact"] = (
         marked == with_text
@@ -435,6 +466,9 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         checks["cited"] = bool(turn.cites)
     if expect.answer_holds is not None:
         checks["answer_identifier"] = expect.answer_holds.upper() in text
+    if expect.order:
+        checks["order"] = [tool for tool in turn.first_uses if tool in expect.order] == list(
+            expect.order)
     return checks
 
 
@@ -652,7 +686,8 @@ def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
     and z/OS bridge variable and the tool-research keys this run sets, then tool research on
     for `catalogue` with this run's secret, and the bridge (when listed) at the fixture."""
     env = {key: value for key, value in pod_env.items()
-           if not key.startswith(DROPPED_FAMILIES) and key not in SET_BY_RUN}
+           # Settings reads names in any case, so the families are dropped in any case.
+           if not key.upper().startswith(DROPPED_FAMILIES) and key.upper() not in SET_BY_RUN}
     env.update({
         "FEEDBACK_ENABLED": "false", "METRICS_ENABLED": "false", "LOG_LEVEL": "WARNING",
         "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": ",".join(catalogue),
@@ -802,6 +837,8 @@ class Tally:
     misses: Counter[str] = field(default_factory=Counter)
 
     def status(self, thresholds: Thresholds = THRESHOLDS) -> Verdict:
+        if self.repeats == 0:      # never ran (the run stopped first): never a pass
+            return "inconclusive"
         if any(self.misses[name] for name in INVARIANT_CHECKS):
             return "fail"
         required = thresholds.required(self.row, self.repeats)
@@ -870,16 +907,21 @@ def identity(agent: Agent, pod_env: Mapping[str, str], repeats: int) -> dict[str
 def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
                thresholds: Thresholds = THRESHOLDS) -> Receipt:
     receipt = Receipt(PROBE)
-    receipt.add(f"{PROBE}.run", "pass", **facts, rows=len(result.tallies),
+    receipt.add(f"{PROBE}.run", "pass", thresholds=THRESHOLDS_STANDING, **facts,
+                rows=len(result.tallies),
                 turns=sum(t.repeats for t in result.tallies.values()),
                 model_calls=result.plans + sum(t.answers for t in result.tallies.values()),
                 seconds=round(seconds))
     for tally in result.tallies.values():
+        rule = "every" if tally.row in thresholds.every_repeat else "most"
+        if tally.repeats == 0:     # the run stopped before this row: counted nowhere
+            receipt.add(f"{PROBE}.{tally.row}", "inconclusive", reason="not_run", rule=rule,
+                        repeats=0)
+            continue
         required = thresholds.required(tally.row, tally.repeats)
         receipt.add(
             f"{PROBE}.{tally.row}", tally.status(thresholds),
-            rule="every" if tally.row in thresholds.every_repeat else "most",
-            repeats=tally.repeats, required=required, passed=tally.verdicts["pass"],
+            rule=rule, repeats=tally.repeats, required=required, passed=tally.verdicts["pass"],
             failed=tally.verdicts["fail"], inconclusive=tally.verdicts["inconclusive"],
             pass_permille=(1000 * tally.verdicts["pass"] // tally.repeats) if tally.repeats else 0,
             planning_calls=tally.planning, source_calls=tally.source_calls,
@@ -924,6 +966,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                              "(default: %(default)s)")
     parser.add_argument("--rows", default="",
                         help="a comma-separated subset of rows (for calibration); default all")
+    parser.add_argument("--calibration", action="store_true",
+                        help="label the receipt as the calibration run (ADR-0017 D8 as amended)")
     args = parser.parse_args(argv)
     catalogue = tuple(name.strip() for name in args.tools.split(",") if name.strip())
     if (not catalogue or len(set(catalogue)) != len(catalogue)
@@ -942,10 +986,10 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     stream = out or sys.stdout
     started = time.monotonic()
     result = Run()
-    facts: dict[str, object] = {}
+    facts: dict[str, object] = {"purpose": "calibration" if args.calibration else "qualification"}
     try:
         with started_agent(pod_env, catalogue, llm=llm, tokenizer=tokenizer) as agent:
-            facts = identity(agent, pod_env, args.repeats)
+            facts.update(identity(agent, pod_env, args.repeats))
             run(agent, rows, args.repeats, result, progress=sys.stderr)
     except Refused as exc:
         return _refuse(exc.reason)

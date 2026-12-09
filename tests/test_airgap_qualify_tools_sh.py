@@ -43,12 +43,13 @@ def _calls(tree):
 
 
 def test_it_execs_the_module_in_the_agent_pod_once_and_keeps_its_receipt_and_exit_code(tree):
-    result = _run(tree, "--tools", "dataset_read", "--repeats", "5", FAKE_KC_EXIT="1")
+    result = _run(tree, "--tools", "dataset_read", "--repeats", "5", "--calibration",
+                  FAKE_KC_EXIT="1")
     assert result.returncode == 1, result.stderr
     assert result.stdout == '{"probe":"tools","check":"tools.summary","status":"fail"}\n'
     assert _calls(tree) == [["-n", NS, "exec", "deploy/rag-agent", "-c", "agent", "--", "python3",
                              "-m", "mainframe_rag.eval.tool_qualification", "--tools",
-                             "dataset_read", "--repeats", "5"]]
+                             "dataset_read", "--repeats", "5", "--calibration"]]
 
 
 @pytest.mark.parametrize("args", [["--tools", "dataset_read;id"], ["--repeats", "0"], ["--rows"]])

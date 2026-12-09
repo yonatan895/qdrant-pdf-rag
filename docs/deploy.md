@@ -2957,8 +2957,15 @@ release value or script output changes, whatever the keys below hold.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>`, read-only,
   works with the mode still off, and exits 0 only when every row meets the thresholds
-  ([tool-research qualification](eval.md#tool-research-qualification); the thresholds are
-  proposed, pending the maintainer). For `dataset_read` only: z/OS reads are deployed and their probes
+  ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
+  not sufficient. Still owed before the switch: the maintainer's approval of the thresholds
+  (until then every receipt says `thresholds` `proposed`, and an exit 0 qualifies nothing);
+  D8's paced-stream check at the site (a stream with keepalives outlives the router's idle
+  limit), recorded with the receipt; and, before the run, the agent container's memory
+  headroom, because the run loads a second agent app in that container (about 165 MB measured
+  in process with a mock model; a container that runs out of memory restarts, serving
+  included). The run calls the site's model about 20 times per pass on the pod's own gateway
+  key. For `dataset_read` only: z/OS reads are deployed and their probes
   pass ([z/OS reads](#zos-read-deploy)). The manuals search needs none of that. The agent
   refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
   the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
