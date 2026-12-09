@@ -864,9 +864,15 @@ def test_config_check_mirrors_the_site_eval_refusals():
         ({"SITE_EVAL_ROWS": "401"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
         ({"SITE_EVAL_CONCURRENCY": "0"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
         ({"SITE_EVAL_STOP_AFTER_FAILURES": "11"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
+        ({"SITE_EVAL_CONCURRENCY": "4", "REQUEST_MAX_CONCURRENT": "3"},
+         "SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set"),
     ):
         errors = site_errors({"SITE_EVAL_ENABLED": "false", **chosen})
         assert errors == [rule], (chosen, errors)
+    # The agent's limit unset (0 admits any number) or at least the night's width: accepted.
+    for admitted in ("0", "2", "4"):
+        assert site_errors({"SITE_EVAL_CONCURRENCY": "2", "REQUEST_MAX_CONCURRENT": admitted}) == [], admitted
+    assert site_errors({"REQUEST_MAX_CONCURRENT": "1"}) == []      # the night's default is one
 
 
 def test_config_sh_help_and_argument_errors(tmp_path):

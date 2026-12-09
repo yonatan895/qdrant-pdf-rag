@@ -5251,12 +5251,13 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
         def __init__(self, *_args):
             pass
 
-        def part(self, *, seed, start, size, want, seen, gate):
-            rows = [{"id": f"GEN-{i:012x}", "query": "q", "gold_chunk_ids": ["c"]} for i in range(want or 2)]
-            for _ in rows:
-                gate.after(True)
+        def part(self, *, seed, positions, want, seen, gate):
+            asked = list(positions)[:want or 2]
+            for _ in asked:
+                gate.call(lambda: True, 1)
+            rows = [{"id": f"GEN-{i:012x}", "query": "q", "gold_chunk_ids": ["c"]} for i in asked]
             return sn.GoldPart(rows=rows, manifest={"counts": {"sampled": len(rows), "kept": len(rows)}},
-                               calls=len(rows), sampled=len(rows), model_errors=0)
+                               asked=asked, failed=[])
 
     class Agents(sn.SiteAgents):
         def __init__(self, pod_env, tmp):
@@ -5273,13 +5274,13 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
 
 
 @pytest.mark.parametrize(("site", "schedule", "deadline", "numbers"), [
-    ({}, "30 1 * * *", 240 * 60 + 900, ("240", "600", "2", "200", "1", "3")),
+    ({}, "30 1 * * *", 240 * 60 + 1200, ("240", "600", "2", "200", "1", "3")),
     ({"start": "08:09", "windowMinutes": 30, "maxCalls": 100, "pauseSeconds": 0, "rows": 48, "concurrency": 2,
-      "stopAfterFailures": 1}, "9 8 * * *", 30 * 60 + 900, ("30", "100", "0", "48", "2", "1")),
+      "stopAfterFailures": 1}, "9 8 * * *", 30 * 60 + 1200, ("30", "100", "0", "48", "2", "1")),
     ({"start": "23:59", "windowMinutes": 720, "maxCalls": 20000, "pauseSeconds": 0.5, "rows": 400,
-      "concurrency": 4, "stopAfterFailures": 10}, "59 23 * * *", 720 * 60 + 900,
+      "concurrency": 4, "stopAfterFailures": 10}, "59 23 * * *", 720 * 60 + 1200,
      ("720", "20000", "0.5", "400", "4", "10")),
-    ({"start": "00:00"}, "0 0 * * *", 240 * 60 + 900, ("240", "600", "2", "200", "1", "3")),
+    ({"start": "00:00"}, "0 0 * * *", 240 * 60 + 1200, ("240", "600", "2", "200", "1", "3")),
 ])
 def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
     resources = {"requests": {"cpu": "300m", "memory": "600Mi"}, "limits": {"cpu": "3", "memory": "3Gi"}}

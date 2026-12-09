@@ -1453,6 +1453,9 @@ def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper
     ({"SITE_EVAL_CONCURRENCY": "2.5"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
     ({"SITE_EVAL_STOP_AFTER_FAILURES": "11"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
     ({"SITE_EVAL_STOP_AFTER_FAILURES": "-3"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
+    # More answers at once than the night's own agent admits: refused before any night.
+    ({"SITE_EVAL_CONCURRENCY": "4", "REQUEST_MAX_CONCURRENT": "3"},
+     "SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set"),
     # Checked while the switch is on and while it is off: a typo fails today.
     ({"SITE_EVAL_ENABLED": "true", "SITE_EVAL_ROWS": "1000000"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
 ])
@@ -1484,7 +1487,7 @@ def test_site_eval_mapper_to_helm_round_trip(monkeypatch, mapper_env):
     cron = docs["CronJob", "rag-site-eval"]
     assert cron["spec"]["schedule"] == "9 8 * * *"
     job = cron["spec"]["jobTemplate"]["spec"]
-    assert job["activeDeadlineSeconds"] == 60 * 60 + 900
+    assert job["activeDeadlineSeconds"] == 60 * 60 + 1200
     env = {e["name"]: e.get("value") for e in job["template"]["spec"]["containers"][0]["env"]}
     assert [env[k] for k in ("SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS", "SITE_EVAL_PAUSE_S",
                              "SITE_EVAL_ROWS", "SITE_EVAL_CONCURRENCY", "SITE_EVAL_STOP_AFTER_FAILURES")] == [

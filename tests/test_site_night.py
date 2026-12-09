@@ -11,6 +11,8 @@ import json
 import os
 import shutil
 import stat
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,15 @@ from mainframe_rag.eval import site_night as sn
 CANARY = "CANARY-SITE-EVAL-TEXT-5d1e"
 DAY = 1440
 BASE_MINUTE = 29_000_000  # a scheduled minute in 2025; nights are days after it
+
+
+@pytest.fixture(autouse=True)
+def _no_disk_sync() -> Iterator[None]:
+    """Kills here are raised exceptions, not power loss: a sync per write only costs time. Its
+    own patch, so a test's monkeypatch.undo() between kills does not bring the sync back."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "fsync", lambda _fd: None)
+        yield
 
 
 def job(day: int, minute_of_day: int = 90) -> str:
@@ -69,6 +80,13 @@ class World:
     asks: int = 0
     real_calls: int = 0
     settings: tuple[str, ...] = ("ANSWER_HIT_LIMIT=16", "QDRANT_API_KEY")
+    bad_seeds: set[int] = field(default_factory=set)  # sample orders that keep no row
+    poison: set[int] = field(default_factory=set)     # positions whose calls always fail
+    gen_fails: Any = None                             # predicate on the generator call number
+    ask_fails: Any = None                             # predicate on the answer number
+    ask_s: float = 12.0                               # seconds one answer takes
+    # Every call the fakes make: (start, end, failed, step), the arrival-recording endpoint.
+    log: list[tuple[float, float, bool, str]] = field(default_factory=list)
 
 
 class FakeIdentity:
@@ -89,39 +107,53 @@ class FakeIdentity:
         return self.w.build
 
 
+class GenFailed(Exception):
+    """A failed generator call (the real model raises gold_candidates.ModelCallError)."""
+
+
 class FakeGenerator:
     def __init__(self, world: World) -> None:
         self.w = world
 
-    def _call(self, gate: sn.CallGate) -> bool:
+    def _call(self, gate: sn.CallGate, position: int) -> bool:
         """One generator call through the night's gate, as the real generator's model makes it."""
-        self.w.gen_calls += 1
-        self.w.real_calls += 1
-        self.w.clock.t += 6
-        ok = not self.w.gold_all_errors and self.w.gen_calls not in self.w.gen_fail
-        gate.after(ok)
-        return ok
+        def call() -> bool:
+            start = self.w.clock.t
+            self.w.gen_calls += 1
+            self.w.real_calls += 1
+            self.w.clock.t += 6
+            ok = (not self.w.gold_all_errors and self.w.gen_calls not in self.w.gen_fail
+                  and position not in self.w.poison
+                  and not (self.w.gen_fails is not None and self.w.gen_fails(self.w.gen_calls)))
+            self.w.log.append((start, self.w.clock.t, not ok, "gold"))
+            if not ok:
+                raise GenFailed
+            return True
 
-    def part(self, *, seed: int, start: int, size: int, want: int | None, seen: set[str],
+        try:
+            return bool(gate.call(call, 1))
+        except GenFailed:
+            return False
+
+    def part(self, *, seed: int, positions: Any, want: int | None, seen: set[str],
              gate: sn.CallGate) -> sn.GoldPart:
         if self.w.model_down:
             raise sn.Unreachable
         rows: list[dict[str, Any]] = []
-        asked = failed = calls = 0
+        asked: list[int] = []
+        failed: list[int] = []
+        stopped = None
+        chosen = [p for p in positions if p < self.w.corpus]
         try:
-            for i in range(start, min(start + size, self.w.corpus)):
+            for i in chosen:
                 if want is not None and len(rows) >= want:
                     break
-                asked += 1
-                calls += 1
-                if not self._call(gate):
-                    failed += 1
+                ok = self._call(gate, i) and self._call(gate, i)
+                asked.append(i)
+                if not ok:
+                    failed.append(i)
                     continue
-                calls += 1
-                if not self._call(gate):
-                    failed += 1
-                    continue
-                if _u("keep", seed, i) >= self.w.kept_rate:
+                if seed in self.w.bad_seeds or _u("keep", seed, i) >= self.w.kept_rate:
                     continue
                 rows.append({
                     "id": "GEN-" + hashlib.sha256(f"{seed}-{i}".encode()).hexdigest()[:12],
@@ -129,14 +161,14 @@ class FakeGenerator:
                     "expected_behavior": "answer", "expected_doc_ids": ["DOC"],
                     "gold_chunk_ids": [f"chunk-{seed}-{i}"], "status": "candidate",
                     "source": "generated", "lexical_overlap": round(_u("ov", i), 3)})
-        except sn.EndpointPressure:
-            return sn.GoldPart(rows=[], manifest={}, calls=calls, sampled=0, model_errors=0,
-                               failed_calls=failed, pressure=True)
-        dropped = {"model_error": failed, "not_answerable": asked - failed - len(rows)}
+        except sn.GateStop as stop:
+            stopped = stop.reason
+        dropped = {"model_error": len(failed), "not_answerable": len(asked) - len(failed) - len(rows)}
         manifest = {"seed": seed, "rules_version": "v1", "counts": {
-            "sampled": asked, "kept": len(rows), "dropped": dropped}}
-        return sn.GoldPart(rows=rows, manifest=manifest, calls=calls, sampled=asked,
-                           model_errors=failed, failed_calls=failed)
+            "sampled": len(asked), "kept": len(rows), "dropped": dropped}}
+        return sn.GoldPart(rows=rows, manifest=manifest, asked=asked, failed=failed,
+                           exhausted=stopped is None and len(asked) == len(chosen) < len(list(positions)),
+                           stopped=stopped)
 
 
 class FakeAgent:
@@ -148,10 +180,14 @@ class FakeAgent:
 
     def ask(self, row: dict[str, Any]) -> dict[str, Any]:
         self.w.asks += 1
-        self.w.clock.t += 12
+        start = self.w.clock.t
+        self.w.clock.t += self.w.ask_s
         if self.w.build_changes_at == self.w.asks:
             self.w.build = "build-b"
-        if self.w.asks in self.w.error_asks:
+        failed = self.w.asks in self.w.error_asks or (
+            self.w.ask_fails is not None and self.w.ask_fails(self.w.asks))
+        self.w.log.append((start, self.w.clock.t, failed, "ask"))
+        if failed:
             self.w.real_calls += 1
             return {"error": "upstream_error", "seconds": 1.0, "answer": CANARY}
         self.w.real_calls += 3
@@ -236,6 +272,27 @@ def text_files(root: Path) -> list[Path]:
     return [p for p in root.rglob("*") if p.is_file() and "gold" not in p.parts]
 
 
+def measured(calls: list[tuple[float, float, bool, str]]) -> tuple[int, int]:
+    """(most calls in flight at any call's start, most failed calls in a row) over calls as the
+    arrival-recording endpoint saw them. Calls that started at the same instant may have run in
+    any order: their failures are counted both at the end of the run before them and at the
+    start of the run after them, so the count is the worst order's."""
+    flight = max((sum(1 for s2, e2, _, _ in calls if s2 <= s < e2) for s, _, _, _ in calls), default=0)
+    groups: dict[float, list[bool]] = {}
+    for start, _, failed, _ in calls:
+        groups.setdefault(start, []).append(failed)
+    run = most = 0
+    for start in sorted(groups):
+        failures = sum(groups[start])
+        if failures == len(groups[start]):
+            run += failures
+        else:
+            most = max(most, run + failures)
+            run = failures
+        most = max(most, run)
+    return flight, most
+
+
 # ---- the ordinary path --------------------------------------------------------------------
 
 def test_first_night_rehearses_then_a_comparison_completes_then_nights_idle(tmp_path: Path) -> None:
@@ -298,14 +355,42 @@ def _arm_kill(monkeypatch: pytest.MonkeyPatch, at: int) -> list[int]:
     return count
 
 
+def _arm_kill_when(monkeypatch: pytest.MonkeyPatch, chosen: Any) -> list[int]:
+    """Count the writes and record (as [count, index]) the first one whose path chosen picks."""
+    count = [0, 0]
+    real_append, real_gold = sn.append_line, sn.write_gold
+
+    def note(path: Path) -> None:
+        count[0] += 1
+        if not count[1] and chosen(path):
+            count[1] = count[0]
+
+    def append(path: Path, record: dict[str, Any]) -> None:
+        note(path)
+        real_append(path, record)
+
+    def gold(path: Path, data: bytes) -> None:
+        note(path)
+        real_gold(path, data)
+
+    monkeypatch.setattr(sn, "append_line", append)
+    monkeypatch.setattr(sn, "write_gold", gold)
+    return count
+
+
 def _closing(root: Path) -> list[dict[str, Any]]:
     return [{k: v for k, v in c.items() if k != "night"} for c in comparisons(root)]
 
 
-@pytest.mark.parametrize("width", [1, 2])
+# A small plan for the kill harnesses: every write of a whole night is killed in turn.
+SMALL = sn.Plan(rows=6, window_minutes=240, max_calls=5000, pause_s=1.0, unit_calls=3,
+                passage_calls=2)
+
+
+@pytest.mark.parametrize("width", [1, 2, 4])
 def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
-    plan = sn.Plan(**{**PLAN.__dict__, "concurrency": width})
+    plan = sn.Plan(**{**SMALL.__dict__, "concurrency": width})
     seed_root = tmp_path / "seed"
     rehearsed(seed_root, World(), 0)
     clean = tmp_path / "clean"
@@ -326,8 +411,14 @@ def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
         monkeypatch.undo()
         world.asks = 0
         assert run(root, world, job(1), plan) == 0, at   # the replacement pod, same Job, same window
+        if last(root)["reason"] == "endpoint_pressure":
+            # Killed between a batch's charge and its settlement: its answers count as failed,
+            # and at width >= the stop that ends the night; the next one finishes the same.
+            assert width >= plan.stop_after_failures, at
+            assert run(root, world, job(2), plan) == 0, at
         assert _closing(root) == expected, at
         assert last(root)["reason"] == "complete", at
+        shutil.rmtree(root)
 
 
 def test_a_lost_night_is_marked_interrupted_by_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -343,27 +434,116 @@ def test_a_lost_night_is_marked_interrupted_by_the_next(tmp_path: Path, monkeypa
     assert last(tmp_path)["night"] == job(2)
 
 
-@pytest.mark.parametrize("width", [1, 2])
-def test_model_calls_of_one_night_over_every_pod_stay_within_the_ceiling_plus_one_unit(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
-    """A killed pod loses the record of at most the batch it was asking: one unit per answer
-    in flight."""
-    plan = sn.Plan(rows=48, window_minutes=720, max_calls=400, pause_s=0, unit_calls=3,
-                   passage_calls=2, concurrency=width)
-    seed_root = tmp_path / "seed"
+def _binding_scenario(root: Path, phase: str) -> tuple[World, sn.Plan]:
+    """A rehearsed claim and a night whose ceiling binds in question generation or in asking,
+    with a third of the calls of that step failing."""
     world = World()
-    rehearsed(seed_root, world)
-    for at in (3, 7, 12, 20, 25, 33, 50, 70, 90):   # in generation, then between ask and record
-        root = tmp_path / f"c{at}"
-        shutil.copytree(seed_root, root)
-        world = World()
-        _arm_kill(monkeypatch, at)
+    rehearsed(root, world)
+    if phase == "asking":     # the questions are on file and the comparison open: it only asks
+        world.agent_dead = True
+        assert run(root, world, job(1), sn.Plan(**{**SMALL.__dict__, "rows": 12})) == 3
+        assert last(root)["reason"] == "agent_not_started"
+        world.agent_dead = False
+    world.gen_calls = world.asks = 0
+    if phase == "gold":
+        world.gen_fails = lambda n: n % 3 == 0
+    else:
+        world.ask_fails = lambda n: n % 3 == 0
+    return world, sn.Plan(**{**SMALL.__dict__, "rows": 12, "max_calls": 50})
+
+
+def _arm_kill_charged(monkeypatch: pytest.MonkeyPatch, at: int) -> list[int]:
+    """Kill at the at-th write the worst way for the limits: a settlement before it lands (the
+    calls were made, their outcome is lost), any other write after it lands (a charge with no
+    call, a unit with no settlement after it)."""
+    count = [0]
+    real_append, real_gold = sn.append_line, sn.write_gold
+
+    def append(path: Path, record: dict[str, Any]) -> None:
+        count[0] += 1
+        if count[0] != at:
+            return real_append(path, record)
+        if record.get("kind") != "settle":
+            real_append(path, record)
+        raise Kill
+
+    def gold(path: Path, data: bytes) -> None:
+        count[0] += 1
+        real_gold(path, data)
+        if count[0] == at:
+            raise Kill
+
+    monkeypatch.setattr(sn, "append_line", append)
+    monkeypatch.setattr(sn, "write_gold", gold)
+    return count
+
+
+@pytest.mark.parametrize("phase", ["gold", "asking"])
+@pytest.mark.parametrize("width", [1, 2, 4])
+def test_a_kill_at_every_write_keeps_the_ceiling_the_stop_and_the_width_at_every_key_value(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, width: int) -> None:
+    """At a binding ceiling, a pod killed at each write of the night and replaced: over both
+    pods of the night the calls the endpoint saw never
+    exceed the ceiling, never more were in flight than the key, never more failed in a row
+    than the key. Each call is charged before it starts, so a kill can only lose a charged
+    call; the calls made again after a kill are at most one part (generation) or one batch."""
+    stop = 3
+    seed = tmp_path / "seed"
+    world, base = _binding_scenario(seed, phase)
+    plan = sn.Plan(**{**base.__dict__, "concurrency": width, "stop_after_failures": stop})
+    state = {k: v for k, v in world.__dict__.items() if k != "log"}
+    name = job(2)
+    clean = tmp_path / "clean"
+    shutil.copytree(seed, clean)
+    counter = _arm_kill_charged(monkeypatch, 10**9)
+    w = World(**{**state, "clock": Clock(), "log": []})
+    run(clean, w, name, plan)
+    monkeypatch.undo()
+    writes, uninterrupted = counter[0], w.real_calls - state["real_calls"]
+    assert writes > 20 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
+    again = 0
+    for at in range(1, writes + 1):
+        root = tmp_path / f"k{at}"
+        shutil.copytree(seed, root)
+        w = World(**{**state, "clock": Clock(), "log": []})
+        _arm_kill_charged(monkeypatch, at)
         with pytest.raises(Kill):
-            run(root, world, job(1), plan)
+            run(root, w, name, plan)
         monkeypatch.undo()
-        run(root, world, job(1), plan)
-        assert last(root)["reason"] == "call_ceiling"
-        assert world.real_calls <= plan.max_calls + width * plan.unit_calls, at
+        killed_at = w.clock.t
+        night(root, w, name, plan).run()            # the replacement pod: same Job, later, same window
+        made = w.real_calls - state["real_calls"]
+        flight, in_row = measured(w.log)
+        assert made <= plan.max_calls, (at, made)
+        assert flight <= width and in_row <= stop, (at, flight, in_row)
+        assert last(root)["calls"] <= plan.max_calls, at
+        _one_terminal_per_night_and_no_duplicate_unit(root)
+        again = max(again, made - uninterrupted)
+        assert killed_at <= w.clock.t
+        shutil.rmtree(root)
+    bound = sn.PART_PASSAGES * plan.passage_calls if phase == "gold" else width * plan.unit_calls
+    assert again <= bound
+
+
+def test_a_night_ends_interrupted_after_its_pods_started_max_pod_starts_times(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Job ignores disruptions, so the night bounds its own pods: each killed one, then
+    one more start ends it failed / interrupted with no call, and the next night is ordinary."""
+    world = World()
+    rehearsed(tmp_path, world)
+    world.clock.at_job(job(1))
+    for _ in range(sn.MAX_POD_STARTS):
+        _arm_kill(monkeypatch, at=12)                   # each pod killed in its generation
+        with pytest.raises(Kill):
+            night(tmp_path, world, job(1)).run()
+        monkeypatch.undo()
+    calls = world.real_calls
+    assert night(tmp_path, world, job(1)).run() == 3
+    record = last(tmp_path)
+    assert (record["state"], record["reason"], record["starts"]) == (
+        "failed", "interrupted", sn.MAX_POD_STARTS + 1)
+    assert world.real_calls == calls
+    _until_complete(tmp_path, world, 2)
 
 
 def _arm_kill_mode(monkeypatch: pytest.MonkeyPatch, at: int, mode: str) -> list[int]:
@@ -405,15 +585,16 @@ def _void_scenario(kind: str, root: Path) -> tuple[World, str, sn.Plan]:
     rehearsed(root, world)
     if kind == "gold_too_small":
         world.kept_rate = 0.05
-        assert run(root, world, job(1)) == 3
-        return world, job(2), PLAN               # the second void: the wait starts after it
+        assert run(root, world, job(1), SMALL) == 3
+        return world, job(2), SMALL              # the second void: the wait starts after it
     if kind == "corpus_changed":
         world.asks, world.build_changes_at = 0, 10
-        return world, job(1), PLAN
-    plan = sn.Plan(**{**PLAN.__dict__, "max_calls": 200})
+        return world, job(1), SMALL
+    plan = sn.Plan(**{**SMALL.__dict__, "max_calls": 30})
     run(root, world, job(1), plan)              # the comparison stays open: ceiling
+    assert last(root)["reason"] == "call_ceiling"
     world.release = "r2"                        # identity_changed, then the new release's rehearsal
-    return world, job(2), PLAN
+    return world, job(2), SMALL
 
 
 def _one_terminal_per_night_and_no_duplicate_unit(root: Path) -> None:
@@ -538,7 +719,7 @@ def _new_path_scenario(kind: str, root: Path) -> tuple[World, str]:
     if kind in ("probe", "wait"):
         world.kept_rate = 0.0
         last_day = 2 if kind == "wait" else 2 + sn.IDLE_NIGHTS_BEFORE_PROBE
-        _days(root, world, range(1, last_day + 1))
+        _days(root, world, range(1, last_day + 1), SMALL)
         return world, job(last_day + 1)
     if kind == "pressure_part":
         world.gen_fail = {world.gen_calls + n for n in (1, 2, 3)}
@@ -549,8 +730,8 @@ def _new_path_scenario(kind: str, root: Path) -> tuple[World, str]:
 def _act(kind: str, root: Path, world: World, name: str) -> int:
     if kind == "refuse":
         world.clock.at_job(name)
-        return night(root, world, name, PLAN).refuse("failed", "config_mismatch")
-    return run(root, world, name)
+        return night(root, world, name, SMALL).refuse("failed", "config_mismatch")
+    return run(root, world, name, SMALL)
 
 
 @pytest.mark.parametrize("kind", ["probe", "wait", "pressure_part", "refuse"])
@@ -585,8 +766,19 @@ def test_a_kill_at_every_write_of_a_probe_a_wait_a_pressure_part_or_a_refusal(
             _act(kind, root, w, name)
         monkeypatch.undo()
         w.asks, w.gen_calls = 0, state["gen_calls"]     # the replacement pod meets the same faults
-        assert _act(kind, root, w, name) == code, at
+        got = _act(kind, root, w, name)
         _one_terminal_per_night_and_no_duplicate_unit(root)
+        if kind == "probe" and (last(root)["state"], last(root)["reason"]) == ("ran", "call_ceiling"):
+            # Killed between a part's charge and its settlement: the lost part's calls count
+            # against the probe's own bound, which runs out before 20 passages are answered.
+            # Void either way, and the wait starts over as after the uninterrupted night.
+            assert got == 0, at
+            [closed] = [c for c in comparisons(root) if c.get("probe")]
+            assert (closed["state"], closed["reason"]) == ("void", "call_ceiling"), at
+            assert run(root, w, job(sn.IDLE_NIGHTS_BEFORE_PROBE + 4), SMALL) == 0
+            assert last(root)["reason"] == "idle_gold_too_small", at
+            continue
+        assert got == code, at
         assert _closing(root) == expected, at
         assert {k: last(root)[k] for k in ("state", "reason")} == ended, at
 
@@ -678,8 +870,8 @@ def test_three_failed_calls_in_a_row_end_the_night_across_the_two_runs(tmp_path:
 
 @pytest.mark.parametrize("stop", [1, 3, 5])
 def test_failed_answers_in_a_row_end_the_night_at_the_key_two_at_a_time(tmp_path: Path, stop: int) -> None:
-    """Two answers at a time: failures are counted in row order, so the night ends at the
-    key's count; at most the one other answer of the last batch was already made."""
+    """Two answers at a time: with f failed calls in a row, at most stop - f are in flight, so
+    the night ends at exactly the key's count of failed calls and makes no other."""
     plan = sn.Plan(**{**PLAN.__dict__, "concurrency": 2, "stop_after_failures": stop})
     world = World()
     rehearsed(tmp_path, world)
@@ -688,9 +880,10 @@ def test_failed_answers_in_a_row_end_the_night_at_the_key_two_at_a_time(tmp_path
     assert run(tmp_path, world, job(1), plan) == 0
     record = last(tmp_path)
     assert (record["reason"], record["errors"]) == ("endpoint_pressure", {"upstream_error": stop})
-    assert first + stop - 1 <= world.asks <= first + stop       # the stop's own batch, no more
+    assert world.asks == first + stop - 1           # a batch is never wider than the stop allows
     units = sn.read_lines(tmp_path / "nights" / job(1) / "units.jsonl")[0]
-    assert len(units) == first - 1 + stop                       # written in row order up to the stop
+    assert len(units) == first - 1 + stop
+    assert measured(world.log)[1] == stop
 
 
 def test_two_answers_at_a_time_on_real_threads_close_the_comparison_as_one_at_a_time(
@@ -813,11 +1006,13 @@ def test_a_late_start_ends_with_the_scheduled_window(tmp_path: Path) -> None:
     world = World()
     rehearsed(tmp_path, world)
     plan = sn.Plan(**{**PLAN.__dict__, "window_minutes": 60})
+    since = len(world.log)
     run(tmp_path, world, job(1), plan, late_s=45 * 60)
     assert last(tmp_path)["reason"] == "window_closed"
     end = sn.scheduled_minute(job(1)) * 60 + 60 * 60
-    # It stops at the first check after the end: within one part or one unit of it.
-    assert world.clock.t <= end + PART_S + 12
+    # No call starts at or after the end; the last one started before it ends within its length.
+    assert world.log[since:] and all(start < end for start, _, _, _ in world.log[since:])
+    assert world.clock.t <= end + 12 + PLAN.pause_s
 
 
 @pytest.mark.parametrize("minute_of_day", [90, 1410])   # 01:30, and 23:30 (crosses midnight)
@@ -834,9 +1029,12 @@ def test_a_replaced_pod_gets_the_rest_of_the_scheduled_window(
     killed_at = world.clock.t
     world.clock.t = sn.scheduled_minute(name) * 60 + 40 * 60   # replaced 40 minutes in
     assert killed_at < world.clock.t
+    since = len(world.log)
     night(tmp_path, world, name, plan).run()
     assert last(tmp_path)["reason"] == "window_closed"
-    assert world.clock.t <= sn.scheduled_minute(name) * 60 + 60 * 60 + PART_S + 12
+    end = sn.scheduled_minute(name) * 60 + 60 * 60
+    assert all(start < end for start, _, _, _ in world.log[since:])
+    assert world.clock.t <= end + 12 + PLAN.pause_s
 
 
 def test_three_jobs_on_one_day_each_leave_a_record(tmp_path: Path) -> None:
@@ -865,7 +1063,12 @@ def test_the_rehearsal_fails_is_killed_passes_and_runs_again_after_a_release(
     assert run(tmp_path, world, job(0)) == 3
     assert (last(tmp_path)["reason"], last(tmp_path)["phase"]) == ("agent_not_started", "rehearsal")
     world.agent_dead = False
-    _arm_kill(monkeypatch, at=6)
+    probe_root = tmp_path.parent / f"{tmp_path.name}-count"
+    shutil.copytree(tmp_path, probe_root)
+    counter = _arm_kill_when(monkeypatch, lambda path: path.name == "units.jsonl")
+    run(probe_root, World(), job(1))
+    monkeypatch.undo()
+    _arm_kill(monkeypatch, at=counter[1])                # killed at its first unit's write
     with pytest.raises(Kill):
         run(tmp_path, world, job(1))
     monkeypatch.undo()
@@ -1133,12 +1336,13 @@ class ArrivalModel:
 
     GEN_CALL_S = 5.0
 
-    def __init__(self, world: World, fail: Any) -> None:
+    def __init__(self, world: World, fail: Any, seconds: float | None = None, inner: Any = None) -> None:
         from tests.test_gold_candidates import ModelDouble
 
         self.w = world
         self.fail = fail
-        self.inner = ModelDouble()
+        self.inner = inner if inner is not None else ModelDouble()
+        self.seconds = self.GEN_CALL_S if seconds is None else seconds
         self.n = 0
         self.log: list[tuple[float, float, bool]] = []    # (arrival, seconds, failed)
 
@@ -1147,8 +1351,9 @@ class ArrivalModel:
 
         self.n += 1
         failed = bool(self.fail(self.n))
-        self.log.append((self.w.clock.t, self.GEN_CALL_S, failed))
-        self.w.clock.t += self.GEN_CALL_S
+        self.log.append((self.w.clock.t, self.seconds, failed))
+        self.w.log.append((self.w.clock.t, self.w.clock.t + self.seconds, failed, "gold"))
+        self.w.clock.t += self.seconds
         if failed:
             raise gc.ModelCallError("model call failed")
         return str(self.inner.complete(system, user))
@@ -1169,7 +1374,7 @@ class TimedAgents(FakeAgents):
             def timed(row: dict[str, Any]) -> dict[str, Any]:
                 arrival = self.w.clock.t
                 answer = ask(row)
-                self.log.append((arrival, 12.0, answer.get("error") is not None))
+                self.log.append((arrival, self.w.ask_s, answer.get("error") is not None))
                 return answer
 
             agent.ask = timed  # type: ignore[method-assign]
@@ -1185,15 +1390,18 @@ def _gen_settings() -> Any:
                                                                       extra_body={}))
 
 
-def _real_generator_nights(root: Path, world: World, model: ArrivalModel, days: range,
-                           plan: sn.Plan) -> list[dict[str, Any]]:
+def _real_generator_nights(root: Path, world: World, model: Any, days: range,
+                           plan: sn.Plan, client: Any = None,
+                           until: str | None = None) -> list[dict[str, Any]]:
     """Nights with the real SiteGenerator (sampler, prompts, filters) over a reader double;
-    per night: its record, the calls in arrival order and the real model calls made."""
+    per night: its record, the calls in arrival order, every call the endpoint saw (since)
+    and the real model calls made. until: stop after the first night with that reason."""
     from tests.test_gold_candidates import ReaderDouble, _grid
 
-    client = ReaderDouble(_grid(per=400))
+    client = client if client is not None else ReaderDouble(_grid(per=400))
     out = []
     for day in days:
+        since = len(world.log)
         name = job(day)
         world.clock.at_job(name)
         answers: list[tuple[float, float, bool]] = []
@@ -1204,8 +1412,11 @@ def _real_generator_nights(root: Path, world: World, model: ArrivalModel, days: 
                         agents=TimedAgents(world, answers), now=world.clock.now,
                         sleep=world.clock.sleep, batch=sim_batch(world)).run()
         calls = sorted(model.log[start_gen:] + answers)
-        out.append({"code": code, "record": last(root), "calls": calls,
+        out.append({"code": code, "record": last(root), "calls": calls, "log": world.log[since:],
+                    "name": name,
                     "real": len(model.log) - start_gen + world.real_calls - start_real})
+        if until is not None and last(root)["reason"] == until:
+            break
     return out
 
 
@@ -1223,11 +1434,8 @@ def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
     assert max(_in_flight(calls, plan.pause_s), default=0) < plan.concurrency
     assert night["real"] <= plan.max_calls                                # counted before it is made
     assert night["record"]["calls"] <= plan.max_calls
-    in_row = 0
-    for _, _, failed in calls:
-        in_row = in_row + 1 if failed else 0
-        # The stop is counted in row order; the rest of the batch it fell in was already made.
-        assert in_row <= plan.stop_after_failures + plan.concurrency - 1
+    # Calls of one batch arrive together: counted in their worst order, never more than the key.
+    assert measured([(a, a + s, f, "") for a, s, f in calls])[1] <= plan.stop_after_failures
 
 
 ENVELOPE_PLANS = {
@@ -1275,10 +1483,11 @@ def test_generation_obeys_the_load_envelope_at_the_defaults(
         _assert_envelope(night, plan)
     assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
     assert any(n["record"]["reason"] == "complete" for n in degraded + healthy)
-    generated = [c for n in degraded + healthy for c in n["calls"] if c[1] == ArrivalModel.GEN_CALL_S]
+    generated = [(s, e - s, f) for s, e, f, step in world.log if step == "gold"]
     assert max(_in_flight(generated, plan.pause_s)) == 0           # generation: one at a time
     busy = max(_in_flight([c for n in degraded + healthy for c in n["calls"]], plan.pause_s))
-    assert busy == plan.concurrency - 1                             # the key's width is used
+    # The key's width is used, never wider than the stop allows (stop 1: one at a time).
+    assert busy == min(plan.concurrency, plan.stop_after_failures) - 1
 
 
 @pytest.mark.parametrize("stop", [sn.PRESSURE_STOP, 1, 5])
@@ -1298,8 +1507,9 @@ def test_three_failed_generator_calls_in_a_row_end_the_night_and_leave_the_compa
     assert model.n == state["from"] + stop - 1                   # no call after the last
     assert night["record"]["errors"] == {"model_error": stop}
     assert not comparisons(tmp_path)
-    settled = [r for r in sn.read_lines(tmp_path / sn.LEDGER)[0] if r.get("kind") == "settled"]
-    assert settled and settled[-1]["calls"] >= stop
+    # The part the stop cut keeps the passages finished before it, failed ones included.
+    calls = sn.read_lines(tmp_path / "nights" / job(1) / "calls.jsonl")[0]
+    assert sum(r["failed"] for r in calls if r["kind"] == "settle") == stop
     healthy = _real_generator_nights(tmp_path, world, model, range(2, 9), plan)
     assert any(n["record"]["reason"] == "complete" for n in healthy)
 
@@ -1421,6 +1631,319 @@ def test_the_agent_process_starts_on_loopback_with_its_output_in_a_file(
     assert "settings_away_from_default" not in captured.out + captured.err   # never the pod log
 
 
+# ---- one gate: the window, the stop, the ceiling and the width at every key value ---------------
+
+@pytest.mark.parametrize("call_s", [2.0, 30.0, 45.0, 60.0])
+def test_no_model_call_of_any_step_starts_after_the_window_at_any_call_length(
+        tmp_path: Path, call_s: float) -> None:
+    """The arrival-recording endpoint, the real generator, every call of every step (the
+    rehearsal, question generation, answers) taking call_s: over every night to a complete
+    comparison, zero arrivals at or after the night's window end; the last call admitted
+    before it ends within its own length; a part the window cut keeps the passages finished
+    before it and the next night asks on from the first one it did not."""
+    world = World(ask_s=call_s)
+    model = ArrivalModel(world, lambda _n: False, seconds=call_s)
+    plan = sn.Plan(rows=400 if call_s < 10 else 48, window_minutes=30, max_calls=20000, pause_s=2.0)
+    ran = _real_generator_nights(tmp_path, world, model, range(60), plan, until="complete")
+    reasons = [n["record"]["reason"] for n in ran]
+    assert reasons[0] == "rehearsed" and reasons[-1] == "complete", reasons
+    assert "window_closed" in reasons
+    for n in ran:
+        end = sn.scheduled_minute(n["name"]) * 60 + plan.window_minutes * 60
+        assert n["log"] and all(start < end for start, _, _, _ in n["log"]), n["name"]
+        assert max(stop for _, stop, _, _ in n["log"]) <= end + call_s
+    positions: list[int] = []
+    for path in (tmp_path / "gold").glob("c1-p*.jsonl.manifest.json"):
+        positions += json.loads(path.read_text())["positions"]
+    assert sorted(positions) == list(range(len(positions)))       # no gap, no repeat
+
+
+GRID_PATTERNS: dict[str, Any] = {
+    "none": lambda n: False,
+    "a third": lambda n: n % 3 == 0,
+    "two thirds": lambda n: n % 3 != 0,
+    "all": lambda n: True,
+    "bursts at batch edges": lambda n: n % 8 in (0, 1, 6, 7),
+}
+
+
+@pytest.mark.parametrize("pattern", list(GRID_PATTERNS))
+@pytest.mark.parametrize("stop", [1, 3, 10])
+@pytest.mark.parametrize("width", [1, 2, 4])
+def test_every_load_limit_holds_at_every_value_of_its_key(
+        tmp_path: Path, width: int, stop: int, pattern: str) -> None:
+    """The arrival-recording endpoint and the real generator: three nights with the pattern on
+    question generation and answers, then four with it on answers only. Every night: calls in
+    flight at most SITE_EVAL_CONCURRENCY, failed calls in a row at most
+    SITE_EVAL_STOP_AFTER_FAILURES in the worst order calls that started together could have
+    run in, calls the endpoint saw and the night's own count at most SITE_EVAL_MAX_CALLS."""
+    plan = sn.Plan(rows=48, max_calls=150, pause_s=2.0, concurrency=width, stop_after_failures=stop)
+    world = World()
+    fails = GRID_PATTERNS[pattern]
+    state = {"gold": False}
+    model = ArrivalModel(world, lambda n: state["gold"] and fails(n))
+    [rehearsal] = _real_generator_nights(tmp_path, world, model, range(1), plan)
+    assert rehearsal["record"]["reason"] == "rehearsed"
+    state["gold"], world.ask_fails = True, fails
+    ran = _real_generator_nights(tmp_path, world, model, range(1, 4), plan)
+    state["gold"] = False
+    ran += _real_generator_nights(tmp_path, world, model, range(4, 8), plan)
+    most = {"flight": 0, "in_row": 0, "calls": 0}
+    for n in ran:
+        flight, in_row = measured(n["log"])
+        assert flight <= width and in_row <= stop, (n["name"], flight, in_row)
+        assert n["real"] <= plan.max_calls and n["record"]["calls"] <= plan.max_calls
+        most = {"flight": max(most["flight"], flight), "in_row": max(most["in_row"], in_row),
+                "calls": max(most["calls"], n["real"])}
+    if pattern == "all":
+        assert most["in_row"] == stop                              # the stop is reached, exactly
+    if pattern == "none":
+        assert most["flight"] == min(width, stop)                  # the key's width is used
+    print(f"GRID width={width} stop={stop} pattern={pattern}: {most}")
+
+
+def test_a_pod_that_starts_after_its_window_reads_and_calls_nothing(tmp_path: Path) -> None:
+    world = World()
+    rehearsed(tmp_path, world)
+    reads = [0]
+
+    class Counting(FakeIdentity):
+        def read(self) -> sn.Identity:
+            reads[0] += 1
+            return super().read()
+
+    world.clock.at_job(job(1), PLAN.window_minutes * 60)
+    calls = world.real_calls
+    code = sn.Night(root=tmp_path, job=job(1), plan=PLAN, identity=Counting(world),
+                    generator=FakeGenerator(world), agents=FakeAgents(world),
+                    now=world.clock.now, sleep=world.clock.sleep).run()
+    assert (code, last(tmp_path)["state"], last(tmp_path)["reason"]) == (0, "ran", "window_closed")
+    assert reads == [0] and world.real_calls == calls
+
+
+def test_the_probe_is_bounded_in_calls_over_every_night_and_pod_of_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe under a model that fails two of every three generator calls (never three in a
+    row) answers no passage: killed once mid-way and replaced, it makes at most its stated
+    calls in all, closes spent (a failed call is no evidence about the corpus) and the wait
+    starts over; it never spends the night's ceiling."""
+    world = World()
+    rehearsed(tmp_path, world)
+    world.kept_rate = 0.05
+    _days(tmp_path, world, range(1, 3 + sn.IDLE_NIGHTS_BEFORE_PROBE))
+    assert last(tmp_path)["reason"] == "idle_gold_too_small"
+    world.gen_fails = lambda n: n % 3 != 0
+    day = 3 + sn.IDLE_NIGHTS_BEFORE_PROBE
+    calls = world.real_calls
+    _arm_kill(monkeypatch, at=15)
+    with pytest.raises(Kill):
+        run(tmp_path, world, job(day))
+    monkeypatch.undo()
+    assert night(tmp_path, world, job(day)).run() == 0
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("ran", "call_ceiling")
+    probe = comparisons(tmp_path)[-1]
+    assert (probe["state"], probe["reason"], probe["probe"], probe["answered"]) == (
+        "void", "call_ceiling", True, 0)
+    assert world.real_calls - calls <= PLAN.probe_calls
+    charged = sum(r["calls"] for p in (tmp_path / "nights").glob("*/calls.jsonl")
+                  for r in sn.read_lines(p)[0]
+                  if r.get("kind") == "charge" and r.get("comparison") == probe["comparison"])
+    assert charged <= PLAN.probe_calls
+    waits = _days(tmp_path, world, range(day + 1, day + 1 + sn.IDLE_NIGHTS_BEFORE_PROBE))
+    assert waits == [(0, "idle", "idle_gold_too_small")] * sn.IDLE_NIGHTS_BEFORE_PROBE
+    world.gen_fails, world.kept_rate = None, 0.6
+    _until_complete(tmp_path, world, day + 1 + sn.IDLE_NIGHTS_BEFORE_PROBE)
+
+
+# ---- failed calls are no evidence about the corpus --------------------------------------------
+
+def test_failed_passages_are_asked_again_once_the_sample_order_is_spent(tmp_path: Path) -> None:
+    """A corpus of 200 passages, 40% usable, a third of generator calls failing: the failed
+    passages do not use up the order; when it is spent they are asked again, and the comparison
+    completes instead of closing too small."""
+    world = World(corpus=200, kept_rate=0.4)
+    rehearsed(tmp_path, world)
+    world.gen_fails = lambda n: n % 3 == 0
+    _until_complete(tmp_path, world, 1, limit=8)
+    assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
+    asked: Counter[int] = Counter()
+    for path in (tmp_path / "gold").glob("c1-p*.jsonl.manifest.json"):
+        asked.update(json.loads(path.read_text())["positions"])
+    assert max(asked.values()) > 1 and max(asked) < 200
+
+
+def test_a_passage_that_always_fails_is_set_aside_after_its_attempts(tmp_path: Path) -> None:
+    """Passages whose calls always fail are asked PASSAGE_ATTEMPTS times each, then set aside:
+    the comparison closes too small on the rest, not open for ever."""
+    world = World(corpus=60, poison={5, 17, 40})
+    rehearsed(tmp_path, world)
+    for day in range(1, 12):
+        run(tmp_path, world, job(day))
+        if comparisons(tmp_path):
+            break
+    [closed] = comparisons(tmp_path)
+    assert (closed["reason"], closed["answered"]) == ("gold_too_small", 57)
+    asked: Counter[int] = Counter()
+    for path in (tmp_path / "gold").glob("c1-p*.jsonl.manifest.json"):
+        asked.update(json.loads(path.read_text())["positions"])
+    assert {p: asked[p] for p in world.poison} == dict.fromkeys(world.poison, sn.PASSAGE_ATTEMPTS)
+
+
+# ---- the rehearsal ---------------------------------------------------------------------------
+
+def test_a_rehearsal_that_keeps_nothing_is_followed_by_one_over_other_passages(tmp_path: Path) -> None:
+    world = World(bad_seeds={sn.rehearsal_seed(job(0))})
+    assert run(tmp_path, world, job(0)) == 3
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"], last(tmp_path)["kept"]) == (
+        "failed", "gold_too_small", 0)
+    assert run(tmp_path, world, job(1)) == 0
+    assert last(tmp_path)["reason"] == "rehearsed"
+    seeds = {sn.rehearsal_seed(job(d)) for d in range(200)}
+    assert len(seeds) == 200 and min(seeds) >= sn.REHEARSAL_SEED_BASE
+
+
+def test_two_rehearsals_that_keep_nothing_wait_like_too_small_comparisons(tmp_path: Path) -> None:
+    """The same idle-then-try-again state as two comparisons too small: six idle nights that
+    make no call, then a rehearsal over other passages; the wait is the rehearsal's own count,
+    and a Job started by hand still rehearses (an operator is there)."""
+    idle = sn.IDLE_NIGHTS_BEFORE_PROBE
+    world = World(kept_rate=0.0)
+    days = _days(tmp_path, world, range(2 + idle + 2))
+    assert days[:2] == [(3, "failed", "gold_too_small")] * 2
+    assert days[2:2 + idle] == [(0, "idle", "idle_gold_too_small")] * idle
+    assert days[2 + idle:] == [(3, "failed", "gold_too_small"), (0, "idle", "idle_gold_too_small")]
+    waiting = [n for n in nights(tmp_path) if n["reason"] == "idle_gold_too_small"]
+    assert all(n["phase"] == "rehearsal" and n["calls"] == 0 for n in waiting)
+    assert [n["waited"] for n in waiting[:idle]] == list(range(1, idle + 1))
+    world.clock.t += 3600
+    assert night(tmp_path, world, "rag-site-eval-rehearse-20261209100000").run() == 3
+    assert last(tmp_path)["reason"] == "gold_too_small"
+    world.kept_rate = 0.6
+    first = 2 + idle + 2
+    for day in range(first, first + idle + 1):
+        run(tmp_path, world, job(day))
+        if last(tmp_path)["reason"] == "rehearsed":
+            break
+    assert last(tmp_path)["reason"] == "rehearsed"
+    _until_complete(tmp_path, world, day + 1)
+    assert [c["comparison"] for c in comparisons(tmp_path)] == [1]
+
+
+def test_the_rehearsals_outcome_never_chooses_a_comparisons_rows(tmp_path: Path) -> None:
+    """Comparison 1 asks the same rows and closes with the same numbers whether its rehearsal
+    passed at once or after two failed nights: its sample order is seeded by its number, which
+    counts comparisons only, and comparison 0's rows are read by no comparison."""
+    closings = {}
+    for label, bad in (("at once", set()), ("later", {sn.rehearsal_seed(job(0)), sn.rehearsal_seed(job(1))})):
+        root = tmp_path / label.replace(" ", "-")
+        world = World(bad_seeds=bad)
+        for day in range(2 + sn.IDLE_NIGHTS_BEFORE_PROBE + 4):   # two failed, the wait, again
+            run(root, world, job(day))
+            if last(root)["reason"] == "complete":
+                break
+        rows = sorted(r["id"] for p in (root / "gold").glob("c1-p*.jsonl") for r in sn.read_lines(p)[0])
+        closings[label] = (rows, _closing(root))
+    assert closings["at once"][0] and closings["at once"] == closings["later"]
+
+
+@pytest.mark.parametrize(("stop", "asked"), [(1, 1), (3, 4)])
+def test_the_rehearsal_asks_through_the_stop_key_and_passes_only_when_every_answer_came(
+        tmp_path: Path, stop: int, asked: int) -> None:
+    plan = sn.Plan(**{**PLAN.__dict__, "stop_after_failures": stop})
+    world = World(error_asks={1})
+    assert run(tmp_path, world, job(0), plan) == 3
+    record = last(tmp_path)
+    assert (record["state"], record["reason"], record["errors"]) == (
+        "failed", "endpoint_pressure", {"upstream_error": 1})
+    assert world.asks == asked
+    world.error_asks = set()
+    assert run(tmp_path, world, job(1), plan) == 0
+    assert last(tmp_path)["reason"] == "rehearsed"
+
+
+def test_a_rehearsal_whose_generator_calls_failed_is_no_evidence_about_the_corpus(tmp_path: Path) -> None:
+    """The first call of every passage fails (never twice in a row): nothing is answered, so
+    the rehearsal is the model's fault (endpoint_pressure), not too small, and starts no wait."""
+    world = World(gen_fails=lambda n: n % 2 == 1)
+    assert _days(tmp_path, world, range(3)) == [(3, "failed", "endpoint_pressure")] * 3
+    world.gen_fails = None
+    assert run(tmp_path, world, job(3)) == 0 and last(tmp_path)["reason"] == "rehearsed"
+
+
+class PassageModel:
+    """A model at temperature 0: its question and its verdict are fixed per passage. A passage
+    is usable when its hash under the corpus's salt falls below the rate."""
+
+    def __init__(self, salt: str, rate: float) -> None:
+        self.salt = salt
+        self.rate = rate
+
+    def usable(self, text: str) -> bool:
+        from mainframe_rag.eval import gold_candidates as gc
+
+        return _u("usable", self.salt, gc._passage_block(text)) < self.rate
+
+    def complete(self, system: str, user: str) -> str:
+        from mainframe_rag.eval import gold_candidates as gc
+        from tests.test_gold_candidates import QUESTION_MARK
+
+        block = user.split("</passage>")[0] + "</passage>"
+        if system == gc.ANSWERABILITY_PROMPT:
+            return "YES" if _u("usable", self.salt, block) < self.rate else "NO"
+        number = int(hashlib.sha256(block.encode()).hexdigest()[:6], 16)
+        return f"How often is {QUESTION_MARK} lever {number} turned first?"
+
+
+SIM_CORPORA = 120
+
+
+@pytest.mark.parametrize("rate", [0.10, 0.25, 0.50])
+def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_path: Path, rate: float) -> None:
+    """120 generated corpora (64 passages, 32 texts) per usable-question rate, the real
+    sampler, prompts and filters, a model whose verdict is fixed per passage: every corpus with
+    a usable passage opens its first comparison. Under the rule this replaces (the same 20
+    passages every night) a corpus whose first 20 held none never would."""
+    from mainframe_rag.eval import gold_candidates as gc
+    from tests.test_gold_candidates import ReaderDouble, _grid
+
+    opened: list[int] = []
+    none_usable = stuck_before = 0
+    for corpus in range(SIM_CORPORA):
+        points = _grid(docs=tuple(f"D{corpus}x{d}" for d in range(4)), per=8)
+        model = PassageModel(f"{rate}-{corpus}", rate)
+        if not any(model.usable(p.payload["text"]) for p in points):
+            none_usable += 1
+            continue
+        ids = gc.scan_identities(ReaderDouble(points), "c")  # type: ignore[arg-type]
+        classes = [c for c in gc.TARGET_CLASSES if any(gc.eligible_classes(p, [c]) for p in ids)]
+        text = {p.id: p.payload["text"] for p in points}
+        first = gc.stratified_sample(ids, count=sn.REHEARSAL_PASSAGES, classes=classes, seed=0)
+        stuck_before += not any(model.usable(text[s.point.chunk_id]) for s in first)
+        root = tmp_path / f"c{corpus}"
+        world = World()
+        client = ReaderDouble(points)
+        night_opened = None
+        for day in range(120):
+            name = job(day)
+            world.clock.at_job(name)
+            sn.Night(root=root, job=name, plan=PLAN, identity=FakeIdentity(world),
+                     generator=sn.SiteGenerator(_gen_settings(), per_call=1, client=client, model=model),
+                     agents=FakeAgents(world), now=world.clock.now, sleep=world.clock.sleep,
+                     batch=sim_batch(world)).run()
+            if any(r.get("kind") == "comparison" for r in sn.read_lines(root / sn.LEDGER)[0]):
+                night_opened = day
+                break
+        assert night_opened is not None, corpus
+        opened.append(night_opened)
+        shutil.rmtree(root)
+    assert len(opened) + none_usable == SIM_CORPORA and len(opened) >= 100
+    ordered = sorted(opened)
+    print(f"SIM rate={rate}: corpora={len(opened)} without a usable passage={none_usable} "
+          f"first comparison on night median={ordered[len(ordered) // 2]} "
+          f"p90={ordered[int(len(ordered) * 0.9)]} max={ordered[-1]} "
+          f"after night 1={sum(1 for n in opened if n > 1)} stuck under the old rule={stuck_before}")
+
+
 # ---- the real seams' own code, with doubles behind them ---------------------------------------
 
 def test_the_site_generator_asks_one_slice_of_one_sample_list_per_part() -> None:
@@ -1435,17 +1958,26 @@ def test_the_site_generator_asks_one_slice_of_one_sample_list_per_part() -> None
     generator = sn.SiteGenerator(settings, per_call=1, client=ReaderDouble(_grid(per=6)), model=model)
     seen: set[str] = set()
     gate = sn.CallGate(0.0, lambda _s: None)
-    first = generator.part(seed=1, start=0, size=4, want=None, seen=seen, gate=gate)
-    second = generator.part(seed=1, start=4, size=4, want=None, seen=seen, gate=gate)
-    assert (first.sampled, second.sampled) == (4, 4) and first.calls == 8
+    first = generator.part(seed=1, positions=range(4), want=None, seen=seen, gate=gate)
+    assert gate.spent == 8
+    second = generator.part(seed=1, positions=range(4, 8), want=None, seen=seen, gate=gate)
+    assert (first.asked, second.asked) == ([0, 1, 2, 3], [4, 5, 6, 7]) and gate.spent == 16
     assert not {r["id"] for r in first.rows} & {r["id"] for r in second.rows}
     again = sn.SiteGenerator(settings, per_call=1, client=ReaderDouble(_grid(per=6)), model=ModelDouble())
-    assert [r["id"] for r in again.part(seed=1, start=0, size=4, want=None, seen=set(),
+    assert [r["id"] for r in again.part(seed=1, positions=range(4), want=None, seen=set(),
                                         gate=gate).rows] == [r["id"] for r in first.rows]
     rehearsal = sn.SiteGenerator(settings, per_call=2, client=ReaderDouble(_grid(per=6)), model=ModelDouble())
-    small = rehearsal.part(seed=0, start=0, size=20, want=2, seen=set(), gate=gate)
-    assert len(small.rows) == 2 and small.sampled == 2 and small.calls == 8
-    assert small.manifest["counts"]["sampled"] == 2
+    small_gate = sn.CallGate(0.0, lambda _s: None)
+    small = rehearsal.part(seed=0, positions=range(20), want=2, seen=set(), gate=small_gate)
+    assert len(small.rows) == 2 and small.asked == [0, 1] and small_gate.spent == 8
+    assert small.manifest["counts"]["sampled"] == 2 and not small.exhausted
+    # Past the end of the order: asked what exists, and the order is marked spent.
+    tail = generator.part(seed=1, positions=range(34, 44), want=None, seen=set(), gate=gate)
+    assert tail.asked == [34, 35] and tail.exhausted and tail.stopped is None
+    # A refused call cuts the part and keeps the passages finished before it.
+    cut_gate = sn.CallGate(0.0, lambda _s: None, limit=5)
+    cut = generator.part(seed=1, positions=range(10, 20), want=None, seen=set(), gate=cut_gate)
+    assert (cut.asked, cut.stopped, cut.exhausted, cut_gate.spent) == ([10, 11], "call_ceiling", False, 5)
 
 
 def test_the_site_generator_maps_a_store_failure_and_a_refusal_and_lets_a_bug_through() -> None:
@@ -1465,7 +1997,7 @@ def test_the_site_generator_maps_a_store_failure_and_a_refusal_and_lets_a_bug_th
         def scroll(self, *args: Any, **kwargs: Any) -> Any:
             raise AttributeError
 
-    kwargs: dict[str, Any] = {"seed": 1, "start": 0, "size": 2, "want": None, "seen": set(),
+    kwargs: dict[str, Any] = {"seed": 1, "positions": [0, 1], "want": None, "seen": set(),
                               "gate": sn.CallGate(0.0, lambda _s: None)}
     with pytest.raises(sn.Unreachable):
         sn.SiteGenerator(settings, 1, client=Down([]), model=ModelDouble()).part(**kwargs)
