@@ -622,6 +622,7 @@ def resolve_publish_staging(
     live: str | None,
     force_reingest: bool,
     has_retirements: bool = False,
+    quantization_differs: bool = False,
     state: dict | None,
     forced_record: dict | None = None,
 ) -> tuple[str, bool]:
@@ -630,7 +631,9 @@ def resolve_publish_staging(
     allocates a separate repair generation, so live is never built into, except when
     `forced_record` shows the live generation is the forced build of these same inputs:
     `--reingest` asks once, so that rerun only re-certifies live, and with a changed
-    corpus it refuses (the first ordinary run ends the record)."""
+    corpus it refuses (the first ordinary run ends the record). A steady live
+    whose dense quantization differs from the selected one gets a separate generation
+    too (unforced: clone and carry), since live itself is never re-quantized."""
     base = staging_name_for(settings.qdrant_collection, gen_fp, corpus_fp)
     matched = (
         state
@@ -686,7 +689,7 @@ def resolve_publish_staging(
             live == base
         )
         if is_live_steady:
-            if (not force_reingest and not has_retirements) or published_forced:
+            if ((not force_reingest and not has_retirements) or published_forced) and not quantization_differs:
                 return live, False
             return _fresh_staging_candidate(client, base, live), False
     if client.collection_exists(base) or client.collection_exists(completion_collection_for(base)):
@@ -732,7 +735,7 @@ def ensure_staging(
         return "reused"
     if live is None:
         return "fresh"  # inner pipeline creates both collections
-    clone_collection(client, settings, live, staging)
+    clone_collection(client, settings, live, staging, quantization=settings.dense_quantization)
     _transfer_staging_metadata(client, settings, staging_settings, live)
     return "cloned"
 

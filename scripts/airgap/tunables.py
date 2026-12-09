@@ -211,6 +211,17 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("INGEST_MAX_TEXT_LINE_CHARS", "int", 16384, _INGEST, "operational",
             "Characters of one line of a text document; a document with a longer line is refused, never cut.",
             minimum=256, maximum=1000000),
+    # Read when a data generation is created; the live one is never re-quantized in place.
+    Tunable("DENSE_QUANTIZATION", "enum", "scalar_int8", ("ingest",), "measured",
+            "Dense quantization of the next data generation an ingest run builds; a run whose "
+            "live generation has the other form builds one by clone and carry: no model calls "
+            "when carry applies, every document re-embedded when it does not. turboquant_bits4 halves the quantized copy (962 to 483 MB at 234,723 x 4096) "
+            "with blend recall@8 0.9925 to 0.9930 at the serving search parameters: a local "
+            "measurement on synthetic queries made from corpus vectors, not real questions. "
+            "Compare it with scalar_int8 on real questions in a test namespace before a serving "
+            "namespace sets it (docs/deploy.md#dense-quantization). An 8-bit TurboQuant value "
+            "arrives with a later Qdrant pin.",
+            choices=("scalar_int8", "turboquant_bits4")),
 )
 BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 

@@ -981,8 +981,13 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
 `filter`).
 
 - Dense: cosine, on-disk, HNSW `m=16 ef_construct=128`, INT8 scalar
-  quantization (`quantile=0.99`, `always_ram`); sparse BM25 leg with IDF and
-  an on-disk index; on-disk payloads.
+  quantization (`quantile=0.99`, `always_ram`) by default; sparse BM25 leg with IDF and
+  an on-disk index; on-disk payloads. `dense_quantization` (site tunable
+  `DENSE_QUANTIZATION`) selects `turboquant_bits4` instead for a data collection this
+  release creates (`ensure_collection`, the staging clone); control collections keep
+  INT8. `dense_quantization_form` reads a collection's form back from the server
+  (`None` for any other or an unreadable config). See
+  [dense quantization](deploy.md#dense-quantization).
 - Payload indexes are created **before** load — including on pre-existing
   collections: keywords `vendor, product, version, doc_id, chunk_type,
   message_ids, members, system_codes, sha256, source_rev` plus integer `page_start`. An unindexed
@@ -1425,7 +1430,11 @@ thread pool.
   superseded generation is retained for rollback. A resolved generation
   that already serves re-verifies read-only (`already_live`) — including a
   forced rerun after a swap-before-cleanup crash, which finalizes instead
-  of building again. Swap failure leaves the previous generation serving (job
+  of building again. One exception: when live's dense quantization, read from
+  the server, is known and differs from `dense_quantization`, an unforced run
+  allocates a distinct suffixed generation instead (cloned in the selected form,
+  carried, verified and swapped like any other); an unreadable or unknown form
+  keeps the read-only path. Swap failure leaves the previous generation serving (job
   fails, staging retained for retry). `--limit` subsets and empty corpora
    are refused fail-closed. Corpus deletions are NOT swept: a file missing
    from the walk is not a removal instruction — unmarked residue (including

@@ -137,7 +137,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   pool capture) carries `SearchParams` from `_dense_search_params`:
   `dense_hnsw_ef` 128 (equals the server's effective default, the
   collection's `ef_construct`), `dense_quant_rescore` true and
-  `dense_quant_oversampling` 2.0. The INT8 collection's server default does
+  `dense_quant_oversampling` 2.0, for either dense quantization a generation was
+  built with ([dense quantization](deploy.md#dense-quantization)). The INT8 collection's server default does
   not rescore; rescoring against the stored full-precision vectors with
   2.0 oversampling raised dense overlap with exact search at 8 from 0.984 to
   1.000 and at 40 from 0.983 to 0.9997 (stored-vector queries, 2026-10-22,

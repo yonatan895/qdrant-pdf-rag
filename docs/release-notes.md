@@ -657,3 +657,22 @@ What an operator does:
   the old one ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-09 Site tunable DENSE_QUANTIZATION: the dense quantization of a new generation
+
+One new [site tunable](deploy.md#site-tunables) of the ingest Job,
+`DENSE_QUANTIZATION` (`scalar_int8`, the default, or `turboquant_bits4`),
+selects the dense quantization a new data generation is created with. Unset, the
+collections an ingest run creates are the same INT8 ones as before. See
+[dense quantization](deploy.md#dense-quantization).
+
+What an operator may notice:
+
+- Every publish run logs one more line, `action: dense_quantization`, with the live
+  generation's form and the selected one, and a second after a cutover with the
+  published generation's form. Existing lines are unchanged.
+- `generations.sh list` prints a `DENSE_QUANTIZATION <form>` line under each
+  generation and a `dense_quantization` field in its JSON form.
+- With the key set to a form the live generation does not have, an ingest run over an
+  unchanged corpus builds and publishes a new generation instead of re-verifying the
+  live one.
