@@ -406,7 +406,8 @@ def test_pack_success_builds_verified_tarball(pack_tree):
         }
         notices = archive.extractfile("THIRD-PARTY-NOTICES.txt").read().decode()
     assert "THIRD-PARTY-NOTICES.txt" in (dist / "SHA256SUMS").read_text()
-    assert "Apache License" in notices and "Zero-Clause BSD" in notices and "MIT License" in notices
+    # The Zero-Clause BSD text came only from the console's vendored htmx, removed with it (ADR-0018).
+    assert "Apache License" in notices and "MIT License" in notices
     assert "Components awaiting owner decision: 0" in notices
     assert "pymupdf==" not in notices.split("COMPONENTS")[0]
     # The approval line states the packed inventory's own state: the fixture rebinds image pins,
