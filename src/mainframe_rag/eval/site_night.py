@@ -110,9 +110,6 @@ MAX_STOP_AFTER_FAILURES = 10
 # ordinary comparison.
 IDLE_NIGHTS_BEFORE_PROBE = 6
 PROBE_PASSAGES = 20
-# The smallest SITE_EVAL_MAX_CALLS that can make progress: the rehearsal's upper bound with
-# LLM_STREAM and selection on (20 passages x 4 + 4 answers x 4 = 96 counted calls), rounded.
-MIN_CALLS = 100
 MAX_CALLS = 20000
 AGENT_START_S = 300.0
 AGENT_REQUEST_TIMEOUT_S = 900.0
@@ -228,9 +225,10 @@ class CallGate:
             return "call_ceiling"
         return None
 
-    def call(self, fn: Callable[[], Any], cost: int) -> Any:
-        """One call (question generation): admitted, charged, made, settled, then the pause. An
-        exception from the call is a failed call and is raised again."""
+    def call(self, fn: Callable[[], Any], cost: int, pause: bool = True) -> Any:
+        """One call (question generation, an agent start): admitted, charged, made, settled,
+        then the pause (none after an agent start). An exception from the call is a failed
+        call and is raised again."""
         reason = self.refusal(cost)
         if reason is not None:
             raise GateStop(reason)
@@ -239,10 +237,12 @@ class CallGate:
             value = fn()
         except Exception:
             self._settle(number, 1, 1)
-            self.sleep(self.pause_s)
+            if pause:
+                self.sleep(self.pause_s)
             raise
         self._settle(number, 1, 0)
-        self.sleep(self.pause_s)
+        if pause:
+            self.sleep(self.pause_s)
         return value
 
     def batch(self, calls: Sequence[Callable[[], Any]], cost: int, concurrency: int,
@@ -383,8 +383,9 @@ class Plan:
     window_minutes: int = 240
     max_calls: int = 600
     pause_s: float = 2.0
-    unit_calls: int = 3        # model calls one answer can make, at most
+    unit_calls: int = 3        # model calls one answer can make, at most (prompts that fit)
     passage_calls: int = 2     # model calls one sampled passage can make, at most
+    start_calls: int = 0       # model calls one agent process makes at its start, at most
     concurrency: int = 1       # answers in flight at once; generation is always one at a time
     stop_after_failures: int = PRESSURE_STOP
 
@@ -935,21 +936,30 @@ class Night:
         units are written in row order. No agent process starts when the gate would refuse its
         first answer. Returns the reason that ends the night, or None when the run's rows are
         all on file."""
-        stop = self._stop(self.plan.unit_calls)
+        stop = self._stop(self.plan.start_calls + self.plan.unit_calls)
         if stop is not None:
             return stop
+        self.gate.tag = {"comparison": comparison, "step": "start"}
         # The agent's own model calls (selection, prompt counts, the answer, its recovery) are
         # not gated one by one: its process is killed at the window's end, start-up included.
         stop_at = getattr(self.agents, "stop_at", None)
         if callable(stop_at):
             stop_at(self.gate.end, self.now)
-        agent = self.agents.start(run)
+        if self.plan.start_calls:
+            # Its start-up prompt count is a model call: charged and gated like any other.
+            try:
+                agent = self.gate.call(functools.partial(self.agents.start, run),
+                                       self.plan.start_calls, pause=False)
+            except GateStop as stop_:
+                return stop_.reason
+        else:
+            agent = self.agents.start(run)
         if agent is None:
             return "window_closed" if self.now() >= self.gate.end else "agent_not_started"
+        self.gate.tag = {"comparison": comparison, "step": "ask"}
         try:
             if tuple(agent.settings) != tuple(ident.settings):
                 return "config_mismatch"
-            self.gate.tag = {"comparison": comparison, "step": "ask"}
             rows = list(todo)
             at = 0
             while at < len(rows):
@@ -1279,13 +1289,51 @@ def expected_settings(env: dict[str, str]) -> tuple[str, ...]:
         return tuple(Settings().away_from_default())
 
 
+def _counts_through_completions(settings: Any) -> bool:
+    """Whether the agent can count a prompt with a max_tokens=1 completion
+    (agent/tokenizer.py build_tokenizer): completion_usage always, auto once /tokenize answers
+    as not served, which the night cannot know beforehand; tokenize and estimate never."""
+    return (getattr(settings, "llm_token_count_source", "auto") in ("auto", "completion_usage")
+            and bool(getattr(settings, "llm_base_url", ""))
+            and bool(getattr(settings, "llm_model_reasoning", "")))
+
+
 def call_bounds(settings: Any) -> tuple[int, int]:
     """(model calls one answer can make, model calls one sampled passage can make), at most:
-    selection when enabled (one more request with LLM_STREAM), the streamed answer and its one
-    permitted recovery request; two generator calls per passage (each one more with LLM_STREAM)."""
+    selection when enabled (one more request with LLM_STREAM), one prompt count when it can go
+    through a completion, the streamed answer and its one permitted recovery request; two
+    generator calls per passage (each one more with LLM_STREAM). A prompt that must be trimmed
+    adds one count per trim round (agent/answer.py), not counted here: the ceiling is exact in
+    model requests when prompts fit."""
     stream = 2 if settings.llm_stream else 1
-    unit = 2 + (stream if settings.answer_select_enabled else 0)
+    count = 1 if _counts_through_completions(settings) else 0
+    unit = 2 + count + (stream if settings.answer_select_enabled else 0)
     return unit, 2 * stream
+
+
+def start_calls(settings: Any) -> int:
+    """Model calls one agent process makes at its start, at most: auto's one start-up count."""
+    return int(getattr(settings, "llm_token_count_source", "auto") == "auto"
+               and _counts_through_completions(settings))
+
+
+def rehearsal_calls(unit: int, passage: int, start: int) -> int:
+    """A rehearsal's charge at its upper bound: its passages, its answers in both runs, and the
+    start of one agent process per run."""
+    return (REHEARSAL_PASSAGES * passage + REHEARSAL_ROWS * len(RUNS) * unit
+            + len(RUNS) * start)
+
+
+def _worst_settings() -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(llm_stream=True, answer_select_enabled=True,
+                           llm_token_count_source="auto", llm_base_url="x", llm_model_reasoning="m")
+
+
+# The smallest SITE_EVAL_MAX_CALLS that can make progress: the rehearsal's upper bound with
+# LLM_STREAM, selection and completion prompt counts on (validate's floor carries the number).
+MIN_CALLS = rehearsal_calls(*call_bounds(_worst_settings()), start_calls(_worst_settings()))
 
 
 def _service_errors() -> tuple[type[BaseException], ...]:
@@ -1673,6 +1721,7 @@ def plan_from_env(env: dict[str, str], settings: Any) -> Plan:
                 max_calls=int(_bounded(env, "SITE_EVAL_MAX_CALLS", MIN_CALLS, MAX_CALLS, 600)),
                 pause_s=_bounded(env, "SITE_EVAL_PAUSE_S", 0, 60, 2, integer=False),
                 unit_calls=unit, passage_calls=passage, concurrency=concurrency,
+                start_calls=start_calls(settings),
                 stop_after_failures=int(_bounded(env, "SITE_EVAL_STOP_AFTER_FAILURES", 1,
                                                  MAX_STOP_AFTER_FAILURES, PRESSURE_STOP)))
 

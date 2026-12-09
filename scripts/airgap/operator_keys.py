@@ -1111,7 +1111,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     # --- Scheduled site evaluation (default OFF) ---
     # The load defaults (start 01:30, a 240-minute window, 600 calls, a 2 s pause, one call at a
     # time, the stop after three failed calls in a row) are the maintainer's (2026-12-08), each a
-    # site key; the bounds, the 100 floor and the row count are as built and await his decision.
+    # site key; the bounds, the 102 floor and the row count are as built and await his decision.
     OperatorKey(
         "SITE_EVAL_ENABLED", _SEC_SITE_EVAL, "bool", False,
         "Render the CronJob and the kept 1Gi claim rag-site-eval: each night the agent image measures "
@@ -1132,9 +1132,11 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SITE_EVAL_MAX_CALLS", _SEC_SITE_EVAL, "int", 600,
-        "Model calls one night may make, summed over every pod of that night (100..20000).",
+        "Model calls one night may make, summed over every pod of that night (102..20000). Exact "
+        "when prompts fit: a prompt the agent must trim adds one uncounted 1-token count request per "
+        "trim round, up to the agent's own round limit.",
         _EX_CHART, helm_path="siteEval.maxCalls", chart_env=("SITE_EVAL_MAX_CALLS",),
-        min_value=100, max_value=20000,
+        min_value=102, max_value=20000,
     ),
     OperatorKey(
         "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,

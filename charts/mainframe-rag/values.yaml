@@ -171,7 +171,7 @@ feedback:
 # image under the agent's own environment and measures it at the site; it never
 # calls the serving agent. Turning it off removes the CronJob and KEEPS the claim.
 # The load defaults below (start, window, calls, pause, concurrency, the stop
-# after failed calls) are the maintainer's (2026-12-08); their bounds, the 100
+# after failed calls) are the maintainer's (2026-12-08); their bounds, the 102
 # floor of maxCalls and the row count are as built and await his decision.
 siteEval:
   enabled: false
@@ -180,7 +180,9 @@ siteEval:
   # No generator call or answer starts after start + windowMinutes, however late
   # its pod started, and the night's agent process is killed there.
   windowMinutes: 240
-  # Model calls one night may make, summed over every pod of that night.
+  # Model calls one night may make, summed over every pod of that night (102..20000).
+  # Exact when prompts fit: a prompt the agent must trim adds one uncounted 1-token
+  # count request per trim round, up to the agent's own round limit.
   maxCalls: 600
   # Seconds a call slot waits after each generator call and each answer.
   pauseSeconds: 2

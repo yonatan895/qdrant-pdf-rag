@@ -116,24 +116,36 @@
         result of a charged call, never make an uncharged one, so the calls of a night,
         over every pod of it, never pass the key. A charge without a settlement counts as
         that many failed calls in a row: an unsettled batch of w answers adds w, so a kill
-        during a batch that reaches the stop (any batch at a stop of 1) ends that night as
+        during a batch that reaches the stop (any batch or agent start at a stop of 1) ends that night as
         `endpoint_pressure`. A kill loses at most one part of generation
         (10 passages at their upper bound, 20 calls at the defaults) or one batch of
-        answers (concurrency × the calls one answer can make, 3 at the defaults).
+        answers (concurrency × the calls one answer can make, 4 at the defaults) or one
+        agent start (1 call).
       - *What a call is.* A generator call is one completion. An answer is one request to
-        the night's own agent process, charged at the model calls it can make (selection
-        when on, the streamed answer and its one recovery request: 3 at the defaults, 4
-        with `LLM_STREAM`); the pause follows the answer, not each request inside it.
+        the night's own agent process, charged at the model calls it can make when its
+        prompt fits (selection when on, one prompt count when the agent can count through
+        a completion, the streamed answer and its one recovery request: 4 at the defaults,
+        5 with `LLM_STREAM`); the pause follows the answer, not each request inside it.
+        The agent counts through a completion under `LLM_TOKEN_COUNT_SOURCE`
+        `completion_usage`, and under `auto` once `/tokenize` is found not served; the
+        night cannot know which beforehand, so under `auto` it charges the count even
+        where the gateway serves `/tokenize` (one call per answer and one per agent start
+        more than that gateway receives as completions). Under `auto` each agent process
+        start is charged one call (its start-up count), through the same gate and with no
+        pause after it. A prompt the agent must trim adds one uncounted 1-token count
+        request per trim round, up to the agent's own round limit (4 + 2 per packed
+        excerpt): the ceiling is exact in model requests when prompts fit, and not
+        otherwise.
         The model calls inside an answer (selection, the agent's prompt counts, the answer
         and its recovery) are the agent's: its process, start-up included, is killed
         (SIGKILL to its process group) at the window's end, so none of them starts after
         it; an answer cut there is not asked (no unit, not a failed call, its charge
         stays) and a later night asks it. A failed answer counts one toward the stop
         however many of its calls failed.
-        The agent's embedding and rerank requests, its start-up checks, the model listing
-        and the store reads are not completions and are not counted; the listing and the
-        store are read only when the window is open, and an agent process starts only when
-        the gate would admit its first answer.
+        The agent's embedding and rerank requests, its start-up checks other than the
+        prompt count, the model listing and the store reads are not completions and are not
+        counted; the listing and the store are read only when the window is open, and an
+        agent process starts only when the gate would admit its start and its first answer.
       - *No call is sent twice by a transport.* The reasoning-model clients (the
         generator's and the agent's) have no transport retries; the agent's embedding,
         rerank and store clients retry only a connection that was never made
@@ -156,12 +168,14 @@
         validate and does not load: the agent would refuse the extra answers.
         `SITE_EVAL_STOP_AFTER_FAILURES` is 1..10: above 10 a model that fails every call
         would be asked ten times, each a full timeout and a pause, first. The ceiling's
-        smallest accepted value is 100, the rehearsal's upper bound with streaming and
-        selection on (96), so that every accepted ceiling can make progress.
+        smallest accepted value is 102, the rehearsal's upper bound with streaming,
+        selection and prompt counts through completions on (20 passages × 4, 4 answers × 5,
+        2 agent starts × 1), computed by the night's code, so that every accepted ceiling
+        can make progress.
       - *Nights.* At the defaults (`LLM_STREAM` off, selection on) a 200-row comparison
-        takes 4 nights after the rehearsal at a usable-question rate of 0.5, 5 at 0.25 and
+        takes 4 nights after the rehearsal at a usable-question rate of 0.5, 6 at 0.25 and
         9 at 0.10, while a call takes less than about 22 seconds; with `LLM_STREAM` on, 6,
-        9 and 17. Above that the window ends the night first.
+        9 and 16. Above that the window ends the night first.
       Keys and ranges: [docs/deploy.md](../deploy.md#scheduled-site-evaluation).
   12. **Records** *(as built)*. Every night ends with one terminal record (ran, failed,
       skipped or idle, with a reason from a closed list). `idle` is a night with nothing
