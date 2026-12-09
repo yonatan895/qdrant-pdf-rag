@@ -97,6 +97,6 @@ unset _key_b64
 case "$_rc" in
     0) next_step "run airgap:deploy from the workspace of the release that built $REPOINT_TO, then verify ($REEMBED_RUNBOOK)" ;;
     4) die "$MODE refused (see the FAIL line above); fix the named condition and re-run ($LAYOUT_RUNBOOK)" ;;
-    3) die "$MODE stopped on a Qdrant read or write failure; re-run the same command, it continues where it stopped." ;;
+    3) die "$MODE stopped on a Qdrant read or write failure; re-run the same command, it continues where it stopped. If the space check now refuses because the kept copy counts as used, confirm the claims and add --space-verified" ;;
     *) die "rollback did not run: no rag-agent pod could run it. Use the port-forward path: $KC -n $NAMESPACE port-forward svc/$QDRANT_NAME 16333:6333, then re-run with --qdrant-url http://127.0.0.1:16333 ($LAYOUT_RUNBOOK)" ;;
 esac

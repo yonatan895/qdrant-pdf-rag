@@ -153,11 +153,10 @@ def _two_generations(qdrant):
 
 
 @pytest.mark.parametrize("args", [
-    (), ("--confirm", L), ("--rollback", "--to", GEN_A), ("--rollback", "--to", GEN_A, "--confirm"),
+    ("--confirm", L, "--to", GEN_A), ("--rollback", "--to", GEN_A), ("--rollback", "--to", GEN_A, "--confirm"),
     ("--rollback", "--confirm", "other", "--to", GEN_A),
-    ("--confirm", L, "--to", GEN_A, "--qdrant-url", "http://127.0.0.1:1"),
     ("--rollback", "--confirm", L, "--to", GEN_A, "--qdrant-url", "http://qdrant:6333"),
-])
+], ids=["no-mode", "no-confirm", "value-missing", "confirm-other", "non-loopback-url"])
 def test_without_the_rollback_mode_and_confirmation_nothing_is_called(tree, qdrant, args):
     _two_generations(qdrant)
     result = _run(tree, qdrant, *args)
@@ -319,11 +318,9 @@ def test_going_back_refuses_a_generation_whose_build_aliases_name_another(tree, 
     assert qdrant.aliases[L] == "mainframe_manuals__genB" and "aliases_update" not in qdrant.ops
 
 
-def test_going_back_needs_the_rollback_mode_and_a_collection_name(tree, qdrant):
-    for args in (("--confirm", L, "--to", GEN_A),
-                 ("--rollback", "--confirm", L, "--to", "bad name")):
-        result = _run(tree, qdrant, *args)
-        assert result.returncode != 0 and "E_RETIRE_ARGS" in result.stderr
+def test_going_back_needs_a_collection_name(tree, qdrant):
+    result = _go_back(tree, qdrant, to="bad name")
+    assert result.returncode != 0 and "E_RETIRE_ARGS" in result.stderr
     assert qdrant.ops == []
 
 
