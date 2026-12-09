@@ -39,6 +39,8 @@ from mainframe_rag.retrieve.filters import (
     parse_query,
     query_kind,
 )
+from mainframe_rag.retrieve.hebrew import parse_prefixes, sparse_variant_text
+from mainframe_rag.retrieve.name_phrase import dataset_names, phrase_filter
 from mainframe_rag.retrieve.rewrite import expand_query, should_rewrite
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.retrieve.split import split_query
@@ -663,6 +665,25 @@ def _effective_query(settings: Settings | None, query: str) -> str:
     return query
 
 
+def sparse_query_text(settings: Settings | None, text: str) -> str:
+    """The text one retrieval leg hands the BM25 query encoder: the leg's text, plus its
+    Hebrew prefix variants when that key is on (retrieve/hebrew.py). The dense leg, the
+    filters and the rerank text keep the leg's own text. No model call."""
+    if settings is None or not settings.query_hebrew_prefix_variants_enabled:
+        return text
+    return sparse_variant_text(
+        text, parse_prefixes(settings.query_hebrew_prefixes), settings.query_hebrew_variant_max_terms
+    )
+
+
+def name_phrase_filter(settings: Settings | None, query: str) -> models.Filter | None:
+    """The dotted-name phrase filter of the operator's question when that key is on and the
+    question names a data set (retrieve/name_phrase.py); else None."""
+    if settings is None or not settings.retrieve_name_phrase_enabled:
+        return None
+    return phrase_filter(dataset_names(query))
+
+
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:
     """Split gate shared by both twins (one rule per concept): flags off or
     no settings → legacy single path. Otherwise split_query owns trap and
@@ -938,7 +959,18 @@ async def _prefetch_one_leg(
     fallback_flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    phrase_flt: models.Filter | None = None,
 ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]:
+    if phrase_flt is not None:
+        # The named data set as a phrase first, under the query's own filter; when no chunk
+        # holds it, the ordinary search below runs unchanged (docs/retrieval.md section 7c).
+        named = phrase_flt if flt is None else models.Filter(must=[flt, phrase_flt])
+        dense_req, sparse_req = _build_prefetch_requests(
+            dense_vec, sparse_idx, sparse_val, named, prefetch_limit, dense_params
+        )
+        responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
+        if responses[0].points or responses[1].points:
+            return responses[0].points, responses[1].points, False
     dense_req, sparse_req = _build_prefetch_requests(
         dense_vec, sparse_idx, sparse_val, flt, prefetch_limit, dense_params
     )
@@ -964,6 +996,7 @@ async def _prefetch_leg_points(
     fallback_flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    phrase_flt: models.Filter | None = None,
 ) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]]:
     """The production prefetch, one owner for search and pool capture: per
     leg, one batched dense + BM25 query under the ORIGINAL filter (splitting
@@ -972,7 +1005,7 @@ async def _prefetch_leg_points(
     the empty-filtered retry under the relaxed filter. Multi-leg prefetches
     run concurrently while returning (dense, sparse, retried) in exact
     `leg_vecs` order. `dense_params` rides every dense request, the retry
-    included."""
+    included. `phrase_flt` (the dotted-name key) is tried first on every leg."""
     if not leg_vecs:
         return []
     if len(leg_vecs) == 1:
@@ -988,6 +1021,7 @@ async def _prefetch_leg_points(
                 fallback_flt,
                 prefetch_limit,
                 dense_params,
+                phrase_flt,
             )
         ]
     return await _gather_fail_fast(
@@ -1002,6 +1036,7 @@ async def _prefetch_leg_points(
                 fallback_flt,
                 prefetch_limit,
                 dense_params,
+                phrase_flt,
             )
             for dense_vec, sparse_idx, sparse_val in leg_vecs
         )
@@ -1026,6 +1061,7 @@ async def async_search(
     When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     flt, fallback_flt = _query_filters(identifiers, product, version)
+    phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
@@ -1066,7 +1102,9 @@ async def async_search(
                 asyncio.to_thread(embedder.dense_query, list(eff_legs))
             )
             sparse_task = asyncio.create_task(
-                asyncio.to_thread(embedder.sparse_query, list(eff_legs))
+                asyncio.to_thread(
+                    embedder.sparse_query, [sparse_query_text(settings, leg) for leg in eff_legs]
+                )
             )
             try:
                 dense_vecs, sparse_vecs = await asyncio.gather(dense_task, sparse_task)
@@ -1109,6 +1147,7 @@ async def async_search(
                 fallback_flt,
                 prefetch_limit,
                 _dense_search_params(settings),
+                phrase_flt,
             )
             leg_dense_points = [dense for dense, _, _ in prefetched]
             leg_sparse_points = [sparse for _, sparse, _ in prefetched]

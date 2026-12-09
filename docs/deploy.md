@@ -4214,7 +4214,9 @@ else follows from the entry.
 - **What one entry gives.** `airgap:validate`, `airgap:config -- check` and the values mapper
   refuse a value outside the entry, before any change, with one fixed message that shows no
   value: `KEY must be an integer from A to B`, `KEY must be a number from A to B`,
-  `KEY must be true/false` or `KEY must be one of a, b`. The mapper writes
+  `KEY must be true/false`, `KEY must be one of a, b` or, for a text key, `KEY must be`
+  followed by the shape it takes (`QUERY_HEBREW_PREFIXES must be one to 40 prefixes of one
+  or two Hebrew letters, separated by commas`). The mapper writes
   `tunables.<pod>.<KEY>` only for a key that is set, and one block shared by the pod templates
   (`mainframe-rag.tunablesEnv`) renders the variable into each pod the entry lists: the agent
   Deployment, the ingest Job, or both. A generations Job gets none. With no tunable set, no
@@ -4223,7 +4225,8 @@ else follows from the entry.
   typed.
 - **One spelling.** An integer is plain decimal digits with an optional leading minus, a
   number is a plain decimal with an optional fraction, a boolean is exactly `true` or
-  `false`, and `KEY=` is unset. Digits are the ASCII ones; leading zeros are taken and
+  `false`, a text key's value matches its entry's pattern whole (the chart schema holds the
+  same pattern), and `KEY=` is unset. Digits are the ASCII ones; leading zeros are taken and
   rendered plainly (`0024` renders 24). `+24`, `24.0` for an integer, `1_0`, an exponent
   and a value with a blank or a line end are refused. The scripts are stricter than the
   application's own parser and never looser: every value they accept is the value the pod
@@ -4269,6 +4272,18 @@ else follows from the entry.
   hand edits: delete the Setting's name from that file's `UNKEYED` list when it is listed
   there as not yet keyed (the completeness test fails with the name until then), and name
   the key in the Setting's row of the Settings catalogue in [agent.md](agent.md).
+
+<a id="search-fixes-rollout"></a>
+**Hebrew prefix variants and dotted-name phrases (default off).** Two query-side search
+fixes, each a measured agent key with no model call ([retrieval](retrieval.md#hebrew-prefix-variants)
+§§7b, 7c, with the numbers measured on generated documents on a dev host).
+`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` needs nothing else; `QUERY_HEBREW_PREFIXES` and
+`QUERY_HEBREW_VARIANT_MAX_TERMS` tune it. The phrase match needs the index first: set
+`INGEST_TEXT_PHRASE_INDEX_ENABLED=true`, deploy, run an ordinary ingest (a live generation
+without the index gets a carried generation: no re-embed, no model calls when carry
+applies, a second generation's storage until the superseded one is disposed of), then set
+`RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. Turning a key off is the rollback; the index
+stays and costs nothing at query time.
 
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by

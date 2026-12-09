@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import zlib
 from types import SimpleNamespace
 
 import pytest
@@ -1243,3 +1244,123 @@ async def test_async_search_batch_dense_preserves_embed_max_input_chars_refusal(
         await async_search(qdrant, embedder, "mainframe_manuals", query, limit=5, settings=settings)
     assert posts == []
     assert qdrant.calls == 0
+
+
+# --- Query-side fixes for Hebrew questions and named data sets (retrieval.md §§7b, 7c) ---
+
+class _WordEmbedder:
+    """Sparse: one term per Unicode word (the BM25 tokenizer keeps Hebrew words, the hash
+    embedder drops them), each at weight 1. Dense: a fixed 2-d vector per text, so the
+    dense leg prefers the distractor and only the sparse leg or the filter can lift the
+    target."""
+
+    def __init__(self, dense: dict[str, list[float]]):
+        self._dense = dense
+
+    @staticmethod
+    def _sparse(text):
+        ids = sorted({zlib.crc32(w.encode()) for w in re.findall(r"\w+", text.lower())})
+        return ids, [1.0] * len(ids)
+
+    def dense(self, texts):
+        return [self._dense.get(t, [0.0, 1.0]) for t in texts]
+
+    def dense_query(self, queries):
+        return [[1.0, 0.0] for _ in queries]
+
+    def sparse(self, texts):
+        return [self._sparse(t) for t in texts]
+
+    def sparse_query(self, queries):
+        return [self._sparse(q) for q in queries]
+
+
+def _word_collection(texts: dict[str, str], dense: dict[str, list[float]]):
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(":memory:")
+    client.create_collection("c", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
+                             sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)})
+    embedder = _WordEmbedder({texts[pid]: vec for pid, vec in dense.items()})
+    points = []
+    for pid, text in texts.items():
+        indices, values = embedder.sparse([text])[0]
+        points.append(models.PointStruct(
+            id=pid, payload={"doc_id": f"SITE-{pid}", "text": text, "chunk_type": "narrative"},
+            vector={"dense": embedder.dense([text])[0], "bm25": models.SparseVector(indices=indices, values=values)}))
+    client.upsert("c", points)
+    return client, embedder
+
+
+# Generated procedure sections: the target writes its nouns with attached prefixes, the
+# distractor holds other words and wins the dense leg.
+_HEBREW = {
+    1: "בשלב הראשון בודקים את הקובץ ומוודאים כי הגיבוי זמין",
+    2: "יש לפנות אל מפעיל המשמרת ולתעד את האירוע ביומן",
+    3: "הפעולה על המדפסת מתבצעת פעם ביום",
+}
+
+
+@pytest.mark.parametrize(("enabled", "first"), [(False, "2"), (True, "1")], ids=["unset", "on"])
+def test_hebrew_prefix_variants_find_a_section_that_writes_the_words_with_prefixes(enabled, first):
+    client, embedder = _word_collection(_HEBREW, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    settings = _settings(query_hebrew_prefix_variants_enabled=enabled)
+    hits, kind, _ = search(client, embedder, "c", "קובץ גיבוי", limit=3, settings=settings)
+    assert kind == "nl" and hits[0].chunk_id == first
+
+
+# Generated JCL: the target holds the name; the distractor holds the same qualifiers in other
+# names, more often, and wins the dense leg.
+_JCL = {
+    1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
+    2: "//STEP020 DD DSN=PROD.PAY.HIST,DISP=SHR\n//STEP030 DD DSN=TEST.PAY.MASTER,DISP=OLD\n"
+       "//STEP040 DD DSN=PROD.GL.MASTER,DISP=SHR",
+    3: "//STEP050 EXEC PGM=SORT\n//SORTIN DD DSN=TEST.GL.DAILY,DISP=SHR",
+}
+
+
+@pytest.mark.parametrize(("question", "enabled", "first"), [
+    ("which job reads prod.pay.master", False, "2"),
+    ("which job reads prod.pay.master", True, "1"),
+], ids=["unset", "on"])
+def test_a_named_data_set_puts_the_chunk_that_holds_it_first(question, enabled, first):
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    hits, _, _ = search(client, embedder, "c", question, limit=3,
+                        settings=_settings(retrieve_name_phrase_enabled=enabled))
+    assert hits[0].chunk_id == first
+
+
+def test_a_name_no_chunk_holds_falls_back_to_the_ordinary_search():
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    question = "which job reads PROD.PAY.NOSUCH"
+    on, _, _ = search(client, embedder, "c", question, limit=3, settings=_settings(retrieve_name_phrase_enabled=True))
+    off, _, _ = search(client, embedder, "c", question, limit=3, settings=_settings())
+    assert on and [h.chunk_id for h in on] == [h.chunk_id for h in off]
+
+
+def test_with_the_keys_unset_the_sparse_text_and_the_requests_are_the_ordinary_ones():
+    """The seam: a Hebrew question naming a data set, every key at its default, sends the
+    BM25 encoder the question itself and one batch per leg under the ordinary filter."""
+    from mainframe_rag.retrieve.query import async_search
+
+    question = "איך מטפלים בקובץ PROD.PAY.MASTER לפני הגיבוי"
+    sparse_sent: list[list[str]] = []
+    batches: list[list] = []
+
+    class Recording:
+        def dense_query(self, queries):
+            return [[0.1] * 4 for _ in queries]
+
+        def sparse_query(self, queries):
+            sparse_sent.append(list(queries))
+            return [([1], [1.0]) for _ in queries]
+
+    class Reader(AsyncReaderAdapter):
+        async def query_batch_points(self, collection_name, *, requests):
+            batches.append(requests)
+            return await super().query_batch_points(collection_name, requests=requests)
+
+    fake = FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
+    asyncio.run(async_search(Reader(fake), Recording(), "c", question, limit=5, settings=_settings()))
+    assert sparse_sent == [[question]]
+    assert len(batches) == 1 and [r.filter for r in batches[0]] == [None, None]

@@ -29,7 +29,10 @@ Stage order:
    path short-circuits: flags-off is byte-identical legacy.
 4. `_effective_query` applies acronym expansion, if enabled (§7), per leg.
    Identifiers, the filter, and the returned `query_kind` always stay on the
-   operator's original query.
+   operator's original query. `sparse_query_text` adds the Hebrew prefix
+   variants to the BM25 leg's text only, if enabled (§7b), and
+   `name_phrase_filter` builds the dotted-name phrase filter of the original
+   query, if enabled (§7c).
 5. `embedder.dense_query` and `embedder.sparse_query` embed all legs
    concurrently (one batched call per encoder, preserving exact leg order and
    upfront `embed_max_input_chars` refusal).
@@ -517,6 +520,107 @@ with measured positive headroom plus a trigger with measured separation,
 with per-query attribution on post-freeze pools. These numbers are from the
 September 2026 `real_manuals` collection; a pre-registered re-measurement at
 the production profile may be proposed (ROADMAP.md, the corrective-retrieval entry).
+
+<a id="hebrew-prefix-variants"></a>
+## 7b. Hebrew prefix variants (sparse leg, default off)
+
+Hebrew attaches the article, most prepositions and the conjunction to the next word
+(הקובץ, בקובץ, והקובץ). The BM25 tokenizer keeps each attached form as its own term and
+the English stemmer leaves Hebrew alone, so a question that writes a word bare shares no
+sparse term with a section that writes it with a prefix, and the other way round.
+
+With `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` (`query_hebrew_prefix_variants_enabled`),
+`sparse_query_text` (`retrieve/hebrew.py`) appends to each leg's BM25 text, for every
+Hebrew word of the leg (letters U+05D0 to U+05EA, final forms included):
+
+1. the word with a leading listed prefix removed, when at least two letters remain, for
+   each listed prefix it starts with (the strip direction);
+2. every listed prefix attached to the word and to each stripped form (the add
+   direction).
+
+The list is `QUERY_HEBREW_PREFIXES` (comma-separated, one or two Hebrew letters each, at
+most 40), by default the 20 forms the measurement used: ה ב ל מ ש ו כ and וה שה מה וב ול
+ומ וש וכ שב של שמ כש מש. Both directions are needed: on the measurement below, the strip
+direction alone leaves the bare-noun question at its pinned 110 of 200, because a bare
+question only meets a prefixed section through the add direction. The study stripped any
+one or two of the seven single letters; this strips listed prefixes only, and reproduces
+the study's numbers exactly.
+
+`QUERY_HEBREW_VARIANT_MAX_TERMS` (default 256, 1 to 4096) bounds the added terms per leg.
+Terms are added in a fixed order (every stripped form, then the prefixed forms word by
+word, a term the question already holds skipped) and those past the ceiling are dropped:
+never an error, and the question itself always stays whole. The measured questions add at
+most 249 terms (two to eight Hebrew words); a longer question loses the prefixed forms of
+its last words first.
+
+What does not change: the dense leg, the identifiers and filters, `query_kind`, the rerank
+text and `embedded_texts` (the embed-input bound is a dense-leg bound; the BM25 encoder is
+local). A question without a Hebrew letter sends the same BM25 text as with the key off.
+No model is called. This is the same kind of thing as the acronym glossary (§7): a fixed,
+reviewable list applied deterministically. It is not the closed model-written query
+rewriting (ROADMAP PR-08: HyDE and step-back rewrote the query with a model call per
+search) and not corrective retrieval (ROADMAP PR-12: a second retrieval triggered by a
+confidence signal); nothing here retries or calls a model.
+
+Measured on generated documents on a dev host (sparse leg only, Qdrant local mode with the
+IDF modifier, the pinned BM25 query encoder; 120 generated procedures in the unified form,
+600 chunks, plus 3,000 generated English chunks; 200 questions per form; top 1 / top 8):
+
+| Question form | Key off | Key on (default list and ceiling) |
+|---|---|---|
+| Two bare nouns | 74 / 110 | 176 / 198 |
+| Question with attached prefixes | 87 / 120 | 172 / 197 |
+| Question with more function words | 63 / 94 | 177 / 199 |
+
+The mix of prefixed forms in the generated text is an assumption (30% bare, 30% ה, 10%
+each ב, ל, וה, 5% each מה, שה), so the table shows direction, not size; verbs, plurals and
+construct forms were not exercised, and the dense leg (a multilingual embedder) was not in
+the measurement. A ceiling of 32 terms keeps 147, 161 and 116 at top 8.
+
+<a id="dotted-name-phrase"></a>
+## 7c. Dotted data set names as a phrase (default off)
+
+The BM25 leg reads `PROD.PAY.MASTER` as three qualifiers, so a JCL chunk holding
+`PROD.PAY.HIST`, `TEST.PAY.MASTER` and `PROD.GL.MASTER` competes with the one chunk that
+holds the name. With `RETRIEVE_NAME_PHRASE_ENABLED=true` (`retrieve_name_phrase_enabled`),
+`name_phrase_filter` (`retrieve/name_phrase.py`) takes the data set names of the
+operator's question, in the ADR-0012 grammar the docs-path read uses
+(`mainframe_rag/zos_names.py`): ASCII letters folded to upper case (only ASCII, so no other
+character becomes a name letter), three or more qualifiers, or two with a member (the
+member is not part of the phrase), at most 44 characters, standing alone (a full stop,
+comma or quote ends it; `&HLQ..X` is not a name), at most four per question. A
+two-qualifier name without a member (`SYS1.PARMLIB`) is not taken, as on the docs path.
+
+Each leg's prefetch then runs first under the query's own filter AND "the stored `text`
+holds one of the names as a phrase" (`models.MatchPhrase`). When both legs come back
+empty, the ordinary prefetch runs unchanged (its own identifier retry included), so a name
+no chunk holds never empties the result: it costs one extra batch. When the phrase batch
+returns anything, that is the result: chunks that do not hold the name are not mixed in.
+No model is called and the query text is unchanged.
+
+The server needs the full-text index that `INGEST_TEXT_PHRASE_INDEX_ENABLED` builds
+([ingest.md](ingest.md) §8): word tokenizer, lower case, phrase matching. There the phrase
+matches the name's word tokens in a row, case-insensitively, so `PROD.PAY.MASTER` also
+matches `PROD.PAY.MASTER.OLD` and `prod pay master`. Without the index the server scans
+every candidate's payload for the exact substring (case-sensitive, slow on a large
+collection); set the agent key only after an ingest run with the index key has published.
+Local mode builds no index and always uses the substring form.
+
+Measured on generated documents on a dev host (sparse leg only, Qdrant local mode, i.e.
+the substring form; 395 generated jobs and 5 PARMLIB members, 406 chunks on either path;
+150 names; top 1 / top 8 / top 40):
+
+| Question | Converter PDF: key off | key on | As text: key off | key on |
+|---|---|---|---|---|
+| Full name | 60 / 126 / 146 | 132 / 150 / 150 | 80 / 139 / 150 | 135 / 150 / 150 |
+| Full name, lower case | 60 / 126 / 146 | 132 / 150 / 150 | 80 / 139 / 150 | 135 / 150 / 150 |
+| Name inside a question | 58 / 126 / 146 | 132 / 150 / 150 | 80 / 140 / 150 | 135 / 150 / 150 |
+| Last two qualifiers | 21 / 87 / 131 | 39 / 130 / 143 | 21 / 96 / 135 | 47 / 135 / 146 |
+
+The last row gains where the shortened name still has three qualifiers. For 30 names
+built from held qualifiers in an order no chunk holds, the result equals the key-off
+result, and is not empty. Not measured: the server's tokenized phrase match, the index's
+memory and build time on a production-size collection, and the dense leg.
 
 <a id="diversification"></a>
 ## 8. Diversification

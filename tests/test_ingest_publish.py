@@ -6359,3 +6359,60 @@ def test_after_a_hand_re_point_to_the_other_form_the_key_decides_the_next_run(tm
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == gen1 and sorted(fake.collections) == names and parsed == []
     assert {name: [(p.id, dict(p.payload or {})) for p in fake.collections[name]] for name in names} == points
+
+
+# ------------------------------------------------ full-text phrase index of a generation
+class _TextIndexFake(PublishFake):
+    """Holds each collection's payload index schema as the server reports it."""
+
+    def __init__(self):
+        super().__init__()
+        self.schema: dict[str, dict[str, object]] = {}
+
+    def create_payload_index(self, collection, *, field_name, field_schema):
+        self.schema.setdefault(self._physical(collection), {})[field_name] = field_schema
+        return SimpleNamespace()
+
+    def get_collection(self, name):
+        info = super().get_collection(name)
+        info.payload_schema = {
+            field: models.PayloadIndexInfo(
+                data_type=schema.type if isinstance(schema, models.TextIndexParams) else schema,
+                params=schema if isinstance(schema, models.TextIndexParams) else None, points=0)
+            for field, schema in self.schema.get(self._physical(name), {}).items()
+        }
+        return info
+
+
+def test_the_phrase_index_key_builds_a_carried_generation_once_and_unset_never_drops_it(tmp_path, monkeypatch):
+    """INGEST_TEXT_PHRASE_INDEX_ENABLED: a live generation without the full-text phrase index
+    gets a carried one with it (nothing parsed, live never indexed in place); the next run
+    is steady; unsetting the key builds nothing, and a later build keeps the index's
+    tokenizer and phrase setting from the generation it clones."""
+    from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_INDEX
+
+    monkeypatch.delenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_TextIndexFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert "text" not in fake.schema[gen1]
+    parsed = _capture_parses(monkeypatch)
+
+    monkeypatch.setenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed == []
+    assert fake.schema[gen2]["text"] == TEXT_PHRASE_INDEX and "text" not in fake.schema[gen1]
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen2, doc, gen1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2
+
+    monkeypatch.delenv("INGEST_TEXT_PHRASE_INDEX_ENABLED")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and fake.schema[gen3]["text"] == TEXT_PHRASE_INDEX

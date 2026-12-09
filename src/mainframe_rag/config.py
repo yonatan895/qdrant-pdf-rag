@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
+from mainframe_rag.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -217,6 +218,19 @@ class Settings(BaseSettings):
 
     # Glossary acronym expansion (retrieve/acronyms_v1.json); identifier-heavy queries bypass.
     acronym_expansion_enabled: bool = False
+
+    # Hebrew prefix variants on the sparse query (retrieve/hebrew.py, docs/retrieval.md
+    # section 7b): off by default; the list is the measured one, the ceiling bounds added terms.
+    query_hebrew_prefix_variants_enabled: bool = False
+    query_hebrew_prefixes: str = Field(
+        default="ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
+        pattern=HEBREW_PREFIX_LIST_PATTERN,
+    )
+    query_hebrew_variant_max_terms: int = Field(default=256, ge=1, le=4096)
+    # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
+    # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
+    retrieve_name_phrase_enabled: bool = False
+    ingest_text_phrase_index_enabled: bool = False
 
     # Comparative split on (holdout 2026-09-12: comparative r@1 0.286->0.429); diagnostic
     # dual-path off (class MRR 0.655->0.643). Every leg shares the original query's filter.
