@@ -5,7 +5,12 @@ import httpx2
 import pytest
 from scripts.check_live import chat_final, check, final_event, grounded
 
-from mainframe_rag.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
+from mainframe_rag.agent.sse import (
+    format_openai_chunk,
+    format_openai_done,
+    format_openai_error,
+    format_openai_progress,
+)
 
 ANSWER = {'answer': 'Synthetic answer [1]', 'verification_state': 'accepted', 'citations': ['doc:1']}
 
@@ -54,6 +59,15 @@ def test_chat_final_reads_content_and_terminal_metadata():
 
 
 _FINISH = chunk(finish='stop', extra={key: v for key, v in ANSWER.items() if key != 'answer'})
+_PROGRESS = format_openai_progress('chat-synthetic', 'synthetic-model', 1, 'search', 'started')
+
+
+def test_chat_final_reads_past_progress_frames_before_the_finish():
+    """A deployment with stream progress on sends progress frames first; the follow-up still passes."""
+    body = (_PROGRESS + format_openai_progress('chat-synthetic', 'synthetic-model', 1, 'search', 'done')
+            + chat_stream())
+    final = chat_final(body)
+    assert grounded(final) and final['answer'] == ANSWER['answer']
 
 
 @pytest.mark.parametrize('body', [
@@ -63,11 +77,13 @@ _FINISH = chunk(finish='stop', extra={key: v for key, v in ANSWER.items() if key
     chunk('partial') + _FINISH + format_openai_done() * 2,          # [DONE] twice
     chunk('partial') + _FINISH * 2 + format_openai_done(),          # two finishes
     chunk('partial') + _FINISH + chunk('late') + format_openai_done(),  # token after finish
+    chunk('partial') + _FINISH + _PROGRESS + format_openai_done(),      # progress after finish
+    chunk('partial') + 'data: {"choices": []}\n\n' + _FINISH + format_openai_done(),  # empty, not progress
     chunk('partial') + format_openai_error() + format_openai_done(),    # reported failure
     chat_stream(finish='length'),                                    # cut off
     frame('token', {'delta': 'partial'}) + frame('final', ANSWER),   # not the chat API wire
 ], ids=['unterminated', 'no-finish', 'no-done', 'done-twice', 'two-finishes', 'late-token',
-        'error-frame', 'length-finish', 'native-wire'])
+        'progress-after-finish', 'empty-choices', 'error-frame', 'length-finish', 'native-wire'])
 def test_incomplete_chat_stream_refused(body):
     with pytest.raises((ValueError, KeyError, TypeError)):
         chat_final(body)

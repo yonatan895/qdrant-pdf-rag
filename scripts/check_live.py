@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))  # direct script entry imports its sibling helper
 
 from mainframe_rag.agent.answer import is_abstention
+from mainframe_rag.agent.sse import PROGRESS_KINDS, PROGRESS_STATES
 from scripts import trace_arrival
 
 
@@ -57,9 +58,18 @@ def final_event(body: str) -> dict:
     return events[-1][1]
 
 
+def _is_progress(chunk: dict) -> bool:
+    progress = chunk.get('progress')
+    return (chunk.get('choices') == [] and isinstance(progress, dict)
+            and type(progress.get('step')) is int and progress['step'] >= 1
+            and progress.get('kind') in PROGRESS_KINDS and progress.get('state') in PROGRESS_STATES)
+
+
 def chat_final(body: str) -> dict:
     """The terminal of a /v1/chat stream: content from every delta, the answer metadata of the
-    one `stop` finish chunk, then exactly one `[DONE]`; an error frame or a late frame fails."""
+    one `stop` finish chunk, then exactly one `[DONE]`; an error frame or a late frame fails.
+    A progress frame (CHAT_STREAM_PROGRESS_ENABLED) before the finish carries no answer and is
+    read past, as the Open WebUI Pipe reads it."""
     normalized = body.replace('\r\n', '\n')
     if not normalized.endswith('\n\n'):
         raise ValueError('unterminated stream')
@@ -81,7 +91,12 @@ def chat_final(body: str) -> dict:
             raise ValueError('stream reported an error')
         if finishes:
             raise ValueError('frame after the finish')
-        choice = chunk['choices'][0]
+        if _is_progress(chunk):
+            continue
+        choices = chunk.get('choices')
+        if not isinstance(choices, list) or not choices:
+            raise ValueError('frame without a choice')
+        choice = choices[0]
         delta = choice.get('delta', {}).get('content')
         if delta is not None:
             if not isinstance(delta, str):
