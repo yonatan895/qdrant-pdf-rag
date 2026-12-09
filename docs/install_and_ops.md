@@ -1198,15 +1198,16 @@ written with a symbol the tool could not resolve, printed as coded and
 marked `WRITTEN WITH A SYMBOL`.
 
 A query names one name: a run of characters with no blank, comma, equals
-sign or apostrophe, compared in capitals, without parentheses of a list
-around it. The build also records, for every record of every member read
+sign or apostrophe, compared in capitals, without the `//`, `//*` or `/*`
+a record starts with and without parentheses of a list around it. The build also records, for every record of every member read
 (statements, comments, JES and delimiter records, in-stream data, CNTL
 groups), for the member names, the manifest's values and the values of every
 relation, which such runs occur and where. When no entry of the listing asked
 is filed under the name, the answer names the other listings that have one,
 and the places whose text holds the name, as a whole name or inside longer
 names (with those names), each with its member, its kind of record and a
-count. Only when no place holds the characters does the answer read
+count. Only when no listing files an entry under the name and no place
+holds its characters does the answer read
 `NOT FOUND IN THE SNAPSHOT OF <date>: NO RECORD OF ANY KIND OF THE <n>
 MEMBERS READ (<r> RECORDS) OF <libraries read>, NO MEMBER NAME, NO VALUE OF
 THE MANIFEST AND NO VALUE OF A RELATION HOLDS THE CHARACTERS <name>;

@@ -722,14 +722,15 @@ class Estate:
 
     def index_text(self, library: str, member: str, records: list[str], parsed: Member) -> None:
         """Every run of every record of a member read, under the record's class; each run a
-        statement's continuation records hold only once joined; the member's name."""
+        statement's continuation records hold only once joined; the member's name, alone and as
+        LIB(MEMBER)."""
         snap = self.snapshot
         for number, (record, place) in enumerate(zip(records, parsed.classes, strict=True), 1):
             snap.saw((record,), library, member, place, number)
         for numbers, joined in parsed.joined:
             alone = frozenset(run for number in numbers for run in runs(records[number - 1]))
             snap.saw((joined,), library, member, JOINED, numbers[0], alone)
-        snap.saw((member,), library, member, MEMBER_NAME, 1)
+        snap.saw((member, f"{library}({member})"), library, member, MEMBER_NAME, 1)
 
     def index_values(self) -> None:
         """Every value the manifest states, and every text value of every relation row (an

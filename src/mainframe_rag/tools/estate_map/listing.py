@@ -83,7 +83,7 @@ NOT_FOUND = "NOT FOUND"
 # An answer for a name no entry is filed under names at most this many places and longer names.
 PLACES_SHOWN = 24
 LONGER_SHOWN = 8
-NOT_ONE_NAME = "the name is not one name: it holds a blank, a comma, an equals sign or an apostrophe"
+NOT_ONE_NAME = "the name is not one name: it is empty or holds a blank, a comma, an equals sign or an apostrophe"
 NOT_REACHED = "READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT"
 NO_JOB_STATEMENT = "READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT"
 _FILE_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@#$")
@@ -709,9 +709,9 @@ def documents(all_entities: list[Entity], cover: Cover, *, budget: int = PART_BU
 
 def query_name(text: str) -> str:
     """The name a query asks for, cut by the rule the text index was cut by (cards.runs): one run,
-    without the parentheses of a list around it. Anything else is refused."""
+    as cards.name_of reads it. Anything else is refused."""
     found = runs(text)
-    if len(found) != 1 or not name_of(found[0]):
+    if len(found) != 1:
         raise EstateError(NOT_ONE_NAME)
     return name_of(found[0])
 
@@ -739,20 +739,24 @@ def _place_lines(places: dict[tuple[str, str, str], set[int]]) -> list[str]:
 def occurrences(listing: str, name: str, seen: Seen, elsewhere: Iterable[str]) -> list[str]:
     """What an answer says of a name no entry of the listing is filed under and that the text
     index or another listing holds: the other listings, the places that hold it as a whole name,
-    and those that hold it inside longer names, with the longer names. `seen` holds every run that
+    and the other places, that hold it only inside longer names, with the longer names. `seen` holds every run that
     contains the name, in place order."""
     out = wrap(f"NO ENTRY OF THE {listing} LISTING IS FILED UNDER {name}.")
     others = list(elsewhere)
     if others:
         out += wrap(f"OTHER LISTINGS WITH ENTRIES UNDER {name}: {', '.join(others)}")
     whole: dict[tuple[str, str, str], set[int]] = {}
+    for run, library, member, place, numbers in seen:
+        if name_of(run) == name:
+            whole.setdefault((library, member, place), set()).update(numbers)
+    # A place that holds the name whole is not named again for the longer names it holds.
     inside: dict[tuple[str, str, str], set[int]] = {}
     longer: set[str] = set()
     for run, library, member, place, numbers in seen:
         named = name_of(run)
-        if named != name:
-            longer.add(named)
-        (whole if named == name else inside).setdefault((library, member, place), set()).update(numbers)
+        if named != name and (library, member, place) not in whole:
+            longer.add(named if name in named else run)
+            inside.setdefault((library, member, place), set()).update(numbers)
     if whole:
         out += [*wrap(f"{name} OCCURS AS A WHOLE NAME IN {len(whole)} PLACES:"), *_place_lines(whole)]
     if inside:

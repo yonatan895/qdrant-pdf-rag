@@ -45,22 +45,24 @@ RECORD_CLASSES = (STATEMENT, COMMENT, JES, DATA, CONTROL)
 # or a quoted value at white space, a comma, an equals sign or an apostrophe, and no data set,
 # member, program or symbol name holds one; every other character stays in the run, so a
 # qualified name, a member or generation in parentheses, a path, a symbol (&NAME, &&TEMP), a
-# scheduler variable (%%NAME) and a name with special characters are each one run. The identifier
-# a JCL record starts with (//, //* or /*) is not part of the name after it: //STEP1 is STEP1.
-# Records, queries, manifest values and relation values are all cut by this one rule.
+# scheduler variable (%%NAME) and a name with special characters are each one run. Records,
+# queries, manifest values and relation values are all cut by this one rule, and runs are kept as
+# the text holds them, so a run of a query occurs in the text exactly when it is part of a run.
 _SEPARATORS_RE = re.compile(r"[\s,=']+")
 _IDENTIFIER_RE = re.compile(r"^(?://\*?|/\*)")
 
 
 def runs(text: str) -> list[str]:
     """The name-like runs of a text, in order."""
-    cut = (_IDENTIFIER_RE.sub("", run) for run in _SEPARATORS_RE.split(text.upper()))
-    return [run for run in cut if run]
+    return [run for run in _SEPARATORS_RE.split(text.upper()) if run]
 
 
 def name_of(run: str) -> str:
-    """A run without the parentheses of a list around it: "(A", "A)" and "(A)" are A, while
-    "LIB(MEM)" and "GDG(+1)" keep theirs."""
+    """The name a run holds: without the identifier a JCL record starts with (//, //* or /*:
+    //STEP1 is STEP1) and without the parentheses of a list around it: "(A", "A)" and "(A)" are
+    A, while "LIB(MEM)" and "GDG(+1)" keep theirs. A run with nothing else is itself."""
+    whole = run
+    run = _IDENTIFIER_RE.sub("", run)
     while run.startswith("("):
         close = _closing(run)
         if 0 < close < len(run) - 1:
@@ -68,7 +70,7 @@ def name_of(run: str) -> str:
         run = run[1:close] if close > 0 else run[1:]
     while run.endswith(")") and run.count(")") > run.count("("):
         run = run[:-1]
-    return run
+    return run or whole
 
 
 def _closing(run: str) -> int:
