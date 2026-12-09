@@ -4738,8 +4738,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-04, working session: \"I approve\" (release scope digest af254a88: OpenCode 2.4.4, herdr-core 0.1.22 and the agent tool reference docs)",
-    "approved_digest": "af254a8800f4953575a0448546b14cf3ac028285cb219405130ede893f8aceed"
+    "approval_ref": "maintainer decision 2026-12-09, working session: \"I approve the license fo A\" (release scope digest 3f4e49bf: the operator console's removal takes out the OpenShift oauth-proxy sidecar image, htmx and the IBM Plex fonts)",
+    "approved_digest": "3f4e49bf4bfa5e0f88ff70af19a048a49a11f7bd336e8a0fc049cd9f538182cf"
   },
   "schema_version": 1
 }
