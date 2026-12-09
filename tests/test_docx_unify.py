@@ -2169,7 +2169,9 @@ def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]]
     apart from render: line 1 a level-1 heading; lines 2 to 4 the three field lines (labels in
     order, three blanks between fields, values not empty); then, up to the first blank line, an
     optional English title line, an optional English summary line, then Property, Header and
-    Footer lines. Values are stored trimmed; a value of the three field lines over 512 characters
+    Footer lines. Values are stored trimmed (the reader's tightened form stores no fields for a field
+    value with a blank at either end; the tool never writes one, so on its output the two agree);
+    a value of the three field lines over 512 characters
     stores no fields (None); an English line over its bound (512, 2048) stores no field of its own;
     a Property, Header or Footer line is recognised by its label, at any length."""
     md = markdown.split("\n")
