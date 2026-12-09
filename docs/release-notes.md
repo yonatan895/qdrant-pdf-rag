@@ -707,9 +707,7 @@ Five new [site tunables](deploy.md#site-tunables) of the agent,
 one exact lookup per identifier of a long pasted message and the line that opens such an
 answer: `No supplied excerpt has an entry for: <identifiers>.` and
 `Not checked (too many identifiers or out of time): <count>.`, each only when it applies
-([identifier lookups](deploy.md#identifier-lookups)). With the switch on and
-`REQUEST_DEADLINE_S` set, the agent refuses to start unless `IDENTIFIER_LOOKUPS_BUDGET_S`
-is below it. Unset, no
+([identifier lookups](deploy.md#identifier-lookups)). Unset, no
 values file, manifest, answer or output of validate and deploy differs.
 
 What an operator may notice:

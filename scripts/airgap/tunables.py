@@ -174,7 +174,7 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=16),
     Tunable("IDENTIFIER_LOOKUPS_BUDGET_S", "float", 10.0, _AGENT, "operational",
             "Seconds the identifier lookups of one message may take; a lookup still running then is "
-            "cancelled and counted as not checked. Must be below REQUEST_DEADLINE_S when that is set.",
+            "cancelled and counted as not checked. Keep it well below REQUEST_DEADLINE_S; nothing checks the pair.",
             minimum=1, maximum=60),
     Tunable("IDENTIFIER_LOOKUPS_PACKED_EXCERPTS", "int", 32, _AGENT, "measured",
             "Retrieved excerpts a turn holds once identifier lookups have added theirs; the ordinary "

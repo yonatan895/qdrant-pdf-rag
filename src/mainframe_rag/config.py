@@ -482,13 +482,6 @@ class Settings(BaseSettings):
             raise ValueError("FEEDBACK_ENABLED requires FEEDBACK_URL and FEEDBACK_API_KEY")
         return self
 
-    @model_validator(mode="after")
-    def _identifier_lookups_within_the_deadline(self) -> Settings:
-        if (self.identifier_lookups_enabled and 0 < self.request_deadline_s
-                <= self.identifier_lookups_budget_s):
-            raise ValueError("IDENTIFIER_LOOKUPS_BUDGET_S must be below REQUEST_DEADLINE_S")
-        return self
-
     def research_search_overrun_s(self) -> float:
         """Worst-case timeout overrun of one in-flight search: embed + Qdrant (+ rerank)."""
         overrun = float(self.embed_timeout_s) + float(self.qdrant_timeout_s)
