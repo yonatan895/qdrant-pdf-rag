@@ -81,6 +81,9 @@ READER_LINE_ENDS = "\n\r" + chr(0x85) + chr(0x2028) + chr(0x2029)
 _LINE_ENDS_TO_BLANK = str.maketrans(dict.fromkeys(READER_LINE_ENDS, " "))
 # The direction marks the reader keeps (LRM, RLM, ALM): allowed in a header value and in the title.
 KEPT_MARKS = (chr(0x200E), chr(0x200F), chr(0x61C))
+# What a header value the reader reads as empty is made of (docs/ingest.md, "Empty values"): blanks,
+# the no-break spaces U+00A0, U+2007 and U+202F, and the direction marks.
+READER_EMPTY_VALUE = " \t" + chr(0xA0) + chr(0x2007) + chr(0x202F) + "".join(KEPT_MARKS)
 # Commas a citation rewrites (retrieve/query.py _cite_part): a blank before one, or two with only blanks between.
 _COMMAS = "," + chr(0xFF0C)
 _CITE_COMMA_RE = re.compile(rf"\s[{_COMMAS}]|[{_COMMAS}]\s*[{_COMMAS}]")
@@ -207,10 +210,10 @@ def title_problem(title: str) -> str | None:
 
 
 def check_field(name: str, value: str) -> None:
-    if (not value or "   " in value or value != value.strip()
+    if (not value.strip(READER_EMPTY_VALUE) or "   " in value or value != value.strip()
             or any(not ch.isprintable() and ch not in KEPT_MARKS for ch in value) or len(value) > 200):
-        raise Refused(f"header field {name}: one line of printable text, no blank at either end, no run of "
-                      "three spaces, at most 200 characters")
+        raise Refused(f"header field {name}: one line of printable text (not direction marks alone), no blank at "
+                      "either end, no run of three spaces, at most 200 characters")
     if name == "kind" and value not in (*KINDS, NOT_STATED):
         raise Refused(f"header field kind: one of {', '.join(KINDS)}")
     if name == "status" and value not in (*STATUSES, NOT_STATED):
@@ -381,10 +384,10 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
     for line in doc["lines"]:
         if line["where"] in ("property", "header", "footer") and roles[line["n"]][0] != "TITLE":
             if line["where"] == "property" and (not line["name"] or ": " in line["name"] or line["name"].endswith(":")
-                                                or not line["name"].isprintable()):
-                raise Refused(f"line {line['n']}: a document property's name is empty, holds a colon before a blank or "
-                              "ends in one, or holds a character that is not printable, so the header block cannot "
-                              "write it as a field; rename the property in Word")
+                                                or not line["name"].isprintable() or line["name"][:1].isspace()):
+                raise Refused(f"line {line['n']}: a document property's name is empty, starts with a blank, holds a "
+                              "colon before a blank or ends in one, or holds a character that is not printable, so "
+                              "the header block cannot write it as a field; rename the property in Word")
             label = {"property": f"Property {line['name']}:", "header": "Header:",
                      "footer": "Footer:"}[line["where"]]
             out.append(f"{label} {_clean(line['text'])}")

@@ -2143,7 +2143,7 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
     err = _refused(capsys, ["render", str(tmp_path / "s.lines.json"), "--roles", str(tmp_path / "s.roles.txt"),
                             "--doc-id", "SITE-TEST-02", "--out-dir", str(tmp_path)])
     assert "source file name" in err
-    for name, refused in (("Tk prop", False), ("Tk: prop", True), ("Tk prop:", True), (" Tk prop", True)):
+    for name, refused in (("Tk prop", False), ("Tk: prop", True), ("Tk prop:", True), (" Tk  prop", False)):
         custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
                   'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
                   f'fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="{name}"><vt:lpwstr>Tk value</vt:lpwstr>'

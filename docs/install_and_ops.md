@@ -1375,8 +1375,9 @@ table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
 marks, and two image markers, `[image without text: the instruction in this
 image is not available as text]` and `[image, alternative text: ...]`.
 
-**The header block** is a contract with ingest, which stores each of its
-lines as a field. Its exact form:
+**The header block** is a contract with ingest, which stores the values of
+its three field lines and its two English lines as fields; Property, Header
+and Footer lines are stored as text only. Its exact form:
 
 - It stands right after the title line (line 1, `# <title>`) and ends at the
   first empty line; the body follows.
@@ -1401,7 +1402,8 @@ lines as a field. Its exact form:
   written as it is, is refused. A field value (from the options or the
   settings) must be one line of printable characters (a no-break space is
   not; the direction marks LRM, RLM and ALM, U+200E, U+200F and U+061C, which
-  the reader keeps, are allowed), with no blank at either end, no run of three blanks and at most 200
+  the reader keeps, are allowed, but not alone: a value of marks only is
+  empty to ingest), with no blank at either end, no run of three blanks and at most 200
   characters. `Kind` and `Status` are closed lists: `procedure`, `runbook`,
   `reference`, `form`; `current`, `superseded`, `unknown` (or `not stated`);
   adding a value is a change to the tool and to ingest. The source file name
@@ -1415,16 +1417,20 @@ lines as a field. Its exact form:
   (counted, `header_value_edge_blanks_dropped`). When collapsing changes a
   value inside it (`header_block_value_changed`), the report's
   `needs_person` names it.
-- Ingest reads the block as follows: the three field lines, each value
-  non-empty and at most 512 characters, and none but Source holding a run of
-  three blanks (otherwise it stores no fields for the block; the tool's own
-  values are at most 200 characters); then, up to the first empty line, an
-  optional
-  `English title:` line (over 512 characters: that field alone is not
-  stored), an optional `English summary:` line (over 2,048 characters: the
-  same), and any number of `Property <name>:`, `Header:` and `Footer:`
-  lines, recognised by their labels at any length (any other line there:
-  no fields for the block).
+- Ingest reads the block as follows (docs/ingest.md, "Header block
+  fields"): the three field lines, their fields joined by exactly three
+  blanks, each value with no blank at either end, not empty (a value of
+  blanks, no-break spaces or direction marks only is empty), at most 512
+  characters, and none but Source holding a run of three blanks; otherwise it
+  stores no field for the block. The tool writes at most 200 characters a
+  value. Source is also stored in its three parts, read from the right as
+  above. Then, up to the first empty line, an optional `English title:`
+  line and an optional `English summary:` line, once each and in that order
+  (one over its bound, 512 or 2,048 characters, loses only its own field),
+  and any number of `Property <name>:`, `Header:` and `Footer:` lines,
+  stored as text only (a property name starts with a character that is not
+  white space; the tool writes names with their blanks collapsed). Any other
+  line there: no field for the block.
 - The word check reads the block with patterns that are the exact inverse of
   this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
   fails the check. The block has no other line type: a new one needs a
