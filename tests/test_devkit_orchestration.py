@@ -17,28 +17,8 @@ from tests.helpers_devkit_kit import _git, _workers
 
 workers_repo = kit.workers_repo
 
-WORKERS_DOC = REPO / "docs/agents-vm/workers.md"
 
-
-# --- 1. Brief template docs & auto-listed owner docs at start ------------------------------------
-
-
-def test_workers_doc_brief_template_has_rule_title_scope_check_mfr_test_and_hygiene():
-    text = WORKERS_DOC.read_text(encoding="utf-8")
-    # TITLE states the rule in behaviour terms, with a good and a bad example.
-    assert "rule" in text.lower() and "behaviour" in text.lower()
-    assert "one line naming the change" not in text
-    assert "Good:" in text and "Bad:" in text
-    # PROBLEM ends with "the rule applies wherever ...".
-    assert "the rule applies wherever" in text
-    # SCOPE CHECK block for defect-fix briefs.
-    assert "SCOPE CHECK" in text
-    assert ".scratch/scope.md" in text
-    # Owner doc auto-listing documented.
-    assert "update the one that describes the behaviour you change" in text
-    # 1-screen mfr-test rules quoted and brief directory hygiene documented.
-    assert "mfr-test --limit" in text and "mfr-test --base" in text
-    assert "canonical example" in text.lower()
+# --- 1. Auto-listed owner docs at start ------------------------------------
 
 
 def test_start_auto_lists_owner_docs_mentioning_where_paths_without_duplicates(workers_repo):

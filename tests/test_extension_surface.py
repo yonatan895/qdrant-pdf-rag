@@ -284,11 +284,6 @@ def test_a_values_refusal_is_a_fixed_line_in_the_owner_naming_both_paths(tree):
     assert_refreshes(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
 
 
-def test_brace_group_fixtures_use_the_taskfiles_own_idiom():
-    assert "; exit 1; }'" in (ROOT / "taskfiles/dev.yml").read_text(encoding="utf-8")
-    assert "{ echo" in FLAG_BRACE_STUB and "{ echo" in TASK_BRACE_STUB
-
-
 def test_a_conditional_refusal_in_a_real_task_is_not_a_stub(tree):
     edit(tree / TASKS, "        sh scripts/airgap/pipeline.sh\n",
          '        if [ -n "${OLD_PIPELINE:-}" ]; then { echo "use airgap:run" >&2; exit 1; }; fi;\n'

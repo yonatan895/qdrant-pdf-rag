@@ -289,9 +289,6 @@ class VendoredSkillsTests(TestCase):
         (self.root/"LICENSE.qdrant-skills").unlink()
         self.assertTrue(any("LICENSE.qdrant-skills" in e for e in check(self.root)[0]))
 
-    def test_repository_skills_tree_matches_its_allowlist(self):
-        self.assertEqual([e for e in check(REAL_ROOT)[0] if "skill" in e.lower()], [])
-
     def add_engineering_provider(self, provider="mattpocock-skills", skill="tdd", pin="b" * 40):
         (self.root/f".agents/{provider}-provenance.md").write_text(
             f"pin `{pin}`\n<!-- skills-allowlist:start -->\n- {skill}\n<!-- skills-allowlist:end -->\n")

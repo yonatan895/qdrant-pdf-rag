@@ -946,8 +946,18 @@ def test_chat_research_mode_refused_before_retrieval_when_switch_off(
     assert llm_calls == []
 
 
-@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-@pytest.mark.parametrize("bad_value", ["true", "yes", 1, 0, []])
+# Both paths are one handler and one request model: every value on /v1/chat, one on the other path.
+_RESEARCH_MODE_NON_BOOLEAN = [
+    pytest.param("true", "/v1/chat", id="true-/v1/chat"),  # a JSON string that reads as true
+    pytest.param("yes", "/v1/chat", id="yes-/v1/chat"),  # a word a lax parser takes as true
+    pytest.param(1, "/v1/chat", id="1-/v1/chat"),  # an integer a lax parser takes as true
+    pytest.param(0, "/v1/chat", id="0-/v1/chat"),  # an integer a lax parser takes as false
+    pytest.param([], "/v1/chat", id="bad_value4-/v1/chat"),  # a container
+    pytest.param("yes", "/v1/chat/completions", id="yes-/v1/chat/completions"),  # the second path
+]
+
+
+@pytest.mark.parametrize("bad_value, path", _RESEARCH_MODE_NON_BOOLEAN)
 def test_chat_research_mode_rejects_non_boolean_values(chat_client, path, bad_value):
     resp = chat_client.post(
         path,
@@ -2496,8 +2506,18 @@ def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_lis
     assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
 
 
-@pytest.mark.parametrize("switches", ["tool_only", "all_on"])
-@pytest.mark.parametrize("slow", ["before", "step0", "plan", "read"])
+# Each place the stage can be slow, once; research mode and stream progress add frames, not
+# reserve arithmetic, so they are switched on once.
+_WHOLE_RESERVE_CASES = [
+    pytest.param("before", "tool_only", id="before-tool_only"),  # slow before the stage: no read, no plan
+    pytest.param("step0", "tool_only", id="step0-tool_only"),  # slow in the step-0 read
+    pytest.param("plan", "tool_only", id="plan-tool_only"),  # slow in a planning call
+    pytest.param("read", "tool_only", id="read-tool_only"),  # slow in a model-chosen read
+    pytest.param("read", "all_on", id="read-all_on"),  # the same with every other switch on
+]
+
+
+@pytest.mark.parametrize("slow, switches", _WHOLE_RESERVE_CASES)
 def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, slow, switches):
     """ADR-0017 D2 at run time: with something slow before the stage, in step 0, in a planning
     call or in a model-chosen read, the answer model is still called with the whole answer
@@ -3665,8 +3685,16 @@ def test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_no
     assert text.startswith("Follow the recovery procedure")
 
 
-@pytest.mark.parametrize("deadline_from", ["request", "mode"])
-@pytest.mark.parametrize("slow", ["read", "search"])
+# Each tool once and each deadline source once: the deadline is set before either tool runs.
+# A search cut at the request deadline is also owned by
+# test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_not_failed.
+_NO_ROOM_CASES = [
+    pytest.param("read", "request", id="read-request"),  # a read under the request deadline
+    pytest.param("search", "mode", id="search-mode"),  # a search under the mode's own deadline
+]
+
+
+@pytest.mark.parametrize("slow, deadline_from", _NO_ROOM_CASES)
 def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_answer_its_reserve(
     searching, monkeypatch, slow, deadline_from,
 ):

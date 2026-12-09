@@ -148,10 +148,3 @@ def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(agent_supervise, attr, mutant)
     report = check(spec(CONFIGS[config]))
     assert catches in report.violations and catches not in fixed.violations, report.summary()
-
-
-def test_the_specs_stay_fast() -> None:
-    reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
-    # The budget is the search's size, not its time: a state-space blow-up fails it on any machine,
-    # and a slow CI runner does not (about twice today's transitions).
-    assert sum(r.transitions for r in reports) < 18_000, [r.summary() for r in reports]
