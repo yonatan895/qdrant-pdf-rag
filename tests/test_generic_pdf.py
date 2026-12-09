@@ -1,5 +1,10 @@
 """Generic PDFs (no IBM form number, no outline) must still ingest."""
 
+import random
+import re
+import time
+from typing import Any
+
 from mainframe_rag.ingest.chrome import strip_chrome
 from mainframe_rag.ingest.chunk import make_chunks
 from mainframe_rag.ingest.ibm_pdf import parse_pdf
@@ -68,3 +73,45 @@ def test_detect_vendor_reads_only_the_path_below_the_corpus_root(tmp_path):
     assert detect_vendor(tmp_path / "elsewhere" / "ibm.pdf", tmp_path / "plain") == "unknown"
     assert detect_vendor(tmp_path / "precisely" / "x.pdf", None) == "unknown"
     assert detect_vendor(tmp_path / "plain" / "redhat-guide.pdf", None) == "Red Hat"
+
+
+# The version pattern the first-pages scan used before it read a blank run once (its cost grew
+# with the square of a run of blanks after "V" and digits). The scan must find exactly the same
+# matches and groups for every text.
+_VR_AS_BEFORE = re.compile(r"\bV(\d+)\s*\.?\s*R(\d+)\b")
+
+
+def _vr_matches(pattern: re.Pattern[str], text: str) -> list[tuple[tuple[int, int], tuple[Any, ...]]]:
+    return [(m.span(), m.groups()) for m in pattern.finditer(text)]
+
+
+def test_the_version_pattern_matches_every_text_as_the_pattern_it_replaces():
+    from itertools import product
+
+    from mainframe_rag.ingest.ibm_pdf import GENERIC_VR_RE
+
+    alphabet = ("V", "v", "R", "1", "\N{ARABIC-INDIC DIGIT THREE}", " ", "\n", "\N{NO-BREAK SPACE}", ".", "x")
+    checked = 0
+    for length in range(7):
+        for chars in product(alphabet, repeat=length):
+            text = "".join(chars)
+            assert _vr_matches(GENERIC_VR_RE, text) == _vr_matches(_VR_AS_BEFORE, text), repr(text)
+            checked += 1
+    assert checked == sum(len(alphabet) ** n for n in range(7))
+    blanks = [chr(c) for c in range(0x3001) if chr(c).isspace()]
+    pieces = ("V", "R", "V1", "R2", "12", ".", ". ", "x", "_", "z/OS ", *blanks)
+    rng = random.Random(20261209)
+    for _ in range(20_000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 30)))
+        assert _vr_matches(GENERIC_VR_RE, text) == _vr_matches(_VR_AS_BEFORE, text), repr(text)
+
+
+def test_a_long_blank_run_after_a_version_start_is_scanned_in_linear_time():
+    """The replaced pattern took about five seconds on these runs; the scan now takes a few
+    milliseconds."""
+    from mainframe_rag.ingest.ibm_pdf import GENERIC_VR_RE
+
+    texts = ["V1" + " " * 100_000 + "x", "V1" + " " * 50_000 + "." + " " * 50_000 + "x"]
+    started = time.perf_counter()
+    assert [GENERIC_VR_RE.search(text) for text in texts] == [None, None]
+    assert time.perf_counter() - started < 1.0

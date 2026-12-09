@@ -5,7 +5,9 @@ The classic 3-letter form missed DFH cards without severity, bare DFS codes and
 U4038 and "wait state 064" carry their own context, so hex-looking prose words do not route as identifiers.
 """
 
+import random
 import re
+import time
 
 from mainframe_rag.regexes import find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query, query_kind
@@ -129,3 +131,73 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
         "reason code AFB",
     ):
         assert find_system_codes(query) == [], query
+
+
+# How codes were read before the look back at a code became linear: the context before a code was
+# a search of the whole prefix with the phrase, blanks and connector anchored at its end, and the
+# context after was a search of a copy of the rest (both costs grew with the square of a message
+# with many codes). The reader must return exactly what this did for every message.
+_BEFORE_AS_BEFORE = re.compile(
+    r"(?:abend\w*|(?:completion|system)\s+codes?)\s+(?:(?:codes?|error|status|value|hex)\s+)?$", re.IGNORECASE
+)
+_AFTER_AS_BEFORE = re.compile(
+    r"^\s*(?:(?:codes?|error|status|value|hex)\s+)?(?:abend\w*|(?:completion|system)\s+codes?)\b", re.IGNORECASE
+)
+
+
+def _system_codes_as_before(text: str) -> list[str]:
+    from mainframe_rag import regexes as rx
+
+    def letter_code(m: re.Match[str]) -> bool:
+        return m.group(0).isupper() and bool(_BEFORE_AS_BEFORE.search(text[: m.start()]))
+
+    codes: set[str] = set()
+    text = rx._SYSCODE_MODEL_RE.sub(" ", text)
+    for m in rx._SYSCODE_S_RE.finditer(text):
+        token = m.group(1).upper()
+        if any(ch.isdigit() for ch in token) or letter_code(m):
+            codes.add(token)
+    for m in rx._SYSCODE_HEX_RE.finditer(text):
+        codes.add(m.group(1).upper())
+    for m in rx._USERCODE_RE.finditer(text):
+        codes.add(f"U{m.group(1)}")
+    for m in rx._WAITSTATE_RE.finditer(text):
+        codes.add(f"W{m.group(1).upper()}")
+    for m in rx._SYSCODE_BARE_RE.finditer(text):
+        token = m.group(1).upper()
+        if not any(ch.isdigit() for ch in token):
+            if letter_code(m):
+                codes.add(token)
+            continue
+        if _BEFORE_AS_BEFORE.search(text[: m.start()]) or _AFTER_AS_BEFORE.search(text[m.end() :]):
+            codes.add(token)
+    return sorted(codes)
+
+
+def test_system_codes_are_read_exactly_as_before_on_every_message_shape() -> None:
+    from itertools import product
+
+    words = ("abend", "ABENDED", "code", "Codes", "system", "completion", "error", "hex", "0C4", "AFB", "afb", "S0C4", "x")
+    for count in (1, 2, 3):
+        for chosen in product(words, repeat=count):
+            for sep in (" ", "\n", ""):
+                message = sep.join(chosen)
+                assert find_system_codes(message) == _system_codes_as_before(message), repr(message)
+    blanks = [chr(c) for c in range(0x3001) if chr(c).isspace()]
+    pieces = (*words, "status", "value", "SAFB", "X'0C4'", "U4038", "wait state 064", "S390", "reason", "806")
+    rng = random.Random(20261209)
+    for _ in range(5_000):
+        message = "".join(rng.choice(pieces) + rng.choice((*blanks, "", ",", ".", "  ", "\r\n")) for _ in range(rng.randint(1, 12)))
+        assert find_system_codes(message) == _system_codes_as_before(message), repr(message)
+    for blank in blanks:
+        for message in (f"abend{blank}0C4", f"abend{blank}code{blank}0C4", f"0C4{blank}abend", f"system{blank}code{blank}AFB", f"abend {blank}\n0C4"):
+            assert find_system_codes(message) == _system_codes_as_before(message), repr(message)
+
+
+def test_a_message_with_many_codes_is_read_in_linear_time() -> None:
+    """Reading every code looked back over the whole message before it, which took seconds on a
+    message this long; the look back now covers only the runs next to each code."""
+    started = time.perf_counter()
+    assert find_system_codes("abend code " + "0C4 " * 16_000) == ["0C4"]
+    assert find_system_codes("Abend AFB " * 6_400) == ["AFB"]
+    assert time.perf_counter() - started < 1.0

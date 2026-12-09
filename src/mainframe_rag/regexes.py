@@ -106,12 +106,19 @@ _SYSCODE_CONNECTOR = r"(?:(?:codes?|error|status|value|hex)\s+)?"
 # DYNALLOC" selected the system-codes book. An operator asking for a reason
 # code now takes the NL path rather than a filter pointed at the wrong book.
 _SYSCODE_PHRASE = r"(?:abend\w*|(?:completion|system)\s+codes?)"
-_SYSCODE_CONTEXT_BEFORE_RE = re.compile(
-    _SYSCODE_PHRASE + r"\s+" + _SYSCODE_CONNECTOR + r"$",
+# The text before a code ends with the phrase, blanks and the optional connector: the phrase
+# and connector are written backwards here and matched on the reversed text from the code's
+# start. That decides exactly what searching the whole prefix with the forward form anchored at
+# its end decided (a forward match of the phrase, blanks and connector ends at the code, or one
+# blank short of it before a final newline that the last blanks take as well), while looking
+# back only over the runs next to the code, so the cost no longer grows with the prefix.
+_SYSCODE_CONTEXT_BEFORE_REVERSED_RE = re.compile(
+    r"(?:\s+(?:s?edoc|rorre|sutats|eulav|xeh))?\s+(?:\w*dneba|s?edoc\s+(?:noitelpmoc|metsys))",
     re.IGNORECASE,
 )
+# Matched at the code's end (no copy of the rest of the text).
 _SYSCODE_CONTEXT_AFTER_RE = re.compile(
-    r"^\s*" + _SYSCODE_CONNECTOR + _SYSCODE_PHRASE + r"\b",
+    r"\s*" + _SYSCODE_CONNECTOR + _SYSCODE_PHRASE + r"\b",
     re.IGNORECASE,
 )
 # Model numbers that share the S+3-hex shape. Listed, not pattern-guessed:
@@ -120,10 +127,16 @@ _SYSCODE_CONTEXT_AFTER_RE = re.compile(
 _SYSCODE_MODEL_RE = re.compile(r"\bS(?:370|390)\b", re.IGNORECASE)
 
 
-def _is_letter_code(m: re.Match[str], text: str) -> bool:
+def _after_code_phrase(reversed_text: str, start: int) -> bool:
+    """The text before `start` ends with the code phrase and its optional connector;
+    `reversed_text` is the whole text reversed."""
+    return _SYSCODE_CONTEXT_BEFORE_REVERSED_RE.match(reversed_text, len(reversed_text) - start) is not None
+
+
+def _is_letter_code(m: re.Match[str], reversed_text: str) -> bool:
     """An all-letter completion code: uppercase as written and immediately
     after the code phrase (see the all-letter note above)."""
-    return m.group(0).isupper() and bool(_SYSCODE_CONTEXT_BEFORE_RE.search(text[: m.start()]))
+    return m.group(0).isupper() and _after_code_phrase(reversed_text, m.start())
 
 
 def find_system_codes(text: str) -> list[str]:
@@ -138,12 +151,13 @@ def find_system_codes(text: str) -> list[str]:
     # Model numbers are codes-shaped but never completion codes; blanking
     # them keeps S390 from yielding both 390 and a spurious match.
     text = _SYSCODE_MODEL_RE.sub(" ", text)
+    reversed_text = text[::-1]
     for m in _SYSCODE_S_RE.finditer(text):
         token = m.group(1).upper()
         # Same digit rule as the bare form: SB37/S80A/S0C4/S806 carry one,
         # SAFE/SEED/SACE do not. Without it the S-prefix swallows ordinary
         # operator words and flips them onto identifier ranking.
-        if any(ch.isdigit() for ch in token) or _is_letter_code(m, text):
+        if any(ch.isdigit() for ch in token) or _is_letter_code(m, reversed_text):
             codes.add(token)
     for m in _SYSCODE_HEX_RE.finditer(text):
         codes.add(m.group(1).upper())
@@ -156,13 +170,9 @@ def find_system_codes(text: str) -> list[str]:
         # A code carries a digit (806, 222, 0C4); ADD/FEE/BAD do not, unless
         # written as an all-letter code right after the phrase.
         if not any(ch.isdigit() for ch in token):
-            if _is_letter_code(m, text):
+            if _is_letter_code(m, reversed_text):
                 codes.add(token)
             continue
-        before = text[: m.start()]
-        after = text[m.end() :]
-        if _SYSCODE_CONTEXT_BEFORE_RE.search(before) or (
-            _SYSCODE_CONTEXT_AFTER_RE.search(after)
-        ):
+        if _after_code_phrase(reversed_text, m.start()) or _SYSCODE_CONTEXT_AFTER_RE.match(text, m.end()):
             codes.add(token)
     return sorted(codes)

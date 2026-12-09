@@ -20,7 +20,10 @@ PRODUCT_VERSION_RE = re.compile(
     r"\b(z/?OS|z/?VM|z/?VSE|z/?TPF)\s+(?:V(\d+)\s*R(\d+)|(\d+\.\d+))",
     re.IGNORECASE,
 )
-GENERIC_VR_RE = re.compile(r"\bV(\d+)\s*\.?\s*R(\d+)\b")
+# One blank run, then the dot and its own blank run only when the dot is there: the same matches
+# and groups as `\bV(\d+)\s*\.?\s*R(\d+)\b`, without trying every split of a blank run between
+# two blank quantifiers (a cost that grew with the square of the run).
+GENERIC_VR_RE = re.compile(r"\bV(\d+)\s*(?:\.\s*)?R(\d+)\b")
 # Deliberately anchored, not regexes.DOCNO_RE: filename stems need the
 # start anchor + trailing-guard, and doc_id feeds UUID5 point ids — folding
 # this into the text-search form risks identity churn, not a cleanup.
