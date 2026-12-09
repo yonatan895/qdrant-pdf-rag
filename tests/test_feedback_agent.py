@@ -350,9 +350,69 @@ def test_every_rate_outcome_has_a_fixed_console_response():
     from typing import get_args
 
     from mainframe_rag.feedback.client import RateOutcome
-    from mainframe_rag.webui.routes import _FEEDBACK_OUTCOMES
+    from mainframe_rag.feedback.rating import FEEDBACK_OUTCOMES
 
-    assert set(_FEEDBACK_OUTCOMES) == set(get_args(RateOutcome))
+    assert set(FEEDBACK_OUTCOMES) == set(get_args(RateOutcome))
+
+
+def test_rating_contract_loads_without_the_console():
+    """The /v1/feedback contract belongs to the feedback package: it imports with no
+    console module, template engine or application singleton (ADR-0005)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    probe = (
+        "import sys\n"
+        "from mainframe_rag.feedback.rating import (FEEDBACK_DISABLED_TEXT, FEEDBACK_OUTCOMES,\n"
+        "    UiFeedbackRequest, rate, rating_response)\n"
+        "loaded = sorted(m for m in sys.modules if m == 'jinja2' or m.startswith(\n"
+        "    ('mainframe_rag.webui', 'mainframe_rag.agent.app', 'jinja2.')))\n"
+        "assert not loaded, loaded\n"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
+                          env={"PYTHONPATH": str(src), "PATH": ""})
+    assert done.returncode == 0, done.stderr
+
+
+def test_rating_routes_use_the_feedback_package_contract_and_keep_rating(feedback_client):
+    """Both JSON rating routes take the feedback package's body model, and an
+    ordinary rating after a store outage records like any other."""
+    from typing import get_type_hints
+
+    from mainframe_rag.feedback import rating
+    from mainframe_rag.webui import routes
+
+    assert get_type_hints(app_mod.rate_answer)["req"] is rating.UiFeedbackRequest
+    assert get_type_hints(routes.ui_feedback)["req"] is rating.UiFeedbackRequest
+    store = RecordingFeedback.instances[0]
+    store.outcome = "unavailable"
+    failed = feedback_client.post("/v1/feedback", json={"request_id": RID, "rating": "good"})
+    assert (failed.status_code, failed.json()["code"]) == (503, "feedback_unavailable")
+    store.outcome = "ok"
+    response = feedback_client.post("/v1/feedback", json={"request_id": RID, "rating": "neutral",
+                                                          "reasons": ["too_slow"]})
+    assert (response.status_code, response.json()) == (201, {"status": "recorded"})
+    assert [(r.request_id, r.rating, r.reasons) for r in store.ratings] == [
+        (RID, "good", []), (RID, "neutral", ["too_slow"])]
+
+
+def test_openapi_describes_the_rating_route_as_before():
+    """Open WebUI's rating Action depends on this wire shape: /openapi.json still
+    publishes the pinned /v1/feedback operation and body schema (prose aside)."""
+    from pathlib import Path
+
+    pinned = json.loads((Path(__file__).parent / "fixtures" / "openapi-feedback.json").read_text())
+    app_mod.app.openapi_schema = None
+    spec = app_mod.app.openapi()
+    operation = dict(spec["paths"]["/v1/feedback"]["post"])
+    assert operation.pop("description")
+    assert operation == pinned["operation"]
+    for name, schema in pinned["schemas"].items():
+        published = dict(spec["components"]["schemas"][name])
+        assert published.pop("description")
+        assert published == schema, name
 
 
 def test_no_js_rating_opens_a_full_page_and_keeps_the_console(feedback_client):

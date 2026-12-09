@@ -170,6 +170,7 @@ from mainframe_rag.config import (
     load_settings,
 )
 from mainframe_rag.feedback.client import FeedbackClient
+from mainframe_rag.feedback.rating import UiFeedbackRequest, rating_response
 from mainframe_rag.feedback.store import AnswerRecord
 from mainframe_rag.feedback.store import Endpoint as FeedbackEndpoint
 from mainframe_rag.ingest.bounds import EmbedInputTooLarge, require_embed_inputs_within
@@ -200,7 +201,6 @@ from mainframe_rag.tracing import (
     start_span,
     use_span,
 )
-from mainframe_rag.webui.routes import UiFeedbackRequest, rating_response
 from mainframe_rag.webui.routes import router as webui_router
 
 log = logging.getLogger("agent")
