@@ -2358,6 +2358,15 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   staging … for different inputs`) is consumed by the upgrade run of the release that
   left it: with `INGEST_REINGEST=true` it resumes the recorded copy, re-embeds every
   document into it, publishes it and clears the state file, with no further copy.
+- **Never run A's ingest after the switch.** Run from A's workspace while B's generation
+  is live, A's `airgap:ingest` copies B's live generation in full and writes a
+  publish-state file before it refuses (`extraction-rules mismatch`); A's code is not
+  changed by this release. B's ingest then refuses until that file is removed from
+  `ingest-work`, as its message says. The copy stays and holds one generation's storage:
+  `generations.sh list` shows it as `NOT_MANAGED`, `dispose` refuses it
+  (`E_UNKNOWN_BUILD`), and no command of this release removes it. Deleting its two
+  collections (the copy and its `__completions` companion) directly in Qdrant with the
+  writer credentials is the only way, and it is outside the tooling's checks.
 - **The short step** embeds nothing and parses nothing. It reads every corpus
   file once (to prove the corpus is the one built), checks the sealed
   generation's content seal and every document's completion again (a full read
