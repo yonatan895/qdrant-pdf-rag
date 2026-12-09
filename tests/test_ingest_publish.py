@@ -5565,11 +5565,8 @@ def _live_fields(fake: PublishFake, doc_id: str) -> list[dict]:
 
 
 def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire_removes_it(
-    tmp_path, monkeypatch, caplog, capfd
+    tmp_path, monkeypatch, capfd
 ):
-    import logging
-
-    caplog.set_level(logging.DEBUG)
     marker = "MARKER-HDR-OWNER-4QZ"
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _pdf_library_sees_only_pdfs(monkeypatch)
@@ -5613,11 +5610,11 @@ def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == live_3, "the next ordinary run after the retirement is a no-op"
 
-    # No log line, printed line, inventory or state file carries a header value.
+    # No log line, printed line, inventory or state file carries a header value. The ingest
+    # log handler writes JSON lines to standard error, which this captures.
     printed = capfd.readouterr()
+    assert '"logger": "ingest"' in printed.err or '"logger":"ingest"' in printed.err, "the log lines were captured"
     assert marker not in printed.out + printed.err
-    assert marker not in caplog.text
     written = [f for f in tmp_path.rglob("*") if f.is_file() and corpus not in f.parents]
     assert [f.name for f in written if TEXT_DOC.encode() in f.read_bytes()], "the scan reads what the runs wrote"
     assert not [f.name for f in written if marker.encode() in f.read_bytes()]
-    assert caplog.records, "the log was captured"
