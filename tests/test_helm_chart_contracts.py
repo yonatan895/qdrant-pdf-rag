@@ -4914,6 +4914,19 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     assert Settings(_env_file=None).tool_research_tool_names() == ("manuals_search", "splunk_search")
 
 
+def test_splunk_search_admits_no_monitoring_namespace_and_keeps_metrics(owui_chart):
+    """ADR-0017 D4 closes the caller paths of ADR-0012 D3(c) for splunk_search as for z/OS
+    reads: with metrics on, no monitoring namespace reaches the agent port and no agent
+    ServiceMonitor points at it; unlisting the tool restores both."""
+    values = {**_splunk_tool_values(), "metrics": {"enabled": True}}
+    on = run_new_template(values, chart=owui_chart)
+    assert _cross_namespace_peers(on) == [] and ("ServiceMonitor", "rag-agent") not in on
+    assert env_map(on["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == "true"
+    off = run_new_template({**_splunk_tool_values(tools=("manuals_search",)), "metrics": {"enabled": True}},
+                           chart=owui_chart)
+    assert _cross_namespace_peers(off) != [] and ("ServiceMonitor", "rag-agent") in off
+
+
 def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
     """The agent's gateway Secret and the SMF site names, set while splunk_search is not listed
     (with the mode on or off), render the same bytes as no such values."""
@@ -4954,6 +4967,12 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
                  "shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)", id="an index the gateway may not search"),
     pytest.param(lambda: _splunk_tool_values("oidc", gateway={"approvedRoles": list(SPLUNK_ADMIN_ROLES)}),
                  SPLUNK_TOOL_ROLES, id="a sign-in role outside the gateway's approved roles in oidc mode"),
+    pytest.param(lambda: {**_splunk_tool_values(), "networkPolicy": {"enabled": False, "allowedNamespaces": []}},
+                 "toolResearch.tools names splunk_search with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): "
+                 "the agent's callers are limited to this namespace", id="the agent NetworkPolicy off"),
+    pytest.param(lambda: {**_splunk_tool_values(), "networkPolicy": {"enabled": True, "allowedNamespaces": ["staff"]}},
+                 "toolResearch.tools names splunk_search with networkPolicy.allowedNamespaces set "
+                 "(AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES)", id="another namespace admitted to the agent"),
 ])
 def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
     """ADR-0017 D4: splunk_search is refused without the gateway, without the agent's own

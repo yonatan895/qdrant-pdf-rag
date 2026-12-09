@@ -3746,6 +3746,23 @@ def _splunk_tool_config(tmp_path, **env):
     return model_config.tool_research_config({k: v for k, v in values.items() if v is not None})
 
 
+def test_splunk_search_keeps_metrics_but_deploys_no_agent_servicemonitor(monkeypatch, mapper_env, tmp_path):
+    """ADR-0017 D4 closes the caller paths of ADR-0012 D3(c) for splunk_search: the release
+    values and SERVICEMONITOR_DEPLOY agree, and unlisting the tool restores the monitor."""
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in {**_SPLUNK_TOOL, "METRICS_ENABLED": "true"}.items():
+        monkeypatch.setenv(key, value)
+    values = mapped(mapper_env)
+    assert values["metrics"]["enabled"] is True and values["metrics"]["serviceMonitor"]["enabled"] is False
+    decisions = ["python3", str(MAPPER), "--bundle-decisions"]
+    r = subprocess.run(decisions, capture_output=True, text=True, cwd=REPO, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "manuals_search")
+    r = subprocess.run(decisions, capture_output=True, text=True, cwd=REPO, check=False)
+    assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
+
+
 def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkeypatch, mapper_env, tmp_path):
     """Operator text -> values -> chart: the agent and the gateway reference the agent's own
     Secret, and the gateway's smf.json holds the site names as written, retention as an integer.
@@ -3831,6 +3848,15 @@ def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, wan
                  "TOOL_RESEARCH_SPLUNK_SMF30 index must be listed in backend.allowed_indexes of "
                  "SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); the value is not "
                  "shown", id="an index the gateway may not search"),
+    pytest.param({"AGENT_NETWORK_POLICY": "false"},
+                 "TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY=false: the agent's callers are "
+                 "limited to this namespace while it can search Splunk (ADR-0017 D4; ADR-0012 D3 guard (c)); change "
+                 "it, or remove splunk_search from TOOL_RESEARCH_TOOLS", id="the agent NetworkPolicy off"),
+    pytest.param({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "staff"},
+                 "TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: the "
+                 "agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; ADR-0012 D3 "
+                 "guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS",
+                 id="another namespace admitted to the agent"),
 ])
 def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
     """ADR-0017 D4, before any change: the chart's splunk_search render guards, by airgap.env key."""

@@ -1129,6 +1129,14 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
                          "reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set "
                          "SPLUNK_GATEWAY_ENABLED=true, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    # The caller paths of ADR-0012 D3 guard (c) are closed for this tool too (ADR-0017 D4).
+    paths = ("the agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; "
+             "ADR-0012 D3 guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    policy_enabled, policy_namespaces = network_policy(values)
+    if not policy_enabled:
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY=false: {paths}")
+    if policy_namespaces:
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
     if not secret:
         raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent "
                          "calls the Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "

@@ -71,10 +71,11 @@ http://openobserve:5080/api/default
 
 {{/*
 Off while z/OS reads are on (ADR-0012 D3(c)): the agent port also serves
-/v1/chat and /v1/answer, which plan reads. In-namespace /metrics stays.
+/v1/chat and /v1/answer, which plan reads. In-namespace /metrics stays. Off too while
+tool research lists splunk_search, whose caller paths are closed the same way (ADR-0017 D4).
 */}}
 {{- define "mainframe-rag.agentPlatformScrape" -}}
-{{- if and .Values.metrics.enabled (not (include "mainframe-rag.zosReadEnabled" .)) -}}true{{- end -}}
+{{- if and .Values.metrics.enabled (not (include "mainframe-rag.zosReadEnabled" .)) (not (include "mainframe-rag.toolResearchSplunk" .)) -}}true{{- end -}}
 {{- end -}}
 
 {{- define "mainframe-rag.feedbackEnabled" -}}
@@ -668,6 +669,14 @@ Docs path). Renders nothing.
 {{- $z := .Values.zosRead | default dict -}}
 {{- if not (include "mainframe-rag.splunkGatewayEnabled" .) -}}
 {{- fail "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- /* ADR-0017 D4: the caller paths of ADR-0012 D3 guard (c) are closed for this tool too. */ -}}
+{{- $paths := "the agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; ADR-0012 D3 guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail (printf "toolResearch.tools names splunk_search with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $paths) -}}
+{{- end -}}
+{{- if .Values.networkPolicy.allowedNamespaces -}}
+{{- fail (printf "toolResearch.tools names splunk_search with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): %s" $paths) -}}
 {{- end -}}
 {{- $secret := toString ($s.secretName | default "") -}}
 {{- if not $secret -}}

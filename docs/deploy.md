@@ -2945,14 +2945,20 @@ release value or script output changes, whatever the keys below hold.
   (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
   or values fall outside those rules or an index the gateway may not search, or unless every
   Open WebUI sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES` (either gateway mode:
-  the agent sees no group on the Docs path). Validate and deploy also refuse a missing Secret or
+  the agent sees no group on the Docs path), or with `AGENT_NETWORK_POLICY=false` or
+  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
+  are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
+  deployed and no monitoring namespace reaches the agent port (metrics stay on in-namespace).
+  Validate and deploy also refuse a missing Secret or
   key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
   count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
-  check and an approved operation deadline; list it only after them. Rotation: change the
-  Secret, then restart the agent and the gateway.
+  check and an approved operation deadline; list it only after them. The agent reads the
+  gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
+  the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
+  the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;

@@ -32,7 +32,8 @@
   pending the maintainer's approval where they stand.
   Status note 2026-12-10: D10 step 5, the Splunk tool, is built default-off
   (`splunk_search`: four fixed SMF templates through the Splunk gateway, D2's
-  Splunk ceiling of 2, the agent as the gateway's second caller), with the
+  Splunk ceiling of 2, the agent as the gateway's second caller, D4's
+  guards (b) and (c) refused at render and deploy), with the
   ADR-0001 and ADR-0015 amendments (C4, C22a, C23) and the
   `docs/architecture.md` update. D6's precondition, the paced check and an
   approved operation deadline before a Splunk tool is offered, is not met by
