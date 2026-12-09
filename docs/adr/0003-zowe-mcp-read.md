@@ -5,7 +5,7 @@
   nothing: live fetching stays off and unwired until the
   [reactivation gate](#reactivation-gate) is met. Supersedes ADR-0001 only for
   agent-fetched source observations; everything else in ADR-0001 stands.
-  Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (proposed): a
+  Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (accepted 2026-12-09): a
   read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
   DD-scoped `jes_spool_read`; decisions 2, 3, 6, 8, the audit-record clause,
   the "Required of the answer-path wiring" list, the registry pin and the gate, as its table

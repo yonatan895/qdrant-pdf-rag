@@ -92,6 +92,10 @@ spec:
             # A.$(B) is never read as a variable reference.
             - name: MCP_DATASET_ALLOWLIST
               value: {{ join "," $z.datasetAllowlist | replace "$" "$$" | quote }}
+            {{- with $z.libraryAllowlist }}
+            - name: MCP_LIBRARY_ALLOWLIST
+              value: {{ join "," . | replace "$" "$$" | quote }}
+            {{- end }}
             - name: MCP_ENABLED_TOOLS
               value: {{ join "," $z.enabledTools | quote }}
             {{- with $z.jesJobnamePrefixes }}

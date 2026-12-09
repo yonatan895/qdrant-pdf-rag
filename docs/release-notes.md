@@ -698,3 +698,22 @@ What an operator may notice:
 - With the key unset, a publish run reads the collection configuration up to three
   more times than before (once on a recheck, twice on a fresh publish, three times on
   a publish that clones): reads only.
+
+## 2026-12-09 ADR-0012 A library on the z/OS read allowlist admits each of its members by exact name
+
+ADR-0012 is accepted, and its D2 is amended: beside the exact list, a new
+optional `airgap.env` key `ZOS_READ_LIBRARY_ALLOWLIST` (chart value
+`zosRead.libraryAllowlist`, bridge variable `MCP_LIBRARY_ALLOWLIST`) names
+whole libraries, such as a PROCLIB or a PARMLIB, by exact partitioned dataset
+name. A request for one named member of a listed library, `LIB(MEMBER)`, is
+read; the bare library, a listing, a wildcard, a prefix match and any other
+name are still refused, and each read is still one `RETR`. An entry that names
+a member, a wildcard, a quote or a relative generation is refused at validate
+and render. With z/OS reads on, at least one of the two lists is required; with both
+empty the refusal message is unchanged. Unset, nothing changes: the key is
+empty by default, the bridge Deployment renders as before, and the existing
+exact list works as it did. Every member of a listed library, including one
+added later, is readable by every sign-in holder: list a library only after
+the premise review ([what the bridge may read](deploy.md#zos-read-deploy)).
+
+Nothing is removed from the extension surface.

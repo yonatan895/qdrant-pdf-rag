@@ -990,8 +990,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ALLOWLIST", _SEC_ZOS, "str", "",
-        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (required when enabled).",
+        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (this or ZOS_READ_LIBRARY_ALLOWLIST is required when enabled).",
         _EX_MAP, helm_path="zosRead.datasetAllowlist",
+    ),
+    OperatorKey(
+        "ZOS_READ_LIBRARY_ALLOWLIST", _SEC_ZOS, "str", "",
+        "Comma-separated exact library (partitioned dataset) names; each admits a read of any one named member, never the bare library, a listing or a wildcard (ADR-0012 D2).",
+        _EX_MAP, helm_path="zosRead.libraryAllowlist",
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",

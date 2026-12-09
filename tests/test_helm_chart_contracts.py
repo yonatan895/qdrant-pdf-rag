@@ -4126,6 +4126,23 @@ def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansi
     assert parse_dataset_allowlist(_expand_k8s_env(raw, earlier)) == tuple(tricky)
 
 
+def test_zos_library_list_renders_only_when_set_and_reaches_the_bridge_parser(zos_chart):
+    """The member list alone renders no MCP_LIBRARY_ALLOWLIST (an existing site's bridge is
+    unchanged); a library list alone satisfies the required input and reaches the parser exactly."""
+    from mainframe_rag.mcp.bridge import parse_library_allowlist
+
+    assert "MCP_LIBRARY_ALLOWLIST" not in env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
+    libraries = ["SYS1.PROCLIB", "TEAM.A$$B.LIB", "#A.@B$"]
+    docs = _zos(zos_chart, {"datasetAllowlist": [], "libraryAllowlist": libraries})
+    container = container_map(docs["Deployment", "rag-mcp-ftp"])["bridge"]
+    earlier = {e["name"]: e.get("value", "secret") for e in container["env"]}
+    env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_DATASET_ALLOWLIST"]["value"] == ""
+    raw = env["MCP_LIBRARY_ALLOWLIST"]["value"]
+    assert raw == "SYS1.PROCLIB,TEAM.A$$$$B.LIB,#A.@B$$"
+    assert parse_library_allowlist(_expand_k8s_env(raw, earlier)) == tuple(libraries)
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])
@@ -4434,6 +4451,8 @@ def test_zos_reads_refuse_readers_outside_signed_in_team_members(zos_chart, top,
 ZOS_REFUSED = [
     ("no-secret", {"secretName": ""}, {}, "required inputs are missing: zosRead.secretName."),
     ("no-allowlist", {"datasetAllowlist": []}, {}, "required inputs are missing: zosRead.datasetAllowlist."),
+    ("no-allowlists", {"datasetAllowlist": [], "libraryAllowlist": []}, {},
+     "required inputs are missing: zosRead.datasetAllowlist."),
     ("no-host-ip-ports", {}, {"host": "", "hostIp": "", "passivePorts": {"first": 0, "last": 0}},
      "required inputs are missing: zosRead.ftp.host, zosRead.ftp.hostIp, zosRead.ftp.passivePorts."),
     ("mode-unset", {}, {"transportMode": ""},
@@ -4469,6 +4488,16 @@ def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp,
     ("zosRead.datasetAllowlist", ["SYS1.GDG(-1)"]),
     ("zosRead.datasetAllowlist", ["'SYS1.PARMLIB'"]),
     ("zosRead.datasetAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
+    ("zosRead.libraryAllowlist", ["SYS1.PARMLIB(IEASYS00)"]),
+    ("zosRead.libraryAllowlist", ["SYS1.PARMLIB(*)"]),
+    ("zosRead.libraryAllowlist", ["sys1.parmlib"]),
+    ("zosRead.libraryAllowlist", ["SYS1.*"]),
+    ("zosRead.libraryAllowlist", ["SYS1.PARM*"]),
+    ("zosRead.libraryAllowlist", ["SYS1.GDG(-1)"]),
+    ("zosRead.libraryAllowlist", ["'SYS1.PARMLIB'"]),
+    ("zosRead.libraryAllowlist", [" SYS1.PARMLIB"]),
+    ("zosRead.libraryAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
+    ("zosRead.libraryAllowlist", "SYS1.PARMLIB"),
     ("zosRead.enabledTools", ["write_dataset"]),
     ("zosRead.jesJobnamePrefixes", ["PAY*"]),
     ("zosRead.ftp.hostIp", "192.0.2.0/24"),

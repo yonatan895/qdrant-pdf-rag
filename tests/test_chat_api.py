@@ -1773,6 +1773,45 @@ def test_zos_read_on_the_answer_route(zos, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
+def test_zos_library_entry_reads_a_named_member_and_never_the_bare_library(zos, monkeypatch, stream):
+    """ADR-0012 D2 (amended): with only the library on the bridge's library list, the member the
+    question names is read once; the bare library and a longer name are denied with no RETR."""
+    from fastapi.testclient import TestClient
+
+    from mainframe_rag.agent.zowe_mcp import HttpZoweMCP
+    from mainframe_rag.config import Settings
+    from mainframe_rag.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP
+    from tests.test_mcp_ftp_bridge import _config as bridge_config
+
+    def connect(_cfg):
+        session = FakeFTP()
+        session.files.update(zos.ftp.files)
+        zos.ftp.sessions.append(session)
+        return session
+
+    library_bridge = server.create_app(
+        bridge_config(dataset_allowlist=(), library_allowlist=("SYS1.PARMLIB",)), connect, auth_token="bridge-tok")
+    bridge_settings = Settings(zowe_mcp_enabled=True, zowe_mcp_base_url="http://bridge",
+                               zowe_mcp_auth_token="bridge-tok", _env_file=None)
+    monkeypatch.setattr(app_mod, "zowe_mcp", HttpZoweMCP(
+        bridge_settings, client=TestClient(library_bridge, base_url="http://bridge")))
+
+    text, final = _ask(zos, _ZOS_QUESTION, stream)
+    assert text.startswith(_ZOS_NOTICE) and final["zos_observation"]["outcome"] == "complete"
+    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"]
+    # The bare library (quoted, as the Docs grammar plans a two-qualifier name) and a longer name.
+    for typed, shown in (("'SYS1.PARMLIB'", "SYS1.PARMLIB"), ("SYS1.PARMLIB.OLD(IEASYS00)", None)):
+        text, final = _ask(zos, f"Explain {typed} to me", stream)
+        assert text.startswith(
+            f"z/OS read of {shown or typed} not used, acquired_at {_ZOS_NOW}, outcome: denied (denied): "
+            "the target is not on the approved list. This answer uses the manuals only.")
+        assert final["zos_observation"]["outcome"] == "denied"
+    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"]
+    assert zos.feedback.records == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_zos_spans_open_only_when_on_and_never_carry_dataset_text(zos, monkeypatch, stream):
     """ADR-0012 G4 for traces."""
     from opentelemetry.sdk.trace import TracerProvider

@@ -389,6 +389,195 @@ def test_config_rejects_wildcards_quotes_or_gdg_in_allowlist() -> None:
             _config(dataset_allowlist=(bad,))
 
 
+# ------------------------------------------- D2 (amended): whole-library entries
+
+
+def _lib_config(**overrides) -> FTPConfig:
+    """Libraries SYS1.PROC and SITE.PARMLIB, plus one sequential dataset on the exact list."""
+    base: dict = {"dataset_allowlist": ("TEAM.SEQ",), "library_allowlist": ("SYS1.PROC", "SITE.PARMLIB")}
+    base.update(overrides)
+    return _config(**base)
+
+
+def test_library_entry_admits_one_named_member_with_one_retr(caplog) -> None:
+    fake = FakeFTP()
+    fake.files["'SITE.PARMLIB'(IEASYS00)"] = b"SYSNAME=ZQ01\n"
+    fake.files["'SITE.PARMLIB'(LOADZQ)"] = b"IODF ZQ\n"
+    session = bridge.FTPSession(fake, _lib_config())
+    with caplog.at_level("DEBUG"):
+        inline = bridge.dataset_read(session, "site.parmlib(ieasys00)")
+        separate = bridge.dataset_read(session, " SITE.PARMLIB ", member="loadzq")
+    assert inline["isError"] is False and "SYSNAME=ZQ01" in inline["content"][0]["text"]
+    assert "target=SITE.PARMLIB(IEASYS00)" in inline["content"][0]["text"]
+    assert separate["isError"] is False and "IODF ZQ" in separate["content"][0]["text"]
+    # One RETR of the named member per read, in the canonical name; nothing lists.
+    assert [c for c in fake.commands if c.startswith("RETR")] == [
+        "RETR 'SITE.PARMLIB'(IEASYS00)", "RETR 'SITE.PARMLIB'(LOADZQ)"]
+    assert not any(c.startswith(("NLST", "LIST", "STOR", "SITE FILETYPE")) for c in fake.commands)
+    assert _types_before_each_retr(fake.commands) == ["TYPE A", "TYPE A"]
+    assert "SYSNAME=ZQ01" not in caplog.text and "IODF ZQ" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "dataset,member,expected_prefix",
+    [
+        # The bare library: no listing, no RETR of the library itself.
+        ("SITE.PARMLIB", None, "denied:"),
+        ("SITE.PARMLIB", "", "denied:"),
+        # Whole-name equality, never a prefix: SYS1.PROC is a prefix of SYS1.PROCLIB.
+        ("SYS1.PROCLIB(X)", None, "denied:"),
+        ("SYS1.PROCLIB", "X", "denied:"),
+        ("SYS1.PRO(X)", None, "denied:"),
+        ("SITE.PARMLIX(X)", None, "denied:"),
+        ("SITEX.PARMLIB(X)", None, "denied:"),
+        # One qualifier longer or shorter is a different dataset.
+        ("SYS1.PROC.LIB(X)", None, "denied:"),
+        ("SITE.PARMLIB.ALIAS(X)", None, "denied:"),
+        ("SITE(X)", None, "denied:"),
+        ("SYS1(X)", None, "denied:"),
+        # A generation suffix names another dataset; relative generations are refused.
+        ("SITE.PARMLIB.G0001V00(X)", None, "denied:"),
+        ("SITE.PARMLIB(0)", None, "invalid_params:"),
+        ("SITE.PARMLIB(-1)", None, "invalid_params:"),
+        ("SITE.PARMLIB(+1)", None, "invalid_params:"),
+        ("SITE.PARMLIB", "-1", "invalid_params:"),
+        # A member of a dataset that only the exact list names (sequential): not a library.
+        ("TEAM.SEQ(X)", None, "denied:"),
+        ("TEAM.SEQ", "X", "denied:"),
+        # Wildcards and patterns in the request.
+        ("SITE.PARMLIB(*)", None, "invalid_params:"),
+        ("SITE.PARMLIB(IEA*)", None, "invalid_params:"),
+        ("SITE.PARMLIB(IEA%)", None, "invalid_params:"),
+        ("SITE.PARMLIB(IEA?)", None, "invalid_params:"),
+        ("SITE.PARMLIB", "*", "invalid_params:"),
+        ("SITE.*(X)", None, "invalid_params:"),
+        ("SITE.PARM*(X)", None, "invalid_params:"),
+        # Quotes, whitespace and control characters.
+        ("'SITE.PARMLIB'(X)", None, "invalid_params:"),
+        ("'SITE.PARMLIB(X)'", None, "invalid_params:"),
+        ('"SITE.PARMLIB"(X)', None, "invalid_params:"),
+        ("SITE.PARMLIB", "'X'", "invalid_params:"),
+        ("SITE. PARMLIB(X)", None, "invalid_params:"),
+        ("SITE.PARMLIB (X)", None, "invalid_params:"),
+        ("SITE.PARMLIB( X)", None, "invalid_params:"),
+        ("SITE.PARMLIB\t(X)", None, "invalid_params:"),
+        ("SITE.PARMLIB", "X\r\nNLST", "invalid_params:"),
+        # Malformed member syntax.
+        ("SITE.PARMLIB(X)(Y)", None, "invalid_params:"),
+        ("SITE.PARMLIB(X)", "Y", "invalid_params:"),
+        ("SITE.PARMLIB()", None, "invalid_params:"),
+        ("SITE.PARMLIB(TOOLONGXX)", None, "invalid_params:"),
+    ],
+)
+def test_library_entry_near_misses_send_zero_ftp_commands(
+    dataset: str, member: str | None, expected_prefix: str
+) -> None:
+    connect_calls = 0
+
+    def connect(_cfg: FTPConfig) -> FakeFTP:
+        nonlocal connect_calls
+        connect_calls += 1
+        return FakeFTP()
+
+    args: dict = {"dataset": dataset}
+    if member is not None:
+        args["member"] = member
+    reply = server.handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "dataset_read", "arguments": args}},
+        _lib_config(),
+        connect,
+    )
+    assert reply is not None
+    if expected_prefix == "denied:":
+        assert "error" not in reply  # a valid name off both lists is a policy denial, stated
+    if "error" in reply:
+        assert reply["error"]["code"] == server.INVALID_PARAMS
+    else:
+        result = reply["result"]
+        assert result["isError"] is True
+        assert result["content"][0]["text"].startswith(expected_prefix)
+    assert connect_calls == 0
+
+
+@pytest.mark.parametrize("bad", [
+    "SITE.PARMLIB(IEASYS00)", "SITE.PARMLIB()", "SITE.PARMLIB(*)", "SITE.*", "SITE.PARM*", "SITE.PARM%",
+    "'SITE.PARMLIB'", "SITE.GDG(0)", "SITE.GDG(-1)", "SITE..PARMLIB", "SITE.PARM LIB", "A.B,SITE.*",
+])
+def test_config_refuses_a_library_entry_with_a_member_wildcard_quote_or_generation(bad: str) -> None:
+    with pytest.raises(ValueError):
+        bridge.parse_library_allowlist(bad)
+    with pytest.raises(ValueError):
+        _config(library_allowlist=(bad,))
+
+
+def test_library_allowlist_is_canonical_and_empty_by_default() -> None:
+    assert FTPConfig(host="mf.example.com", user="READER", password="s3cret").library_allowlist == ()
+    assert bridge.parse_library_allowlist(" site.parmlib ,SYS1.PROC\nSITE.PARMLIB,") == ("SITE.PARMLIB", "SYS1.PROC")
+
+
+def test_both_lists_together_and_a_name_on_both() -> None:
+    fake = FakeFTP()
+    fake.files["'SYS1.PARMLIB'(IEASYS00)"] = b"EXACT\n"
+    fake.files["'TEAM.SEQ'"] = b"SEQ\n"
+    fake.files["'SITE.PROCLIB'(MYPROC)"] = b"LIB\n"
+    cfg = _config(dataset_allowlist=("SYS1.PARMLIB(IEASYS00)", "TEAM.SEQ", "SITE.PROCLIB"),
+                  library_allowlist=("SITE.PROCLIB",))
+    for name in ("SYS1.PARMLIB(IEASYS00)", "TEAM.SEQ", "SITE.PROCLIB(MYPROC)"):
+        assert bridge.dataset_read(bridge.FTPSession(fake, cfg), name)["isError"] is False
+    # The exact list still admits only its own member of SYS1.PARMLIB.
+    other = bridge.dataset_read(bridge.FTPSession(fake, cfg), "SYS1.PARMLIB(IEASYS01)")
+    assert other["content"][0]["text"].startswith("denied:")
+    # A bare name on both lists is the exact list's sequential read: on a PDS z/OS answers 550,
+    # which is not_found, never an NLST listing.
+    bare = bridge.dataset_read(bridge.FTPSession(fake, cfg), "SITE.PROCLIB")
+    assert bare["content"][0]["text"].startswith("not_found:")
+    assert [c for c in fake.commands if c.startswith("RETR")] == [
+        "RETR 'SYS1.PARMLIB'(IEASYS00)", "RETR 'TEAM.SEQ'", "RETR 'SITE.PROCLIB'(MYPROC)", "RETR 'SITE.PROCLIB'"]
+    assert not any(c.startswith("NLST") for c in fake.commands)
+
+
+def test_sequential_dataset_named_as_a_library_is_one_retr_then_not_found() -> None:
+    """The bridge cannot know the dataset organisation: z/OS answers the member RETR with 550."""
+    fake = FakeFTP()
+    fake.files["'TEAM.SEQ'"] = b"SEQ\n"
+    out = bridge.dataset_read(bridge.FTPSession(fake, _config(dataset_allowlist=(), library_allowlist=("TEAM.SEQ",))),
+                              "TEAM.SEQ(X)")
+    assert out["content"][0]["text"].startswith("not_found:")
+    assert [c for c in fake.commands if c.startswith("RETR")] == ["RETR 'TEAM.SEQ'(X)"]
+    assert not any(c.startswith("NLST") for c in fake.commands)
+
+
+def test_both_lists_empty_fail_closed_for_a_member_request() -> None:
+    fake = FakeFTP()
+    fake.files["'SITE.PARMLIB'(X)"] = b"DATA\n"
+    out = bridge.dataset_read(_session(fake, dataset_allowlist=(), library_allowlist=()), "SITE.PARMLIB(X)")
+    assert out["content"][0]["text"].startswith("denied:")
+    assert fake.commands == []
+
+
+def test_site_probe_takes_a_library_member_and_refuses_the_bare_library() -> None:
+    cfg = _config(dataset_allowlist=(), library_allowlist=("SITE.PARMLIB",))
+    targets = site_probe.validate_targets(cfg, dataset="site.parmlib(ieasys00)")
+    assert (targets.dataset, targets.member) == ("SITE.PARMLIB", "IEASYS00")
+    for refused in ("SITE.PARMLIB", "SITE.PARMLIBX(IEASYS00)", "SITE.PARMLIB(*)"):
+        with pytest.raises(ValueError, match=r"^--dataset must be an exact entry of MCP_DATASET_ALLOWLIST$"):
+            site_probe.validate_targets(cfg, dataset=refused)
+
+
+def test_library_allowlist_is_read_from_its_own_variable(monkeypatch) -> None:
+    from mainframe_rag.mcp.__main__ import _config_from_env
+
+    monkeypatch.setenv("MCP_DATASET_ALLOWLIST", "")
+    monkeypatch.setenv("MCP_LIBRARY_ALLOWLIST", " site.parmlib ,TEAM.A$B.LIB")
+    cfg = _config_from_env()
+    assert cfg.library_allowlist == ("SITE.PARMLIB", "TEAM.A$B.LIB") and cfg.dataset_allowlist == ()
+    assert bridge._check_dataset_policy(cfg, "team.a$b.lib", "run1") == ("TEAM.A$B.LIB", "RUN1")
+    monkeypatch.setenv("MCP_LIBRARY_ALLOWLIST", "SITE.PARMLIB(IEASYS00)")
+    with pytest.raises(ValueError, match="^invalid library allowlist entry: a library entry names no member$"):
+        _config_from_env()
+
+
 # ------------------------------------------- D1/D7: MCP_ENABLED_TOOLS
 
 

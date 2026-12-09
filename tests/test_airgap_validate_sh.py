@@ -2785,6 +2785,27 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
 
 
+@pytest.mark.parametrize(("line", "message"), [
+    ("ZOS_READ_LIBRARY_ALLOWLIST=' zq1.parmlib , ZQ1.PROCLIB'", None),
+    ("ZOS_READ_LIBRARY_ALLOWLIST='ZQ1.PARMLIB(IEASYS00)'",
+     ("ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names, comma-separated (no member, wildcard, quote, "
+      "relative generation or blank inside a name); names are not shown")),
+    ("ZOS_READ_LIBRARY_ALLOWLIST='ZQ1.*'", "ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names"),
+    ("ZOS_READ_LIBRARY_ALLOWLIST=", "required inputs are missing: ZOS_READ_DATASET_ALLOWLIST."),
+], ids=["library-only", "member", "wildcard", "both-empty"])
+def test_validate_takes_the_library_list_from_the_env_file(tree, line, message):
+    """The library key is an operator key (no E_ZOS_UNKNOWN_KEY) and satisfies the required
+    input alone; a malformed entry is refused without its name."""
+    env_file = tree / "zoslib.env"
+    env_file.write_text(line + "\n", encoding="utf-8")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None)
+    if message is None:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and message in r.stderr
+    assert "E_ZOS_UNKNOWN_KEY" not in r.stderr and "ZQ1" not in r.stderr + r.stdout
+
+
 def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
     r = _zos_validate(tree, METRICS_ENABLED="true")
     assert r.returncode == 0, r.stderr
