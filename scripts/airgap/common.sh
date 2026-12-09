@@ -78,19 +78,40 @@ _scan_env_file_roles() {
     fi
     unset _rk
 }
-# Sourcing expands a "$" outside single quotes ($# becomes 0, $$ the shell's pid), and
-# z/OS names may hold "$", so a z/OS name-list line with a "$" must be one
-# single-quoted value: otherwise another name would be read. The value is never printed.
-_scan_env_file_zos_names() {
-    [ -s "$1" ] || return 0
-    for _zk in ZOS_READ_DATASET_ALLOWLIST ZOS_READ_LIBRARY_ALLOWLIST ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES; do
-        if grep -E "(^|[;&|({[:space:]])${_zk}\+?=" "$1" | grep -Ev "^[[:space:]]*#" |
-            grep -F '$' |
-            grep -Evq "^[[:space:]]*(export[[:space:]]+)?${_zk}='[^']*'[[:space:]]*(#.*)?\$"; then
-            die "${_zk} in $1 has a \"\$\" outside single quotes; sh expands it when sourcing the file (A\$#B would become A0B). Single-quote the whole value, for example ${_zk}='A\$#B'"
+# The four z/OS name lists must reach the bridge exactly as written, but sourcing
+# rewrites a value ("$", a backslash, quotes, a continued line) and a value may come
+# from eval, read or another sourced file. So it is not the text that is scanned:
+# after sourcing, each list key the file left non-empty must have exactly one
+# assignment line, [blanks][export ]KEY=<literal>, the literal being unquoted text
+# without blanks, one single-quoted or one double-quoted string, followed by the
+# line end or by blanks and an optional # comment (a CRLF ending is a line end); and
+# the literal's text, quotes removed and nothing else interpreted, must equal the
+# sourced value byte for byte. A key the process environment set is the
+# environment's, not the file's. No value is printed.
+_ZOS_NAME_LIST_KEYS="ZOS_READ_DATASET_ALLOWLIST ZOS_READ_LIBRARY_ALLOWLIST ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES"
+_check_sourced_zos_names() {
+    _zcr=$(printf '\r')
+    _zq="'"
+    for _zk in $_ZOS_NAME_LIST_KEYS; do
+        case " $_cli_saved_keys " in *" $_zk "*) continue ;; esac
+        eval "_zv=\${$_zk:-}"
+        [ -n "$_zv" ] || continue
+        _zre="^[[:space:]]*(export[[:space:]]+)?${_zk}="
+        _zlit=""
+        _zcrlf=""
+        if [ "$(grep -cE "$_zre" "$1" || true)" = 1 ]; then
+            _zr=$(grep -E "$_zre" "$1" | sed -E "s/${_zre}//")
+            case $_zr in *"$_zcr") _zr=${_zr%"$_zcr"}; _zcrlf=1 ;; esac
+            _zlit=$(printf '%s\n' "$_zr" | sed -nE \
+                -e "s/^${_zq}([^${_zq}]*)${_zq}([[:space:]]+(#.*)?)?\$/\1/p" -e t \
+                -e "s/^\"([^\"]*)\"([[:space:]]+(#.*)?)?\$/\1/p" -e t \
+                -e "s/^([^[:space:]${_zq}\"]+)([[:space:]]+(#.*)?)?\$/\1/p")
+        fi
+        if [ -z "$_zlit" ] || { [ "$_zlit" != "$_zv" ] && { [ -z "$_zcrlf" ] || [ "$_zlit$_zcr" != "$_zv" ]; }; }; then
+            die "${_zk} in $1 must be written once, on one line, as one literal that sh keeps unchanged (single-quoted when it contains \"\$\": sh turns A\$#B into A0B), for example ${_zk}='A\$#B'"
         fi
     done
-    unset _zk
+    unset _zcr _zq _zk _zv _zre _zlit _zcrlf _zr
 }
 _check_sourced_keys() {
     for _k in $_GATEWAY_KEY_VARS; do
@@ -110,10 +131,10 @@ if [ -n "${AIRGAP_ENV:-}" ]; then
         _AIRGAP_ENV_FILE="$AIRGAP_ENV"
         _scan_env_file_keys "$AIRGAP_ENV"
         _scan_env_file_roles "$AIRGAP_ENV"
-        _scan_env_file_zos_names "$AIRGAP_ENV"
         # shellcheck disable=SC1091
         . "$AIRGAP_ENV"
         _check_sourced_keys "$AIRGAP_ENV"
+        _check_sourced_zos_names "$AIRGAP_ENV"
     else
         die "AIRGAP_ENV selects '$AIRGAP_ENV' but it is not a readable regular file (fix the path or unset AIRGAP_ENV to use airgap.env/environment-only)"
     fi
@@ -121,10 +142,10 @@ elif [ -f airgap.env ]; then
     _AIRGAP_ENV_FILE="airgap.env"
     _scan_env_file_keys airgap.env
     _scan_env_file_roles airgap.env
-    _scan_env_file_zos_names airgap.env
     # shellcheck disable=SC1091
     . ./airgap.env
     _check_sourced_keys airgap.env
+    _check_sourced_zos_names airgap.env
 fi
 
 _AIRGAP_ENV_CLI_KEYS="$_cli_saved_keys"

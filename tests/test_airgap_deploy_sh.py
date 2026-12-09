@@ -1610,6 +1610,18 @@ def test_openwebui_role_backslash_outside_single_quotes_refuses_before_mutation(
     assert not _helm_log(tree)
 
 
+def test_zos_name_list_that_sourcing_changes_refuses_deploy_before_mutation(tree):
+    """The deploy path loads the env file through the same check as validate."""
+    env_file = tree[0] / "airgap.env"
+    env_file.write_text('ZOS_READ_LIBRARY_ALLOWLIST="SITE.LIB,\nTEAM.A$#B.LIB"\n')
+    r = _owui_deploy(tree, ("AIRGAP_ENV", str(env_file)))
+    assert r.returncode != 0
+    assert (f"ZOS_READ_LIBRARY_ALLOWLIST in {env_file} must be written once, on one line, as one literal "
+            "that sh keeps unchanged") in r.stderr
+    assert "TEAM" not in r.stderr
+    assert not _helm_log(tree)
+
+
 def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree):
     r = _owui_deploy(tree, admin_key=False)
     assert r.returncode == 0, r.stderr

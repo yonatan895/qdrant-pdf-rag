@@ -4032,10 +4032,20 @@ by default; reads on need at least one.
   bare library is refused (no `NLST` listing), and an entry with a member,
   wildcard, quote or relative generation is refused at validate and render.
 
-Single-quote a list value that holds `$` in `airgap.env`, for example
-`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`: the file is sourced by `sh`,
-which would expand `$#` or `$$` into another name. Validate and deploy refuse
-a `$` outside single quotes on the two lists and the two JES prefix lists.
+In `airgap.env`, write each of the two lists and the two JES prefix lists
+once, on one line (optionally `export` and leading blanks), as one literal:
+unquoted text without blanks, one single-quoted string or one double-quoted
+string, followed by the line end or by blanks and a `#` comment.
+Single-quote a value that holds `$`, for example
+`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`. The file is sourced by `sh`,
+which would turn `$#` or `$$`, a backslash or a continued line into another
+name, so after sourcing, validate and deploy compare each of the four values
+the file set with its literal (quotes removed, nothing else interpreted) and
+refuse the file unless they are byte-identical. A value set by `eval`,
+`read`, `${KEY:=...}`, another sourced file, a second assignment line or a
+quoted value spread over lines (even single-quoted) is refused the same way.
+A value that comes only from the process environment, not from the file, has
+no literal to compare with and is not checked.
 
 Either way each read is one `RETR` of one named member or dataset, with the
 same size, decoding, screening, breaker and audit rules, and the same fixed
@@ -4104,11 +4114,13 @@ addresses and paths are never shown):
   list), or missing `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it defaults to an
   IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
   that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
-- A `$` outside single quotes on a `ZOS_READ_DATASET_ALLOWLIST`,
-  `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES` or
-  `ZOS_READ_JES_OWNER_PREFIXES` line of the env file, reads on or off: `sh`
-  would expand it when sourcing the file, so the bridge would get another
-  name. The message names the key and asks for single quotes.
+- A `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
+  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value the
+  env file set that is not byte-identical to its one one-line literal, reads
+  on or off: `sh` changed it when sourcing the file, or the file set it
+  without such a line, so the bridge would get a name the operator did not
+  write. The message names the key and the file, asks for the value written
+  once on one line, single-quoted when it holds `$`, and never shows it.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
   suppresses the answer record on observation-bearing turns instead.
 

@@ -433,6 +433,8 @@ def test_library_entry_admits_one_named_member_with_one_retr(caplog) -> None:
         # A listed library with a request form the name rule refuses:
         ("SITE.PARMLIB(*)", None, "invalid_params:"),  # wildcard member
         ("SITE.PARMLIB(-1)", None, "invalid_params:"),  # relative generation
+        ("SITE.PARMLIB()", None, "invalid_params:"),  # empty member
+        ("SITE.PARMLIB(X)(Y)", None, "invalid_params:"),  # doubled parentheses
         ("'SITE.PARMLIB'(X)", None, "invalid_params:"),  # quotes
         ("SITE.PARMLIB (X)", None, "invalid_params:"),  # a blank inside the name
         ("SITE.PARMLIB", "X\r\nNLST", "invalid_params:"),  # command injection in the member
