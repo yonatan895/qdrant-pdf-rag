@@ -146,6 +146,12 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.labels['job-name']
+                {{- with .Values.siteEval.arms }}
+                # The arms, applied by the night to its candidate process only: this pod's
+                # own environment holds no arm key.
+                - name: SITE_EVAL_ARMS
+                  value: {{ . | quote }}
+                {{- end }}
               resources:
                 {{- toYaml .Values.resources.agent | nindent 16 }}
               volumeMounts:

@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import fcntl
 import functools
 import hashlib
@@ -48,12 +49,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from signal import SIGKILL
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
+
+from mainframe_rag.eval import site_arms
 
 LEDGER = "ledger.jsonl"
 PAGE_HEAD = "SITE EVALUATION (text-free; nothing here was applied)"
 GOLD_LABEL = "generated, unreviewed"
 RUNS = ("base-1", "base-2")
+# A comparison with an arm: the serving configuration, the arm, the serving configuration again
+# (the second baseline run measures how many answers differ between two identical runs).
+CANDIDATE = "candidate"
+ARM_RUNS = ("base-1", CANDIDATE, "base-2")
 # ran: the night asked or generated; idle: it had nothing to do and spent nothing (its plan is
 # finished, or it waits after two comparisons too small); skipped: a condition stopped it before
 # a call (or closed its comparison); failed: a fault somebody should see.
@@ -62,7 +69,7 @@ REASONS = (
     "complete", "window_closed", "call_ceiling", "endpoint_pressure", "model_unreachable",
     "model_not_listed", "corpus_not_servable", "corpus_changed", "gold_too_small",
     "config_mismatch", "agent_not_started", "idle_no_arm", "idle_gold_too_small",
-    "identity_changed", "interrupted", "rehearsed",
+    "identity_changed", "interrupted", "rehearsed", "arm_not_applicable", "arm_not_shown",
 )
 # The receipt of a process that found the ledger held by another: it wrote nothing.
 LOCK_HELD = "lock_held"
@@ -148,8 +155,22 @@ SIGNALS = ("gold_cited", "gold_packed", "verdict", "refused")
 UNIT_FIELDS = (
     "night", "comparison", "row", "run", "settings", "verdict", "gold_packed", "gold_cited",
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
-    "seconds", "error", "calls",
+    "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
 )
+
+# PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
+# docs/eval.md Verdict and Size). The row count is SITE_EVAL_ROWS (200 unless set), fixed
+# before the first answer. Against EACH baseline run: the paired interval of eval.statistics
+# clear of zero on the improvement side, the exact one-sided sign test at or below
+# VERDICT_SIGN_ALPHA and at least VERDICT_MIN_DIFFERING rows that differ; no guard worse
+# (its interval clear of zero on the harmful side) against either run; the arm shown in the
+# rows. Measured for this rule: at most 0.5% false recommendations per arm.
+VERDICT_SIGN_ALPHA = 0.05
+VERDICT_MIN_DIFFERING = 10
+GUARDS = ("verdict", "not_refused", "not_truncated", "answered")
+# A comparison closed for one of these reasons is its arm's, under that identity: the arm is
+# not run again. Too small, a spent probe and a changed identity say nothing about the arm.
+ARM_DONE = ("complete", "arm_not_shown", "config_mismatch", "arm_not_applicable")
 
 
 # A comparison closed for one of these reasons ends the night that closed it, with this record.
@@ -158,6 +179,8 @@ _ENDS_NIGHT = {
     "gold_too_small": ("skipped", "gold_too_small"),
     "corpus_changed": ("ran", "corpus_changed"),
     "call_ceiling": ("ran", "call_ceiling"),       # only a probe that spent its calls
+    "arm_not_shown": ("ran", "complete"),          # every unit asked; the rows do not show the arm
+    "config_mismatch": ("failed", "config_mismatch"),   # the candidate did not read back as declared
 }
 
 
@@ -373,13 +396,61 @@ class AgentProcess(Protocol):
 
 
 class AgentLauncher(Protocol):
-    def start(self, run: str) -> AgentProcess | None: ...   # None: no start-up line in time
+    # None: no start-up line in time. A candidate run (and every run of a research arm) is
+    # started as start(run, arm, route): the arm's keys over the serving environment, asked on
+    # route "answer", "chat", or "research" (chat with research mode asked for).
+    def start(self, run: str) -> AgentProcess | None: ...
 
 
 class WindowedLauncher(AgentLauncher, Protocol):
     # A launcher that kills every agent process it starts at end (by now), so that none of its
     # model calls starts after the window: an answer it cut comes back as {"cut": True}.
     def stop_at(self, end: float, now: Callable[[], float]) -> None: ...
+
+
+@dataclass(frozen=True)
+class ArmPlan:
+    """One arm as this site can run it, computed at start from the pod's environment: the
+    candidate process's expected start-up list (None: the configuration refuses the arm), the
+    model calls one answer can make in each run, the route, and the kinds that show it in the
+    rows with their direction (+1, -1, or 0 for any movement)."""
+
+    keys: site_arms.Arm
+    expected: tuple[str, ...] | None = None
+    unit_calls: int = 3            # one candidate answer, at most (prompts that fit)
+    base_unit_calls: int = 3       # one baseline answer of this comparison's route, at most
+    start_calls: int = 0           # the candidate process's start
+    route: str = "answer"          # "answer", or "chat" for a research arm
+    research: tuple[bool, bool] = (False, False)   # research mode in (baseline, candidate)
+    kinds: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def label(self) -> str:
+        return site_arms.label(self.keys)
+
+    def applicable(self, serving: Sequence[str]) -> bool:
+        """The arm loads, and its start-up list differs from the serving list in exactly the
+        arm's keys (an arm value equal to the serving value differs in nothing)."""
+        if self.expected is None:
+            return False
+        names = {entry.split("=", 1)[0] for entry in set(serving) ^ set(self.expected)}
+        return names == {key for key, _ in self.keys}
+
+    def run_route(self, run: str) -> str:
+        if self.route == "answer":
+            return "answer"
+        return "research" if self.research[1 if run == CANDIDATE else 0] else "chat"
+
+
+class RunSpec(NamedTuple):
+    """What one run's agent process is started with and charged: its expected start-up list,
+    the calls one answer and its start can make, the arm's keys, the route."""
+
+    expected: tuple[str, ...]
+    unit: int
+    start: int
+    keys: site_arms.Arm = ()
+    route: str = "answer"
 
 
 @dataclass(frozen=True)
@@ -393,6 +464,10 @@ class Plan:
     start_calls: int = 0       # model calls one agent process makes at its start, at most
     concurrency: int = 1       # answers in flight at once; generation is always one at a time
     stop_after_failures: int = PRESSURE_STOP
+    # The arms in order, one per comparison (SITE_EVAL_ARMS). Empty: each comparison is the
+    # serving configuration against itself (base-1 and base-2 only), and one complete
+    # comparison under an identity finishes the plan.
+    arms: tuple[ArmPlan, ...] = ()
 
     @property
     def passage_budget(self) -> int:
@@ -699,11 +774,13 @@ class Night:
         return exit_code(state)
 
     def _close_comparison(self, comparison: int, state: str, reason: str, **facts: Any) -> None:
-        if comparison in self._comparisons()[1]:
+        opened, closed = self._comparisons()
+        if comparison in closed:
             return  # closed once; a repeat after a kill does not close it twice
         assert reason in REASONS
+        arm = (opened.get(comparison) or {}).get("arm")
         self._log({"kind": "comparison", "comparison": comparison, "state": state,
-                   "reason": reason, "night": self.job, **facts})
+                   "reason": reason, "night": self.job, **({"arm": arm} if arm else {}), **facts})
 
     # -- the night --
 
@@ -734,7 +811,7 @@ class Night:
             state, reason = _ENDS_NIGHT[str(closed_here["reason"])]
             facts: dict[str, Any] = {"comparison": closed_here["comparison"]}
             if reason == "complete":
-                planned = int(closed_here.get("rows", 0)) * len(RUNS)
+                planned = int(closed_here.get("rows", 0)) * int(closed_here.get("runs", len(RUNS)))
                 facts["units"] = f"{planned}/{planned}"
             return self._close(state, reason, **facts)
         if len(starts) > MAX_POD_STARTS:
@@ -799,7 +876,9 @@ class Night:
         digest = ident.digest(self.plan.rows)
         opened, closed = self._comparisons()
         current = next((opened[c] for c in sorted(opened, reverse=True) if c not in closed), None)
-        if current is not None and current.get("identity") != digest:
+        if current is not None and (current.get("identity") != digest
+                                    or self._arm_of(current) is False):
+            # A changed identity, or an open comparison whose arm the plan no longer holds.
             self._close_comparison(current["comparison"], "void", "identity_changed")
             current = None
         if self.by_hand or not any(
@@ -809,26 +888,69 @@ class Night:
         if current is None:
             same = [closed[c] for c in sorted(closed)
                     if opened.get(c, {}).get("identity") == digest]
-            if same and same[-1].get("reason") == "complete":
+            if not self.plan.arms and same and same[-1].get("reason") == "complete":
                 return self._close("idle", "idle_no_arm", comparison=same[-1]["comparison"])
+            asked = [c for c in same if c.get("reason") != "arm_not_applicable"]
             probe = False
-            if len(same) >= 2 and all(_waits(c) for c in same[-2:]):
+            if len(asked) >= 2 and all(_waits(c) for c in asked[-2:]):
                 # Waiting is left without a person: after IDLE_NIGHTS_BEFORE_PROBE idle
                 # nights, one probe comparison, bounded in calls by Plan.probe_calls.
                 waited = self._idle_since_last_close()
                 if waited < IDLE_NIGHTS_BEFORE_PROBE:
                     return self._close("idle", "idle_gold_too_small", waited=waited + 1)
                 probe = True
-            number = max([0, *opened, *closed]) + 1
-            record: dict[str, Any] = {
-                "kind": "comparison", "comparison": number, "state": "open",
-                "identity": digest, "settings": ident.settings_digest,
-                "rows": self.plan.rows, "night": self.job}
+            arm: ArmPlan | None = None
+            if self.plan.arms:
+                arm = self._next_arm(same, ident, digest)
+                if arm is None:
+                    last_one = same[-1]["comparison"] if same else None
+                    return self._close("idle", "idle_no_arm",
+                                       **({"comparison": last_one} if last_one else {}))
+            record = self._open(ident, digest, arm)
             if probe:
                 record["probe"] = True
             self._log(record)
             current = record
-        return self._compare(int(current["comparison"]), ident, probe=current.get("probe") is True)
+        arm_now = self._arm_of(current)
+        return self._compare(int(current["comparison"]), ident, probe=current.get("probe") is True,
+                             arm=arm_now if isinstance(arm_now, ArmPlan) else None)
+
+    def _open(self, ident: Identity, digest: str, arm: ArmPlan | None) -> dict[str, Any]:
+        """A comparison's open record (not yet written): its number, identity and digests."""
+        opened, closed = self._comparisons()
+        record: dict[str, Any] = {
+            "kind": "comparison", "comparison": max([0, *opened, *closed]) + 1, "state": "open",
+            "identity": digest, "settings": ident.settings_digest,
+            "release": ident.release_digest, "build": _digest(ident.build),
+            "model": _digest(ident.model), "rows": self.plan.rows, "night": self.job}
+        if arm is not None:
+            record.update(arm=arm.label, runs=len(ARM_RUNS))
+        return record
+
+    def _arm_of(self, record: dict[str, Any]) -> ArmPlan | None | bool:
+        """The plan's arm of an open comparison; None for a comparison without one; False when
+        the plan no longer holds it (or now holds arms and the comparison has none)."""
+        label = record.get("arm")
+        if label is None:
+            return False if self.plan.arms else None
+        return next((a for a in self.plan.arms if a.label == label), False)
+
+    def _next_arm(self, same: Sequence[dict[str, Any]], ident: Identity,
+                  digest: str) -> ArmPlan | None:
+        """The first arm in list order without a comparison of its own closed under this
+        identity. An arm this site cannot run is closed void as arm_not_applicable (with no
+        question asked and no process started) and the next is taken."""
+        done = {c.get("arm") for c in same if c.get("reason") in ARM_DONE}
+        for arm in self.plan.arms:
+            if arm.label in done:
+                continue
+            if arm.applicable(ident.settings):
+                return arm
+            record = self._open(ident, digest, arm)
+            self._log(record)
+            self._close_comparison(int(record["comparison"]), "void", "arm_not_applicable",
+                                   arm=arm.label)
+        return None
 
     @staticmethod
     def _gold_facts(kept: int, answered: int) -> dict[str, Any]:
@@ -836,7 +958,8 @@ class Night:
         return {"kept": kept, "answered": answered,
                 "rate": round(kept / answered, 3) if answered else None}
 
-    def _compare(self, comparison: int, ident: Identity, probe: bool = False) -> int:
+    def _compare(self, comparison: int, ident: Identity, probe: bool = False,
+                 arm: ArmPlan | None = None) -> int:
         plan = self.plan
         complete = self._parts(comparison)[0]
         rows = self._gold_rows(comparison, complete)
@@ -871,12 +994,17 @@ class Night:
         rows = rows[: plan.rows]
 
         have = self._units(comparison)
+        runs = RUNS if arm is None else ARM_RUNS
         stop = None
-        for run in RUNS:
+        for run in runs:
             todo = [r for r in rows if (r["id"], run) not in have]
             if not todo:
                 continue
-            outcome = self._ask_run(comparison, run, todo, ident)
+            outcome = self._ask_run(comparison, run, todo, ident, self._spec(run, ident, arm))
+            if outcome == "config_mismatch" and arm is not None and run == CANDIDATE:
+                # The arm's process did not read back as declared: its comparison is void and
+                # the next night takes the next arm (somebody should still see this night).
+                self._close_comparison(comparison, "void", "config_mismatch", arm=arm.label)
             if outcome in ("agent_not_started", "config_mismatch"):
                 return self._close("failed", outcome, comparison=comparison)
             if outcome is not None:
@@ -889,15 +1017,32 @@ class Night:
             self._close_comparison(comparison, "void", "corpus_changed")
             return self._close("ran", "corpus_changed", comparison=comparison)
         have = self._units(comparison)
-        planned = len(rows) * len(RUNS)
-        on_file = sum(1 for r in rows for run in RUNS if (r["id"], run) in have)
+        planned = len(rows) * len(runs)
+        on_file = sum(1 for r in rows for run in runs if (r["id"], run) in have)
         if on_file == planned:
+            # Every planned unit exists: the numbers, and with an arm the verdict, are computed
+            # here once and never before.
             parts = self._parts(comparison)[0]
-            self._close_comparison(comparison, "closed", "complete",
-                                   **closing_numbers(rows, have, [
-                                       self._part_manifest(comparison, p) or {} for p in parts]))
+            numbers = closing_numbers(rows, have, [
+                self._part_manifest(comparison, p) or {} for p in parts])
+            state, reason = "closed", "complete"
+            if arm is not None:
+                numbers.update(arm_numbers(rows, have, arm))
+                if numbers["shown"] is False:
+                    state, reason = "void", "arm_not_shown"
+            self._close_comparison(comparison, state, reason, **numbers)
         return self._close("ran", stop or "complete", comparison=comparison,
                            units=f"{on_file}/{planned}", **facts)
+
+    def _spec(self, run: str, ident: Identity, arm: ArmPlan | None) -> RunSpec:
+        """A run's process: the serving one for a baseline run, the arm's for the candidate."""
+        if arm is None:
+            return RunSpec(ident.settings, self.plan.unit_calls, self.plan.start_calls)
+        if run == CANDIDATE:
+            return RunSpec(arm.expected or (), arm.unit_calls, arm.start_calls, arm.keys,
+                           arm.run_route(run))
+        return RunSpec(ident.settings, arm.base_unit_calls, self.plan.start_calls, (),
+                       arm.run_route(run))
 
     def _generate(self, comparison: int, part: int, *, seed: int, positions: Sequence[int],
                   want: int | None, rows: Sequence[dict[str, Any]]) -> tuple[str, str] | None:
@@ -935,13 +1080,16 @@ class Night:
         return None
 
     def _ask_run(self, comparison: int, run: str, todo: Sequence[dict[str, Any]],
-                 ident: Identity) -> str | None:
+                 ident: Identity, spec: RunSpec | None = None) -> str | None:
         """One agent process asks every row of one run through the night's gate, in batches the
         gate admits (at most plan.concurrency answers, fewer near the stop or the ceiling); the
         units are written in row order. No agent process starts when the gate would refuse its
         first answer. Returns the reason that ends the night, or None when the run's rows are
-        all on file."""
-        stop = self._stop(self.plan.start_calls + self.plan.unit_calls)
+        all on file. spec: the run's process (default: the serving one), each answer charged at
+        the calls that process can make."""
+        if spec is None:
+            spec = RunSpec(ident.settings, self.plan.unit_calls, self.plan.start_calls)
+        stop = self._stop(spec.start + spec.unit)
         if stop is not None:
             return stop
         self.gate.tag = {"comparison": comparison, "step": "start"}
@@ -950,20 +1098,21 @@ class Night:
         stop_at = getattr(self.agents, "stop_at", None)
         if callable(stop_at):
             stop_at(self.gate.end, self.now)
-        if self.plan.start_calls:
+        start = (functools.partial(self.agents.start, run) if not spec.keys and spec.route == "answer"
+                 else functools.partial(self.agents.start, run, spec.keys, spec.route))  # type: ignore[call-arg]
+        if spec.start:
             # Its start-up prompt count is a model call: charged and gated like any other.
             try:
-                agent = self.gate.call(functools.partial(self.agents.start, run),
-                                       self.plan.start_calls, start=True)
+                agent = self.gate.call(start, spec.start, start=True)
             except GateStop as stop_:
                 return stop_.reason
         else:
-            agent = self.agents.start(run)
+            agent = start()
         if agent is None:
             return "window_closed" if self.now() >= self.gate.end else "agent_not_started"
         self.gate.tag = {"comparison": comparison, "step": "ask"}
         try:
-            if tuple(agent.settings) != tuple(ident.settings):
+            if tuple(agent.settings) != tuple(spec.expected):
                 return "config_mismatch"
             rows = list(todo)
             at = 0
@@ -971,7 +1120,7 @@ class Night:
                 batch = rows[at:at + self.plan.concurrency]
                 try:
                     answers = self.gate.batch([functools.partial(agent.ask, row) for row in batch],
-                                              self.plan.unit_calls, self.plan.concurrency, _answered)
+                                              spec.unit, self.plan.concurrency, _answered)
                 except GateStop as stop_:
                     return stop_.reason
                 cut = False
@@ -981,7 +1130,8 @@ class Night:
                         # charge stays), asked again by a later night.
                         cut = True
                         continue
-                    append_line(self.units_path, self._unit(comparison, row, run, ident, answer))
+                    append_line(self.units_path,
+                                self._unit(comparison, row, run, ident, answer, spec.unit))
                 if cut:
                     return "window_closed"
                 at += len(answers)
@@ -990,12 +1140,13 @@ class Night:
         return None
 
     def _unit(self, comparison: int, row: dict[str, Any], run: str, ident: Identity,
-              answer: dict[str, Any]) -> dict[str, Any]:
+              answer: dict[str, Any], calls: int | None = None) -> dict[str, Any]:
         """The allow-list: every field is set here from a closed rule, nothing is copied."""
         error = answer.get("error")
         unit: dict[str, Any] = {
             "night": self.job, "comparison": comparison, "row": _row_id(row.get("id")),
-            "run": run, "settings": ident.settings_digest, "calls": self.plan.unit_calls,
+            "run": run, "settings": ident.settings_digest,
+            "calls": self.plan.unit_calls if calls is None else calls,
             "error": _word(error, ERROR_CODES) if error is not None else None,
         }
         answered = unit["error"] is None
@@ -1010,6 +1161,13 @@ class Night:
             completion_tokens=_count(answer.get("completion_tokens")),
             reasoning_tokens=_count(answer.get("reasoning_tokens")),
             seconds=_seconds(answer.get("seconds")),
+            # Counts that show an arm in the rows (docs/eval.md): excerpts packed, the manuals
+            # among them, neighbour hits, hits with a rerank score, research searches.
+            packed=_count(answer.get("packed")) if answered else None,
+            docs=_count(answer.get("docs")) if answered else None,
+            neighbours=_count(answer.get("neighbours")) if answered else None,
+            reranked=_count(answer.get("reranked")) if answered else None,
+            research=_count(answer.get("research")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1185,6 +1343,186 @@ def closing_numbers(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], 
     }
 
 
+# ---- the verdict of an arm (computed once, when every planned unit exists) --------------------
+
+def sign_p(gained: int, lost: int) -> float:
+    """The exact one-sided sign test: P(Binomial(gained + lost, 1/2) >= gained); 1 when no row
+    differs."""
+    differ = gained + lost
+    if not differ:
+        return 1.0
+    return sum(math.comb(differ, k) for k in range(gained, differ + 1)) / 2 ** differ
+
+
+def _value(unit: dict[str, Any], signal: str, candidate: bool) -> float | None:
+    """One run's value of a signal on one row (1 the better side). A candidate answer that
+    failed counts against the arm on every signal; a baseline answer that failed is no pair
+    (it never turns into a gain)."""
+    if signal == "answered":
+        return 1.0 if unit.get("error") is None else 0.0
+    if unit.get("error") is not None:
+        return 0.0 if candidate else None
+    if signal == "gold_cited" or signal == "gold_packed":
+        value = unit.get(signal)
+        return float(value) if isinstance(value, bool) else None
+    if signal == "verdict":
+        return {"pass": 1.0, "fail": 0.0}.get(str(unit.get("verdict")))
+    if signal == "not_refused":
+        refused = unit.get("refused")
+        return 1.0 - float(refused) if isinstance(refused, bool) else None
+    if signal == "not_truncated":
+        finish = unit.get("finish")
+        return None if finish is None else (0.0 if finish == "length" else 1.0)
+    raise ValueError(signal)
+
+
+def paired(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
+           signal: str, base: str) -> dict[str, Any]:
+    """The candidate against one baseline run on one signal, over the rows where both values
+    exist: rows gained and lost, the repository's paired interval (eval.statistics), the sign
+    test, and whether it is better (all three) or worse (the interval on the harmful side)."""
+    from mainframe_rag.eval.statistics import ci95_paired, ci_excludes_zero
+
+    pairs = []
+    for r in rows:
+        b = _value(have[(r["id"], base)], signal, candidate=False)
+        c = _value(have[(r["id"], CANDIDATE)], signal, candidate=True)
+        if b is not None and c is not None:
+            pairs.append((c, b))
+    gained = sum(1 for c, b in pairs if c > b)
+    lost = sum(1 for c, b in pairs if c < b)
+    # No row differs: every resampled mean is 0, so the interval is [0, 0] without resampling.
+    ci = (0.0, 0.0) if pairs and not gained and not lost else ci95_paired(pairs)
+    p = sign_p(gained, lost)
+    return {
+        "n": len(pairs), "gained": gained, "lost": lost,
+        "ci95": None if ci is None else [round(ci[0], 4), round(ci[1], 4)], "sign_p": round(p, 4),
+        "better": bool(ci is not None and ci_excludes_zero(ci, improvement=True)
+                       and p <= VERDICT_SIGN_ALPHA and gained + lost >= VERDICT_MIN_DIFFERING),
+        "worse": bool(ci is not None and ci_excludes_zero(ci, improvement=False)),
+    }
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    return round(sum(values) / len(values), 3) if values else None
+
+
+def _median(values: Sequence[float]) -> float | None:
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    mid = len(ordered) // 2
+    return float(ordered[mid]) if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+
+
+# The row number each kind is read from, and how it is summarised per run: a mean or median of
+# the answered rows' counts, or the rows where the count is above zero.
+_SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", "mean"),
+               site_arms.NEIGHBOURS: ("neighbours", "rows"), site_arms.RERANKED: ("reranked", "rows"),
+               site_arms.EFFORT: ("reasoning_tokens", "median"),
+               site_arms.RESEARCH: ("research", "rows")}
+
+
+def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
+              run: str, field: str, how: str) -> float | None:
+    counts = [have[(r["id"], run)].get(field) for r in rows]
+    known = [float(v) for v in counts if type(v) is int]
+    if how == "rows":
+        return float(sum(1 for v in known if v > 0)) if known else None
+    return _mean(known) if how == "mean" else _median(known)
+
+
+def arm_shown(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
+              arm: ArmPlan) -> tuple[bool | None, dict[str, dict[str, float | None]]]:
+    """Whether the rows show the arm, and the numbers read. None: no row field shows any of its
+    keys (the process read-back alone shows it). Otherwise shown when one of its kinds moved in
+    the arm's direction past both baseline runs (direction 0: either way past both); a kind
+    read from rows with a count is shown by rows appearing where both baselines had none, or
+    by none left where a baseline had some."""
+    seen: dict[str, dict[str, float | None]] = {}
+    results = []
+    for kind, direction in arm.kinds:
+        field, how = _SHOW_FIELD[kind]
+        stat = {run: _run_stat(rows, have, run, field, how) for run in ARM_RUNS}
+        seen[kind] = stat
+        c, b1, b2 = stat[CANDIDATE], stat["base-1"], stat["base-2"]
+        if c is None or b1 is None or b2 is None:
+            results.append(False)
+        elif how == "rows" and direction > 0:
+            results.append(c > 0 and b1 == 0 and b2 == 0)
+        elif how == "rows" and direction < 0:
+            results.append(c == 0 and max(b1, b2) > 0)
+        elif how == "rows":
+            results.append(c > 0)
+        elif direction > 0:
+            results.append(c > max(b1, b2))
+        elif direction < 0:
+            results.append(c < min(b1, b2))
+        else:
+            results.append(c > max(b1, b2) or c < min(b1, b2))
+    return (any(results) if results else None), seen
+
+
+def _split(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
+           group: Callable[[dict[str, Any]], str], groups: Sequence[str]) -> dict[str, Any]:
+    """Gold passage cited, gained and lost against each baseline run, per group of rows
+    (counts only: a group is too small for an interval)."""
+    out: dict[str, Any] = {}
+    for name in groups:
+        members = [r for r in rows if group(r) == name]
+        if members:
+            out[name] = {base: _counts(members, have, "gold_cited", base) for base in RUNS}
+    return out
+
+
+def _counts(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
+            signal: str, base: str) -> dict[str, int]:
+    """Rows the candidate gained and lost on one signal against one baseline run."""
+    gained = lost = 0
+    for r in rows:
+        b = _value(have[(r["id"], base)], signal, candidate=False)
+        c = _value(have[(r["id"], CANDIDATE)], signal, candidate=True)
+        if b is not None and c is not None:
+            gained += c > b
+            lost += c < b
+    return {"gained": gained, "lost": lost}
+
+
+def arm_numbers(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
+                arm: ArmPlan) -> dict[str, Any]:
+    """The numbers an arm's comparison closes with, the verdict among them: numbers, closed
+    words and the arm's own keys, never text, never a rate presented as a result."""
+    from mainframe_rag.eval.gold_candidates import TARGET_CLASSES
+    from mainframe_rag.eval.retrieval import OVERLAP_BANDS, overlap_band
+
+    primary = {base: paired(rows, have, "gold_cited", base) for base in RUNS}
+    guards = {guard: {base: paired(rows, have, guard, base) for base in RUNS} for guard in GUARDS}
+    worse = sorted(g for g, per in guards.items() if any(c["worse"] for c in per.values()))
+    shown, seen = arm_shown(rows, have, arm)
+    better = all(p["better"] for p in primary.values())
+    recommend = better and not worse and shown is not False
+    packed_means = {run: _run_stat(rows, have, run, "packed", "mean") for run in ARM_RUNS}
+    base_packed = [v for run, v in packed_means.items() if run != CANDIDATE and v is not None]
+    cand_packed = packed_means[CANDIDATE]
+    cost = {}
+    for run in ARM_RUNS:
+        answered = [have[(r["id"], run)] for r in rows if have[(r["id"], run)].get("error") is None]
+        cost[run] = {field: _percentiles([u[field] for u in answered if u.get(field) is not None])
+                     for field in ("prompt_tokens", "completion_tokens", "seconds")}
+    return {
+        "arm": arm.label, "runs": len(ARM_RUNS),
+        "primary": primary, "guards": guards, "guards_worse": worse,
+        "shown": shown, "shows": seen, "recommendation": "candidate" if recommend else "none",
+        "packs_more": bool(cand_packed is not None and base_packed and cand_packed > max(base_packed)),
+        "gold_packed": {base: _counts(rows, have, "gold_packed", base) for base in RUNS},
+        "cost": cost,
+        "calls_per_answer": {"base": arm.base_unit_calls, CANDIDATE: arm.unit_calls},
+        "by_band": _split(rows, have, lambda r: str(overlap_band(r.get("lexical_overlap"))), OVERLAP_BANDS),
+        "by_class": _split(rows, have, lambda r: _word(r.get("query_class"), TARGET_CLASSES),
+                           (*TARGET_CLASSES, "other")),
+    }
+
+
 # ---- page and receipt ------------------------------------------------------------------------
 
 def receipt(root: Path) -> str:
@@ -1197,6 +1535,8 @@ def receipt(root: Path) -> str:
         "reason": last.get("reason"), "comparison": last.get("comparison"),
         "units": last.get("units"), "calls": last.get("calls"), "kept": last.get("kept"),
         "errors": last.get("errors") or {}, "rate": last.get("rate"), "nights": len(nights),
+        "recommendations": sum(1 for r in records if r.get("kind") == "comparison"
+                               and r.get("recommendation") == "candidate"),
         **{f"{state}_nights": sum(1 for n in nights if n.get("state") == state)
            for state in STATES},
         "torn": torn,
@@ -1222,8 +1562,15 @@ def page(root: Path, last: int = 14) -> str:
     for state in STATES:
         lines.append(f"nights {state}: {sum(1 for x in records if x.get('kind') == 'night' and x.get('state') == state)}")
     lines.append("")
+    opened = {x.get("comparison"): x for x in records
+              if x.get("kind") == "comparison" and x.get("state") == "open"}
     for c in [x for x in records if x.get("kind") == "comparison" and x.get("state") != "open"]:
         head = f"comparison {c.get('comparison')}: {c.get('state')} ({c.get('reason')})"
+        if c.get("arm") is not None:
+            head += f"  arm {c.get('arm')}"
+        if c.get("primary") is not None:
+            lines.append(head + _arm_block(c, opened.get(c.get("comparison")) or {}))
+            continue
         if c.get("reason") == "complete":
             differ = c.get("differ") or {}
             head += (
@@ -1256,6 +1603,85 @@ def page(root: Path, last: int = 14) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _pair_line(p: dict[str, Any]) -> str:
+    ci = p.get("ci95")
+    shown_ci = "-" if ci is None else f"[{ci[0]}, {ci[1]}]"
+    sign = p.get("sign_p")
+    shown_p = "<0.0001" if sign == 0 else sign     # stored to 4 places; an exact sign test is never 0
+    return f"+{p.get('gained')} -{p.get('lost')} ci95 {shown_ci} sign p {shown_p} (rows paired {p.get('n')})"
+
+
+def _p50(cost: dict[str, Any], run: str, field: str) -> float | None:
+    value = ((cost.get(run) or {}).get(field) or {}).get("p50")
+    return value if isinstance(value, int | float) else None
+
+
+def _arm_block(c: dict[str, Any], opened: dict[str, Any]) -> str:
+    """A decided comparison of an arm: the evidence, the guards, the cost and the limits, and
+    either the line to put in the operator file or "no difference shown at this size". Numbers
+    and closed words only; the arm is registry keys and closed values."""
+    primary, guards, cost = c.get("primary") or {}, c.get("guards") or {}, c.get("cost") or {}
+    differ = c.get("differ") or {}
+    out = [(f"  rows {c.get('rows')}  gold {GOLD_LABEL}"
+            f"  questions kept {c.get('kept')} of {c.get('sampled')} sampled")]
+    for base in RUNS:
+        out.append(f"    gold passage cited, candidate against {base}: {_pair_line(primary.get(base) or {})}")
+    out.append(f"    rows that differ between base-1 and base-2 (gold passage cited): "
+               f"{differ.get('gold_cited')}")
+    for guard in GUARDS:
+        per = guards.get(guard) or {}
+        flag = " WORSE" if any((per.get(b) or {}).get("worse") for b in RUNS) else ""
+        out.append(f"    guard {guard}{flag}: " + "; ".join(
+            f"against {b} {_pair_line(per.get(b) or {})}" for b in RUNS))
+    shown = c.get("shown")
+    seen = " ".join(f"{kind} {_pairs(stat)}" for kind, stat in (c.get("shows") or {}).items())
+    out.append("    arm shown in the rows: " + {True: "yes", False: "no", None: "no row field shows it "
+                                                 "(read back from the process only)"}[shown]
+               + (f" ({seen})" if seen else ""))
+    for name in ("prompt_tokens", "completion_tokens", "seconds"):
+        out.append(f"    {name.replace('_', ' ')} p50/p95: " + "; ".join(
+            f"{run} {_pairs((cost.get(run) or {}).get(name))}" for run in ARM_RUNS))
+    calls = c.get("calls_per_answer") or {}
+    out.append(f"    model calls per answer (charged upper bound): baseline {calls.get('base')} "
+               f"candidate {calls.get(CANDIDATE)}")
+    for name, split in (("overlap band", c.get("by_band")), ("query class", c.get("by_class"))):
+        out.append(f"    by {name}, gold passage cited: " + "; ".join(
+            f"{group} " + " ".join(f"{b} +{(per.get(b) or {}).get('gained')} -{(per.get(b) or {}).get('lost')}"
+                                    for b in RUNS)
+            for group, per in (split or {}).items()))
+    out.append(f"    identity: release {opened.get('release')} build {opened.get('build')} "
+               f"model {opened.get('model')} settings {opened.get('settings')} "
+               f"comparison {opened.get('identity')}")
+    if c.get("reason") == "arm_not_shown":
+        out.append("    VOID: the rows do not show the arm; nothing is compared")
+    elif c.get("recommendation") == "candidate":
+        line = (f"    RECOMMENDATION (candidate): put {str(c.get('arm')).replace(',', ' and ')} in the operator file;"
+                " ranking evidence only; apply by hand")
+        if c.get("packs_more"):
+            packed = c.get("gold_packed") or {}
+            deltas = []
+            for name in ("prompt_tokens", "seconds"):
+                cand = _p50(cost, CANDIDATE, name)
+                bases = [v for v in (_p50(cost, b, name) for b in RUNS) if v is not None]
+                if cand is not None and bases:
+                    deltas.append(f"{name.replace('_', ' ')} p50 {cand - max(bases):+g}")
+            line += ("; it packs more: gold passage packed " + " ".join(
+                f"{b} +{(packed.get(b) or {}).get('gained')} -{(packed.get(b) or {}).get('lost')}"
+                for b in RUNS) + "; " + ", ".join(deltas))
+        out.append(line)
+    else:
+        worse = c.get("guards_worse") or []
+        if worse and all((primary.get(b) or {}).get("better") for b in RUNS):
+            out.append(f"    no recommendation: a guard is worse ({', '.join(worse)})")
+        resolution = c.get("resolution")
+        points = "-" if not isinstance(resolution, int | float) else f"{100 * resolution:.1f}"
+        out.append(f"    no difference shown at this size: {c.get('rows')} rows with "
+                   f"{differ.get('gold_cited')} differing between the baseline runs find a "
+                   f"difference of about {points} points or more (a cheaper arm is not "
+                   "recommended on this)")
+    return out[0] + "\n" + "\n".join(out[1:])
+
+
 def _pairs(value: Any) -> str:
     if not isinstance(value, dict) or not value:
         return "-"
@@ -1285,6 +1711,14 @@ def child_env(base: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def arm_env(env: dict[str, str], arm: site_arms.Arm) -> dict[str, str]:
+    """A candidate process's environment: the (switched) serving one with each of the arm's
+    keys set to the arm's value, replacing a value the site set, never a second entry."""
+    out = dict(env)
+    out.update(arm)
+    return out
+
+
 def expected_settings(env: dict[str, str]) -> tuple[str, ...]:
     """The start-up list the agent process must report: the serving list with the switches.
     Raises pydantic's ValidationError when that environment does not load."""
@@ -1303,16 +1737,24 @@ def _counts_through_completions(settings: Any) -> bool:
             and bool(getattr(settings, "llm_model_reasoning", "")))
 
 
-def call_bounds(settings: Any) -> tuple[int, int]:
+def call_bounds(settings: Any, research: bool = False) -> tuple[int, int]:
     """(model calls one answer can make, model calls one sampled passage can make), at most:
     selection when enabled (one more request with LLM_STREAM), one prompt count when it can go
     through a completion, the streamed answer and its one permitted recovery request; two
     generator calls per passage (each one more with LLM_STREAM). A prompt that must be trimmed
     adds one count per trim round (agent/answer.py), not counted here: the ceiling is exact in
-    model requests when prompts fit."""
+    model requests when prompts fit.
+
+    research: the answer is a research turn (a research arm's run whose process has the mode
+    on): selection does not run, and each planning round (RESEARCH_MAX_ROUNDS of them, at
+    most) makes one prompt count when the agent counts through a completion and one planning
+    call (one more request with LLM_STREAM); follow-up searches are not model calls."""
     stream = 2 if settings.llm_stream else 1
     count = 1 if _counts_through_completions(settings) else 0
-    unit = 2 + count + (stream if settings.answer_select_enabled else 0)
+    if research:
+        unit = 2 + count + int(settings.research_max_rounds) * (count + stream)
+    else:
+        unit = 2 + count + (stream if settings.answer_select_enabled else 0)
     return unit, 2 * stream
 
 
@@ -1490,10 +1932,13 @@ class SiteGenerator:
             stopped=model.stopped)
 
 
-def answer_fields(row: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+def answer_fields(row: dict[str, Any], entry: dict[str, Any],
+                  final: dict[str, Any] | None = None) -> dict[str, Any]:
     """The named fields of one judged eval row the night keeps. The join: an excerpt packed
     into the prompt is final hits[index - 1] (same doc id); it is gold when that hit's chunk is
-    one of the row's gold chunks, and cited when the answer cited the excerpt."""
+    one of the row's gold chunks, and cited when the answer cited the excerpt. `final`: the
+    stream's terminal object as read (_FinalTap), for the counts that show an arm: neighbour
+    hits, hits with a rerank score, research searches. Counts only are kept."""
     from mainframe_rag.agent.answer import is_abstention
     from mainframe_rag.eval.answers import export_failure_label
 
@@ -1524,7 +1969,17 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
         if not cited and unknown:
             cited = None
     answer = row.get("answer")
+    raw_hits = final.get("hits") if isinstance(final, dict) else None
+    raw_hits = raw_hits if isinstance(raw_hits, list) else None
+    research = final.get("research_searches") if isinstance(final, dict) else None
     return {
+        "packed": len(meta) if isinstance(meta, list) else None,
+        "docs": len({item.get("doc_id") for item in meta}) if isinstance(meta, list) else None,
+        "neighbours": None if raw_hits is None else sum(
+            1 for h in raw_hits if isinstance(h, dict) and isinstance(h.get("neighbour_of"), str)),
+        "reranked": None if raw_hits is None else sum(
+            1 for h in raw_hits if isinstance(h, dict) and isinstance(h.get("rerank_score"), int | float)),
+        "research": (research if type(research) is int else 0) if isinstance(final, dict) else None,
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(answer)),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
@@ -1585,16 +2040,60 @@ class _WindowCut:
         self._done.set()
 
 
+class _FinalTap:
+    """The night's client as run_query sees it, unchanged, except that the last JSON object of
+    a stream that carries hits is kept in memory for the counts answer_fields reads (never
+    written: it holds excerpt text)."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+        self.final: dict[str, Any] | None = None
+
+    def stream(self, *args: Any, **kwargs: Any) -> Any:
+        tap = self
+
+        @contextlib.contextmanager
+        def tapped() -> Iterator[Any]:
+            with tap._client.stream(*args, **kwargs) as response:
+                yield _TapResponse(response, tap)
+
+        return tapped()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
+class _TapResponse:
+    def __init__(self, response: Any, tap: _FinalTap) -> None:
+        self._response = response
+        self._tap = tap
+
+    def iter_lines(self) -> Iterator[str]:
+        for line in self._response.iter_lines():
+            if line.startswith("data:") and '"hits"' in line:
+                with contextlib.suppress(ValueError):
+                    value = json.loads(line[5:])
+                    if isinstance(value, dict):
+                        self._tap.final = value
+            yield line
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._response, name)
+
+
 class SiteAgent:
-    """One agent process on 127.0.0.1; its output goes to a file under /tmp, never the pod log."""
+    """One agent process on 127.0.0.1; its output goes to a file under /tmp, never the pod log.
+    route: "answer" asks streamed /v1/answer; "chat" streamed single-turn /v1/chat, and
+    "research" the same with research mode asked for (a research arm's runs)."""
 
     def __init__(self, proc: subprocess.Popen[bytes], port: int, settings: tuple[str, ...],
-                 log_path: Path, cut: _WindowCut | None = None) -> None:
+                 log_path: Path, cut: _WindowCut | None = None, route: str = "answer") -> None:
         import httpx2
 
         self._proc = proc
         self._log_path = log_path
         self._cut = cut
+        self._route = route
         self.settings = settings
         self._client = httpx2.Client(base_url=f"http://127.0.0.1:{port}",
                                      timeout=AGENT_REQUEST_TIMEOUT_S)
@@ -1603,9 +2102,17 @@ class SiteAgent:
         from mainframe_rag.eval.answers import run_query
 
         started = time.monotonic()
-        judged = run_query(self._client, row, temperature=0.0, stream=True)
+        tap = _FinalTap(self._client)
+        if self._route == "answer":
+            judged = run_query(tap, row, temperature=0.0, stream=True)
+        else:
+            body: dict[str, Any] = {"messages": [{"role": "user", "content": row["query"]}],
+                                    "stream": True}
+            if self._route == "research":
+                body["research_mode"] = True
+            judged = run_query(tap, row, temperature=0.0, endpoint="chat", chat_body=body)
         returned = time.monotonic()
-        fields = answer_fields(judged, row)
+        fields = answer_fields(judged, row, tap.final)
         fired = self._cut.fired_at if self._cut is not None else None
         if fields.get("error") is not None and fired is not None and fired <= returned:
             return {"cut": True}
@@ -1656,7 +2163,7 @@ class SiteAgents:
     def stop_at(self, end: float, now: Callable[[], float]) -> None:
         self._end, self._now = end, now
 
-    def start(self, run: str) -> SiteAgent | None:
+    def start(self, run: str, arm: site_arms.Arm = (), route: str = "answer") -> SiteAgent | None:
         import httpx2
 
         with socket.socket() as probe:
@@ -1665,7 +2172,7 @@ class SiteAgents:
         fd, name = tempfile.mkstemp(prefix=f"site-eval-agent-{run}-", suffix=".log", dir=self._tmp)
         log_path = Path(name)
         with os.fdopen(fd, "wb") as out:
-            proc = subprocess.Popen([*self._argv, "--port", str(port)], env=self._env,
+            proc = subprocess.Popen([*self._argv, "--port", str(port)], env=arm_env(self._env, arm),
                                     stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                     start_new_session=True)
         cut = _WindowCut(proc, self._end, self._now)      # armed at spawn: start-up included
@@ -1677,7 +2184,7 @@ class SiteAgents:
             if settings is not None:
                 try:
                     if httpx2.get(f"http://127.0.0.1:{port}/livez", timeout=2.0).status_code == 200:
-                        return SiteAgent(proc, port, settings, log_path, cut)
+                        return SiteAgent(proc, port, settings, log_path, cut, route)
                 except httpx2.HTTPError:
                     pass
             time.sleep(0.5)
@@ -1716,6 +2223,71 @@ def _bounded(env: dict[str, str], name: str, low: float, high: float, default: f
     if not math.isfinite(value) or not low <= value <= high:
         raise PlanError
     return value
+
+
+def _direction(kind: str, serving: Any, value: str) -> int | None:
+    """Which way an arm's value moves its kind's row number from the serving value: +1, -1, or
+    0 for either way (a research tunable); None when it does not move it (equal)."""
+    if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED) or (
+            kind == site_arms.RESEARCH and value in ("true", "false")):
+        return 1 if value == "true" else -1
+    if kind == site_arms.RESEARCH:
+        return 0
+    if kind == site_arms.EFFORT:
+        order = site_arms.EFFORT_ORDER
+        step = order.index(value) - (order.index(serving) if serving in order else order.index(value))
+    else:
+        step = int(value) - int(serving)
+        step = -step if kind == site_arms.SPREAD else step   # fewer per manual, more manuals
+    return None if step == 0 else (1 if step > 0 else -1)
+
+
+def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan:
+    """One arm as this pod can run it: the candidate's Settings under the serving environment
+    plus the arm (its expected start-up list; None when that does not load), its calls per
+    answer and per start, the route, and the kinds that show it with their direction."""
+    from pydantic import ValidationError
+
+    from mainframe_rag.config import Settings
+
+    research = site_arms.research_arm(keys)
+    try:
+        with _environ(arm_env(child_env(env), keys)):
+            candidate = Settings()
+        expected: tuple[str, ...] | None = tuple(candidate.away_from_default())
+    except ValidationError:
+        candidate, expected = settings, None
+    flags = (research and bool(settings.research_mode_enabled),
+             research and bool(candidate.research_mode_enabled))
+    if research and not flags[1] and site_arms.RESEARCH_SWITCH not in dict(keys):
+        expected = None        # a research tunable with research mode off changes no answer
+    kinds: dict[str, int] = {}
+    switch = dict(keys).get(site_arms.RESEARCH_SWITCH)
+    for key, value in keys:
+        kind = site_arms.ARM_KEYS[key]
+        if kind == site_arms.UNSEEN or (
+                kind == site_arms.RESEARCH and switch is not None and key != site_arms.RESEARCH_SWITCH):
+            continue                                   # the research switch decides its kind
+        direction = _direction(kind, getattr(settings, key.lower(), None), value)
+        if direction is not None:
+            # Two keys of one kind that move it opposite ways: either way counts.
+            kinds[kind] = direction if kinds.get(kind, direction) == direction else 0
+    return ArmPlan(keys=keys, expected=expected,
+                   unit_calls=call_bounds(candidate, research=flags[1])[0],
+                   base_unit_calls=call_bounds(settings, research=flags[0])[0],
+                   start_calls=start_calls(candidate),
+                   route="chat" if research else "answer", research=flags,
+                   kinds=tuple(sorted(kinds.items())))
+
+
+def arm_plans(env: dict[str, str], settings: Any) -> tuple[ArmPlan, ...]:
+    """The arms of SITE_EVAL_ARMS (unset: the release list, site_arms.DEFAULT_ARMS; none: no
+    arm) as this pod can run them. A value validate would refuse raises PlanError."""
+    try:
+        arms = site_arms.parse_arms(env.get("SITE_EVAL_ARMS", "").strip() or site_arms.DEFAULT_ARMS)
+    except site_arms.ArmError:
+        raise PlanError from None
+    return tuple(arm_plan(env, settings, keys) for keys in arms)
 
 
 def plan_from_env(env: dict[str, str], settings: Any) -> Plan:
@@ -1783,7 +2355,7 @@ def _main(root: Path, termination_log: Path, env: dict[str, str] | None = None) 
             expected = expected_settings(env)
             with _environ(child_env(env)):
                 settings = Settings()
-            plan = plan_from_env(env, settings)
+            plan = dataclasses.replace(plan_from_env(env, settings), arms=arm_plans(env, settings))
         except (ValidationError, PlanError):
             # The configuration does not load: a terminal record and a receipt, never the
             # validation text (it can quote a value).

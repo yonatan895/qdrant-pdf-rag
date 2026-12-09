@@ -4402,10 +4402,12 @@ each a site key in the table: one call at a time, a 2-second pause, 600 model ca
 a 4-hour window from 01:30, stop after three failed calls in a row. Each limit holds at
 whatever value its key is set to. Everything else in this section (the bounds, the row
 count, the ceiling's floor of 102, the pod, the commands, the records, the gate's rules
-below) is as built and awaits his decision. Eight operator keys on the classic registry
+below) is as built and awaits his decision; the evidence a recommendation needs and the
+release list of arms are built with the design study's values and are proposed, pending
+the maintainer ([eval](eval.md#scheduled-evaluation-at-a-site)). Nine operator keys on the classic registry
 path (`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses
 a value outside its range with a fixed message that does not show the value. Chart values:
-`siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows,concurrency,stopAfterFailures}`.
+`siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows,concurrency,stopAfterFailures,arms}`.
 
 | Key | Type, range | Default | Meaning |
 |---|---|---|---|
@@ -4417,6 +4419,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY=value` | unset: the release list (proposed, pending the maintainer) | arms compared with the serving configuration, one per comparison, in order: `;` between arms, `,` between the pairs of one arm, `none` for no arm. Quote the whole value in `airgap.env` (`SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'`): sh ends an assignment at `;`, and a line with `;` outside quotes is refused before anything runs. Validate refuses, naming the arm by position and never the value: the grammar, a key that is not an operator key or not on the allow-list (`src/mainframe_rag/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode limit while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
@@ -4464,7 +4467,17 @@ request to the night's own agent process, charged at the calls it can make when 
 fits (the selection call when selection is on, one prompt count when the agent can count
 through a completion, the streamed answer and its one permitted recovery request: 4, or 5
 with `LLM_STREAM`); the pause follows each generator call and each answer, not each
-request inside an answer. The agent counts through a completion under
+request inside an answer. Each run of an arm's comparison is charged at what its own
+process can send, and each process start at its own count: with s = 2 under `LLM_STREAM`
+(else 1) and c = 1 when the agent can count through a completion (else 0), an answer is
+2 + c, plus s when selection is on (an arm that turns selection off is charged 2 + c); a
+research turn (a research-mode arm's run whose process has the mode on, asked over
+`/v1/chat`) runs no selection and is 2 + c + `RESEARCH_MAX_ROUNDS` × (c + s), one prompt
+count and one planning call per round. An arm of depth, chunks per manual, expansion,
+effort or thinking reserve sends the same requests as the serving configuration (a deeper
+pack makes trim rounds likelier, which stay uncounted, below). With `LLM_STREAM`,
+selection and counts through completions on: 5 per answer, 3 with selection off, 9 with
+research mode at 2 rounds, 6 at 1. The agent counts through a completion under
 `LLM_TOKEN_COUNT_SOURCE=completion_usage`, and under `auto` once `/tokenize` is found not
 served; the night cannot know which beforehand, so under `auto` it charges the count even
 where the gateway serves `/tokenize`. Under `auto` each agent process start is charged one

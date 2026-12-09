@@ -331,3 +331,20 @@ def test_bad_arguments_refuse_before_any_client_call(tree, args):
     assert result.returncode == 2
     assert result.stderr.startswith("FAIL: ")
     assert _calls(tree) == []
+
+
+
+def test_an_unquoted_arm_list_in_airgap_env_refuses_before_any_client_call(tree):
+    """sh ends an assignment at ';': unquoted, the second arm would run as a setting of a
+    serving key. The file is refused with a fixed text, no client call, nothing echoed; the
+    same list quoted loads, and rehearse still makes exactly one create of a Job."""
+    _state(tree, cronjob=[_cronjob()], jobs=[])
+    (tree / "airgap.env").write_text("SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=" + CANARY + "\n")
+    result = _run(tree, "rehearse")
+    assert result.returncode != 0 and "SITE_EVAL_ARMS in airgap.env holds ';' outside quotes" in result.stderr
+    assert _calls(tree) == []
+    _no_free_text(result)
+    (tree / "airgap.env").write_text("SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'\n")
+    result = _run(tree, "rehearse")
+    assert result.returncode == 0, result.stderr
+    assert [call[2:4] for call in _calls(tree) if call[2] not in ("get", "logs")] == [["create", "job"]]

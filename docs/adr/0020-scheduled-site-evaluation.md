@@ -41,7 +41,7 @@
      No status file, no lock file, and the night deletes nothing. A unit already on file is
      never asked again, a finished night run again changes nothing, and a night killed at
      any write is finished by the next run of the same Job.
-  4. **Its own agent process** *(as built for the serving configuration)*. The pod starts an
+  4. **Its own agent process** *(as built)*. The pod starts an
      agent process on its loopback interface with the serving environment and asks it.
      It never sends a request to the serving agent and no request field is added for it.
      Feedback, metrics, trace export, z/OS reads and tool research are off in
@@ -51,14 +51,24 @@
      Research mode stays as served (it adds model calls only to a request that asks for
      it). The process's own start-up list must equal the expected list; a configuration
      that does not load ends the night `failed` / `config_mismatch` with its record.
-     *Not built:* a process per arm with that arm's operator keys.
+     An arm's candidate run is a process started with the serving environment plus exactly
+     the arm's operator keys (the arm replaces a site value of the same key); its start-up
+     list must be the serving list with exactly those keys changed, or the comparison
+     closes void (`config_mismatch`). The keys an arm may set are one allow-list
+     (`src/mainframe_rag/eval/site_arms.py`), one entry per key, shared by the night and
+     validate; no integration (tool research, z/OS reads, feedback) is on it, so neither
+     the pod's environment allow-list nor any NetworkPolicy changes for an arm. A
+     research-mode arm asks over `/v1/chat` with research mode in the request, the only
+     route that runs it. Each run is charged at what its own process can send.
   5. **Read-only** *(as built)*. It reads the published corpus and calls the model
      endpoints. It writes only to its own claim. It changes no key, collection, alias or
      deployment.
-  6. **It recommends; a person applies** *(not built)*. Decided by the maintainer,
+  6. **It recommends; a person applies** *(as built)*. Decided by the maintainer,
      2026-12-08: a result is only a candidate recommendation for a site key he applies by
-     hand. Proposed: a recommendation would name operator keys and values and the evidence
-     for them, and no code path would apply one.
+     hand. As built: a recommendation is a line on the page naming the operator keys and
+     values and the evidence beside them, labelled ranking evidence only; no code path
+     applies one, and the night writes no operator file, ConfigMap, Secret or values file
+     and calls no cluster API.
   7. **Gold** *(as built)*. Questions are generated in the gap by the reasoning model from
      stored passages, through the functions of
      [docs/eval.md](../eval.md#71-generated-gold-candidates) section 7.1, in small parts
@@ -85,11 +95,18 @@
      configuration against itself (runs `base-1` and `base-2`), which measures how many
      answers differ between two identical runs and the smallest difference a comparison of
      that size could find. A comparison's sample order is seeded by its number, which
-     counts comparisons only. *Not built:* arms, a candidate run between two baseline runs,
-     and the evidence threshold a recommendation needs (proposed: the paired interval of
-     `eval.statistics` clear of zero against both baseline runs, an exact one-sided sign
-     test at or below 0.05, at least 10 rows that differ, no guard worse against either
-     run).
+     counts comparisons only. With arms (`SITE_EVAL_ARMS`) each comparison is one arm,
+     run `base-1`, `candidate`, `base-2` on the same rows; an arm the rows do not show
+     closes void (`arm_not_shown`), one the site cannot run is skipped
+     (`arm_not_applicable`), and an arm is not run twice under one identity.
+     *Proposed, pending the maintainer* (built with the design study's values, each in one
+     place): the evidence a recommendation needs (`VERDICT_*` and `GUARDS` in
+     `eval/site_night.py`: the paired interval of `eval.statistics` clear of zero against
+     both baseline runs, an exact one-sided sign test at or below 0.05, at least 10 rows
+     that differ, no guard worse against either run, the arm shown in the rows), and the
+     release list run while the key is unset (`DEFAULT_ARMS` in `eval/site_arms.py`:
+     depth 32; expansion off at depth 32; selection off; three chunks per manual; both
+     efforts low; both efforts xhigh).
   10. **Confirmed needs a named reviewer** *(not built)*. Decided by the maintainer,
       2026-12-08: he reviews the sealed check set at his next visit. Proposed: a sealed
       check set of 20 to 30 rows, generated once and reviewed through the existing

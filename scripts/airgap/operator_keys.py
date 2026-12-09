@@ -1154,6 +1154,16 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
         min_value=1, max_value=10,
     ),
+    # The release list the night runs while this is unset (site_arms.DEFAULT_ARMS) is proposed
+    # and awaits the maintainer's decision.
+    OperatorKey(
+        "SITE_EVAL_ARMS", _SEC_SITE_EVAL, "str", "",
+        "Arms the night compares with the serving configuration, one per comparison, in order: "
+        "';' between arms, ',' between the KEY=value pairs of one arm (quote the whole value in "
+        "airgap.env). Unset: the release list; none: no arm. Keys from the allow-list in "
+        "src/mainframe_rag/eval/site_arms.py, each value in its key's range and not the serving value.",
+        _EX_CHART, helm_path="siteEval.arms", chart_env=("SITE_EVAL_ARMS",),
+    ),
 
     # --- Optional ingest ---
     OperatorKey(

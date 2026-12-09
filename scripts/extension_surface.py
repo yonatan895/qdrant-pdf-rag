@@ -41,7 +41,9 @@ SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")
 GITLAB_CONFIG = Path("tests/fixtures/extension-surface-gitlab-gateway.json")
 INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Taskfile.yml"),
           Path("taskfiles"), ADR_DIR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, GITLAB_CONFIG,
-          RELEASE_NOTES, SNAPSHOT)
+          RELEASE_NOTES, SNAPSHOT,
+          # validate's allow-list of keys a site evaluation arm may set, shared with the night.
+          Path("src/mainframe_rag/eval/site_arms.py"))
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")
 REFRESH = ".venv/bin/python scripts/extension_surface.py --write"
@@ -78,6 +80,7 @@ MAXIMAL_INPUT = {
     "SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "01:30", "SITE_EVAL_WINDOW_MINUTES": "240",
     "SITE_EVAL_MAX_CALLS": "600", "SITE_EVAL_PAUSE_S": "2", "SITE_EVAL_ROWS": "200",
     "SITE_EVAL_CONCURRENCY": "1", "SITE_EVAL_STOP_AFTER_FAILURES": "3",
+    "SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false",
     "OPENWEBUI_ENABLED": "true", "OPENWEBUI_SECRET": "owui", "OPENWEBUI_HOST": "docs.example.invalid",
     "OPENWEBUI_OIDC_PROVIDER_URL": "https://idp.example.invalid/.well-known/openid-configuration",
     "OPENWEBUI_OIDC_CLIENT_ID": "client", "OPENWEBUI_OIDC_ALLOWED_ROLES": "users",

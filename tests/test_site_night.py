@@ -2395,3 +2395,373 @@ def test_the_command_runs_a_night_prints_its_page_and_writes_its_receipt(
 class SimpleSettings:
     llm_stream = False
     answer_select_enabled = True
+
+
+# ---- arms: one candidate configuration per comparison ------------------------------------
+
+def _with(settings: tuple[str, ...], keys: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
+    """A start-up list with the arm's keys set: the serving list less those names, plus them."""
+    names = {k for k, _ in keys}
+    return tuple(sorted([e for e in settings if e.split("=", 1)[0] not in names]
+                        + [f"{k}={v}" for k, v in keys]))
+
+
+def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
+         expected: Any = "derive") -> sn.ArmPlan:
+    keys = tuple(sorted(pairs))
+    return sn.ArmPlan(keys=keys, kinds=kinds,
+                      expected=_with(World().settings, keys) if expected == "derive" else expected)
+
+
+# The row counts every run of the fakes reports; an arm's effect replaces some of them.
+BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0}
+
+
+class ArmAgent(FakeAgent):
+    def __init__(self, world: World, run: str, settings: tuple[str, ...], effect: dict[str, Any]) -> None:
+        super().__init__(world, run)
+        self.settings, self.effect = settings, effect
+
+    def ask(self, row: dict[str, Any]) -> dict[str, Any]:
+        answer = super().ask(row)
+        if answer.get("error") is not None:
+            return answer
+        answer.update(BASE_COUNTS, **self.effect.get("counts", {}))
+        if self.effect.get("lift"):              # the candidate cites the gold passage on every row
+            answer.update(verdict="pass", gold_cited=True, gold_packed=True, refused=False, state="accepted")
+        return answer
+
+
+class ArmAgents(FakeAgents):
+    """Every run answers as FakeAgent does, with row counts; the candidate process (started
+    with the arm's keys) reports the arm's start-up list, one entry short for an arm in
+    wrong, and answers with the arm's effect."""
+
+    def __init__(self, world: World, plan: sn.Plan, effects: dict[str, dict[str, Any]] | None = None,
+                 wrong: tuple[str, ...] = ()) -> None:
+        super().__init__(world)
+        self.arms = {a.keys: a for a in plan.arms}
+        self.effects, self.wrong = effects or {}, wrong
+        self.with_arm: list[tuple[str, tuple[tuple[str, str], ...], str]] = []
+
+    def start(self, run: str, arm: tuple[tuple[str, str], ...] = (), route: str = "answer") -> Any:
+        self.with_arm.append((run, arm, route))
+        if super().start(run) is None:
+            return None
+        if not arm:
+            return ArmAgent(self.w, run, self.w.settings, {})
+        plan_arm = self.arms[arm]
+        expected = tuple(plan_arm.expected or ())
+        return ArmAgent(self.w, run, expected[:-1] if plan_arm.label in self.wrong else expected,
+                        self.effects.get(plan_arm.label, {}))
+
+
+def arm_run(root: Path, world: World, name: str, plan: sn.Plan, agents: ArmAgents) -> int:
+    world.clock.at_job(name)
+    return sn.Night(root=root, job=name, plan=plan, identity=FakeIdentity(world),
+                    generator=FakeGenerator(world), agents=agents, now=world.clock.now,
+                    sleep=world.clock.sleep, batch=sim_batch(world)).run()
+
+
+def _verdict_rows(n: int, gained: tuple[int, int], lost: tuple[int, int], refused_more: int = 0
+                  ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], dict[str, Any]], sn.ArmPlan]:
+    """n answered rows: against base-1 and base-2 the candidate gains the gold citation on
+    gained[b] rows and loses it on lost[b], and refuses on refused_more rows no baseline did."""
+    arm = make_arm(("ANSWER_HIT_LIMIT", "32"), kinds=((sn.site_arms.PACKED, 1),))
+    rows = [{"id": f"GEN-{i:012x}", "lexical_overlap": 0.5, "query_class": "diagnostic"} for i in range(n)]
+    first_lost = max(gained)
+    have: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def unit(cited: bool, refused: bool = False, packed: int = 16) -> dict[str, Any]:
+        return {"error": None, "gold_cited": cited, "gold_packed": cited, "verdict": "pass",
+                "refused": refused, "finish": "stop", "packed": packed, "prompt_tokens": 9000,
+                "completion_tokens": 600, "seconds": 10.0}
+
+    for i, r in enumerate(rows):
+        lose = first_lost <= i < first_lost + max(lost)
+        for b, base in enumerate(sn.RUNS):
+            gain = i < gained[b]
+            have[(r["id"], base)] = unit(cited=not gain and (not lose or i < first_lost + lost[b]))
+        have[(r["id"], sn.CANDIDATE)] = unit(cited=not lose, refused=i >= n - refused_more, packed=32)
+    return rows, have, arm
+
+
+@pytest.mark.parametrize(("n", "gained", "lost", "refused_more", "decided"), [
+    (200, (4, 4), (0, 0), 0, "none"),           # all one way, the sign test cannot clear
+    (200, (9, 9), (0, 0), 0, "none"),           # the interval and the sign clear, 9 rows differ
+    (200, (10, 10), (0, 0), 0, "candidate"),    # 10 rows differ
+    (200, (19, 19), (4, 4), 0, "candidate"),    # better against both baseline runs
+    (96, (19, 19), (4, 4), 0, "candidate"),
+    (200, (19, 2), (4, 2), 0, "none"),          # better against one baseline run only
+    (200, (19, 19), (4, 4), 30, "none"),        # a guard (not refused) is worse
+], ids=["4-0", "9-0", "10-0", "19-4", "19-4 at 96", "one run", "guard worse"])
+def test_the_verdict_needs_a_difference_against_both_baseline_runs_and_no_worse_guard(
+        n: int, gained: tuple[int, int], lost: tuple[int, int], refused_more: int, decided: str) -> None:
+    rows, have, arm = _verdict_rows(n, gained, lost, refused_more)
+    got = sn.arm_numbers(rows, have, arm)
+    assert got["recommendation"] == decided
+    assert (got["primary"]["base-1"]["gained"], got["primary"]["base-1"]["lost"]) == (gained[0], lost[0])
+    assert ("not_refused" in got["guards_worse"]) == bool(refused_more)
+
+
+
+def test_twenty_arms_with_no_effect_recommend_nothing() -> None:
+    """The false-positive side: every run, the candidate's included, flips the same tenth of
+    rows independently (the noise between two baseline runs); none of twenty arms is
+    recommended, each needing a difference against both baseline runs."""
+    arm = make_arm(("ANSWER_HIT_LIMIT", "32"), kinds=((sn.site_arms.PACKED, 1),))
+    rows = [{"id": f"GEN-{i:012x}", "lexical_overlap": 0.5, "query_class": "diagnostic"} for i in range(96)]
+    for trial in range(20):
+        have = {}
+        for r in rows:
+            base = _u("cite", r["id"]) < 0.6
+            for run in sn.ARM_RUNS:
+                cited = (not base) if _u("flip", trial, run, r["id"]) < 0.1 else base
+                have[(r["id"], run)] = {"error": None, "gold_cited": cited, "verdict": "pass" if cited else "fail",
+                                        "refused": False, "finish": "stop", "packed": 32 if run == sn.CANDIDATE else 16}
+        assert sn.arm_numbers(rows, have, arm)["recommendation"] == "none", trial
+
+
+def test_the_sign_test_is_exact_and_one_sided() -> None:
+    assert sn.sign_p(4, 0) == 1 / 16 and sn.sign_p(0, 0) == 1.0
+    assert sn.sign_p(19, 4) == (8855 + 1771 + 253 + 23 + 1) / 2 ** 23    # P(X >= 19), X ~ B(23, 1/2)
+
+
+ARM_PLAN = dataclasses.replace(PLAN, arms=(
+    make_arm(("ANSWER_HIT_LIMIT", "32"), kinds=((sn.site_arms.PACKED, 1),)),
+    make_arm(("RETRIEVE_MAX_CHUNKS_PER_DOC", "3"), kinds=((sn.site_arms.SPREAD, 1),)),
+))
+
+
+def _verdicts(root: Path) -> list[dict[str, Any]]:
+    return [r for r in sn.read_lines(root / sn.LEDGER)[0] if "recommendation" in r or "primary" in r]
+
+
+def test_each_arm_runs_three_runs_and_only_its_closed_comparison_carries_a_verdict(tmp_path: Path) -> None:
+    """Arm by arm, in order: base-1, the candidate (started with the arm's keys alone), base-2
+    on the same rows. A night stopped inside the candidate run leaves no verdict anywhere; the
+    closing night's comparison carries it, and the page shows the decided arm's recommendation
+    and the undecided arm's size statement. The list exhausted, nights idle and call nothing."""
+    world = World()
+    agents = ArmAgents(world, ARM_PLAN, {"ANSWER_HIT_LIMIT=32": {"lift": True, "counts": {"packed": 32}},
+                                         "RETRIEVE_MAX_CHUNKS_PER_DOC=3": {"counts": {"docs": 9}}})
+    assert arm_run(tmp_path, world, job(0), ARM_PLAN, agents) == 0
+    assert last(tmp_path)["reason"] == "rehearsed"
+    before = world.asks
+    world.ask_fails = lambda n: n > before + 48 + 10             # inside the candidate run
+    arm_run(tmp_path, world, job(1), ARM_PLAN, agents)
+    assert last(tmp_path)["reason"] == "endpoint_pressure"
+    assert _verdicts(tmp_path) == [] and "RECOMMENDATION" not in sn.page(tmp_path)
+    world.ask_fails = None
+    day = 2
+    while len(comparisons(tmp_path)) < 2:
+        assert arm_run(tmp_path, world, job(day), ARM_PLAN, agents) == 0, last(tmp_path)
+        day += 1
+        assert day < 8
+    first, second = comparisons(tmp_path)
+    assert (first["reason"], first["arm"], first["recommendation"]) == ("complete", "ANSWER_HIT_LIMIT=32", "candidate")
+    assert (second["reason"], second["arm"], second["recommendation"]) == (
+        "complete", "RETRIEVE_MAX_CHUNKS_PER_DOC=3", "none")
+    assert {(run, bool(keys)) for run, keys, _ in agents.with_arm} == {
+        ("base-1", False), ("base-2", False), (sn.CANDIDATE, True)}
+    units = [u for p in (tmp_path / "nights").glob("*/units.jsonl") for u in sn.read_lines(p)[0]]
+    assert Counter((u["comparison"], u["run"]) for u in units if u["comparison"] == 1) == {
+        (1, run): 48 for run in sn.ARM_RUNS}                    # stopped and resumed: no row twice
+    text = sn.page(tmp_path)
+    assert "RECOMMENDATION (candidate): put ANSWER_HIT_LIMIT=32 in the operator file" in text
+    assert "no difference shown at this size" in text
+    assert "pass rate" not in text.lower() and "confirmed" not in text.lower()
+    assert json.loads(sn.receipt(tmp_path))["recommendations"] == 1
+    for path in text_files(tmp_path):
+        assert CANARY not in path.read_text(), path
+    calls = world.real_calls
+    assert arm_run(tmp_path, world, job(day), ARM_PLAN, agents) == 0
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("idle", "idle_no_arm")
+    assert world.real_calls == calls
+
+
+def test_an_arm_the_rows_do_not_show_closes_void_whatever_its_numbers(tmp_path: Path) -> None:
+    """The candidate cites better on every row, but it packs what the baselines pack: the arm
+    did not reach the answers, so the comparison is void and recommends nothing."""
+    plan = dataclasses.replace(PLAN, arms=ARM_PLAN.arms[:1])
+    world = World()
+    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT=32": {"lift": True}})
+    assert arm_run(tmp_path, world, job(0), plan, agents) == 0
+    assert arm_run(tmp_path, world, job(1), plan, agents) == 0
+    [closed] = comparisons(tmp_path)
+    assert (closed["state"], closed["reason"], closed["recommendation"]) == ("void", "arm_not_shown", "none")
+    assert "VOID: the rows do not show the arm" in sn.page(tmp_path)
+    assert arm_run(tmp_path, world, job(2), plan, agents) == 0 and last(tmp_path)["reason"] == "idle_no_arm"
+
+
+def test_an_arm_the_site_cannot_run_is_skipped_and_a_wrong_read_back_voids_only_its_comparison(
+        tmp_path: Path) -> None:
+    """An arm equal to the serving value, and one the configuration refuses, close as not
+    applicable without a question or a process; a candidate whose start-up list is not the
+    baseline's plus exactly the arm closes void (config_mismatch) and fails its night; the next
+    night runs the next arm."""
+    plan = dataclasses.replace(PLAN, arms=(
+        make_arm(("ANSWER_HIT_LIMIT", "16")),                          # the serving value
+        make_arm(("ANSWER_SELECT_ENABLED", "false"), expected=None),  # does not load
+        make_arm(("ANSWER_HIT_LIMIT", "32"), kinds=((sn.site_arms.PACKED, 1),)),
+        make_arm(("RETRIEVE_MAX_CHUNKS_PER_DOC", "3"), kinds=((sn.site_arms.SPREAD, 1),)),
+    ))
+    world = World()
+    agents = ArmAgents(world, plan, {"RETRIEVE_MAX_CHUNKS_PER_DOC=3": {"counts": {"docs": 9}}},
+                       wrong=("ANSWER_HIT_LIMIT=32",))
+    assert arm_run(tmp_path, world, job(0), plan, agents) == 0
+    assert arm_run(tmp_path, world, job(1), plan, agents) == 3
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("failed", "config_mismatch")
+    assert [(c["reason"], c["arm"]) for c in comparisons(tmp_path)] == [
+        ("arm_not_applicable", "ANSWER_HIT_LIMIT=16"), ("arm_not_applicable", "ANSWER_SELECT_ENABLED=false"),
+        ("config_mismatch", "ANSWER_HIT_LIMIT=32")]
+    assert not (tmp_path / "gold" / "c1-p1.jsonl").exists() and not (tmp_path / "gold" / "c2-p1.jsonl").exists()
+    assert arm_run(tmp_path, world, job(2), plan, agents) == 0
+    assert (comparisons(tmp_path)[-1]["reason"], comparisons(tmp_path)[-1]["arm"]) == (
+        "complete", "RETRIEVE_MAX_CHUNKS_PER_DOC=3")
+
+
+def test_a_build_change_in_the_third_run_voids_the_arms_comparison_and_the_arm_runs_again(
+        tmp_path: Path) -> None:
+    plan = dataclasses.replace(PLAN, arms=ARM_PLAN.arms[:1])
+    world = World()
+    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT=32": {"lift": True, "counts": {"packed": 32}}})
+    assert arm_run(tmp_path, world, job(0), plan, agents) == 0
+    world.build_changes_at = world.asks + 2 * 48 + 1            # the first answer of base-2
+    for day in (1, 2):
+        assert arm_run(tmp_path, world, job(day), plan, agents) == 0
+    void, again = comparisons(tmp_path)
+    assert (void["state"], void["reason"], void["arm"]) == ("void", "corpus_changed", "ANSWER_HIT_LIMIT=32")
+    assert "recommendation" not in void
+    assert (again["reason"], again["arm"], again["recommendation"]) == ("complete", "ANSWER_HIT_LIMIT=32", "candidate")
+
+
+
+class ArmRequestAgents(RequestAgents):
+    """The requests the agent process sends for one answer, from the configuration it was
+    started with (serving, or serving plus the arm): an answer: selection when on (two
+    requests with LLM_STREAM), a prompt count, the answer and its recovery; a research turn:
+    per planning round a prompt count and the planning call (two with LLM_STREAM), then the
+    answer's prompt count, the answer and its recovery; at start, one prompt count."""
+
+    def __init__(self, world: World, model: RequestModel, env: dict[str, str]) -> None:
+        super().__init__(world, model, tokenize=False, call_s=0.5, rounds=1, recovery=True)
+        self.env = env
+        self.per_answer: dict[str, int] = {}
+
+    def start(self, run: str, arm: tuple[tuple[str, str], ...] = (), route: str = "answer") -> Any:
+        from mainframe_rag.config import Settings
+
+        with sn._environ(sn.arm_env(sn.child_env(self.env), arm)):
+            s = Settings()
+        self.request("count", 0.1)
+        launcher, stream = self, 2 if s.llm_stream else 1
+        research = route == "research" and s.research_mode_enabled
+        kinds = ((["count"] + ["plan"] * stream) * s.research_max_rounds if research
+                 else ["select"] * stream if s.answer_select_enabled else [])
+        kinds += ["count", "answer", "recovery"]
+        self.per_answer[run] = len(kinds)
+
+        class Agent:
+            settings = tuple(s.away_from_default())
+
+            def ask(self, row: dict[str, Any]) -> dict[str, Any]:
+                for kind in kinds:
+                    launcher.request(kind, launcher.call_s)
+                return {"verdict": "pass", "gold_packed": True, "gold_cited": True, "refused": False,
+                        "finish": "stop", "state": "accepted", "prompt_tokens": 9000, "packed": 16,
+                        "completion_tokens": 600, "reasoning_tokens": 0, "seconds": 1.0}
+
+            def stop(self) -> None:
+                pass
+
+        return Agent()
+
+
+@pytest.mark.parametrize(("site", "arm", "per_answer"), [
+    ({}, (("ANSWER_HIT_LIMIT", "32"),), (5, 5)),                      # packing: as served
+    ({}, (("ANSWER_SELECT_ENABLED", "false"),), (5, 3)),               # no selection requests
+    ({}, (("RESEARCH_MODE_ENABLED", "true"),), (5, 9)),                # 2 rounds x (count + plan x 2)
+    ({"RESEARCH_MODE_ENABLED": "true"}, (("RESEARCH_MAX_ROUNDS", "1"),), (9, 6)),
+], ids=["packed", "selection off", "research on", "fewer rounds"])
+def test_each_runs_answers_are_charged_what_its_process_can_send(
+        tmp_path: Path, site: dict[str, str], arm: tuple[tuple[str, str], ...],
+        per_answer: tuple[int, int]) -> None:
+    """Counted from the endpoint's side (LLM_STREAM, selection and completion prompt counts on):
+    every answer of every run is charged exactly the requests its process sent for it, the
+    baseline runs at the serving configuration's count and the candidate at the arm's, and
+    each process start its one count."""
+    from mainframe_rag.config import Settings
+
+    env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
+           "LLM_MODEL_REASONING": "m", "LLM_STREAM": "true", "REQUEST_DEADLINE_S": "270",
+           "SITE_EVAL_ARMS": sn.site_arms.label(arm), "SITE_EVAL_ROWS": "48", "SITE_EVAL_PAUSE_S": "1",
+           "SITE_EVAL_MAX_CALLS": "20000", **site}
+    with sn._environ(sn.child_env(env)):
+        serving = Settings()
+    plan = dataclasses.replace(sn.plan_from_env(env, serving), arms=sn.arm_plans(env, serving))
+    world = World(settings=tuple(serving.away_from_default()))
+    agents = ArmRequestAgents(world, RequestModel(), env)
+    assert arm_run(tmp_path, world, job(0), plan, agents) == 0       # the rehearsal: no arm
+    agents.model.log.clear()
+    agents.per_answer.clear()
+    assert arm_run(tmp_path, world, job(1), plan, agents) == 0
+    assert last(tmp_path)["reason"] == "complete"
+    assert (agents.per_answer["base-1"], agents.per_answer[sn.CANDIDATE]) == per_answer
+    assert agents.per_answer["base-2"] == per_answer[0]
+    units = sn.read_lines(tmp_path / "nights" / job(1) / "units.jsonl")[0]
+    assert {u["run"]: u["calls"] for u in units} == {
+        "base-1": per_answer[0], sn.CANDIDATE: per_answer[1], "base-2": per_answer[0]}
+    calls = sn.read_lines(tmp_path / "nights" / job(1) / "calls.jsonl")[0]
+    charged = sum(r["calls"] for r in calls if r.get("kind") == "charge" and r.get("step") != "gold")
+    assert len(agents.model.log) == charged                 # exact: every answer at its bound
+
+
+
+def test_an_arm_reaches_only_its_candidate_process_and_replaces_the_site_value() -> None:
+    """The arm's keys override the pod's own value of the same key in the candidate's
+    environment only; no allow-listed key is one the night removes or switches for its
+    processes (it would never reach them), and each is an operator key with a bounded range."""
+    from scripts.airgap import operator_keys
+
+    pod = {"PATH": "/bin", "ANSWER_HIT_LIMIT": "20", "QDRANT_API_KEY": "k"}
+    child = sn.arm_env(sn.child_env(pod), (("ANSWER_HIT_LIMIT", "32"),))
+    assert child["ANSWER_HIT_LIMIT"] == "32" and pod["ANSWER_HIT_LIMIT"] == "20"
+    assert sn.arm_env(sn.child_env(pod), ()) == sn.child_env(pod)
+    for key in sn.site_arms.ARM_KEYS:
+        assert key not in sn.CHILD_SWITCHES and not key.startswith(tuple(sn.CHILD_FAMILIES)), key
+        entry = operator_keys.OPERATOR_KEYS_BY_NAME[key]
+        assert entry.key_type in ("bool", "enum") or (
+            entry.key_type == "int" and None not in (entry.min_value, entry.max_value)), key
+
+
+def test_a_kill_at_every_write_of_an_arms_night_closes_it_with_the_same_numbers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kill harness over a night that runs an arm's three runs: after any kill, the
+    replacement pod of the same night closes the comparison with the numbers of the night
+    that was never killed, verdict included."""
+    plan = dataclasses.replace(SMALL, arms=ARM_PLAN.arms[:1])
+    effects = {"ANSWER_HIT_LIMIT=32": {"lift": True, "counts": {"packed": 32}}}
+    seed_root = tmp_path / "seed"
+    world = World()
+    assert arm_run(seed_root, world, job(0), plan, ArmAgents(world, plan, effects)) == 0
+    clean = tmp_path / "clean"
+    shutil.copytree(seed_root, clean)
+    counter = _arm_kill(monkeypatch, at=10**9)
+    world = World()
+    assert arm_run(clean, world, job(1), plan, ArmAgents(world, plan, effects)) == 0
+    writes, expected = counter[0], _closing(clean)
+    assert writes > 40 and expected[-1]["arm"] == "ANSWER_HIT_LIMIT=32" and "primary" in expected[-1]
+    monkeypatch.undo()
+    for at in range(1, writes + 1):
+        root = tmp_path / f"k{at}"
+        shutil.copytree(seed_root, root)
+        world = World()
+        _arm_kill(monkeypatch, at)
+        with pytest.raises(Kill):
+            arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects))
+        monkeypatch.undo()
+        world.asks = 0
+        assert arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects)) == 0, at
+        assert _closing(root) == expected, at
+        shutil.rmtree(root)

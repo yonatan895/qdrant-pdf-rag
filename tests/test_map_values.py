@@ -49,7 +49,7 @@ ZOS_KEYS = (
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY")
 SITE_EVAL_KEYS = ("SITE_EVAL_ENABLED", "SITE_EVAL_START", "SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS",
-                  "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS")
+                  "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS", "SITE_EVAL_ARMS")
 MAPPER_KEYS = [
     *OPENWEBUI_KEYS,
     *TEAM_TOOLS_KEYS,
@@ -1433,11 +1433,12 @@ def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper
     assert mapped(mapper_env)["siteEval"] == {"start": "08:09"}
     for key, value in {"SITE_EVAL_ENABLED": "TRUE", "SITE_EVAL_WINDOW_MINUTES": "30", "SITE_EVAL_MAX_CALLS": "102",
                        "SITE_EVAL_PAUSE_S": "0.5", "SITE_EVAL_ROWS": "400", "SITE_EVAL_CONCURRENCY": "2",
-                       "SITE_EVAL_STOP_AFTER_FAILURES": "5"}.items():
+                       "SITE_EVAL_STOP_AFTER_FAILURES": "5", "SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT=032"}.items():
         monkeypatch.setenv(key, value)
     values = mapped(mapper_env)
     assert values["siteEval"] == {"enabled": True, "start": "08:09", "windowMinutes": 30, "maxCalls": 102,
-                                  "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5}
+                                  "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5,
+                                  "arms": "ANSWER_HIT_LIMIT=32"}
     assert {k: v for k, v in values.items() if k != "siteEval"} == default
     monkeypatch.setenv("SITE_EVAL_ENABLED", "no")
     monkeypatch.setenv("SITE_EVAL_PAUSE_S", "60")
