@@ -398,6 +398,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_text_txt_enabled": False,
     "ingest_max_text_bytes": 8388608,  # 8 MiB
     "ingest_max_text_line_chars": 16384,
+    "ingest_hold_before_switch": False,
     "ingest_parse_tmp_dir": "",
     "http_connect_retries": 2,
     "http_max_connections": 200,

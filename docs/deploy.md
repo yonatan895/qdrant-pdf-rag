@@ -1193,7 +1193,9 @@ cannot schedule on one node — proven).
   `ParseScratchError`; previous runs are deleted before re-apply
   (Jobs are immutable); completion waits up to `INGEST_TIMEOUT` (default
   1h) while a background tailer streams pod logs, dumping logs and events
-  on timeout.
+  on timeout. A Job that has failed for good (its retry spent or its
+  deadline passed: the `Failed` condition) ends the wait at once with exit 1,
+  so `airgap:ingest && airgap:deploy` skips the deploy.
   <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
   reads the new Job's `FailedCreate` events, selected by the Job's
   UID because the Job name is reused and older events outlive a deleted Job.

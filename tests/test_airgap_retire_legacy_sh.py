@@ -508,6 +508,107 @@ def test_rollback_without_an_agent_pod_runs_through_a_port_forward(tree, qdrant)
     _assert_no_secret(tree, result)
 
 
+HELD = "mainframe_manuals__genC"
+
+
+def _two_generations(qdrant):
+    """Two generations published under L, each with its publication record, manifest and immutable
+    build aliases (an upgrade across an extraction-rules change: A, then B, live), and a third, C,
+    built and sealed but never switched to (a held build): its record and manifest, no build aliases."""
+    from mainframe_rag.ingest.build import build_aliases
+    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from mainframe_rag.ingest.representation import manifest_point_id
+
+    for gen, rules, build_id, published in (
+            ("mainframe_manuals__genA", "a" * 16, "0a6e5c6e-0000-4000-8000-00000000000a", True),
+            ("mainframe_manuals__genB", "b" * 16, "0a6e5c6e-0000-4000-8000-00000000000b", True),
+            (HELD, "b" * 16, "0a6e5c6e-0000-4000-8000-00000000000c", False)):
+        control = gen + "__completions"
+        qdrant.add_collection(gen, _points(5))
+        qdrant.add_collection(control, [
+            {"id": publication_metadata_point_id(control), "vector": {"dense": [0.0] * 4},
+             "payload": {"record_type": "publication-metadata", "build_schema": 3, "build_id": build_id,
+                         "logical_alias": L, "data_collection": gen}},
+            {"id": manifest_point_id(control), "vector": {"dense": [0.0] * 4},
+             "payload": {"record_type": "representation-manifest", "state": "committed",
+                         "manifest": {"extraction_rules": rules}}}])
+        if published:
+            data, controls = build_aliases(L, build_id)
+            qdrant.aliases[data], qdrant.aliases[controls] = gen, control
+    qdrant.aliases[L] = "mainframe_manuals__genB"
+
+
+def test_going_back_re_points_the_alias_at_a_retained_generation_atomically(tree, qdrant):
+    _two_generations(qdrant)
+    before = {name: dict(c["points"]) for name, c in qdrant.collections.items()}
+    result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", "mainframe_manuals__genA")
+    assert result.returncode == 0, result.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genA"
+    assert ("STATE re-pointed: alias mainframe_manuals -> mainframe_manuals__genA "
+            "(was mainframe_manuals__genB, kept)") in result.stdout
+    assert "airgap:deploy from the workspace of the release that built mainframe_manuals__genA" in result.stdout
+    assert {name: dict(c["points"]) for name, c in qdrant.collections.items()} == before
+    assert qdrant.ops.count("aliases_update") == 1
+    again = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", "mainframe_manuals__genA")
+    assert again.returncode == 0 and "already" in again.stdout
+    assert qdrant.ops.count("aliases_update") == 1
+    _assert_no_secret(tree, result)
+
+
+@pytest.mark.parametrize(("target", "code"), [
+    ("mainframe_manuals__genX", "E_REPOINT_TARGET"),   # absent
+    (K, "E_REPOINT_TARGET"),                            # not published under the alias
+    (L, "E_REPOINT_TARGET"),                            # the alias itself
+])
+def test_going_back_refuses_anything_but_a_generation_of_the_alias(tree, qdrant, target, code):
+    _two_generations(qdrant)
+    qdrant.add_collection(K, _points(3))
+    qdrant.add_collection(KC, [])
+    result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", target)
+    assert result.returncode != 0
+    assert code in result.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genB"
+    assert "aliases_update" not in qdrant.ops
+
+
+def test_going_back_refuses_a_generation_that_was_never_published(tree, qdrant):
+    """A held or interrupted build carries its publication record but was never switched to (no
+    immutable build aliases): the re-point refuses it before any write and names the short step."""
+    _two_generations(qdrant)
+    before = {name: dict(c["points"]) for name, c in qdrant.collections.items()}
+    result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", HELD)
+    assert result.returncode != 0
+    assert (f"E_REPOINT_NOT_PUBLISHED: {HELD} was built but never switched to (a held or interrupted "
+            "build): going back takes a generation that served. Nothing changed. To switch to it, run the "
+            "ingest of the release that built it again without INGEST_HOLD_BEFORE_SWITCH") in result.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genB"
+    assert "aliases_update" not in qdrant.ops
+    assert {name: dict(c["points"]) for name, c in qdrant.collections.items()} == before
+    # The generation that served before still takes the re-point.
+    back = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", "mainframe_manuals__genA")
+    assert back.returncode == 0, back.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genA"
+
+
+def test_going_back_refuses_a_generation_whose_build_aliases_name_another(tree, qdrant):
+    from mainframe_rag.ingest.build import build_aliases
+
+    _two_generations(qdrant)
+    data, _ = build_aliases(L, "0a6e5c6e-0000-4000-8000-00000000000a")
+    qdrant.aliases[data] = "mainframe_manuals__genB"
+    result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", "mainframe_manuals__genA")
+    assert result.returncode != 0 and "E_REPOINT_TARGET" in result.stderr
+    assert qdrant.aliases[L] == "mainframe_manuals__genB" and "aliases_update" not in qdrant.ops
+
+
+def test_going_back_needs_the_rollback_mode_and_a_collection_name(tree, qdrant):
+    for args in (("--stage", "copy", "--confirm", L, "--to", "mainframe_manuals__genA"),
+                 ("--rollback", "--confirm", L, "--to", "bad name")):
+        result = _run(tree, qdrant, *args)
+        assert result.returncode != 0 and "E_RETIRE_ARGS" in result.stderr
+    assert qdrant.ops == []
+
+
 def test_rollback_without_a_kept_copy_refuses(tree, qdrant):
     result = _run(tree, qdrant, "--rollback", "--confirm", L)
     assert result.returncode != 0
@@ -569,6 +670,10 @@ def test_in_pod_ids_match_the_package_derivations():
         assert module.manifest_point_id(name) == manifest_point_id(name)
         assert module.publication_point_id(name) == publication_metadata_point_id(name)
     assert json.dumps(module.BUILD_FIELDS)  # the binding fields stay a fixed tuple
+    from mainframe_rag.ingest.build import build_aliases
+
+    for build_id in ("0a6e5c6e-0000-4000-8000-00000000000a", "7f3c2b9e-1d4a-4c8b-9e0f-123456789abc"):
+        assert module.build_alias_names(L, build_id) == build_aliases(L, build_id)
 
 
 # --- the verified-release guard (ADR-0009 §1) ----------------------------------

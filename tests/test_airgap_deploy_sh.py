@@ -2951,17 +2951,24 @@ def _layout_env(qdrant, *extra):
     return (("FAKE_QDRANT_URL", qdrant.url), ("FAKE_READ_KEY", FakeQdrant.READ_KEY), *extra)
 
 
-def _bound_alias(qdrant, *, bound=True):
+def _bound_alias(qdrant, *, bound=True, rules=None, manifest=True, gen="mainframe_manuals__gen1"):
+    """A published generation as ingest leaves it: the publication record and the representation
+    manifest (built under `rules`, by default this checkout's) in its completions collection."""
     from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from mainframe_rag.ingest.representation import manifest_point_id
+    from mainframe_rag.ingest.rules_version import extraction_rules_version
 
-    gen = "mainframe_manuals__gen1"
     qdrant.add_collection(gen, [{"id": 1, "vector": {"dense": [0.0] * 4}}])
     payload = {"record_type": "publication-metadata", "target_collection": gen + "__completions"}
     if bound:
         payload.update(build_schema=3, build_id="b1", logical_alias="mainframe_manuals", data_collection=gen)
-    qdrant.add_collection(gen + "__completions", [
-        {"id": publication_metadata_point_id(gen + "__completions"), "vector": {"dense": [0.0] * 4},
-         "payload": payload}])
+    points = [{"id": publication_metadata_point_id(gen + "__completions"), "vector": {"dense": [0.0] * 4},
+               "payload": payload}]
+    if manifest:
+        points.append({"id": manifest_point_id(gen + "__completions"), "vector": {"dense": [0.0] * 4},
+                       "payload": {"record_type": "representation-manifest", "state": "committed",
+                                   "manifest": {"extraction_rules": rules or extraction_rules_version()}}})
+    qdrant.add_collection(gen + "__completions", points)
     qdrant.aliases["mainframe_manuals"] = gen
 
 
@@ -2993,6 +3000,64 @@ def test_alias_published_layout_passes_and_deploys(tree, qdrant):
     assert result.returncode == 0, result.stderr
     assert "Stored layout: mainframe_manuals is an alias" in result.stdout
     assert "upgrade" in _helm_log(tree)
+
+
+def test_a_generation_built_under_other_rules_refuses_before_any_mutation(tree, qdrant):
+    """This release's agent would refuse the live generation and the rollout would stall while the
+    earlier pods answer: deploy refuses first, names the pipeline's build-first order, and records
+    the live generation for pipeline.sh."""
+    _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
+    result = _run(tree, *_layout_env(qdrant))
+    assert result.returncode != 0
+    assert "built under other extraction rules than this release's" in result.stdout
+    assert ("E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other "
+            "extraction rules") in result.stderr
+    assert "INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=86400" in result.stderr
+    assert "run-task.sh airgap:pipeline" in result.stderr
+    tmp_path, _ = tree
+    assert (tmp_path / "dist" / "stored-rules-changed").read_text() == "mainframe_manuals__genA\n"
+    _first_mutation_free(tree)
+    assert _mutations(tree) == []
+    # Read-only, with the pod's serving key.
+    assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
+
+
+def test_the_same_rules_pass_and_clear_an_earlier_refusal_record(tree, qdrant):
+    tmp_path, _ = tree
+    (tmp_path / "dist").mkdir(exist_ok=True)
+    (tmp_path / "dist" / "stored-rules-changed").write_text("mainframe_manuals__genA\n")
+    _bound_alias(qdrant)
+    result = _run(tree, *_layout_env(qdrant))
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "dist" / "stored-rules-changed").exists()
+
+
+def test_a_generation_without_a_readable_manifest_refuses(tree, qdrant):
+    _bound_alias(qdrant, manifest=False)
+    result = _run(tree, *_layout_env(qdrant))
+    assert result.returncode != 0
+    assert "E_NO_CONTRACT" in result.stderr
+    assert _mutations(tree) == []
+
+
+def test_the_bastion_rules_version_is_the_packages(tree):
+    """common.sh computes this checkout's rules version with the package's own rule."""
+    from mainframe_rag.ingest.rules_version import extraction_rules_version
+
+    tmp_path, _ = tree
+    probe = tmp_path / "scripts" / "airgap" / "rules-probe.sh"
+    probe.write_text('. "$(dirname -- "$0")/common.sh"\nrelease_rules_version\n')
+    r = subprocess.run(["sh", str(probe)], capture_output=True, text=True, cwd=tmp_path, check=False,
+                       env={"PATH": system_path(tmp_path / "bin")})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == extraction_rules_version()
+
+
+def test_the_launcher_wait_bound_is_the_ingest_jobs_deadline():
+    text = (REPO / "scripts" / "airgap" / "common.sh").read_text()
+    job = (REPO / "charts" / "mainframe-rag" / "templates" / "ingest-job.yaml").read_text()
+    deadline = re.search(r"^INGEST_JOB_DEADLINE_S=(\d+)$", text, re.MULTILINE).group(1)
+    assert re.search(rf"^\s*activeDeadlineSeconds: {deadline}$", job, re.MULTILINE)
 
 
 def test_unbound_alias_refuses_before_any_mutation(tree, qdrant):

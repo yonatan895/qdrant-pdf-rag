@@ -136,6 +136,7 @@ from mainframe_rag.ingest.publish import (
     CatalogRetirementRefused,
     apply_approved_removals,
     catalog_retirement_approvals,
+    clear_forced_record,
     clear_publish_state,
     clone_matches_live_seal,
     commit_retired_inventory,
@@ -145,6 +146,7 @@ from mainframe_rag.ingest.publish import (
     generation_fingerprint,
     plan_approved_removals,
     read_build_binding,
+    read_forced_record,
     read_publish_state,
     resolve_publish_staging,
     verify_all_complete,
@@ -154,6 +156,7 @@ from mainframe_rag.ingest.publish import (
     verify_searchable_coverage,
     verify_staging_distribution,
     verify_staging_placement,
+    write_forced_record,
     write_publication_metadata,
     write_publish_state,
 )
@@ -2483,7 +2486,10 @@ def _run_publish_locked(
         authorize_from_catalog=authorize_from_catalog,
     )
     if res.live == res.staging:
-        return _recertify_live(res, client, progress, settings, prewalked=prewalked, rules_v=rules_v)
+        return _recertify_live(
+            res, client, progress, settings, prewalked=prewalked, rules_v=rules_v,
+            force_reingest=force_reingest,
+        )
     return _build_and_cut_over(
         res,
         client,
@@ -2682,6 +2688,7 @@ def _resolve_publication(
         force_reingest=force_reingest,
         has_retirements=bool(retire_docs),
         state=state,
+        forced_record=read_forced_record(progress, alias),
     )
     return _Resolution(
         labels=labels,
@@ -2790,10 +2797,13 @@ def _recertify_live(
     *,
     prewalked: list[tuple[str, str]],
     rules_v: str,
+    force_reingest: bool = False,
 ) -> int:
     """The resolved generation already serves: re-verify it read-only
     (_certify_live), then finish the bound retirement inventory and clear
-    the sidecar."""
+    the sidecar. A forced run keeps (or, finishing a forced build whose
+    sidecar outlived its switch, writes) the forced re-embed record; an
+    ordinary run ends it."""
     live, state = res.live, res.state
     alias = settings.qdrant_collection
     staging_settings = settings.model_copy(update={"qdrant_collection": res.staging})
@@ -2802,6 +2812,17 @@ def _recertify_live(
     )
     if state and state.get("retire_plan"):
         commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
+    if not force_reingest:
+        if clear_forced_record(progress, alias):
+            log.info(json.dumps({"action": "forced_record_cleared", "alias": alias}))
+    elif state is not None and state.get("staging") == live and state.get("forced", True) is not False:
+        assert live is not None
+        write_forced_record(progress, alias, physical=live, gen_fp=res.gen_fp,
+                            corpus_fp=res.corp_fp, build_id=state.get("build_id"))
+    elif state is None:
+        # INGEST_REINGEST still set after the forced build of these inputs published:
+        # re-certified, nothing embedded (resolve_publish_staging).
+        log.info(json.dumps({"action": "reingest_already_published", "alias": alias, "physical": live}))
     if clear_publish_state(progress, alias):
         log.info(json.dumps({"action": "publish_state_superseded", "alias": alias}))
     log.info(
@@ -3080,11 +3101,25 @@ def _build_and_cut_over(
         control_records=snap.completions.raw_records,
     ):
         raise RuntimeError("new publication lacks its source catalog")
+    if settings.ingest_hold_before_switch:
+        # Two-step publication: the sidecar and any approved removals stay recorded, so the
+        # identical rerun without the hold resumes this sealed build (no parse, no embed),
+        # verifies it again, snapshots the live generation and switches. Nothing that serves
+        # was changed.
+        log.info(json.dumps({"action": "publish_held", "alias": alias, "staging": staging, "live": live}))
+        return 0
     summary = swap_alias_to(client, settings, staging, live, build_id=build_id)
     summary["docs"] = str(len(prewalked))
     summary["staging_mode"] = mode
     if retire_plan:
         commit_retired_inventory(progress, load_inventory(progress), retire_plan)
+    if forced:
+        # Before the sidecar goes: a rerun with INGEST_REINGEST still set finds this build
+        # serving and re-certifies it instead of re-embedding again.
+        write_forced_record(progress, alias, physical=staging, gen_fp=gen_fp, corpus_fp=corp_fp,
+                            build_id=build_id)
+    elif clear_forced_record(progress, alias):
+        log.info(json.dumps({"action": "forced_record_cleared", "alias": alias}))
     clear_publish_state(progress, alias)
     log.info(json.dumps({"action": "publish", **{k: str(v) for k, v in summary.items()}}))
     return 0

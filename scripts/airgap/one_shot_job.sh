@@ -2,8 +2,9 @@
 # ingest.sh and generations.sh; needs common.sh, KC and NAMESPACE).
 #
 # watch_one_shot_job JOB TIMEOUT TASK MODE [UID]: waits for job/JOB, with quota fail-fast and
-#   bounded removal of a refused Job. MODE follow streams pod logs (ingest); collect ends
-#   on Job failure (backoffLimit 0) and prints the log once. UID is the Job the caller
+#   bounded removal of a refused Job. MODE follow streams pod logs (ingest); collect prints
+#   the log once. Both end on the Job's Failed condition (retries spent or deadline
+#   passed), not at TIMEOUT. UID is the Job the caller
 #   created (from its create call); without it the uid is read by name. Returns 0 on
 #   completion, exits non-zero otherwise. Cleanup never touches the cluster Job, except a
 #   refused one, and that only by a delete conditional on its uid.
@@ -199,34 +200,34 @@ watch_one_shot_job() {
     $KC -n "$NAMESPACE" wait --for=condition=complete "job/$_osj_job" --timeout="${_osj_timeout}s" &
     WAIT_PID=$!
     exit_if_cancelled
-    if [ "$_osj_mode" = collect ]; then
-        # A failed Job never becomes complete, so the wait above would run
-        # to the timeout: a routine refusal (backoffLimit 0) ends it here.
-        (
-            stopping=false
-            probe_pid=""
-            trap 'stopping=true; if [ -n "$probe_pid" ]; then kill "$probe_pid" 2>/dev/null || true; fi' TERM INT
-            trap 'trap "" TERM INT; if [ -n "$probe_pid" ]; then reap_owned_child "$probe_pid"; fi' 0
-            $KC -n "$NAMESPACE" wait --for=condition=failed "job/$_osj_job" --timeout="${_osj_timeout}s" >/dev/null 2>&1 &
-            probe_pid=$!
-            [ "$stopping" = false ] || exit 0
-            probe_result=0
-            wait "$probe_pid" || probe_result=$?
-            # A stop leaves probe_pid set and exits: the exit handler ignores
-            # TERM and INT before it kills and reaps the probe. The parent
-            # stops its observers twice (signal handler, then exit handler);
-            # a reap here could be interrupted by the second stop and the
-            # probe would outlive the launcher.
-            [ "$stopping" = false ] || exit 0
-            probe_pid=""
-            if [ "$probe_result" -eq 0 ]; then
-                : > "$FAILED_MARKER"
-                kill "$WAIT_PID" 2>/dev/null || true
-            fi
-        ) &
-        FAILED_PID=$!
-        exit_if_cancelled
-    fi
+    # A failed Job never becomes complete, so the wait above would run to the
+    # timeout: the Failed condition (set only once the Job's retries are spent or
+    # its deadline passed) ends it here, in both modes. A chained deploy
+    # (ingest && deploy) is then skipped at once, not after INGEST_TIMEOUT.
+    (
+        stopping=false
+        probe_pid=""
+        trap 'stopping=true; if [ -n "$probe_pid" ]; then kill "$probe_pid" 2>/dev/null || true; fi' TERM INT
+        trap 'trap "" TERM INT; if [ -n "$probe_pid" ]; then reap_owned_child "$probe_pid"; fi' 0
+        $KC -n "$NAMESPACE" wait --for=condition=failed "job/$_osj_job" --timeout="${_osj_timeout}s" >/dev/null 2>&1 &
+        probe_pid=$!
+        [ "$stopping" = false ] || exit 0
+        probe_result=0
+        wait "$probe_pid" || probe_result=$?
+        # A stop leaves probe_pid set and exits: the exit handler ignores
+        # TERM and INT before it kills and reaps the probe. The parent
+        # stops its observers twice (signal handler, then exit handler);
+        # a reap here could be interrupted by the second stop and the
+        # probe would outlive the launcher.
+        [ "$stopping" = false ] || exit 0
+        probe_pid=""
+        if [ "$probe_result" -eq 0 ]; then
+            : > "$FAILED_MARKER"
+            kill "$WAIT_PID" 2>/dev/null || true
+        fi
+    ) &
+    FAILED_PID=$!
+    exit_if_cancelled
     if [ -n "$OSJ_JOB_UID" ]; then
         # Started after WAIT_PID so it can end the wait. It acts only while
         # the Job has never had a pod: a refusal that a later pod overtook

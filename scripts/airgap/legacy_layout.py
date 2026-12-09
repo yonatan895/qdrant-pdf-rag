@@ -5,8 +5,13 @@ run on the host through a loopback port-forward. The old d53595e agent cannot im
 package, so it is stdlib-only and repeats two id derivations that tests pin to the package.
 stdin's first line is the Qdrant key, never in argv or output: empty means the pod's read-only key
 for `check`; copy, retire and rollback refuse an empty key. `check` prints `LAYOUT <code>`
-(empty, ok, flat_legacy, rolled_back, unbound_alias; unreadable exits 3); stages:
-docs/install_and_ops.md "Upgrade from a legacy flat collection".
+(empty, ok, flat_legacy, rolled_back, unbound_alias; with --rules also rules_changed and no_contract;
+unreadable exits 3); stages: docs/install_and_ops.md "Upgrade from a legacy flat collection".
+`check --rules V` compares V, the deploying release's extraction-rules version, with the one the live
+generation's representation manifest records: rules_changed (also printed: `LIVE <physical> <rules>`)
+means that release's agent refuses the live generation, so the new generation is built first.
+`rollback --to PHYSICAL` re-points the alias at a retained generation it published (going back across
+a rules change: docs/install_and_ops.md "What the re-embed means").
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
 """
 
@@ -144,9 +149,20 @@ def _route(path: str) -> str:
 # --- check ------------------------------------------------------------------
 
 
-def classify(store: Qdrant, logical: str) -> str:
+def live_rules(store: Qdrant, control: str) -> str | None:
+    """The extraction-rules version the generation's manifest records; None when the manifest is
+    absent or unreadable (the serving gate rates such a generation legacy and refuses it)."""
+    record = store.retrieve(control, manifest_point_id(control))
+    payload = (record or {}).get("payload") or {}
+    manifest = payload.get("manifest") if payload.get("record_type") == MANIFEST_PREFIX else None
+    rules = manifest.get("extraction_rules") if isinstance(manifest, dict) else None
+    return rules if isinstance(rules, str) and rules else None
+
+
+def classify(store: Qdrant, logical: str, rules: str | None = None) -> str:
     """The deploy/validate preflight rule (mirrors qdrant_io.live_collection_from
-    plus the serving build-binding gate). Aliases are read first."""
+    plus the serving build-binding gate). Aliases are read first. With `rules`, a bound
+    generation is also held to the deploying release's extraction-rules version."""
     aliases = store.aliases()
     if logical in aliases:
         if aliases[logical] == logical + KEEP_SUFFIX:
@@ -156,6 +172,12 @@ def classify(store: Qdrant, logical: str) -> str:
         payload = (record or {}).get("payload") or {}
         if payload.get("record_type") != PUBLICATION_PREFIX or not set(BUILD_FIELDS) & set(payload):
             return "unbound_alias"
+        if rules is not None:
+            stored = live_rules(store, control)
+            if stored is None:
+                return "no_contract"
+            if stored != rules:
+                return "rules_changed"
         return "ok"
     return "flat_legacy" if store.exists(logical) else "empty"
 
@@ -447,6 +469,58 @@ def _report(store: Qdrant, logical: str, out) -> None:
     out(f"RUNBOOK {RUNBOOK}")
 
 
+def build_alias_names(logical: str, build_id: str) -> tuple[str, str]:
+    """The two immutable aliases a publication creates at its switch (mirrors the package's
+    build.build_aliases; pinned by tests). A held or interrupted build has neither."""
+    data = f"{logical}__build_{uuid.UUID(build_id)}"
+    return data, data + COMPLETIONS_SUFFIX
+
+
+def repoint(store: Qdrant, logical: str, target: str) -> None:
+    """One atomic alias call: `logical` -> `target`, a retained generation this alias published
+    (its publication record names both) with a readable manifest. The generation the alias leaves
+    is kept; nothing is deleted."""
+    aliases = store.aliases()
+    if aliases.get(logical) == target:
+        print(f"STATE re-pointed: alias {logical} -> {target} already")
+        return
+    if logical not in aliases:
+        raise Refusal(f"E_REPOINT_NO_ALIAS: {logical} is not an alias; nothing changed")
+    if target in aliases:
+        raise Refusal(f"E_REPOINT_TARGET: {target} is an alias, not a generation; nothing changed")
+    control = target + COMPLETIONS_SUFFIX
+    record = store.retrieve(control, publication_point_id(control)) if store.exists(control) else None
+    payload = (record or {}).get("payload") or {}
+    if (payload.get("record_type") != PUBLICATION_PREFIX or payload.get("logical_alias") != logical
+            or payload.get("data_collection") != target):
+        raise Refusal(f"E_REPOINT_TARGET: {target} is not a generation published under {logical}; nothing changed")
+    build_id = payload.get("build_id")
+    try:
+        canonical = isinstance(build_id, str) and str(uuid.UUID(build_id)) == build_id
+    except ValueError:
+        canonical = False
+    if not canonical or not isinstance(build_id, str):
+        raise Refusal(f"E_REPOINT_TARGET: {target} has no build identity; nothing changed")
+    data_alias, control_alias = build_alias_names(logical, build_id)
+    if data_alias not in aliases and control_alias not in aliases:
+        raise Refusal(
+            f"E_REPOINT_NOT_PUBLISHED: {target} was built but never switched to (a held or interrupted "
+            "build): going back takes a generation that served. Nothing changed. To switch to it, run the "
+            "ingest of the release that built it again without INGEST_HOLD_BEFORE_SWITCH (the short step: "
+            'docs/install_and_ops.md "Upgrade across a rules change")')
+    if aliases.get(data_alias) != target or aliases.get(control_alias) != control:
+        raise Refusal(f"E_REPOINT_TARGET: the build aliases of {target} name another collection; nothing changed")
+    if live_rules(store, control) is None:
+        raise Refusal(f"E_REPOINT_NO_CONTRACT: {target} has no readable representation manifest; nothing changed")
+    actions = [{"delete_alias": {"alias_name": logical}},
+               {"create_alias": {"collection_name": target, "alias_name": logical}}]
+    if store.call("POST", "/collections/aliases", {"actions": actions}) is not True:
+        raise Unreadable("Qdrant alias update was not acknowledged")
+    if store.aliases().get(logical) != target:
+        raise Refusal(f"E_ROLLBACK_NOT_CONVERGED: alias {logical} does not point at {target}")
+    print(f"STATE re-pointed: alias {logical} -> {target} (was {aliases[logical]}, kept)")
+
+
 def rollback(store: Qdrant, logical: str) -> None:
     _, _, keep, keep_control, _ = _names(logical)
     aliases = store.aliases()
@@ -478,9 +552,16 @@ def main(argv: list[str], stdin_key: str) -> int:
     parser.add_argument("--collection", required=True)
     parser.add_argument("--peer-url", action="append", default=[])
     parser.add_argument("--no-keep-ok", action="store_true")
+    parser.add_argument("--rules", default=None)
+    parser.add_argument("--to", default=None)
     args = parser.parse_args(argv)
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}", args.collection):
+    names = [args.collection] + ([args.to] if args.to is not None else [])
+    if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}", name) for name in names):
         print("FAIL: invalid collection name", file=sys.stderr)
+        return EXIT_REFUSED
+    if (args.rules is not None and (args.command != "check" or not re.fullmatch(r"[0-9a-f]{16}", args.rules))) or (
+            args.to is not None and args.command != "rollback"):
+        print("FAIL: --rules takes a 16-hex rules version with check; --to goes with rollback", file=sys.stderr)
         return EXIT_REFUSED
     url = os.environ.get("QDRANT_URL", "")
     if not url:
@@ -496,12 +577,18 @@ def main(argv: list[str], stdin_key: str) -> int:
     store = Qdrant(url, key)
     try:
         if args.command == "check":
-            print(f"LAYOUT {classify(store, args.collection)}")
+            code = classify(store, args.collection, args.rules)
+            if code == "rules_changed":
+                physical = store.aliases()[args.collection]
+                print(f"LIVE {physical} {live_rules(store, physical + COMPLETIONS_SUFFIX)}")
+            print(f"LAYOUT {code}")
         elif args.command == "copy":
             copy_stage(store, args.collection)
         elif args.command == "retire":
             peers = [(u, Qdrant(u, key)) for u in args.peer_url] or [(url, store)]
             retire_stage(store, peers, args.collection, no_keep_ok=args.no_keep_ok)
+        elif args.to is not None:
+            repoint(store, args.collection, args.to)
         else:
             rollback(store, args.collection)
     except Refusal as exc:

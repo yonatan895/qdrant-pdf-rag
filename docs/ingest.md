@@ -1626,10 +1626,31 @@ thread pool.
   physical retains its old data **and its own contract
   metadata** (`<old>__completions`), so an alias rollback selects matching
   metadata, not the new contract.
+- **Hold before the switch:** with `INGEST_HOLD_BEFORE_SWITCH=true` (ingest Job, default
+  false) a distinct-generation publish stops after the candidate is built, sealed and
+  verified, before the safety snapshot and the alias switch, and exits 0 (`publish_held`);
+  the sidecar and any approved removals stay recorded. A rerun of the same inputs with the
+  key resumes the sealed candidate and holds again, building nothing; without it, the rerun
+  builds nothing, verifies the seal and every document's completion again, snapshots live and
+  switches. Other inputs (a changed corpus) refuse as for any recorded build. The two-step
+  re-embed of [install_and_ops](install_and_ops.md#upgrade-across-a-rules-change) is built on it.
+- **`--reingest` asks once:** when a forced build publishes, a record beside the sidecar on
+  `ingest-work` (`publish-<alias>.forced-published.json`, written before the sidecar is removed)
+  names the generation, fingerprints and build. A later `--reingest` run that finds that
+  generation serving with the same representation re-certifies it read-only
+  (`reingest_already_published`) and builds nothing; with a changed corpus it refuses
+  before any write. The first successful ordinary run removes the record, so a deliberate
+  re-embed is an ordinary run, then `--reingest`. Only this release's ingest reads the
+  record: an earlier release and the generations registry never do.
 - **Rollback / disposal (operator actions, never automatic):** superseded
   data/control pairs and immutable build aliases remain retained; safety
   snapshots remain until an operator deletes them with the guarded
-  snapshot-only command below. Direct alias repointing is not a verified administrative rollback:
+  snapshot-only command below. The one supported re-point is going back across an
+  extraction-rules change ([install_and_ops](install_and_ops.md#upgrade-across-a-rules-change)):
+  `retire_legacy.sh --rollback --to <generation>` points the alias, in one atomic call, only
+  at a generation published under it with a readable manifest, with no ingest running (the
+  operator's precondition; it takes no publish lock), and the earlier release is deployed
+  after it. Any other direct alias repointing is not a verified administrative rollback:
   the accepted [lifecycle contract](evidence-contract.md) requires target schema,
   content, executable/config compatibility and policy checks under writer
   serialization. Retained disposal additionally requires maintenance-wide

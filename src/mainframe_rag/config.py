@@ -389,6 +389,11 @@ class Settings(BaseSettings):
     # unbreakable line from becoming one oversized chunk.
     ingest_max_text_bytes: int = Field(default=8388608, ge=1024, le=67108864)
     ingest_max_text_line_chars: int = Field(default=16384, ge=256, le=1000000)
+    # Two-step publication (docs/install_and_ops.md#upgrade-across-a-rules-change): the run
+    # builds, seals and verifies the new generation, then stops before the alias switch with
+    # the build still recorded; the identical rerun without it resumes that sealed build,
+    # embeds nothing, verifies it again and switches.
+    ingest_hold_before_switch: bool = False
 
     # Dir for parse workers' private PDF copies; the ingest Job uses /work scratch.
     ingest_parse_tmp_dir: str = ""

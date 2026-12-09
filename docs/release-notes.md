@@ -570,11 +570,26 @@ true), `INGEST_TEXT_TXT_ENABLED` (default false), `INGEST_MAX_TEXT_BYTES` and
 
 What an operator does:
 
-- **Re-embed.** The extraction rules version changes, so a corpus written by
-  an earlier release refuses an ordinary ingest. Run the first ingest of this
-  release with `INGEST_REINGEST=true`. No PDF's chunks or chunk ids change,
-  and no stored field of a PDF other than `rules_v`; the published corpus
-  serves until the new generation cuts over.
+- **Re-embed, before the deploy.** The extraction rules version changes, so a
+  corpus written by an earlier release refuses an ordinary ingest, and this
+  release's agent refuses that corpus. Build the new generation first:
+  set `INGEST_REINGEST=true`, `CORPUS_PVC` and `INGEST_TIMEOUT=86400` and run
+  `airgap:pipeline`, which ingests while the earlier release answers, then
+  deploys ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+  For a long re-embed add the new key `INGEST_HOLD_BEFORE_SWITCH=true` (ingest
+  Job, default false, a fifth new row under the site tunables heading): the run builds, seals and verifies the new generation
+  and stops before the switch with nothing deployed, the earlier release still
+  answering; later, at the console, the same pipeline without the key embeds
+  nothing, verifies the build again, switches and deploys. Change nothing
+  under the corpus between the two runs: a changed corpus is refused. A rerun
+  after the switch (a run killed before the deploy) deploys and embeds
+  nothing; going back refuses a generation that never served.
+  `airgap:deploy` alone refuses (`E_RULES_CHANGED`) before any change.
+  Answers stop from the alias switch until this release's agent is Ready
+  (minutes). Remove `INGEST_REINGEST` afterwards. Both generations stay in
+  Qdrant; going back is `retire_legacy.sh --rollback --to <earlier generation>`,
+  then the earlier release's deploy. No PDF's chunks or chunk ids change,
+  and no stored field of a PDF other than `rules_v`.
 - **Look for `.md` files under the corpus root before that run.** Each one is
   now a document. A note whose name can be a doc id (two or more parts, such
   as `meeting-notes.md`) is ingested and citable; only a name that cannot be
