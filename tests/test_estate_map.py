@@ -1570,6 +1570,24 @@ def test_a_name_that_occurs_nowhere_is_not_found_and_one_inside_longer_names_is_
         assert "NOT FOUND" not in ask(floor, "dataset", name), name
 
 
+def test_a_statement_whose_operation_never_starts_data_leaves_the_records_after_it_read():
+    """Only a DD statement, or an operation the tool does not know (a misspelt DD), can start
+    in-stream data: a procedure named DATA, a command statement starting one, or a broken EXEC
+    statement leave every statement after them read, as before."""
+    cases = (
+        (["//J        JOB (A)", "//S1       EXEC DATA", "//D1       DD DSN=A.B,DISP=SHR", "//S2       EXEC PGM=X"],
+         ["J", "S1", "D1", "S2"], [ST, ST, ST, ST]),
+        (["//J        JOB (A)", "//S1       EXEC DATA,", "//D1       DD DSN=A.B,DISP=SHR", "//S2       EXEC PGM=X"],
+         ["J", "D1", "S2"], [ST, UN, ST, ST]),
+        (["//J        JOB (A)", "//         S DATA", "//D1       DD DSN=A.B,DISP=SHR"], ["J", "", "D1"], [ST, ST, ST]),
+        (["//J        JOB (A)", "//S1       EXEC *", "//D1       DD DSN=A.B,DISP=SHR"], ["J", "S1", "D1"], [ST, ST, ST]),
+    )
+    for records, names, classes in cases:
+        member = cards.read_member(records)
+        assert [statement.name for statement in member.statements] == names, records
+        assert list(member.classes) == classes, records
+
+
 def test_every_record_has_one_class_and_a_name_split_over_a_continuation_is_read_whole():
     """Each record of a member is in exactly one class; the parameter field of a statement read
     over continuation records is kept joined as the statement reads it."""
