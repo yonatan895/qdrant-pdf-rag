@@ -1427,9 +1427,10 @@ and Footer lines are stored as text only. Its exact form:
   above. Then, up to the first empty line, an optional `English title:`
   line and an optional `English summary:` line, once each and in that order
   (one over its bound, 512 or 2,048 characters, loses only its own field),
-  and any number of `Property <name>:`, `Header:` and `Footer:` lines,
-  stored as text only (a property name starts with a character that is not
-  white space; the tool writes names with their blanks collapsed). Any other
+  and any number of lines starting `Property ` and a character that is not
+  white space, `Header:` or `Footer:` (with or without a blank after the
+  colon; the tool writes one), stored as text only (the tool writes property
+  names with their blanks collapsed). Any other
   line there: no field for the block.
 - The word check reads the block with patterns that are the exact inverse of
   this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
@@ -1528,7 +1529,9 @@ characters.
 
 **Line ends.** A line break, a carriage return, a page or column break (also
 counted in `read.page_and_column_breaks`), U+0085, U+2028 or U+2029 inside a
-paragraph ends a line, and so does each paragraph of a table cell. In a body,
+paragraph ends a line, and so does each paragraph of a table cell and each
+line of each cell of a table nested in a cell (cell by cell, in reading order;
+no ` ; ` or ` / ` is written between them). In a body,
 step, precondition, warning, sub-step or note paragraph and in a layout or box
 cell each line is its own Markdown line, with the same escape decision as any
 other line, so a JCL sample keeps one card per line with its columns however
@@ -1559,8 +1562,11 @@ blank (`title_blanks_collapsed`, `running_head_blanks_collapsed`,
 do not carry as text (a symbol-font character, an inline picture, a note
 reference, an equation, a page number or date glyph, a placeholder, a field the
 tool does not place) is written as one blank when it stands between two
-letters or digits (`object_between_words_as_blank`) and as nothing next to a
-blank or punctuation, so two words are never joined. A soft hyphen shows only
+characters that are not blanks (letters, digits, punctuation, Hebrew points, a
+geresh: `object_between_words_as_blank`) and as nothing next to a blank, so two
+words are never joined (a note reference before a full stop is written
+`word .`). A floating drawing or text box (anchored, or a VML shape positioned
+absolutely) stands beside the text: nothing is written for it there. A soft hyphen shows only
 where Word breaks the line, so the words on either side stay one word; a
 no-break hyphen is `-`; a tab is a tab. Word's accepted state of a deleted
 paragraph mark joins two paragraphs; it is a pending tracked change, counted

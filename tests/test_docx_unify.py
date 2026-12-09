@@ -2276,7 +2276,7 @@ def test_every_header_block_value_from_the_document_comes_back_or_is_flagged(cas
 
 # ---- unstyled headings laid out with a tab, two blanks or a leading blank (generated)
 _HEAD_WORDS = (("Step 1", "Prepare"), ("פרק 2", "הכנה"), ("שלב א", "גיבוי"), ("Chapter 4", "Restore"),
-               ("BACKUP", "PROCEDURE"), ("3.1", "Backup"))
+               ("BACKUP", "PROCEDURE"), ("Restore", "Steps"))
 _HEAD_SEPS = ("tab", "two_blanks", "leading_blank")
 _HEAD_EMPHASIS = {"bold_and_large": '<w:b/><w:sz w:val="32"/>', "large": '<w:sz w:val="32"/>', "bold": "<w:b/>"}
 

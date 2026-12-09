@@ -174,20 +174,19 @@ _IGNORED_RUN = {W + t for t in (
 _SHOWN_GLYPHS = {W + t for t in ("pgNum", "dayShort", "monthShort", "yearShort", "dayLong", "monthLong", "yearLong")}
 # Where the reader meets something Word shows between two texts that the lines do not carry as text
 # (a symbol, an inline picture, a note reference, an equation, a field the tool cannot place): one
-# blank when it stands between two letters or digits, so two words are never joined; nothing next
-# to a blank or punctuation. XML 1.0 forbids U+0000 in a part, so it never comes from a document.
+# blank when it stands between two characters that are not blanks (letters, digits, punctuation,
+# Hebrew points, a geresh), so two words are never joined; nothing next to a blank. XML 1.0 forbids U+0000 in a part, so it never comes from a document.
 _SEP = "\x00"
-_SEP_RE = re.compile(r"(?<=\w)\x00+(?=\w)")
+_SEP_RE = re.compile(r"(?<=\S)\x00+(?=\S)")
 
 
 def _in_line(el: ET.Element) -> bool:
     """A drawing, picture or object Word places in the line of text (a picture inline): not a
-    floating one (an anchored drawing, a VML shape positioned absolutely, a VML text box)."""
+    floating one (an anchored drawing, a VML shape or text box positioned absolutely)."""
     if el.tag == W + "drawing":
         return el.find(WP + "inline") is not None
     if el.tag == W + "pict":
-        return not any(x.tag.endswith("}textbox") or "position:absolute" in (x.get("style") or "").replace(" ", "")
-                       for x in el.iter())
+        return not any("position:absolute" in (x.get("style") or "").replace(" ", "") for x in el.iter())
     return True
 
 
@@ -1512,8 +1511,8 @@ def _numpr(el: ET.Element | None) -> tuple[str | None, int | None] | None:
 
 def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     """One table cell as text: its paragraphs with their list labels, one line each (a line break
-    inside a paragraph is a line too); a nested table's cells joined with ' ; ' and its rows with
-    ' / ' (the lines of a nested cell stay lines). Render decides by the table's role whether the
+    inside a paragraph is a line too), and each line of a nested table's cells, cell by cell in
+    reading order, is a line too. Render decides by the table's role whether the
     lines are written as lines or joined (and counted). Images stay apart (render adds the markers)."""
     parts: list[str] = []
     images: list[str | None] = []
@@ -1533,11 +1532,11 @@ def _cell(blocks: list[dict[str, Any]]) -> dict[str, Any]:
             images += b["images"]
             if b["text"]:
                 bold.append(b["bold"])
-        else:
-            parts.append(" / ".join(" ; ".join(row) for row in b["rows"]))
+        else:  # a nested table: each line of each of its cells is a line of this cell
+            parts.append("\n".join(c for row in b["rows"] for c in row if c))
             for r, row in enumerate(b["_cells"]):
                 for c, cell in enumerate(row):
-                    pieces += [((" / " if r else "") if c == 0 else " ; ", None), *cell]
+                    pieces += [("\n" if r or c else "", None), *cell]
             pieces.append(("\n", None))
             images += b["images"]
     text = "\n".join(x for x in parts if x)

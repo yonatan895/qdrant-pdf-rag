@@ -196,15 +196,14 @@ def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
             continue
         if len(t) > s["heading_max_chars"] or t.rstrip()[-1:] in ".;,:" or "\n" in t or t[:2] in ("- ", "* "):
             continue
-        if _laid_out(by_written[n]):  # a JCL card or a column listing is never an inferred heading
-            continue
         if _starts_with_label(t, s["warning_labels"]) or _starts_with_label(t, s["precondition_labels"]):
             continue
         big = line["size"] >= body * s["heading_size_ratio"]
         if big and s["infer_headings_from_size"]:
             cand[n] = (100 - line["size"] / 10 + (0 if line["caps"] else 0.5),
                        f"font size {line['size'] / 2:g} pt against body {body / 2:g} pt", False, None)
-        elif line["caps"] and s["infer_headings_from_caps"] and len(t) > 3:
+        elif line["caps"] and s["infer_headings_from_caps"] and len(t) > 3 and not _laid_out(by_written[n]):
+            # capitals alone make no heading of a line laid out in columns: a JCL card, a control card
             cand[n] = (200, "all capitals", False, None)
         elif line["bold"] and s["infer_headings_from_bold"]:
             cand[n] = (300, "whole line bold and short", False, None)
