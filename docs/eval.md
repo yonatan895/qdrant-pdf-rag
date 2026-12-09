@@ -1132,9 +1132,9 @@ default change after the comparison is a separate maintainer decision.
 [Candidate selection](agent.md#candidate-selection) is on by default,
 with the operator key `ANSWER_SELECT_ENABLED`, so the arm runs at a
 site: the release default is `select-on`, and `select-off` is one
-`airgap.env` line. `ANSWER_SELECT_CANDIDATES` has no operator key: at a
-site it is the default 40; on the stand-in lane it is set in the agent's
-environment, and that lane's result is relative to its model. Neighbour
+`airgap.env` line. `ANSWER_SELECT_CANDIDATES` is a measured
+[site tunable](deploy.md#site-tunables) (default 40); on the stand-in lane it is
+set in the agent's environment, and that lane's result is relative to its model. Neighbour
 expansion stays at its deployed value in both arms.
 
 | Arm | Agent environment | Compare with |
@@ -1149,8 +1149,7 @@ expansion stays at its deployed value in both arms.
   selection label, and the selection prompt is not budgeted (about 1,000
   characters per candidate): on a window too small for it every row is a
   `fallback` and the arm measures nothing. Lower `ANSWER_SELECT_CANDIDATES`
-  until the list fits (stand-in lane only: it has no operator key, so a site
-  whose window is too small reports the arm as unmeasured).
+  until the list fits (at a site, with the key of the same name).
 - Both arms pack the same number of excerpts (`N`, run with `--hit-limit N`),
   so the difference is which candidates are packed, not how many. Raising
   `ANSWER_HIT_LIMIT` instead is a different arm ([depth](#site-depth-arm)).
@@ -1177,13 +1176,13 @@ expansion stays at its deployed value in both arms.
 [Neighbour expansion](agent.md#neighbour-expansion) is on by default,
 with the operator key `ANSWER_EXPAND_ENABLED`, so the arm runs at a
 site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
-`ANSWER_EXPAND_PER_HIT` have no operator key: at a site `B` is the
-default 16. Candidate selection stays at its deployed value in both arms.
+`ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables)
+(defaults 16 and 4), so `B` is the deployed budget. Candidate selection stays at its deployed value in both arms.
 
 | Arm | Agent environment | Compare with |
 |---|---|---|
 | `expand-on` (release default) | `ANSWER_HIT_LIMIT=N`, `ANSWER_EXPAND_BUDGET=B` (default 16; `ANSWER_EXPAND_PER_HIT` at its default 4) | `expand-control` |
-| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=N+B` (at most 32) | n/a |
+| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=N+B` (at most 100) | n/a |
 
 - The control packs the same number of chunks by plain retrieval depth, so
   the difference is which chunks fill the extra slots, not how many. With

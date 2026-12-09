@@ -290,6 +290,21 @@ def test_chat_configured_xhigh_reaches_model(chat_client, monkeypatch, path, str
         assert response.json()["choices"][0]["finish_reason"] == "stop"
 
 
+def test_a_prior_turn_at_the_raised_cut_ceiling_keeps_the_same_cut_rule():
+    """chat_max_prior_turn_chars up to 200,000: a longer turn is cut there with the marker
+    (the request-size guard is raised to let such a request in)."""
+    from mainframe_rag.config import Settings
+
+    settings = Settings(_env_file=None, chat_max_prior_turn_chars=200_000, chat_max_body_chars=1_048_576)
+    prior = "Earlier answer. " + "y" * 210_000
+    prepared = build_chat_messages([
+        ChatMessage(role="user", content="Explain IEA500I"),
+        ChatMessage(role="assistant", content=prior),
+        ChatMessage(role="user", content="And then?"),
+    ], [_hit()], settings=settings)
+    assert prepared.messages[2].content == prior[:200_000] + " ... [history truncated]"
+
+
 @pytest.mark.parametrize("cut", [None, 1000, 4000])
 def test_build_chat_messages_pruning_and_cap(cut):
     from mainframe_rag.config import Settings

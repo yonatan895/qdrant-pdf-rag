@@ -137,29 +137,43 @@ def shown(value: Value) -> str:
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 TUNABLES: tuple[Tunable, ...] = (
+    # Answer depth beside ANSWER_HIT_LIMIT (docs/agent.md#candidate-selection and
+    # #neighbour-expansion); each switch keeps its own key.
+    Tunable("ANSWER_SELECT_CANDIDATES", "int", 40, _AGENT, "measured",
+            "Hits one retrieval offers candidate selection; at or below ANSWER_HIT_LIMIT selection "
+            "makes no call.",
+            minimum=2, maximum=100),
+    Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
+            "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
+            "adds none.",
+            minimum=1, maximum=128),
+    Tunable("ANSWER_EXPAND_PER_HIT", "int", 4, _AGENT, "measured",
+            "Reading-order neighbours neighbour expansion adds per hit.",
+            minimum=1, maximum=16),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",
-            minimum=1, maximum=120),
+            minimum=1, maximum=900),
     Tunable("RESEARCH_MAX_ROUNDS", "int", 2, _AGENT, "measured",
-            "Planning rounds of a research-mode turn; the key can only lower the ceiling.",
-            minimum=1, maximum=2),
+            "Planning rounds of a research-mode turn (ADR-0013 D4).",
+            minimum=1, maximum=6),
     Tunable("RESEARCH_MAX_SEARCHES", "int", 3, _AGENT, "measured",
-            "Searches of a research-mode turn, the first one included; the key can only lower the ceiling.",
-            minimum=1, maximum=3),
+            "Searches of a research-mode turn, the first one included; a round makes at most one, so "
+            "the ceiling is the round ceiling plus one (ADR-0013 D4).",
+            minimum=1, maximum=7),
     Tunable("RESEARCH_MAX_PACKED_EXCERPTS", "int", 24, _AGENT, "measured",
             "Retrieved excerpts a research-mode or tool-research turn holds after its follow-up "
             "searches; the first search's are never dropped (docs/deploy.md#research-packed-cap).",
-            minimum=1, maximum=64),
+            minimum=1, maximum=256),
     Tunable("RESEARCH_PLAN_MAX_EXCERPTS", "int", 16, _AGENT, "measured",
             "Excerpts shown to research mode's planning call.",
-            minimum=1, maximum=32),
+            minimum=1, maximum=64),
     Tunable("RESEARCH_PLAN_EXCERPT_CHARS", "int", 2000, _AGENT, "measured",
             "Characters of each excerpt shown to research mode's planning call.",
             minimum=100, maximum=4000),
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
-            minimum=32, maximum=16384),
+            minimum=32, maximum=32768),
     # Identifier lookups of a long pasted message (docs/agent.md#long-messages).
     Tunable("IDENTIFIER_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
             "A message over the query length gets one exact lookup per distinct identifier its "
@@ -186,7 +200,7 @@ TUNABLES: tuple[Tunable, ...] = (
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",
             "Seconds a tool-research turn may spend planning and reading before its one answer call.",
-            minimum=1, maximum=120),
+            minimum=1, maximum=900),
     Tunable("TOOL_RESEARCH_ANSWER_RESERVE_S", "float", 232.0, _AGENT, "operational",
             "Seconds a tool-research turn keeps for its one answer call; no wait of the stage runs into it.",
             minimum=1, maximum=299),
@@ -194,18 +208,18 @@ TUNABLES: tuple[Tunable, ...] = (
             "Operation deadline of a tool-research request, in seconds from handler entry.",
             minimum=1, maximum=299, unset_means="keeps the request deadline"),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
-            "Planning calls of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=6),
+            "Planning calls of a tool-research turn (ADR-0017 D2).",
+            minimum=1, maximum=12),
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
-            "z/OS reads of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=2),
+            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2).",
+            minimum=1, maximum=6),
     Tunable("TOOL_RESEARCH_MAX_SEARCHES", "int", 2, _AGENT, "measured",
-            "Model-written manuals searches of a tool-research turn, apart from the first retrieval; "
-            "the key can only lower the ceiling.",
-            minimum=1, maximum=2),
+            "Model-written manuals searches of a tool-research turn, apart from the first retrieval "
+            "(ADR-0017 D2).",
+            minimum=1, maximum=4),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
-            minimum=32, maximum=16384),
+            minimum=32, maximum=32768),
     # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time
     # below it, so the key may only raise it.
     Tunable("ZOWE_MCP_TIMEOUT_S", "float", 15.0, _AGENT, "operational",

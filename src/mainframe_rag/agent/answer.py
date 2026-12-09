@@ -80,6 +80,8 @@ _APPROX_CHARS_PER_TOKEN = 3.5
 _TRUNCATED_SUFFIX = "\n... [truncated]"
 _LEADING_MARKER = "[... earlier text omitted]\n"
 _MAX_TRIM_ROUNDS = 4
+# Consecutive trim rounds whose count did not fall before the loop gives up.
+_MAX_NOT_FALLING_ROUNDS = 3
 _TRIM_OVERCUT_CHARS = 64
 _MIN_TAIL_CHARS = 80
 
@@ -1854,6 +1856,11 @@ def _build_prompt(
         # margin. Bounded rounds; a prompt that still does not fit refuses before inference.
         verify_limit = model_len - reserved - thinking_reserve - margin
         verified_clean = False
+        # An earlier exit than the bound: after three consecutive rounds whose count is not
+        # lower than the round before (one count-source switch can raise a count once), the
+        # loop ends as if its rounds had run out.
+        previous_used: int | None = None
+        not_falling = 0
         max_rounds = (
             _trim_round_limit(len(packed), len(older_turns), base=_MAX_TRIM_ROUNDS * 2)
             if is_chat
@@ -1876,6 +1883,10 @@ def _build_prompt(
                 continue
             if used <= verify_limit:
                 verified_clean = True
+                break
+            not_falling = not_falling + 1 if previous_used is not None and used >= previous_used else 0
+            previous_used = used
+            if not_falling >= _MAX_NOT_FALLING_ROUNDS:
                 break
             if older_turns:
                 overshoot = used - verify_limit

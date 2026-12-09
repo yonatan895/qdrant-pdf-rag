@@ -22,6 +22,15 @@
   frame, and progress frames are written at the moment a step starts or
   ends, never after the fact. Each is marked "Decided 2026-12-08" where it
   stands.
+  **Amended 2026-12-09 (maintainer):** "Yes, build the wider ceilings with defaults unchanged". D2's constants become 12
+  planning calls, 6 site-source calls per request, z/OS at most 6 and 4
+  model-written manuals searches; no default changes, and a default change is a separate decision on
+  measurements. Marked "Amended 2026-12-09" in D2 and C6; ADR-0003's header
+  points here.
+  **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": the stage
+  budget's ceiling becomes 900 s, and z/OS at most 6 in this stage (ADR-0003
+  decision 7 for this stage only) is approved. Marked "Decided 2026-12-10" in
+  D2.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -155,13 +164,15 @@
 2. **D2, bounds, each with one fixed outcome.** Ceilings are constants in
    code; the Settings below them can only lower them. Values that depend on
    the model are set from the stand-in measurement (D8), as ADR-0013 did.
-   - *Steps:* at most 6 planning calls per request; a call that returns
-     `done` is one of them. Step 0 is not a planning call.
-   - *Site-source calls:* at most 4 per request, step 0 included, and per
-     source: z/OS at most 2 (ADR-0003 decision 7, kept), Splunk at most 2,
-     GitLab at most 2. A refused or failed call counts.
-   - *Manuals searches:* counted apart from source calls: at most 3 with the
-     first retrieval included, so 2 model-written ones (ADR-0013 D4, kept).
+   - *Steps:* at most 12 planning calls per request (6 until 2026-12-09); a
+     call that returns `done` is one of them. Step 0 is not a planning call.
+   - *Site-source calls:* at most 6 per request (4 until 2026-12-09), step 0
+     included, and per source: z/OS at most 6 (2 until 2026-12-09, ADR-0003
+     decision 7's number, which the ordinary read path keeps), Splunk at most
+     2, GitLab at most 2. A refused or failed call counts.
+   - *Manuals searches:* counted apart from source calls: at most 5 with the
+     first retrieval included, so 4 model-written ones (3 and 2 until
+     2026-12-09, ADR-0013 D4's numbers then).
      **Decided 2026-12-07 (maintainer):** a model-written search matches
      research mode here: its new hits are appended up to ADR-0013 D4's
      packed-excerpt cap, and a search that adds no new hit ends the loop.
@@ -185,11 +196,30 @@
      a repeated read, a query screen) carries that check's label. No call
      is made past a ceiling, and a tool's own ceiling holds back no call of
      another tool. The cap's and the no-new-hit stops carry ADR-0013's
-     labels. While one source is the only one built and is capped at 2, the
-     source-call total cannot be reached.
+     labels. While one source is the only one built, its ceiling (6) equals
+     the source-call total, so the total is reached only with that ceiling.
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
+   **Amended 2026-12-09 (maintainer):** "Yes, build the wider ceilings with defaults unchanged", answering "shall I build
+   item 1 [raise the ceilings now, defaults unchanged; the research and tool
+   ceilings are fixed by ADR-0013 and ADR-0017, so raising them amends both],
+   with the two ADR amendments, for the next train?". The constants become the
+   numbers above; the Settings keep their defaults (6 steps, 2 z/OS calls, 2
+   searches, a 20 s stage budget, an 8,192-token reply cap) and can now be set
+   up to the constants (reply cap up to 32,768), so a site tries a longer
+   chain with a key, not a release. **Decided 2026-12-10 (maintainer):** the
+   stage budget's ceiling becomes 900 s (was 120), so that the raised steps
+   are not cut off by the clock. Worst case per request
+   at the ceilings: 12 planning calls, each with one prompt count; 6 bridge
+   reads under the bridge's one identity, step 0 included (was 2); 5
+   retrieval calls, the first included (was 3), each with per path one embed
+   and the dense and sparse Qdrant legs, at most two paths; and the one answer
+   call. No Splunk
+   or GitLab call is made: neither tool is built and each keeps its ceiling of
+   2, so the shared Splunk quota (G8) is untouched. The stage budget and the
+   answer reserve still bind first: at the default 20 s budget 12 steps fit
+   only if a step takes under 1.7 s.
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
@@ -646,7 +676,7 @@ designed to satisfy it.
 | C3 | AGENTS.md, hard boundaries | "Client errors contain fixed messages and stable codes, never exception/upstream text." | Confirmed (D2, D6) |
 | C4 | ADR-0001 | "Splunk stays system of record (context in, not crawl)." | **Amended** for the mode's Splunk tool: the agent fetches through the template gateway. ADR-0001 requires the `docs/architecture.md` update in the change that builds it (D10 step 5) |
 | C5 | ADR-0003 decision 1 | "never chosen by the model or by manual text: a deterministic router plans, and only a closed allowlist of read operations can run." | **Amended**: on a mode request the model may choose among the closed allowlist. "Only a closed allowlist of read operations can run" is confirmed. Outside the mode the clause is unchanged |
-| C6 | ADR-0003 decision 7 | "At most 2 source calls per request" and "no retry beyond connect-phase, no polling or background acquisition" | Confirmed for z/OS (D2). **Extended**: the per-request total across sources is 4 |
+| C6 | ADR-0003 decision 7 | "At most 2 source calls per request" and "no retry beyond connect-phase, no polling or background acquisition" | Confirmed for z/OS (D2). **Extended**: the per-request total across sources is 4. **Amended 2026-12-09 (maintainer)**: in this stage the total is 6 and z/OS at most 6; the ordinary read path keeps 2 |
 | C7 | ADR-0003, rejected alternatives | "*Generic tool/connector framework or LLM-chosen tool calls:* the model would pick sources and untrusted text could steer reads." | **Reversed** for LLM-chosen calls among fixed tools; the stated risk is answered by D3 to D5, and its remainder is under "Consequences". A generic connector framework stays rejected |
 | C8 | ADR-0003, rejected alternatives | "*Agent-side Splunk REST/SPL connector:* arbitrary SPL is an unbounded read surface" | Confirmed: templates only, through the gateway |
 | C9 | ADR-0005, as amended by ADR-0010 | "that chat history may also hold tool output returned in Team-model chats" | **Amended**: Docs-model chats may hold Splunk and GitLab observations too; answer records are suppressed for them (D4) |
