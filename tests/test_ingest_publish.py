@@ -6,6 +6,7 @@ document verifies; PublishFake models alias + snapshot semantics.
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -108,6 +109,7 @@ class PublishFake(PointStore):
 
 
 def _publish_env(monkeypatch):
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -147,8 +149,8 @@ def _gen_collections(fake: PublishFake) -> list[str]:
     return sorted(n for n in fake.collections if "__gen" in n and not n.endswith("__completions"))
 
 
-def _published_one(tmp_path, monkeypatch):
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+def _published_one(tmp_path, monkeypatch, store=None):
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=store)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
     assert _run_main(monkeypatch, corpus, progress) == 0
     return fake, corpus, progress
@@ -843,7 +845,15 @@ def test_interrupted_same_contract_repair_resumes_recorded_build(tmp_path, monke
     assert _gen_collections(fake) == sorted([live, staging])
 
 
-def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switches(tmp_path, monkeypatch):
+def _live_form_store(live_form: str):
+    """The store double of the upgrade-path tests: one whose live form reads unknown (no
+    quantization in the reported config) or one that reports INT8 as the server does; with the
+    dense quantization key unset both take the same path."""
+    return None if live_form == "unknown" else _QuantizationFake()
+
+
+@pytest.mark.parametrize("live_form", ["unknown", "scalar_int8"])
+def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switches(tmp_path, monkeypatch, live_form):
     """INGEST_HOLD_BEFORE_SWITCH: the build is sealed and stays recorded, and nothing that
     serves moves (alias, live points, no safety snapshot); a second held run builds nothing;
     the same run without the hold builds nothing either, snapshots live and switches to
@@ -853,7 +863,7 @@ def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switc
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.publish import publish_state_path
 
-    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=_live_form_store(live_form))
     live = fake.aliases[ALIAS]
     points_before = [(p.id, dict(p.payload or {})) for p in fake.collections[live]]
     builds: list[str] = []
@@ -915,9 +925,10 @@ def _upserted(progress: Path) -> list[str]:
             if line.strip() and json.loads(line).get("status") == "upserted"]
 
 
+@pytest.mark.parametrize("live_form", ["unknown", "scalar_int8"])
 @pytest.mark.parametrize("killed", [None, "before_the_record", "before_the_sidecar_cleanup"])
 def test_a_forced_rerun_after_its_build_published_builds_nothing_until_an_ordinary_run(
-        tmp_path, monkeypatch, killed):
+        tmp_path, monkeypatch, killed, live_form):
     """INGEST_REINGEST left set after the re-embed published (the same command rerun after a
     kill between the switch and the deploy, at either window after the switch): the rerun
     re-certifies what serves and builds, embeds and allocates nothing, however often it runs.
@@ -925,7 +936,7 @@ def test_a_forced_rerun_after_its_build_published_builds_nothing_until_an_ordina
     from mainframe_rag.ingest import publish as publish_mod
     from mainframe_rag.ingest import run_ingest
 
-    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=_live_form_store(live_form))
     builds = _counting_builds(monkeypatch)
     if killed is not None:
         target = "write_forced_record" if killed == "before_the_record" else "clear_publish_state"
@@ -5944,3 +5955,285 @@ def test_a_recorded_build_finishes_in_its_own_form_and_the_next_run_builds_the_k
     assert _run_main(monkeypatch, corpus, progress) == 0
     gen3 = fake.aliases[ALIAS]
     assert gen3 not in (gen1, gen2) and fake.quantization[gen3] == _BITS4 and parsed == []
+
+
+
+# ----------------------- what a publish run builds: the extraction rules, the forced record, the key
+# docs/ingest.md, "What a publish run builds": a recorded build first, then a spent --reingest,
+# then a live of other inputs (extraction rules among them), and only over a live of these inputs
+# the dense quantization key.
+
+_OLD_RULES = "0123456789abcdef"
+# The vectors of every collection a run creates with the key unset, as the pinned client sends
+# them: the INT8 request from before the key existed. A literal, so the default cannot drift.
+_INT8_VECTORS_256 = (
+    '{"vectors":{"dense":{"size":256,"distance":"Cosine","hnsw_config":{"m":16,"ef_construct":128},'
+    '"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":true}},"on_disk":true}},'
+    '"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"}}}'
+)
+
+
+class _CreateRecordingFake(_QuantizationFake):
+    def __init__(self):
+        super().__init__()
+        self.creates: list[tuple[str, dict]] = []
+
+    def create_collection(self, name, **kwargs):
+        self.creates.append((name, kwargs))
+        return super().create_collection(name, **kwargs)
+
+
+def _vectors_body(kwargs: dict) -> str:
+    from qdrant_client.http.api.collections_api import jsonable_encoder
+
+    return jsonable_encoder(models.CreateCollection(
+        vectors=kwargs["vectors_config"], sparse_vectors=kwargs["sparse_vectors_config"]))
+
+
+def _rules(monkeypatch, version: str | None) -> None:
+    """None: this tree's extraction rules; a value: an earlier release's, as its builds record."""
+    from mainframe_rag.ingest import qdrant_io, rules_version, run_ingest
+
+    current = rules_version.extraction_rules_version
+    monkeypatch.setattr(run_ingest, "extraction_rules_version", current if version is None else (lambda: version))
+    monkeypatch.setattr(qdrant_io, "extraction_rules_version", current if version is None else (lambda: version))
+
+
+def _published_under_old_rules(tmp_path, monkeypatch):
+    """An INT8 generation an earlier release built under other extraction rules, serving."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    _rules(monkeypatch, _OLD_RULES)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    _rules(monkeypatch, None)
+    gen_a = fake.aliases[ALIAS]
+    assert fake.quantization[gen_a] == _INT8
+    return fake, corpus, progress, gen_a
+
+
+def _all_markers(fake: PublishFake, physical: str) -> list[dict]:
+    return [m for d in (DOC_A, DOC_B, DOC_C) for m in _doc_markers(fake, physical, d)]
+
+
+def test_with_the_key_unset_every_collection_a_run_creates_is_the_int8_one(tmp_path, monkeypatch):
+    """A first build, the clone a changed corpus starts, a --reingest repair clone and a held
+    build with its short step: each create request carries the INT8 vectors it carried before
+    the key existed, control collections included."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_CreateRecordingFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    data = [name for name, _ in fake.creates if "__gen" in name and not name.endswith("__completions")]
+    assert len(data) == 4, "a first build and three clones"
+    assert len(fake.creates) == 8
+    assert [_vectors_body(kwargs) for _, kwargs in fake.creates] == [_INT8_VECTORS_256] * 8
+
+
+@pytest.mark.parametrize("key", ["scalar_int8", "turboquant_bits4"])
+def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carries_nothing(
+        tmp_path, monkeypatch, capsys, key):
+    """The extraction-rules decision comes before the key: a live generation an earlier
+    release built is never live of this release's inputs, so a key that differs from its form
+    starts nothing there. The ordinary run is refused exactly as with the key unset, with
+    nothing parsed and the alias where it was; --reingest then builds ONE generation, in the
+    key's form, re-embedding every document and carrying nothing from the other rules'
+    generation; the runs after it build nothing."""
+    refusals = []
+    for name, selected in (("unset", None), ("key", key)):
+        fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path / name, monkeypatch)
+        if selected is None:
+            monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+        else:
+            monkeypatch.setenv("DENSE_QUANTIZATION", selected)
+        parsed = _capture_parses(monkeypatch)
+        _quantization_lines(capsys)
+        with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+            _run_main(monkeypatch, corpus, progress)
+        refusals.append(re.sub(r"mainframe_manuals__gen\w+", "<staging>", str(refused.value)))
+        # The refused run's single-writer lock lives in its traceback's frames; a Job's process
+        # ends there, this one drops them so the next run may take the lock.
+        del refused
+        gc.collect()
+        assert parsed == [] and fake.aliases[ALIAS] == gen_a
+        assert _quantization_lines(capsys) == [{
+            "action": "dense_quantization", "alias": ALIAS, "live": gen_a, "live_form": "scalar_int8",
+            "selected": selected or "scalar_int8"}]
+    assert refusals[0] == refusals[1]
+
+    builds = _counting_builds(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a and builds == [gen_b]
+    assert fake.quantization[gen_b] == (_BITS4 if key == "turboquant_bits4" else _INT8)
+    assert sorted(parsed) == ["doc_a", "doc_b"]
+    assert [m.get("carried_from") for m in _all_markers(fake, gen_b)] == [None, None]
+    assert fake.quantization[gen_a] == _INT8 and not fake.updates
+    names = sorted(fake.collections)
+    for extra in (("--reingest",), ()):
+        assert _run_main(monkeypatch, corpus, progress, *extra) == 0
+        assert fake.aliases[ALIAS] == gen_b and builds == [gen_b] and sorted(fake.collections) == names
+    assert _gen_collections(fake) == sorted([gen_a, gen_b])
+
+
+@pytest.mark.parametrize("hold", [False, True], ids=["one_command", "held_then_short_step"])
+def test_an_upgrade_with_the_key_set_builds_one_generation_in_the_keys_form(tmp_path, monkeypatch, capsys, hold):
+    """A site that set turboquant_bits4 before the upgrade: the re-embed creates the new
+    generation 4-bit, and nothing builds a second generation for the form. Held, the candidate
+    is 4-bit (and the hold says so); the short step switches to it and builds nothing more."""
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    builds = _counting_builds(monkeypatch)
+    parsed = _capture_parses(monkeypatch)
+    if hold:
+        monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+        _quantization_lines(capsys)
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+        candidate = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+        assert fake.aliases[ALIAS] == gen_a and fake.quantization[candidate] == _BITS4
+        assert _quantization_lines(capsys)[-1] == {
+            "action": "dense_quantization", "alias": ALIAS, "candidate": candidate,
+            "form": "turboquant_bits4", "selected": "turboquant_bits4"}
+        monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a and builds == [gen_b]
+    if hold:
+        assert gen_b == candidate
+    assert fake.quantization[gen_b] == _BITS4
+    assert sorted(parsed) == ["doc_a", "doc_b"], "one re-embed"
+    names = sorted(fake.collections)
+    for extra in (("--reingest",), (), ()):
+        assert _run_main(monkeypatch, corpus, progress, *extra) == 0
+        assert fake.aliases[ALIAS] == gen_b and builds == [gen_b] and sorted(fake.collections) == names
+    assert sorted(parsed) == ["doc_a", "doc_b"]
+    assert _gen_collections(fake) == sorted([gen_a, gen_b])
+
+
+@pytest.mark.parametrize("killed", [None, "at_the_swap", "before_the_record", "before_the_sidecar_cleanup"])
+def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(tmp_path, monkeypatch, killed):
+    """INGEST_REINGEST still set after its re-embed published, and the key changed: the record
+    does not hide the key change, and the key change is not read as a request to re-embed. The
+    run builds the key's form by clone and carry, embedding nothing, and the record moves with
+    it, so the flag's next rerun builds nothing; the first ordinary run ends the record, and a
+    --reingest after it is a deliberate re-embed. A kill at the swap, or after it before the
+    record moved or before the sidecar went, changes none of that."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import read_forced_record
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    forced = fake.aliases[ALIAS]
+    assert read_forced_record(progress, ALIAS)["physical"] == forced
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    parsed = _capture_parses(monkeypatch)
+    if killed == "at_the_swap":
+        fake.fail_swap = "raise"
+        with pytest.raises(RuntimeError, match="injected swap failure"):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+        fake.fail_swap = None
+    elif killed is not None:
+        target = "write_forced_record" if killed == "before_the_record" else "clear_publish_state"
+        real = getattr(run_ingest, target)
+
+        def killed_once(*args, **kwargs):
+            monkeypatch.setattr(run_ingest, target, real)
+            raise RuntimeError("injected kill after the switch")
+
+        monkeypatch.setattr(run_ingest, target, killed_once)
+        with pytest.raises(RuntimeError, match="injected kill"):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    keyed = fake.aliases[ALIAS]
+    assert keyed != forced and fake.quantization[keyed] == _BITS4
+    assert parsed == [], "a key change is not a request to re-embed"
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, keyed, doc, forced)
+    assert read_forced_record(progress, ALIAS)["physical"] == keyed
+    names = sorted(fake.collections)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == keyed and sorted(fake.collections) == names and parsed == []
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == keyed and read_forced_record(progress, ALIAS) is None
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] not in (forced, keyed) and sorted(parsed) == ["doc_a", "doc_b"]
+
+
+def test_a_held_candidate_the_key_no_longer_asks_for_switches_and_says_so(tmp_path, monkeypatch, capsys):
+    """The key changes while a candidate is held: the short step switches to the held
+    candidate in the form it was built in, and says so before the switch; the next run builds
+    the key's form by clone and carry, embedding nothing (a third generation)."""
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    candidate = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+    assert fake.aliases[ALIAS] == gen1 and fake.quantization[candidate] == _BITS4
+
+    monkeypatch.setenv("DENSE_QUANTIZATION", "scalar_int8")
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    parsed = _capture_parses(monkeypatch)
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == candidate and fake.quantization[candidate] == _BITS4 and parsed == []
+    assert _quantization_lines(capsys)[-2:] == [
+        {"action": "dense_quantization", "alias": ALIAS, "candidate": candidate,
+         "form": "turboquant_bits4", "selected": "scalar_int8"},
+        {"action": "dense_quantization", "alias": ALIAS, "published": candidate,
+         "form": "turboquant_bits4", "selected": "scalar_int8"},
+    ]
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, candidate) and fake.quantization[gen3] == _INT8 and parsed == []
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen3, doc, candidate)
+    names = sorted(fake.collections)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen3 and sorted(fake.collections) == names
+
+
+def test_after_a_hand_re_point_to_the_other_form_the_key_decides_the_next_run(tmp_path, monkeypatch):
+    """docs/deploy.md#dense-quantization: the alias re-pointed by hand to the retained
+    generation of the other form, and the key left as it was, the next ordinary run builds and
+    publishes the key's form again (clone and carry); with the key set back to that
+    generation's form first, the run is steady and writes nothing."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert fake.quantization[gen2] == _BITS4
+    parsed = _capture_parses(monkeypatch)
+
+    fake.aliases[ALIAS] = gen1
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and fake.quantization[gen3] == _BITS4 and parsed == []
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen3, doc, gen1)
+
+    fake.aliases[ALIAS] = gen1
+    monkeypatch.setenv("DENSE_QUANTIZATION", "scalar_int8")
+    names = sorted(fake.collections)
+    points = {name: [(p.id, dict(p.payload or {})) for p in fake.collections[name]] for name in names}
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1 and sorted(fake.collections) == names and parsed == []
+    assert {name: [(p.id, dict(p.payload or {})) for p in fake.collections[name]] for name in names} == points

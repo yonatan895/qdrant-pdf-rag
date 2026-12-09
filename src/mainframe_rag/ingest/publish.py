@@ -331,6 +331,27 @@ def read_forced_record(progress: Path, alias: str) -> dict | None:
     return record
 
 
+def forced_record_names(record: dict | None, physical: str | None, gen_fp: str, corpus_fp: str) -> bool:
+    """Whether the forced re-embed record names `physical` as the forced build of these inputs."""
+    return (
+        record is not None
+        and physical is not None
+        and record.get("physical") == physical
+        and record.get("gen_fp") == gen_fp
+        and record.get("corpus_fp") == corpus_fp
+    )
+
+
+def forced_request_published(
+    record: dict | None, *, live: str | None, gen_fp: str, corpus_fp: str, force_reingest: bool,
+    has_retirements: bool,
+) -> bool:
+    """`--reingest` asks once: True when the forced build of these exact inputs is what serves.
+    The request is then spent, so no build this run starts is forced (only the dense
+    quantization key can still start one: clone and carry)."""
+    return force_reingest and not has_retirements and forced_record_names(record, live, gen_fp, corpus_fp)
+
+
 def clear_forced_record(progress: Path, alias: str) -> bool:
     """Remove the forced re-embed record (the first successful ordinary run does); returns
     whether one existed."""
@@ -626,14 +647,23 @@ def resolve_publish_staging(
     state: dict | None,
     forced_record: dict | None = None,
 ) -> tuple[str, bool]:
-    """Select (staging, resumed): same inputs resume the same recorded build; a record
-    for other inputs or an unrecorded unfinished staging raises. `--reingest` on live
-    allocates a separate repair generation, so live is never built into, except when
-    `forced_record` shows the live generation is the forced build of these same inputs:
-    `--reingest` asks once, so that rerun only re-certifies live, and with a changed
-    corpus it refuses (the first ordinary run ends the record). A steady live
-    whose dense quantization differs from the selected one gets a separate generation
-    too (unforced: clone and carry), since live itself is never re-quantized."""
+    """Select (staging, resumed). The decisions, in this order (docs/ingest.md, "What a
+    publish run builds"):
+
+    1. A recorded build (the sidecar) of these inputs resumes, in the dense quantization it
+       was created with; a record for other inputs raises.
+    2. `--reingest` whose forced build of these inputs already serves (`forced_record`) is
+       spent: with a changed corpus it raises; otherwise it starts no forced build.
+    3. Live built from other inputs (its publication fingerprints differ: extraction rules,
+       embedding, labels or corpus) takes the distinct staging these inputs name, cloned
+       from live; the build's own gates then decide what it carries, embeds or refuses (a
+       live of other extraction rules: refused without `--reingest`, every document
+       re-embedded and nothing carried with it). The dense quantization key decides only
+       the form that staging is created in, never whether a build starts.
+    4. Live built from these inputs: a real `--reingest` or retirements build a separate
+       repair generation (live is never built into); otherwise a known live form that
+       differs from the key builds a separate generation by clone and carry (live itself is
+       never re-quantized); otherwise live is re-certified read-only."""
     base = staging_name_for(settings.qdrant_collection, gen_fp, corpus_fp)
     matched = (
         state
@@ -667,15 +697,19 @@ def resolve_publish_staging(
             return recorded, True
         # Removed outside the lock: rebuild at the recorded name so the sidecar stays accurate.
         return recorded, False
-    published_forced = (
+    published_forced = forced_request_published(
+        forced_record, live=live, gen_fp=gen_fp, corpus_fp=corpus_fp, force_reingest=force_reingest,
+        has_retirements=has_retirements,
+    )
+    if (
         force_reingest
         and not has_retirements
         and forced_record is not None
         and live is not None
         and forced_record.get("physical") == live
         and forced_record.get("gen_fp") == gen_fp
-    )
-    if published_forced and forced_record is not None and forced_record.get("corpus_fp") != corpus_fp:
+        and forced_record.get("corpus_fp") != corpus_fp
+    ):
         raise RuntimeError(
             f"INGEST_REINGEST (--reingest) is still set, and the re-embed it asked for is published "
             f"as {live!r}: nothing changed. Remove it and ingest again: an ordinary run embeds the "
@@ -689,9 +723,10 @@ def resolve_publish_staging(
             live == base
         )
         if is_live_steady:
-            if ((not force_reingest and not has_retirements) or published_forced) and not quantization_differs:
-                return live, False
-            return _fresh_staging_candidate(client, base, live), False
+            forced = force_reingest and not published_forced
+            if forced or has_retirements or quantization_differs:
+                return _fresh_staging_candidate(client, base, live), False
+            return live, False
     if client.collection_exists(base) or client.collection_exists(completion_collection_for(base)):
         from mainframe_rag.ingest.retirement import holds_tombstone
 

@@ -1431,10 +1431,11 @@ thread pool.
   that already serves re-verifies read-only (`already_live`) — including a
   forced rerun after a swap-before-cleanup crash, which finalizes instead
   of building again. One exception: when live's dense quantization, read from
-  the server, is known and differs from `dense_quantization`, an unforced run
-  allocates a distinct suffixed generation instead (cloned in the selected form,
-  carried, verified and swapped like any other); an unreadable or unknown form
-  keeps the read-only path. Swap failure leaves the previous generation serving (job
+  the server, is known and differs from `dense_quantization`, an unforced run (or
+  one whose `--reingest` is spent) allocates a distinct suffixed generation instead
+  (cloned in the selected form, carried, verified and swapped like any other); an
+  unreadable or unknown form keeps the read-only path. The order of these decisions
+  is under "What a publish run builds" below. Swap failure leaves the previous generation serving (job
   fails, staging retained for retry). `--limit` subsets and empty corpora
    are refused fail-closed. Corpus deletions are NOT swept: a file missing
    from the walk is not a removal instruction — unmarked residue (including
@@ -1651,6 +1652,30 @@ thread pool.
   before any write. The first successful ordinary run removes the record, so a deliberate
   re-embed is an ordinary run, then `--reingest`. Only this release's ingest reads the
   record: an earlier release and the generations registry never do.
+<a id="what-a-publish-run-builds"></a>
+- **What a publish run builds** (`resolve_publish_staging`), decided in this order:
+  1. A recorded build of these inputs (the sidecar) resumes, held or not, in the dense
+     quantization it was created with; a record for other inputs refuses.
+  2. A `--reingest` whose forced build of these inputs serves (the record above) is spent:
+     with a changed corpus it refuses; otherwise no build the run starts is forced.
+  3. A live generation built from other inputs (other extraction rules, embedding
+     coordinates, labels or corpus) gets the distinct staging these inputs name, cloned from
+     live, and the build's own gates decide what it carries, embeds or refuses. Over a
+     generation of other extraction rules an ordinary run refuses before any embed, and
+     `--reingest` re-embeds every document and carries nothing: nothing is carried across a
+     rules change, whatever the key. `dense_quantization` decides only the form that staging
+     is created in, so an upgrade with the key set builds once, in the key's form.
+  4. A live generation of these inputs: a real `--reingest` or retirements build a repair
+     generation; otherwise a known live form that differs from `dense_quantization` builds a
+     generation by clone and carry; otherwise live is re-certified read-only.
+
+  A key build started while `--reingest` is spent is unforced (clone and carry, nothing
+  embedded when carry applies) and moves the record to the generation it publishes, so the
+  flag's next rerun builds nothing; a change of key is never a request to re-embed. A
+  candidate the key no longer asks for (held, or recorded before the key changed) switches
+  in its own form: before the switch the run logs `action: dense_quantization` with
+  `candidate`, its form and the selected one (a held candidate always logs it), and the next
+  run builds the selected form by clone and carry, a third generation.
 - **Rollback / disposal (operator actions, never automatic):** superseded
   data/control pairs and immutable build aliases remain retained; safety
   snapshots remain until an operator deletes them with the guarded

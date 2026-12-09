@@ -143,6 +143,8 @@ from mainframe_rag.ingest.publish import (
     corpus_fingerprint,
     delete_publication_metadata,
     ensure_staging,
+    forced_record_names,
+    forced_request_published,
     generation_fingerprint,
     plan_approved_removals,
     read_build_binding,
@@ -2491,6 +2493,12 @@ def _run_publish_locked(
             res, client, progress, settings, prewalked=prewalked, rules_v=rules_v,
             force_reingest=force_reingest,
         )
+    if res.forced_published:
+        # The re-embed --reingest asked for already serves; the only build left to start here
+        # is the dense quantization key's, which is unforced: clone and carry, nothing embedded.
+        log.info(json.dumps({"action": "reingest_already_published", "alias": settings.qdrant_collection,
+                             "physical": res.live, "build": res.staging}))
+        force_reingest = False
     return _build_and_cut_over(
         res,
         client,
@@ -2529,6 +2537,9 @@ class _Resolution:
     retire_plan: dict[str, dict[str, set[str] | bool]]
     staging: str
     resumed: bool
+    # --reingest whose forced build of these inputs already serves: spent, so a build this
+    # run starts (only the dense quantization key can) is unforced: clone and carry.
+    forced_published: bool = False
 
 
 def _resolve_publication(
@@ -2688,6 +2699,7 @@ def _resolve_publication(
             "action": "dense_quantization", "alias": alias, "live": live,
             "live_form": live_form or "unknown", "selected": settings.dense_quantization,
         }))
+    forced_record = read_forced_record(progress, alias)
     staging, resumed = resolve_publish_staging(
         client,
         settings,
@@ -2698,7 +2710,7 @@ def _resolve_publication(
         has_retirements=bool(retire_docs),
         quantization_differs=live_form is not None and live_form != settings.dense_quantization,
         state=state,
-        forced_record=read_forced_record(progress, alias),
+        forced_record=forced_record,
     )
     return _Resolution(
         labels=labels,
@@ -2711,6 +2723,10 @@ def _resolve_publication(
         retire_plan=retire_plan,
         staging=staging,
         resumed=resumed,
+        forced_published=forced_request_published(
+            forced_record, live=live, gen_fp=gen_fp, corpus_fp=corp_fp, force_reingest=force_reingest,
+            has_retirements=bool(retire_docs),
+        ),
     )
 
 
@@ -2825,7 +2841,11 @@ def _recertify_live(
     if not force_reingest:
         if clear_forced_record(progress, alias):
             log.info(json.dumps({"action": "forced_record_cleared", "alias": alias}))
-    elif state is not None and state.get("staging") == live and state.get("forced", True) is not False:
+    elif state is not None and state.get("staging") == live and (
+        state.get("forced", True) is not False
+        # A key build that switched from the forced build before moving the record.
+        or forced_record_names(read_forced_record(progress, alias), state.get("previous"), res.gen_fp, res.corp_fp)
+    ):
         assert live is not None
         write_forced_record(progress, alias, physical=live, gen_fp=res.gen_fp,
                             corpus_fp=res.corp_fp, build_id=state.get("build_id"))
@@ -3111,6 +3131,18 @@ def _build_and_cut_over(
         control_records=snap.completions.raw_records,
     ):
         raise RuntimeError("new publication lacks its source catalog")
+    candidate_form = dense_quantization_form(client, staging)
+    if settings.ingest_hold_before_switch or (
+        candidate_form is not None and candidate_form != settings.dense_quantization
+    ):
+        # A held candidate names its form; a recorded candidate the key no longer asks for
+        # switches in the form it was created with, said here before the switch, and the next
+        # run builds the selected form by clone and carry (docs/ingest.md, "What a publish run
+        # builds").
+        log.info(json.dumps({
+            "action": "dense_quantization", "alias": alias, "candidate": staging,
+            "form": candidate_form or "unknown", "selected": settings.dense_quantization,
+        }))
     if settings.ingest_hold_before_switch:
         # Two-step publication: the sidecar and any approved removals stay recorded, so the
         # identical rerun without the hold resumes this sealed build (no parse, no embed),
@@ -3123,9 +3155,10 @@ def _build_and_cut_over(
     summary["staging_mode"] = mode
     if retire_plan:
         commit_retired_inventory(progress, load_inventory(progress), retire_plan)
-    if forced:
+    if forced or res.forced_published:
         # Before the sidecar goes: a rerun with INGEST_REINGEST still set finds this build
-        # serving and re-certifies it instead of re-embedding again.
+        # serving and re-certifies it instead of re-embedding again. A key build carried from
+        # the forced build moves the record with it: the re-embed asked for still serves.
         write_forced_record(progress, alias, physical=staging, gen_fp=gen_fp, corpus_fp=corp_fp,
                             build_id=build_id)
     elif clear_forced_record(progress, alias):

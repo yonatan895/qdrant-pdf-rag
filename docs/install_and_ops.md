@@ -2401,6 +2401,17 @@ Both forms:
   (--reingest) is still set, and the re-embed it asked for is published …`),
   before any write. To re-embed everything again on purpose later, run one
   ordinary ingest first, then the one with `INGEST_REINGEST=true`.
+- **With `DENSE_QUANTIZATION` set** ([dense quantization](deploy.md#dense-quantization)):
+  the re-embed creates B's generation in the key's form, one build with no second
+  generation for the form; a held candidate is already in that form (the hold logs
+  `action: dense_quantization` with `candidate` and its form). A key changed between the
+  build and the short step does not stop the switch: the short step switches to the held
+  candidate in its own form and logs both forms first, and the next ingest builds the
+  key's form by clone and carry (a third generation, nothing embedded). After a re-point
+  (going back, or the forward retry below) to a generation whose form is not the key's,
+  set `DENSE_QUANTIZATION` to that generation's form before the next ingest of this
+  release, or that run builds and publishes the key's form again; an earlier release
+  without the key never reads it.
 - **Two generations are kept.** A's generation stays in Qdrant with its own
   contract, protected by the keep rule as the newest superseded build
   (`generations.sh list` marks it `KEEP_N`): the claims hold two full copies

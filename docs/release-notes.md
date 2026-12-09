@@ -670,7 +670,18 @@ What an operator may notice:
 
 - Every publish run logs one more line, `action: dense_quantization`, with the live
   generation's form and the selected one, and a second after a cutover with the
-  published generation's form. Existing lines are unchanged.
+  published generation's form. A held build, and a recorded build switching in a form
+  the key no longer asks for, log a third before the hold or the switch, naming the
+  `candidate` and its form. Existing lines are unchanged.
+- The key's decisions come after the existing ones
+  ([what a publish run builds](ingest.md#what-a-publish-run-builds)): across an
+  extraction-rules change the re-embed creates the new generation in the key's form,
+  one build, and nothing is carried from the other rules' generation; with
+  `INGEST_REINGEST` still set after its re-embed published, a key change builds by
+  clone and carry and embeds nothing (the run logs `reingest_already_published` with
+  the `build` it starts). After a hand re-point to a generation of the other form, set
+  the key to that form before the next ingest run, or the run builds the key's form
+  again.
 - `generations.sh list` prints a `DENSE_QUANTIZATION <form>` line under each
   generation and a `dense_quantization` field in its JSON form.
 - With the key set to a form the live generation does not have, an ingest run over an

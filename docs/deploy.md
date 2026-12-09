@@ -1216,7 +1216,13 @@ cannot schedule on one node — proven).
     test-namespace run first. An `unknown` live form never starts a build. A build
     already recorded when the key changes finishes in the form it was created with; the
     next run then builds the selected form. Going back is the same: set the key back and
-    run once more. Control collections (`__completions`) stay INT8 whatever the key.
+    run once more. A hand re-point of the alias to a retained generation of the other
+    form does not change the key: set `DENSE_QUANTIZATION` to that generation's form
+    before the next ingest run of the same release, or that run builds and publishes the
+    key's form again (`generations.sh list` shows each generation's form). With
+    `INGEST_REINGEST` still set after its re-embed published, a key change builds by clone
+    and carry and embeds nothing; a held candidate of the other form switches in its own
+    form and the next run builds the key's ([what a publish run builds](ingest.md#what-a-publish-run-builds)). Control collections (`__completions`) stay INT8 whatever the key.
     `generations.sh list` prints each generation's form (`DENSE_QUANTIZATION` line,
     `dense_quantization` in JSON).
   - Server support: TurboQuant quantization arrived in Qdrant 1.18.0; the pinned
