@@ -277,6 +277,71 @@ def test_header_fields_come_from_flags_or_settings_never_from_the_document(tmp_p
                     str(tmp_path), "--replace", *bad]) == 2
 
 
+def _custom_properties(*pairs: tuple[str, str]) -> str:
+    return (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+            'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' + "".join(
+                f'<property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="{n + 2}" name="{name}">'
+                f"<vt:lpwstr>{value}</vt:lpwstr></property>" for n, (name, value) in enumerate(pairs))
+            + "</Properties>")
+
+
+def _core_properties(**values: str) -> str:
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.'
+            'openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Runbook</dc:title>" + "".join(
+                f"<{'dc' if k == 'creator' else 'cp'}:{k}>{v}</{'dc' if k == 'creator' else 'cp'}:{k}>"
+                for k, v in values.items()) + "</cp:coreProperties>")
+
+
+def _render_with(tmp_path: Path, docx: Path, *flags: str, settings: dict[str, Any] | None = None) -> tuple[list[str], dict[str, Any]]:
+    """extract, propose and render one document; the header block's lines and the report."""
+    lj, rt, out = tmp_path / f"{docx.stem}.lines.json", tmp_path / f"{docx.stem}.roles.txt", tmp_path / "out"
+    extra: list[str] = []
+    if settings is not None:
+        (tmp_path / "s.json").write_text(json.dumps(settings), encoding="utf-8")
+        extra = ["--settings", str(tmp_path / "s.json")]
+    assert cli(["extract", str(docx), "--out", str(lj), "--replace", *extra]) == 0
+    assert cli(["propose", str(lj), "--out", str(rt), "--replace"]) == 0
+    assert cli(["render", str(lj), "--roles", str(rt), "--doc-id", "SITE-TEST-01", "--out-dir", str(out),
+                "--replace", *extra, *flags]) == 0
+    md = (out / "SITE-TEST-01.md").read_text(encoding="utf-8").split("\n")
+    return md, json.loads((out / "SITE-TEST-01.report.json").read_text(encoding="utf-8"))
+
+
+def test_the_owner_comes_from_a_mapped_document_property_and_the_report_says_which(tmp_path: Path) -> None:
+    """A Hebrew custom property on the default list fills Owner; the report names its list position
+    and kind, never its name; the author (core creator) is not on the default list. A document
+    without a mapped property says none."""
+    custom = _custom_properties(("Tk other", "Tk x"), ("בעלים", "צוות אחסון"))
+    docx = package(tmp_path / "owned.docx", p(r("Tk body")), core_title="Runbook",
+                   extra={"docProps/custom.xml": custom})
+    md, rep = _render_with(tmp_path, docx)
+    assert md[2] == "Audience: not stated   Owner: צוות אחסון   Status: not stated"
+    assert rep["header_from"] == {"owner": {"from": "property", "position": 3, "kind": "custom", "unusable": 0}}
+    md, rep = _render_with(tmp_path, package(tmp_path / "plain.docx", p(r("Tk body")), core_title="Runbook"))
+    assert "Owner: not stated" in md[2]
+    assert rep["header_from"]["owner"]["from"] == "none"
+
+
+def test_a_property_never_overrides_the_flag_and_overrides_header_defaults(tmp_path: Path) -> None:
+    docx = package(tmp_path / "in.docx", p(r("Tk body")), core_title="Runbook",
+                   extra={"docProps/custom.xml": _custom_properties(("OWNER", "Tk team"))})
+    md, rep = _render_with(tmp_path, docx, "--owner", "Tk flag team")
+    assert "Owner: Tk flag team" in md[2] and rep["header_from"]["owner"]["from"] == "flag"
+    md, rep = _render_with(tmp_path, docx, settings={"header_defaults": {"owner": "Tk default team"}})
+    assert "Owner: Tk team" in md[2] and rep["header_from"]["owner"]["from"] == "property"
+
+
+def test_a_core_property_can_be_mapped_and_an_unusable_value_is_passed_over(tmp_path: Path) -> None:
+    long = "x" * 201
+    docx = package(tmp_path / "in.docx", p(r("Tk body")), extra={
+        "docProps/core.xml": _core_properties(creator="Tk Author", lastModifiedBy="Tk Saver"),
+        "docProps/custom.xml": _custom_properties(("Owner", long))})
+    md, rep = _render_with(tmp_path, docx, settings={"header_properties": {"owner": ["Owner", "core:lastModifiedBy"]}})
+    assert "Owner: Tk Saver" in md[2]
+    assert rep["header_from"]["owner"] == {"from": "property", "position": 2, "kind": "core", "unusable": 1}
+
+
 def test_the_check_names_missing_and_extra_words_by_line_number_only(tmp_path: Path, capsys) -> None:
     run = _render(tmp_path, p(r("Alpha bravo charlie")) + p(r("Delta echo foxtrot")), core_title="Phonetic test")
     out = tmp_path / "out"
@@ -508,6 +573,8 @@ def test_a_title_with_a_comma_or_a_direction_mark_is_carried_exactly(tmp_path: P
     ({"style_roles": {"Proc Title": "T_DATA"}}, "outside the paragraph roles"),
     ({"header_defaults": {"colour": "red"}}, "unknown field"),
     ({"tracked_changes": "maybe"}, "wrong type or range"),
+    ({"header_properties": {"status": ["Status"]}}, "no property may supply"),
+    ({"header_properties": {"owner": ["core:author"]}}, "names a core property"),
 ])
 def test_a_bad_settings_file_is_refused(tmp_path: Path, capsys, settings: dict[str, Any], reason: str) -> None:
     path = tmp_path / "s.json"

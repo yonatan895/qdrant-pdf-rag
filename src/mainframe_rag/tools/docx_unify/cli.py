@@ -90,14 +90,30 @@ def cmd_propose(args: argparse.Namespace) -> dict[str, Any]:
     return receipt
 
 
-def _fields(args: argparse.Namespace, settings: dict[str, Any]) -> dict[str, str]:
+def _fields(args: argparse.Namespace, settings: dict[str, Any],
+            doc: dict[str, Any]) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """The header values and, for each field a property may supply, where its value came from.
+    Precedence, highest first: the field's flag on this command line (the one statement made for
+    this document alone), the first mapped document property (header_properties), the settings'
+    header_defaults (a family-wide fallback), else 'not stated'. A property never overrides a flag;
+    it does override header_defaults."""
     fields = dict(settings["header_defaults"])
+    mapped, origin = unified.property_fields(doc, settings["header_properties"])
+    header_from: dict[str, dict[str, Any]] = {}
+    for name, how in origin.items():
+        if name in mapped:
+            fields[name] = mapped[name]
+            header_from[name] = {"from": "property", **how}
+        else:
+            header_from[name] = {"from": "settings" if name in fields else "none", **how}
     for name in structure.HEADER_FIELDS:
         if (value := getattr(args, name)) is not None:
             fields[name] = value
+            if name in header_from:
+                header_from[name] = {**header_from[name], "from": "flag"}
     for name, value in fields.items():
         unified.check_field(name, value)
-    return fields
+    return fields, header_from
 
 
 def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
@@ -105,7 +121,7 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
     doc = load_lines(args.lines)
     roles = unified.parse_roles(_read(args.roles), doc, args.roles.name)
     unified.check_doc_id(args.doc_id)
-    fields = _fields(args, settings)
+    fields, header_from = _fields(args, settings, doc)
     title_line = next((x["n"] for x in doc["lines"] if roles[x["n"]][0] == "TITLE"), None)
     title, _ = unified.title_of(doc, roles, args.doc_id)
     if (problem := unified.title_problem(title)) is not None:
@@ -128,7 +144,7 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
             except Refused:
                 continue
     neighbours = unified.near_duplicates(doc, others, settings["near_duplicate_threshold"])
-    rep = unified.report(doc, roles, args.doc_id, check, neighbours)
+    rep = unified.report(doc, roles, args.doc_id, check, neighbours, header_from)
     md_path, rep_path = args.out_dir / md_name, args.out_dir / f"{args.doc_id}.report.json"
     state = _write(md_path, markdown, args.replace)
     _write(rep_path, _json(rep), args.replace)
@@ -136,7 +152,8 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
             "result": "pass" if doc["counts"]["census"]["balanced"] else "fail",
             "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
             "words": check["document_words"], "needs_person": rep["needs_person"],
-            "needs_person_because": rep["needs_person_because"]}
+            "needs_person_because": rep["needs_person_because"],
+            "header_from": {name: how["from"] for name, how in header_from.items()}}
 
 
 def cmd_check(args: argparse.Namespace) -> dict[str, Any]:

@@ -44,9 +44,22 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tracked_changes": "accept",
     "near_duplicate_threshold": 0.7,
     "header_defaults": {},
+    # Header field -> the document properties that may supply it, in order: the first one the
+    # document holds with a usable value wins. A name is a custom property's name (any case,
+    # blanks collapsed; a carried core property such as subject matches by its name too), or
+    # "core:" and one of creator, lastModifiedBy, revision, version. Nothing is read from the
+    # body. A field the site file names replaces that field's list; an empty list turns it off.
+    "header_properties": {
+        "owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"],
+    },
 }
 HEADER_FIELDS = ("kind", "area", "audience", "owner", "status", "reviewed", "review_by", "migrated",
                  "english_title", "english_summary")
+# The header fields a document property may supply (header_properties), and the core properties
+# a mapping may name after "core:" (extract.MAPPABLE_CORE_PROPERTIES).
+PROPERTY_FIELDS = ("owner",)
+CORE_PREFIX = "core:"
+MAPPABLE_CORE = ("creator", "lastModifiedBy", "revision", "version")
 _LISTS = ("warning_labels", "precondition_labels", "step_labels", "warning_openers",
           "typed_step_patterns", "typed_substep_patterns", "steps_table_header_words", "junk_titles",
           "header_footer_drop_patterns")
@@ -75,6 +88,12 @@ def load_settings(path: Path | None) -> dict[str, Any]:
             ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
         elif key in ("style_roles", "header_defaults"):
             ok = isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+        elif key == "header_properties":
+            ok = isinstance(value, dict) and all(
+                isinstance(names, list) and all(isinstance(n, str) and n.strip() for n in names)
+                for names in value.values())
+            if ok:
+                value = {**settings[key], **value}
         elif key == "tracked_changes":
             ok = value in ("accept", "refuse")
         elif key == "heading_max_chars":
@@ -88,6 +107,14 @@ def load_settings(path: Path | None) -> dict[str, Any]:
         raise Refused(f"{where}: style_roles maps to a role outside the paragraph roles: {', '.join(map(shown_name, bad))}")
     if bad := sorted(set(settings["header_defaults"]) - set(HEADER_FIELDS)):
         raise Refused(f"{where}: header_defaults has an unknown field: {', '.join(map(shown_name, bad))}")
+    if bad := sorted(set(settings["header_properties"]) - set(PROPERTY_FIELDS)):
+        raise Refused(f"{where}: header_properties has a field no property may supply: "
+                      f"{', '.join(map(shown_name, bad))} (only {', '.join(PROPERTY_FIELDS)})")
+    for names in settings["header_properties"].values():
+        for name in names:
+            if name.startswith(CORE_PREFIX) and name[len(CORE_PREFIX):] not in MAPPABLE_CORE:
+                raise Refused(f"{where}: header_properties names a core property that is not one of "
+                              f"{', '.join(CORE_PREFIX + c for c in MAPPABLE_CORE)}")
     for key in _PATTERNS:
         for pattern in settings[key]:
             try:

@@ -65,6 +65,10 @@ OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MARGINAL = ("property", "header", "footer", "footnote", "endnote")
 CORE_PROPERTIES = (DC + "title", DC + "subject", DC + "description", CP + "keywords", CP + "category")
 AUTHOR_PROPERTIES = (DC + "creator", CP + "lastModifiedBy")
+# Core properties never carried as lines, read only so the header mapping may name them
+# (structure.py "header_properties", as "core:" and the local name): the lines file holds their
+# values under "core_properties", apart from the lines and outside the census.
+MAPPABLE_CORE_PROPERTIES = (DC + "creator", CP + "lastModifiedBy", CP + "revision", CP + "version")
 
 # ---- the census vocabulary (closed: these names, and nothing taken from the document, reach
 # the lines file's counts and the report)
@@ -435,6 +439,7 @@ class Reader:
         self.unknown: Counter[str] = Counter()
         self.images: Counter[str] = Counter()
         self.blanks: Counter[str] = Counter()  # blanks the lines do not carry as written, by closed reason
+        self.core_values: dict[str, str] = {}  # MAPPABLE_CORE_PROPERTIES present, blanks collapsed
         self.links = self._relationships("word/document.xml")
         self.styles, self.default_size, self.default_vanish = self._styles()
         self.numbering = Numbering(self._part(self._linked("numbering", "word/numbering.xml")), self.styles)
@@ -1312,6 +1317,7 @@ class Reader:
                        "empty_numbered_items": self.numbering.empty_items,
                        "census": census},
             "numbering": self.numbering.records,
+            "core_properties": dict(sorted(self.core_values.items())),
             "lines": lines,
         }
 
@@ -1408,6 +1414,9 @@ class Reader:
                     out.append(_marginal("property", value, tag.rsplit("}", 1)[-1]))
             self.dropped["author_properties"] += sum(
                 1 for tag in AUTHOR_PROPERTIES if (core.findtext(tag) or "").strip())
+            for tag in MAPPABLE_CORE_PROPERTIES:
+                if value := " ".join((core.findtext(tag) or "").split()):
+                    self.core_values[tag.rsplit("}", 1)[-1]] = value
         custom = self._part("docProps/custom.xml")
         for prop in custom.findall(CUSTOM + "property") if custom is not None else ():
             # a value of several parts (a vector) has its parts joined by one blank, never run together

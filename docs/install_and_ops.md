@@ -1353,8 +1353,33 @@ Footer: <running foot line>
 The fields come from `--kind`, `--area`, `--audience`, `--owner`,
 `--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
 `--english-summary`, or the settings' `header_defaults`; otherwise they read
-`not stated`. Nothing in the document is inferred into them, and no output
-carries a clock value. The body adds only: `##`/`###` for sections and
+`not stated`. Owner may also come from the Word document's properties
+(`header_properties`, below). Precedence, highest first: the field's option on
+the render command (the one statement made for this document alone), the first
+mapped document property, `header_defaults` (a family-wide fallback), `not
+stated`. A property never overrides the option; it does override
+`header_defaults`. Nothing in the document's body is inferred into a field,
+and no output carries a clock value.
+
+**Document properties into the header** (`header_properties` in the
+settings): per field, a list of property names, tried in order; the first
+property the document holds with a value the field check accepts wins. A
+name is a custom property's name (compared in any case, blanks collapsed; a
+carried core property such as `subject` matches by its name too) or
+`core:` and one of `creator`, `lastModifiedBy`, `revision`, `version`
+(read from the core properties, never carried as lines). A value the field
+check refuses (over 200 characters, not printable) is passed over and counted.
+The default list is `"owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"]`;
+a field the site file names replaces that field's list, and an empty list
+turns it off. `core:creator` and `core:lastModifiedBy` name whoever made or
+last saved the file and `core:revision` is Word's save counter, so none is in
+the default list. The report's `header_from` says per field where its value
+came from (`flag`, `property`, `settings` or `none`), with the
+property's list `position`, its `kind` (`core` or `custom`) and how many
+mapped properties held a value that was passed over (`unusable`); never a
+name or a value. The render receipt repeats `from` per field. The lines file
+holds the four mappable core values under `core_properties`, apart from the
+lines; a lines file written by an earlier version has none, so extract again. The body adds only: `##`/`###` for sections and
 procedures, `####` for labels, the list label Word prints, `-` for a bullet,
 table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
 marks, and two image markers, `[image without text: the instruction in this
@@ -1448,7 +1473,8 @@ Settings (`--settings site.json`; an unknown key is refused): `style_roles`
 `warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
 `typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
 `junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
-`refuse`), `near_duplicate_threshold` and `header_defaults`. Not settings:
+`refuse`), `near_duplicate_threshold`, `header_defaults` and
+`header_properties`. Not settings:
 the role list, the word check and the image markers (both define the corpus
 text), and the doc id rule (ingest and citations own it).
 
