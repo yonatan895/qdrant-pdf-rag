@@ -425,7 +425,12 @@ retention: [observability](observability.md#data-tiers).
   is the same JSON route without the console: it does not
   need `UI_ENABLED` and answers with the same status, `{"status": "recorded"}`
   or fixed `{code, message}`. Open WebUI's rating Action posts to it
-  ([Open WebUI ratings](#openwebui-ratings)). An htmx request gets the
+  ([Open WebUI ratings](#openwebui-ratings)). The rating contract (the
+  `UiFeedbackRequest` body, the outcome-to-status mapping and the fixed texts)
+  lives in [`feedback/rating.py`](../src/mainframe_rag/feedback/rating.py);
+  `/v1/feedback` and the console routes import it from there. The contract
+  itself imports without the console module or its template engine; the agent
+  still mounts the console router while the console exists. An htmx request gets the
   result text for the form's status slot, always status 200 like the `/ui/chat`
   banner (htmx 1.9 never swaps a 4xx/5xx); the form stays, so a failed rating
   can be retried. A native post without JS opens in a new tab, so the console
@@ -591,10 +596,10 @@ request and of a chat stream refused before its response starts.
 | `overloaded` / `the service is at capacity; retry later` | 503 + `Retry-After: 1` | Request admission refused: all `request_max_concurrent` slots busy and the bounded wait queue full or its wait expired; only when a limit is selected. Also the request-body budget refused: `request_body_budget_bytes` held by other bodies for the whole `request_queue_wait_s`, before any body byte is read. Raised before the serving gate and any retrieval/model work; on `/v1/chat*` before the body is read or validated, on other routes after framework validation. `/ui/chat` renders its fixed banner; `/ui/chat/stream` returns this envelope |
 | `invalid_request` / `request body exceeds the <REQUEST_MAX_BODY_BYTES>-byte limit` | 413 | Request body over `request_max_body_bytes`: by `Content-Length` before anything reads it, or by the streaming count once a chunked or understated body passes it. Every route with a body. The connection stays open: the server discards the rest of the body without buffering it, so a client still uploading receives the envelope (a close would reset the socket and lose it) |
 | `deadline_exceeded` / `request deadline exceeded` | 504 | Total request deadline (`request_deadline_s`; on a tool-research turn its operation deadline `tool_research_deadline_s` when set, §6a) expired before the response began, or on a streaming `/v1/chat*` turn before its answer call, where it is the chat error frame with this code and message (also a non-chat body still being read when the deadline, counted from arrival, expires; `/v1/chat*` reads its body inside the handler deadline); on an already-open stream it is an `error` event (no `final`, `generation_incomplete`) instead. Only when a deadline is selected |
-| `unknown_answer` / `this answer is not recorded, or not yet; it cannot be rated now` | 404 | Console rating (`/ui/feedback`) for a `request_id` the feedback store does not hold: still queued, or dropped, failed or purged |
-| `feedback_disabled` / `feedback is not enabled on this deployment` | 404 | `/ui/feedback` while `FEEDBACK_ENABLED` is false |
-| `feedback_unavailable` / `feedback is temporarily unavailable` | 503 | `/ui/feedback`: the feedback service is unreachable, times out or answers an unexpected status (type logged only) |
-| `invalid_request` / `the rating is invalid` | 422 | `/ui/feedback`: the feedback service refused the rating shape. The form fallback `/ui/feedback/form` renders the same fixed texts: status 200 text for the htmx status slot, a full page with the real status for a native post |
+| `unknown_answer` / `this answer is not recorded, or not yet; it cannot be rated now` | 404 | Rating (`/v1/feedback`, `/ui/feedback`) for a `request_id` the feedback store does not hold: still queued, or dropped, failed or purged |
+| `feedback_disabled` / `feedback is not enabled on this deployment` | 404 | `/v1/feedback` and `/ui/feedback` while `FEEDBACK_ENABLED` is false |
+| `feedback_unavailable` / `feedback is temporarily unavailable` | 503 | `/v1/feedback`, `/ui/feedback`: the feedback service is unreachable, times out or answers an unexpected status (type logged only) |
+| `invalid_request` / `the rating is invalid` | 422 | `/v1/feedback`, `/ui/feedback`: the feedback service refused the rating shape. The form fallback `/ui/feedback/form` renders the same fixed texts: status 200 text for the htmx status slot, a full page with the real status for a native post |
 | `prompt_budget_exceeded` / `prompt exceeds the model token budget` | 422 | Irreducible token-budget overflow: fixed content alone exceeds the window with nothing left to trim, or hits were retrieved but final packing supplied no usable excerpt (atomic-unit omission, verification trimming, whitespace-only text); the second case is the `EvidenceBudgetExceeded` subtype, logged/spanned under that type but identical on the wire; raised before any model call on JSON/chat, as an `error` event (no `final`) on already-open streams; `/ui/chat` renders its fixed banner |
 | `unsupported_reasoning_effort` / `the reasoning effort is not offered by this deployment` | 422 | Console and `/v1/chat*`: the requested effort is outside `LLM_REASONING_EFFORTS`; refused before retrieval or any model call. `/ui/chat` renders its fixed banner; `/ui/chat/stream` and `/v1/chat*` return this envelope |
 | `research_mode_disabled` / `research mode is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `research_mode` while `RESEARCH_MODE_ENABLED` is off ([research mode](#research-mode), ADR-0013 D5); refused before retrieval or any model call, never a silent ordinary answer |

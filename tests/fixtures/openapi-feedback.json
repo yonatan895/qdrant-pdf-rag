@@ -1,0 +1,87 @@
+{
+ "_comment": "/openapi.json for POST /v1/feedback as published before the rating contract left the console module (origin/main c6e14bb4), docstring descriptions excluded; tests/test_feedback_agent.py pins it.",
+ "operation": {
+  "operationId": "rate_answer_v1_feedback_post",
+  "requestBody": {
+   "content": {
+    "application/json": {
+     "schema": {
+      "$ref": "#/components/schemas/UiFeedbackRequest"
+     }
+    }
+   },
+   "required": true
+  },
+  "responses": {
+   "200": {
+    "content": {
+     "application/json": {
+      "schema": {}
+     }
+    },
+    "description": "Successful Response"
+   },
+   "422": {
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/HTTPValidationError"
+      }
+     }
+    },
+    "description": "Validation Error"
+   }
+  },
+  "summary": "Rate Answer"
+ },
+ "schemas": {
+  "UiFeedbackRequest": {
+   "additionalProperties": false,
+   "properties": {
+    "comment": {
+     "default": "",
+     "maxLength": 2000,
+     "title": "Comment",
+     "type": "string"
+    },
+    "rating": {
+     "enum": [
+      "good",
+      "neutral",
+      "bad"
+     ],
+     "title": "Rating",
+     "type": "string"
+    },
+    "reasons": {
+     "items": {
+      "enum": [
+       "wrong",
+       "incomplete",
+       "missing_or_wrong_citation",
+       "should_have_declined",
+       "wrongly_declined",
+       "too_slow",
+       "other"
+      ],
+      "type": "string"
+     },
+     "maxItems": 7,
+     "title": "Reasons",
+     "type": "array"
+    },
+    "request_id": {
+     "pattern": "^[0-9a-f]{12}$",
+     "title": "Request Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "request_id",
+    "rating"
+   ],
+   "title": "UiFeedbackRequest",
+   "type": "object"
+  }
+ }
+}
