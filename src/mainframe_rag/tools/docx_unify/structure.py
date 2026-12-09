@@ -110,9 +110,21 @@ def _starts_with_label(text: str, labels: list[str]) -> str | None:
 Role = tuple[str, str, bool]  # role, rule, explicit
 
 
+def _rules_view(line: dict[str, Any]) -> dict[str, Any]:
+    """A line as the rules read it: each run of blanks, tabs and no-break spaces one blank. The
+    lines keep the author's blanks; the rules match words, so a tab after a typed number or two
+    blanks inside a label change no role."""
+    def one(text: str) -> str:
+        return re.sub(r"[ \t\xa0]+", " ", text)
+
+    if line["kind"] == "tbl":
+        return {**line, "rows": [[one(c) for c in row] for row in line["rows"]]}
+    return {**line, "text": one(line["text"])}
+
+
 def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
     """One role per line from the rules and the settings."""
-    lines: list[dict[str, Any]] = doc["lines"]
+    lines: list[dict[str, Any]] = [_rules_view(x) for x in doc["lines"]]
     by_n = {line["n"]: line for line in lines}
     s = settings
     roles: dict[int, Role] = {}

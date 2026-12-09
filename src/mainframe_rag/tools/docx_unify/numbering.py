@@ -150,8 +150,8 @@ class Numbering:
 
     Counts belong to the abstract definition and are shared by every instance (w:num) that uses
     it (17.9.26, its example). A start override restarts its level, and every deeper one, at the
-    instance's first paragraph, and is that level's start value whenever it starts or restarts for
-    a paragraph of that instance (17.9.25, 17.9.26). A whole level override replaces the level's
+    instance's first paragraph, and is that level's start when it first starts for a paragraph of
+    that instance (17.9.25, 17.9.26). A whole level override replaces the level's
     format, text and isLgl for its instance; Word ignores the start and restart rule written in it
     (MS-OI29500 2.1.292 b, 2.1.282 b), so a value there that differs from the abstract level's is
     not settled, and neither is a count that mixes an instance with a whole level override and

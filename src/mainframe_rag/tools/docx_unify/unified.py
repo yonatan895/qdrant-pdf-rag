@@ -31,14 +31,30 @@ NOT_STATED = "not stated"
 KINDS = ("procedure", "runbook", "reference", "form")
 STATUSES = ("current", "superseded", "unknown")
 TITLE_MAX_CHARS = 200  # a citation field's bound (retrieve/query.py CITE_TITLE_MAX_CHARS)
+# The header block's lines, exactly as render writes them (docs/install_and_ops.md, "The header
+# block"): a value is one or more characters with no blank at either end and no run of three
+# blanks (check_field refuses any other), Kind and Status are closed lists, a date is YYYY-MM-DD.
+_VALUE = r"[^ ](?:(?! {3}).)*?(?<! )"
+_DATE = rf"\d{{4}}-\d{{2}}-\d{{2}}|{NOT_STATED}"
+
+
+def _one_of(words: tuple[str, ...]) -> str:
+    return "|".join(map(re.escape, (*words, NOT_STATED)))
+
+
+HEADER_VALUE_MAX_CHARS = 512  # ingest stores no fields for a block holding a longer value
 _FIELD_LINES = (
-    re.compile(r"Document: \S+   Kind: .+   Area: .+"),
-    re.compile(r"Audience: .+   Owner: .+   Status: .+"),
-    re.compile(r"Reviewed: .+   Review by: .+   Source: .+, sha256 (?P<sha>[0-9a-f]{64}), migrated .+"),
-    re.compile(r"English title: .+"),
-    re.compile(r"English summary: .+"),
+    re.compile(rf"Document: (?P<doc_id>\S+)   Kind: (?P<kind>{_one_of(KINDS)})   Area: (?P<area>{_VALUE})"),
+    re.compile(rf"Audience: (?P<audience>{_VALUE})   Owner: (?P<owner>{_VALUE})   Status: (?P<status>{_one_of(STATUSES)})"),
+    re.compile(rf"Reviewed: (?P<reviewed>{_DATE})   Review by: (?P<review_by>{_DATE})   Source: (?P<name>{_VALUE}), "
+               rf"sha256 (?P<sha>[0-9a-f]{{64}}), migrated (?P<migrated>{_DATE})"),
+    re.compile(rf"English title: (?P<english_title>{_VALUE})"),
+    re.compile(rf"English summary: (?P<english_summary>{_VALUE})"),
 )
-_CARRIED = re.compile(r"(?:Property (?=\S)|Header: |Footer: )(?P<rest>.*)")
+# a property name has no blank at either end and holds no colon before a blank nor ends in one (render
+# refuses any other), so the first ': ' ends it
+_CARRIED = re.compile(rf"Property (?P<rest>(?P<prop>[^ ](?:(?!: ).)*?(?<![ :])): (?P<value>{_VALUE}))"
+                      rf"|(?:Header|Footer): (?P<head>{_VALUE})")
 # The stem shape citations treat as a leading doc id (mainframe_rag/agent/cites.py,
 # _GENERIC_STEM_LED_RE). Kept here so the tool never loads the agent package; a test pins the two
 # patterns equal.
@@ -50,9 +66,9 @@ _NOTE_MARK = re.compile(r"\[\^\d+\]:?")
 _ALT_MARK = re.compile(r"\[image, alternative text: (.*?)\]")
 _ESCAPE_START = ("#", "```", "~~~", ">", "|")
 
-# ---- what the ingest text reader does before it reads any structure (docs/ingest.md, section 2,
-# "Text documents"), restated here because the tool never imports ingest; a test pins both lists to
-# the documented ones. Each escape below is decided on the text as the reader will see it.
+# ---- what the ingest text reader does before it reads any structure (its documentation: docs/ingest.md,
+# section 2, "Text documents", as the text entry adds it), restated here because the tool never
+# imports ingest; a test pins both lists to the documented ones. Each escape below is decided on the text as the reader will see it.
 # Removed: these code points, and a terminal escape sequence as a whole (ESC, '[', parameter bytes,
 # intermediate bytes, one final byte). A ligature U+FB00-FB06 is spelled out, which never makes or
 # unmakes a mark, so the escapes need not see it.
@@ -334,9 +350,10 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
                                                   "english_title", "english_summary")}
     src = doc["source"]
     name = src["name"]
-    if not name or name != name.strip() or "   " in name or not name.isprintable():
-        raise Refused("the source file name cannot be written as the Source field of the header block (a blank "
-                      "at either end, a run of three spaces or a character that is not printable); rename the .docx")
+    check_field("source file name", name)  # the same rule as every other field value
+    if ", sha256 " in name or ", migrated " in name:
+        raise Refused("header field source file name: holds ', sha256 ' or ', migrated ', the Source field's own "
+                      "separators; rename the .docx")
     out = [f"# {_heading_escaped(title)}",
            f"Document: {doc_id}   Kind: {f['kind']}   Area: {f['area']}",
            f"Audience: {f['audience']}   Owner: {f['owner']}   Status: {f['status']}",
@@ -524,7 +541,7 @@ def document_words(markdown: str) -> tuple[str, list[tuple[str, int]], list[int]
         if m is None:
             problems.append(i + 1)
         else:
-            words += [(w, i + 1) for w in _chunks(m.group("rest"))]
+            words += [(w, i + 1) for w in _chunks(m.group("rest") or m.group("head"))]
         i += 1
     for number in range(i, len(md)):
         text = _unescape(md[number]).replace(IMAGE_NO_TEXT, " ")
@@ -706,6 +723,12 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
         "empty_numbered_items": bool(counts["empty_numbered_items"]),
         "unterminated_fields": bool(counts["dropped"].get("unterminated_fields")),
         "word_check_failed": check["result"] != "pass",
+        # a header block value written other than the document holds it, or one ingest stores no fields for
+        "header_block_value_changed": bool(changed_blanks.get("running_head_blanks_collapsed")
+                                           or changed_blanks.get("property_blanks_collapsed")),
+        "header_block_value_over_512": any(
+            len(x["text"]) > HEADER_VALUE_MAX_CHARS for x in lines
+            if x["where"] in ("property", "header", "footer") and roles[x["n"]][0] != "TITLE"),
     }
     return {
         "document": doc_id, "source_sha256": doc["source"]["sha256"], "title_source": title_source,

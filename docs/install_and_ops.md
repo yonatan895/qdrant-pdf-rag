@@ -1377,17 +1377,27 @@ lines as a field. Its exact form:
   are joined by exactly three blanks (U+0020). The Source value is read from
   the right: `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`;
   the file name is what is left (it may hold a comma).
-- No value is escaped. A value that cannot be written as it is, is refused:
-  a field value must be one line of printable characters (a no-break space
-  is not), with no blank at either end, no run of three blanks and at most
-  200 characters; `Kind` is `procedure`, `runbook`, `reference` or `form`;
-  `Status` is `current`, `superseded` or `unknown`; the source file name follows
-  the same rule; a property name must be printable and must not hold a colon
-  followed by a blank or end in a colon.
+- No value is escaped, trimmed or otherwise changed: a value that cannot be
+  written as it is, is refused. A field value (from the options or the
+  settings) must be one line of printable characters (a no-break space is
+  not), with no blank at either end, no run of three blanks and at most 200
+  characters. `Kind` and `Status` are closed lists: `procedure`, `runbook`,
+  `reference`, `form`; `current`, `superseded`, `unknown` (or `not stated`);
+  adding a value is a change to the tool and to ingest. The source file name
+  takes the same check and must not hold `, sha256 ` or `, migrated `. A
+  property name must be printable and must not hold a colon followed by a
+  blank or end in a colon.
 - An empty value is written `not stated`. A date (`Reviewed`, `Review by`,
   `migrated`) is `YYYY-MM-DD`, a real calendar date, or `not stated`.
 - Property, header and footer values are the document's text with every run
-  of blanks written as one blank (counted, below).
+  of blanks written as one blank. When that changes a value
+  (`header_block_value_changed`), or a value is over 512 characters, for
+  which ingest stores no fields (`header_block_value_over_512`), the report's
+  `needs_person` names it.
+- The word check reads the block with patterns that are the exact inverse of
+  this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
+  fails the check. The block has no other line type: a new one needs a
+  reader change first.
 
 Refused, naming file and line only: a `.doc` or encrypted file (save it as
 `.docx` first); a file that is not a `.docx` package, a macro document or a
@@ -1442,7 +1452,8 @@ no word; later edits show as extra or missing words, and their review is the
 merge request.
 
 **Lines and the ingest text reader.** Every line render writes reads back through the ingest text reader
-(docs/ingest.md, section 2) as the author's text, and no line reads as
+(docs/ingest.md, section 2, "Text documents", as the text entry into
+ingest adds it) as the author's text, and no line reads as
 structure the author did not write. The reader first removes U+0000-0008,
 U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
 U+FEFF and a terminal escape sequence as a whole, and ends a line at U+000A,

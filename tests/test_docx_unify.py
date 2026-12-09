@@ -1350,15 +1350,27 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
             body = p(r("Tk section")) + body
             reads = [("Tk section", "heading"), *reads]
         return body, {}, {"body": para[kind], "first": "SECTION" if kind == "proc" else para[kind]}, reads, "body"
-    if kind in ("note_first", "note_continued"):
-        body = "".join(p(r(f"Tk anchor {k}") + _note_ref(k)) for k in range(1, len(authors) + 1))
-        notes = [p(r(_xml_text(a))) if kind == "note_first" else p(r(f"Tk note {k}")) + p(r(_xml_text(a)))
+    if kind in ("note_first", "note_continued", "endnote_first", "endnote_continued"):
+        end = kind.startswith("endnote")
+
+        def ref(k: int) -> str:
+            return f'<w:r><w:endnoteReference w:id="{k}"/></w:r>' if end else _note_ref(k)
+
+        body = "".join(p(r(f"Tk anchor {k}") + ref(k)) for k in range(1, len(authors) + 1))
+        notes = [p(r(_xml_text(a))) if kind.endswith("first") else p(r(f"Tk note {k}")) + p(r(_xml_text(a)))
                  for k, a in enumerate(authors, 1)]
         reads = []
         for k, x in enumerate(view, 1):
             reads.append((f"Tk anchor {k} [^{k}]", "line"))
-            reads += [(f"[^{k}]: " + x, "line")] if kind == "note_first" else [(f"[^{k}]: Tk note {k}", "line"), (x, "line")]
-        return body, {"footnotes": _notes_part(notes)}, {"body": "TEXT", "first": "TEXT"}, reads, "body"
+            reads += [(f"[^{k}]: " + x, "line")] if kind.endswith("first") else [(f"[^{k}]: Tk note {k}", "line"), (x, "line")]
+        if end:
+            part = (XML + f"<w:endnotes {NS}>" + "".join(f'<w:endnote w:id="{k}">{b}</w:endnote>'
+                                                         for k, b in enumerate(notes, 1)) + "</w:endnotes>")
+            parts: dict[str, Any] = {"extra": {"word/endnotes.xml": part},
+                                     "rels": [("rIdend", REL + "endnotes", "endnotes.xml")]}
+        else:
+            parts = {"footnotes": _notes_part(notes)}
+        return body, parts, {"body": "TEXT", "first": "TEXT"}, reads, "body"
     if kind in ("t_data", "t_steps"):
         body = "".join(table([[p(r("Tk head")), p(r("Tk value"))], [p(r(_xml_text(a))), p(r(f"Tk x {k}"))]])
                        for k, a in enumerate(authors))
@@ -1372,15 +1384,28 @@ def _kind_case(kind: str, authors: list[str]) -> tuple[str, dict[str, Any], dict
         reads = [y for k, x in enumerate(view)
                  for y in ([(x, "line"), (f"Tk x {k}", "line")] if kind == "t_layout" else [(x, "line")])]
         return body, {}, {"body": kind.upper(), "first": kind.upper()}, reads, "body"
-    assert kind == "running_head"
-    header = XML + f"<w:hdr {NS}>" + "".join(p(r(_xml_text(a))) for a in authors) + "</w:hdr>"
-    reads = [("Header: " + _reader_keeps(" ".join(seg.split())), "line")
+    if kind == "property":  # a custom document property per case, named by its number
+        props = "".join(f'<property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="{k + 2}" name="Tk {k}">'
+                        f"<vt:lpwstr>{_xml_text(a)}</vt:lpwstr></property>" for k, a in enumerate(authors))
+        custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+                  'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' + props
+                  + "</Properties>")
+        reads = [(f"Property Tk {k}: " + _reader_keeps(" ".join(a.split())), "line")
+                 for k, a in enumerate(authors) if a.split()]
+        return p(r("Tk body")), {"extra": {"docProps/custom.xml": custom}}, {"body": "TEXT", "first": "TEXT"}, reads, "block"
+    assert kind in ("running_head", "running_foot")
+    tag, label = ("hdr", "Header") if kind == "running_head" else ("ftr", "Footer")
+    margin = XML + f"<w:{tag} {NS}>" + "".join(p(r(_xml_text(a))) for a in authors) + f"</w:{tag}>"
+    reads = [(f"{label}: " + _reader_keeps(" ".join(seg.split())), "line")
              for a in authors for seg in re.split(r"[\t\n]", a) if seg.split()]
-    return p(r("Tk body")), {"header": header}, {"body": "TEXT", "first": "TEXT"}, reads, "block"
+    part = "header" if kind == "running_head" else "footer"
+    return p(r("Tk body")), {part: margin}, {"body": "TEXT", "first": "TEXT"}, reads, "block"
 
 
 _KINDS = ("text", "step", "pre", "warn", "sub", "step_label", "pre_label", "section", "proc", "note_first",
-          "note_continued", "t_data", "t_steps", "t_layout", "t_box", "running_head")
+          "note_continued", "endnote_first", "endnote_continued", "t_data", "t_steps", "t_layout", "t_box",
+          "running_head", "running_foot", "property")
+_MARGINAL = ("property", "header", "footer", "footnote", "endnote")
 
 
 def _split_reads(markdown: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -1401,15 +1426,33 @@ def test_every_line_kind_reads_back_as_the_authors_text(kind: str, script: str, 
     declares it carries, less the characters the reader declares it removes."""
     body, parts, roles, want, where = _kind_case(kind, _authors(script))
     doc = ex.extract(package(tmp_path / "in.docx", body, **parts), allow_secret_like=True)
-    first = next(x["n"] for x in doc["lines"] if x["where"] not in ("header", "footer", "footnote"))
-    role_map = {x["n"]: ("TEXT" if x["where"] in ("header", "footer", "footnote")
+    first = next(x["n"] for x in doc["lines"] if x["where"] not in _MARGINAL)
+    role_map = {x["n"]: ("TEXT" if x["where"] in _MARGINAL
                          else roles["first"] if x["n"] == first else roles["body"], "person", True) for x in doc["lines"]}
     markdown = unified.render(doc, role_map, "SITE-TEST-01", {})
     assert unified.word_check(markdown, "SITE-TEST-01.md", doc, role_map)["result"] == "pass"
     block, got = _split_reads(markdown)
-    got = [x for x in block if x[0].startswith("Header: ")] if where == "block" else got
+    got = [x for x in block if x[0].startswith(("Header: ", "Footer: ", "Property Tk "))] if where == "block" else got
     wrong = [(k, g, w) for k, (g, w) in enumerate(zip(got, want, strict=False)) if g != w]
     assert not wrong and len(got) == len(want), (kind, script, wrong[:3], len(got), len(want))
+
+
+def test_a_line_led_by_a_list_label_reads_back(tmp_path: Path) -> None:
+    """A level text can print a mark first (#1, >1, |1, three backticks): the label is part of the
+    line the escape is decided on."""
+    texts_ = ("#%1", ">%1", "|%1", _TICKS + "%1", "\\%1")
+    levels = "".join(f'<w:lvl w:ilvl="{k}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+                     f'<w:lvlText w:val="{t}"/></w:lvl>' for k, t in enumerate(texts_))
+    nums = numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=levels)
+    body = p(r("Tk title"), '<w:pStyle w:val="Title"/>') + "".join(
+        p(r(f"Tk item {k}"), f'<w:numPr><w:ilvl w:val="{k}"/><w:numId w:val="1"/></w:numPr>') for k in range(len(texts_)))
+    doc = extracted(tmp_path, body, numbering=nums)
+    roles = {x["n"]: ("TITLE" if x["n"] == 1 else "STEP", "person", True) for x in doc["lines"]}
+    markdown = unified.render(doc, roles, "SITE-TEST-01", {})
+    assert unified.word_check(markdown, "SITE-TEST-01.md", doc, roles)["result"] == "pass"
+    _, got = _split_reads(markdown)
+    labels = ["#1", ">1", "|1", _TICKS + "1", "\\1"]
+    assert got == [(f"{lab} Tk item {k}", "line") for k, lab in enumerate(labels)]
 
 
 @pytest.mark.parametrize("script", sorted(_SCRIPTS))
@@ -1456,10 +1499,39 @@ def test_blanks_inside_a_line_are_kept_and_every_changed_blank_is_counted(tmp_pa
     assert run["codes"] == [0, 0, 0, 0]
     assert texts(run["doc"]["lines"]) == ["Tk blanks", jcl, "Tk\xa0\xa0two\tcols   x", "Tk edge", "Tk a\nTk b", "Tk c\nTk d"]
     md = run["markdown"].split("\n")
-    assert any(x.endswith(jcl) for x in md) and "Tk\xa0\xa0two\tcols   x" in md and "Tk a Tk b" in md and "Tk c Tk d" in md
+    assert "Tk\xa0\xa0two\tcols   x" in md
+    doc = run["doc"]  # the JCL card as a body line keeps its columns exactly
+    roles = {x["n"]: ("TITLE" if x["n"] == 1 else "TEXT", "person", True) for x in doc["lines"]}
+    assert jcl in unified.render(doc, roles, "SITE-TEST-01", {}).split("\n") and "Tk a Tk b" in md and "Tk c Tk d" in md
     blanks = run["doc"]["counts"]["census"]["changed_blanks"]
     assert blanks == {"edge_blanks_dropped": 2, "line_ends_as_blank": 2}
     assert run["report"]["changed_blanks"] == blanks
+
+
+def test_blanks_kept_in_the_lines_change_no_role(tmp_path: Path) -> None:
+    """The rules read each run of blanks, tabs and no-break spaces as one blank: a line written
+    with the author's blanks gets the role the same words with single blanks get."""
+    from mainframe_rag.tools.docx_unify import structure
+
+    bold = "<w:b/>"
+
+    def body(gap: str) -> str:
+        return (p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk Stopping the reader"), _HEADING)
+                + p(r(f"Before{gap}you start:", bold)) + p(r(f"Tk check{gap}the queue"))
+                + p(r("Steps:", bold)) + p(r(f"1.{gap}Stop the job")) + p(r(f"2){gap}Drain{gap}the queue"))
+                + p(r(f"a){gap}Tk sub")) + p(r(f"Warning:{gap}Tk hot")) + p(r(f"Do{gap}not touch", bold))
+                + p(r(f"Tk c{gap}") + '<w:fldSimple w:instr=" XE zqindex "/>' + r(f"{gap}Tk d"))
+                + table([[p(r(f"Step{gap}")), p(r("Action"))], [p(r("1")), p(r(f"Tk{gap}go"))]]))
+
+    want: list[str] = []
+    for k, gap in enumerate((" ", "\t", "  ", "\xa0", " \xa0\t ")):
+        (tmp_path / str(k)).mkdir()
+        doc = extracted(tmp_path / str(k), body(gap))
+        roles = structure.propose(doc, structure.load_settings(None))
+        got = [roles[x["n"]][0] for x in doc["lines"]]
+        want = want or got
+        assert got == want, repr(gap)
+    assert {"PRE_LABEL", "PRE", "STEP_LABEL", "STEP", "SUB", "WARN", "T_STEPS"} <= set(want), want
 
 
 def test_running_heads_and_properties_are_written_collapsed_and_counted(tmp_path: Path) -> None:
@@ -1599,18 +1671,20 @@ def test_reports_receipts_and_messages_name_closed_codes_only(tmp_path: Path, ca
     out = tmp_path / "out"
     roles_file = out / "in.roles.txt"
     text = roles_file.read_text(encoding="utf-8")
-    line = next(x for x in text.splitlines() if x.startswith("2 "))
-    roles_file.write_text(text.replace(line, " ".join([*line.split(" ")[:3], "explicit", "Tk73 the rule I typed"])),
-                          encoding="utf-8")
+    for n, role, rule in (("1 ", "TITLE", "Tk74 my title rule"), ("2 ", None, "Tk73 the rule I typed")):
+        line = next(x for x in text.splitlines() if x.startswith(n))
+        head = line.split(" ")[:3]
+        text = text.replace(line, " ".join([*head[:2], role or head[2], "explicit", rule]))
+    roles_file.write_text(text, encoding="utf-8")
     capsys.readouterr()
     assert cli(["render", str(out / "in.lines.json"), "--roles", str(roles_file), "--doc-id", "SITE-TEST-01",
                 "--out-dir", str(out), "--replace"]) == 0
     printed = capsys.readouterr()
     report = (out / "SITE-TEST-01.report.json").read_text(encoding="utf-8")
     assert run["report"]["unknown_elements"] == {"w:other": 1}
-    for token in ("Tk71", "zqtk72", "Tk73"):
+    for token in ("Tk71", "zqtk72", "Tk73", "Tk74"):
         assert token not in report and token not in printed.out and token not in printed.err, token
-    assert json.loads(report)["rules"] == {"explicit: other": 1, "explicit: plain text": 1}
+    assert json.loads(report)["rules"] == {"explicit: other": 2}
     evil = package(tmp_path / "evil.docx", p(r("x")), rels=[("rIdh9", REL + "header", "zqTk75part.xml")],
                    extra={"word/zqTk75part.xml": '<!DOCTYPE x [<!ENTITY a "b">]><x/>'})
     err = _refused(capsys, ["extract", str(evil), "--out", str(tmp_path / "e.lines.json")])
@@ -1626,6 +1700,12 @@ def test_every_rule_propose_writes_has_its_own_closed_code(tmp_path: Path) -> No
         doc = ex.extract(tmp_path / f"{stem}.docx", allow_secret_like=True)
         for role, rule, _ in structure.propose(doc, structure.load_settings(None)).values():
             assert unified.rule_code(rule) != "other", (role, rule)
+    # a rule naming a Word style, or sizes, is reported by its kind alone
+    for rule, code in (("style map: Tk76 style", "style map"), ("heading_style: Tk76", "heading_style"),
+                       ("based_on_style: Tk76", "based_on_style"), ("title_style: Tk76", "title_style"),
+                       ("font size 14 pt against body 11 pt", "font size"), ("font size Tk76", "other"),
+                       ("Tk76: x", "other")):
+        assert unified.rule_code(rule) == code, rule
 
 
 # ---- the header block: the contract ingest stores as fields
@@ -1692,3 +1772,107 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
             assert cli(argv) == 0
             md = (tmp_path / "SITE-TEST-03.md").read_text(encoding="utf-8").split("\n")
             assert md[6] == "Property Tk prop: Tk value"
+
+
+# ---- every header value comes back as the author's value, or the document is refused or flagged
+def _reader_block(markdown: str) -> tuple[dict[str, str], list[tuple[str, str]]] | None:
+    """The header block as the ingest reader recognises it, restated from its documented form
+    apart from render: line 1 a level-1 heading; lines 2 to 4 the three field lines (labels in
+    order, three blanks between fields, values not empty); then, up to the first blank line, an
+    optional English title line, an optional English summary line, then Property, Header and
+    Footer lines. Values are stored trimmed; a value over 512 characters stores no fields (None)."""
+    md = markdown.split("\n")
+    if not md[0].startswith("# "):
+        return None
+    fields: dict[str, str] = {}
+    for line, labels in zip(md[1:4], HEADER_BLOCK_LABELS, strict=True):
+        parts = line.split("   ")
+        if len(parts) != 3:
+            return None
+        for part, label in zip(parts, labels, strict=True):
+            name, sep, value = part.partition(": ")
+            if name != label or not sep or not value.strip():
+                return None
+            fields[label] = value.strip()
+    k = 4
+    for label in ("English title", "English summary"):
+        if md[k].startswith(label + ": "):
+            fields[label] = md[k][len(label) + 2:].strip()
+            k += 1
+    more: list[tuple[str, str]] = []
+    while md[k]:
+        if md[k].startswith(("Header: ", "Footer: ")):
+            label, _, value = md[k].partition(": ")
+        elif md[k].startswith("Property "):
+            name, _, value = md[k][len("Property "):].partition(": ")
+            label = "Property " + name
+        else:
+            return None
+        more.append((label, value.strip()))
+        k += 1
+    if any(len(v) > 512 for v in [*fields.values(), *(v for _, v in more)]):
+        return None
+    return fields, more
+
+
+_HEADER_VALUES = {  # name: a value an operator or a document gives
+    "latin": "Tk ops team", "hebrew": "צוות תפעול", "mixed": "צוות RUN JOB1 עכשיו", "hash": "# Tk",
+    "ticks": _TICKS + " Tk", "tildes": "~~~ Tk", "quote": "> Tk", "bar": "| Tk | x", "backslash": "\\# Tk",
+    "colon": "Tk: ops", "colon_end": "Tk ops:", "two_blanks": "Tk  ops", "triple": "Tk   ops",
+    "max": "x" * 200, "over_field_max": "x" * 201, "v512": "y" * 512, "v513": "y" * 513, "empty": "",
+    "edge": " Tk ", "nbsp": "Tk\xa0ops",
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HEADER_VALUES))
+def test_every_header_field_value_comes_back_or_is_refused(case: str, tmp_path: Path, capsys) -> None:
+    """A value given for a field (the options or the settings) is written as given and read back
+    as given, or refused with a fixed message: never written differently."""
+    value = _HEADER_VALUES[case]
+    docx = package(tmp_path / "in.docx", p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk body")))
+    lines, roles = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
+    assert cli(["extract", str(docx), "--out", str(lines)]) == 0
+    assert cli(["propose", str(lines), "--out", str(roles)]) == 0
+    for flag, label in (("--area", "Area"), ("--audience", "Audience"), ("--owner", "Owner"),
+                        ("--english-title", "English title"), ("--english-summary", "English summary")):
+        argv = ["render", str(lines), "--roles", str(roles), "--doc-id", "SITE-TEST-01", "--out-dir", str(tmp_path),
+                "--replace", flag, value]
+        capsys.readouterr()
+        code = cli(argv)
+        printed = capsys.readouterr()
+        if code == 0:
+            block = _reader_block((tmp_path / "SITE-TEST-01.md").read_text(encoding="utf-8"))
+            assert block is not None and block[0][label] == value, (case, label)
+        else:
+            assert code == 2 and "header field" in printed.err and (not value or value not in printed.err), (case, label)
+            assert case in ("triple", "over_field_max", "v512", "v513", "empty", "edge", "nbsp"), (case, label)
+
+
+@pytest.mark.parametrize("case", sorted(_HEADER_VALUES))
+def test_every_header_block_value_from_the_document_comes_back_or_is_flagged(case: str, tmp_path: Path) -> None:
+    """A running head, running foot or document property is written as the document holds it
+    and read back as written, or the document is flagged (blanks changed, a value ingest stores
+    no fields for): never a silently different value."""
+    value = _HEADER_VALUES[case]
+    custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+              'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
+              f'fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="Tk prop"><vt:lpwstr>{_xml_text(value)}'
+              "</vt:lpwstr></property></Properties>")
+    run = _render(tmp_path, p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk body")),
+                  header=XML + f"<w:hdr {NS}>" + p(r(_xml_text(value))) + "</w:hdr>",
+                  footer=XML + f"<w:ftr {NS}>" + p(r(_xml_text(value))) + "</w:ftr>",
+                  extra={"docProps/custom.xml": custom})
+    assert run["codes"] == [0, 0, 0, 0], case
+    because = run["report"]["needs_person_because"]
+    block = _reader_block(run["markdown"])
+    written = value.strip()
+    if not written:
+        assert block is not None and block[1] == [], case
+    elif len(written) > 512:
+        assert block is None and "header_block_value_over_512" in because, case
+    elif " ".join(written.split()) != written:
+        assert block is not None and "header_block_value_changed" in because, case
+    else:
+        assert block is not None and block[1] == [("Property Tk prop", written), ("Header", written),
+                                                  ("Footer", written)], case
+        assert "header_block_value_changed" not in because and "header_block_value_over_512" not in because
