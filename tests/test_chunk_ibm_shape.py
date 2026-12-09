@@ -1337,10 +1337,32 @@ def _lists_as_before(chunk):
     return replace(chunk, message_ids=find_message_ids(chunk.text), members=find_members(chunk.text))
 
 
-def test_a_chunk_also_carries_the_identifiers_its_own_heading_leaf_names(generated):
+def _payloads(generated, as_before: bool = False) -> list[dict]:
+    from mainframe_rag.ingest.payload import point_payload
+
+    return [point_payload(parsed, _lists_as_before(c) if as_before else c, "v")
+            for parsed, chunks in generated.values() for c in chunks]
+
+
+def _scrolled(payloads: list[dict], flt) -> list[tuple[str, str, int]]:
+    """(doc_id, heading_path, ordinal) of the stored chunks a filter admits, in local-mode Qdrant."""
+    from qdrant_client import QdrantClient, models
+
+    client = QdrantClient(":memory:")
+    client.create_collection(
+        "c", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)}
+    )
+    client.upsert("c", [models.PointStruct(id=i, vector={"dense": [1.0, 0.0]}, payload={**p, "n": i})
+                        for i, p in enumerate(payloads)])
+    points, _ = client.scroll("c", scroll_filter=flt, limit=1000)
+    return sorted((p.payload["doc_id"], p.payload["heading_path"], p.payload["n"]) for p in points)
+
+
+def test_a_chunk_also_carries_the_one_identifier_its_own_outline_leaf_names(generated):
     """Old against new through the real parse and chunk step: every stored field but the two
-    lists is the same, nothing is lost, and the gains are exactly the leaf names the generated
-    texts do not repeat (a parent heading's name marks nothing)."""
+    lists is the same, nothing is lost, and the gains are exactly the single identifier of an
+    outline leaf that the chunk's text does not repeat. No gain under a leaf naming two or more,
+    a cut leaf, a parent heading, a page's lead line or the document title."""
     from mainframe_rag.ingest.payload import point_payload
 
     gained = {}
@@ -1362,17 +1384,117 @@ def test_a_chunk_also_carries_the_identifiers_its_own_heading_leaf_names(generat
         ("manual", "Messages > ZZA500I", 2): ["ZZA500I"],
         ("manual", "Messages > ZZA501E", 1): ["ZZA501E"],
         ("manual", "Messages > ZZA501E", 2): ["ZZA501E"],
+        **{("ranges", "Other messages > XYZ700I", n): ["XYZ700I"] for n in range(1, 6)},
         ("markdown", "עדכון IEASYS02", 1): ["IEASYS02"],
-        ("member", "SITE-PARMLIB-IEASYS03", 0): ["IEASYS03"],
+        # A text document's file-name title heads every chunk without an outline leaf.
+        **{("member", "SITE-PARMLIB-IEASYS03", c.ordinal): ["IEASYS03"] for c in generated["member"][1]},
     }
+    assert len(generated["member"][1]) > 1
+
+
+def test_no_chunk_stores_an_identifier_that_is_not_its_own_entry_and_not_in_its_text(generated):
+    """Range, pair and cross-reference bookmarks, a bookmark cut at the title bound, and the lead
+    lines of a PDF without an outline (one cut at 100 characters across an id) add nothing: each
+    such chunk stores exactly the identifiers its text names."""
+    from mainframe_rag.regexes import find_members, find_message_ids
+    from tests.helpers_generated_documents import (
+        CUT_LEAF,
+        MULTI_LEAVES,
+        RANGE_CHAPTER,
+        SINGLE_ENTRY,
+    )
+
+    ranges, ranges_chunks = generated["ranges"]
+    for kind in ("ranges", "no_outline"):
+        _, chunks = generated[kind]
+        for chunk in chunks:
+            own = {"XYZ700I"} if chunk.heading_path.endswith(SINGLE_ENTRY) else set()
+            assert set(chunk.message_ids) == set(find_message_ids(chunk.text)) | own, chunk.heading_path
+            assert set(chunk.members) == set(find_members(chunk.text)), chunk.heading_path
+    leaves = {RANGE_CHAPTER, *(f"Other messages > {leaf}" for leaf in MULTI_LEAVES)}
+    assert {c.heading_path for c in ranges_chunks} >= leaves
+    # The cut lead line's tail of IGD17040I is stored nowhere; a range's end id only where written.
+    stored = [(c, i) for _, chunks in generated.values() for c in chunks for i in (*c.message_ids, *c.members)]
+    assert not [c for c, i in stored if i == "IGD17"]
+    assert ranges.toc_cut == {[title for _, title, _ in ranges.toc].index(CUT_LEAF[:200].rsplit(" ", 1)[0])}
+    assert all(i in c.text for c, i in stored if i in ("XYZ699I", "XYZ899I", "XYZ519I", "XYZ521I", "XYZ539I"))
+
+
+def test_every_stored_identifier_is_in_the_text_or_names_the_chunks_own_entry(generated):
+    """Over every generated document: what a chunk stores beyond its text is the one identifier
+    of its own outline leaf, or, with no leaf, of a text document's file name, as written by the
+    generator."""
+    from mainframe_rag.regexes import find_members, find_message_ids
+    from tests.helpers_generated_documents import HEBREW_HEADED, LIBRARY_MEMBERS, SINGLE_ENTRY
+
+    own_entry = {**{name: name for name in LIBRARY_MEMBERS}, "Messages > ZZA500I": "ZZA500I",
+                 "Messages > ZZA501E": "ZZA501E", f"Other messages > {SINGLE_ENTRY}": SINGLE_ENTRY,
+                 f"עדכון {HEBREW_HEADED}": HEBREW_HEADED, "SITE-PARMLIB-IEASYS03": "IEASYS03"}
+    for parsed, chunks in generated.values():
+        for chunk in chunks:
+            beyond = {*chunk.message_ids, *chunk.members} - {*find_message_ids(chunk.text), *find_members(chunk.text)}
+            assert beyond <= {own_entry.get(chunk.heading_path)}, (parsed.doc_id, chunk.heading_path)
+
+
+def test_a_text_file_name_adds_its_identifier_only_when_it_is_the_title_and_names_one(tmp_path):
+    """A name holding two identifiers adds none; a Markdown title from its first heading is not
+    the file name and adds none; a file-name title adds its one identifier."""
+    from mainframe_rag.ingest.text_doc import read_text_document
+    from mainframe_rag.regexes import find_members
+
+    body = "\n\n".join(["The invented valve stays shut until the operator opens it."] * 90) + "\n"
+    cases = {
+        "SITE-IEASYS04-IEASYS05.txt": (body, []),
+        "SITE-NOTE-20261209.md": ("# IEASYS06 settings\n\n" + body, []),
+        "SITE-PARMLIB-IEASYS07.md": ("Text before any heading.\n\n" + body, ["IEASYS07"]),
+    }
+    for name, (source, expected) in cases.items():
+        path = tmp_path / name
+        path.write_text(source, encoding="utf-8")
+        text = read_text_document(path)
+        chunks = make_chunks(text.parsed, list(text.page_texts), None)
+        assert len(chunks) > 1
+        for chunk in chunks:
+            assert set(chunk.members) == {*expected, *find_members(chunk.text)}, name
+            assert chunk.message_ids == []
+        assert not expected or any(expected[0] not in c.text for c in chunks)
+
+
+def test_the_build_path_reads_a_pdf_outline_as_parse_pdf_does(generated):
+    """Ingest's open-document parse carries the same outline and cut marks as parse_pdf, so a
+    cut title adds no identifier on the path that stores chunks either."""
+    import pymupdf
+
+    from mainframe_rag.ingest.ibm_pdf import parse_pdf
+    from mainframe_rag.ingest.run_ingest import _parse_open_pdf
+
+    pdfs = [parsed.path for parsed, _ in generated.values() if parsed.path.suffix == ".pdf"]
+    assert len(pdfs) == 4
+    for path in pdfs:
+        with pymupdf.open(path) as doc:
+            built = _parse_open_pdf(doc, path)
+        assert built == parse_pdf(path), path.name
+    assert any(parse_pdf(path).toc_cut for path in pdfs)
+
+
+def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
+    """The Markdown reader bounds a heading as the PDF reader bounds a bookmark, and says so."""
+    from mainframe_rag.ingest.text_doc import read_text_document
+
+    long_heading = "XYZ540I " + "and the invented valve condition reported on the console " * 4 + "XYZ549I"
+    path = tmp_path / "SITE-NOTE-20261209.md"
+    body = "\n\n".join(["The invented valve stays shut until the operator opens it."] * 90)
+    path.write_text(f"# Title\n\n## {long_heading}\n\n{body}\n\n## XYZ541I\n\n{body}\n", encoding="utf-8")
+    text = read_text_document(path)
+    assert text.parsed.toc_cut == {0} and len(text.parsed.toc[0][1]) <= 200
+    chunks = make_chunks(text.parsed, list(text.page_texts), None)
+    assert [c.message_ids for c in chunks if c.heading_path != "XYZ541I"][1:] == [[]] * (len(chunks) // 2 - 1)
+    assert all(c.message_ids == ["XYZ541I"] for c in chunks if c.heading_path == "XYZ541I")
 
 
 def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generated):
     """A manual chunk that names the member makes the filter non-empty, so the relaxed retry
     never runs: before, the member's own chunk was filtered out by its own name."""
-    from qdrant_client import QdrantClient, models
-
-    from mainframe_rag.ingest.payload import point_payload
     from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
     from tests.helpers_generated_documents import (
         HEBREW_STEM,
@@ -1382,20 +1504,9 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
     )
 
     def returned(as_before: bool, name: str) -> list[tuple[str, str]]:
-        client = QdrantClient(":memory:")
-        client.create_collection(
-            "c", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)}
-        )
-        payloads = [
-            point_payload(parsed, _lists_as_before(c) if as_before else c, "v")
-            for parsed, chunks in generated.values() for c in chunks
-        ]
-        client.upsert("c", [models.PointStruct(id=i, vector={"dense": [1.0, 0.0]}, payload=p)
-                            for i, p in enumerate(payloads)])
         identifiers = parse_query(name.lower())
         assert query_kind(identifiers) == "identifier"
-        points, _ = client.scroll("c", scroll_filter=build_filter(identifiers), limit=100)
-        return sorted((p.payload["doc_id"], p.payload["heading_path"]) for p in points)
+        return [(d, h) for d, h, _ in _scrolled(_payloads(generated, as_before), build_filter(identifiers))]
 
     for name in LIBRARY_MEMBERS:
         own = (LIBRARY_STEM, name)
@@ -1406,6 +1517,42 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
     assert returned(True, "IEASYS00") == [procedure, (MANUAL_ID, "Parameters > Choosing a parameter list")]
     assert returned(False, "IEASYS00") == [
         procedure, (LIBRARY_STEM, "IEASYS00"), (MANUAL_ID, "Parameters > Choosing a parameter list")]
-    # A plain-text member is cited by its file name, which is its title and its heading.
+    # A plain-text member is found by its own file name: all of its chunks, none before.
+    member = [("SITE-PARMLIB-IEASYS03", "SITE-PARMLIB-IEASYS03")] * len(generated["member"][1])
     assert returned(True, "IEASYS03") == []
-    assert returned(False, "IEASYS03") == [("SITE-PARMLIB-IEASYS03", "SITE-PARMLIB-IEASYS03")]
+    assert returned(False, "IEASYS03") == member
+
+
+def test_the_readers_see_a_gained_identifier_only_on_its_own_entry(generated):
+    """Each reader once: the prefetch filter, the relaxed retry and neighbour packing."""
+    from mainframe_rag.agent.answer_expand import _carries, named_identifiers
+    from mainframe_rag.retrieve.filters import build_fallback_filter, build_filter, parse_query
+    from tests.helpers_generated_documents import (
+        NO_OUTLINE_ID,
+        RANGE_CHAPTER,
+        RANGES_ID,
+        SINGLE_ENTRY,
+    )
+
+    payloads = _payloads(generated)
+    entry = f"Other messages > {SINGLE_ENTRY}"
+    entry_chunks = [n for n, p in enumerate(payloads) if p["heading_path"] == entry]
+    assert len(entry_chunks) == 6
+    # Prefetch filter: the entry's id admits all of the entry's chunks and nothing else; a range's
+    # end id admits only the chunk whose text names it, never the sections the range heads.
+    assert [n for _, _, n in _scrolled(payloads, build_filter(parse_query("xyz700i")))] == entry_chunks
+    admitted = _scrolled(payloads, build_filter(parse_query("XYZ699I")))
+    assert [(d, h.split(" > ")[0]) for d, h, _ in admitted] == [(NO_OUTLINE_ID, "Invented messages without an outline")]
+    assert "XYZ699I" in payloads[admitted[0][2]]["text"]
+    # Relaxed retry: an id inside the range that no chunk stores keeps every chunk of the range
+    # section whose text names no other id (an end id stored on them would exclude them all).
+    relaxed = _scrolled(payloads, build_fallback_filter(parse_query("XYZ450I")))
+    section = [n for n, p in enumerate(payloads) if p["doc_id"] == RANGES_ID and p["heading_path"] == RANGE_CHAPTER]
+    kept = [n for _, _, n in relaxed if n in section]
+    assert kept == [n for n in section if not payloads[n]["message_ids"]] and len(kept) == 6
+    # Neighbour packing: a range entry's id qualifies only the chunk that names it; the single
+    # entry's id qualifies every chunk of that entry.
+    named = named_identifiers("What does XYZ400I mean?", None)
+    assert [n for n in section if _carries(payloads[n], named)] == section[:1]
+    named = named_identifiers("What does XYZ700I mean?", None)
+    assert [n for n, p in enumerate(payloads) if _carries(p, named)] == entry_chunks

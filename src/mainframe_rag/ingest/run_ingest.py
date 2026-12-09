@@ -106,9 +106,8 @@ from mainframe_rag.ingest.embed_text import chunk_embed_text
 from mainframe_rag.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
-    _bounded_title,
+    _bounded_toc,
     _extract_page_texts,
-    _metadata_line,
     extract_doc_id,
     extract_product_version,
     extract_title,
@@ -562,6 +561,7 @@ def _parse_open_pdf(
     vendor_f = vendor or detect_vendor(path, corpus_root)
     product_f = product or (lp if lp != "unknown" else text_product)
     version_f = version or lver or text_version
+    toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
     return ParsedDoc(
         path=path,
         sha256=sha256 or sha256_file(path),
@@ -570,10 +570,8 @@ def _parse_open_pdf(
         product=product_f,
         version=version_f or None,
         vendor=vendor_f or "unknown",
-        toc=tuple(
-            (level, _bounded_title(_metadata_line(title)), page)
-            for level, title, page in doc.get_toc(simple=True)
-        ),
+        toc=toc,
+        toc_cut=toc_cut,
         page_count=doc.page_count,
     )
 

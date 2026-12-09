@@ -798,18 +798,32 @@ for citations and filters.
   Any other `<…>` prefix is kept as printed, and undecodable UTF-16 is absent.
 - Per chunk, `classify` (§5) plus message/member extraction run and land in
   the payload (§8). `message_ids` and `members` are read from the chunk's text
-  and from its own heading leaf: the text after the last ` > ` of its heading
-  path, which is the document title when the path is the title alone (a
-  document without an outline, the pages before its first kept entry, a
-  plain-text file). So a member library's chunk carries its member's name, a
-  plain-text member's chunks carry the name in its file name, and a message
-  entry's later chunks, which do not repeat the id, carry the entry's id. Only
-  the leaf counts: a chapter's name never marks the sections under it. The
-  patterns are the shared ones ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)),
-  with ASCII word boundaries, so an identifier written straight after a Hebrew
-  letter (`בIEASYS00`) is read. Text,
-  chunk ids, ordinals and `chunk_type` do not depend on the lists;
-  `system_codes` are read from the text alone.
+  and, when the section is headed by an outline leaf (a PDF bookmark or a
+  Markdown heading of level 1 to 3, the deepest entry over the section) that
+  names exactly one identifier, from that leaf as well. So a converted member
+  library's chunk carries its member's name, and a message entry's later
+  chunks, which do not repeat the id, carry the entry's id. A leaf naming two
+  or more identifiers (a range such as `IEE messages (IEE400I - IEE699I)`, a
+  pair, a cross-reference) heads many entries and adds none. A chunk with no
+  outline leaf of its own in a text document (a plain-text file, or a Markdown
+  file's text before its first heading or without headings) takes the title
+  instead when the title is the file name (`ParsedDoc.title_from_name`, set
+  by `text_doc.py`: no leading level-1 heading) and names exactly one
+  identifier, so a member stored as its own text file
+  (`SITE-PARMLIB-IEASYS03.txt`) carries its name. When both exist, the chunk's
+  own outline leaf applies, else the file-name title. A file name is never cut
+  (a longer one is refused). Nothing else counts, as its owner stored it: a
+  parent heading, a PDF's title, a Markdown title taken from its first
+  heading, and a page's lead line that stands in for a heading in a PDF
+  without an outline add nothing, and neither does a title cut at the
+  200-character title bound (`ParsedDoc.toc_cut`, set where the title is
+  bounded), so a cut never stores half a range or a truncated identifier. Every
+  identifier a chunk stores is therefore in its text or is the one identifier
+  its own outline leaf, or else its text document's file name, names. The patterns are the shared ones
+  ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
+  ASCII word boundaries, so an identifier written straight after a Hebrew
+  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals and `chunk_type` do
+  not depend on the lists; `system_codes` are read from the text alone.
 
 Contract tests: `tests/test_chunk_ibm_shape.py` (outline, detectors,
 splitters, section max), `tests/test_embed_budget.py`.
