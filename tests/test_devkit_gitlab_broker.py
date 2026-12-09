@@ -159,7 +159,7 @@ def env(tmp_path):
     git("push", "--quiet", str(remote), "main", cwd=seed)
     options_log.write_text("")
     stub = Stub()
-    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    threading.Thread(target=stub.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     credentials = tmp_path / "credentials"
     credentials.write_text(f"https://bot:{TOKEN}@gitlab.example.invalid\n")
     config = gb.Config(repo_url=f"file://{remote}", api=f"http://127.0.0.1:{stub.server_address[1]}/api/v4",
@@ -209,7 +209,7 @@ class _NoServer:
 def _serve(state, config):
     broker = gb.Broker(config)
     server = broker.server()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     state["server"], state["broker"] = server, broker
 
 

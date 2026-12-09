@@ -346,7 +346,7 @@ class FakeAdfs:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
         self.issuer = f"https://127.0.0.1:{self.httpd.server_address[1]}/adfs"
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
 
 @pytest.fixture
