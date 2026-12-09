@@ -8,7 +8,9 @@ when over its prompt share. Nothing here logs any part of the message.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+import string
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 
 from mainframe_rag.agent.tokenizer import estimate_tokens
 from mainframe_rag.config import Settings
@@ -71,6 +73,46 @@ def _first_seen(text: str, pattern: re.Pattern[str]) -> list[str]:
     seen: dict[str, None] = {}
     for match in pattern.finditer(text):
         seen.setdefault(match.group(1), None)
+    return list(seen)
+
+
+type IdentifierFamily = Literal["message_id", "system_code", "member", "doc_number"]
+
+
+@dataclass(frozen=True)
+class PastedIdentifier:
+    """One distinct identifier of a message: its family and its value as the shared pattern
+    reads it (a completion code in canonical form), which is what a filter matches."""
+
+    family: IdentifierFamily
+    value: str
+
+
+_ASCII_UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+
+
+def pasted_identifiers(message: str) -> list[PastedIdentifier]:
+    """Every distinct identifier of `message` by the derived query's patterns, in paste order.
+
+    By line; within a line in the derived query's family order (message ids, completion codes,
+    members, document numbers), each family by position (codes in canonical order). Hex-dump
+    lines contribute none. `_identifier_terms` takes its capped list from the same patterns.
+    ASCII only: a non-ASCII digit the patterns' digit class accepts, or a letter that upper-casing
+    folds into ASCII (a ligature), never makes an identifier here."""
+    seen: dict[PastedIdentifier, None] = {}
+    for line in message.splitlines():
+        if _is_hex_line(line):
+            continue
+        found = (
+            *(PastedIdentifier("message_id", v)
+              for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
+            *(PastedIdentifier("system_code", v) for v in find_system_codes(line)),
+            *(PastedIdentifier("member", v) for v in _first_seen(line, MEMBER_RE)),
+            *(PastedIdentifier("doc_number", v) for v in _first_seen(line, DOCNO_RE)),
+        )
+        for identifier in found:
+            if identifier.value.isascii():
+                seen.setdefault(identifier, None)
     return list(seen)
 
 

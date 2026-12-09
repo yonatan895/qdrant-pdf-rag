@@ -1524,6 +1524,24 @@ PYTHONPATH="$WS/src" python3 -m mainframe_rag.eval.coverage \
   written (after the table).
 
 <a id="failure-taxonomy-830"></a>
+### Identifier coverage of a pasted message
+
+`mainframe_rag.eval.identifier_coverage` counts, for one message and the excerpts supplied to
+the model, three numbers and nothing else: the distinct identifiers in the message
+(`user_message.pasted_identifiers`, the derived retrieval query's patterns, dump lines
+skipped), those an excerpt begins with (a line of its stored text begins with the identifier,
+the ranking's entry-headed rule, or, for a document number, it is from that document; a
+mention elsewhere does not count), and those an exact lookup finds nothing for as written
+(`not_found_as_written`: one exact lookup each,
+[retrieval §3c](retrieval.md#derived-retrieval-query)). The last is an upper bound on what
+the collection lacks: an entry stored under its family form (`IEASYSxx` for `IEASYS00`,
+`DFS058` for `DFS058I`) counts there too. No identifier, message or excerpt
+text leaves it. It measures [identifier lookups](agent.md#long-messages); there is no CLI yet.
+Measured only on synthetic original logs in the in-memory Qdrant of
+`tests/test_query_filters.py` (20 invented message ids, 17 documented): ordinary retrieval
+of the derived query supplies 11, the lookups all 17, 3 not found as written. What real site logs hold
+is a site measurement.
+
 ### Failure taxonomy
 
 `scripts/answer_taxonomy.py` gives every golden row one primary failure class.

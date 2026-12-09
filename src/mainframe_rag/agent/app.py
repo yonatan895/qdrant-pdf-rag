@@ -2664,6 +2664,7 @@ async def _answer_response(req, response, is_stream, owner):
         hits=hits,
         query_kind=kind,
         timings=timings,
+        identifier_lookups=found.identifier_lookups,
     )
     await _attach_zos_observation(owner, core_input, req.query)
 
@@ -3045,6 +3046,7 @@ async def _prepare_chat_remote(
     core_input.query_kind = found.kind
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
+    core_input.identifier_lookups = found.identifier_lookups
     if found.research_searches is not None:
         owner.request.state.research_searches = found.research_searches
     if tool_research:

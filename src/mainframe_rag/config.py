@@ -250,6 +250,14 @@ class Settings(BaseSettings):
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=32)
     answer_expand_per_hit: int = Field(default=4, ge=1, le=8)
+    # One exact lookup per distinct identifier of a long pasted message, after the ordinary
+    # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,
+    # within _budget_s; appended hits under the _packed_excerpts cap. Off: no lookup, no line.
+    identifier_lookups_enabled: bool = False
+    identifier_lookups_max: int = Field(default=24, ge=1, le=64)
+    identifier_lookups_concurrency: int = Field(default=4, ge=1, le=16)
+    identifier_lookups_budget_s: float = Field(default=10.0, gt=0.0, le=60.0, allow_inf_nan=False)
+    identifier_lookups_packed_excerpts: int = Field(default=32, ge=1, le=64)
     # Bounded follow-up search loop (ADR-0013); off refuses the field with 422. Enabling
     # needs request_deadline_s > stage budget + one search overrun.
     research_mode_enabled: bool = False

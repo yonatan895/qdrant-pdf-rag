@@ -53,6 +53,8 @@ PREFETCH_LIMIT = 40
 RRF_K = 60  # equals Settings.rrf_k (#860); also the default k of the split merges
 RRF_WEIGHTS_IDENTIFIER = (1.0, 3.0)  # (dense, bm25): identifiers favor exact terms
 RRF_WEIGHTS_NL = (1.0, 1.0)
+# Ranked candidates one exact identifier lookup reads; the one headed by the identifier leads.
+IDENTIFIER_LOOKUP_WINDOW = 8
 
 # Second-level fusion across split retrieval paths (issue #214): comparative
 # peers merge by distinct document per side (interleave_split_hits, #825);
@@ -1202,3 +1204,50 @@ async def async_search(
         )
 
     return hits, query_kind(identifiers), timings
+
+
+async def identifier_lookup(
+    client: AsyncQdrantReader,
+    embedder: Embedder,
+    collection: str,
+    identifiers: QueryIdentifiers,
+    text: str,
+    *,
+    product: str | None = None,
+    version: str | None = None,
+    limit: int = IDENTIFIER_LOOKUP_WINDOW,
+) -> list[SearchHit]:
+    """One exact lookup of one identifier (docs/retrieval.md section 3c); no model call.
+
+    The filter is `build_filter` of `identifiers` (one family, one identifier) and the
+    caller's scope, with no relaxed retry: an empty result means the collection holds no chunk
+    carrying the identifier in that scope, and every hit carries it. Ranked by the BM25 leg of
+    `text` (the identifier as written); a chunk whose text spells the identifier another way
+    (`S0C4` for `0C4`) is out of that leg's reach, so an empty ranked read is followed by one
+    filtered read with no vector. Chunks with a line headed by `text` come first."""
+    flt = build_filter(identifiers, product=product, version=version)
+    if flt is None or not identifiers.has_identifiers:
+        return []
+    with start_as_current_span(
+        tracer, "retrieve.identifier_lookup", kind=SpanKind.CLIENT, attributes={"rag.limit": limit},
+    ) as span:
+        (sparse_idx, sparse_val), = await asyncio.to_thread(embedder.sparse_query, [text])
+        hits: list[SearchHit] = []
+        if sparse_idx:
+            response = await client.query_points(
+                collection,
+                query=models.SparseVector(indices=list(sparse_idx), values=list(sparse_val)),
+                using="bm25",
+                limit=limit,
+                query_filter=flt,
+                with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+            )
+            hits = [_to_hit(point, point.score) for point in response.points]
+        if not hits:
+            records, _ = await client.scroll(
+                collection, scroll_filter=flt, limit=limit,
+                with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+            )
+            hits = [hit_from_payload(str(r.id), r.payload or {}, 0.0) for r in records]
+        span.set_attribute("rag.hits", len(hits))
+    return sorted(hits, key=lambda hit: not entry_headed(hit.text, [text]))

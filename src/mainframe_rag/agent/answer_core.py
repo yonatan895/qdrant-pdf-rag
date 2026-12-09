@@ -17,7 +17,7 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
-from mainframe_rag.agent import answer_expand, answer_research, answer_select
+from mainframe_rag.agent import answer_expand, answer_research, answer_select, identifier_lookups
 from mainframe_rag.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
@@ -46,6 +46,7 @@ from mainframe_rag.agent.chat_turn import (
 from mainframe_rag.agent.chat_turn import is_unsearchable_query, prepare_chat_turn
 from mainframe_rag.agent.core_ports import (
     AnswerModel,
+    IdentifierLookup,
     ModelDone,
     ModelToken,
     PromptBuilder,
@@ -116,6 +117,8 @@ class AnswerCoreInput:
     tool_research: bool = False
     searched_texts: tuple[str, ...] = ()
     tool_ledger: ToolLedger | None = None
+    # The turn's identifier lookups (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
+    identifier_lookups: identifier_lookups.LookupOutcome | None = None
 
 
 @dataclass
@@ -129,6 +132,8 @@ class AnswerCoreDeps:
     classify_query_complexity_fn: Callable[[str], str] | None = None
     # Neighbour expansion reads (ANSWER_EXPAND_ENABLED); None: the stage falls back.
     neighbours: StoredChunkReader | None = None
+    # Exact identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None: none run.
+    lookup: IdentifierLookup | None = None
 
 
 def _prepare_chat_input(input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreInput:
@@ -324,7 +329,7 @@ async def retrieve_for_answer(
     on_step: Callable[[str, str], None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
-    then neighbour expansion, each behind its flag. Neither selection nor expansion
+    identifier lookups, then neighbour expansion, each behind its flag. Neither selection nor expansion
     failures fail the turn (a research follow-up search failure does); `parent_span` gets
     fixed labels and counts, never text. `on_step` (a chat stream) is handed to research
     mode's stage."""
@@ -334,6 +339,11 @@ async def retrieve_for_answer(
             plan, found, source, deps, parent_span, span_tracer=tracer, on_step=on_step,
         )
         found = replace(found, research_searches=research.searches)
+    if deps.settings.identifier_lookups_enabled and deps.lookup is not None:
+        found = await identifier_lookups.run_identifier_lookups(
+            source.query, found, lookup=deps.lookup, product=source.product,
+            version=source.version, settings=deps.settings, parent_span=parent_span,
+        )
     if not deps.settings.answer_expand_enabled:
         return found
     ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -348,7 +358,7 @@ async def retrieve_for_answer(
         )
     if parent_span is not None:
         parent_span.set_attributes(expanded.span_attributes())
-    return RetrievalResult(hits, found.kind, found.timings, found.research_searches)
+    return replace(found, hits=hits)
 
 
 async def _retrieve_selected(
@@ -664,7 +674,40 @@ def _finalize_answer(
     )
 
 
+def _join_notice(first: str | None, second: str | None) -> str | None:
+    if second is None:
+        return first
+    return second if first is None else f"{first}\n\n{second}"
+
+
+def _lookup_line(
+    input_data: AnswerCoreInput, hits: list[SearchHit], prepared: PreparedPrompt | None
+) -> str | None:
+    """The identifier-lookup line for the text of the excerpts the model was given (each
+    entry's retained range, after selection, expansion and packing); None when no lookups ran."""
+    outcome = input_data.identifier_lookups
+    if outcome is None:
+        return None
+    if prepared is None:
+        return outcome.line(())
+    by_chunk = {hit.chunk_id: hit for hit in hits}
+    return outcome.line([
+        (by_chunk[e.chunk_id].text.strip()[e.start_char:e.included_chars], e.doc_id)
+        for e in prepared.evidence.entries
+        if e.included_chars > 0 and e.chunk_id in by_chunk
+    ])
+
+
 def _answer_notice(
+    input_data: AnswerCoreInput, prepared: PreparedPrompt, hits: list[SearchHit]
+) -> tuple[str | None, dict[str, Any] | None]:
+    """The agent-written lines opening this turn's answer: the read's notice, then the
+    identifier-lookup line; and the observation facts (ADR-0012)."""
+    notice, facts = _read_notice(input_data, prepared)
+    return _join_notice(notice, _lookup_line(input_data, hits, prepared)), facts
+
+
+def _read_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt
 ) -> tuple[str | None, dict[str, Any] | None]:
     """The agent-written line opening this turn's answer and the observation facts (ADR-0012)."""
@@ -734,7 +777,9 @@ async def _retrieve_inputs(
         found = await retrieve_for_answer(plan, source, deps, parent_span)
     except Exception as exc:
         raise RetrievalError(exc) from exc
-    return replace(source, search_query=plan.search_text), found
+    return replace(
+        source, search_query=plan.search_text, identifier_lookups=found.identifier_lookups
+    ), found
 
 
 def _coding_text(input_data: AnswerCoreInput) -> str:
@@ -798,7 +843,8 @@ async def execute_answer_core(
     if not hits:
         # A marked chat stays marked through a no-evidence answer.
         return _with_notice(
-            _empty_output(search_text, kind, timings, complexity), input_data.answer_notice, None
+            _empty_output(search_text, kind, timings, complexity),
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
         )
 
     # Resolved before the prompt build: a completion-usage count sends the generation's body.
@@ -854,7 +900,7 @@ async def execute_answer_core(
         usage=chat_res.usage,
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
-    ), *_answer_notice(input_data, prepared)), input_data, prepared)
+    ), *_answer_notice(input_data, prepared, hits)), input_data, prepared)
 
 
 async def execute_answer_core_stream(
@@ -889,7 +935,8 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _empty_output(search_text, kind, timings, complexity), input_data.answer_notice, None
+            _empty_output(search_text, kind, timings, complexity),
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
         )}
         return
 
@@ -904,7 +951,7 @@ async def execute_answer_core_stream(
     _require_supplied_evidence(prepared, len(hits))
 
     # First text of the stream, so a read's outcome is stated even if generation fails.
-    notice, zos_facts = _answer_notice(input_data, prepared)
+    notice, zos_facts = _answer_notice(input_data, prepared, hits)
     if notice is not None:
         yield {"type": "token", "delta": f"{notice}\n\n", "ttft_ms": None}
 

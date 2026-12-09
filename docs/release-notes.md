@@ -714,3 +714,23 @@ generation.
 - removed `script_flags:retire_legacy.sh --stage`; retired by ADR-0021
 - removed `script_flags:retire_legacy.sh --space-verified`; retired by ADR-0021
 - removed `script_flags:retire_legacy.sh --no-keep-ok`; retired by ADR-0021
+
+## 2026-12-09 Identifier lookups of a long pasted message, off by default
+
+Five new [site tunables](deploy.md#site-tunables) of the agent,
+`IDENTIFIER_LOOKUPS_ENABLED`, `IDENTIFIER_LOOKUPS_MAX`, `IDENTIFIER_LOOKUPS_CONCURRENCY`,
+`IDENTIFIER_LOOKUPS_BUDGET_S` and `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS`, switch on and bound
+one exact lookup per identifier of a long pasted message and the line that opens such an
+answer: `No supplied excerpt has an entry for: <identifiers>.` and
+`Not checked (too many identifiers or out of time): <count>.`, each only when it applies
+([identifier lookups](deploy.md#identifier-lookups)). Unset, no
+values file, manifest, answer or output of validate and deploy differs.
+
+What an operator may notice:
+
+- A value already present for one of these names in `airgap.env` or the environment now
+  applies; remove any that is not meant before the first deploy of this release.
+- `airgap:config -- show` lists five more rows under the site tunables section.
+
+Nothing is removed from the extension surface.
+

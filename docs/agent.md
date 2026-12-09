@@ -749,6 +749,51 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
 - Not changed: prior turns are still cut to `chat_max_prior_turn_chars`, so a
   long paste in an earlier turn reaches later turns as its first 4000
   characters (the default) plus ` ... [history truncated]`.
+- **Identifier lookups** (off by default; `identifier_lookups_enabled`, a
+  [site tunable](deploy.md#identifier-lookups)). With it on, a message over
+  `query_max_chars` holding an identifier its derived query does not carry gets,
+  after the ordinary retrieval and research mode and before neighbour expansion,
+  one exact lookup per distinct identifier in paste order (`agent/identifier_lookups.py`;
+  the lookup and the order rule: [retrieval §3c](retrieval.md#derived-retrieval-query)).
+  Bounds: at most `identifier_lookups_max` lookups (24), `identifier_lookups_concurrency`
+  at a time (4), all within `identifier_lookups_budget_s` (10 s, at most 60; no start-up
+  rule compares it with `request_deadline_s`, so keep it well below), when those still
+  running are cancelled and the turn goes on with what it has. No model call. Each found
+  identifier's top hit is appended after the turn's hits, in paste order, unless the turn
+  holds it already, while `answer_research.packed_room` under
+  `identifier_lookups_packed_excerpts` (32) leaves room; neighbour expansion then runs
+  over all hits, and the prompt budget still trims from the tail. A failed lookup does not
+  fail the turn: like one the budget cancelled, it counts as not looked up and no error
+  text is kept; a failed ordinary retrieval stays the fixed `upstream_error`.
+  The answer then opens with one line the agent writes, never the model
+  (`identifier_lookups.IDENTIFIER_LOOKUP_LINE`, after a z/OS read's notice, the first
+  text of a stream, also on a turn with no hits). It says only what the code knows about
+  this answer's evidence and claims nothing about the collection, in two parts joined by
+  one space, each only when it applies: `No supplied excerpt has an entry for: <ids>.`
+  (the looked-up identifiers, at most 40, then `, +N more`) and
+  `Not checked (too many identifiers or out of time): <count>.` (identifiers beyond the
+  lookup bound, cancelled by the budget, or whose lookup failed; one count). An excerpt
+  "has an entry for" an identifier when a line of its retained text, after leading
+  punctuation, begins with the identifier as a whole word (the ranking's entry-headed rule),
+  or, for a system completion code, with its S-prefixed form (`S0C4` for `0C4`, `SB37`
+  for `B37`), or, for a document number, when the excerpt is from the document the number
+  names. Nothing else counts: a mention elsewhere does not, and a line opening with a bare
+  `064` is not an entry for wait state `W064`. The first part is read from the retained text of the excerpts the final
+  prompt carries (after selection, expansion, the packed cap and prompt trimming), not from
+  the lookup results, so an entry found but dropped is named too, and an entry stored under
+  its family form (`IEASYSxx` for a pasted `IEASYS00`, `DFS058` for `DFS058I`) is named
+  truthfully. The evidence is read once into the set of its line-leading words, so
+  the line costs one pass over the evidence plus one set lookup per looked-up identifier,
+  whatever the paste holds. Identifiers are taken in ASCII only. Hits research mode added count as the turn's first
+  round for this cap, and tool research, which runs later, counts the lookups' hits as
+  first-round for its own (`research_max_packed_excerpts`), so lookups that bring a turn
+  to that cap leave `manuals_search` no room. The line holds the
+  user's own identifiers and fixed words, never manual text, and is not in the prompt
+  (wording chosen by the maintainer, 2026-12-09). The turn's span gets counts only
+  (`rag.identifier_lookup_identifiers`, `_searches`, `_absent`, `_failed`, `_added`); logs
+  and metrics are unchanged. Off, or with the message within `query_max_chars` or its
+  derived query carrying every identifier: no lookup and no line, and request, prompt,
+  response, logs and metrics are those of a deployment without the feature.
 
 Resolved system code: when `find_system_codes` normalizes a query token
 that is written with an `S` prefix or as `X'hhh'` (SAFB -> AFB, S0C4 -> 0C4,
@@ -1339,6 +1384,7 @@ readers:
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
 | `answer_hit_limit` | 16 (1..32) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
+| `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Operator key `RESEARCH_MODE_ENABLED`, chart `models.reasoning.researchModeEnabled`, which also lists the docs Pipe's research entry ([deploy](deploy.md#owui-research-mode)). The other research Settings are [site tunables](deploy.md#site-tunables): each has an operator key of its own name, set in the operator file or the environment (the packed cap: [deploy](deploy.md#research-packed-cap)). `research_max_packed_excerpts` also bounds the hits the manuals searches of a [tool-research](#tool-directed-research) turn add, whether or not research mode is on |
@@ -2198,6 +2244,7 @@ tokenizer share; a later named profile can carry its own instance.
 | Condensation | Optional reasoning call; failure returns the raw latest query, not a fabricated condensed result |
 | Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
 | Research planning | Optional reasoning call per round (`research_max_rounds <= 2`, `research_max_searches <= 3`), lowest offered effort, one attempt, no retry, bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `upstream_error` (HTTP 502 buffered, the error frame of a stream; [research mode](#research-mode)) |
+| Identifier lookups | No model call. One filtered Qdrant read per identifier (a BM25 query, then one vector-less read when it returns nothing), one attempt, no retry, at most `identifier_lookups_concurrency` at a time; at `identifier_lookups_budget_s` the lookups still running are cancelled. A cancelled or failed lookup is counted as not checked and the turn answers from the hits held (200); no error text is kept, and only a failed ordinary retrieval is `upstream_error` ([long messages](#long-messages)) |
 | Tool-research planning | Optional reasoning call per step (at most 6 per request), lowest offered effort, one attempt, no retry, bounded by `tool_research_stage_budget_s` and the time left before the answer reserve; transport error, timeout, stage-budget expiry, a malformed reply or an action that fails validation ends the loop and answers with held evidence, never a repaired action. A read is one bridge call with no retry; its failure is an observation outcome, not a request failure. A model-written manuals search (at most 2 per request) is one retrieval call with no retry; its failure is the fixed `upstream_error` (`retrieval failed`) in the stream's error frame. One search outcome falls back to held evidence: a search still running when the answer reserve starts is no longer awaited, the turn answers from the evidence held and its ledger states that the search did not finish (200, never a `502`; its audit line has route `live` and `degraded: timeout`; ADR-0017 D2, the maintainer's ruling of 2026-12-07). A search that adds no new hit, or is asked for at research mode's packed cap, ends the loop and the answer uses the evidence held ([tool-directed research](#tool-directed-research)) |
 | Admission / total deadline | Opt-in (`request_*`, default off; the body cap and budget default on): refusal is `503 overloaded` before any work (an over-cap body is the fixed 413); expiry cancels async legs and is `504 deadline_exceeded` / a terminal SSE `error` event; sync worker-thread legs are bounded by their own timeouts, not interrupted (§6a). No retry or fallback is added |
 | Tracing export | Separately bounded fail-open export; outages drop/log and must not fail request/shutdown |
