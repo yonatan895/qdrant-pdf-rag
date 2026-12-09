@@ -2632,6 +2632,12 @@ def test_foreign_feedback_objects_are_refused_before_any_mutation(tree, obj, for
     assert "upgrade" not in _helm_log(tree)
 
 
+def test_unlisted_feedback_name_is_not_application_inventory(tree):
+    inventory = _live_inventory(tree, [("v1", "PersistentVolumeClaim", "rag-feedback-data-old")])
+    r = _run(tree, *FEEDBACK_ENV, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0 and "upgrade" not in _helm_log(tree)
+
+
 def test_disable_keeps_the_claim_and_re_enable_adopts_it(tree):
     """Lifecycle: disabling renders no feedback object and adds no cleanup
     entry (a PVC is never in the cleanup inventory), the claim survives, and the
@@ -4406,6 +4412,18 @@ def test_unsafe_or_invalid_zos_read_selection_fails_before_any_mutation(tree, en
     _assert_token_never_shown(tree, r)
 
 
+def test_the_next_ordinary_deploy_after_a_refused_one_is_accepted(tree):
+    """A refusal leaves nothing behind: the same tree deploys once the unsafe
+    setting is gone."""
+    refused = _zos_deploy(tree, AGENT_NETWORK_POLICY="false")
+    assert refused.returncode != 0
+    assert "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C in refused.stderr
+    assert "upgrade" not in _helm_log(tree)
+    r = _zos_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
 def test_next_ordinary_deploy_adopts_every_owned_zos_bridge_object(tree):
     inventory = _live_inventory(tree, ZOS_OBJECTS, **HELM_OWNED)
     r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
@@ -4494,13 +4512,16 @@ def _second_chart(tree):
     return ()
 
 
-# case -> (operator input for both scripts, the refusal both print). One case per shared
-# preflight stage and per check outside them; the other missing-key refusals of the same stage
-# are owned by deploy's own missing-key tests.
+# case -> (operator input for both scripts, the refusal both print)
 _PARITY_CASES = {
     "openobserve-weak-password": (lambda t: (("OO_PASSWORD_B64", b64("Short1!")),), "E_OPENOBSERVE_WEAK_PASSWORD"),
+    "openobserve-missing-key": (lambda t: (("MISSING_KEY", "otlp-headers"),), "E_OPENOBSERVE_CREDENTIALS"),
+    "pull-secret-key": (lambda t: (("PULL_SECRET", "registry-pull"), ("MISSING_KEY", ".dockerconfigjson")),
+                        "required Secret key is missing or empty: .dockerconfigjson"),
     "gateway-leg-key": (lambda t: (("GATEWAY_API_KEY_SECRET", "gateway-keys"), ("MISSING_KEY", "embed-api-key")),
                         "required Secret key is missing or empty: embed-api-key"),
+    "openwebui-secret-key": (lambda t: _owui(t, ("MISSING_KEY", "oidc-client-secret")),
+                             "required Secret key is missing or empty: oidc-client-secret"),
     "openwebui-service-ca": (lambda t: _owui(t, ("SERVICE_CA", "not a certificate")),
                              "is empty or not a PEM certificate bundle"),
     "openwebui-idp-ca-not-pem": (_idp_ca_with_a_key, "OPENWEBUI_IDP_CA_FILE must hold only PEM certificates"),

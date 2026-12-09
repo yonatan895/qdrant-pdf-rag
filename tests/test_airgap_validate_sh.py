@@ -123,10 +123,7 @@ def test_validate_clean_exits_zero(tree):
 RECORDING_TOOL = "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$TOOL_LOG\"\nexit 0\n"
 
 
-@pytest.mark.parametrize("value", [
-    "TRUE",  # the true word; one case-insensitive pattern per word
-    "yes",   # the yes word
-])
+@pytest.mark.parametrize("value", ["true", "TRUE", "yes", "Yes"])
 def test_dryrun_spellings_are_a_dry_run_and_never_touch_the_cluster(tree, value):
     for name in ("skopeo", "kubectl", "oc"):
         write_stub(tree / "bin" / name, RECORDING_TOOL)
@@ -156,10 +153,13 @@ def test_dryrun_off_spellings_run_live(tree, value):
 
 
 @pytest.mark.parametrize("value", [
-    " 1",    # a leading blank
-    "1\n",   # a trailing newline
-    "on",    # a word outside the accepted list
-    "tru",   # a prefix of an accepted word
+    " 1",     # a leading blank
+    "1 ",     # a trailing blank (a trim before the match passes every other case)
+    "1\n",    # a trailing newline
+    "on",     # a word outside the accepted list
+    "y",      # a one-letter form of an accepted word
+    "maybe",  # another word outside the list (an added alternative passes the other cases)
+    "tru",    # a prefix of an accepted word
 ])
 def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
     for name in ("skopeo", "helm", "kubectl", "oc"):

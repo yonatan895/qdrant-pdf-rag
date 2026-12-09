@@ -1014,6 +1014,10 @@ def _mount_writable(spec):
     del _container(spec)["volumeMounts"][1]["readOnly"]
 
 
+def _volume_source_changed(spec):
+    spec["volumes"][0] = {"name": "tmp", "hostPath": {"path": "/var/tmp", "type": ""}}
+
+
 def _volume_mode_changed(spec):
     spec["volumes"][3]["secret"]["defaultMode"] = 511
 
@@ -1042,16 +1046,15 @@ def _init_container_added(spec):
     spec["initContainers"] = [{"name": "prepare", "image": "reg.internal/other:1"}]
 
 
-# One case per compared field (command, args, envFrom, env, volumeMounts, image, workingDir,
-# volumes): a name-set change, a value change for env and volumeMounts, both container groups.
 @pytest.mark.parametrize(("change", "paths"), [
     (_env_added, "containers[agent].env[PYTHONPATH]"),
     (_env_changed, "containers[agent].env[QDRANT_URL]"),
     (_env_now_empty, "containers[agent].env[QDRANT_URL]"),
-    (_secret_reference_changed, "containers[agent].env[QDRANT_API_KEY]"),  # a Secret name, never printed
+    (_secret_reference_changed, "containers[agent].env[QDRANT_API_KEY]"),
     (_env_from_added, "containers[agent].envFrom"),
     (_mount_added, "containers[agent].volumeMounts[/app/src/pkg/mod.py], spec.volumes[patch]"),
     (_mount_writable, "containers[agent].volumeMounts[/etc/gateway-ca]"),
+    (_volume_source_changed, "spec.volumes[tmp]"),
     (_volume_mode_changed, "spec.volumes[keys]"),
     (_command_set, "containers[agent].command"),
     (_args_set, "containers[agent].args"),
@@ -1324,10 +1327,10 @@ def test_the_listing_never_follows_a_link_out_of_the_tree(site: Site) -> None:
     assert lines[-1] == ["end", len(lines) - 2]
 
 
-# One case per rule of the listing form (the process line, entries, the closing count).
 @pytest.mark.parametrize("damage", [
     lambda lines: lines[:-1],                                    # no closing count
     lambda lines: [*lines[:-1], b'["end", 99]'],                 # a count that is not the entries
+    lambda lines: [*lines, lines[0]],                            # the process line after the end
     lambda lines: [*lines, lines[1]],                            # an entry after the end
     lambda lines: [lines[0], lines[1], *lines[1:]],              # a path twice
     lambda lines: [lines[0], b"not json", *lines[1:]],
@@ -1336,9 +1339,10 @@ def test_the_listing_never_follows_a_link_out_of_the_tree(site: Site) -> None:
     lambda lines: [lines[0], b'["end", 0]'],                     # an empty tree
     lambda lines: lines[1:],                                     # no process line
     lambda lines: [lines[0], *lines],                            # the process line twice
+    lambda lines: [b'["process", "/app"]', *lines[1:]],
     lambda lines: [],
-], ids=["no-end", "wrong-count", "after-end", "duplicate", "not-json", "bad-sha", "bad-dir",
-        "empty", "no-process", "process-twice", "nothing"])
+], ids=["no-end", "wrong-count", "process-after-end", "after-end", "duplicate", "not-json", "bad-sha", "bad-dir",
+        "empty", "no-process", "process-twice", "short-process", "nothing"])
 def test_a_malformed_listing_is_never_compared(site: Site, damage) -> None:
     result = _compare(site, b"\n".join(damage(_listing(site).splitlines())) + b"\n")
     assert result.returncode == 2 and result.stdout == b""

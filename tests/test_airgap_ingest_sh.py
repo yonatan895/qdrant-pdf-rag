@@ -228,10 +228,7 @@ def test_hostile_patch_is_refused_after_the_patch_is_applied(ingest_tree, patch)
     assert "INGEST_EXTRA_PATCH may only change container resources" in r.stderr
 
 
-@pytest.mark.parametrize("value", [
-    "yes",   # the yes word
-    "TRUE",  # the true word, case-folded (one case-insensitive pattern per word)
-])
+@pytest.mark.parametrize("value", ["true", "yes", "TRUE"])
 def test_ingest_dryrun_spellings_never_apply_or_delete(ingest_tree, value):
     """The natural spelling of a preview must not mutate the cluster."""
     r = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", value))
