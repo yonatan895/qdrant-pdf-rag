@@ -407,10 +407,15 @@ def test_every_part_is_80_columns_and_says_what_it_does_not_show(built):
         assert len(snap) == 1 and re.fullmatch(r"SNAPSHOT 2026-12-08  4 LIBRARIES READ  \d+ MEMBERS READ", snap[0])
         at = head.index(snap[0])
         assert re.fullmatch(r"\d+ MEMBERS EXPANDED  \d+ MEMBERS READ BUT NOT EXPANDED  \d+ WITH NO STATEMENT", head[at + 1])
-        assert re.fullmatch(r"\d+ UNRESOLVED  \d+ NOT PARSED  \d+ IN-STREAM RECORDS NOT READ", head[at + 2])
-        assert head[at + 3] == f"LIBRARIES NOT READ: {unread(built)}"
-        snapshot_line = snapshot_line or "\n".join(head[at : at + 4])
-        assert "\n".join(head[at : at + 4]) == snapshot_line
+        # The third cover line, wrapped: what the part does not show, each class not searched counted.
+        upto = next(n for n in range(at + 2, len(head)) if head[n].startswith("LIBRARIES NOT READ: "))
+        assert re.fullmatch(r"\d+ UNRESOLVED  \d+ NOT PARSED  NOT SEARCHED: \d+ IN-STREAM DATA, \d+ COMMENT AND JES3,"
+                            r" \d+ JES2 AND DELIMITER, \d+ CNTL GROUP, \d+ UNDECIDED RECORDS, COMMENT FIELDS OF \d+"
+                            r" STATEMENT RECORDS", re.sub(r"\s+", " ", " ".join(head[at + 2 : upto])).replace(
+                                " UNRESOLVED ", " UNRESOLVED  ").replace(" NOT PARSED ", " NOT PARSED  "))
+        assert head[upto] == f"LIBRARIES NOT READ: {unread(built)}"
+        snapshot_line = snapshot_line or "\n".join(head[at : upto + 1])
+        assert "\n".join(head[at : upto + 1]) == snapshot_line
         part = [line for line in head if re.fullmatch(r"PART \d+ OF \d+", line)]
         assert len(part) == 1
         number, total = (int(x) for x in re.findall(r"\d+", part[0]))
@@ -764,8 +769,10 @@ def test_audit_prints_sampled_relations_with_the_records_that_hold_them(built):
     rc, printed, _ = run_cli("audit", "--relations", built["relations"], "--sample", 12)
     assert rc == 0 and printed == run_cli("audit", "--relations", built["relations"], "--sample", 12)[1]
     lines = printed.rstrip("\n").split("\n")
-    assert lines[0].startswith("SNAPSHOT 2026-12-08") and lines[2].endswith(" IN-STREAM RECORDS NOT READ")
-    assert re.fullmatch(rf"AUDIT SAMPLE 12 OF {built['summary']['relations']} RELATIONS, SEED 0", lines[4])
+    assert lines[0].startswith("SNAPSHOT 2026-12-08") and " NOT SEARCHED: " in lines[2]
+    sample = next(n for n, line in enumerate(lines) if line.startswith("AUDIT SAMPLE "))
+    assert " STATEMENT RECORDS" in lines[sample - 2] and lines[sample - 1].startswith("LIBRARIES NOT READ: ")
+    assert re.fullmatch(rf"AUDIT SAMPLE 12 OF {built['summary']['relations']} RELATIONS, SEED 0", lines[sample])
     assert sum(line.startswith("RELATION ") for line in lines) == 12
     held = 0
     for at, line in enumerate(lines):
