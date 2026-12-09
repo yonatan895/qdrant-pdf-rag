@@ -4,6 +4,7 @@ written by the test (tests/helpers_docx_gen.py); no site or vendor text."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -2416,3 +2417,166 @@ def test_two_elements_side_by_side_write_one_blank_or_none_next_to_a_blank(pair:
     inner = r(left) + "".join(each[x] for x in pair.split("+")) + r(right)
     doc = extracted(tmp_path, p(inner), rels=rels, media=1, footnotes=_notes_part([p(r("Tk note"))]))
     assert [x["text"] for x in doc["lines"] if x["where"] == "body"] == ["word next"], (pair, blank)
+
+
+
+# ---- the real round trip: the tool's own output through the real ingest reader and back from the store
+# Every other test here restates the reader (_reader_reads, _stored_body, the header patterns) and the
+# reader's suite restates the writer by hand; this one runs both for real in one process: the CLI's
+# extract, propose (roles forced where a case needs one), render and check, then run_ingest's text
+# entry with hash embeddings and the publication store double, and reads the stored payloads back. The
+# expected values are the authors' words and the documented forms (docs/install_and_ops.md, the tool;
+# docs/ingest.md section 2, the reader), written here, not computed by either side.
+_RT_LEVELS = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+              '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>')
+_RT_SOURCE = "Tk, gibui v2.docx"  # a comma and a blank in the file name: Source is split from the right
+
+
+def _rt_document(tmp_path: Path, doc_id: str, body: str, force: dict[str, str], options: dict[str, str],
+                 **parts: Any) -> dict[str, Any]:
+    from mainframe_rag.tools.docx_unify import structure
+
+    work = tmp_path / doc_id
+    work.mkdir()
+    docx = package(work / _RT_SOURCE, body, **parts)
+    lines, roles = work / "in.lines.json", work / "in.roles.txt"
+    assert cli(["extract", str(docx), "--out", str(lines)]) == 0
+    assert cli(["propose", str(lines), "--out", str(roles)]) == 0
+    doc = json.loads(lines.read_text(encoding="utf-8"))
+    role_map = unified.parse_roles(roles.read_text(encoding="utf-8"), doc, roles.name)
+    for line in doc["lines"]:
+        if line.get("text") in force:
+            role_map[line["n"]] = (force[line["text"]], "person", True)
+    roles.write_text(structure.roles_text(doc, role_map), encoding="utf-8")
+    argv = ["render", str(lines), "--roles", str(roles), "--doc-id", doc_id, "--out-dir", str(work)]
+    for key, value in options.items():
+        argv += ["--" + key.replace("_", "-"), value]
+    assert cli(argv) == 0
+    assert cli(["check", str(work / f"{doc_id}.md"), "--lines", str(lines), "--roles", str(roles)]) == 0
+    corpus = tmp_path / "corpus"
+    corpus.mkdir(exist_ok=True)
+    (corpus / f"{doc_id}.md").write_bytes((work / f"{doc_id}.md").read_bytes())
+    return {"sha256": hashlib.sha256(docx.read_bytes()).hexdigest(),
+            "report": json.loads((work / f"{doc_id}.report.json").read_text(encoding="utf-8")),
+            "roles": unified.parse_roles(roles.read_text(encoding="utf-8"), doc, roles.name), "doc": doc}
+
+
+def _rt_ingest(corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mainframe_rag.ingest import run_ingest
+    from tests.test_ingest_publish import ALIAS, PublishFake
+
+    for key in list(os.environ):
+        if key.startswith(("INGEST_", "QDRANT_", "EMBED_", "DENSE_")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("EMBED_MODE", "hash")
+    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
+                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    store = PublishFake()
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: store)
+    assert run_ingest.main(["--src", str(corpus), "--progress", str(tmp_path / "inventory.jsonl"),
+                            "--workers", "1"]) == 0
+    by_doc: dict[str, list[dict[str, Any]]] = {}
+    for point in store.alias_target_points(ALIAS):
+        by_doc.setdefault(point.payload["doc_id"], []).append(dict(point.payload))
+    return by_doc
+
+
+def _rt_lines(points: list[dict[str, Any]]) -> list[str]:
+    return [line for point in points for line in point["text"].split("\n")]
+
+
+_RT_MARKS = [  # the author's lines that start with a mark the unified form escapes (and Hebrew ones)
+    "# not a heading", _FENCE + " not a fence", "~~~ not a fence", "> not a quote", "| not a table",
+    "\\# the author's backslash", "\\" + _FENCE + " the author's backslash", "\\~~~ the author's backslash",
+    "\\> the author's backslash", "\\| the author's backslash", "\\\\ two backslashes",
+    "\\ one backslash then a space", "\\x one backslash then a letter", "# שלב 1 שלב",
+    "\\> שלב HX107 STOP שלב", "\\\\שלב RC=0 שלב", chr(0x200F) + "# שלב",
+]
+_RT_CARDS = [  # one card per paragraph, as an operator copies them (columns 73-80 numbered)
+    "//TKJOB01  JOB (ACCT),'TK',CLASS=A,MSGCLASS=X                           00010000",
+    "//STEP01   EXEC PGM=IEBGENER                                            00020000",
+    "//SYSIN    DD *                                                         00050000",
+    "  GENERATE MAXFLDS=1                                                    00060000",
+    "/*                                                                      00070000",
+]
+_RT_HEADER = {"kind": "procedure", "area": "גיבוי לילה", "audience": "Tk operators", "owner": "צוות" + chr(0x200F) + " RUN",
+              "status": "current", "reviewed": "2026-11-02", "review_by": "2027-05-02", "migrated": "2026-11-30",
+              "english_title": "Tk nightly backup, part 2: restore", "english_summary": "Tk restores the night's copy."}
+
+
+def test_the_tools_markdown_is_stored_by_the_real_reader_as_the_author_wrote_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The transported form end to end: what an author typed in Word is what ingest stores, the
+    outline is the author's headings, every header field arrives under its key with its exact value,
+    and each change the contract allows is counted in the tool's report, never silent."""
+    title, h1 = '<w:pStyle w:val="Title"/>', '<w:pStyle w:val="Heading1"/>'
+    big = '<w:b/><w:sz w:val="32"/>'
+    num = '<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="1"/></w:numPr>'
+    marks = _rt_document(tmp_path, "SITE-RT-MARKS", p(r("Tk marks"), title) + p(r("Tk lines"), h1)
+                         + "".join(p(r(_xml_text(a))) for a in _RT_MARKS), {}, {})
+    layout = _rt_document(
+        tmp_path, "SITE-RT-LAYOUT",
+        p(r("Tk layout"), title) + p(r("Tk cards"), h1) + "".join(p(r(_xml_text(c))) for c in _RT_CARDS)
+        + p(r("Tk a\tb  c   ")) + table([[p(r("Field")), p(r("Value"))], [p(r("a|b")), p(r("one")) + p(r("two"))]]),
+        {}, {})
+    procedure = _rt_document(
+        tmp_path, "SITE-RT-PROC",
+        p(r("נוהל גיבוי"), title) + p(r("פרק א"), h1) + p(r("Tk restore"))
+        + p(r("Tk first step"), num.format(0)) + p(r("Tk sub item"), num.format(1)) + p(r("Tk second step"), num.format(0))
+        + p(r("Step 1", big) + f"<w:r><w:rPr>{big}</w:rPr><w:tab/></w:r>" + r("Prepare", big))
+        + p(r("Tk body text of the procedure, a sentence of ordinary words.")),
+        {"פרק א": "SECTION", "Tk restore": "PROC"}, _RT_HEADER,
+        numbering=numbering('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>', levels=_RT_LEVELS))
+    stored = _rt_ingest(tmp_path / "corpus", tmp_path, monkeypatch)
+    assert sorted(stored) == ["SITE-RT-LAYOUT", "SITE-RT-MARKS", "SITE-RT-PROC"]
+
+    # every escaped mark: the author's line, stored once, as written
+    got = _rt_lines(stored["SITE-RT-MARKS"])
+    assert [a for a in _RT_MARKS if got.count(a) != 1] == []
+    assert marks["report"]["changed_blanks"] == {} and procedure["report"]["changed_blanks"] == {}
+
+    # samples one card per line with their columns (the in-stream card keeps its indent), a tab and a
+    # double blank inside a line, the line's trailing blanks dropped and counted, a cell's bar as typed,
+    # a wrapped cell's two paragraphs joined by one blank and counted
+    got = _rt_lines(stored["SITE-RT-LAYOUT"])
+    assert [c for c in _RT_CARDS if got.count(c) != 1] == []
+    assert got.index(_RT_CARDS[-1]) - got.index(_RT_CARDS[0]) == len(_RT_CARDS) - 1
+    assert got.count("Tk a\tb  c") == 1
+    assert got.count("| a|b | one two |") == 1 and got.count("| Field | Value |") == 1
+    assert layout["report"]["changed_blanks"] == {"trailing_blanks_dropped": 1, "cell_lines_joined": 1}
+    assert "lines_joined" in layout["report"]["needs_person_because"]
+
+    # the outline: the author's headings and levels; the unstyled heading inferred and flagged
+    got = _rt_lines(stored["SITE-RT-PROC"])
+    # a sub-item's indent is Markdown structure: the chunker drops a paragraph's leading blanks
+    for line in ("1. Tk first step", "a) Tk sub item", "2. Tk second step", "Step 1\tPrepare",
+                 "Tk body text of the procedure, a sentence of ordinary words."):
+        assert got.count(line) == 1, (line, "\n".join(got))
+    from mainframe_rag.ingest.text_doc import read_text_document
+
+    toc = [(level, words) for level, words, _ in
+           read_text_document(tmp_path / "corpus" / "SITE-RT-PROC.md").parsed.toc]
+    assert toc == [(2, "פרק א"), (3, "Tk restore"), (2, "Step 1 Prepare")]  # the leading # line is the title
+    paths = {pt["heading_path"] for pt in stored["SITE-RT-PROC"]}
+    assert {"פרק א > Tk restore", "Step 1 Prepare"} <= paths, paths
+    inferred = [n for n, (role, _, explicit) in procedure["roles"].items() if not explicit]
+    assert [procedure["doc"]["lines"][n - 1].get("text") for n in inferred] == ["Step 1\tPrepare"]
+    assert procedure["report"]["headings"]["inferred_at_lines"] == inferred
+    assert "inferred_headings" in procedure["report"]["needs_person_because"]
+
+    # every header field the tool writes, on every chunk, under its key with its exact value
+    not_stated = dict.fromkeys(_RT_HEADER, "not stated")
+    for doc_id, run, values in (("SITE-RT-MARKS", marks, not_stated), ("SITE-RT-LAYOUT", layout, not_stated),
+                                ("SITE-RT-PROC", procedure, _RT_HEADER)):
+        source = f"{_RT_SOURCE}, sha256 {run['sha256']}, migrated {values['migrated']}"
+        want = {"header_" + key: value for key, value in values.items() if key != "migrated"}
+        want.update(header_source=source, header_source_file=_RT_SOURCE, header_source_sha256=run["sha256"],
+                    header_migrated=values["migrated"])
+        for point in stored[doc_id]:
+            assert {k: v for k, v in point.items() if k.startswith("header_")} == want, doc_id
+            assert point["text_kind"] == "markdown"
+    assert {pt["title"] for pt in stored["SITE-RT-PROC"]} == {"נוהל גיבוי"}
