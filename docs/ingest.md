@@ -778,7 +778,16 @@ for citations and filters.
   byte-order mark, or an even-length string that decodes to printable ASCII.
   Any other `<…>` prefix is kept as printed, and undecodable UTF-16 is absent.
 - Per chunk, `classify` (§5) plus message/member extraction run and land in
-  the payload (§8).
+  the payload (§8). `message_ids` and `members` are read from the chunk's text
+  and from its own heading leaf: the text after the last ` > ` of its heading
+  path, which is the document title when the path is the title alone (a
+  document without an outline, the pages before its first kept entry, a
+  plain-text file). So a member library's chunk carries its member's name, a
+  plain-text member's chunks carry the name in its file name, and a message
+  entry's later chunks, which do not repeat the id, carry the entry's id. Only
+  the leaf counts: a chapter's name never marks the sections under it. Text,
+  chunk ids, ordinals and `chunk_type` do not depend on the lists;
+  `system_codes` are read from the text alone.
 
 Contract tests: `tests/test_chunk_ibm_shape.py` (outline, detectors,
 splitters, section max), `tests/test_embed_budget.py`.

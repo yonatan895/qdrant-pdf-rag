@@ -1318,3 +1318,87 @@ def test_same_page_bookmarks_keep_outline_order_for_heading_paths():
     assert [s.heading_path for s in outline_sections(_parsed_doc(toc, 3)) if s.page_start == 1] == [
         "DD statement > DISP parameter"
     ]
+
+
+# --- Identifiers of a chunk's own heading leaf ------------------------------------------------
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    from tests.helpers_generated_documents import generated_documents
+
+    return generated_documents(tmp_path_factory.mktemp("generated"))
+
+
+def _lists_as_before(chunk):
+    """How the two lists were set before the heading leaf counted: from the chunk's text alone."""
+    from dataclasses import replace
+
+    from mainframe_rag.regexes import find_members, find_message_ids
+
+    return replace(chunk, message_ids=find_message_ids(chunk.text), members=find_members(chunk.text))
+
+
+def test_a_chunk_also_carries_the_identifiers_its_own_heading_leaf_names(generated):
+    """Old against new through the real parse and chunk step: every stored field but the two
+    lists is the same, nothing is lost, and the gains are exactly the leaf names the generated
+    texts do not repeat (a parent heading's name marks nothing)."""
+    from mainframe_rag.ingest.payload import point_payload
+
+    gained = {}
+    for kind, (parsed, chunks) in generated.items():
+        for chunk in chunks:
+            before = _lists_as_before(chunk)
+            new, old = point_payload(parsed, chunk, "v"), point_payload(parsed, before, "v")
+            assert {key for key in new if new[key] != old[key]} <= {"message_ids", "members"}
+            assert set(old["message_ids"]) <= set(new["message_ids"])
+            assert set(old["members"]) <= set(new["members"])
+            added = sorted({*new["message_ids"], *new["members"]} - {*old["message_ids"], *old["members"]})
+            if added:
+                gained[(kind, chunk.heading_path, chunk.ordinal)] = added
+    assert gained == {
+        ("library", "COMMND00", 0): ["COMMND00"],
+        ("library", "IEASYS00", 0): ["IEASYS00"],
+        ("library", "PROG00", 0): ["PROG00"],
+        ("manual", "Messages > ZZA500I", 1): ["ZZA500I"],
+        ("manual", "Messages > ZZA500I", 2): ["ZZA500I"],
+        ("manual", "Messages > ZZA501E", 1): ["ZZA501E"],
+        ("manual", "Messages > ZZA501E", 2): ["ZZA501E"],
+        ("markdown", "עדכון IEASYS02", 1): ["IEASYS02"],
+        ("member", "SITE-PARMLIB-IEASYS03", 0): ["IEASYS03"],
+    }
+
+
+def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generated):
+    """A manual chunk that names the member makes the filter non-empty, so the relaxed retry
+    never runs: before, the member's own chunk was filtered out by its own name."""
+    from qdrant_client import QdrantClient, models
+
+    from mainframe_rag.ingest.payload import point_payload
+    from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
+    from tests.helpers_generated_documents import LIBRARY_MEMBERS, LIBRARY_STEM, MANUAL_ID
+
+    def returned(as_before: bool, name: str) -> list[tuple[str, str]]:
+        client = QdrantClient(":memory:")
+        client.create_collection(
+            "c", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)}
+        )
+        payloads = [
+            point_payload(parsed, _lists_as_before(c) if as_before else c, "v")
+            for parsed, chunks in generated.values() for c in chunks
+        ]
+        client.upsert("c", [models.PointStruct(id=i, vector={"dense": [1.0, 0.0]}, payload=p)
+                            for i, p in enumerate(payloads)])
+        identifiers = parse_query(name.lower())
+        assert query_kind(identifiers) == "identifier"
+        points, _ = client.scroll("c", scroll_filter=build_filter(identifiers), limit=100)
+        return sorted((p.payload["doc_id"], p.payload["heading_path"]) for p in points)
+
+    for name in LIBRARY_MEMBERS:
+        own = (LIBRARY_STEM, name)
+        assert own not in returned(True, name)
+        assert own in returned(False, name)
+    assert returned(True, "IEASYS00") == [(MANUAL_ID, "Parameters > Choosing a parameter list")]
+    assert returned(False, "IEASYS00") == [
+        (LIBRARY_STEM, "IEASYS00"), (MANUAL_ID, "Parameters > Choosing a parameter list")]
+    # A plain-text member is cited by its file name, which is its title and its heading.
+    assert returned(True, "IEASYS03") == []
+    assert returned(False, "IEASYS03") == [("SITE-PARMLIB-IEASYS03", "SITE-PARMLIB-IEASYS03")]

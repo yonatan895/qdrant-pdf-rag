@@ -530,3 +530,22 @@ What an operator does:
 
 Nothing is removed from the extension surface. The text-to-PDF converter is
 unchanged.
+
+## 2026-12-09 A chunk carries the identifiers its own heading names
+
+What an operator does:
+
+- **Re-embed.** The extraction rules version changes. This rides the one
+  re-embed the text-document change already needs: run the first ingest of
+  this release with `INGEST_REINGEST=true`. No chunk text, chunk id, ordinal or
+  `chunk_type` changes.
+- **What changes.** A chunk's `message_ids` and `members` also hold the
+  identifiers its own heading leaf names. A converted member library's chunks
+  carry the member's name, a plain-text member's chunks the name in its file
+  name, and a message entry's later chunks the entry's id. A question naming
+  a member now finds the member through the identifier filter also when a
+  manual chunk names it; before, the member's own chunks were filtered out. On
+  the local manuals 410 of 235,086 chunks gain an identifier
+  ([ingest §4](ingest.md#4-chunking-chunkpy)).
+
+Nothing is removed from the extension surface.

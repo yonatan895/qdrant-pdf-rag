@@ -1054,6 +1054,15 @@ def make_chunks(
         code_section = _is_code_section(paras)
 
         blocks = _build_blocks(paras, code_section)
+        # A chunk also carries the identifiers its own heading leaf names (the text after
+        # the last " > "; the document title when the path is the title alone): a member
+        # library's chunks are headed by the member's name, which its text seldom repeats,
+        # and a message entry's continuation chunks are headed by the message id. Only the
+        # leaf, so a chapter's name never marks every subsection under it. Text, ids,
+        # ordinals and chunk_type are unchanged; system_codes stay read from the text.
+        leaf = section.heading_path.rpartition(" > ")[2]
+        leaf_message_ids = find_message_ids(leaf)
+        leaf_members = find_members(leaf)
         for ordinal, (page_start, page_end, text, spans) in enumerate(blocks):
             # UUID pins the span start: the deterministic chunk key contract
             # (revision|heading|page|ordinal) carries the source revision, so
@@ -1080,8 +1089,8 @@ def make_chunks(
                     page_label=label,
                     chunk_type=classify(text),
                     text=text,
-                    message_ids=find_message_ids(text),
-                    members=find_members(text),
+                    message_ids=sorted({*find_message_ids(text), *leaf_message_ids}),
+                    members=sorted({*find_members(text), *leaf_members}),
                     system_codes=system_codes,
                     ordinal=ordinal,
                     units=_stored_spans(spans),
