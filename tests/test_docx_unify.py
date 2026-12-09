@@ -2401,3 +2401,18 @@ def test_an_in_line_vml_text_box_keeps_the_words_apart_and_a_floating_one_leaves
                     + p(r("Com") + vml("position:absolute;margin-left:0;width:90pt") + r("pare")))
     got = [x["text"] for x in doc["lines"]]
     assert "Tkleft Tkright" in got and "Compare" in got and got.count("Tk vbox") == 2, got
+
+
+@pytest.mark.parametrize("pair", ["symbol+symbol", "picture+note reference", "note reference+note reference"])
+@pytest.mark.parametrize("blank", ["before", "after", "none"])
+def test_two_elements_side_by_side_write_one_blank_or_none_next_to_a_blank(pair: str, blank: str,
+                                                                             tmp_path: Path) -> None:
+    """Two elements shown side by side between two words are one blank between them; next to a
+    blank the author typed they add none, so no run of two blanks appears that the author never typed."""
+    rels = [("rIdImg1", REL + "image", "media/image1.png")]
+    each = {"symbol": '<w:r><w:sym w:font="Wingdings" w:char="F0E0"/></w:r>',
+            "picture": picture(1, "rIdImg1", "Tk panel"), "note reference": _note_ref(1)}
+    left, right = ("word " if blank == "before" else "word"), (" next" if blank == "after" else "next")
+    inner = r(left) + "".join(each[x] for x in pair.split("+")) + r(right)
+    doc = extracted(tmp_path, p(inner), rels=rels, media=1, footnotes=_notes_part([p(r("Tk note"))]))
+    assert [x["text"] for x in doc["lines"] if x["where"] == "body"] == ["word next"], (pair, blank)
