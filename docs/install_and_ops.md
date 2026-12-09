@@ -1300,7 +1300,16 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    every run of blanks and line ends as one blank, so a role a person set is
    carried across a change of blanks alone. A lines file of an earlier format
    is refused: extract the `.docx` again with this version, then propose with
-   `--keep` and the earlier roles file.
+   `--keep` and the earlier roles file. A roles file of the previous format
+   (`docx-unify-lines/3`) is matched by the key that format gave, where the
+   line's text then can be told from its text now (its blanks at the start and
+   next to a line break dropped, a cell's paragraphs joined by one blank). A
+   role a person set (rule `person`, `model` or one a person typed) that is
+   not carried, because its line is gone or that format joined its words (at a
+   page or column break, or across a symbol, an inline picture or a note
+   reference), is named in the receipt (`person_roles_not_kept_at_lines`, the
+   earlier roles file's line numbers) and propose exits 1, with the roles file
+   written: set those roles again.
 4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
    unless its own word and label checks pass. With an unbalanced census it
    writes both for the person and exits 1. It overwrites a different file
@@ -1331,12 +1340,14 @@ python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
    text and keeps every escape backslash (`\#`, `\\`, `\|`, a heading's
    `\#`) in the PDF's text and bookmarks, and joins a prose line's blank runs,
    the header block's three-blank separators and a JCL card's columns
-   among them. It also joins the lines of a prose paragraph into one, so a
-   sample written one card per Markdown line loses its line ends on that route
-   (an indented card is kept as indented code). It refuses a line of dashes or
-   equals signs under a prose line (an underlined heading), a heading whose
-   blank runs a citation would collapse, and a title with a comma. On that
-   route a leading mark the author typed reads with its backslash.
+   among them. It also joins the lines of a Markdown paragraph into one line,
+   so on that route the cards of a sample typed in one Word paragraph, and a
+   card written directly under the line before it to keep its indent, run
+   into their neighbours; a card that is a paragraph of its own stays a line of
+   its own, its blank runs joined. It refuses a line of dashes or equals signs
+   under a prose line (an underlined heading), a heading whose blank runs a
+   citation would collapse, and a title with a comma. On that route a leading
+   mark the author typed reads with its backslash.
 
 The unified form:
 

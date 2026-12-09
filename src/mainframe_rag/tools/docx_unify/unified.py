@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from mainframe_rag.regexes import DOCNO_RE
-from mainframe_rag.tools.docx_unify.extract import LINES_FORMAT, MARGINAL, Refused
+from mainframe_rag.tools.docx_unify.extract import LINES_FORMAT, MARGINAL, Refused, earlier_key
 from mainframe_rag.tools.docx_unify.structure import (
     PARAGRAPH_ROLES,
     ROLES,
@@ -266,15 +266,21 @@ def parse_roles(text: str, doc: dict[str, Any], name: str) -> dict[int, Role]:
     return roles
 
 
-def keep_roles(old_text: str, doc: dict[str, Any], proposed: dict[int, Role]) -> tuple[dict[int, Role], int, int]:
+def keep_roles(old_text: str, doc: dict[str, Any],
+               proposed: dict[int, Role]) -> tuple[dict[int, Role], int, int, list[int]]:
     """Carry corrected roles over to a new extraction by line key (an unchanged line keeps its
     key when lines around it move). Lines with identical text share a key base; their roles are
     carried only when the number of copies is unchanged and every copy had one role, so a
     correction can never move to another copy. Otherwise the run is refused, naming the lines.
-    Returns the roles, the number kept and the number whose line no longer exists."""
+    A roles file of the previous lines format is matched by the key that format gave
+    (extract.earlier_key). Returns the roles, the number kept, the number whose line no longer
+    exists, and the earlier roles file's line numbers among those whose role a person set (rule
+    person, model or one a person typed): never dropped silently."""
     new_groups: dict[str, list[dict[str, Any]]] = {}
+    earlier: dict[str, list[dict[str, Any]]] = {}
     for line in doc["lines"]:
         new_groups.setdefault(line["key"].split(".")[0], []).append(line)
+        earlier.setdefault(earlier_key(line), []).append(line)
     old_groups: dict[str, list[tuple[str, Role]]] = {}
     for raw in old_text.splitlines():
         if raw.lstrip().startswith("#") or not raw.strip():
@@ -286,10 +292,12 @@ def keep_roles(old_text: str, doc: dict[str, Any], proposed: dict[int, Role]) ->
             (m.group(1), (m.group(3), m.group(5).strip(), m.group(4) == "explicit")))
     out = dict(proposed)
     kept = gone = 0
+    person_gone: list[int] = []
     for base, olds in old_groups.items():
-        news = new_groups.get(base, [])
+        news = new_groups.get(base) or earlier.get(base, [])
         if not news:
             gone += len(olds)
+            person_gone += [int(n) for n, role in olds if role[2] and rule_code(role[1]) in ("person", "model", "other")]
             continue
         if len(olds) != len(news) or len({role for _, role in olds}) > 1:
             raise Refused(f"roles to keep: lines {', '.join(n for n, _ in olds[:10])} hold text that occurs "
@@ -308,7 +316,7 @@ def keep_roles(old_text: str, doc: dict[str, Any], proposed: dict[int, Role]) ->
     for n, role in list(out.items()):  # a title a person chose wins over the rules' title
         if kept_titles and role[0] == "TITLE" and role == proposed.get(n) and _title_text(lines[n]) not in kept_titles:
             out[n] = ("TEXT", "the kept roles name another title", True)
-    return out, kept, gone
+    return out, kept, gone, sorted(person_gone)
 
 
 # ---- render

@@ -180,6 +180,17 @@ _SEP = "\x00"
 _SEP_RE = re.compile(r"(?<=\w)\x00+(?=\w)")
 
 
+def _in_line(el: ET.Element) -> bool:
+    """A drawing, picture or object Word places in the line of text (a picture inline): not a
+    floating one (an anchored drawing, a VML shape positioned absolutely, a VML text box)."""
+    if el.tag == W + "drawing":
+        return el.find(WP + "inline") is not None
+    if el.tag == W + "pict":
+        return not any(x.tag.endswith("}textbox") or "position:absolute" in (x.get("style") or "").replace(" ", "")
+                       for x in el.iter())
+    return True
+
+
 def shown_name(name: str) -> str:
     """A file name for a message: every character that is not printable written as an escape, so a
     name never carries a control sequence to the terminal."""
@@ -706,7 +717,8 @@ class Reader:
             acc.runs.append((_SEP, fmt, None))
         elif tag in (W + "drawing", W + "pict", W + "object"):
             self.graphic(ch, acc, boxes)
-            acc.runs.append((_SEP, fmt, None))
+            if _in_line(ch):  # a floating shape or text box stands beside the text, not between its words
+                acc.runs.append((_SEP, fmt, None))
         elif tag == MC + "AlternateContent":
             self.alternate(ch, lambda c: self._run_content(c, acc, boxes, fmt))
         elif tag in (W + "footnoteReference", W + "endnoteReference"):
@@ -1563,6 +1575,28 @@ def line_content(line: dict[str, Any]) -> str:
     content = ([[words(c) for c in row] for row in line["rows"]] if line["kind"] == "tbl"
                else [line.get("name"), words(line["text"])])
     return json.dumps([line["kind"], line["where"], content, line["images"]], ensure_ascii=False)
+
+
+def earlier_key(line: dict[str, Any]) -> str:
+    """The key base the previous lines format (docx-unify-lines/3) gave this line, where its text
+    then can be told from this one: a paragraph's blanks at its start and next to a line end
+    dropped, a cell's lines and paragraphs joined by one blank. A line whose earlier text cannot be
+    told (a page or column break, or something shown between two words: that format joined the
+    words) has another key, and keep_roles names a person's role it could not carry."""
+    def para(text: str) -> str:
+        return re.sub(r"[ \t\xa0]*\n[ \t\xa0]*", "\n", text.strip())
+
+    def cell(text: str) -> str:
+        return re.sub(r"[ \t\xa0]*\n[ \t\xa0]*", " ", text.strip())
+
+    if line["kind"] == "tbl":
+        content: list[Any] = [[cell(c) for c in row] for row in line["rows"]]
+    elif line["where"] in ("property", "header", "footer"):
+        content = [line.get("name"), line["text"]]
+    else:
+        content = [line.get("name"), para(line["text"])]
+    text = json.dumps([line["kind"], line["where"], content, line["images"]], ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
 def _assign_keys(lines: list[dict[str, Any]]) -> None:

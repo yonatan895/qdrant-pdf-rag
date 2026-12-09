@@ -76,14 +76,18 @@ def cmd_propose(args: argparse.Namespace) -> dict[str, Any]:
     doc = load_lines(args.lines)
     roles = structure.propose(doc, settings)
     kept = gone = 0
+    person_gone: list[int] = []
     if args.keep is not None:
-        roles, kept, gone = unified.keep_roles(_read(args.keep), doc, roles)
+        roles, kept, gone, person_gone = unified.keep_roles(_read(args.keep), doc, roles)
     text = structure.roles_text(doc, roles)
     unified.parse_roles(text, doc, args.out.name)  # what render will accept
     state = _write(args.out, text, args.replace)
     inferred = sum(1 for r in roles.values() if not r[2])
-    return {"roles_file": args.out.name, "state": state, "lines": len(roles), "inferred": inferred,
-            "kept": kept, "kept_lines_gone": gone}
+    receipt = {"roles_file": args.out.name, "state": state, "lines": len(roles), "inferred": inferred,
+               "kept": kept, "kept_lines_gone": gone}
+    if person_gone:  # written, and exit 1: a role a person set was not carried; set it again
+        receipt.update(result="fail", person_roles_not_kept_at_lines=person_gone[:50])
+    return receipt
 
 
 def _fields(args: argparse.Namespace, settings: dict[str, Any]) -> dict[str, str]:
