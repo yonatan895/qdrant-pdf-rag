@@ -213,7 +213,7 @@ Run the candidate gateway probe from an application pod, including tokenizer,
 real embeddings, reasoning and streaming completion. Run `local:check` with the
 original manual question and follow-up using private report files. Require
 accepted cited answers, a genuine zero-citation trap refusal, terminal SSE
-completion, fixed overlong-input rejection, healthy console and a fresh OpenObserve
+completion, fixed overlong-input rejection, ready `/healthz` and a fresh OpenObserve
 search trace. An uncited draft is not a passing refusal.
 
 Retain port forwards in named tmux sessions:

@@ -239,7 +239,7 @@ def test_live_agent_contract_and_fresh_trace(live_agent, o2_backend):
                        trace_auth=o2_backend[2])
     assert report["passed"], json.dumps(report, sort_keys=True)
     assert set(report["checks"]) == {
-        "health", "live", "console", "search", "answer", "console_followup",
+        "health", "live", "search", "answer", "chat_followup",
         "long_input", "trap", "fresh_search_trace",
     }
 

@@ -4508,7 +4508,7 @@ code-fence tag applies to every answer regardless of the setting). `ANSWER_SELEC
 ([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` maps to
 `models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
 default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). Enable condensation deliberately when qualifying pronoun-only
-console follow-ups; require a grounded answer after the extra reasoning call.
+chat follow-ups; require a grounded answer after the extra reasoning call.
 The local gateway's authenticated `/tokenize` passthrough enforces the per-leg
 key's model allowlist. Use `probe_gateway.py --require-tokenizer --stream
 --require-reasoning` and the [strict local check](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
@@ -4517,7 +4517,7 @@ the documented estimator fallback; that is not exact prompt-budget evidence.
 
 The pipeline's final banner reports only the stages it executed. Dry runs say
 live acceptance **NOT RUN**; a skipped ingest stays **NOT RUN**. Successful
-smoke stages do not certify grounded answers, console follow-ups or an exact
+smoke stages do not certify grounded answers, chat follow-ups or an exact
 production release. Complete the applicable live-stack acceptance separately.
 
 <a id="adfs-claims-check"></a>

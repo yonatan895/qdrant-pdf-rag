@@ -239,11 +239,7 @@ if [ "$DRYRUN" = "1" ]; then
         echo "[plan] 6. ingest:  skipped (CORPUS_DIR unset)"
     fi
     echo "[plan] 7. agent:   UI_ENABLED=$UI_ENABLED METRICS_ENABLED=${METRICS_ENABLED:-false} OTEL_EXPORTER_OTLP_ENDPOINT=$OTEL_ENDPOINT $PY -m uvicorn mainframe_rag.agent.app:app --port $LOCAL_AGENT_PORT"
-    if [ "$UI_ENABLED" = "true" ]; then
-        echo "[plan] 8. smoke:   POST http://127.0.0.1:$LOCAL_AGENT_PORT/v1/search + GET /ui"
-    else
-        echo "[plan] 8. smoke:   POST http://127.0.0.1:$LOCAL_AGENT_PORT/v1/search (UI disabled)"
-    fi
+    echo "[plan] 8. smoke:   POST http://127.0.0.1:$LOCAL_AGENT_PORT/v1/search + POST http://127.0.0.1:$LOCAL_AGENT_PORT/v1/chat"
     echo "[plan] 9. trace:   scripts/trace_arrival.py against $O2_URL for service $AGENT_SERVICE_NAME + a v1.search span (timeout ${OTEL_TRACE_TIMEOUT}s)"
     exit 0
 fi
@@ -423,11 +419,13 @@ _smoke_code="$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST \
     -d '{"query": "system parameter syntax", "top_k": 3}' 2>/dev/null || true)"
 [ "$_smoke_code" = "200" ] || die "smoke search returned HTTP $_smoke_code — see $LOG_DIR/local-stack-agent.log"
 
-if [ "$UI_ENABLED" = "true" ]; then
-    step "Smoke: GET /ui (operator console)"
-    _ui_code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LOCAL_AGENT_PORT/ui" 2>/dev/null || true)"
-    [ "$_ui_code" = "200" ] || die "console /ui returned HTTP $_ui_code — see $LOG_DIR/local-stack-agent.log"
-fi
+# One chat turn: the reasoning leg answers when retrieval finds evidence; an empty collection still answers 200.
+step "Smoke: POST /v1/chat"
+_chat_code="$(curl -s -m 300 -o /dev/null -w '%{http_code}' -X POST \
+    "http://127.0.0.1:$LOCAL_AGENT_PORT/v1/chat" \
+    -H 'Content-Type: application/json' \
+    -d '{"messages": [{"role": "user", "content": "system parameter syntax"}]}' 2>/dev/null || true)"
+[ "$_chat_code" = "200" ] || die "smoke chat returned HTTP $_chat_code — see $LOG_DIR/local-stack-agent.log"
 
 # Batch export lands spans seconds after the request; credentials go over stdin, never argv.
 step "Trace check: waiting for a v1.search span (service $AGENT_SERVICE_NAME)"
