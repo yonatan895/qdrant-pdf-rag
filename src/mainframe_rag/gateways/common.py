@@ -1156,6 +1156,7 @@ class GatewayApp:
         limiter: UserLimiter,
         version: str,
         caller_limits: Limits | None = None,
+        require_tag: bool = False,
     ) -> None:
         names = [t.name for t in tools]
         if len(set(names)) != len(names):
@@ -1165,6 +1166,8 @@ class GatewayApp:
         self.limits = limits
         self.limiter = limiter
         self.caller_limits = caller_limits
+        # The agent's app (ADR-0017 D4): no tool call without the user's forwarded audit tag.
+        self.require_tag = require_tag
         self.server_info = {"name": f"mainframe-rag-{gateway}-gateway", "version": version}
 
     async def __call__(self, scope: MutableMapping[str, Any], receive: Receive, send: Send) -> None:
@@ -1239,6 +1242,12 @@ class GatewayApp:
         if method == "tools/call":
             name = params.get("name")
             tool = self.tools.get(name) if isinstance(name, str) else None
+            if self.require_tag and audit_tag_from_scope(scope) is None:
+                log.warning(json.dumps({
+                    "action": "gateway_call", "gateway": self.gateway,
+                    "sub": principal_from_scope(scope).sub, "tool": None, "decision": "untagged",
+                }))
+                return _rpc_error(msg_id, INVALID_PARAMS, "an audit tag is required")
             if tool is None:
                 log.warning(
                     json.dumps(
@@ -1335,7 +1344,9 @@ def create_gateway_app(
         return caller_app
     if agent_secret == bearer_secret:
         raise GatewayConfigError("the agent's secret must differ from the bearer secret")
-    agent_app = GatewayApp(config.gateway, agent_tools, config.limits, limiter, version, agent_limits)
+    agent_app = GatewayApp(
+        config.gateway, agent_tools, config.limits, limiter, version, agent_limits, require_tag=True
+    )
     try:
         return AgentCallerMiddleware(
             agent_app,

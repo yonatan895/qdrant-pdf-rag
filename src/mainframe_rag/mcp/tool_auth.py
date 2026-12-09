@@ -618,9 +618,10 @@ class AgentCallerMiddleware:
     """The agent as a second caller service of a gateway (ADR-0017 D4): its own bearer secret,
     checked before the gateway's caller mode, which it never replaces. A request whose single
     bearer token equals the agent's secret is the caller `service:<caller>`, served by
-    `agent_app` (that caller's own tools) only with exactly one well-formed audit tag
-    (`X-Rag-Audit-Tag`, 64 lower-case hex), which the app reads from the scope to attribute the
-    call; without one the call is refused before any tool runs. Any other request goes to
+    `agent_app` (that caller's own tools). An audit tag (`X-Rag-Audit-Tag`, 64 lower-case hex)
+    it carries must be exactly one well-formed value, else the request is refused here; the app
+    reads it from the scope to attribute the call and refuses a tool call without one. Any other
+    request goes to
     `other_app` (the caller-mode middleware) with the tag header removed, so a user token is
     never taken as the agent and the agent's secret is never offered to the caller mode as a
     user token. `X-OpenWebUI-*` headers are stripped on the agent path too."""
@@ -667,7 +668,7 @@ class AgentCallerMiddleware:
             await self.other_app(scope, receive, send)
             return
         tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
-        if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
+        if len(tags) > 1 or (tags and _AUDIT_TAG_RE.fullmatch(tags[0]) is None):
             _log_decision(self.gateway, self.principal.sub, UNAUTHENTICATED)
             await _refuse(kind, AuthError(UNAUTHENTICATED), send, presented=True)
             return
@@ -678,6 +679,6 @@ class AgentCallerMiddleware:
         ]
         await self.agent_app(
             {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
-             AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii")},
+             AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None},
             receive, send,
         )

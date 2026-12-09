@@ -683,8 +683,10 @@ def _answer_notice(
                 input_data.answer_notice if text is None
                 else f"{input_data.answer_notice}\n\n{text}"
             )
-        first = next((f for f in facts if f["outcome"] in ("complete", "truncated")), None)
-        single = first or (facts[0] if facts else None)
+        # The single-read field names z/OS reads only: a Splunk search is in `observations`.
+        reads = [f for f in facts if f["source"] == "zos"]
+        first = next((f for f in reads if f["outcome"] in ("complete", "truncated")), None)
+        single = first or (reads[0] if reads else None)
         if single is not None:
             single = {k: v for k, v in single.items() if k not in ("source", "tool")}
         return text, single

@@ -6,6 +6,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 
 import contextlib
 import os
+import re
 from pathlib import Path
 from typing import Literal, get_args, get_origin
 from urllib.parse import urlsplit
@@ -46,7 +47,7 @@ ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # Every tool the tool-research stage can offer (ADR-0017 D3); mirrors the stage's source
 # table (pinned by test). A new name is a new decision record.
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read", "manuals_search")
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read", "manuals_search", "splunk_search")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -285,6 +286,13 @@ class Settings(BaseSettings):
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
     tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
+    # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
+    # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
+    # search at most this long. Both are required while splunk_search is listed; never logged.
+    tool_research_splunk_url: str | None = None
+    tool_research_splunk_secret: str | None = None
+    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     tool_research_deadline_s: float = Field(
@@ -515,6 +523,14 @@ class Settings(BaseSettings):
             return self
         if "dataset_read" in names and not self.zowe_mcp_enabled:
             raise ValueError("the dataset_read tool requires ZOWE_MCP_ENABLED")
+        if "splunk_search" in names and not (
+            (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
+            and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())
+        ):
+            raise ValueError(
+                "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_URL and "
+                "TOOL_RESEARCH_SPLUNK_SECRET (32+ of A-Za-z0-9_-)"
+            )
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")
         needed = self.tool_research_stage_budget_s + self.tool_research_answer_reserve_s

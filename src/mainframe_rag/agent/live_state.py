@@ -17,7 +17,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from opentelemetry import trace
 
@@ -244,6 +244,17 @@ def audit_manuals_search(
            step=step, source="manuals")
 
 
+def audit_splunk_search(
+    request_id: str, audit_tag: str, *, step: int, template: str, byte_count: int,
+    degraded: str | None,
+) -> None:
+    """The audit record of one Splunk search of a tool-research turn (ADR-0017 D4): step,
+    source, tool, the template's name, outcome, bytes and the tag. Parameter values stay out:
+    they are in the gateway's own records under its rules, and no row is ever recorded."""
+    _audit(request_id, "live", ["splunk_search"], byte_count, degraded, targets=(template,),
+           audit_tag=audit_tag, step=step, source="splunk")
+
+
 # Docs-path read gate (ADR-0012 D3): a read needs the docs Pipe's secret and one
 # audit tag. Refusals are silent (reads-off path, nothing logged) so a caller
 # never learns a read was possible.
@@ -467,6 +478,10 @@ def _unframe(text: str) -> tuple[str, bool]:
 class ZosObservation:
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
     outcome and code; `body` is screened text, empty unless complete/truncated."""
+
+    # The source and tool a tool-research ledger names it by (ADR-0017 D4).
+    source: ClassVar[str] = "zos"
+    tool: ClassVar[str] = "dataset_read"
 
     target: str
     outcome: str

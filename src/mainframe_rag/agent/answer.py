@@ -35,6 +35,7 @@ from mainframe_rag.agent.live_state import (
     ZOS_WINDOW_SHARE,
     ZosObservation,
 )
+from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from mainframe_rag.agent.user_message import (
     MESSAGE_WINDOW_SHARE,
@@ -1548,7 +1549,7 @@ def build_messages(
     search_query: str | None = None,
     coding: bool = False,
     spl: bool = False,
-    zos: ZosObservation | Sequence[ZosObservation] | None = None,
+    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
 ) -> PreparedPrompt:
     return _build_prompt(
         query,
@@ -1623,7 +1624,7 @@ def _build_prompt(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | Sequence[ZosObservation] | None = None,
+    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
@@ -1682,7 +1683,12 @@ def _build_prompt(
     zos_omitted_each: list[int] = []
     zos_blocks = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
     if zos_blocks:
-        system_content += SYSTEM_PROMPT_ZOS_EXTENSION
+        # Each source's protocol closes the system prompt when one of its observations is in the
+        # prompt (ADR-0017 D5, D7); a turn with z/OS reads only keeps its bytes.
+        if any(observation.source == "zos" for observation in zos_blocks):
+            system_content += SYSTEM_PROMPT_ZOS_EXTENSION
+        if any(observation.source == "splunk" for observation in zos_blocks):
+            system_content += SYSTEM_PROMPT_SPLUNK_EXTENSION
         if settings is not None:
             room = (
                 settings.llm_max_model_len
@@ -2729,7 +2735,7 @@ def build_chat_messages(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | Sequence[ZosObservation] | None = None,
+    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
     oldest-first before excerpts are trimmed; the last turn is never dropped

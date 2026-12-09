@@ -1495,13 +1495,24 @@ def test_the_agent_caller_is_served_only_its_own_tools_and_the_team_caller_none_
     assert fake.queries == []
 
 
-@pytest.mark.parametrize("tag", [None, TAG.upper(), TAG[:-1], "zz" * 32])
-def test_an_agent_call_without_one_well_formed_tag_is_refused_before_any_search(tmp_path: Path, tag: str | None):
-    """Kills: an untagged or malformed-tag agent call reaching Splunk (ADR-0017 D4: no call without a tag)."""
+@pytest.mark.parametrize("tag", [TAG.upper(), TAG[:-1], "zz" * 32])
+def test_an_agent_request_with_a_malformed_tag_is_refused_before_any_search(tmp_path: Path, tag: str):
+    """Kills: a malformed tag accepted, so a call is attributed to a value no user has."""
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
     reply = _agent_post(gateway, [_call("smf_failed_steps", days=1)], tag=tag)[0]
     assert reply.status_code == 401 and reply.json()["code"] == "unauthenticated"
+    assert fake.queries == []
+
+
+def test_the_agent_lists_its_tools_untagged_but_never_calls_one_untagged(tmp_path: Path):
+    """Kills: an untagged agent call reaching Splunk (ADR-0017 D4: no call without a tag); the
+    start-up listing, which reads nothing from Splunk, needs none."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    assert len(_listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}"})) == 4
+    reply = _agent_post(gateway, [_call("smf_failed_steps", days=1)], tag=None)[0]
+    assert reply.json()["error"]["message"] == "an audit tag is required"
     assert fake.queries == []
 
 
