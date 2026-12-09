@@ -1703,6 +1703,45 @@ def test_an_element_word_shows_between_two_words_never_joins_them(tmp_path: Path
     assert doc["counts"]["census"]["changed_blanks"]["object_between_words_as_blank"] == 4
 
 
+_ANCHOR = '<w:r><w:drawing><wp:anchor><wp:docPr id="7" name="Tk float"/></wp:anchor></w:drawing></w:r>'
+_SHOWN_BETWEEN = {  # each stands between two words where Word shows something the lines do not carry
+    "page number": "<w:r><w:pgNum/></w:r>",
+    "date glyph": "<w:r><w:yearLong/></w:r>",
+    "placeholder": ('<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent>' + r("Tk click here")
+                    + "</w:sdtContent></w:sdt>"),
+    "computed field": _fld("begin") + _instr(" SYMBOL 183 ") + _fld("end"),
+    "unknown field": _fld("begin") + _instr(" TKFIELD ") + _fld("separate") + r("Tk shown") + _fld("end"),
+    "object": "<w:r><w:object/></w:r>",
+    "inline VML picture": "<w:r><w:pict><v:shape/></w:pict></w:r>",
+}
+
+
+@pytest.mark.parametrize("site", sorted(_SHOWN_BETWEEN))
+def test_every_element_shown_between_two_words_keeps_them_apart(site: str, tmp_path: Path) -> None:
+    doc = extracted(tmp_path, p(r("Tkleft") + _SHOWN_BETWEEN[site] + r("Tkright")))
+    assert [x["text"] for x in doc["lines"] if x["where"] == "body"][0] == "Tkleft Tkright", site
+    assert doc["counts"]["census"]["changed_blanks"]["object_between_words_as_blank"] == 1, site
+
+
+def test_a_floating_shape_or_text_box_inside_a_word_leaves_the_word_whole(tmp_path: Path) -> None:
+    """A floating drawing or text box stands beside the text: Word shows the word around its anchor
+    unbroken, so no blank is written there; the box's text is its own line."""
+    doc = extracted(tmp_path, p(r("Com") + _ANCHOR + r("pare")) + p(r("Re") + textbox(p(r("Tk box"))) + r("lease")))
+    got = [x["text"] for x in doc["lines"] if x["where"] in ("body", "textbox")]
+    assert "Compare" in got and "Release" in got and "Tk box" in got, got
+    assert "object_between_words_as_blank" not in doc["counts"]["census"]["changed_blanks"]
+
+
+def test_a_custom_property_of_several_parts_keeps_its_parts_apart(tmp_path: Path) -> None:
+    custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+              'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
+              'fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Tk list"><vt:vector size="2" '
+              'baseType="lpwstr"><vt:lpwstr>Tk one</vt:lpwstr><vt:lpwstr>Tk two</vt:lpwstr></vt:vector></property>'
+              "</Properties>")
+    doc = extracted(tmp_path, p(r("Tk body")), extra={"docProps/custom.xml": custom})
+    assert [x["text"] for x in doc["lines"] if x["where"] == "property"] == ["Tk one Tk two"]
+
+
 def _check_md(tmp_path: Path, markdown: str, doc: dict[str, Any], roles: dict[int, Any]) -> dict[str, Any]:
     return unified.word_check(markdown, "SITE-TEST-01.md", doc, roles)
 
@@ -1773,12 +1812,46 @@ def test_a_lines_file_of_an_earlier_version_is_refused_and_the_next_ordinary_run
                 str(tmp_path / "k.roles.txt")]) == 0
 
 
+def test_a_roles_file_of_the_previous_lines_format_keeps_a_persons_roles_or_says_which_it_cannot(
+        tmp_path: Path, capsys) -> None:
+    """The keys below are the ones the previous version of the tool (lines format 3) wrote for
+    these lines. propose --keep carries a person's role on each line whose earlier text can be told
+    from the new one (a blank run, a line break, an indent, a cell's paragraphs, a tab); on the line
+    that format joined at a page break it cannot, so it names that line and exits 1."""
+    body = (p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk check  the queue"))
+            + p(r("Tk line one") + _BR + r("Tk line two")) + p(r("   Tk indented card"))
+            + table([[p(r("Tk cell a")) + p(r("Tk cell b")), p(r("Tk x"))]], borders=False)
+            + p(r("Tk plain body line")) + p(r("Tk trailing   ")) + p(r("Tk\ttabbed"))
+            + p(r("Tk before") + '<w:r><w:br w:type="page"/></w:r>' + r("Tk after")))
+    earlier = [(1, "efd0383d6c5f", "TITLE"), (2, "b75899f20a3a", "WARN"), (3, "2116c6a22946", "WARN"),
+               (4, "366a7112dce2", "WARN"), (5, "5c8941acbf8c", "T_LAYOUT"), (6, "617d35b48c53", "WARN"),
+               (7, "01e857797192", "WARN"), (8, "2e07de24a21d", "WARN"), (9, "30811e4ac30b", "WARN")]
+    old_roles = tmp_path / "old.roles.txt"
+    old_roles.write_text("".join(f"{n} {key} {role} explicit person | Tk\n" for n, key, role in earlier), encoding="utf-8")
+    lines = tmp_path / "in.lines.json"
+    assert cli(["extract", str(package(tmp_path / "in.docx", body), ), "--out", str(lines)]) == 0
+    capsys.readouterr()
+    assert cli(["propose", str(lines), "--out", str(tmp_path / "k.roles.txt"), "--keep", str(old_roles)]) == 1
+    receipt = json.loads(capsys.readouterr().out)
+    assert (receipt["kept"], receipt["kept_lines_gone"], receipt["person_roles_not_kept_at_lines"]) == (8, 1, [9])
+    doc = json.loads(lines.read_text(encoding="utf-8"))
+    kept = unified.parse_roles((tmp_path / "k.roles.txt").read_text(encoding="utf-8"), doc, "k.roles.txt")
+    assert [kept[n] for n in range(1, 9)] == [(role, "person", True) for _, _, role in earlier[:8]]
+    assert kept[9][1] != "person"
+
+
 def test_a_refusal_prints_a_file_name_with_its_control_characters_escaped(tmp_path: Path, capsys) -> None:
     bad = tmp_path / "tk\x07bell\x1b[31mred.docx"
     bad.write_bytes(b"not a zip")
     err = _refused(capsys, ["extract", str(bad), "--out", str(tmp_path / "b.lines.json")])
     assert "\x07" not in err and "\x1b" not in err
     assert "tk\\x07bell\\x1b[31mred.docx: not a .docx package" in err
+    settings = tmp_path / "s.json"
+    settings.write_text(json.dumps({"style_roles": {"Tk": "BAD\x1b[31m"}}), encoding="utf-8")
+    lines = tmp_path / "in.lines.json"
+    assert cli(["extract", str(package(tmp_path / "in.docx", p(r("Tk body")))), "--out", str(lines)]) == 0
+    err = _refused(capsys, ["propose", str(lines), "--out", str(tmp_path / "o.roles.txt"), "--settings", str(settings)])
+    assert "\x1b" not in err and "BAD\\x1b[31m" in err
 
 
 def test_lines_laid_out_in_columns_are_not_inferred_headings(tmp_path: Path) -> None:
