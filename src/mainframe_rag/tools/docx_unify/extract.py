@@ -30,7 +30,7 @@ from mainframe_rag.tools.docx_unify.numbering import (
     format_number,  # noqa: F401  (re-exported: the formats the tool prints)
 )
 
-LINES_FORMAT = "docx-unify-lines/2"
+LINES_FORMAT = "docx-unify-lines/3"
 # Input bounds. An XML part is parsed into memory (about 50 bytes of memory per byte of XML), so
 # the bound is on XML bytes and elements, not on the file: pictures are never read.
 MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -99,6 +99,9 @@ FIELD_KINDS: dict[str, str] = {
         "NUMWORDS", "PAGE", "PAGEREF", "PRINTDATE", "QUOTE", "REF", "REVNUM", "SAVEDATE", "SECTION",
         "SECTIONPAGES", "SEQ", "SHAPE", "STYLEREF", "SUBJECT", "TEMPLATE", "TIME", "TITLE", "TOA",
         "USERADDRESS", "USERINITIALS", "USERNAME", "="), RESULT),
+    # not among the field definitions of 17.16.5: Word shows its result (where reference managers keep
+    # citations and bibliographies) and hides its instruction (the add-in's data)
+    "ADDIN": RESULT,
     # a table of contents: its cached lines are counted, not carried
     "TOC": TOC,
     # field-argument-2 of the instruction is what Word shows (17.16.5.23, 17.16.5.34)
@@ -108,8 +111,10 @@ FIELD_KINDS: dict[str, str] = {
     # Word computes what it shows; the file need not hold it
     **dict.fromkeys(("AUTONUM", "AUTONUMLGL", "AUTONUMOUT", "BIDIOUTLINE", "EQ", "LISTNUM", "SYMBOL"), COMPUTED),
     # Word shows nothing
-    **dict.fromkeys(("ADDIN", "ADVANCE", "ASK", "DATA", "NEXT", "NEXTIF", "PRINT", "PRIVATE", "RD", "SET",
-                     "SKIPIF", "TA", "TC", "XE"), HIDDEN),
+    # Word shows nothing ("Field Value: None", 17.16.5). DATA is not defined there, so it is a kind not in
+    # the table: counted and flagged.
+    **dict.fromkeys(("ADVANCE", "ASK", "NEXT", "NEXTIF", "PRINT", "PRIVATE", "RD", "SET", "SKIPIF", "TA", "TC",
+                     "XE"), HIDDEN),
 }
 CHECK_BOX = {True: "[check box: checked]", False: "[check box: not checked]"}
 PLAIN: dict[str, Any] = {"b": None, "sz": None, "caps": None, "u": False}
@@ -198,12 +203,27 @@ def _int(el: ET.Element | None, default: int | None = None) -> int | None:
 
 
 def kind_of(tag: str) -> str:
-    """An element kind for a report: prefix:local for a known namespace, else 'other'."""
+    """An element kind for a report: prefix:name for an element this reader names (a closed list),
+    prefix:other for any other element of a known namespace, else 'other'. No name a document chose
+    reaches a report."""
     ns, _, local = tag.rpartition("}")
     prefix = _PREFIXES.get(ns + "}") if ns else None
-    if prefix is None or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,39}", local):
+    if prefix is None:
         return "other"
-    return f"{prefix}:{local}"
+    return f"{prefix}:{local}" if tag in _NAMED else f"{prefix}:other"
+
+
+# Part names a message may carry: the ones Word itself writes (a closed pattern). Any other name is
+# chosen by whoever built the package and is never printed.
+_STANDARD_PART = re.compile(
+    r"\[Content_Types\]\.xml|_rels/\.rels|word/_rels/[a-z]{1,20}\d{0,4}\.xml\.rels|word/(?:header|footer)\d{1,4}\.xml"
+    r"|word/(?:document|styles|stylesWithEffects|numbering|footnotes|endnotes|comments|commentsExtended|settings"
+    r"|fontTable|webSettings|people)\.xml|word/theme/theme\d{1,4}\.xml|docProps/(?:core|app|custom)\.xml")
+
+
+def part_label(name: str) -> str:
+    """A part for a message: 'part <name>' for a name Word writes, else a closed phrase."""
+    return f"part {name}" if _STANDARD_PART.fullmatch(name) else "a part with a name of the package's own"
 
 
 def _units(el: ET.Element) -> Iterator[tuple[ET.Element, str]]:
@@ -234,6 +254,18 @@ _VALUE_UNITS: dict[str, Callable[[ET.Element], list[ET.Element]]] = {
     W + "date": lambda x: [x] if _given(x, W + "fullDate") else [],
     W14 + "checkbox": lambda x: [x],
 }
+# Every element this reader handles or skips by name: the names a report may carry (kind_of).
+_NAMED = frozenset({W + t for t in (
+    "p", "r", "t", "tbl", "tr", "tc", "sdt", "sdtContent", "ins", "del", "moveTo", "moveFrom", "fldSimple", "fldChar",
+    "instrText", "delInstrText", "delText", "hyperlink", "smartTag", "customXml", "dir", "bdo", "tab", "ptab", "br",
+    "cr", "noBreakHyphen", "sym", "drawing", "pict", "object", "footnoteReference", "endnoteReference",
+    "commentReference", "altChunk", "txbxContent", "body", "hdr", "ftr", "footnote", "endnote", "comment", "ffData",
+    "listEntry", "default", "result", "checked", "listItem")}
+    | {MC + "AlternateContent", MC + "Choice", MC + "Fallback", M + "oMath", M + "oMathPara", V + "textpath",
+       V + "shape", W14 + "checkbox"}
+    | _IGNORED_BLOCK | _IGNORED_RUN | NOT_TEXT | set(PICTURES) | set(_VALUE_UNITS))
+# Line ends Word can hold inside a paragraph's text besides a line break: each is read as one.
+_LINE_END_RE = re.compile("[\r" + chr(0x85) + chr(0x2028) + chr(0x2029) + "]")
 
 
 class Census:
@@ -375,6 +407,7 @@ class Reader:
         self.read: Counter[str] = Counter()
         self.unknown: Counter[str] = Counter()
         self.images: Counter[str] = Counter()
+        self.blanks: Counter[str] = Counter()  # blanks the lines do not carry as written, by closed reason
         self.links = self._relationships("word/document.xml")
         self.styles, self.default_size, self.default_vanish = self._styles()
         self.numbering = Numbering(self._part(self._linked("numbering", "word/numbering.xml")), self.styles)
@@ -398,14 +431,14 @@ class Reader:
             self.trees[name] = None
             return None
         if info.file_size > MAX_PART_BYTES:
-            raise Refused(f"{self.name}: part {name} is over the size cap ({MAX_PART_BYTES} bytes)")
+            raise Refused(f"{self.name}: {part_label(name)} is over the size cap ({MAX_PART_BYTES} bytes)")
         self.budget["bytes"] += info.file_size
         if self.budget["bytes"] > MAX_XML_BYTES:
             raise Refused(f"{self.name}: the XML parts are over the size cap ({MAX_XML_BYTES} bytes)")
         try:
-            root = _parse(self.zip.read(name), f"{self.name}: part {name}", self.budget)
+            root = _parse(self.zip.read(name), f"{self.name}: {part_label(name)}", self.budget)
         except _Bound as exc:
-            raise Refused(f"{self.name}: part {name} is nested deeper than {MAX_DEPTH} elements or the "
+            raise Refused(f"{self.name}: {part_label(name)} is nested deeper than {MAX_DEPTH} elements or the "
                           f"package holds more than {MAX_ELEMENTS} elements") from exc
         self.trees[name] = root
         return root
@@ -674,7 +707,9 @@ class Reader:
                 return "hidden_field_result"
             if f.cls == UNKNOWN:
                 return "unknown_field_text"
-            if f.cls == INSTRUCTION or (f.cls == FORM and field_kind(f.instr) != "FORMTEXT"):
+            if f.cls == FORM and field_kind(f.instr) == "FORMTEXT":
+                f.result_seen = f.result_seen or shows  # an empty result shows the default instead
+            elif f.cls == INSTRUCTION or f.cls == FORM:
                 f.result_seen = f.result_seen or shows
                 reason = reason or "field_shown_not_carried"
         return reason
@@ -776,8 +811,9 @@ class Reader:
 
     def _form(self, field: _Field, acc: _Acc, fmt: dict[str, Any]) -> None:
         """A legacy form field's shown value (ECMA-376 17.16.17): a text field shows its result
-        (carried as read); a drop-down list the entry its result (else default) index names; a
-        check box its state, carried as a closed marker. Values not shown are counted."""
+        (carried as read), and its default when the result is empty (17.16.10); a drop-down list the
+        entry its result (else default) index names; a check box its state, carried as a closed
+        marker. Values not shown are counted."""
         ff, kind = field.ffdata, field_kind(field.instr)
         if ff is None:
             return
@@ -795,6 +831,11 @@ class Reader:
                 for e in entries:
                     self.census.set(e, "value", "field_shown_not_carried")
                     fated.add(id(e))
+        elif kind == "FORMTEXT" and not field.result_seen and (text_input := ff.find(W + "textInput")) is not None:
+            default = text_input.find(W + "default")
+            if default is not None and _given(default, W + "val"):
+                acc.runs.append((default.get(W + "val") or "", fmt, default))
+                fated.add(id(default))
         elif kind == "FORMCHECKBOX" and (box := ff.find(W + "checkBox")) is not None:
             checked = box.find(W + "checked")
             state = on(checked) if checked is not None else on(box.find(W + "default"))
@@ -881,11 +922,20 @@ class Reader:
             return ppr.find(W + tag) if ppr is not None else None
 
         sid = acc.pstyle
-        text = "".join(t for t, _, _ in acc.runs)
-        # header and footer lines keep their tabs: a tab separates the fields of a running head
-        blanks = r"[ \xa0]+" if ctx.get("where") in ("header", "footer") else r"[ \t\xa0]+"
-        text = re.sub(blanks, " ", text).strip()
-        text = re.sub(r" ?\n ?", "\n", text)
+        # every line end Word can hold inside a paragraph is one line break
+        text = _LINE_END_RE.sub("\n", "".join(t for t, _, _ in acc.runs))
+        if ctx.get("where") in ("header", "footer"):
+            # a running head keeps its tabs (a tab separates its fields); its blanks are collapsed, as the
+            # header block writes it
+            text = re.sub(r" ?\n ?", "\n", re.sub(r"[ \xa0]+", " ", text).strip())
+        else:
+            # blanks inside a line are kept as written (a JCL card keeps its columns); blanks at either
+            # end and next to a line break are dropped, and each line break is written as one blank:
+            # both counted, never silent
+            raw, text = text, re.sub(r"[ \t\xa0]*\n[ \t\xa0]*", "\n", text.strip())
+            if text != raw:
+                self.blanks["edge_blanks_dropped"] += 1
+            self.blanks["line_ends_as_blank"] += text.count("\n")
         lit = [(t, f) for t, f, _ in acc.runs if t.strip()]
         sbold, ssize, scaps = (self.style_get(sid, k) for k in ("bold", "sz", "caps"))
 
@@ -940,6 +990,42 @@ class Reader:
         out = [line] if line else []
         out += self._note_lines(acc.notes, line, ctx)
         return out + self._boxes(boxes, ctx)
+
+    def _lists_in_several_stories(self, body: ET.Element) -> set[str]:
+        """The abstract numbering definitions whose paragraphs stand in more than one story: the
+        main text, each header and footer part, the footnotes, the endnotes, the comments, and each
+        text box. ECMA-376 17.9 does not say how one count runs across stories, so a label there is
+        not proved (a conservative reading, awaiting a check in Word)."""
+        found: dict[str, set[str]] = {}
+
+        def walk(el: ET.Element, story: str) -> None:
+            for ch in el:
+                if ch.tag == MC + "AlternateContent":  # the copy the reader reads, as alternate() picks it
+                    choice = ch.find(MC + "Choice")
+                    walk(choice if choice is not None else ch, story)
+                    continue
+                if ch.tag == W + "txbxContent":
+                    walk(ch, f"text box {id(ch)}")
+                    continue
+                if ch.tag == W + "p":
+                    ppr = ch.find(W + "pPr")
+                    own = _numpr(ppr.find(W + "numPr")) if ppr is not None else None
+                    style = ppr.find(W + "pStyle") if ppr is not None else None
+                    styled = self._style_numpr(style.get(W + "val") if style is not None else None)
+                    nid = own[0] if own and own[0] is not None else (styled[0] if styled else None)
+                    resolved = self.numbering.resolve(nid) if nid not in (None, "0") else None
+                    if resolved is not None:
+                        found.setdefault(resolved[0], set()).add(story)
+                walk(ch, story)
+
+        walk(body, "main text")
+        for kind, target in self.links:
+            if kind in ("header", "footer") and (root := self._part(target)) is not None:
+                walk(root, f"{kind} {target}")
+        for kind in ("footnotes", "endnotes", "comments"):
+            if (root := self._part(self._linked(kind, f"word/{kind}.xml"))) is not None:
+                walk(root, kind)
+        return {aid for aid, stories in found.items() if len(stories) > 1}
 
     def _style_numpr(self, sid: str | None) -> tuple[str | None, int | None] | None:
         """The numbering a paragraph style gives, through its basedOn chain."""
@@ -1116,6 +1202,7 @@ class Reader:
                       self._linked("endnotes", "word/endnotes.xml"),
                       *(t for k, t in self.links if k in ("header", "footer"))):
             self._find_orphans(self._part(part))
+        self.numbering.shared = self._lists_in_several_stories(body)
         lines = self._properties() + self._margins(chrome_patterns)
         lines += self.container(body, {"where": "body"})
         self._close_fields()
@@ -1138,6 +1225,7 @@ class Reader:
             for pic in line["_pics"]:
                 self.census.set(pic, "picture", CARRIED)
         census = self.census.result(self._census_parts())
+        census["changed_blanks"] = {k: v for k, v in sorted(self.blanks.items()) if v}
         for n, line in enumerate(lines, 1):
             line["n"] = n
             for rec in line.get("_recs", ()):
@@ -1256,6 +1344,8 @@ class Reader:
             for tag in CORE_PROPERTIES:
                 el = core.find(tag)
                 value = " ".join((el.text or "").split()) if el is not None else ""
+                if el is not None and value != (el.text or "").strip():
+                    self.blanks["property_blanks_collapsed"] += 1
                 if value:
                     out.append(_marginal("property", value, tag.rsplit("}", 1)[-1]))
             self.dropped["author_properties"] += sum(
@@ -1263,6 +1353,8 @@ class Reader:
         custom = self._part("docProps/custom.xml")
         for prop in custom.findall(CUSTOM + "property") if custom is not None else ():
             value = " ".join("".join(prop.itertext()).split())
+            if value != "".join(prop.itertext()).strip():
+                self.blanks["property_blanks_collapsed"] += 1
             if value:
                 out.append(_marginal("property", value, " ".join((prop.get("name") or "").split())))
         self.read["properties"] += len(out)
@@ -1290,7 +1382,7 @@ class Reader:
                 units = [block["_pieces"]] if block["kind"] == "p" else [c for row in block["_cells"] for c in row]
                 for pieces in units:
                     fates: dict[int, list[str]] = {}
-                    for segment, elements in _segments(pieces):
+                    for segment, elements in _segments(pieces, self.blanks):
                         if any(p.fullmatch(segment) for p in patterns):
                             self.dropped["header_footer_pattern"] += 1
                             fate = "header_footer_pattern"
@@ -1314,14 +1406,17 @@ class Reader:
         return out
 
 
-def _segments(pieces: list[tuple[str, ET.Element | None]]) -> list[tuple[str, list[ET.Element]]]:
-    """A running head's fields: split at tabs and line breaks, blanks collapsed; with the text
-    elements each field holds."""
+def _segments(pieces: list[tuple[str, ET.Element | None]],
+              blanks: Counter[str]) -> list[tuple[str, list[ET.Element]]]:
+    """A running head's fields: split at tabs and line breaks, blanks collapsed (each field whose
+    inner blanks changed counted); with the text elements each field holds."""
     out: list[tuple[str, list[ET.Element]]] = []
     text, els = "", list[ET.Element]()
 
     def flush() -> None:
         segment = " ".join(text.split())
+        if segment != text.strip():
+            blanks["running_head_blanks_collapsed"] += 1
         if segment:
             out.append((segment, list({id(e): e for e in els}.values())))
 

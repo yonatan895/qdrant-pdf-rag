@@ -167,7 +167,7 @@
    "text": "Override start sweep step 20 at level 8: count the spare drives",
    "format": "decimal",
    "word_label": "08.bb.10",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 21 at level 6: trace the patch cord",
@@ -179,7 +179,7 @@
    "text": "Override start sweep step 22 at level 7: note the humidity value",
    "format": "lowerLetter",
    "word_label": "(z)",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 23 at level 5: reseat the power cord",
@@ -191,7 +191,7 @@
    "text": "Override start sweep step 24 at level 6: photograph the busbar",
    "format": "decimalZero",
    "word_label": "4.07",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 25 at level 4: check the rack doors",
@@ -203,7 +203,7 @@
    "text": "Override start sweep step 26 at level 5: read the inlet sensor",
    "format": "upperRoman",
    "word_label": "IX)",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 27 at level 3: log the fan speed",
@@ -215,7 +215,7 @@
    "text": "Override start sweep step 28 at level 4: test the smoke detector",
    "format": "decimal",
    "word_label": "v-6",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 29 at level 2: inspect the floor tiles",
@@ -227,7 +227,7 @@
    "text": "Override start sweep step 30 at level 3: clean the air filter",
    "format": "upperLetter",
    "word_label": "B.",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 31 at level 1: verify the cable labels",
@@ -239,7 +239,7 @@
    "text": "Override start sweep step 32 at level 2: count the spare drives",
    "format": "lowerRoman",
    "word_label": "4.g.iv",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Override start sweep step 33 at level 0: trace the patch cord",
@@ -251,10 +251,12 @@
    "text": "Override start sweep step 34 at level 1: note the humidity value",
    "format": "lowerLetter",
    "word_label": "e)",
-   "expect": "label"
+   "expect": "flag"
   }
  ],
- "flags": [],
+ "flags": [
+  "unrendered_number_format"
+ ],
  "needs_person": false,
  "census": {
   "word/document.xml": 35

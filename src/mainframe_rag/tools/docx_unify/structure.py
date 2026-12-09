@@ -201,6 +201,8 @@ def propose(doc: dict[str, Any], settings: dict[str, Any]) -> dict[int, Role]:
         if line["kind"] == "tbl" and line["n"] not in roles:
             roles[line["n"]] = _table_role(line, s)
 
+    # ingest reads a heading line with no letter or digit as text with its marks: never a heading
+    cand = {n: c for n, c in cand.items() if any(ch.isalnum() for ch in by_n[n]["text"])}
     title_line = _title(lines, cand, s)
     if title_line is not None:
         roles[title_line[0]] = ("TITLE", title_line[1], title_line[2])

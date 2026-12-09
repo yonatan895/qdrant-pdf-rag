@@ -877,7 +877,8 @@ def test_simple_fields_follow_the_same_table(tmp_path: Path) -> None:
             + p(r("zqe ") + simple(" PAGE ", "zqpage") + simple(" XE zqindex ", "zqhidden") + simple(" ZQUNLISTED ", "zqodd"))
             + p(r("zqf ") + simple(" FORMTEXT ", "zqtyped")))
     doc = extracted(tmp_path, body)
-    assert texts(doc["lines"]) == ["zqa zqbutton zqb", "zqc zqd", "zqe zqpage", "zqf zqtyped"]
+    # blanks inside a line are kept as written: the two around the field not carried stay
+    assert texts(doc["lines"]) == ["zqa zqbutton zqb", "zqc  zqd", "zqe zqpage", "zqf zqtyped"]
     census = doc["counts"]["census"]
     assert census["balanced"] and census["value"]["total"] == 6 and census["value"]["carried"] == 1
     assert set(census["flagged"]) == {"field_shown_not_carried", "unknown_field_text"}
@@ -1406,7 +1407,7 @@ def test_every_line_kind_reads_back_as_the_authors_text(kind: str, script: str, 
     markdown = unified.render(doc, role_map, "SITE-TEST-01", {})
     assert unified.word_check(markdown, "SITE-TEST-01.md", doc, role_map)["result"] == "pass"
     block, got = _split_reads(markdown)
-    got = block if where == "block" else got
+    got = [x for x in block if x[0].startswith("Header: ")] if where == "block" else got
     wrong = [(k, g, w) for k, (g, w) in enumerate(zip(got, want, strict=False)) if g != w]
     assert not wrong and len(got) == len(want), (kind, script, wrong[:3], len(got), len(want))
 
@@ -1449,16 +1450,28 @@ def test_blanks_inside_a_line_are_kept_and_every_changed_blank_is_counted(tmp_pa
     (a JCL card keeps its columns); blanks at a line's ends and next to a line end are dropped, and
     each line end inside a paragraph is one blank: the census counts both."""
     jcl = "//STEP1    EXEC PGM=IEFBR14,REGION=0M"
-    body = (p(r(jcl)) + p(r("Tk\xa0\xa0two\tcols   x")) + p(r("  Tk edge\t")) + p(r("Tk a" + _LS + "Tk b"))
+    body = (p(r("Tk blanks"), '<w:pStyle w:val="Title"/>') + p(r(jcl)) + p(r("Tk\xa0\xa0two\tcols   x")) + p(r("  Tk edge\t")) + p(r("Tk a" + _LS + "Tk b"))
             + p(r("Tk c") + "<w:r><w:br/></w:r>" + r("  Tk d")))
     run = _render(tmp_path, body)
     assert run["codes"] == [0, 0, 0, 0]
-    assert texts(run["doc"]["lines"]) == [jcl, "Tk\xa0\xa0two\tcols   x", "Tk edge", "Tk a\nTk b", "Tk c\nTk d"]
+    assert texts(run["doc"]["lines"]) == ["Tk blanks", jcl, "Tk\xa0\xa0two\tcols   x", "Tk edge", "Tk a\nTk b", "Tk c\nTk d"]
     md = run["markdown"].split("\n")
-    assert jcl in md and "Tk\xa0\xa0two\tcols   x" in md and "Tk a Tk b" in md and "Tk c Tk d" in md
+    assert any(x.endswith(jcl) for x in md) and "Tk\xa0\xa0two\tcols   x" in md and "Tk a Tk b" in md and "Tk c Tk d" in md
     blanks = run["doc"]["counts"]["census"]["changed_blanks"]
     assert blanks == {"edge_blanks_dropped": 2, "line_ends_as_blank": 2}
     assert run["report"]["changed_blanks"] == blanks
+
+
+def test_running_heads_and_properties_are_written_collapsed_and_counted(tmp_path: Path) -> None:
+    custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+              'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
+              'fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Tk prop"><vt:lpwstr>Tk  a\xa0b</vt:lpwstr>'
+              "</property></Properties>")
+    doc = extracted(tmp_path, p(r("Tk body")), header=XML + f"<w:hdr {NS}>" + p(r("Tk  head\tTk side")) + "</w:hdr>",
+                    extra={"docProps/custom.xml": custom})
+    assert [x["text"] for x in doc["lines"] if x["where"] in ("header", "property")] == ["Tk a b", "Tk head", "Tk side"]
+    assert doc["counts"]["census"]["changed_blanks"] == {"property_blanks_collapsed": 1,
+                                                       "running_head_blanks_collapsed": 1}
 
 
 def test_a_title_is_written_with_its_blanks_collapsed_and_counted(tmp_path: Path) -> None:
@@ -1606,9 +1619,10 @@ def test_reports_receipts_and_messages_name_closed_codes_only(tmp_path: Path, ca
 
 def test_every_rule_propose_writes_has_its_own_closed_code(tmp_path: Path) -> None:
     from mainframe_rag.tools.docx_unify import structure
+    from tests.helpers_docx_gen import FAMILIES
 
-    for fam, k0 in (("F1styled", 0), ("F3caps", 40), ("F5typed", 80), ("F7hebrew", 140)):
-        stem = build(fam, 2, k0, tmp_path)
+    for i, fam in enumerate(FAMILIES):
+        stem = build(fam, 2, 20 * i, tmp_path)
         doc = ex.extract(tmp_path / f"{stem}.docx", allow_secret_like=True)
         for role, rule, _ in structure.propose(doc, structure.load_settings(None)).values():
             assert unified.rule_code(rule) != "other", (role, rule)
@@ -1660,3 +1674,21 @@ def test_the_header_block_is_the_documented_form(tmp_path: Path, capsys) -> None
     err = _refused(capsys, ["render", str(tmp_path / "s.lines.json"), "--roles", str(tmp_path / "s.roles.txt"),
                             "--doc-id", "SITE-TEST-02", "--out-dir", str(tmp_path)])
     assert "source file name" in err
+    for name, refused in (("Tk prop", False), ("Tk: prop", True), ("Tk prop:", True)):
+        custom = (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+                  'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property '
+                  f'fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="{name}"><vt:lpwstr>Tk value</vt:lpwstr>'
+                  "</property></Properties>")
+        prop = package(tmp_path / "prop.docx", p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("Tk body")),
+                       extra={"docProps/custom.xml": custom})
+        assert cli(["extract", str(prop), "--out", str(tmp_path / "p.lines.json"), "--replace"]) == 0
+        assert cli(["propose", str(tmp_path / "p.lines.json"), "--out", str(tmp_path / "p.roles.txt"), "--replace"]) == 0
+        argv = ["render", str(tmp_path / "p.lines.json"), "--roles", str(tmp_path / "p.roles.txt"), "--doc-id",
+                "SITE-TEST-03", "--out-dir", str(tmp_path), "--replace"]
+        if refused:  # a name the block cannot write as a field label
+            err = _refused(capsys, argv)
+            assert "document property's name" in err and "Tk" not in err
+        else:
+            assert cli(argv) == 0
+            md = (tmp_path / "SITE-TEST-03.md").read_text(encoding="utf-8").split("\n")
+            assert md[6] == "Property Tk prop: Tk value"

@@ -103,13 +103,13 @@
    "text": "Shared count step 12 at level 2: photograph the busbar",
    "format": "decimal",
    "word_label": "1.b.5",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Shared count step 13 at level 2: check the rack doors",
    "format": "decimal",
    "word_label": "1.b.6",
-   "expect": "label"
+   "expect": "flag"
   },
   {
    "text": "Shared count step 14 at level 1: read the inlet sensor",
@@ -145,10 +145,12 @@
    "text": "Shared count step 19 at level 2: verify the cable labels",
    "format": "decimal",
    "word_label": "2.a.5",
-   "expect": "label"
+   "expect": "flag"
   }
  ],
- "flags": [],
+ "flags": [
+  "unrendered_number_format"
+ ],
  "needs_person": false,
  "census": {
   "word/document.xml": 20

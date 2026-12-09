@@ -50,6 +50,103 @@ _NOTE_MARK = re.compile(r"\[\^\d+\]:?")
 _ALT_MARK = re.compile(r"\[image, alternative text: (.*?)\]")
 _ESCAPE_START = ("#", "```", "~~~", ">", "|")
 
+# ---- what the ingest text reader does before it reads any structure (docs/ingest.md, section 2,
+# "Text documents"), restated here because the tool never imports ingest; a test pins both lists to
+# the documented ones. Each escape below is decided on the text as the reader will see it.
+# Removed: these code points, and a terminal escape sequence as a whole (ESC, '[', parameter bytes,
+# intermediate bytes, one final byte). A ligature U+FB00-FB06 is spelled out, which never makes or
+# unmakes a mark, so the escapes need not see it.
+READER_REMOVED = ((0x0000, 0x0008), (0x000B, 0x000C), (0x000E, 0x001F), (0x007F, 0x007F), (0x200B, 0x200D),
+                  (0x202A, 0x202E), (0x2066, 0x2069), (0xFEFF, 0xFEFF))
+_READER_REMOVED_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|["
+                                + "".join(f"{re.escape(chr(a))}-{re.escape(chr(b))}" for a, b in READER_REMOVED) + "]")
+# Line ends: the reader ends a line at each of these wherever it stands, so none is written inside a
+# line (a line break inside a paragraph, and any of these inside a run, is written as one blank).
+READER_LINE_ENDS = "\n\r" + chr(0x85) + chr(0x2028) + chr(0x2029)
+_LINE_ENDS_TO_BLANK = str.maketrans(dict.fromkeys(READER_LINE_ENDS, " "))
+
+# The rules propose writes (structure.py), and "person" and "model", the rules the roles file asks a
+# person or a model to write: the closed list a report names. A rule that carries a Word style name
+# is named by its kind alone; any other rule is reported as "other".
+RULE_CODES = frozenset((
+    "precondition label", "steps label", "emphasised line that opens like a prohibition", "outline level",
+    "typed number on an emphasised line with numbered lines under it", "all capitals", "whole line bold and short",
+    "same text as the title", "title property, repeated by the first heading", "title property", "title style",
+    "text box at the top", "page header", "first heading-like line", "property line", "header line", "footer line",
+    "footnote line", "endnote line", "warning label", "numbered list item",
+    "numbered list item (numbering from the style)", "numbered list item (number not printed)",
+    "numbered list item (numbering from the style) (number not printed)", "typed step number",
+    "typed decimal number under a numbered heading", "typed sub-step label", "typed letter directly under a heading",
+    "follows a precondition label", "plain text", "one-cell table", "header row names a step column",
+    "first column holds step numbers", "no borders or one row of two cells", "table with borders",
+    "the kept roles name another title", "person", "model"))
+_RULE_KINDS = ("style map", "heading_style", "based_on_style", "title_style")
+
+
+def rule_code(rule: str) -> str:
+    """The closed name a report gives a role's rule."""
+    if rule in RULE_CODES:
+        return rule
+    kind, sep, _ = rule.partition(": ")
+    if sep and kind in _RULE_KINDS:
+        return kind
+    if re.fullmatch(r"font size [0-9.]+ pt against body [0-9.]+ pt", rule):
+        return "font size"
+    return "other"
+
+
+def reader_view(text: str) -> str:
+    """The text as the ingest reader sees it when it reads structure: without what it removes."""
+    return _READER_REMOVED_RE.sub("", text)
+
+
+def _kept(text: str) -> list[int]:
+    """The positions of the characters the reader keeps, in order."""
+    if not _READER_REMOVED_RE.search(text):
+        return list(range(len(text)))
+    gone = {i for m in _READER_REMOVED_RE.finditer(text) for i in range(m.start(), m.end())}
+    return [i for i in range(len(text)) if i not in gone]
+
+
+def _start_mark(line: str) -> int | None:
+    """Where a line, as the reader sees it, starts (after at most three spaces) with a mark it reads
+    as structure, or with a backslash it removes (one before such a mark or before another
+    backslash): the position of that character in the line. None for every other line."""
+    keep = _kept(line)
+    seen = "".join(line[i] for i in keep)
+    rest = seen.lstrip(" ")
+    lead = len(seen) - len(rest)
+    if lead > 3 or not rest:
+        return None
+    if rest.startswith(_ESCAPE_START) or (rest[0] == "\\" and rest[1:].startswith((*_ESCAPE_START, "\\"))):
+        return keep[lead]
+    return None
+
+
+def _heading_end(text: str) -> int | None:
+    """Where a heading's words, as the reader sees them, end in a blank, then backslashes and a run of
+    number signs (which it would read as a closing run, or as its heading-end escape): the position of
+    the first backslash or number sign of that ending. None otherwise."""
+    keep = _kept(text)
+    seen = "".join(text[i] for i in keep).rstrip(" \t")
+    run = seen.rstrip("#")
+    words = run.rstrip("\\")
+    if run == seen or not words or words[-1] not in " \t":
+        return None
+    return keep[len(words)]
+
+
+def _heading_escaped(text: str) -> str:
+    """One backslash before a heading's final run (blank, backslashes, number signs), so the reader
+    keeps the run as words; _heading_unescaped is its exact inverse."""
+    at = _heading_end(text)
+    return text if at is None else text[:at] + "\\" + text[at:]
+
+
+def _heading_unescaped(text: str) -> str:
+    at = _heading_end(text)
+    return text if at is None else text[:at] + text[at + 1:]
+
 
 def check_doc_id(doc_id: str) -> None:
     """The doc id is an ASCII file stem of the shape ingest and citations take (letters and
@@ -87,9 +184,10 @@ def title_problem(title: str) -> str | None:
 
 
 def check_field(name: str, value: str) -> None:
-    if not value or "   " in value or any(not ch.isprintable() for ch in value) or len(value) > 200:
-        raise Refused(f"header field {name}: one line of printable text, no run of three spaces, "
-                      "at most 200 characters")
+    if (not value or "   " in value or value != value.strip() or any(not ch.isprintable() for ch in value)
+            or len(value) > 200):
+        raise Refused(f"header field {name}: one line of printable text, no blank at either end, no run of "
+                      "three spaces, at most 200 characters")
     if name == "kind" and value not in (*KINDS, NOT_STATED):
         raise Refused(f"header field kind: one of {', '.join(KINDS)}")
     if name == "status" and value not in (*STATUSES, NOT_STATED):
@@ -139,7 +237,7 @@ def parse_roles(text: str, doc: dict[str, Any], name: str) -> dict[int, Role]:
     if missing := sorted(set(lines) - set(roles)):
         raise Refused(f"{name}: no role for lines {', '.join(map(str, missing[:20]))}"
                       + (" ..." if len(missing) > 20 else ""))
-    if len({_clean(lines[n]["text"]) for n, r in roles.items() if r[0] == "TITLE"}) > 1:
+    if len({_title_text(lines[n]) for n, r in roles.items() if r[0] == "TITLE"}) > 1:
         raise Refused(f"{name}: TITLE lines with different text; the document has one title")
     return roles
 
@@ -182,28 +280,39 @@ def keep_roles(old_text: str, doc: dict[str, Any], proposed: dict[int, Role]) ->
             out[line["n"]] = role
             kept += 1
     lines = {line["n"]: line for line in doc["lines"]}
-    kept_titles = {_clean(lines[n]["text"]) for n, r in out.items() if r[0] == "TITLE" and proposed.get(n) != r}
+    kept_titles = {_title_text(lines[n]) for n, r in out.items() if r[0] == "TITLE" and proposed.get(n) != r}
     for n, role in list(out.items()):  # a title a person chose wins over the rules' title
-        if kept_titles and role[0] == "TITLE" and role == proposed.get(n) and _clean(lines[n]["text"]) not in kept_titles:
+        if kept_titles and role[0] == "TITLE" and role == proposed.get(n) and _title_text(lines[n]) not in kept_titles:
             out[n] = ("TEXT", "the kept roles name another title", True)
     return out, kept, gone
 
 
 # ---- render
 def _clean(text: str) -> str:
-    return text.replace("\n", " ")
+    """One line: every character the reader ends a line at is a blank."""
+    return text.translate(_LINE_ENDS_TO_BLANK)
+
+
+def _title_text(line: dict[str, Any]) -> str:
+    """The title as the title line writes it: its blanks collapsed, as the reader's title and a
+    citation show it."""
+    return " ".join(_clean(line["text"]).split())
 
 
 def _images(images: list[str | None]) -> str:
     return "".join(" " + (f"{IMAGE_ALT} {_clean(a)}]" if a else IMAGE_NO_TEXT) for a in images)
 
 
-def _escaped(text: str) -> str:
-    """One backslash before a line-leading Markdown mark, and before a backslash that leads one of
-    those marks or another backslash, so _unescape is its exact inverse."""
-    if text.startswith(_ESCAPE_START) or (text.startswith("\\") and text[1:].startswith((*_ESCAPE_START, "\\"))):
-        return "\\" + text
-    return text
+def _escaped(text: str, indent: str = "") -> str:
+    """One backslash where the line (indent, then text) starts, as the reader sees it, with a mark
+    it reads as structure or a backslash it removes: before that character, after at most three
+    spaces. The decision is made on the text without the characters the reader removes, so a removed
+    character before a mark never hides it. _unescape is the exact inverse."""
+    at = _start_mark(indent + text)
+    if at is None:
+        return text
+    at -= len(indent)
+    return text[:at] + "\\" + text[at:]
 
 
 def title_of(doc: dict[str, Any], roles: dict[int, Role], doc_id: str) -> tuple[str, str]:
@@ -213,7 +322,7 @@ def title_of(doc: dict[str, Any], roles: dict[int, Role], doc_id: str) -> tuple[
         return doc_id, "none"
     source = {"property": "core_property", "header": "header", "footer": "footer", "textbox": "textbox"}.get(
         line["where"], "title_style" if line["heading_level"] == 0 else "body_line")
-    return _clean(line["text"]), source
+    return _title_text(line), source
 
 
 def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dict[str, str]) -> str:
@@ -224,16 +333,25 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
                                                   "reviewed", "review_by", "migrated",
                                                   "english_title", "english_summary")}
     src = doc["source"]
-    out = [f"# {title}",
+    name = src["name"]
+    if not name or name != name.strip() or "   " in name or not name.isprintable():
+        raise Refused("the source file name cannot be written as the Source field of the header block (a blank "
+                      "at either end, a run of three spaces or a character that is not printable); rename the .docx")
+    out = [f"# {_heading_escaped(title)}",
            f"Document: {doc_id}   Kind: {f['kind']}   Area: {f['area']}",
            f"Audience: {f['audience']}   Owner: {f['owner']}   Status: {f['status']}",
-           (f"Reviewed: {f['reviewed']}   Review by: {f['review_by']}   Source: {_clean(src['name'])}, "
+           (f"Reviewed: {f['reviewed']}   Review by: {f['review_by']}   Source: {name}, "
             f"sha256 {src['sha256']}, migrated {f['migrated']}"),
            f"English title: {f['english_title']}",
            f"English summary: {f['english_summary']}"]
     lines = doc["lines"]
     for line in lines:
         if line["where"] in ("property", "header", "footer") and roles[line["n"]][0] != "TITLE":
+            if line["where"] == "property" and (not line["name"] or ": " in line["name"] or line["name"].endswith(":")
+                                                or not line["name"].isprintable()):
+                raise Refused(f"line {line['n']}: a document property's name is empty, holds a colon before a blank or "
+                              "ends in one, or holds a character that is not printable, so the header block cannot "
+                              "write it as a field; rename the property in Word")
             label = {"property": f"Property {line['name']}:", "header": "Header:",
                      "footer": "Footer:"}[line["where"]]
             out.append(f"{label} {_clean(line['text'])}")
@@ -255,19 +373,24 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
         body = " ".join(x for x in (lab, _clean(line["text"]), _images(line["images"]).strip()) if x)
         if line["where"] in ("footnote", "endnote"):
             first = line is next(x for x in lines if x.get("note") == line["note"])
-            out += [(f"[^{line['note']}]: " if first else "") + body, ""]
-        elif role == "SECTION":
-            out += [f"## {body}", ""]
-            in_section, section_level = True, _level(line)
-        elif role == "PROC":
-            # under the section before it, unless both are headings of the same level
-            level = _level(line)
-            nested = has_sections and in_section and (level is None or section_level is None or level > section_level)
-            out += [("### " if nested else "## ") + body, ""]
+            out += [f"[^{line['note']}]: {body}" if first else _escaped(body), ""]
+        elif role in ("SECTION", "PROC"):
+            if not any(ch.isalnum() for ch in reader_view(body)):
+                raise Refused(f"line {line['n']}: a {role} line has no letter or digit, so ingest would read it as "
+                              "text with its marks; give it another role")
+            if role == "SECTION":
+                head = "## "
+                in_section, section_level = True, _level(line)
+            else:  # under the section before it, unless both are headings of the same level
+                level = _level(line)
+                nested = has_sections and in_section and (
+                    level is None or section_level is None or level > section_level)
+                head = "### " if nested else "## "
+            out += [head + _heading_escaped(body), ""]
         elif role in ("PRE_LABEL", "STEP_LABEL"):
             out += [f"#### {body}", ""]
         elif role == "SUB":
-            out += ["   " + _escaped(body) + marks, ""]
+            out += ["   " + _escaped(body, "   ") + marks, ""]
         else:
             out += [_escaped(body) + marks, ""]
     return "\n".join(out).rstrip("\n") + "\n"
@@ -361,13 +484,20 @@ def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tu
 
 
 def _unescape(line: str) -> str:
-    """Undo render's Markdown escapes, exactly: on a table row every escaped pipe; on any other
-    line one leading backslash when a line-leading mark or another backslash follows it."""
-    stripped = line.lstrip(" ")
-    if stripped.startswith("| "):
+    """Undo render's Markdown escapes exactly, as the ingest reader reads them: on a table row every
+    escaped vertical bar; on a heading line of level 1 to 3 the backslash before its final run; on any
+    other line the one backslash _escaped put before its first character."""
+    at = _start_mark(line)
+    if at is None:
+        return line
+    if line[at] == "|":
         return line.replace("\\|", "|")
-    if stripped.startswith("\\") and stripped[1:].startswith((*_ESCAPE_START, "\\")):
-        line = line[: len(line) - len(stripped)] + stripped[1:]
+    if line[at] == "\\":
+        return line[:at] + line[at + 1:]
+    level = re.match(r"#{1,3} ", line[at:])
+    if level is not None:
+        start = at + level.end()
+        return line[:start] + _heading_unescaped(line[start:])
     return line
 
 
@@ -376,7 +506,7 @@ def document_words(markdown: str) -> tuple[str, list[tuple[str, int]], list[int]
     block lines out of form, sha256 named in the Source field)."""
     md = markdown.split("\n")
     problems: list[int] = []
-    title = md[0][2:] if md and md[0].startswith("# ") else ""
+    title = _heading_unescaped(md[0][2:]) if md and md[0].startswith("# ") else ""
     if not title:
         problems.append(1)
     words: list[tuple[str, int]] = []
@@ -487,7 +617,7 @@ def word_check(markdown: str, md_name: str, doc: dict[str, Any], roles: dict[int
     want = [(w, n) for w, n, _ in tagged]
     if title != title_of(doc, roles, doc_id)[0]:
         problems.append(1)
-    if not markdown.startswith(f"# {title}\nDocument: {doc_id}   "):
+    if not markdown.startswith(f"# {_heading_escaped(title)}\nDocument: {doc_id}   "):
         problems.append(2)
     if sha != doc["source"]["sha256"]:
         problems.append(4)
@@ -549,6 +679,10 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
     lines = doc["lines"]
     counts = doc["counts"]
     _, title_source = title_of(doc, roles, doc_id)
+    title_line = next((x for x in lines if roles[x["n"]][0] == "TITLE"), None)
+    changed_blanks = dict(counts["census"].get("changed_blanks", {}))
+    if title_line is not None and _title_text(title_line) != _clean(title_line["text"]):
+        changed_blanks["title_blanks_collapsed"] = 1
     heads = [roles[x["n"]] for x in lines if roles[x["n"]][0] in ("SECTION", "PROC")]
     inferred_heads = [x["n"] for x in lines if roles[x["n"]][0] in ("SECTION", "PROC") and not roles[x["n"]][2]]
     image_only = [x["n"] for x in lines if x["kind"] == "p" and x["images"] and not x["text"]]
@@ -578,7 +712,9 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
         "headings": {"explicit": len(heads) - len(inferred_heads), "inferred": len(inferred_heads),
                      "inferred_at_lines": inferred_heads},
         "roles": dict(sorted(Counter(r[0] for r in roles.values()).items())),
-        "rules": dict(sorted(Counter(f"{'explicit' if r[2] else 'inferred'}: {r[1]}" for r in roles.values()).items())),
+        "rules": dict(sorted(Counter(f"{'explicit' if r[2] else 'inferred'}: {rule_code(r[1])}"
+                                     for r in roles.values()).items())),
+        "changed_blanks": dict(sorted(changed_blanks.items())),
         "images": counts["images"], "image_only_lines": image_only,
         "tracked_changes": counts["tracked_changes"], "comments": counts["dropped"].get("comments", 0),
         "dropped": counts["dropped"], "read": counts["read"],

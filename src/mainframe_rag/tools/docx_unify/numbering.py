@@ -155,7 +155,15 @@ class Numbering:
     format, text and isLgl for its instance; Word ignores the start and restart rule written in it
     (MS-OI29500 2.1.292 b, 2.1.282 b), so a value there that differs from the abstract level's is
     not settled, and neither is a count that mixes an instance with a whole level override and
-    another instance: those items are flagged."""
+    another instance: those items are flagged.
+
+    Two readings are conservative, awaiting a check in Word. A start override is the level's start
+    when the instance first starts it; on a later restart the editions disagree (the first edition's
+    2.9.28 restarts at the override, the fifth edition's 17.9.26 with 17.9.10 and 17.9.25 at the
+    level's start), so when the two differ the restarted items, and the items that print that level's
+    number after them, are flagged until the level starts again without the dispute. And 17.9 does
+    not say how a count runs across stories, so every item of a definition used in more than one
+    story (shared, set by the reader) is flagged."""
 
     def __init__(self, root: ET.Element | None, styles: dict[str, dict[str, Any]]) -> None:
         self.styles = styles
@@ -164,6 +172,9 @@ class Numbering:
         self.counters: dict[str, dict[int, int]] = {}
         self.owners: dict[str, dict[int, set[str]]] = {}  # instances that advanced a level since it (re)started
         self.applied: set[str] = set()
+        self.initial: dict[str, dict[int, str]] = {}  # the instance whose start override starts a level next
+        self.disputed: dict[str, set[int]] = {}  # levels last restarted under a start override
+        self.shared: set[str] = set()  # definitions used in more than one story
         self.unrendered: Counter[str] = Counter()
         self.empty_items = 0
         self.records: list[dict[str, Any]] = []
@@ -222,6 +233,7 @@ class Numbering:
                 if over["restart"] != rule:
                     unsettled = unsettled or "override_level_restart"
                 lvl["start"], lvl["restart"] = start, rule
+            lvl["base_start"] = lvl["start"]
             if k in num["starts"]:
                 lvl["start"] = num["starts"][k]
                 unsettled = None if unsettled == "override_level_start" else unsettled
@@ -252,9 +264,12 @@ class Numbering:
             return self._unrendered("undefined_level", ilvl, None, empty)
         state = self.counters.setdefault(aid, {})
         owners = self.owners.setdefault(aid, {})
+        initial = self.initial.setdefault(aid, {})
+        disputed = self.disputed.setdefault(aid, set())
         if nid not in self.applied:  # a start override restarts its level, and deeper ones, here
             self.applied.add(nid)
             for k in self.nums[nid]["starts"]:
+                initial[k] = nid
                 for d in [d for d in state if d >= k]:
                     del state[d]
                     owners.pop(d, None)
@@ -263,6 +278,11 @@ class Numbering:
         else:
             state[ilvl] = (lvl["start"] if lvl["start"] is not None else 0)
             owners[ilvl] = set()
+            first = initial.pop(ilvl, None) == nid
+            if not first and ilvl in self.nums[nid]["starts"] and lvl["start"] != lvl["base_start"]:
+                disputed.add(ilvl)
+            else:
+                disputed.discard(ilvl)
         owners[ilvl].add(nid)
         for deeper in [d for d in state if d > ilvl]:
             # the restart rule is the abstract level's: Word ignores one in a level override
@@ -271,9 +291,11 @@ class Numbering:
                 owners.pop(deeper, None)
         if lvl["fmt"] == "bullet":
             return Item("", "bullet", None, ilvl)
+        if aid in self.shared and lvl["fmt"] != "none":
+            return self._unrendered("list_in_several_stories", ilvl, lvl["fmt"], empty)
         if lvl["start"] is None:
             return self._unrendered("no_start_value", ilvl, lvl["fmt"], empty)
-        label, values, formats, reason = self._label(levels, ilvl, state, owners)
+        label, values, formats, reason = self._label(levels, ilvl, state, owners, disputed)
         if reason is not None:
             return self._unrendered(reason, ilvl, lvl["fmt"], empty)
         assert label is not None
@@ -288,7 +310,7 @@ class Numbering:
         return Item(label, lvl["fmt"], None, ilvl, record)
 
     def _label(self, levels: dict[int, dict[str, Any]], ilvl: int, state: dict[int, int],
-               owners: dict[int, set[str]]) -> tuple[str | None, list[int], list[str], str | None]:
+               owners: dict[int, set[str]], disputed: set[int]) -> tuple[str | None, list[int], list[str], str | None]:
         lvl = levels[ilvl]
         text = lvl["text"]
         if text is None:
@@ -312,6 +334,8 @@ class Numbering:
                 return None, [], [], "level_not_started"
             if other["unsettled"]:
                 return None, [], [], other["unsettled"]
+            if k in disputed:
+                return None, [], [], "restart_under_start_override"
             if any(restarts(other["restart"], k, used) is None for used in range(k)):
                 return None, [], [], "level_restart_rule"
             mixed = owners.get(k, set())

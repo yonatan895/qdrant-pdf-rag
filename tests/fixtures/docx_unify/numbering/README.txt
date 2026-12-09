@@ -305,10 +305,11 @@ Cases
       item k+1 (restart after a higher level).
   - Level 0 cannot restart after a higher level, and level 8 cannot continue
     after a deeper level, so those two steps are absent.
-- n16-every-level-startoverride (34, none flagged).
+- n16-every-level-startoverride (34, 8 flagged).
   - The n15 levels, all with start 1. One w:num has a startOverride on every
     level: 3, 5, 4, 2, 6, 9, 7, 26, 10.
-  - Every start and every restart begins at the override value.
+  - The first start of every level begins at the override value; the eight
+    restarts on the way up are flagged (see the change below).
   - Level 7 crosses z to aa to bb.
 - n17-every-level-full-override (34, none flagged).
   - The abstract levels are decimal "%n.", with starts 1,2,1,3,1,1,2,1,1.
@@ -325,8 +326,9 @@ Cases
   - A fifth list goes 0,3,3,1,3,2,3,0,3. Its level-3 text is "%2.%4".
     - The three level-3 items while level 1 is not started are flagged.
     - Levels 1 and 2 restart level 3.
-- n19-shared-abstract-startoverride-level2 (19, none flagged). numId 11 is
+- n19-shared-abstract-startoverride-level2 (19, 3 flagged). numId 11 is
   plain; numId 12 has startOverride 5 on level 2; level 3 has lvlRestart 0.
+  numId 12's restarts of level 2 after its first start are flagged.
 - n20-override-start-restart-and-mixing (16 labels, 7 flagged):
   - numId 23: override w:start 4 differs from the abstract's start;
   - numId 24: override lvlRestart 0 differs from the abstract's (none);
@@ -356,6 +358,22 @@ Change to a committed expectation: n04-hebrew1-values
 - 17-19 and 115 stay flagged. n05 (hebrew2 1..24) already agrees with the
   corrected contract: 1-22 label, 23 and 24 flag.
 
+Change to committed expectations: n16 and n19 (a restart under a start override)
+--------------------------------------------------------------------------------
+- n16 items 19, 21, 23, 25, 27, 29, 31 and 33 and n19 items 11, 12 and 18
+  changed from "label" to "flag". Their word_label and all other fields are
+  unchanged: the word_label is the first edition's reading.
+- Reason: the maintainer approved flagging where the editions disagree.
+  - The first edition (2.9.28) restarts a level at the override value
+    whenever it restarts for a paragraph of that w:num.
+  - The fifth edition's 17.9.26 says only that the override resets the level;
+    with 17.9.10 and 17.9.25 a later restart begins at the level's own start.
+  - Both agree on the first start after the w:num's first use, so n16 items
+    0-17 and n19 items 7 and 9 keep their labels.
+- A restarted level stays disputed, with every item that prints its number,
+  until it starts again where the readings agree (n19 item 14, a numId 11
+  restart). A conservative reading, awaiting a check in Word.
+
 Points where the specification did not settle the expectation
 -------------------------------------------------------------
 Start values:
@@ -364,8 +382,9 @@ Start values:
   lvlRestart element".
 - 17.9.26 (5th edition) says only "This value is used to reset the numbering
   in a given level", with the shared-count example.
-- That a startOverride also applies at every later restart for paragraphs of
-  that w:num (n16, n19) is the contract's reading.
+- Whether a startOverride also applies at a later restart for paragraphs of
+  that w:num is open between the editions: those items are flagged (n16,
+  n19; see the change above).
 - First use of a w:num restarts the overridden level and every deeper level
   (n19 item 7, a level-3 paragraph: "i)" although level 3 never restarts).
   This is the contract, not a quoted rule.
