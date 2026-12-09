@@ -2753,10 +2753,10 @@ async def _answer_response(req, response, is_stream, owner):
 async def rate_answer(req: UiFeedbackRequest) -> JSONResponse:
     """UI-agnostic rating of one recorded answer (ADR-0005 amendment of
     ADR-0003): Open WebUI's repository rating Action posts here, with no
-    credential, like the docs Pipe's /v1/chat. Same body, validation, fixed
-    codes and store call as the console's /ui/feedback, but it does not need
-    the console (UI_ENABLED). No rater identity: a caller-asserted user proves
-    nothing on this port (ADR-0005 D5)."""
+    credential, like the docs Pipe's /v1/chat. The body, its validation, the
+    fixed codes and the store call are the rating contract's
+    (mainframe_rag.feedback.rating). No rater identity: a caller-asserted user
+    proves nothing on this port (ADR-0005 D5)."""
     return await rating_response(feedback, req)
 
 

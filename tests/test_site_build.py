@@ -84,6 +84,24 @@ def test_every_decision_record_has_a_status_and_a_decision():
         assert len(d.status) <= 222 and len(d.decision) <= 362, d.number
 
 
+def test_a_qualified_decision_label_is_read_and_a_proposed_record_does_not_read_as_decided(tmp_path):
+    """`- **Decision** (a qualifier, over two lines):` is the same bullet as `- **Decision:**`,
+    and the points of a record whose Status opens with "Proposed" are not called decided."""
+    repo = tmp_path / "repo"
+    (repo / "docs/adr").mkdir(parents=True)
+    for number, status, label in (
+            ("0001", "Proposed. Two points are decided.", "- **Decision** (each item as built and awaiting a\n  decision unless it says otherwise):"),
+            ("0002", "accepted", "- **Decision** (as built):"),
+            ("0003", "accepted", "- **Decision:**")):
+        (repo / f"docs/adr/{number}-record.md").write_text(
+            f"# ADR-{number}: A record\n\n- **Status:** {status}\n{label}\n"
+            "  1. **First point** *(as built)*. Its text.\n  2. **Second point.** More text.\n- **Consequences:** none.\n",
+            encoding="utf-8")
+    one, two, three = sb.read_decisions(repo)
+    assert one.decision == "Points: First point; Second point."
+    assert two.decision == three.decision == "Decided points: First point; Second point."
+
+
 def test_two_builds_of_one_commit_are_identical_and_differ_only_by_the_commit(tmp_path):
     repo = _repo_copy(tmp_path)
     first = _files(_build(repo, tmp_path / "one"))

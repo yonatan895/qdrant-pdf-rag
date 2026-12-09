@@ -411,13 +411,22 @@ def first_sentence(text: str, limit: int = 320) -> str:
 
 def _bullet(lines: list[str], name: str) -> list[str] | None:
     """The lines of a top-level `- **Name:**` bullet: its own text, then every
-    indented or blank line up to the next top-level line."""
+    indented or blank line up to the next top-level line. A record may qualify the
+    label after the bold, `- **Name** (a qualifier, over one or more lines):`; the
+    qualifier is not part of the text."""
     for i, line in enumerate(lines):
         m = re.match(rf"^- \*\*{name}(?: \([^)]*\))?:\*\*\s*(.*)$", line)
+        last = i
+        if not m and re.match(rf"^- \*\*{name}\*\* \(", line):
+            head = line
+            while "):" not in head and last + 1 < len(lines) and lines[last + 1].startswith(" "):
+                last += 1
+                head += " " + lines[last].strip()
+            m = re.match(rf"^- \*\*{name}\*\* \(.*?\):\s*(.*)$", head)
         if not m:
             continue
         block = [m.group(1)]
-        for nxt in lines[i + 1:]:
+        for nxt in lines[last + 1:]:
             if nxt.strip() and not nxt.startswith(" "):
                 break
             block.append(nxt)
@@ -437,7 +446,7 @@ def _section(lines: list[str], name: str) -> list[str] | None:
     return None
 
 
-def _summary(block: list[str] | None) -> str | None:
+def _summary(block: list[str] | None, points: str = "Decided points") -> str | None:
     """One sentence for a Status or Decision block: the first sentence of its
     first paragraph, or, when it opens a list of bold-titled points, the
     titles of the first points."""
@@ -462,7 +471,7 @@ def _summary(block: list[str] | None) -> str | None:
             if title:
                 titles.append(re.sub(r"\s+", " ", title.group(1)).strip().rstrip(".:"))
         shown = "; ".join(titles[:4]) + (f"; and {len(titles) - 4} more" if len(titles) > 4 else "")
-        return f"Decided points: {shown}."
+        return f"{points}: {shown}."
     para: list[str] = []
     for line in block:
         if not line.strip():
@@ -485,7 +494,10 @@ def read_decisions(repo: Path) -> list[Decision]:
         lines = path.read_text(encoding="utf-8").split("\n")
         m = re.match(r"^# ADR-(\d{4}):\s*(.+?)\s*$", lines[0])
         status = _summary(_bullet(lines, "Status"))
-        decision = _summary(_bullet(lines, "Decision")) or _summary(_section(lines, "Decision"))
+        # A record that is still proposed may hold decided and undecided points: no claim either way.
+        points = "Points" if (status or "").lstrip().lower().startswith("proposed") else "Decided points"
+        decision = (_summary(_bullet(lines, "Decision"), points)
+                    or _summary(_section(lines, "Decision"), points))
         if not m or not status or not decision:
             raise SiteError(f"{rel} has no title, Status or Decision")
         out.append(Decision(
