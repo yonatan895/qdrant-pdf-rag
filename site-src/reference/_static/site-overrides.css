@@ -1,0 +1,4 @@
+/* Small additions to Furo so the reference reads like the project site (site/css/site.css). */
+:focus-visible { outline: 3px solid var(--color-brand-primary); outline-offset: 2px; }
+.content { max-width: 50rem; }
+article h1 { letter-spacing: -0.02em; }

@@ -279,9 +279,11 @@ A per-package ratchet or delta check is deliberately not part of this baseline;
 it follows the maintainer's review of these numbers.
 
 <a id="reference-build"></a>
-### Reference build (`sh scripts/build_reference.sh <dir>`, `.github/workflows/pages.yml` job `reference-build`)
+### Reference build (`sh scripts/build_reference.sh <site-root>/reference`, `.github/workflows/pages.yml` job `reference-build`)
 
-Pull requests touching `src/`, `site-src/`, the script or the workflow run the warnings-as-errors Sphinx build (docs-only hash lock, about a minute; GitHub-only, not an acceptance producer). Modules are imported with third-party dependencies mocked, so module import must not read attributes of a mocked class (for example `Settings.model_fields`).
+The script builds the whole project site into `<site-root>`: the hand-written pages and assets of `site/`, the pages `scripts/site_build.py` generates from the repository's own files (decision index from `docs/adr/`, operator settings from `scripts/airgap/operator_keys.py`, HTTP API read as source from `src/mainframe_rag/agent/app.py` and checked against `tests/fixtures/openapi-chat-body.json`, release notes from `docs/release-notes.md`; never committed, listed in `.gitignore`), and the warnings-as-errors Sphinx reference. A missing source fails the build with a fixed message and writes no page. It ends with `site_build.py check`: every internal link, anchor and asset resolves, nothing is loaded from another origin, the site's own pages are well-formed, and each page's weight is printed. Locally, build into a scratch directory with a scratch virtual environment from the docs lock (`--require-hashes`); CI passes `site/reference` and publishes `site/`. `tests/test_site_build.py` holds the generators' rules (deterministic output, fixed failures, no environment value or issue reference on a page, the shared header and footer of the hand-written pages).
+
+Pull requests touching `src/`, `site-src/`, the script or the workflow run the build (docs-only hash lock, about a minute; GitHub-only, not an acceptance producer). Modules are imported with third-party dependencies mocked, so module import must not read attributes of a mocked class (for example `Settings.model_fields`).
 
 <a id="airgap-tier"></a>
 ### Air-gap deployment tier (`sh scripts/tools/run-task.sh airgap:dryrun`, `tests/test_airgap_*.py`, local Kind)

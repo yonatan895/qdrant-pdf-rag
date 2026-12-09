@@ -65,3 +65,8 @@ release_set.jsonl
 site-src/reference/api/
 site-src/reference/_build/
 site/reference/
+# Project site pages generated at build time (scripts/site_build.py)
+/site/decisions.html
+/site/settings.html
+/site/api.html
+/site/releases.html
