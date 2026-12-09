@@ -135,11 +135,6 @@ metrics:
     # Null follows metrics.enabled; true with metrics off is rejected. Booleans only.
     enabled: null
 
-# Console /ui (UI_ENABLED). Independent of route.enabled: turning the UI off
-# never removes OAuth/TLS/access controls.
-ui:
-  enabled: true
-
 # Optional console Route via the oauth-proxy sidecar (ADR-0004); reencrypt with
 # the namespace service CA. The cookie Secret rag-agent-oauth-cookie is
 # operator-created and checked by deploy.sh, never a chart value.

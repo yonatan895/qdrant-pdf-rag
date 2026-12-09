@@ -618,7 +618,7 @@ class _OneFenceChatLLM:
     ("spl", "index=zos_smf sourcetype=smf30 earliest=-24h latest=now | stats count by host"),
 ])
 def test_chat_json_content_keeps_the_script_as_a_tagged_fence(chat_client, monkeypatch, lang, code):
-    """Placed before the validated list: the console's re-append format."""
+    """Placed before the validated list as a tagged fence."""
     monkeypatch.setattr(app_mod, "llm", _OneFenceChatLLM(lang, code))
     data = chat_client.post(
         "/v1/chat/completions",
@@ -1129,18 +1129,10 @@ def test_research_turn_with_no_hits_reports_its_one_search(chat_client, monkeypa
     assert _research_count(resp, stream) == 1
 
 
-def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch):
+def test_research_mode_not_on_answer_or_search(chat_client, monkeypatch):
     """ADR-0013 D1, D5 pt 6."""
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
-
-    ui_resp = chat_client.post(
-        "/ui/chat/stream",
-        json={"messages": [{"role": "user", "content": "Hello"}], "research_mode": True},
-    )
-    assert ui_resp.status_code == 422
-    assert ui_resp.json()["code"] == "invalid_request"
 
     llm_calls = 0
     orig_llm = app_mod.llm

@@ -23,6 +23,7 @@ import pytest
 
 from tests.helpers_airgap import (
     REPO,
+    UI_ENABLED_RETIRED_LINE,
     connected_checkout,
     copy_gap_tools,
     make_bin_tree,
@@ -647,6 +648,19 @@ def test_a_checkout_that_is_not_the_signed_release_is_refused_before_any_read(si
     _refused(site.run(), "the inputs (before any check)",
              "executing checkout has tracked changes against the packed MANIFEST sha")
     assert site.calls() == [] and site.calls("skopeo.log") == []
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_the_retired_console_switch_in_the_env_file_is_refused_before_any_read(site: Site, value: str) -> None:
+    """ADR-0018 D4: any non-empty UI_ENABLED in airgap.env, false included, stops prove with
+    the fixed migration line before it reads the registry or the cluster."""
+    env_file = site.root.parent / "console-switch.env"
+    env_file.write_text(f"UI_ENABLED={value}\n", encoding="utf-8")
+    result = site.run(AIRGAP_ENV=str(env_file))
+    _refused(result, "the inputs (before any check)", UI_ENABLED_RETIRED_LINE)
+    assert re.findall(r"(?m)^  ([A-Z][A-Z0-9_]+) \(retired in ", result.stderr) == ["UI_ENABLED"]
+    assert not re.search(rf"(?<![A-Z_])UI_ENABLED={value}", result.stdout + result.stderr)
+    assert site.calls() == [] and site.calls("skopeo.log") == [] and site.calls("helm.log") == []
 
 
 def test_a_registry_tag_that_is_not_the_signed_image_stops_at_the_first_check(site: Site) -> None:

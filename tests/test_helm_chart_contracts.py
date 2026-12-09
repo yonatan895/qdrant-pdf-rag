@@ -65,7 +65,6 @@ def test_base_contract_with_independent_controls():
         "IMAGE_SHA": IMAGE_SHA,
         "OTEL_DEPLOYMENT_ENVIRONMENT": "",
         "METRICS_ENABLED": "false",
-        "UI_ENABLED": "true",
         "CHAT_CONDENSE_ENABLED": "false",
         "RERANK_ENABLED": "false",
         "RERANK_BASE_URL": "",
@@ -92,7 +91,7 @@ def test_base_contract_with_independent_controls():
     }
     assert new_env["DENSE_DIM"]["value"] == "768" and isinstance(new_env["DENSE_DIM"]["value"], str)
     assert new_env["METRICS_ENABLED"]["value"] == "false"
-    assert new_env["UI_ENABLED"]["value"] == "true"
+    assert "UI_ENABLED" not in new_env  # the console switch is retired (ADR-0018)
     assert new_env["RERANK_ENABLED"]["value"] == "false"
     assert new_env["RERANK_ENDPOINT_ORDER"]["value"] == "score_first"
     assert "OTEL_SERVICE_NAME" not in new_env
@@ -435,7 +434,6 @@ def test_schema_rejects_invalid_selected_configuration():
         ({"gateway": {"apiKeySecretName": "Bad_Name!"}}, "apiKeySecretName"),
         ({"models": {"rerank": {"endpointOrder": "nope"}}}, "endpointOrder"),
         ({"metrics": {"enabled": "false"}}, "metrics"),
-        ({"ui": {"enabled": "false"}}, "ui"),
         ({"models": {"reasoning": {"model": "foo", "baseUrl": ""}}}, "reasoning"),
         ({"route": {"enabled": True, "destinationCA": ""}}, "destinationCA"),
         ({"route": {"enabled": True, "timeoutSeconds": 0}}, "timeoutSeconds"),
@@ -793,26 +791,16 @@ def test_direct_chart_refuses_invalid_values(path, bad):
     assert path.rsplit(".", 1)[-1] in result.stderr
 
 
-@pytest.mark.parametrize("route_enabled", [False, True])
-def test_ui_off_by_route_matrix(route_enabled):
-    """UI selection is independent of the Route: an API-only install keeps
-    Route/OAuth/TLS wiring exactly as selected, and Route-off is not UI-off."""
-    extra = {"ui": {"enabled": False}}
-    if route_enabled:
-        extra["route"] = {"enabled": True, "timeoutSeconds": 300, "destinationCA": FAKE_CA}
-        extra["images"] = {
-            "oauthProxy": {
-                "repository": "reg.internal/openshift4/ose-oauth-proxy",
-                "tag": "v4.14",
-            }
-        }
-    new = run_new_template(extra)
-    assert env_map(new["Deployment", "rag-agent"])["UI_ENABLED"]["value"] == "false"
-    assert (("Route", "rag-agent") in new) == route_enabled
-    assert (("ServiceAccount", "rag-agent") in new) == route_enabled
-    if route_enabled:
-        containers = container_map(new["Deployment", "rag-agent"])
-        assert "oauth-proxy" in containers
+@pytest.mark.parametrize("enabled", [True, False])
+def test_schema_refuses_the_retired_ui_value(enabled):
+    """ADR-0018: the chart value ui.enabled is retired. A values file that still sets it is
+    refused by the schema, whatever its value, and the default render's agent container
+    carries no UI_ENABLED."""
+    r = _helm_template_with_values(merge_values(base_values(), {"ui": {"enabled": enabled}}))
+    assert r.returncode != 0
+    assert "additional properties 'ui' not allowed" in r.stderr
+    agent = container_map(run_new_template({})["Deployment", "rag-agent"])["agent"]
+    assert "UI_ENABLED" not in {entry["name"] for entry in agent["env"]}
 
 
 def test_direct_peers_are_typed_and_ingest_only():

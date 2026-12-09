@@ -11,7 +11,7 @@
     "required": ["requestQueueWaitSeconds"],
     "properties": { "requestQueueWaitSeconds": { "exclusiveMinimum": 0 } }
   },
-  "required": ["requestMaxBodyBytes", "requestBodyBudgetBytes", "replicaCount", "images", "qdrantRelease", "models", "gateway", "tracing", "metrics", "ui", "route", "storage", "ingest", "pullSecret", "resources"],
+  "required": ["requestMaxBodyBytes", "requestBodyBudgetBytes", "replicaCount", "images", "qdrantRelease", "models", "gateway", "tracing", "metrics", "route", "storage", "ingest", "pullSecret", "resources"],
   "definitions": {
     "nonPlaceholderString": {
       "type": "string",
@@ -318,14 +318,6 @@
             "enabled": { "type": ["boolean", "null"] }
           }
         }
-      }
-    },
-    "ui": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["enabled"],
-      "properties": {
-        "enabled": { "type": "boolean" }
       }
     },
     "networkPolicy": {

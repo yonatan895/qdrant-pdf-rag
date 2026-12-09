@@ -378,8 +378,8 @@ def test_chat_path_matches_single_turn_on_units():
         assert prepared.evidence.entries[0].units_retained == 1, order
 
 
-# Explicit error contract: 422 on JSON/chat, error event on streams, fixed
-# console banner — and never a model call.
+# Explicit error contract: 422 on JSON/chat, error event on streams — and never a
+# model call.
 
 
 class _NeverLLM:
@@ -409,13 +409,13 @@ def budget_client(monkeypatch, synthetic_pdf, servable_representation_gate):
 
     with agent_client(
         monkeypatch, llm=_NeverLLM(), search=_route_search,
-        tokenizer=_RouteOvershootTokenizer(), env={"UI_ENABLED": "true"},
+        tokenizer=_RouteOvershootTokenizer(),
     ) as c:
         yield c
 
 
 @pytest.mark.parametrize(
-    "surface", ["answer-json", "answer-stream", "chat-stream", "console"]
+    "surface", ["answer-json", "answer-stream", "chat-stream"]
 )
 def test_budget_overflow_reports_the_fixed_contract_per_surface(budget_client, surface):
     import json
@@ -438,7 +438,7 @@ def test_budget_overflow_reports_the_fixed_contract_per_surface(budget_client, s
         names = [line[7:].strip() for line in resp.text.splitlines()
                  if line.startswith("event: ")]
         assert "error" in names and "final" not in names
-    elif surface == "chat-stream":
+    else:
         resp = budget_client.post(
             "/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "IEA500I"}], "stream": True},
@@ -448,11 +448,6 @@ def test_budget_overflow_reports_the_fixed_contract_per_surface(budget_client, s
         assert len(frames) == 2
         assert json.loads(frames[0][6:])["error"]["code"] == "upstream_error"
         assert frames[1] == "data: [DONE]"
-    else:
-        resp = budget_client.post("/ui/chat", data={"message": "IEA500I?", "messages": ""})
-        assert resp.status_code == 422
-        assert "token budget" in resp.text
-        assert "could not complete this request" not in resp.text
 
 
 # Ingest and storage round-trip: span emission, payload persistence, parsing.

@@ -1,7 +1,7 @@
 """The rating contract (ADR-0005): the body, outcome mapping and fixed texts of
-`POST /v1/feedback`, where Open WebUI's rating Action posts. The console's
-rating routes reuse it. The answer itself is never sent, and no rater identity
-is recorded: a caller-asserted user proves nothing on the agent port."""
+`POST /v1/feedback`, where Open WebUI's rating Action posts. The answer itself
+is never sent, and no rater identity is recorded: a caller-asserted user proves
+nothing on the agent port."""
 
 from __future__ import annotations
 
@@ -43,9 +43,8 @@ FEEDBACK_OUTCOMES: dict[str, tuple[int, str | None, str]] = {
 
 
 async def rating_response(client: Any, req: UiFeedbackRequest) -> JSONResponse:
-    """The JSON rating outcome shared by /ui/feedback and the UI-agnostic
-    /v1/feedback: forward to the feedback store, answer with one fixed
-    status, code and message per outcome. No rater identity in either."""
+    """The JSON rating outcome of /v1/feedback: forward to the feedback store,
+    answer with one fixed status, code and message per outcome. No rater identity."""
     if client is None:
         return JSONResponse(status_code=404, content={
             "code": "feedback_disabled", "message": FEEDBACK_DISABLED_TEXT})

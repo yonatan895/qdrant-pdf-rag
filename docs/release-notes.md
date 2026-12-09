@@ -480,3 +480,29 @@ key. The ordinary Docs read is unchanged and still needs
 turn reads no dataset, also with z/OS reads on. This rule is the build's, pending the maintainer's approval (ADR-0017 D4).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-09 ADR-0018 The operator console is removed
+
+The agent no longer serves the operator console: `/ui` and every path under
+it answer the standard 404 envelope, and the chart value `ui.enabled` and the
+agent's `UI_ENABLED` setting are gone. Open WebUI is the only front end;
+`/v1/answer`, `/v1/chat`, `/v1/chat/completions`, `/v1/search` and
+`/v1/feedback` are unchanged. Feedback records the console wrote stay
+readable, reportable and exportable until retention drops them. The RED
+metrics no longer carry `endpoint="console"`; a dashboard that filters on it
+shows an empty series.
+
+The operator's one edit: remove `UI_ENABLED` from `airgap.env`. Any
+non-empty value, `false` included, now stops validate, deploy and prove
+before any cluster call with the retired-key message:
+
+```text
+retired airgap.env keys are set and no longer read; apply the migration or empty/remove each key before any cluster change:
+  UI_ENABLED (retired in ADR-0018): remove it; the operator console was removed and Open WebUI is the only front end
+```
+
+Release values that still set `ui.enabled` are refused by the values mapper
+and by the chart schema.
+
+- removed `airgap_env_keys:UI_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:ui.enabled`; retired by ADR-0018

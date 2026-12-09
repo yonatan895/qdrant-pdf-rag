@@ -204,7 +204,6 @@ CITATION_SCOPE = ("src/", "scripts/", "tests/", "charts/", "docs/", "AGENTS.md",
 # Dated records and vendored or generated data keep the references they were written with.
 CITATION_EXCLUDED = (
     "docs/records/*", "docs/release-notes.md", "tests/fixtures/*", "*.json",
-    "src/mainframe_rag/webui/static/vendor/*",
 )
 # Byte-pinned or byte-digested files: an edit changes a recorded identity.
 CITATION_PINNED = {

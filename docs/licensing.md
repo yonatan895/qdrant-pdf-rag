@@ -24,7 +24,7 @@ file (obligations, options).
 | Category | What it is | Who is responsible |
 |---|---|---|
 | Public code | This repository, Apache-2.0 per `pyproject.toml` and `LICENSE`. Its license does not cover dependencies. | Maintainer |
-| Transferred artifacts | Both app images (wheels, base layers, htmx, BM25 weights), Qdrant/OpenObserve/otelcol-contrib/oauth-proxy images, the optional Open WebUI image once its pin is recorded, vendored chart, Task binary, repo bundle, the reference docs member. Only these are what a release gives to the enterprise. | Release owner; obligations below |
+| Transferred artifacts | Both app images (wheels, base layers, BM25 weights), Qdrant/OpenObserve/otelcol-contrib/oauth-proxy images, the optional Open WebUI image once its pin is recorded, vendored chart, Task binary, repo bundle, the reference docs member. Only these are what a release gives to the enterprise. | Release owner; obligations below |
 | Local model simulation | Weights a developer downloads for local gateway/embed runs. Not in any image, chart or bundle. | Each developer or CI owner, per upstream model license |
 | Platform model service | Production reasoning/embed/rerank models behind the gateway. This repo consumes HTTP endpoints; it does not redistribute weights. | Platform team and its consumption agreement |
 | Protected corpus | Vendor manuals/runbooks. Never in git or a bundle. Rights to hold and process them are a separate corpus-governance decision. | Corpus owner; protected records |
@@ -32,7 +32,7 @@ file (obligations, options).
 ## What is recorded and how it is derived
 
 `licenses/inventory.json` holds one record per locked runtime wheel (66) and per
-non-Python component (21, including the three non-distributed boundaries above),
+non-Python component (19, including the three non-distributed boundaries above),
 plus one `reference-docs` record per upstream doc set (37; [below](#reference-docs)).
 
 - **Python wheels** are derived offline from the exact locked wheel bytes (66,
@@ -46,7 +46,7 @@ plus one `reference-docs` record per upstream doc set (37; [below](#reference-do
   `MIT-CMU`; both are permissive and `declared`.
 - **Other components** record the license the upstream project declares or the
   vendored license text (`spdx_basis`), bound to the exact bytes: `images.txt`
-  pin and digest, chart archive and its inner `LICENSE`, htmx files, Task pin and
+  pin and digest, chart archive and its inner `LICENSE`, Task pin and
   license digest, BM25 manifest, skills license/notice. Image labels recorded in
   this repository: none. The only archives observed locally (an older pack) carry
   no license label on Qdrant, so image licenses are the upstream
@@ -209,7 +209,6 @@ owner: these are maintainer dispositions, not legal approvals.
 | UBI 9 base image | `approved` on the UBI EULA after RPM-list extraction: 116 packages (name, version, license tag) from the rpmdb of the pinned digest in `licenses/ubi9-python-314-minimal.rpms.txt` (hash-bound, rendered into the notices). License tags are declared RPM metadata; any source offer would be a separately approved packaging change. |
 | oauth-proxy image | `approved` to transfer as an **external dependency**: the Red Hat image is shipped unmodified, not built here (`distributed_by_repo` stays true because the bundle carries it). Escalation, if transfer becomes a problem: maintainer, then platform team. Licence `MIT AND LicenseRef-Red-Hat-Registry-Terms`: the upstream `openshift/oauth-proxy` LICENSE at release-4.14 is MIT; the registry terms still govern the image. |
 | Open WebUI images (optional docs front end, ADR-0007) | Recorded as a maintainer disposition (ADR-0007 L1), status `approved` (ADR-0007 and ADR-0008 accepted). `LicenseRef-Open-WebUI-License`: BSD-3-Clause terms plus a branding clause, not OSI-approved (v0.6.6 and later), so the checker classes it `proprietary`. Conditions kept in the record: branding unmodified (no custom name, logo, theme or injected CSS) and at most 100 users; any change needs a new decision. Two records: the derived image (`qdrant-pdf-rag-openwebui`, the bundle member; the factory adds only an ownership/permission layer) and its upstream slim build base (`open-webui/open-webui`, provenance like the UBI line, shipped only as the derived image's base layers). The upstream base is pinned to the v0.13.4-slim index `sha256:0c4439e7…` (upstream LICENSE sha256 `5f1bd74c…c232`); the derived image is pinned to its registry manifest digest, to which the record is bound, `sha256:43a12b28e82d…` (the v0.13.4 build); pack skips the member while a pin reads `sha256:PENDING`. The maintainer owns patching: monthly agent-prepared upstream imports, each a dedicated pin-bump PR (ADR-0007 P1). |
-| IBM Plex fonts | `approved`; `OFL-1.1` is a permissive class in the checker. |
 | BM25 weights (`Qdrant/bm25`, rev `22b8d2af71a7`) | `approved`: the Hugging Face model card at that revision declares `license: apache-2.0` (`https://huggingface.co/api/models/Qdrant/bm25/revision/22b8d2af71a76161e18dd432d2cee0eefa66e412`, checked 2026-10-23). Re-check if the revision changes. |
 | Corpus rights | Out of scope here by design; recorded as an excluded boundary. |
 
@@ -226,7 +225,7 @@ obligation is triggered by a given delivery is an owner decision (next section).
 
 | Class (inventory count) | Conditions the text states | What the bundle carries today |
 |---|---|---|
-| Permissive: MIT, MIT-0, BSD-2/3, 0BSD, Zlib, CC0, MIT-CMU, PSF-2.0, OFL-1.1 (63 wheels; htmx, Task, skills, Plex, BM25 declared) | Keep the copyright notice and permission/license text with copies (MIT, MIT-CMU, PSF-2.0; BSD-2/3 for binary form in the documentation or other materials supplied). BSD-3 adds no use of the author's name to endorse. Zlib: mark altered versions. OFL-1.1: keep copyright and license with each copy; the font is not sold on its own; Reserved Font Names unusable for modified versions. 0BSD and CC0 state none. | Wheel license files stay in each image under `<dist>.dist-info`; the four wheels without one have bound texts. Vendored asset licenses are in the notices file. |
+| Permissive: MIT, MIT-0, BSD-2/3, 0BSD, Zlib, CC0, MIT-CMU, PSF-2.0 (63 wheels; Task, skills, BM25 declared) | Keep the copyright notice and permission/license text with copies (MIT, MIT-CMU, PSF-2.0; BSD-2/3 for binary form in the documentation or other materials supplied). BSD-3 adds no use of the author's name to endorse. Zlib: mark altered versions. 0BSD and CC0 state none. | Wheel license files stay in each image under `<dist>.dist-info`; the four wheels without one have bound texts. Vendored asset licenses are in the notices file. |
 | Apache-2.0 (22 wheels, counting expressions that include it; Qdrant image, otelcol-contrib image, chart, project) | Section 4: give recipients a copy of the License; keep copyright, patent, trademark and attribution notices; if the Work has a NOTICE file, carry its attribution text in a NOTICE file, in documentation or in a display; mark changed files. | License files in `dist-info`; chart `LICENSE`, project `LICENSE` in the notices. Three wheels (`fastembed`, `prometheus-client`, `requests`) carry a `licenses/NOTICE` file, which stays in their `dist-info`; NOTICE content of image layers is not enumerated. |
 | Weak copyleft: MPL-2.0 (`certifi`; MPL part of `tqdm`) | Section 3.1: Covered Software stays under MPL in Source Code Form. Section 3.2: for an Executable Form, the recipient must be told how to obtain the Source Code Form by reasonable means, in a timely manner, at no more than the cost of distribution. Section 3.3: a larger work may carry other terms if the MPL rights in the covered files are not restricted. File-level scope. | The wheels are unmodified upstream bytes; their license files are in `dist-info`. No source pointer or source copy is carried. |
 | LGPL (no wheel; 43 of 116 UBI RPMs carry an LGPL tag) | LGPL-2.1 sections 4 to 6 and LGPL-3.0 sections 4 to 6: notice, license text, source for the library (or an offer), and the recipient's ability to relink or replace the library. | RPM names, versions and declared tags in `licenses/ubi9-python-314-minimal.rpms.txt` (rendered into the notices); not the license texts or sources. |
@@ -280,7 +279,7 @@ Observed facts (source inspection and package metadata, 2 October 2026):
   before a run's first model call. Nothing else in the module uses PyMuPDF.
 - Serving processes (28 November 2026): the long-running serving processes
   the chart starts from the agent image (the agent app `mainframe_rag.agent.app`,
-  including the console and Open WebUI-facing routes; the feedback service; the
+  including the Open WebUI-facing routes; the feedback service; the
   team-tool gateways), the MCP adapters, and the operator CLI and feedback
   export/report/purge tools do not import PyMuPDF when their entry module loads.
   `tests/test_answer_core.py` checks this in a fresh interpreter for every serving
@@ -341,7 +340,7 @@ needs a new decision (`decision.scope` in the inventory).
 3. The bundle carries `THIRD-PARTY-NOTICES.txt` (signed member in `SHA256SUMS`,
    required by `bootstrap.sh`, copied to `dist/`): the license/class/status of every
    component and wheel, the open owner decisions, the approval state, and the full
-   texts of the project LICENSE, the Qdrant chart LICENSE, htmx, the Qdrant,
+   texts of the project LICENSE, the Qdrant chart LICENSE, the Qdrant,
    Matt Pocock and pstack skills licenses and notices, and Task (`task-LICENSE`), and for
    each reference doc set its source archive and where its licence texts sit in
    `reference-docs.tar.gz` (the texts themselves ship there). It is

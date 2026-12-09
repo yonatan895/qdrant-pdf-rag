@@ -543,7 +543,7 @@ A test earns its place:
    justified `deadline`; a found counterexample is kept as an `@example`.
 
 Homes: completion/publication/representation/serving suites own those
-boundaries; API/chat/webui/stream suites own adapters; air-gap shell suites own
+boundaries; API/chat/stream suites own adapters; air-gap shell suites own
 configuration precedence and both render paths. Read-only contracts assert no
 writes. Context-tool tests use temporary trees and mocked subprocesses. Evidence
 follows [review and handoff](agent-workflow.md#review-handoff); historical

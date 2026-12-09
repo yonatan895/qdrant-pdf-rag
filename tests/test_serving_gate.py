@@ -1,6 +1,6 @@
 """Serving-generation gate: alias->physical resolution, contract validation,
 TTL binding, and refusal. Hermetic: scripted Qdrant doubles and a fake clock;
-endpoints live in test_agent_api/test_webui, the real server in test_integration_sim.
+endpoints live in test_agent_api, the real server in test_integration_sim.
 """
 
 from __future__ import annotations

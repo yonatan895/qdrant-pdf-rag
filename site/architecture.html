@@ -24,7 +24,7 @@
 
 <svg class="diagram" viewBox="0 0 860 470" role="img" aria-labelledby="dt dd" xmlns="http://www.w3.org/2000/svg">
 <title id="dt">System architecture</title>
-<desc id="dd">Corpus feeds an ingest job that writes dense and BM25 sparse vectors into Qdrant. The agent queries Qdrant with hybrid search and weighted reciprocal rank fusion. Ingest and the agent call the platform gateway, which routes to vLLM reasoning, embedding and optional rerank models. Clients and the operator console call the agent. A read-only Zowe MCP bridge is optional and off by default.</desc>
+<desc id="dd">Corpus feeds an ingest job that writes dense and BM25 sparse vectors into Qdrant. The agent queries Qdrant with hybrid search and weighted reciprocal rank fusion. Ingest and the agent call the platform gateway, which routes to vLLM reasoning, embedding and optional rerank models. Clients and Open WebUI call the agent. A read-only Zowe MCP bridge is optional and off by default.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrowhead"/></marker></defs>
 <rect class="zone" x="10" y="34" width="620" height="426" rx="10"/>
 <text class="zonelabel" x="24" y="54">Air-gapped OpenShift: this repository</text>
@@ -51,7 +51,7 @@
 <text class="sub" x="495" y="294" text-anchor="middle">verification state</text>
 
 <rect class="node" x="410" y="364" width="170" height="56" rx="6"/>
-<text x="495" y="388" text-anchor="middle">Console and clients</text><text class="sub" x="495" y="406" text-anchor="middle">HTTP, OAuth when routed</text>
+<text x="495" y="388" text-anchor="middle">Open WebUI, clients</text><text class="sub" x="495" y="406" text-anchor="middle">HTTP, OAuth when routed</text>
 
 <rect class="node opt" x="210" y="364" width="150" height="56" rx="6"/>
 <text x="285" y="388" text-anchor="middle">Zowe MCP bridge</text><text class="sub" x="285" y="406" text-anchor="middle">optional, off by default</text>
@@ -98,7 +98,7 @@
 
 <h2>Key decisions</h2>
 <div class="cards">
-<div class="card"><h3>Search never calls an LLM</h3><p>Only answers, chat and the console use the designated reasoning model. Retrieval is deterministic code, so ranking is testable without a model.</p><p><a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent.md#http-model-contract">HTTP and model contract</a></p></div>
+<div class="card"><h3>Search never calls an LLM</h3><p>Only answers and chat use the designated reasoning model. Retrieval is deterministic code, so ranking is testable without a model.</p><p><a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent.md#http-model-contract">HTTP and model contract</a></p></div>
 <div class="card"><h3>Read-only serving credentials</h3><p>Serving paths hold read-only Qdrant credentials. Ingest and admin actions use separate writer credentials.</p><p><a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/AGENTS.md">Hard boundaries in AGENTS.md</a></p></div>
 <div class="card"><h3>Stable chunk identity, four chunk types</h3><p>Chunk ids are deterministic UUID5 keys, derived from the source rather than assigned at random. The chunk-type vocabulary is fixed at four types.</p><p><a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/architecture.md">Architecture guide</a></p></div>
 <div class="card"><h3>Abstain on insufficient evidence</h3><p>Answers carry a verification state. A structured decline is reported as <code>insufficient_evidence</code>, never as an accepted answer.</p><p><a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent.md">Verification states in the agent contract</a></p></div>

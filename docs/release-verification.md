@@ -830,7 +830,7 @@ from the answer verdicts instead (see [the gate](#gate)).
 | Snapshot recovery | Snapshot only the synthetic collection, export and checksum it outside Git, restore into an isolated empty collection with the same Qdrant version and vector config, and verify exact count, sampled payload/point IDs and equivalent queries. Never commit snapshot bytes. |
 | Cited answer | Ask `What does IEA500I mean?`; verify the answer and non-inferred citation against the generated PDF, with no error/degraded response. A transport-only success is insufficient. |
 | Follow-up | A contextual follow-up completes coherently with a valid synthetic citation. Record the condensation setting; do not flip its default. |
-| Streams | `/v1/answer`: exactly one successful terminal `final`, no `error`. `/v1/chat` and `/v1/chat/completions`: successful finish chunk plus `[DONE]`, no error frame. `/ui`: terminal completion and cleared busy state. |
+| Streams | `/v1/answer`: exactly one successful terminal `final`, no `error`. `/v1/chat` and `/v1/chat/completions`: successful finish chunk plus `[DONE]`, no error frame. |
 | Tracing | Search and answer/chat traces appear in OpenObserve with retrieval and reasoning children where applicable. |
 | TLS, credentials, long input | The controls below pass from both the agent and ingest images. |
 | Open WebUI (real models) | [The pass above](#openwebui-pass): `first-pass`, `checks` (20 verdicts), `record`, `rollback-off`, `rollback-on`, `copy-later` and `restored` all `ok`, and `copy-out` and `restore` exit 0. No answer verdict has `end_s` or `done_s` above 240 s, the end of the CI envelope. |
@@ -838,7 +838,7 @@ from the answer verdicts instead (see [the gate](#gate)).
 For persistence and redeployment run
 `sh scripts/ci/check_lifecycle.sh "$KIND_NAMESPACE"` and then the pipeline again,
 comparing point IDs/counts, credential fingerprints, PVC identities and old-trace
-recovery. Access the console privately with
+recovery. Access the agent privately with
 `kubectl -n "$KIND_NAMESPACE" port-forward svc/rag-agent 8080:8080`.
 
 <a id="tls-and-long-input-controls"></a>
@@ -929,7 +929,7 @@ PY_LONG
 ```
 
 This input is synthetic. Representative RAG prompts and explicit citations are
-checked separately by `application_contracts.py` and the browser exercise. The
+checked separately by `application_contracts.py`. The
 production gateway uses its owner's model/tokenizer and dimension; do not
 copy these local constants into production settings.
 

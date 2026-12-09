@@ -122,7 +122,6 @@ _SEC_CONTEXT = "Optional ingest: contextual retrieval prefixes (default off)"
 _SEC_TRACING = "Tracing (ON by default)"
 _SEC_CHAT = "Chat and retrieval behavior"
 _SEC_METRICS = "Optional metrics (default off)"
-_SEC_CONSOLE = "Operator console selection (default on)"
 _SEC_NETPOL = "Agent ingress NetworkPolicy (default ON)"
 _SEC_FEEDBACK = "Answer-feedback service (ADR-0005, default OFF)"
 _SEC_OWUI = "Open WebUI docs front end (ADR-0007, default ON)"
@@ -151,7 +150,6 @@ SECTIONS: tuple[str, ...] = (
     _SEC_TRACING,
     _SEC_CHAT,
     _SEC_METRICS,
-    _SEC_CONSOLE,
     _SEC_NETPOL,
     _SEC_FEEDBACK,
     _SEC_OWUI,
@@ -571,7 +569,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ANSWER_HIT_LIMIT", _SEC_CHAT, "int", 16,
-        "Retrieved hits packed per answer/chat/console request (1..32).",
+        "Retrieved hits packed per answer/chat request (1..32).",
         _EX_CHART, helm_path="models.reasoning.answerHitLimit",
         chart_env=("ANSWER_HIT_LIMIT",), min_value=1, max_value=32,
     ),
@@ -658,13 +656,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SERVICEMONITOR_ENABLED", _SEC_METRICS, "bool", None,
         "Decouple ServiceMonitor rendering from METRICS_ENABLED (unset follows METRICS_ENABLED).",
         _EX_MAP, helm_path="metrics.serviceMonitor.enabled",
-    ),
-
-    # --- Operator console selection ---
-    OperatorKey(
-        "UI_ENABLED", _SEC_CONSOLE, "bool", True,
-        "Serve the in-cluster /ui operator console (false renders API-only profile).",
-        _EX_CHART, helm_path="ui.enabled", chart_env=("UI_ENABLED",),
     ),
 
     # --- Agent ingress NetworkPolicy ---

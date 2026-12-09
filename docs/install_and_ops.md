@@ -238,7 +238,7 @@ LOCAL_STACK_DRYRUN=1 sh scripts/tools/run-task.sh local:stack            # order
 
 Tracing is part of the stack, not a flag: the agent and (when `CORPUS_DIR` is set) the ingest run export OTLP to OpenObserve, and a `v1.search` span must land before the stack reports up. OpenObserve reuses an instance already answering on its port (an operator-managed one is left alone) or starts the digest-pinned owner (`scripts/run_local_openobserve.sh`); the real local LiteLLM gateway also exports its spans there so the gateway hop appears in the waterfall. Gateway spans leave the gateway only through an attribute allowlist (`scripts/gateway/trace_privacy.py`): operation, model, token usage, HTTP/DB status and error type are kept; request/response content, API-key-derived metadata, `hidden_params`, key-management records, exception text, events and status descriptions are dropped, and `turn_off_message_logging` / `redact_user_api_key_info` are set for every logging callback. An owned OpenObserve runs in a container capped at `O2_MEMORY` (default `1g`, no swap) with its data in the named volume `O2_VOLUME`; a reused one keeps whatever bounds it was started with. The OpenObserve **browser UI** is at `http://127.0.0.1:5080`.
 
-The operator console (ADR-0004) is part of the stack by default: the agent starts with `UI_ENABLED=true`, the up sequence smoke-checks `GET /ui` (HTTP 200), and the banner prints the console URL (`http://127.0.0.1:8080/ui`). Set `UI_ENABLED=false` to exercise the fail-closed 404 route set; `sh scripts/tools/run-task.sh local:agent` alone honors `UI_ENABLED` without a default.
+The operator console (ADR-0004) is part of the stack by default: the agent starts with `UI_ENABLED=true`, the up sequence smoke-checks `GET /ui` (HTTP 200), and the banner prints the console URL (`http://127.0.0.1:8080/ui`). Set `UI_ENABLED=false` to exercise the fail-closed 404 route set.
 
 On exit (Ctrl-C) the agent, the gateway, and an owned OpenObserve stop; Qdrant stays for `sh scripts/tools/run-task.sh local:qdrant:down`. Ports: agent 8080 (`LOCAL_AGENT_PORT`), gateway 4000 (`GATEWAY_PORT`), OpenObserve UI and OTLP 5080 (`O2_PORT`), Qdrant `QDRANT_URL` (default `http://127.0.0.1:6333`). Ephemeral keys are written mode 600 to a temp env file (`GATEWAY_ENV_FILE`, default `/tmp/local-stack-gateway-<port>.env`) — never inside the repo, never committed.
 
@@ -286,9 +286,9 @@ semantic answer quality on the configured live GPU stack, run
 #### Streaming Reasoning on the Local Stack
 
 `local:agent` starts the agent with `LLM_STREAM=true` for TTFT measurement
-(production default `false`); it honors `UI_ENABLED` and serves `/ui` when true.
+(production default `false`).
 The frame contract (`token*` → exactly one `final`; `error` ends without
-`final`), the console/chat contracts and a streamed probe are owned by
+`final`), the chat contracts and a streamed probe are owned by
 [agent.md](agent.md) §1/§3 and [§5.2](#52-agent-endpoints).
 
 ### 3.9 Exporting Standalone Model Weights for Offline Bastions
@@ -570,7 +570,7 @@ default per-leg keys.
 
 | Role | URL key | Model key | Notes |
 |---|---|---|---|
-| Reasoning (answer, chat and console) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
+| Reasoning (answer and chat) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
 | Embed (`/v1/search`, ingest) | `EMBED_BASE_URL` (defaults to `GATEWAY_BASE_URL`) | `EMBED_MODEL` + `DENSE_DIM` + `EMBED_MODEL_REVISION` | `DENSE_DIM` is required and fail-closed: it must equal the served native dim (4096 for Qwen3-Embedding-8B). Collections are created at that width; a mismatch against an existing collection refuses with `DimMismatchError`. `EMBED_MODEL_REVISION` is the operator-declared immutable model/config revision (a gateway alias is mutable and a dimension is not an identity): blank/whitespace-only values fail pre-flight and refuse agent/ingest startup, and a revision change requires a deliberate `--reingest` migration. Auth: `embed-api-key` from the same Secret; the ingest Job reads it too. |
 | Rerank (optional, default off) | `RERANK_BASE_URL` (defaults to `GATEWAY_BASE_URL`, no embed fallback) | `RERANK_MODEL` | Served via a vLLM pooling server (`--runner pooling`, `/v1/score`; TEI `/v1/rerank` fallback). Use the platform gateway rerank leg and its model ID; do not configure a direct-backend consumer shortcut. Lifespan logs a loud warning (never a refusal) when the endpoint is unreachable at startup. Auth: `rerank-api-key` from the same Secret. Leg order: run `probe_gateway.py` below to decide — `score_first` whenever the score leg answers (even on a gateway exposing both legs), `rerank_first` only when the score leg is unavailable. |
 
@@ -657,8 +657,8 @@ The pipeline probes configured legs before ingest, but its built-in probe does
 not request the stricter streaming check. For first production acceptance use
 the modular sequence below so `--require-reasoning --stream` passes before ingest.
 Later repeat the full pipeline with identical configuration. Require a nonempty
-search, explicit cited answer, contextual follow-up and every streaming interface
-(including browser busy-state recovery), verified OAuth/Route certificates and
+search, explicit cited answer, contextual follow-up and every streaming interface,
+verified OAuth/Route certificates and
 persisted traces before declaring the installation operational. Preserve the
 site's SCC, identity, storage, registry and network acceptance evidence
 ([site OpenShift acceptance](#site-openshift-acceptance)); a local Kind pass does
@@ -790,9 +790,7 @@ exemplar deferral) is recorded in `docs/adr/0002-otel-backend-posture.md`.
 
 ### 4.4.2 Operator Console Route (optional, ADR-0004)
 
-The agent serves the operator console at `/ui`, and the production chart sets
-`UI_ENABLED=true` — so the console is reachable in-cluster at
-`http://rag-agent:8080/ui` even without a Route. Only the **external** Route is
+The agent port 8080 stays ClusterIP-only. Only the **external** Route is
 OAuth-protected; enable it with `AGENT_ROUTE=true`:
 
 1. Authenticate the connected packer to Red Hat's registry. The image digest
@@ -850,7 +848,8 @@ contract (details: `docs/deploy.md`).
 
 ### 4.4.3 Answer-feedback service (optional, default off, ADR-0005)
 
-The console can rate answers and keep them as quality records. The records hold
+With it on, the agent keeps every finalized answer as a quality record, and
+Open WebUI's rating Action rates answers through `/v1/feedback`. The records hold
 question and answer text, so they live only in the feedback service's own claim.
 Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
 
@@ -869,8 +868,8 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    before anything changes. The deploy waits for `statefulset/rag-feedback`.
 3. Check: `oc -n "$NAMESPACE" get statefulset,pvc,networkpolicy rag-feedback
    rag-feedback-data rag-feedback-ingress`; the pod is Ready; rate an answer in
-   the console and confirm the next ordinary answer is recorded (the rating
-   control works for it). With `METRICS_ENABLED=true` the service's
+   Open WebUI and confirm the next ordinary answer is recorded (rating it
+   succeeds). With `METRICS_ENABLED=true` the service's
    `rag_feedback_purge_total{outcome="truncated"}` rises after the first purge
    (about 30 s after the pod starts); `deferred` or `error` series that keep
    growing mean expired text may still be on the volume.
@@ -1260,7 +1259,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | AD FS sign-in, user and admin (R3) | A test account in the allowed-role group signs in and appears in the admin user list with role `user` (not `pending`). A test account in the admin group signs in and has role `admin`. A test account in no role group is refused (a redirect to `/auth?error=...`, no session). With the [LDAP-attribute-only rule form](deploy.md#adfs-ldap-only-rule-form) the role lists are domain-qualified group names, single-quoted in `airgap.env`. Record the claims check in role-list mode before the deploy: exit 0 for a docs-group account, and exit 0 with `--expect-refused` for an account in neither docs group. Record the ID token size of the test account with the most groups. Above 8000 bytes, show that sign-out of that account returns to the IdP without an error. |
 | Role revocation (R3) | Two tests. **User:** remove a test user from the role group and sign in again: expect a refusal (`/auth?error=...`, no session) when no role group is left, or demotion to `user` for an admin who stays in the user group. **Admin holding a Functions-API key:** (1) the test admin holds a key allowed on `/api/v1/functions`; show it works (for example a listing of Functions answers 200). (2) Remove that admin from the admins group and every role group. (3) Sign in again: expect a refusal (`/auth?error=...`, no session), while the stored role stays admin. (4) Show the key still works. This is the documented residual: the IdP change applies only at the next successful sign-in, and the chart restricts keys to admins and to `/api/v1/functions`, so a removed admin keeps Functions-API admin until demoted. (5) Demote or delete the account in the Open WebUI admin UI. (6) Show the key is now refused. (7) If that admin owned the installer's `admin-api-key`, rotate it (deploy.md, "Admin API key (installer)"). Record ids and status codes only. |
 | Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the docs Pipe's answer-depth entries. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
-| Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The console `/ui` still works afterwards. |
+| Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. |
 | Egress probe from the pod (R2) | From inside the pod, bounded direct-IP TCP attempts, with the tool the image provides as under the Egress row above. Reachable: the agent Service, cluster DNS and the IdP addresses. Blocked: a public address, the API server, Qdrant, the gateway and a pod in another namespace. Record that no policy grants this pod egress beyond the chart's allow-list (agent, DNS, IdP): list the policies that select the pod (`oc -n "$NAMESPACE" get networkpolicy -o yaml`, names and egress rules only); a namespace default-deny that also selects it is expected and adds nothing. Namespace-admin can run the pod-side attempts and read the namespace policies. The API-server and other-namespace targets, and node-level flows, need platform evidence from the network team. |
 | Blocked endpoints at the router (E1) | With `$C` a signed-in user's session cookie and `$H` the Route host, run the POST loop from the "Allow-list proxy" paragraph of [deploy.md](deploy.md#docs-front-end) through the real router and Route (the paragraph's "Site acceptance" block, not a port-forward). Every path must return `403` (`400` for the null byte), and nothing may be stored. An ordinary chat must still answer through the Docs model. |
 | Storage class (S1) | `oc -n "$NAMESPACE" get pvc rag-openwebui-data -o jsonpath='{.status.phase} {.spec.accessModes} {.spec.storageClassName}{"\n"}'` shows `Bound`, `ReadWriteOnce` and the intended class. The class is block storage, never NFS: `oc get storageclass` and its provisioner need cluster-read, otherwise platform evidence from the storage team. |
@@ -1268,8 +1267,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | Session lifetime (R3) | After sign-in, the session token expires in about 8 hours (`JWT_EXPIRES_IN`): decode the session token's `exp` against `iat` (claims only, never the token itself), or confirm the setting in the pod's rendered environment (`oc -n "$NAMESPACE" get deploy rag-openwebui -o yaml`, name and value of `JWT_EXPIRES_IN` only). |
 | No vector store or uploads (V1) | After the answer above, the data directory on the claim has no vector store directory, no vector tables and no `uploads/` content. List names and counts only. |
 | Retention purge scheduled (S2) | The chat-purge sidecar is running and its state file on the claim reports `consecutive_failures` 0 and a recent `last_success`. `OPENWEBUI_RETENTION_DAYS` matches the site decision (default 30). |
-| Console fallback (ADR-0008 item 5) | The OAuth console Route and `/ui` still work with Open WebUI up. |
-| Rollback leaves the PVC (K1) | Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. The Deployment, Service, Route, NetworkPolicy and ConfigMap are gone, `rag-openwebui-data` is still Bound, and the agent and console are unaffected. Then set it back to `true` and re-deploy; the next ordinary chat succeeds. |
+| Rollback leaves the PVC (K1) | Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. The Deployment, Service, Route, NetworkPolicy and ConfigMap are gone, `rag-openwebui-data` is still Bound, and the agent is unaffected. Then set it back to `true` and re-deploy; the next ordinary chat succeeds. |
 
 Record the platform team's evidence and owner for any step that needs cluster-scoped
 access.
@@ -1355,7 +1353,7 @@ The release rehearsal uses [the release guide's generator](release-verification.
 No mock or test gateway belongs in production manifests or application images.
 
 Access Kind privately with `kubectl -n "$NAMESPACE" port-forward svc/rag-agent
-8080:8080` and open `http://localhost:8080/ui`. Kind supplies no OpenShift OAuth,
+8080:8080` and check `http://localhost:8080/healthz`. Kind supplies no OpenShift OAuth,
 Route, Service CA or SCC evidence. Only remove the newly created disposable
 cluster after retaining diagnostics and synthetic recovery evidence.
 
@@ -1466,12 +1464,6 @@ curl -X POST http://rag-agent:8080/v1/chat \
   -d '{"messages": [{"role": "user", "content": "How do I resolve IEA500I command rejected?"}]}'
 ```
 
-#### Operator console (`GET /ui`)
-Server-rendered console (ADR-0004: Jinja2 + HTMX + SSE, browser-only session
-state). `UI_ENABLED` unset/false returns the stable 404 envelope; the
-production chart sets it true, and external access is the OAuth-proxied
-Route from §4.4.2.
-
 #### Streaming (`?stream=true`)
 Both the query parameter and the body field (`"stream": true`) enable
 server-sent events; the query parameter wins when both are set. Frame
@@ -1520,7 +1512,7 @@ Without an installed console script use `python -m mainframe_rag.ops ...`
 | **Stale airgap.env IMAGE_SHA** | `airgap:pack` / `airgap:load` fail with `IMAGE_SHA=<sha> is not the checked-out commit` right after checking out a new SHA | `airgap.env` is gitignored local state from a previous rehearsal — its `IMAGE_SHA` no longer matches HEAD. Explicit env beats the file (`IMAGE_SHA=$(git rev-parse HEAD) sh scripts/tools/run-task.sh airgap:pack`), or update the file. |
 | **Stale dist/ tarballs fill disk** | `pack`/`load` fail with no-space errors after several rehearsals | Every pack leaves a ~1.5 GB `qdrant-pdf-rag-<sha>.tar` in gitignored `dist/`; only the MANIFEST-pinned one is live. Delete superseded tarballs (keep the `.tar.sha256` of the live one) — pack never prunes. |
 | **Kind ErrImagePull on localhost:5000** | mock/corpus-gen pods fail with `dial tcp [::1]:5000: connect: connection refused` | The Kind `containerdConfigPatches` in §4.7 must mirror **both** `localhost:5000` and `airgap-registry:5000` to the registry container — one key per naming family used by the manifests. Recreate the cluster with the documented config (containerd mirrors are set at creation). |
-| **Console Route deploy fail-close** | `sh scripts/tools/run-task.sh airgap:deploy` dies on the oauth-proxy `sha256:PENDING` pin or a missing `rag-agent-oauth-cookie` Secret | Record the digest in `images.txt` + repack and create the cookie Secret (§4.4.2); or deploy with `AGENT_ROUTE=false` (ClusterIP-only, `/ui` still served in-cluster). |
+| **Console Route deploy fail-close** | `sh scripts/tools/run-task.sh airgap:deploy` dies on the oauth-proxy `sha256:PENDING` pin or a missing `rag-agent-oauth-cookie` Secret | Record the digest in `images.txt` + repack and create the cookie Secret (§4.4.2); or deploy with `AGENT_ROUTE=false` (ClusterIP-only). |
 
 <a id="54-qdrant-632-topology-operations-issue-360"></a>
 ### 5.4 Qdrant 6/3/2 topology operations
@@ -2052,4 +2044,3 @@ Site qualification (peer→pod→worker layout, failure domains, storage
 headroom, measured failover/resync/restore) is recorded in the approved
 venue with private details kept out of git; three loopback containers
 prove distributed software behavior only.
-| **`/ui` returns 404** | Console request returns the stable `404 not_found` envelope | `UI_ENABLED` is unset/false for the agent process. The production chart sets it true; for local runs use `UI_ENABLED=true sh scripts/tools/run-task.sh local:agent` or `sh scripts/tools/run-task.sh local:stack`. |

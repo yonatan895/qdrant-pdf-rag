@@ -71,7 +71,7 @@ MAXIMAL_INPUT = {
     "INTERNAL_REGISTRY": "registry.example.invalid", "NAMESPACE": "surface", "QDRANT_RELEASE": "qdrant",
     "IMAGE_SHA": "0" * 40, "EMBED_BASE_URL": "http://embed.example.invalid/v1", "EMBED_MODEL": "embed",
     "EMBED_MODEL_REVISION": "rev", "DENSE_DIM": "8", "STORAGE_CLASS": "block", "PULL_SECRET": "pull",
-    "AGENT_ROUTE": "true", "UI_ENABLED": "true", "METRICS_ENABLED": "true", "SERVICEMONITOR_ENABLED": "true",
+    "AGENT_ROUTE": "true", "METRICS_ENABLED": "true", "SERVICEMONITOR_ENABLED": "true",
     "OTEL_DEPLOYMENT_ENVIRONMENT": "env", "OTEL_SERVICE_NAME": "svc", "OPENOBSERVE_RUN_AS_ID": "1000",
     "AGENT_NETWORK_POLICY": "true", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "monitoring",
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback",

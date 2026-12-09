@@ -34,7 +34,6 @@ from tests.test_stream_truncation import _scope
 
 @pytest.fixture
 def terminal_telemetry(client, monkeypatch):
-    monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
     reader = _hermetic_instruments(monkeypatch)
     events = []
 
@@ -62,33 +61,18 @@ def terminal_telemetry(client, monkeypatch):
 async def _direct_turn(route, request, stream=False):
     from fastapi import Response
 
-    from mainframe_rag.webui import routes as ui_mod
-
     if route == "search":
         return await app_mod.v1_search(request, app_mod.SearchRequest(query="IEA500I"), Response())
     if route == "answer":
         return await app_mod.v1_answer(
             request, app_mod.AnswerRequest(query="IEA500I"), Response(), stream=stream
         )
-    if route == "chat":
-        from tests.test_stream_truncation import _chat_request
+    assert route == "chat", route
+    from tests.test_stream_truncation import _chat_request
 
-        return await app_mod.chat_completions(
-            _chat_request({"messages": [{"role": "user", "content": "IEA500I"}], "stream": stream}, request),
-            Response(),
-        )
-    if stream:
-        return await ui_mod.ui_chat_stream(
-            request, ui_mod.UiChatRequest(messages=[{"role": "user", "content": "IEA500I"}])
-        )
-    return await ui_mod.ui_chat(
-        request,
-        message="IEA500I",
-        messages=None,
-        splunk_context=None,
-        product=None,
-        version=None,
-        reasoning_effort=None,
+    return await app_mod.chat_completions(
+        _chat_request({"messages": [{"role": "user", "content": "IEA500I"}], "stream": stream}, request),
+        Response(),
     )
 
 
@@ -108,17 +92,13 @@ def _assert_root_join(events, root, request_id):
 @pytest.mark.parametrize("mode,stage,route,stream", [
     ("cancel", "admission", "search", False),
     ("cancel", "admission", "answer", True),
-    ("cancel", "admission", "console", True),
+    ("cancel", "admission", "chat", True),
     ("cancel", "retrieval", "search", False),
     ("cancel", "retrieval", "chat", False),
-    # The console retrieves before the stream opens, as /v1/chat does.
-    ("cancel", "retrieval", "console", True),
-    ("cancel", "retrieval", "console", False),
-    # Every route, the console stream included, fails before headers.
+    # Each of these routes fails before headers.
     ("failure", None, "search", False),
     ("failure", None, "answer", True),
-    ("failure", None, "console", False),
-    ("failure", None, "console", True),
+    ("failure", None, "chat", False),
 ])
 def test_request_cancellation_or_failure_ends_root_once(
     terminal_telemetry, monkeypatch, mode, stage, route, stream
@@ -126,9 +106,7 @@ def test_request_cancellation_or_failure_ends_root_once(
     """The terminal log joins the root; cancelled legs leave one client_disconnect observation."""
 
     client, exporter, reader, events = terminal_telemetry
-    path = (
-        ("/ui/chat/stream" if stream else "/ui/chat") if route == "console" else f"/v1/{route}"
-    )
+    path = f"/v1/{route}"
 
     def server_root(message):
         roots = [
@@ -147,14 +125,7 @@ def test_request_cancellation_or_failure_ends_root_once(
             if route in ("search", "answer")
             else {"messages": [{"role": "user", "content": "IEA500I"}]}
         )
-        response = (
-            client.post(path, data={"message": "IEA500I"})
-            if path == "/ui/chat"
-            else client.post(
-                path, json={**payload, "stream": stream}
-                if path != "/ui/chat/stream" else payload
-            )
-        )
+        response = client.post(path, json={**payload, "stream": stream})
         assert response.status_code == 502
         root = server_root("failed request root must finish exactly once")
         _assert_root_join(events, root, root.attributes["http.request_id"])
@@ -205,8 +176,8 @@ def test_request_cancellation_or_failure_ends_root_once(
         ],
         ("answer", "cancel", True),
         ("chat", "cancel", False),
-        ("console", "disconnect_send", False),
-        ("console", "cancel", True),
+        ("chat", "disconnect_send", False),
+        ("chat", "cancel", True),
     ],
 )
 def test_stream_cancellation_finishes_root_and_closes_owned_io(
@@ -251,7 +222,7 @@ def test_stream_cancellation_finishes_root_and_closes_owned_io(
         monkeypatch.setattr(
             app_mod, "llm", app_mod.HttpxLLMClient(app_mod.settings, client=WaitingHTTP())
         )
-        path = "/ui/chat/stream" if route == "console" else f"/v1/{route}"
+        path = f"/v1/{route}"
         request = Request(_scope(path))
         response = await _direct_turn(route, request, stream=True)
         assert not [
@@ -316,27 +287,13 @@ def test_stream_cancellation_finishes_root_and_closes_owned_io(
     assert sum(point.count for point in _points(reader, "rag.request.duration")) == 1
 
 
-TERMINAL_ROUTES = [
-    ("/v1/search", False),
-    ("/v1/answer", False),
-    ("/v1/answer", True),
-    ("/v1/chat", False),
-    ("/v1/chat", True),
-    ("/ui/chat", False),
-    ("/ui/chat/stream", True),
-]
-
-
 def _post_terminal(client, path, stream):
-    if path == "/ui/chat":
-        return client.post(path, data={"message": "IEA500I"})
     payload = (
         {"query": "IEA500I"}
         if path in ("/v1/search", "/v1/answer")
         else {"messages": [{"role": "user", "content": "IEA500I"}]}
     )
-    if path != "/ui/chat/stream":
-        payload["stream"] = stream
+    payload["stream"] = stream
     return client.post(path, json=payload)
 
 
@@ -345,7 +302,7 @@ def _post_terminal(client, path, stream):
     [
         ("/v1/search", False, "success"),
         ("/v1/answer", True, "success"),
-        ("/ui/chat/stream", True, "success"),
+        ("/v1/chat", True, "success"),
         ("/v1/search", False, "empty"),
         ("/v1/answer", False, "empty"),
         ("/v1/answer", True, "empty"),
@@ -353,7 +310,6 @@ def _post_terminal(client, path, stream):
         ("/v1/chat", True, "empty"),
         ("/v1/search", False, "admission"),
         ("/v1/chat", False, "admission"),
-        ("/ui/chat", False, "admission"),
     ],
 )
 def test_terminal_log_contract_across_transports(
@@ -373,7 +329,7 @@ def test_terminal_log_contract_across_transports(
 
         monkeypatch.setattr(app_mod, "serving_generation", refuse)
     response = _post_terminal(client, path, stream)
-    expected_status = (502 if path == "/ui/chat" else 503) if outcome == "admission" else 200
+    expected_status = 503 if outcome == "admission" else 200
     assert response.status_code == expected_status
     roots = [span for span in exporter.get_finished_spans() if span.kind == trace.SpanKind.SERVER]
     assert len(roots) == 1
@@ -387,7 +343,7 @@ def test_terminal_log_contract_across_transports(
 
 @pytest.mark.parametrize(
     "path,stream",
-    [TERMINAL_ROUTES[1], TERMINAL_ROUTES[-1]],
+    [("/v1/answer", False), ("/v1/chat", True)],
 )
 @pytest.mark.parametrize("outcome", ["budget", "model_error", "non_stop", "invalid_finalize"])
 def test_generation_terminal_logs_join_specific_root(
@@ -417,7 +373,7 @@ def test_generation_terminal_logs_join_specific_root(
         else 422
         if outcome == "budget"
         else 502
-        if path == "/ui/chat" or outcome == "model_error"
+        if outcome == "model_error"
         else 500
     )
     assert response.status_code == expected
@@ -435,7 +391,7 @@ def test_generation_terminal_logs_join_specific_root(
         assert any(event.get("alert") == "finish_reason_non_stop" for event in events)
 
 
-@pytest.mark.parametrize("path,stream", [TERMINAL_ROUTES[3], TERMINAL_ROUTES[-1]])
+@pytest.mark.parametrize("path,stream", [("/v1/chat", False)])
 def test_condense_failure_terminal_log_joins_root(terminal_telemetry, monkeypatch, path, stream):
     client, exporter, reader, events = terminal_telemetry
 
@@ -452,7 +408,7 @@ def test_condense_failure_terminal_log_joins_root(terminal_telemetry, monkeypatc
     assert sum(point.value for point in _points(reader, "rag.requests.total")) == 1
 
 
-@pytest.mark.parametrize("path,stream", [TERMINAL_ROUTES[0], TERMINAL_ROUTES[-1]])
+@pytest.mark.parametrize("path,stream", [("/v1/search", False), ("/v1/answer", True)])
 @pytest.mark.parametrize("sampling", ["disabled", "dropped"])
 def test_nonrecording_failures_never_invent_correlation(
     terminal_telemetry, monkeypatch, path, stream, sampling
@@ -479,14 +435,14 @@ def test_nonrecording_failures_never_invent_correlation(
         provider.shutdown()
 
 
-@pytest.mark.parametrize("route", ["answer", "console"])
+@pytest.mark.parametrize("route", ["answer", "chat"])
 def test_stream_response_failure_before_iteration_finishes_root(terminal_telemetry, route):
     from starlette.requests import ClientDisconnect
 
     _client, exporter, reader, events = terminal_telemetry
 
     async def run():
-        path = "/ui/chat/stream" if route == "console" else f"/v1/{route}"
+        path = f"/v1/{route}"
         request = Request(_scope(path))
         response = await _direct_turn(route, request, stream=True)
 
@@ -510,7 +466,7 @@ def test_stream_response_failure_before_iteration_finishes_root(terminal_telemet
     assert sum(point.value for point in _points(reader, "rag.requests.total")) == 1
 
 
-@pytest.mark.parametrize("route", ["search", "console"])
+@pytest.mark.parametrize("route", ["search", "chat"])
 def test_overlapping_awaited_requests_keep_independent_roots(
     terminal_telemetry, monkeypatch, route
 ):
@@ -530,7 +486,7 @@ def test_overlapping_awaited_requests_keep_independent_roots(
             return MagicSearch()()
 
         monkeypatch.setattr(app_mod, "retrieve_search", retrieve)
-        path = "/ui/chat" if route == "console" else f"/v1/{route}"
+        path = f"/v1/{route}"
         requests = []
         for index in range(2):
             scope = _scope(path)
@@ -566,7 +522,7 @@ def test_overlapping_awaited_requests_keep_independent_roots(
     assert {point.attributes["outcome"] for point in points} == {"client_disconnect", "ok"}
 
 
-@pytest.mark.parametrize("route", ["answer", "console"])
+@pytest.mark.parametrize("route", ["answer", "chat"])
 def test_overlapping_streams_do_not_end_or_borrow_other_root(
     terminal_telemetry, monkeypatch, route
 ):
@@ -621,7 +577,7 @@ def test_overlapping_streams_do_not_end_or_borrow_other_root(
         monkeypatch.setattr(
             app_mod, "llm", app_mod.HttpxLLMClient(app_mod.settings, client=WaitingHTTP())
         )
-        path = "/ui/chat/stream" if route == "console" else f"/v1/{route}"
+        path = f"/v1/{route}"
 
         async def drive(index):
             scope = _scope(path)

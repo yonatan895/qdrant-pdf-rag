@@ -176,11 +176,12 @@ def copy_chart(tmp_path: Path) -> Path:
 
 def copy_license_inputs(tmp_path: Path) -> None:
     """Everything scripts/license_inventory.py reads for a pack tree."""
-    # Every vendored console asset, not a fixed list: the checker binds each
-    # file in static/vendor, so a new vendored file must reach the tree too.
+    # Every vendored asset, not a fixed list: the checker binds each file in any
+    # src/**/static/vendor directory, so a new vendored file must reach the tree too.
     vendor = sorted(
         p.relative_to(REPO).as_posix()
-        for p in (REPO / "src/mainframe_rag/webui/static/vendor").iterdir()
+        for directory in REPO.glob("src/**/static/vendor")
+        for p in directory.iterdir()
         if p.is_file()
     )
     notices = sorted(
@@ -794,6 +795,14 @@ JAEGER_ENABLED=false
 JAEGER_QUERY_URL=sentinel-jaeger-query-url
 INGEST_ALIAS_PUBLISH=true
 """
+
+
+# The fixed refusal for the retired console switch (ADR-0018 D4): any non-empty
+# value, false included, stops the stage before any cluster call.
+UI_ENABLED_RETIRED_LINE = (
+    "  UI_ENABLED (retired in ADR-0018): remove it; the operator console was removed "
+    "and Open WebUI is the only front end"
+)
 
 
 def retired_keys_listed(stderr: str) -> list[str]:

@@ -141,7 +141,6 @@ STORAGE_PATTERNS = [
 
 HTTP_PATTERNS = [
     "src/mainframe_rag/agent/**",
-    "src/mainframe_rag/webui/**",
     "src/mainframe_rag/ui/**",
     "src/mainframe_rag/mcp/**",
     "src/mainframe_rag/serve/**",
@@ -149,7 +148,6 @@ HTTP_PATTERNS = [
     "tests/test_agent_api.py",
     "tests/test_agent_app.py",
     "tests/test_serve*.py",
-    "tests/test_webui*.py",
     "tests/test_mcp*.py",
     "tests/test_app*.py",
     "tests/test_stream*.py",

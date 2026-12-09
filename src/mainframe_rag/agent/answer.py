@@ -94,7 +94,7 @@ class ParsedAnswer(BaseModel):
     answer: str
     citations: list[str] = Field(default_factory=list)
     script: str | None = None
-    # Language tag of the first extracted script fence, for console rendering; None without one.
+    # Language tag of the first extracted script fence; None without one.
     script_lang: str | None = None
     citations_inferred: bool = False
     inferred_indices: list[int] = Field(default_factory=list)

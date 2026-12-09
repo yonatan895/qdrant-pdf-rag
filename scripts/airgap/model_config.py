@@ -139,7 +139,7 @@ MODEL_CONFIG_KEYS = (
 # Operator booleans that fail closed on any non-boolean spelling. One parser
 # for preflight and the values mapper (map_values.strict_bool wraps it).
 OPERATOR_BOOL_KEYS = (
-    "UI_ENABLED", "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
+    "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
     "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
@@ -188,6 +188,11 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "JAEGER_QUERY_URL",
         "d7765dc",
         "remove it; airgap:smoke reads TRACE_QUERY_URL, TRACE_QUERY_USER and TRACE_QUERY_PASSWORD",
+    ),
+    (
+        "UI_ENABLED",
+        "ADR-0018",
+        "remove it; the operator console was removed and Open WebUI is the only front end",
     ),
 )
 
@@ -1371,7 +1376,7 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
             raise ValueError(f"{name} must be low/medium/high/xhigh")
         result[field] = raw
     # The served template's effort domain; both efforts, explicit or default,
-    # must be members so the console and complex path never send another.
+    # must be members so neither the default nor the complex path sends another.
     raw = values.get("LLM_REASONING_EFFORTS", "")
     parts = [part.strip() for part in (raw or REASONING_EFFORT_DEFAULTS["LLM_REASONING_EFFORTS"]).split(",")]
     if any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):

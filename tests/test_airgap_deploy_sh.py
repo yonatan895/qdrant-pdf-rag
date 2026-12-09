@@ -259,7 +259,7 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
         "LLM_THINKING_RESERVE_TOKENS_SIMPLE": "512",
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "2048",
         "LLM_REASONING_EFFORT_SIMPLE": "low", "LLM_REASONING_EFFORT_COMPLEX": "medium",
-        "LLM_STREAM": "true", "UI_ENABLED": "true",
+        "LLM_STREAM": "true",
         "CHAT_CONDENSE_ENABLED": "true", "RERANK_ENABLED": "false",
     }
     alternate = {
@@ -267,7 +267,7 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
         "LLM_THINKING_RESERVE_TOKENS_SIMPLE": "0",
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "1000",
         "LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "high",
-        "LLM_STREAM": "false", "UI_ENABLED": "false",
+        "LLM_STREAM": "false",
         "CHAT_CONDENSE_ENABLED": "false", "RERANK_ENABLED": "true",
     }
     file_values = {
@@ -3434,6 +3434,24 @@ def test_deploy_refuses_a_d53595e_shaped_env_before_any_cluster_call(tree):
     assert r.returncode != 0, r.stdout
     assert sorted(retired_keys_listed(r.stderr)) == sorted(RETIRED_ENV_KEYS), r.stderr
     assert "sentinel-" not in r.stdout + r.stderr
+    log = tree[1]
+    assert not log.exists() or log.read_text() == ""
+    assert not ((tree[0]) / "dist").exists() or not list((tree[0] / "dist").glob("*rendered*"))
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_deploy_refuses_the_retired_console_switch_in_the_env_file_before_any_cluster_call(tree, value):
+    """ADR-0018 D4: any non-empty UI_ENABLED in airgap.env, false included, stops the deploy
+    with the fixed migration line before any render or cluster call."""
+    from tests.helpers_airgap import UI_ENABLED_RETIRED_LINE, retired_keys_listed
+
+    env_file = tree[0] / "console-switch.env"
+    env_file.write_text(f"UI_ENABLED={value}\n")
+    r = _run(tree, ("AIRGAP_ENV", str(env_file)))
+    assert r.returncode != 0, r.stdout
+    assert retired_keys_listed(r.stderr) == ["UI_ENABLED"], r.stderr
+    assert UI_ENABLED_RETIRED_LINE in r.stderr.splitlines()
+    assert not re.search(rf"(?<![A-Z_])UI_ENABLED={value}", r.stdout + r.stderr)
     log = tree[1]
     assert not log.exists() or log.read_text() == ""
     assert not ((tree[0]) / "dist").exists() or not list((tree[0] / "dist").glob("*rendered*"))

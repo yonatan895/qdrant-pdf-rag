@@ -49,7 +49,7 @@ on, a projected token is mounted only into the `oauth-proxy` container.
 It does not prove that reasoning
 works. Run the gateway probe before ingesting when using the
 modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
-console/answer checks in the operator runbook to verify the user experience.
+answer checks in the operator runbook to verify the user experience.
 
 <a id="prove"></a>
 **After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
@@ -185,7 +185,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`model_config.RETIRED_KEYS`; values are never printed): set
   `INTERNAL_REGISTRY`, `NAMESPACE` and `EMBED_BASE_URL` (or `GATEWAY_BASE_URL`),
   and remove the Jaeger keys (`OTEL_EXPORTER_OTLP_ENDPOINT`/`TRACE_QUERY_URL`
-  replace them).
+  replace them). `UI_ENABLED` is refused the same way: remove it (the operator
+  console is removed; [release notes](release-notes.md)).
 - `require_env` collects **all** missing keys before failing, so one run
   tells the operator everything to fill in. `EMBED_MODEL_REVISION` is a
   required key on every air-gap launch path (vllm mode refuses a blank
@@ -194,7 +195,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   string); storage classes containing `nfs` (any case) die — both
   `STORAGE_CLASS` and `SNAPSHOT_STORAGE_CLASS` are checked (the latter
   defaults to the former); the corpus PVC is not.
-- Operator booleans `UI_ENABLED`, `CONTEXTUAL_EMBED_ENABLED`,
+- Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_ALIAS_PUBLISH`, `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_CONDENSE_ENABLED`, `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`
   `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
@@ -606,13 +607,6 @@ Compatibility and lifecycle decisions:
   sidecar and ServiceAccount, including an existing Route's CA/timeout.
   Route-on deployment therefore requires its namespace and operator Secrets
   to exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
-- `UI_ENABLED=false` renders the API-only POC profile: the
-  Deployment carries `UI_ENABLED="false"` and the application serves its
-  stable 404 envelope on every `/ui` path with zero model/retrieval calls.
-  Unset keeps the default `/ui` served. UI selection is independent of
-  `AGENT_ROUTE`: disabling the console never removes OAuth/TLS/access
-  controls, and Route-off is not a UI-off claim. Invalid nonempty values
-  fail before mutation (`UI_ENABLED must be true/false`).
 - Qdrant's tag still strips `-unprivileged` before the upstream chart appends it.
   Snapshot class falls back to `STORAGE_CLASS`. Rehearsal-only sizing inputs
   (`QDRANT_STORAGE_SIZE`, `QDRANT_EXTRA_VALUES`, `QDRANT_TAG`, `INGEST_WORK_SIZE`,
@@ -1906,7 +1900,7 @@ GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
 lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
 in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
-probes only (no e2e, deploy, multi-peer docker, browser, GHCR, or
+probes only (no e2e, deploy, multi-peer docker, GHCR, or
 PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
 `agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
 GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
@@ -1941,7 +1935,7 @@ probe report the named witnesses GitHub's acceptance requires of that lane
 `tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
 live in `.github/workflows/e2e.yml`.
 
-- `ci.yml`/`load.yml`/`ha.yml`/`agent-probes.yml`/`browser.yml` run on
+- `ci.yml`/`load.yml`/`ha.yml`/`agent-probes.yml` run on
   `pull_request` and nightly (`schedule`, staggered UTC) plus
   `workflow_dispatch`, never on push to `main`;
   candidate acceptance reads only `pull_request`-event runs. Triggers, path
@@ -1957,9 +1951,8 @@ live in `.github/workflows/e2e.yml`.
   verification.
 - Policy: least-privilege permissions, timeouts, a top-level concurrency group
   (cancel-in-progress on PRs; main runs share `ci-main` and never cancel) and
-  SHA-pinned third-party actions. `load.yml`/`ha.yml`/`browser.yml` fail closed
-  on skips (`qa:ha` requires at least one pass; the browser lane uses a
-  digest-pinned Chrome for Testing). `coverage.yml` is advisory and never a
+  SHA-pinned third-party actions. `load.yml`/`ha.yml` fail closed
+  on skips (`qa:ha` requires at least one pass). `coverage.yml` is advisory and never a
   required check. `bench.yml` is never a PR gate and keeps its measurement
   phases sequential. No GPU work is added, and neither the runner nor path
   classification authorizes new network access or cluster operations.
@@ -2342,10 +2335,10 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
 assistant: the Open WebUI model users pick, the Route host (suggested example
 `rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name and the user docs. Code
 identifiers stay `mainframe_rag`, `mainframe-rag` and the Pipe (Function) ID `mainframe_rag_docs`; Open
-WebUI's own branding stays unmodified (ADR-0007 L1) and the console keeps its title.
+WebUI's own branding stays unmodified (ADR-0007 L1).
 
 Open WebUI is the main docs platform and is **on by default**
-(ADR-0008); the console stays the frozen fallback. It is a front end for the docs corpus and a
+(ADR-0008), the only front end: there is no UI fallback (ADR-0018). It is a front end for the docs corpus and a
 client of the agent: its only models are the repository docs Pipe's answer-depth entries
 over `/v1/chat` ([answer depth](#owui-answer-depth)). It
 holds no gateway key and no model connection (unless a team tool is enabled:
@@ -2617,7 +2610,7 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    Contract: [Open WebUI ratings](agent.md#openwebui-ratings).
 5. Give all signed-in users read access to each Rosetta model (one per answer depth, below) in
    the Open WebUI admin UI (the default visibility is an open Kind-trial item). Then sign in as an ordinary user and ask one
-   question: citations show as source chips, and the console still works.
+   question: citations show as source chips.
 
 <a id="owui-answer-depth"></a>
 **Answer depth.** The docs Pipe is an Open WebUI manifold: one Function whose entries
@@ -3019,7 +3012,7 @@ off with the rollback flag below until a qualified import is deployed.
 **Rollback (K1).** Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. Helm removes the
 Deployment, Service, Route, NetworkPolicy and ConfigMap. The claim `rag-openwebui-data` is kept
 (`helm.sh/resource-policy: keep`), and nothing purges it while the front end is off. The agent
-and the console are unchanged. Open WebUI chats cannot move into the console. A database that a
+is unchanged. A database that a
 newer pin has migrated rolls back only through the copy of the volume taken before the upgrade.
 Open WebUI runs its database migrations at start (`ENABLE_DB_MIGRATIONS`, default on): the
 first v0.13.4 start adds tables (comments, notifications, refresh-token sessions, chat view
@@ -4453,8 +4446,8 @@ the new default; the last column restores the behaviour before this change.
 | `ANSWER_SELECT_ENABLED` (`answerSelectEnabled`) | off (no key) | on | `ANSWER_SELECT_ENABLED=false` |
 | `ANSWER_EXPAND_ENABLED` (`answerExpandEnabled`) | off (no key) | on | `ANSWER_EXPAND_ENABLED=false` |
 
-- **Selection cost.** One extra lowest-effort reasoning call per answer, chat
-  or console turn whose question names no identifier and is not a trap, over
+- **Selection cost.** One extra lowest-effort reasoning call per answer or chat
+  turn whose question names no identifier and is not a trap, over
   a 40-hit retrieval (`answer_select_candidates`, about 1,000 characters per
   candidate in that prompt). Confirm the reasoning key's rate limit and
   quota first. A failed, timed-out or unusable selection packs the retrieval
@@ -4488,7 +4481,7 @@ set true, and so would the pod's Settings. An explicit
 `CHAT_CONDENSE_ENABLED=true` with the anchor unset turns the anchor default off,
 so a deployment that condensed before then keeps condensing. Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
-inputs `ANSWER_HIT_LIMIT` (hits per answer, chat and console
+inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and
 `RETRIEVE_MAX_CHUNKS_PER_DOC` (chunks kept per manual, `/v1/search` included)
 map to `models.reasoning.answerHitLimit` and `retrieveMaxChunksPerDoc`; unset

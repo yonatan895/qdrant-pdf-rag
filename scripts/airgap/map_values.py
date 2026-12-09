@@ -156,6 +156,14 @@ def split_retire(raw: str) -> list[str]:
     return entries
 
 
+def refuse_retired_ui_value(values: dict) -> None:
+    """ADR-0018: no release value may select the removed operator console (a patched mapper
+    or a values overlay merged into this output). One fixed message."""
+    if "ui" in values:
+        die("the release values set the retired chart value ui.enabled; the operator console was "
+            "removed (ADR-0018): remove it")
+
+
 def image_digest(role: str) -> dict:
     """Verified manifest digest exported as IMAGE_DIGEST_<ROLE> by the deploy/ingest
     identity check. Unset keeps the tag-only reference; a malformed value fails
@@ -242,8 +250,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     rerank_enabled = lenient_bool(env("RERANK_ENABLED"))
     metrics_enabled = env("METRICS_ENABLED") == "true"
-    # Independent of AGENT_ROUTE: disabling the UI never touches Route/OAuth/TLS wiring.
-    ui_enabled = strict_bool("UI_ENABLED", env("UI_ENABLED"), True)
 
     try:
         policy_enabled, policy_namespaces = network_policy(os.environ)
@@ -541,7 +547,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             "enabled": metrics_enabled,
             "serviceMonitor": {"enabled": monitor_deploy},
         },
-        "ui": {"enabled": ui_enabled},
         "networkPolicy": {"enabled": policy_enabled, "allowedNamespaces": policy_namespaces},
         **({"feedback": feedback} if feedback else {}),
         # Default on in the chart: an explicit opt-out must reach the render.
@@ -614,6 +619,7 @@ def main(argv: list[str]) -> int:
         print("FAIL: the generations Job runs only list, dispose-snapshots or dispose", file=sys.stderr)
         return 1
     values = build_values(deploy_only=deploy_only, generations_args=generations_args or None)
+    refuse_retired_ui_value(values)
     namespace = values.pop("_meta")["namespace"]
     header = (
         "# Generated release values. Deployment input/evidence, "

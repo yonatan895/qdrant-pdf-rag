@@ -102,7 +102,6 @@ def base_values() -> dict:
         },
         "openobserve": {"credentialsSecretName": "openobserve-credentials"},
         "metrics": {"enabled": False},
-        "ui": {"enabled": True},
         # Open WebUI is default-on and fails closed without site inputs; front-end
         # tests override this opt-out with their own.
         "openwebui": {"enabled": False},

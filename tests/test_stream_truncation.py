@@ -805,12 +805,11 @@ def test_truncation_alert_detail_is_fixed_vocabulary():
 
 @pytest.fixture
 def truncating_client(monkeypatch, synthetic_pdf, servable_representation_gate):
-    monkeypatch.setenv("UI_ENABLED", "true")
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     yield from _client(monkeypatch, synthetic_pdf, truncation_after_token(REASON_MISSING_DONE))
 
 
-@pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat", "/ui/chat/stream"])
+@pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
 def test_truncated_stream_alerts_once_with_one_terminal_frame(
     truncating_client, monkeypatch, caplog, path
 ):
@@ -824,8 +823,7 @@ def test_truncated_stream_alerts_once_with_one_terminal_frame(
     monkeypatch.setattr(app_mod, "record_request", spy)
     messages = [{"role": "user", "content": "IEA500I command"}]
     body = {"query": "IEA500I command"} if path == "/v1/answer" else {"messages": messages}
-    if path != "/ui/chat/stream":
-        body["stream"] = True
+    body["stream"] = True
     with caplog.at_level(logging.INFO):
         resp = truncating_client.post(path, json=body)
 
@@ -836,7 +834,7 @@ def test_truncated_stream_alerts_once_with_one_terminal_frame(
     ]
     assert len(alerts) == 1
     assert "Partial" not in json.dumps(alerts[0])
-    endpoint = {"/v1/answer": "answer", "/v1/chat": "chat", "/ui/chat/stream": "console"}[path]
+    endpoint = {"/v1/answer": "answer", "/v1/chat": "chat"}[path]
     assert recorded == [(endpoint, "upstream_error", "identifier", 1)]
     if path == "/v1/chat":
         frames = [line for line in resp.text.splitlines() if line.startswith("data: ")]

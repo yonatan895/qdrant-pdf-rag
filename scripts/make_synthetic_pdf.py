@@ -225,7 +225,7 @@ def build_rexx(out_path: Path, doc_id: str = "SA22-8005-00") -> Path:
     return out_path
 
 
-# Invented "Synthetic Corp" manuals for scripts/record_demo.py; no vendor text.
+# Invented "Synthetic Corp" manuals for demonstrations (--synthetic-corp); no vendor text.
 # `build_corp_manual` raises when a page would overflow, so an edit never silently clips a sentence.
 CORP_FOOTER = "(c) Synthetic Corp 2026 - Invented demo manual, not a real product"
 

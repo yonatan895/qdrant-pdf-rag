@@ -25,7 +25,9 @@ are exporter artifacts (constant per process), not query dimensions.
 
 Label vocabularies (bounded by construction; anything else never becomes a label):
 
-- `endpoint`: `search`, `answer`, `chat`, `console` (anything else is not counted).
+- `endpoint`: `search`, `answer`, `chat` (anything else is not counted). No
+  series carries `console` since the operator console was removed (ADR-0018):
+  a dashboard that filters on it shows an empty series.
 - `query_class`: classifier output (`nl` observed); `unknown` when unclassified.
 - `outcome`: `ok` plus the fixed client/server outcome vocabulary (`invalid_request` observed).
 - `verification_state`: member of `VERIFICATION_STATES` when known, else the

@@ -14,6 +14,7 @@ from tests.helpers_airgap import (
     RETIRED_ENV_KEYS,
     RETIRED_ENV_VALUES,
     STUB_TOOL,
+    UI_ENABLED_RETIRED_LINE,
     connected_checkout,
     copy_chart,
     install_rendering_helm,
@@ -2265,6 +2266,18 @@ def test_validate_accepts_empty_and_commented_retired_keys_then_refuses_the_fill
     bad = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, empty + "REGISTRY_INTERNAL=x\n")})
     assert bad.returncode != 0
     assert retired_keys_listed(bad.stderr) == ["REGISTRY_INTERNAL"]
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_validate_refuses_the_retired_console_switch_in_the_env_file(tree, value):
+    """ADR-0018 D4: any non-empty UI_ENABLED in airgap.env, false included, is refused with
+    the fixed migration line before any tool call; an emptied key is unset and passes."""
+    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, "UI_ENABLED=\n")})
+    assert good.returncode == 0, good.stderr
+    r, calls = _run_with_recording_stubs(tree, {"AIRGAP_ENV": _write_env_file(tree, f"UI_ENABLED={value}\n")})
+    _assert_retired_refusal(r, calls, ["UI_ENABLED"])
+    assert UI_ENABLED_RETIRED_LINE in r.stderr.splitlines()
+    assert not re.search(rf"(?<![A-Z_])UI_ENABLED={value}", r.stdout + r.stderr)
 
 
 _JAEGER_LINE = "OTEL_EXPORTER_OTLP_ENDPOINT (retired in d7765dc): points at the retired in-cluster Jaeger"

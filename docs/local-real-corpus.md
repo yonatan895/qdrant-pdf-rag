@@ -220,7 +220,7 @@ reasoning call and needs its own latency/quality acceptance; a fallback to the
 raw question can still produce insufficient evidence.
 
 Verify search, grounded answer and follow-up, streaming completion, long-input
-refusal, liveness/readiness and the enabled console. Keep manual answers/browser
+refusal and liveness/readiness. Keep manual answers/browser
 captures private; share counts and outcomes. Replace Qdrant/agent/OpenObserve pods,
 then verify collection/control state, next ordinary search/answer and the exact
 **pre-replacement trace ID**. Stable PVC UIDs alone do not prove retained content.
@@ -253,7 +253,7 @@ model revisions and private configuration inventory beside the report. Mixed
 candidate components are explicit diagnostic evidence, not exact-release
 acceptance. The check does not replace gateway/TLS, browser or persistence tests.
 
-Open **http://localhost:8087/ui** and **http://localhost:5080**. On Windows/WSL,
+Open **http://localhost:8087/healthz** and **http://localhost:5080**. On Windows/WSL,
 check listeners on both hosts and verify these URLs from the Windows side;
 a successful WSL curl does not prove the browser reaches the same listener.
 The September audit used 8087 because an unrelated Windows `AgentService`

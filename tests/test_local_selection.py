@@ -16,7 +16,7 @@ TREE = {
     'src/mainframe_rag/rel/mod.py': 'from .. import core\n',
     'src/mainframe_rag/contracted.py': 'X = 1\n',
     'src/mainframe_rag/orphan.py': 'Y = 1\n',
-    'src/mainframe_rag/webui/static/app.js': '// asset\n',
+    'src/mainframe_rag/static/app.js': '// asset\n',
     'scripts/runner.py': 'import mainframe_rag.api\n',
     'scripts/tool.sh': 'true\n',
     'tests/__init__.py': '',
@@ -54,7 +54,7 @@ def tree(tmp_path):
     # script that imports it and is run by path from a helper the test imports.
     (['src/mainframe_rag/core.py'], ['tests/test_api.py', 'tests/test_rel.py', 'tests/test_runner.py']),
     (['scripts/tool.sh'], ['tests/test_tool.py']),  # basename; my_tool.sh is a different file
-    (['src/mainframe_rag/webui/static/app.js'], ['tests/test_static.py']),
+    (['src/mainframe_rag/static/app.js'], ['tests/test_static.py']),
     (['src/mainframe_rag/contracted.py'], ['tests/test_other.py']),  # context-map evidence
     (['tests/test_other.py'], ['tests/test_other.py']),
 ])

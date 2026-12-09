@@ -19,11 +19,8 @@ The record each release fills in is the
 - A change under `src/`, or under `scripts/` where `.dockerignore` lets it
   into the images, replaces the app images' `COPY src/` or `COPY scripts/`
   layer ([layer replacement](#layer-replacement)). Refused inside them:
-  `scripts/dependency_lock.py`, the `scripts/tools/*-pin.txt` pins, the
-  reference-docs definitions, and the licence-tracked vendored assets under
-  `src/mainframe_rag/webui/static/vendor/` (their licence record and
-  notices are copied from the base, so a changed asset would ship
-  unchecked). Without such a change, each app archive is the base
+  `scripts/dependency_lock.py`, the `scripts/tools/*-pin.txt` pins and the
+  reference-docs definitions. Without such a change, each app archive is the base
   release's bytes under the new commit's member name. A change to a lock,
   pin, Containerfile, licence input or any other refused path is never
   released from the gap: report it upstream (D2). Inside

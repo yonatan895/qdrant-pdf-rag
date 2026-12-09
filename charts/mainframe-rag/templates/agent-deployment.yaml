@@ -135,8 +135,6 @@ spec:
               value: {{ .Values.metrics.enabled | toString | quote }}
             - name: CHAT_CONDENSE_ENABLED
               value: {{ .Values.models.reasoning.condenseEnabled | toString | quote }}
-            - name: UI_ENABLED
-              value: {{ .Values.ui.enabled | toString | quote }}
             - name: RERANK_ENABLED
               value: {{ .Values.models.rerank.enabled | toString | quote }}
             - name: RERANK_BASE_URL

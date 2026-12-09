@@ -1405,7 +1405,7 @@ class TaskContractsTests(unittest.TestCase):
         self.recorder_env = {"RECORDER_LOG": str(self.log)}
         values = {key: f"cli {key} Ω ;$(touch SENTINEL) ' \"\t\nend" for key in keys}
         values.update(AIRGAP_ENV=str(self.root / "airgap.env"),
-                      AIRGAP_DRYRUN="0", UI_ENABLED="false")
+                      AIRGAP_DRYRUN="0")
         ambient = {key: f"ambient {key}" for key in keys}
         # Exercise the public stages, not the number/indentation of YAML maps.
         for stage in ("pack", "load", "deploy", "ingest", "smoke", "validate", "pipeline"):

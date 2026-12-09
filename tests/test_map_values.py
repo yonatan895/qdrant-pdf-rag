@@ -288,25 +288,12 @@ def test_retired_in_place_switch(monkeypatch, mapper_env, raw, accepted):
 
 
 @pytest.mark.parametrize("raw,expected", [
-    ("", True), ("true", True), ("1", True), ("yes", True),
-    ("false", False), ("0", False), ("no", False),
-])
-def test_ui_enabled_selection(monkeypatch, mapper_env, raw, expected):
-    # Unset keeps the chart default (true); false must survive truthiness/defaulting.
-    monkeypatch.setenv("UI_ENABLED", raw)
-    r, out = mapper_env()
-    assert r.returncode == 0, r.stderr
-    assert load_values(out)["ui"] == {"enabled": expected}
-
-
-
-
-
-@pytest.mark.parametrize("raw,expected", [
     ("", True), ("true", True), ("1", True), ("YES", True),
     ("false", False), ("0", False), ("no", False),
 ])
 def test_agent_network_policy_selection_defaults_on(monkeypatch, mapper_env, raw, expected):
+    """Unset keeps the default true; an explicit false survives the mapping instead of
+    becoming the default true."""
     monkeypatch.setenv("AGENT_NETWORK_POLICY", raw)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -315,7 +302,6 @@ def test_agent_network_policy_selection_defaults_on(monkeypatch, mapper_env, raw
 
 @pytest.mark.parametrize(("env", "message", "echoed"), [
     ({"INGEST_REINGEST": "maybe", "CORPUS_PVC": "corpus-pvc"}, "INGEST_REINGEST", ()),
-    ({"UI_ENABLED": "maybe"}, "UI_ENABLED must be true/false", ()),
     ({"AGENT_NETWORK_POLICY": "maybe"}, "AGENT_NETWORK_POLICY must be true/false", ()),
     # This leg's shared parser names the rejected value; the others do not.
     ({"SERVICEMONITOR_ENABLED": "maybe"}, "SERVICEMONITOR_ENABLED", ("maybe",)),
@@ -324,7 +310,7 @@ def test_agent_network_policy_selection_defaults_on(monkeypatch, mapper_env, raw
     ({"CORPUS_PVC": "corpus-pvc", "GATEWAY_API_KEY_SECRET": "gw-keys",
       "INGEST_RETIRE_DOCS": "SA22-0000-00", "INGEST_AUTHORIZE_FROM_CATALOG": "yes please"},
      "INGEST_AUTHORIZE_FROM_CATALOG", ()),
-], ids=["ingest-reingest", "ui-enabled", "agent-network-policy", "servicemonitor",
+], ids=["ingest-reingest", "agent-network-policy", "servicemonitor",
         "contextual-embed", "authorize-from-catalog"])
 def test_strict_boolean_garbage_is_refused(monkeypatch, mapper_env, env, message, echoed):
     for key, value in env.items():
@@ -921,7 +907,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
         "LLM_REASONING_EFFORT_SIMPLE": "low",
         "LLM_REASONING_EFFORT_COMPLEX": complex_effort,
         "LLM_REASONING_EFFORTS": efforts,
-        "LLM_STREAM": stream, "UI_ENABLED": "true",
+        "LLM_STREAM": stream,
         "CHAT_CONDENSE_ENABLED": "true", "RERANK_ENABLED": "false",
     }
     for name, value in selected.items():
@@ -1978,6 +1964,53 @@ def test_mapper_refuses_a_retired_key_before_rendering(monkeypatch, mapper_env):
     assert mapper_env()[0].returncode == 0
 
 
+@pytest.mark.parametrize("raw", ["true", "false"])
+def test_mapper_refuses_the_retired_console_switch_whatever_its_value(monkeypatch, mapper_env, raw):
+    """ADR-0018 D4: UI_ENABLED is a retired key. Any non-empty value, false included, is
+    refused with the fixed migration line, no values file is written and the value is not
+    echoed; empty is unset."""
+    monkeypatch.setenv("UI_ENABLED", raw)
+    r, out = mapper_env()
+    assert r.returncode != 0
+    assert not out.exists()
+    assert re.findall(r"(?m)^  ([A-Z_]+) \(retired in ", r.stderr) == ["UI_ENABLED"]
+    assert ("  UI_ENABLED (retired in ADR-0018): remove it; the operator console was removed "
+            "and Open WebUI is the only front end") in r.stderr
+    assert re.search(rf"\b{raw}\b", r.stdout + r.stderr) is None
+    monkeypatch.setenv("UI_ENABLED", "")
+    assert mapper_env()[0].returncode == 0
+
+
+def test_mapper_refuses_release_values_that_set_the_retired_ui_value(mapper_env):
+    """ADR-0018: the chart value ui.enabled is retired. The mapper's last guard refuses any
+    release values that still carry it with one fixed message, and an ordinary mapping (every
+    other default) never emits it."""
+    from scripts.airgap import map_values
+
+    for values in ({"ui": {"enabled": True}}, {"ui": {"enabled": False}}, {"ui": {}}):
+        with pytest.raises(SystemExit) as caught:
+            map_values.refuse_retired_ui_value({"replicaCount": 3, **values})
+        assert caught.value.code == 1
+    map_values.refuse_retired_ui_value({"replicaCount": 3, "openwebui": {"enabled": False}})
+    # The real mapper entry point with a build step that still emits the value.
+    script = (
+        "import sys\nfrom scripts.airgap import map_values\n"
+        "real = map_values.build_values\n"
+        "map_values.build_values = lambda **kw: {**real(**kw), 'ui': {'enabled': True}}\n"
+        "raise SystemExit(map_values.main(['--out', sys.argv[1]]))\n"
+    )
+    out = Path(tempfile.mkdtemp()) / "release-values.yaml"
+    r = subprocess.run([sys.executable, "-c", script, str(out)],
+                       capture_output=True, text=True, cwd=REPO, check=False)
+    assert r.returncode == 1
+    assert r.stderr == ("FAIL: the release values set the retired chart value ui.enabled; the operator "
+                        "console was removed (ADR-0018): remove it\n")
+    assert not out.exists()
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert "ui" not in load_values(out)
+
+
 def test_current_airgap_env_example_is_not_refused():
     """Live and commented assignments in the shipped example name no retired key."""
     from scripts.airgap.model_config import RETIRED_KEYS, require_no_retired_keys
@@ -1996,10 +2029,11 @@ def test_retired_key_table_entries_are_complete_and_fixed():
 
     assert [entry[0] for entry in RETIRED_KEYS] == [
         "REGISTRY_INTERNAL", "OPENSHIFT_NAMESPACE", "VLLM_BASE_URL",
-        "JAEGER_ENABLED", "JAEGER_QUERY_URL",
+        "JAEGER_ENABLED", "JAEGER_QUERY_URL", "UI_ENABLED",
     ]
     for _key, ref, message in RETIRED_KEYS:
-        assert re.fullmatch(r"[0-9a-f]{7}", ref) and message
+        # A key is retired by a short commit or by an accepted ADR.
+        assert re.fullmatch(r"[0-9a-f]{7}|ADR-\d{4}", ref) and message
     with pytest.raises(ValueError) as caught:
         require_no_retired_keys({key: "sentinel-value" for key, _, _ in RETIRED_KEYS})
     assert "sentinel-value" not in str(caught.value)

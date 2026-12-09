@@ -184,7 +184,6 @@
       "TOOL_RESEARCH_PLAN_MAX_TOKENS",
       "TOOL_RESEARCH_STAGE_BUDGET_S",
       "TOOL_RESEARCH_TOOLS",
-      "UI_ENABLED",
       "ZOS_BRIDGE_CPU_LIMIT",
       "ZOS_BRIDGE_CPU_REQUEST",
       "ZOS_BRIDGE_MEMORY_LIMIT",
@@ -216,6 +215,7 @@
       "JAEGER_QUERY_URL",
       "OPENSHIFT_NAMESPACE",
       "REGISTRY_INTERNAL",
+      "UI_ENABLED",
       "VLLM_BASE_URL"
     ],
     "task_names": [
@@ -495,7 +495,6 @@
       "mainframe-rag:tracing.enabled",
       "mainframe-rag:tracing.endpoint",
       "mainframe-rag:tracing.serviceName",
-      "mainframe-rag:ui.enabled",
       "mainframe-rag:zosRead.approvedRoles",
       "mainframe-rag:zosRead.auditKey.key",
       "mainframe-rag:zosRead.auditKey.secretName",
@@ -639,7 +638,9 @@
     ]
   },
   "removed": {
-    "airgap_env_keys": [],
+    "airgap_env_keys": [
+      "UI_ENABLED"
+    ],
     "retired_env_keys": [],
     "task_names": [
       "local:colab:initialize-fresh",
@@ -647,7 +648,9 @@
       "local:colab:run",
       "local:colab:stop"
     ],
-    "chart_values": [],
+    "chart_values": [
+      "mainframe-rag:ui.enabled"
+    ],
     "script_flags": [],
     "gap_paths": [],
     "bundle_layout": []

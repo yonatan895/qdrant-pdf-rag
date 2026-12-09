@@ -201,7 +201,6 @@ from mainframe_rag.tracing import (
     start_span,
     use_span,
 )
-from mainframe_rag.webui.routes import router as webui_router
 
 log = logging.getLogger("agent")
 
@@ -327,7 +326,7 @@ class _RequestSpan:
 
     def stream(self, source, *, query_class="unknown", hits=None, keepalive=False, **kwargs):
         """The SSE response. `keepalive` (a stream-first chat turn) adds the keepalive; without it
-        (the /v1/answer and console streams) the response carries only its source's frames."""
+        (the /v1/answer stream) the response carries only its source's frames."""
         response = _RequestStreamingResponse(_SpanStream(source, self), **kwargs)
         self.query_class = query_class
         self.hits = hits
@@ -614,7 +613,7 @@ def _require_embed_input(request_id: str, query: str) -> None:
 def prepare_chat_request(
     request_id: str, messages: list[ChatMessage], splunk_context: str | None = None
 ) -> PreparedChatTurn:
-    """Map the common chat-input validation to the API/console error contract."""
+    """Map the common chat-input validation to the API error contract."""
     try:
         turn = prepare_chat_turn(messages, settings, splunk_context)
     except RequestTooLarge as exc:
@@ -783,7 +782,7 @@ async def serving_settings() -> Settings:
 
 async def serving_deps(rsc: AgentResources | None = None) -> AnswerCoreDeps:
     """Shared answer-core deps bound to the validated physical generation —
-    the one gate for /v1/answer, /v1/chat*, and the operator console."""
+    the one gate for /v1/answer and /v1/chat*."""
     rsc = rsc or resources()
     return replace(core_deps(rsc), settings=await serving_settings())
 
@@ -932,7 +931,7 @@ async def _attach_zos_observation(
     step: int | None = None, timeout_s: float | None = None,
     on_step: Callable[[str, str], None] | None = None, tag: str | None = None,
 ) -> None:
-    """The Docs routes' z/OS dataset read (ADR-0012; never the console): one read when enabled and
+    """The Docs routes' z/OS dataset read (ADR-0012): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
     Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
@@ -1324,8 +1323,6 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="mainframe-rag agent", version="0.1.0", lifespan=lifespan)
-# Operator console (ADR-0004); fails closed (stable 404) while ui_enabled is False.
-app.include_router(webui_router)
 
 
 class SearchRequest(BoundedRequestText):
@@ -1786,7 +1783,7 @@ def _record_handler_error(request: Request, code: str, *, body_refusal: bool = F
     url = getattr(request, "url", None)
     path = getattr(url, "path", "") if url is not None else ""
     endpoint = endpoint_for_path(path)
-    if endpoint is None or (endpoint == "console" and not settings.ui_enabled):
+    if endpoint is None:
         return
     started = getattr(request.state, "started", None)
     elapsed = time.monotonic() - started if started is not None else 0.0
@@ -1959,7 +1956,7 @@ _SERVING_BUILD_TOMBSTONED = (
 
 
 async def evaluate_healthz() -> tuple[HealthzResponse, int]:
-    """Readiness for GET /healthz and the console badge: (body, status). Degraded is non-2xx since
+    """Readiness for GET /healthz: (body, status). Degraded is non-2xx since
     Kubernetes probes treat 200-399 as success; `empty` stays ready so deploy can precede ingest."""
     qdrant_ok = False
     embed_ok: bool | None = None
@@ -2924,32 +2921,6 @@ def _chat_final_frames(
         chat_id, llm_model, finish_reason=output.finish_reason, extra=extra_meta
     )
     yield format_openai_done()
-
-
-async def prepare_chat_core(
-    owner: _RequestSpan,
-    messages: list[ChatMessage],
-    *,
-    splunk_context: str | None,
-    product: str | None,
-    version: str | None,
-    temperature: float | None = None,
-    reasoning_effort: ReasoningEffort | None = None,
-    images: tuple[TurnImage, ...] = (),
-    research_mode: bool = False,
-    tool_research: bool = False,
-) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
-    """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike:
-    the local checks (`_prepare_chat_local`), then the work that waits on the model, the
-    embedder or Qdrant (`_prepare_chat_remote`). A streaming /v1/chat* turn runs the first
-    before its response starts and the second inside the stream."""
-    local = await _prepare_chat_local(owner, messages, splunk_context)
-    core_input = await _prepare_chat_remote(
-        owner, local, messages, splunk_context=splunk_context, product=product, version=version,
-        temperature=temperature, reasoning_effort=reasoning_effort, images=images,
-        research_mode=research_mode, tool_research=tool_research,
-    )
-    return core_input, local.deps, local.llm_model
 
 
 @dataclass(frozen=True)

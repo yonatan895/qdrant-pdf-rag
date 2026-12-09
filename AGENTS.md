@@ -68,7 +68,7 @@ unless an incident requires more: [process budget](docs/agent-workflow.md#proces
   may be read-only NFS. Serving credentials are read-only; ingest/admin actions
   use writer credentials. The optional console Route requires OAuth and its
   documented pin/Secret checks.
-- Search never calls an LLM; answers/chat/console use the designated reasoning
+- Search never calls an LLM; answers/chat use the designated reasoning
   model. [HTTP and model contracts](docs/agent.md#http-model-contract) own the
   per-operation retry/fallback rules. Client errors contain fixed messages and
   stable codes, never exception/upstream text. Logs contain no secrets/manual text.
