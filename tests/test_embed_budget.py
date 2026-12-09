@@ -17,7 +17,7 @@ from mainframe_rag.ingest.chunk import (
     SPLIT_OVERLAP_CHARS,
     make_chunks,
 )
-from mainframe_rag.ingest.embed import build_embed_text
+from mainframe_rag.ingest.embed_text import build_embed_text
 from mainframe_rag.ingest.ibm_pdf import parse_pdf
 
 EMBED_WINDOW_TOKENS = 4096

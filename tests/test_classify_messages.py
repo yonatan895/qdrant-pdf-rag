@@ -1,5 +1,9 @@
 """Classification and chrome-stripping tests (synthetic strings only)."""
 
+import random
+import re
+import time
+
 import pytest
 
 from mainframe_rag.ingest.chrome import chrome_lines, strip_page
@@ -151,3 +155,42 @@ def test_chunk_type_vocabulary_is_frozen():
     for text, expected in samples:
         assert classify(text) == expected
         assert classify(text) in get_args(ChunkType)
+
+
+# The column pattern the classifier used before it found a column gap in linear time (its cost
+# grew with the square of a line's length when the line held no gap). The classifier must
+# decide every line exactly as this pattern did.
+_PATTERN_COLUMN = re.compile(r"\S(?:.*\S)?(?:\s{2,}\S)+")
+
+
+def test_the_column_decision_reads_every_line_as_the_pattern_it_replaces():
+    from itertools import product
+
+    from mainframe_rag.ingest.classify import _COLUMN_RE
+
+    blanks = (" ", "\t", "\N{NO-BREAK SPACE}", "\N{IDEOGRAPHIC SPACE}")
+    alphabet = (*blanks, "a", "|")
+    checked = 0
+    for length in range(8):
+        for chars in product(alphabet, repeat=length):
+            line = "".join(chars)
+            assert bool(_COLUMN_RE.search(line)) == bool(_PATTERN_COLUMN.search(line)), repr(line)
+            checked += 1
+    assert checked == sum(len(alphabet) ** n for n in range(8))
+    unicode_blanks = [chr(c) for c in range(0x3001) if chr(c).isspace()]
+    pool = (*unicode_blanks, "a", "-", "#", ".", "\N{ZERO WIDTH SPACE}", "\N{ZERO WIDTH NO-BREAK SPACE}", "x y", "  ")
+    rng = random.Random(20261209)
+    for _ in range(20_000):
+        line = "".join(rng.choice(pool) for _ in range(rng.randint(0, 40)))
+        assert bool(_COLUMN_RE.search(line)) == bool(_PATTERN_COLUMN.search(line)), repr(line)
+
+
+def test_a_long_line_without_a_column_gap_is_decided_in_linear_time():
+    """The replaced pattern took about ten seconds on these lines; the decision now takes well
+    under a millisecond, so the bound leaves a wide margin for a slow or shared host."""
+    from mainframe_rag.ingest.classify import is_table_block
+
+    lines = [("a " * 16_384)[:32_768], "-" * 32_768, "x" + " " * 32_766]
+    started = time.perf_counter()
+    assert [is_table_block(line) for line in lines] == [False, False, False]
+    assert time.perf_counter() - started < 2.0

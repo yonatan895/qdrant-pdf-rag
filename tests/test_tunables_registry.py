@@ -42,7 +42,8 @@ SUPPLIED = "zz-supplied-text-zz"
 # The template whose pod each name in tunables.PODS is, and the rendered object it becomes.
 # The agent's env list is the shared template the Deployment (and the site-evaluation CronJob) includes.
 POD_TEMPLATES = {"agent": ("_agent-env.tpl", "Deployment/rag-agent"), "ingest": ("ingest-job.yaml", "Job/ingest")}
-# No live entry is a closed choice yet; this one keeps that type's parser, message and schema held.
+# A closed choice held apart from the live entries, so that type's parser, message and schema stay
+# held whatever the live choices become.
 CHOICE = tunables.Tunable("SAMPLE_CHOICE", "enum", "first", ("agent",), "operational", "A sample closed choice.",
                           choices=("first", "second"))
 
@@ -223,7 +224,8 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
             entry.parse(text)
         assert str(caught.value) == entry.message(), text
     low, high = ends(entry)
-    family = {"int": f"an integer from {low} to {high}", "bool": "true/false", "enum": "one of first, second",
+    family = {"int": f"an integer from {low} to {high}", "bool": "true/false",
+              "enum": "one of " + ", ".join(entry.choices),
               "float": f"a number from {tunables.shown(low)} to {tunables.shown(high)}"}
     assert entry.message() == f"{entry.name} must be {family[entry.kind]}"
     assert SUPPLIED not in entry.message()
@@ -232,6 +234,15 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
 def test_a_closed_choice_gets_a_closed_schema():
     assert CHOICE.schema() == {"type": "string", "enum": ["first", "second"]}
     assert CHOICE.message() == "SAMPLE_CHOICE must be one of first, second"
+
+
+def test_the_dense_quantization_key_takes_its_two_forms_and_refuses_any_other_at_validate(tmp_path):
+    message = "FAIL: DENSE_QUANTIZATION must be one of scalar_int8, turboquant_bits4\n"
+    for text in ("turbo4", "bits4", "int8", "TURBOQUANT_BITS4", "turboquant_bits8"):
+        done = run_tool("model_config.py", env={"DENSE_QUANTIZATION": text})
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", message), text
+    for text in ("scalar_int8", "turboquant_bits4"):
+        assert run_tool("model_config.py", env={"DENSE_QUANTIZATION": text}).returncode == 0, text
 
 
 @ENTRIES
@@ -338,7 +349,8 @@ def test_the_chart_refuses_what_the_mapper_would_never_write(entry, tmp_path):
     out = tmp_path / "values.yaml"
     assert run_tool("map_values.py", "--out", str(out), env={}).returncode == 0
     pod = entry.pods[0]
-    good = tunables.shown(sample(entry))
+    # --set-json takes JSON: a choice is a quoted string.
+    good = json.dumps(sample(entry)) if entry.kind == "enum" else tunables.shown(sample(entry))
     wrong = [f'tunables.{pod}.{entry.name}="{SUPPLIED}"', f"tunables.{pod}.NOT_A_TUNABLE=1",
              f"tunables.not-a-pod.{entry.name}={good}"]
     if is_number(entry):

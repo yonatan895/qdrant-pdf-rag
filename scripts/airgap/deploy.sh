@@ -83,6 +83,7 @@ if [ "$SERVICEMONITOR_DEPLOY" = "1" ]; then
     cp dist/app-helm-render/mainframe-rag/templates/servicemonitor.yaml dist/servicemonitor-rendered.yaml
 fi
 preflight_cluster_state dist
+refuse_rules_change dist
 
 echo "==> Namespace: $NAMESPACE"
 if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then

@@ -6,6 +6,8 @@ document verifies; PublishFake models alias + snapshot semantics.
 
 from __future__ import annotations
 
+import gc
+import json
 import os
 import re
 from itertools import permutations
@@ -107,6 +109,7 @@ class PublishFake(PointStore):
 
 
 def _publish_env(monkeypatch):
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -146,8 +149,8 @@ def _gen_collections(fake: PublishFake) -> list[str]:
     return sorted(n for n in fake.collections if "__gen" in n and not n.endswith("__completions"))
 
 
-def _published_one(tmp_path, monkeypatch):
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+def _published_one(tmp_path, monkeypatch, store=None):
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=store)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
     assert _run_main(monkeypatch, corpus, progress) == 0
     return fake, corpus, progress
@@ -840,6 +843,165 @@ def test_interrupted_same_contract_repair_resumes_recorded_build(tmp_path, monke
     assert fake.aliases[ALIAS] == staging
     assert not state_path.exists()
     assert _gen_collections(fake) == sorted([live, staging])
+
+
+def _live_form_store(live_form: str):
+    """The store double of the upgrade-path tests: one whose live form reads unknown (no
+    quantization in the reported config) or one that reports INT8 as the server does; with the
+    dense quantization key unset both take the same path."""
+    return None if live_form == "unknown" else _QuantizationFake()
+
+
+@pytest.mark.parametrize("live_form", ["unknown", "scalar_int8"])
+def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switches(tmp_path, monkeypatch, live_form):
+    """INGEST_HOLD_BEFORE_SWITCH: the build is sealed and stays recorded, and nothing that
+    serves moves (alias, live points, no safety snapshot); a second held run builds nothing;
+    the same run without the hold builds nothing either, snapshots live and switches to
+    exactly the held content."""
+    import json
+
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=_live_form_store(live_form))
+    live = fake.aliases[ALIAS]
+    points_before = [(p.id, dict(p.payload or {})) for p in fake.collections[live]]
+    builds: list[str] = []
+    real_inner = run_ingest._run_impl
+
+    def counting_inner(*args, **kwargs):
+        if kwargs.get("staging") is not None:
+            builds.append(kwargs["staging"].staging)
+        return real_inner(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_run_impl", counting_inner)
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    state_path = publish_state_path(progress, ALIAS)
+    staging = json.loads(state_path.read_text())["staging"]
+    assert builds == [staging] and staging != live
+    assert fake.aliases[ALIAS] == live and fake.snapshots == {}
+    assert [(p.id, dict(p.payload or {})) for p in fake.collections[live]] == points_before
+    held = [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[staging]]
+    assert held
+
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert builds == [staging], "a second held run resumes the sealed build without building"
+    assert fake.aliases[ALIAS] == live and fake.snapshots == {}
+
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert builds == [staging], "the switch builds nothing"
+    assert fake.aliases[ALIAS] == staging
+    assert list(fake.snapshots) == [live]
+    assert [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[staging]] == held
+    assert not state_path.exists()
+    # The next ordinary run: steady state, nothing built, nothing allocated.
+    names = sorted(fake.collections)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert builds == [staging] and fake.aliases[ALIAS] == staging
+    assert sorted(fake.collections) == names
+
+
+def _counting_builds(monkeypatch) -> list[str]:
+    from mainframe_rag.ingest import run_ingest
+
+    builds: list[str] = []
+    real_inner = run_ingest._run_impl
+
+    def counting_inner(*args, **kwargs):
+        if kwargs.get("staging") is not None:
+            builds.append(kwargs["staging"].staging)
+        return real_inner(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_run_impl", counting_inner)
+    return builds
+
+
+def _upserted(progress: Path) -> list[str]:
+    import json
+
+    return [json.loads(line)["doc_id"] for line in progress.read_text().splitlines()
+            if line.strip() and json.loads(line).get("status") == "upserted"]
+
+
+@pytest.mark.parametrize("live_form", ["unknown", "scalar_int8"])
+@pytest.mark.parametrize("killed", [None, "before_the_record", "before_the_sidecar_cleanup"])
+def test_a_forced_rerun_after_its_build_published_builds_nothing_until_an_ordinary_run(
+        tmp_path, monkeypatch, killed, live_form):
+    """INGEST_REINGEST left set after the re-embed published (the same command rerun after a
+    kill between the switch and the deploy, at either window after the switch): the rerun
+    re-certifies what serves and builds, embeds and allocates nothing, however often it runs.
+    The first ordinary run ends that; a --reingest after it is a deliberate re-embed again."""
+    from mainframe_rag.ingest import publish as publish_mod
+    from mainframe_rag.ingest import run_ingest
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=_live_form_store(live_form))
+    builds = _counting_builds(monkeypatch)
+    if killed is not None:
+        target = "write_forced_record" if killed == "before_the_record" else "clear_publish_state"
+        real = getattr(run_ingest, target, None)
+
+        def killed_once(*args, **kwargs):
+            monkeypatch.setattr(run_ingest, target, real)
+            raise RuntimeError("injected kill after the switch")
+
+        monkeypatch.setattr(run_ingest, target, killed_once, raising=False)
+        with pytest.raises(RuntimeError, match="injected kill"):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    else:
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    forced = fake.aliases[ALIAS]
+    assert builds == [forced]
+    names = sorted(fake.collections)
+    points = [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[forced]]
+    embedded = len(_upserted(progress))
+    for _ in range(2):
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+        assert builds == [forced], "a rerun re-embedded what this re-embed already published"
+        assert fake.aliases[ALIAS] == forced and sorted(fake.collections) == names
+        assert [(p.id, dict(p.payload or {}), p.vector) for p in fake.collections[forced]] == points
+        assert len(_upserted(progress)) == embedded
+    assert not publish_mod.publish_state_path(progress, ALIAS).exists()
+    # The next ordinary run: nothing built.
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert builds == [forced] and fake.aliases[ALIAS] == forced
+    # After it, --reingest is a deliberate re-embed again.
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert len(builds) == 2 and fake.aliases[ALIAS] != forced
+
+
+def test_a_forced_rerun_with_a_changed_corpus_after_its_build_published_refuses(tmp_path, monkeypatch):
+    """INGEST_REINGEST still set and a document added after the re-embed published: refused
+    before any write; the ordinary run then embeds the added document only."""
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    forced = fake.aliases[ALIAS]
+    names = sorted(fake.collections)
+    embedded = _upserted(progress)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with pytest.raises(RuntimeError, match=(
+            f"INGEST_REINGEST .--reingest. is still set, and the re-embed it asked for is published "
+            f"as {forced!r}")):
+        _run_main(monkeypatch, corpus, progress, "--reingest")
+    assert fake.aliases[ALIAS] == forced and sorted(fake.collections) == names
+    assert _upserted(progress) == embedded
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _upserted(progress)[len(embedded):] == [DOC_B]
+
+
+def test_a_held_build_refuses_a_changed_corpus_with_nothing_published(tmp_path, monkeypatch):
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    names = sorted(fake.collections)
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with pytest.raises(RuntimeError, match="for different inputs"):
+        _run_main(monkeypatch, corpus, progress, "--reingest")
+    assert fake.aliases[ALIAS] == live and fake.snapshots == {}
+    assert sorted(fake.collections) == names
 
 
 def test_subsequent_ordinary_run_recognizes_repair_steady_state(tmp_path, monkeypatch):
@@ -4245,7 +4407,7 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
     """Policy: a file symlink resolving inside the root is walked; a
     symlinked directory is never traversed (its PDFs are not the corpus),
     in-root or not, and the skip is logged with a fixed action."""
-    from mainframe_rag.ingest.corpus_scan import confined_pdfs
+    from mainframe_rag.ingest.corpus_scan import confined_documents
 
     corpus = tmp_path / "corpus"
     (corpus / "real").mkdir(parents=True)
@@ -4256,7 +4418,7 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
     _build_doc_with_id(outside, "o", DOC_B)
     (corpus / "linkdir").symlink_to(outside, target_is_directory=True)
     (corpus / "samedir").symlink_to(corpus / "real", target_is_directory=True)
-    assert [p.name for p in confined_pdfs(corpus)] == ["alias.pdf", "a.pdf"]
+    assert [p.name for p in confined_documents(corpus)] == ["alias.pdf", "a.pdf"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
@@ -5220,3 +5382,980 @@ def test_retirement_only_build_carries_the_retained_documents(tmp_path, monkeypa
     assert _doc_points(fake, gen2, DOC_B) == old_b
     _assert_carried(fake, gen2, DOC_B, gen1)
     assert _doc_markers(fake, gen2, DOC_A) == []
+
+
+# ------------------------------------------------ text documents beside PDFs
+
+TEXT_DOC = "SITE-NOHAL-GIBUY-1"
+_TEXT_TITLE = "נוהל גיבוי שבועי"
+_TEXT_LINES_1 = (
+    "יש להריץ את העבודה WKBKUP01 מתוך PROD.JCLLIB.WEEKLY ולחכות לסיומה.",
+    "1. עצור את האזור CICSPRD1 (ראה סעיף 3.1) [לפני הגיבוי].",
+)
+_TEXT_LINES_2 = ("יש להריץ את העבודה WKBKUP02 מתוך PROD.JCLLIB.MONTHLY ולחכות לסיומה.",)
+
+
+def _text_doc(directory: Path, stem: str, lines: tuple[str, ...], suffix: str = ".md") -> Path:
+    path = directory / f"{stem}{suffix}"
+    path.write_bytes(("\n\n".join([f"# {_TEXT_TITLE}", "## שלבי הגיבוי", *lines]) + "\n").encode("utf-8"))
+    return path
+
+
+def _pdf_library_sees_only_pdfs(monkeypatch) -> None:
+    """PyMuPDF opens a text file as a document of its own, so a text document sent down the
+    PDF path would still publish: every file handed to the library must be a PDF."""
+    import pymupdf
+
+    real = pymupdf.open
+
+    def guarded(*args, **kwargs):
+        if args and isinstance(args[0], (str, Path)) and Path(args[0]).is_file():
+            assert Path(args[0]).read_bytes()[:5] == b"%PDF-", "a text document reached the PDF library"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pymupdf, "open", guarded)
+
+
+def _stored_lines(fake: PublishFake, doc_id: str) -> set[str]:
+    return {
+        line
+        for p in fake.alias_target_points(ALIAS)
+        if p.payload["doc_id"] == doc_id
+        for line in p.payload["text"].split("\n")
+    }
+
+
+def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_path, monkeypatch):
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    path = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_1 = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {TEXT_DOC}
+    assert {(p.payload["title"], p.payload["page_label"]) for p in fake.alias_target_points(ALIAS)} == {(_TEXT_TITLE, "")}
+    assert set(_TEXT_LINES_1) <= _stored_lines(fake, TEXT_DOC)
+    rev_1 = load_inventory(progress)[str(path)].source_rev
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live_1, "an unchanged text document is steady state"
+
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2)
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_1, live_1)
+    stored = _stored_lines(fake, TEXT_DOC)
+    assert set(_TEXT_LINES_2) <= stored and not set(_TEXT_LINES_1) & stored
+
+
+def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(tmp_path, monkeypatch):
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    path = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+    pdf_points = _doc_points(fake, gen1, DOC_A)
+
+    path.unlink()
+    with pytest.raises(RuntimeError, match="unmarked residue"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+
+    # Documented path through: abandon the refused build, retire explicitly.
+    publish_state_path(progress, ALIAS).unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and _live_doc_ids(fake) == {DOC_A}
+    assert _doc_points(fake, gen2, DOC_A) == pdf_points
+    assert _doc_markers(fake, gen2, TEXT_DOC) == []
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2, "the next ordinary run after the retirement is steady state"
+
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a retired text document may return"
+    assert set(_TEXT_LINES_2) <= _stored_lines(fake, TEXT_DOC)
+    assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+
+
+@pytest.mark.parametrize("where", ["beside", "elsewhere"])
+def test_a_text_document_and_a_pdf_with_one_stem_are_refused_before_any_write(tmp_path, monkeypatch, where):
+    """The PDF here carries its own form number, so only the stems are equal."""
+    from mainframe_rag.ingest.run_ingest import TextPdfSameStemError
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    pdf_dir = corpus if where == "beside" else corpus / "converted"
+    pdf_dir.mkdir(exist_ok=True)
+    pdf = _build_doc_with_id(pdf_dir, TEXT_DOC, DOC_A)
+    pdf_rel = pdf.relative_to(corpus).as_posix()
+    message = (
+        "text_pdf_same_stem: a text document (.md or .txt) and a PDF (.pdf) share a file stem "
+        "(refusing before any delete/upsert):\n"
+        f"  {TEXT_DOC}.md and {pdf_rel}.\n"
+        "The stem is the text document's id, and a PDF converted from that text is the same "
+        "document. Keep one of the two in the corpus: move the .md or .txt file out of the "
+        "corpus to keep the PDF. To keep the text document, remove the .pdf and retire the "
+        "PDF's document id in that run; when that id is the stem, the text file stays out of "
+        "the corpus for that run and is placed again in a later one."
+    )
+    for extra in ((), ("--dry-run",), ("--reingest",)):
+        with pytest.raises(TextPdfSameStemError) as refused:
+            _run_main(monkeypatch, corpus, progress, *extra)
+        assert str(refused.value) == message
+        assert _nothing_written(fake, progress)
+
+    pdf.unlink()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {TEXT_DOC}
+    points = [(p.id, dict(p.payload or {})) for p in fake.collections[live]]
+    _build_doc_with_id(pdf_dir, TEXT_DOC, DOC_A)
+    with pytest.raises(TextPdfSameStemError):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == live
+    assert [(p.id, dict(p.payload or {})) for p in fake.collections[live]] == points
+
+
+def test_a_markdown_source_beside_its_published_pdf_is_refused_and_either_remedy_runs(tmp_path, monkeypatch):
+    """The upgrade case: a PDF converted from a Markdown file and published under the file
+    stem, with the source placed beside it. Each remedy the refusal names is followed by an
+    ordinary run that publishes, and by a steady run after it. Keeping the text document
+    under the PDF's id takes two runs: the id is retired with both files out of the corpus,
+    then the text file is placed again."""
+    import hashlib
+
+    from scripts.make_synthetic_pdf import build_plain
+
+    from mainframe_rag.ingest.run_ingest import TextPdfSameStemError
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    pdf = build_plain(corpus / f"{TEXT_DOC}.pdf")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a PDF without a form number is published under its stem"
+    other_points = _doc_points(fake, fake.aliases[ALIAS], DOC_A)
+    pdf_points = _doc_points(fake, fake.aliases[ALIAS], TEXT_DOC)
+    outside = tmp_path / "sources"
+    outside.mkdir()
+
+    source = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    with pytest.raises(TextPdfSameStemError):
+        _run_main(monkeypatch, corpus, progress)
+    source.rename(outside / source.name)  # keep the PDF
+    live = fake.aliases[ALIAS]
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live and _doc_points(fake, live, TEXT_DOC) == pdf_points
+
+    pdf.unlink()  # keep the text document: retire the id with both files out, then place it
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    assert _live_doc_ids(fake) == {DOC_A}
+    (outside / source.name).rename(source)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+    assert set(_TEXT_LINES_1) <= _stored_lines(fake, TEXT_DOC)
+    text_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert {p["payload"]["sha256"] for p in _doc_points(fake, live, TEXT_DOC)} == {text_sha}
+    assert _doc_points(fake, live, DOC_A) == other_points
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live
+
+
+def test_two_text_documents_claiming_one_id_follow_the_revision_rules(tmp_path, monkeypatch):
+    """Different bytes under one stem are the existing revision collision; equal bytes under
+    two stems are two ids for one source revision. Both are refused before any write. Equal
+    bytes under one stem collapse onto one document, like copies of a PDF."""
+    from mainframe_rag.ingest.identity import RevisionCollisionError
+    from mainframe_rag.ingest.run_ingest import TextSameBytesError
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")
+    (corpus / "old").mkdir()
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    other = _text_doc(corpus / "old", TEXT_DOC, _TEXT_LINES_2)
+    with pytest.raises(RevisionCollisionError):
+        _run_main(monkeypatch, corpus, progress)
+    assert _nothing_written(fake, progress)
+    other.unlink()
+    plain = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2, suffix=".txt")
+    with pytest.raises(RevisionCollisionError):
+        _run_main(monkeypatch, corpus, progress)
+    assert _nothing_written(fake, progress)
+    plain.unlink()
+    renamed = _text_doc(corpus / "old", "SITE-NOHAL-GIBUY-1-COPY", _TEXT_LINES_1)
+    with pytest.raises(TextSameBytesError) as refused:
+        _run_main(monkeypatch, corpus, progress)
+    assert str(refused.value) == (
+        "text_same_bytes: text documents with different names hold the same bytes "
+        "(refusing before any delete/upsert):\n"
+        f"  {TEXT_DOC}.md and old/SITE-NOHAL-GIBUY-1-COPY.md.\n"
+        "Each name is a document id and equal bytes can be stored once. Keep one of the "
+        "files in the corpus."
+    )
+    assert _nothing_written(fake, progress)
+    renamed.unlink()
+    _text_doc(corpus / "old", TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {TEXT_DOC}
+    assert len(fake.alias_target_points(ALIAS)) == len({p.id for p in fake.alias_target_points(ALIAS)})
+
+
+def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, monkeypatch):
+    """Off: a PDF corpus with text files beside it runs as a PDF corpus. The default takes
+    Markdown only, and a Markdown file whose name cannot be a document id is that file's
+    error: the run fails and the live generation stays; the operator moves or renames the
+    file and abandons the refused build, as after any file's error. A note whose name can
+    be a document id is not refused: it is published and citable like any document."""
+    from mainframe_rag.ingest.inventory import load_inventory
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    stray = corpus / "README.md"
+    stray.write_text("# About this folder\n\nSTRAY-BODY-TOKEN\n", encoding="utf-8")
+    _text_doc(corpus, "SITE-LISTING-1", _TEXT_LINES_2, suffix=".txt")
+    monkeypatch.setenv("INGEST_TEXT_MD_ENABLED", "false")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert _live_doc_ids(fake) == {DOC_A}
+    assert [Path(p).name for p in load_inventory(progress)] == ["doc_a.pdf"]
+    pdf_points = _doc_points(fake, gen1, DOC_A)
+
+    monkeypatch.delenv("INGEST_TEXT_MD_ENABLED")
+    assert _run_main(monkeypatch, corpus, progress) != 0
+    assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A}
+    records = load_inventory(progress)
+    assert sorted(Path(p).name for p in records) == ["README.md", "doc_a.pdf"], "plain text is not walked by default"
+    refused = records[str(stray)]
+    assert (refused.status, refused.error_type) == ("error", "TextDocIdRefused")
+    assert "STRAY-BODY-TOKEN" not in progress.read_text(encoding="utf-8")
+
+    stray.unlink()
+    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1, "the corpus is the published one again"
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+    assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+
+    notes = corpus / "meeting-notes.md"
+    notes.write_text("# Notes\n\nNOTE-BODY-TOKEN\n", encoding="utf-8")
+    shouted = corpus / "NOTES-OLD.MD"  # the suffix in any letter case
+    shouted.write_text("# Old\n\nOLD-BODY-TOKEN\n", encoding="utf-8")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC, "meeting-notes", "NOTES-OLD"}
+    assert "NOTE-BODY-TOKEN" in _stored_lines(fake, "meeting-notes")
+    assert "OLD-BODY-TOKEN" in _stored_lines(fake, "NOTES-OLD")
+    notes.unlink()
+    shouted.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", "meeting-notes", "--retire-doc", "NOTES-OLD") == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+
+    monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC, "SITE-LISTING-1"}
+    assert {(p.payload["title"], p.payload["heading_path"], p.payload["page_start"])
+            for p in fake.alias_target_points(ALIAS) if p.payload["doc_id"] == "SITE-LISTING-1"} == {
+        ("SITE-LISTING-1", "SITE-LISTING-1", 0)
+    }
+
+
+def test_the_retirement_check_reads_a_walked_text_document_by_its_own_reader(tmp_path, monkeypatch):
+    """Retiring a text document that is still walked is refused; retiring the PDF beside it
+    succeeds, and the check never hands the text file to the PDF library."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    pdf = _build_doc_with_id(corpus, "doc_a", DOC_A)
+    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    text_points = _doc_points(fake, gen1, TEXT_DOC)
+    with pytest.raises(RuntimeError, match="still present in the walked corpus"):
+        _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC)
+    assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
+
+    pdf.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and _live_doc_ids(fake) == {TEXT_DOC}
+    assert _doc_points(fake, gen2, TEXT_DOC) == text_points
+    _assert_carried(fake, gen2, TEXT_DOC, gen1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2
+
+
+
+# ------------------------------------- header block fields of a text document
+
+_HDR_FIELDS = ("header_kind", "header_area", "header_audience", "header_owner", "header_status",
+               "header_reviewed", "header_review_by", "header_source",
+               "header_source_file", "header_source_sha256", "header_migrated", "text_kind")
+_HDR_KEPT = "SITE-NOHAL-SHIKUM-2"
+
+
+def _unified_doc(stem: str, *, owner: str, status: str, reviewed: str) -> bytes:
+    """A document in the Word migration tool's unified form (its documented header block),
+    several sections long."""
+    lines = [
+        f"# {_TEXT_TITLE}",
+        f"Document: {stem}   Kind: procedure   Area: storage",
+        f"Audience: operators   Owner: {owner}   Status: {status}",
+        f"Reviewed: {reviewed}   Review by: 2027-05-30   Source: gibuy.docx, sha256 {'ab' * 32}, migrated 2026-12-08",
+        "English title: Weekly backup",
+        "English summary: Back up the orders database.",
+        "",
+    ]
+    for n, line in enumerate((*_TEXT_LINES_1, *_TEXT_LINES_2), 1):
+        lines += [f"## שלב {n}", "", line, ""]
+    return ("\n".join(lines)).encode("utf-8")
+
+
+def _hdr_expected(owner: str, status: str, reviewed: str) -> dict[str, str]:
+    return dict(zip(_HDR_FIELDS, ("procedure", "storage", "operators", owner, status, reviewed, "2027-05-30",
+                                  f"gibuy.docx, sha256 {'ab' * 32}, migrated 2026-12-08",
+                                  "gibuy.docx", "ab" * 32, "2026-12-08", "markdown"), strict=True))
+
+
+def _live_fields(fake: PublishFake, doc_id: str) -> list[dict]:
+    return [{k: p.payload.get(k, "ABSENT") for k in _HDR_FIELDS}
+            for p in fake.alias_target_points(ALIAS) if p.payload["doc_id"] == doc_id]
+
+
+def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire_removes_it(
+    tmp_path, monkeypatch, capfd
+):
+    marker = "MARKER-HDR-OWNER-4QZ"
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    changed = corpus / f"{TEXT_DOC}.md"
+    changed.write_bytes(_unified_doc(TEXT_DOC, owner=marker, status="current", reviewed="2026-11-30"))
+    (corpus / f"{_HDR_KEPT}.md").write_bytes(_unified_doc(_HDR_KEPT, owner="day shift", status="current",
+                                                          reviewed="2026-10-01"))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_1 = fake.aliases[ALIAS]
+    first = _live_fields(fake, TEXT_DOC)
+    assert len(first) >= 3 and first == [_hdr_expected(marker, "current", "2026-11-30")] * len(first)
+    kept = _live_fields(fake, _HDR_KEPT)
+    assert len(kept) >= 3 and kept == [_hdr_expected("day shift", "current", "2026-10-01")] * len(kept)
+    kept_points = _doc_points(fake, live_1, _HDR_KEPT)
+    pdf_points = _doc_points(fake, live_1, DOC_A)
+    assert pdf_points and not [k for p in pdf_points for k in p["payload"] if k.startswith(("header_", "text_kind"))]
+
+    # The owner re-reviews the document: new status and review date, the same body.
+    changed.write_bytes(_unified_doc(TEXT_DOC, owner=marker, status="superseded", reviewed="2026-12-08"))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_2 = fake.aliases[ALIAS]
+    assert live_2 != live_1
+    second = _live_fields(fake, TEXT_DOC)
+    assert len(second) == len(first)
+    assert second == [_hdr_expected(marker, "superseded", "2026-12-08")] * len(second), "no point keeps the old values"
+    assert {(p.payload.get("header_english_title"), p.payload.get("header_english_summary"))
+            for p in fake.alias_target_points(ALIAS) if p.payload["doc_id"] == TEXT_DOC} == {
+        ("Weekly backup", "Back up the orders database.")}
+    stored_lines = _stored_lines(fake, TEXT_DOC)
+    assert f"Audience: operators   Owner: {marker}   Status: superseded" in stored_lines
+    assert not [line for line in stored_lines if "Status: current" in line]
+    assert _doc_points(fake, live_2, _HDR_KEPT) == kept_points
+    assert _doc_points(fake, live_2, DOC_A) == pdf_points
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live_2, "a second run is a no-op"
+
+    changed.unlink()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    live_3 = fake.aliases[ALIAS]
+    assert _live_fields(fake, TEXT_DOC) == []
+    assert not [p for p in fake.alias_target_points(ALIAS) if p.payload.get("header_owner") == marker]
+    assert _doc_points(fake, live_3, _HDR_KEPT) == kept_points
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live_3, "the next ordinary run after the retirement is a no-op"
+
+    # No log line, printed line, inventory or state file carries a header value. The ingest
+    # log handler writes JSON lines to standard error, which this captures.
+    printed = capfd.readouterr()
+    assert '"logger": "ingest"' in printed.err or '"logger":"ingest"' in printed.err, "the log lines were captured"
+    assert marker not in printed.out + printed.err
+    written = [f for f in tmp_path.rglob("*") if f.is_file() and corpus not in f.parents]
+    assert [f.name for f in written if TEXT_DOC.encode() in f.read_bytes()], "the scan reads what the runs wrote"
+    assert not [f.name for f in written if marker.encode() in f.read_bytes()]
+
+
+
+# ------------------------------------------------- dense quantization of a new generation
+_INT8 = models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
+    type=models.ScalarType.INT8, quantile=0.99, always_ram=True))
+_BITS4 = models.TurboQuantization(turbo=models.TurboQuantQuantizationConfig(
+    bits=models.TurboQuantBitSize.BITS4, always_ram=True))
+
+
+class _QuantizationFake(PublishFake):
+    """Reports each collection's dense quantization as it was created, as the server does,
+    and records every update_collection call (none may re-quantize a collection)."""
+
+    def __init__(self):
+        super().__init__()
+        self.quantization: dict[str, object] = {}
+        self.updates: list[dict] = []
+
+    def create_collection(self, name, **kwargs):
+        self.quantization[name] = kwargs["vectors_config"]["dense"].quantization_config
+        return super().create_collection(name, **kwargs)
+
+    def get_collection(self, name):
+        info = super().get_collection(name)
+        info.config.params.vectors["dense"].quantization_config = self.quantization.get(self._physical(name))
+        return info
+
+    def update_collection(self, *a, **k):
+        self.updates.append(k)
+        return super().update_collection(*a, **k)
+
+
+def _quantization_lines(capsys) -> list[dict]:
+    """The run's dense_quantization log lines since the last read, without the stamp fields."""
+    rows = []
+    for line in capsys.readouterr().err.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("action") == "dense_quantization":
+            rows.append({k: v for k, v in row.items() if k not in ("ts", "level", "logger")})
+    return rows
+
+
+@pytest.mark.parametrize("form,expected", [("scalar_int8", _INT8), ("turboquant_bits4", _BITS4)])
+def test_clone_creates_the_copy_in_the_given_dense_quantization(form, expected):
+    """Whatever the source's form: the copy gets the one it is given, with the same points."""
+    from mainframe_rag.ingest.qdrant_io import clone_collection
+
+    fake = _RecordingTopologyFake(1, 1)
+    live = _seed_live_pair(fake)
+    before = _point_records(fake, live)
+    clone_collection(fake, _settings(), live, "mainframe_manuals__genNEW", quantization=form)
+    assert fake.created["mainframe_manuals__genNEW"]["vectors_config"]["dense"].quantization_config == expected
+    assert _point_records(fake, "mainframe_manuals__genNEW") == before
+    clone_collection(fake, _settings(), live, "mainframe_manuals__genCTL")
+    assert fake.created["mainframe_manuals__genCTL"]["vectors_config"]["dense"].quantization_config == _INT8
+
+
+def test_a_steady_run_builds_the_selected_dense_quantization_by_clone_and_carry(tmp_path, monkeypatch, capsys):
+    """The key is read when a generation is created. An unchanged corpus whose live
+    generation has the other form gets a new generation in the selected form, carried from
+    live with nothing parsed or embedded, and live itself is never re-quantized; the next
+    run is steady again, and setting the key back goes back the same way."""
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert fake.quantization[gen1] == _INT8 and fake.quantization[gen1 + "__completions"] == _INT8
+    parsed = _capture_parses(monkeypatch)
+    points1 = {d: _doc_points(fake, gen1, d) for d in (DOC_A, DOC_B)}
+
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1, "the default key against an INT8 live is the steady path, as on main"
+    assert _quantization_lines(capsys) == [{"action": "dense_quantization", "alias": ALIAS, "live": gen1,
+                                            "live_form": "scalar_int8", "selected": "scalar_int8"}]
+
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed == []
+    assert fake.quantization[gen2] == _BITS4 and fake.quantization[gen2 + "__completions"] == _INT8
+    assert fake.quantization[gen1] == _INT8 and gen1 in fake.collections
+    assert not any("vectors_config" in update or "quantization_config" in update for update in fake.updates)
+    for doc in (DOC_A, DOC_B):
+        assert _doc_points(fake, gen2, doc) == points1[doc]
+        _assert_carried(fake, gen2, doc, gen1)
+    assert _quantization_lines(capsys) == [
+        {"action": "dense_quantization", "alias": ALIAS, "live": gen1, "live_form": "scalar_int8",
+         "selected": "turboquant_bits4"},
+        {"action": "dense_quantization", "alias": ALIAS, "published": gen2, "form": "turboquant_bits4",
+         "selected": "turboquant_bits4"},
+    ]
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2 and parsed == []
+
+    monkeypatch.setenv("DENSE_QUANTIZATION", "scalar_int8")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and parsed == [] and fake.quantization[gen3] == _INT8
+    for doc in (DOC_A, DOC_B):
+        assert _doc_points(fake, gen3, doc) == points1[doc]
+        _assert_carried(fake, gen3, doc, gen2)
+
+
+def test_an_unknown_live_form_never_starts_a_build(tmp_path, monkeypatch, capsys):
+    """A live config that reports no recognised form (here: none at all) keeps the steady
+    path under any key; only a known, different form builds."""
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    parsed = _capture_parses(monkeypatch)
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1 and parsed == [] and _gen_collections(fake) == [gen1]
+    assert _quantization_lines(capsys) == [{"action": "dense_quantization", "alias": ALIAS, "live": gen1,
+                                            "live_form": "unknown", "selected": "turboquant_bits4"}]
+
+
+
+def test_with_carry_off_a_key_only_build_re_embeds_every_document(tmp_path, monkeypatch):
+    """Carry has its own conditions (a sealed live whose clone matches its seal, among
+    others). When one fails, the build the key starts parses and embeds every document."""
+    from mainframe_rag.ingest import run_ingest
+
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    parsed = _capture_parses(monkeypatch)
+    monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: False)
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and fake.quantization[gen2] == _BITS4
+    assert sorted(parsed) == ["doc_a", "doc_b"]
+    assert all(m.get("carried_from") is None for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d))
+
+
+def test_a_recorded_build_finishes_in_its_own_form_and_the_next_run_builds_the_key(tmp_path, monkeypatch, capsys):
+    """The key changes while a build is recorded but not yet swapped: the resumed build keeps
+    the form it was created with and says so; the next run builds the selected form."""
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    fake.fail_swap = "raise"
+    with pytest.raises(RuntimeError, match="injected swap failure"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1
+    fake.fail_swap = None
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and fake.quantization[gen2] == _INT8
+    assert _quantization_lines(capsys)[-1] == {"action": "dense_quantization", "alias": ALIAS, "published": gen2,
+                                              "form": "scalar_int8", "selected": "turboquant_bits4"}
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and fake.quantization[gen3] == _BITS4 and parsed == []
+
+
+
+# ----------------------- what a publish run builds: the extraction rules, the forced record, the key
+# docs/ingest.md, "What a publish run builds": a recorded build first, then a spent --reingest,
+# then a live of other inputs (extraction rules among them), and only over a live of these inputs
+# the dense quantization key.
+
+_OLD_RULES = "0123456789abcdef"
+# The vectors of every collection a run creates with the key unset, as the pinned client sends
+# them: the INT8 request from before the key existed. A literal, so the default cannot drift.
+_INT8_VECTORS_256 = (
+    '{"vectors":{"dense":{"size":256,"distance":"Cosine","hnsw_config":{"m":16,"ef_construct":128},'
+    '"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":true}},"on_disk":true}},'
+    '"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"}}}'
+)
+
+
+class _CreateRecordingFake(_QuantizationFake):
+    def __init__(self):
+        super().__init__()
+        self.creates: list[tuple[str, dict]] = []
+
+    def create_collection(self, name, **kwargs):
+        self.creates.append((name, kwargs))
+        return super().create_collection(name, **kwargs)
+
+
+def _vectors_body(kwargs: dict) -> str:
+    from qdrant_client.http.api.collections_api import jsonable_encoder
+
+    return jsonable_encoder(models.CreateCollection(
+        vectors=kwargs["vectors_config"], sparse_vectors=kwargs["sparse_vectors_config"]))
+
+
+def _rules(monkeypatch, version: str | None) -> None:
+    """None: this tree's extraction rules; a value: an earlier release's, as its builds record."""
+    from mainframe_rag.ingest import qdrant_io, rules_version, run_ingest
+
+    current = rules_version.extraction_rules_version
+    monkeypatch.setattr(run_ingest, "extraction_rules_version", current if version is None else (lambda: version))
+    monkeypatch.setattr(qdrant_io, "extraction_rules_version", current if version is None else (lambda: version))
+
+
+def _published_under_old_rules(tmp_path, monkeypatch):
+    """An INT8 generation an earlier release built under other extraction rules, serving."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    _rules(monkeypatch, _OLD_RULES)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    _rules(monkeypatch, None)
+    gen_a = fake.aliases[ALIAS]
+    assert fake.quantization[gen_a] == _INT8
+    return fake, corpus, progress, gen_a
+
+
+_WRITES = ("create_collection", "delete_collection", "upsert", "delete", "set_payload", "overwrite_payload",
+           "delete_payload", "create_payload_index", "delete_payload_index", "update_collection",
+           "update_collection_aliases", "create_snapshot", "delete_snapshot", "recover_snapshot",
+           "batch_update_points", "update_vectors")
+
+
+def _counting_writes(monkeypatch, fake) -> list[str]:
+    """Every write call the store receives from now on, by method name."""
+    calls: list[str] = []
+    for name in _WRITES:
+        method = getattr(fake, name, None)
+        if method is None:
+            continue
+
+        def counted(*args, _name=name, _method=method, **kwargs):
+            calls.append(_name)
+            return _method(*args, **kwargs)
+
+        monkeypatch.setattr(fake, name, counted)
+    return calls
+
+
+def _store_state(fake) -> dict:
+    """Everything the store holds: each collection's points, the aliases, the forms."""
+    return {"collections": {n: repr(v) for n, v in sorted(fake.collections.items())},
+            "aliases": dict(sorted(fake.aliases.items())),
+            "forms": repr(sorted((getattr(fake, "quantization", None) or {}).items()))}
+
+
+def _work_volume(progress: Path) -> dict[str, bytes]:
+    """Every file beside the inventory (the ingest-work volume): inventory, publish state,
+    forced record, locks."""
+    return {p.name: p.read_bytes() for p in sorted(progress.parent.iterdir()) if p.is_file()}
+
+
+def _all_markers(fake: PublishFake, physical: str) -> list[dict]:
+    return [m for d in (DOC_A, DOC_B, DOC_C) for m in _doc_markers(fake, physical, d)]
+
+
+def test_with_the_key_unset_every_collection_a_run_creates_is_the_int8_one(tmp_path, monkeypatch):
+    """A first build, the clone a changed corpus starts, a --reingest repair clone and a held
+    build with its short step: each create request carries the INT8 vectors it carried before
+    the key existed, control collections included."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_CreateRecordingFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    data = [name for name, _ in fake.creates if "__gen" in name and not name.endswith("__completions")]
+    assert len(data) == 4, "a first build and three clones"
+    assert len(fake.creates) == 8
+    assert [_vectors_body(kwargs) for _, kwargs in fake.creates] == [_INT8_VECTORS_256] * 8
+
+
+@pytest.mark.parametrize("key", ["scalar_int8", "turboquant_bits4"])
+def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carries_nothing(
+        tmp_path, monkeypatch, capsys, key):
+    """The extraction-rules decision comes before the key, and before any write: a live generation an earlier
+    release built is never live of this release's inputs, so a key that differs from its form
+    starts nothing there. The ordinary run is refused exactly as with the key unset, with
+    nothing parsed and the alias where it was; --reingest then builds ONE generation, in the
+    key's form, re-embedding every document and carrying nothing from the other rules'
+    generation; the runs after it build nothing."""
+    from mainframe_rag.ingest.rules_version import extraction_rules_version
+
+    refusals = []
+    for name, selected in (("unset", None), ("key", key)):
+        fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path / name, monkeypatch)
+        if selected is None:
+            monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+        else:
+            monkeypatch.setenv("DENSE_QUANTIZATION", selected)
+        parsed = _capture_parses(monkeypatch)
+        _quantization_lines(capsys)
+        before, writes = _store_state(fake), _counting_writes(monkeypatch, fake)
+        with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+            _run_main(monkeypatch, corpus, progress)
+        refusals.append(str(refused.value))
+        del refused
+        gc.collect()
+        # The rules decision is made before any write, key or no key: no clone at all, no
+        # publish state, and the key's form is never even read.
+        assert parsed == [] and writes == [] and _store_state(fake) == before
+        assert _gen_collections(fake) == [gen_a] and _quantization_lines(capsys) == []
+    assert refusals[0] == refusals[1] == (
+        f"extraction-rules mismatch: collection {ALIAS!r} holds payloads extracted under rules "
+        f"{_OLD_RULES!r}, this tree computes {extraction_rules_version()!r}. Re-ingest required: "
+        "re-run with --reingest to re-extract every doc (never serve mixed-rule payloads).")
+
+    builds = _counting_builds(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a and builds == [gen_b]
+    assert fake.quantization[gen_b] == (_BITS4 if key == "turboquant_bits4" else _INT8)
+    assert sorted(parsed) == ["doc_a", "doc_b"]
+    assert [m.get("carried_from") for m in _all_markers(fake, gen_b)] == [None, None]
+    assert fake.quantization[gen_a] == _INT8 and not fake.updates
+    names = sorted(fake.collections)
+    for extra in (("--reingest",), ()):
+        assert _run_main(monkeypatch, corpus, progress, *extra) == 0
+        assert fake.aliases[ALIAS] == gen_b and builds == [gen_b] and sorted(fake.collections) == names
+    assert _gen_collections(fake) == sorted([gen_a, gen_b])
+
+
+def test_a_refused_run_over_other_rules_leaves_store_and_work_volume_as_found(tmp_path, monkeypatch):
+    """An ordinary run of this release over the earlier release's generation is refused
+    before any write: the store and the ingest-work volume are byte for byte as they were,
+    so the earlier release's own ordinary ingest runs afterwards and publishes as usual."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    store, volume = _store_state(fake), _work_volume(progress)
+    writes = _counting_writes(monkeypatch, fake)
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+        _run_main(monkeypatch, corpus, progress)
+    del refused
+    gc.collect()
+    assert writes == [] and _store_state(fake) == store and _work_volume(progress) == volume
+
+    _rules(monkeypatch, _OLD_RULES)
+    parsed = _capture_parses(monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen_a2 = fake.aliases[ALIAS]
+    assert gen_a2 != gen_a and parsed == ["doc_c"]
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+
+
+def test_a_copy_left_by_an_earlier_refused_run_becomes_the_upgrades_generation(tmp_path, monkeypatch):
+    """A site's ingest-work may hold what an ordinary run refused AFTER its writes left (a
+    publish state naming a copy of live, built before the refusal moved ahead of them): the
+    upgrade's own --reingest resumes that recorded copy, re-embeds into it and publishes it,
+    with no other collection created and the state cleared."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    real = run_ingest.stored_rules_version
+    # The earlier order: the live generation's rules were not read before the copy.
+    monkeypatch.setattr(run_ingest, "stored_rules_version",
+                        lambda client, s: None if s.qdrant_collection == gen_a else real(client, s))
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+        _run_main(monkeypatch, corpus, progress)
+    del refused
+    gc.collect()
+    monkeypatch.setattr(run_ingest, "stored_rules_version", real)
+    state = json.loads(publish_state_path(progress, ALIAS).read_text())
+    left = state["staging"]
+    assert _gen_collections(fake) == sorted([gen_a, left])
+
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == left and sorted(parsed) == ["doc_a", "doc_b"]
+    assert _gen_collections(fake) == sorted([gen_a, left])
+    assert not publish_state_path(progress, ALIAS).exists()
+
+
+def test_going_back_a_refused_run_then_forward_leaves_no_dead_end(tmp_path, monkeypatch):
+    """A publishes; this release re-embeds (--reingest) into B; the alias goes back to A; an
+    ordinary run of this release is refused and writes nothing; the alias goes forward to B;
+    B's next ordinary ingest with one added document embeds that one document and publishes."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a
+
+    fake.aliases[ALIAS] = gen_a
+    store, volume = _store_state(fake), _work_volume(progress)
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+        _run_main(monkeypatch, corpus, progress)
+    del refused
+    gc.collect()
+    assert _store_state(fake) == store and _work_volume(progress) == volume
+
+    fake.aliases[ALIAS] = gen_b
+    parsed = _capture_parses(monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen_b2 = fake.aliases[ALIAS]
+    assert gen_b2 not in (gen_a, gen_b) and parsed == ["doc_c"]
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen_b2, doc, gen_b)
+
+
+@pytest.mark.parametrize("hold", [False, True], ids=["one_command", "held_then_short_step"])
+def test_an_upgrade_with_the_key_set_builds_one_generation_in_the_keys_form(tmp_path, monkeypatch, capsys, hold):
+    """A site that set turboquant_bits4 before the upgrade: the re-embed creates the new
+    generation 4-bit, and nothing builds a second generation for the form. Held, the candidate
+    is 4-bit (and the hold says so); the short step switches to it and builds nothing more."""
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    builds = _counting_builds(monkeypatch)
+    parsed = _capture_parses(monkeypatch)
+    if hold:
+        monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+        _quantization_lines(capsys)
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+        candidate = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+        assert fake.aliases[ALIAS] == gen_a and fake.quantization[candidate] == _BITS4
+        assert _quantization_lines(capsys)[-1] == {
+            "action": "dense_quantization", "alias": ALIAS, "candidate": candidate,
+            "form": "turboquant_bits4", "selected": "turboquant_bits4"}
+        monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a and builds == [gen_b]
+    if hold:
+        assert gen_b == candidate
+    assert fake.quantization[gen_b] == _BITS4
+    assert sorted(parsed) == ["doc_a", "doc_b"], "one re-embed"
+    names = sorted(fake.collections)
+    for extra in (("--reingest",), (), ()):
+        assert _run_main(monkeypatch, corpus, progress, *extra) == 0
+        assert fake.aliases[ALIAS] == gen_b and builds == [gen_b] and sorted(fake.collections) == names
+    assert sorted(parsed) == ["doc_a", "doc_b"]
+    assert _gen_collections(fake) == sorted([gen_a, gen_b])
+
+
+@pytest.mark.parametrize("killed", [None, "at_the_swap", "before_the_record", "before_the_sidecar_cleanup"])
+def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(tmp_path, monkeypatch, capsys, killed):
+    """INGEST_REINGEST still set after its re-embed published, and the key changed: the record
+    does not hide the key change, and the key change is not read as a request to re-embed. The
+    run builds the key's form by clone and carry, embedding nothing, and the record moves with
+    it, so the flag's next rerun builds nothing; the first ordinary run ends the record, and a
+    --reingest after it is a deliberate re-embed. A kill at the swap, or after it before the
+    record moved or before the sidecar went, changes none of that."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import read_forced_record
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    forced = fake.aliases[ALIAS]
+    assert read_forced_record(progress, ALIAS)["physical"] == forced
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    parsed = _capture_parses(monkeypatch)
+    if killed == "at_the_swap":
+        fake.fail_swap = "raise"
+        with pytest.raises(RuntimeError, match="injected swap failure"):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+        fake.fail_swap = None
+    elif killed is not None:
+        target = "write_forced_record" if killed == "before_the_record" else "clear_publish_state"
+        real = getattr(run_ingest, target)
+
+        def killed_once(*args, **kwargs):
+            monkeypatch.setattr(run_ingest, target, real)
+            raise RuntimeError("injected kill after the switch")
+
+        monkeypatch.setattr(run_ingest, target, killed_once)
+        with pytest.raises(RuntimeError, match="injected kill"):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    keyed = fake.aliases[ALIAS]
+    assert keyed != forced and fake.quantization[keyed] == _BITS4
+    actions = [json.loads(line).get("action") for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    if killed in (None, "at_the_swap"):
+        assert "reingest_spent" in actions and "reingest_already_published" not in actions
+    assert parsed == [], "a key change is not a request to re-embed"
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, keyed, doc, forced)
+    assert read_forced_record(progress, ALIAS)["physical"] == keyed
+    names = sorted(fake.collections)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == keyed and sorted(fake.collections) == names and parsed == []
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == keyed and read_forced_record(progress, ALIAS) is None
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] not in (forced, keyed) and sorted(parsed) == ["doc_a", "doc_b"]
+
+
+def test_a_held_candidate_the_key_no_longer_asks_for_switches_and_says_so(tmp_path, monkeypatch, capsys):
+    """The key changes while a candidate is held: the short step switches to the held
+    candidate in the form it was built in, and says so before the switch; the next run builds
+    the key's form by clone and carry, embedding nothing (a third generation)."""
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    candidate = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+    assert fake.aliases[ALIAS] == gen1 and fake.quantization[candidate] == _BITS4
+
+    monkeypatch.setenv("DENSE_QUANTIZATION", "scalar_int8")
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    parsed = _capture_parses(monkeypatch)
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == candidate and fake.quantization[candidate] == _BITS4 and parsed == []
+    assert _quantization_lines(capsys)[-2:] == [
+        {"action": "dense_quantization", "alias": ALIAS, "candidate": candidate,
+         "form": "turboquant_bits4", "selected": "scalar_int8"},
+        {"action": "dense_quantization", "alias": ALIAS, "published": candidate,
+         "form": "turboquant_bits4", "selected": "scalar_int8"},
+    ]
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, candidate) and fake.quantization[gen3] == _INT8 and parsed == []
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen3, doc, candidate)
+    names = sorted(fake.collections)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen3 and sorted(fake.collections) == names
+
+
+def test_after_a_hand_re_point_to_the_other_form_the_key_decides_the_next_run(tmp_path, monkeypatch):
+    """docs/deploy.md#dense-quantization: the alias re-pointed by hand to the retained
+    generation of the other form, and the key left as it was, the next ordinary run builds and
+    publishes the key's form again (clone and carry); with the key set back to that
+    generation's form first, the run is steady and writes nothing."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert fake.quantization[gen2] == _BITS4
+    parsed = _capture_parses(monkeypatch)
+
+    fake.aliases[ALIAS] = gen1
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and fake.quantization[gen3] == _BITS4 and parsed == []
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen3, doc, gen1)
+
+    fake.aliases[ALIAS] = gen1
+    monkeypatch.setenv("DENSE_QUANTIZATION", "scalar_int8")
+    names = sorted(fake.collections)
+    points = {name: [(p.id, dict(p.payload or {})) for p in fake.collections[name]] for name in names}
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1 and sorted(fake.collections) == names and parsed == []
+    assert {name: [(p.id, dict(p.payload or {})) for p in fake.collections[name]] for name in names} == points

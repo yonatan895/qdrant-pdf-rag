@@ -106,7 +106,12 @@ so lexical and semantic candidates are scoped identically before any fusion.
 - `build_filter` ANDs its clauses: exact `product`, exact `version`, and
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
   `members`, `system_codes`). Empty input yields no filter rather than a
-  match-nothing.
+  match-nothing. Ingest reads `message_ids` and `members` from a chunk's
+  text and from its own outline leaf (in a text document without one, its
+  file name) when that names exactly one identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so a member
+  library's chunk passes the filter on its own name although its text does not
+  repeat it, also when a manual chunk that names the member keeps the filter
+  non-empty; a range heading (`ID - ID`) marks none of its chunks.
 - Doc-number filters are edition-aware: a full edition
   (`SC23-6858-01`) filters exactly; a suffix-less stem (`SC23-6858`), a
   wildcard (`-xx`), or a partial edition (`-0`, narrowed to `-00..-09`)
@@ -132,7 +137,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   pool capture) carries `SearchParams` from `_dense_search_params`:
   `dense_hnsw_ef` 128 (equals the server's effective default, the
   collection's `ef_construct`), `dense_quant_rescore` true and
-  `dense_quant_oversampling` 2.0. The INT8 collection's server default does
+  `dense_quant_oversampling` 2.0, for either dense quantization a generation was
+  built with ([dense quantization](deploy.md#dense-quantization)). The INT8 collection's server default does
   not rescore; rescoring against the stored full-precision vectors with
   2.0 oversampling raised dense overlap with exact search at 8 from 0.984 to
   1.000 and at 40 from 0.983 to 0.9997 (stored-vector queries, 2026-10-22,
@@ -538,6 +544,20 @@ One shared pattern set (`regexes.py`) feeds both ingest payloads and query
 parsing: a token matches on both sides or neither — there is never an
 asymmetric false positive, only term matching. Tune before widening any of
 these; widening changes both corpus extraction and query parsing at once.
+
+Word boundaries of the message, member and code patterns (and of the query-side
+`MEMBER_QUERY_RE`) are Python's `\b`, except that a Hebrew letter (U+05D0 to
+U+05EA, final forms included) also ends a word. `\b` counts every Unicode
+letter as a word character, so an identifier written straight after a Hebrew
+one-letter prefix (`בIEASYS00`, `הIEA500I`, `בהS0C4`) was read on neither
+side; it is now read on both. Beside any other character the reading is
+`\b`'s: an identifier touching an accented Latin letter, another script's
+letter or digit, or a letter such as `ð` is not read, as before. Hebrew points
+and cantillation marks are not letters (site procedures do not use them): they
+are boundaries, as they always were. Every identifier `\b` read is still read
+at the same place; a new match always has a Hebrew letter directly before or
+after it. `DOCNO_RE` and the file-name doc-number pattern keep `\b`: they
+feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
 
 - **Doc numbers** `DOCNO_RE`: 2–4 letters, 2 digits, dash, 4 digits, optional
   2-digit suffix (`SA22-7592-05`). The filename-anchored variant used at

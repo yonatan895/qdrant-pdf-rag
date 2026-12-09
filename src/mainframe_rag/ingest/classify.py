@@ -17,7 +17,12 @@ ChunkType = Literal["message", "syntax", "table", "narrative"]
 _BOX_CHARS = set("\u2500\u2502\u250c\u2510\u2514\u2518\u251c\u2524\u252c\u2534\u253c\u2501\u2503\u250f\u2513\u2517\u251b")
 _SYNTAX_RE = re.compile(r"(::=|>>-|>>\+|<--|--\+|-\+-|--\\-)")
 _PARM_RE = re.compile(r"<[a-zA-Z][\w-]*>")
-_COLUMN_RE = re.compile(r"\S(?:.*\S)?(?:\s{2,}\S)+")
+# A column gap: a non-blank, a run of two or more blanks, a non-blank. Searched, this decides
+# every string exactly as the longer form `\S(?:.*\S)?(?:\s{2,}\S)+` did: a match of the longer
+# form contains this one where its first blank run starts, and this one is a match of the longer
+# form with the optional middle left out. It runs in time linear in the line's length; the
+# longer form cost the square of it.
+_COLUMN_RE = re.compile(r"\S\s{2,}\S")
 
 # Deliberately narrower than regexes.MSG_RE: chunk_type is a precision label
 # (line-anchored classic form only), while MSG_RE is the broad extractor.

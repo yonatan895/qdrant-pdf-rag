@@ -270,9 +270,12 @@ Observed facts (source inspection and package metadata, 2 October 2026):
   were not fetched (no network) and are the authority to read.
 - Import sites (re-inspected 28 November 2026): the ingest path
   (`mainframe_rag/ingest/ibm_pdf.py`, `ingest/run_ingest.py`), two scripts
-  (`scripts/gate_l1.py`, `scripts/make_synthetic_pdf.py`) and two operator-run
-  offline tools: `mainframe_rag/tools/text_to_pdf.py` and
-  `mainframe_rag/eval/page_image_arm.py`. That module imports PyMuPDF only
+  (`scripts/gate_l1.py`, `scripts/make_synthetic_pdf.py`) and three operator-run
+  offline tools: `mainframe_rag/tools/text_to_pdf.py`,
+  `mainframe_rag/tools/text_check.py` (added 9 December 2026: it opens no PDF
+  and loads PyMuPDF only through `ingest/ibm_pdf.py`, whose document record and
+  sanitiser the text-document reader shares) and
+  `mainframe_rag/eval/page_image_arm.py`. That last module imports PyMuPDF only
   inside its `_pymupdf` helper, which two functions call: `render_page_png`
   (page rendering) and `renderer_available`, an importability check that runs
   before a run's first model call. Nothing else in the module uses PyMuPDF.
@@ -319,7 +322,11 @@ decision or option B. Not a legal approval.
 
 The scope covers the ingest Job and tools an operator runs offline from a shell
 (`tools/text_to_pdf.py`, `eval/page_image_arm.py`); the basis is unmodified,
-internal use, not offered to users over a network. A serving process
+internal use, not offered to users over a network. `tools/text_check.py` is
+such a tool too: it opens no PDF, and loads PyMuPDF only because the
+text-document reader shares `ingest/ibm_pdf.py`'s document record and
+sanitiser. Its `stored` check is run by an operator as its own process (in the
+agent pod, for the read-only key), never by the serving process. A serving process
 that imports PyMuPDF, or a network-reachable renderer, is outside this scope and
 needs a new decision (`decision.scope` in the inventory).
 

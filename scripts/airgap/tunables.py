@@ -93,7 +93,7 @@ class Tunable:
             return "true/false"
         if self.kind == "enum":
             return ", ".join(self.choices)
-        return f"{self.minimum:g} to {self.maximum:g}"
+        return f"{shown(self.minimum)} to {shown(self.maximum)}"  # type: ignore[arg-type]
 
     def message(self) -> str:
         """The one refusal of this key: its name and range, never the supplied text."""
@@ -135,6 +135,7 @@ def shown(value: Value) -> str:
 
 
 _AGENT = ("agent",)
+_INGEST = ("ingest",)
 TUNABLES: tuple[Tunable, ...] = (
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
@@ -193,6 +194,34 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("HTTP_CONNECT_RETRIES", "int", 2, ("agent", "ingest"), "operational",
             "Connect-only retries of an outbound model call (the request was never sent).",
             minimum=0, maximum=5),
+    # Text documents beside PDFs (docs/ingest.md section 1).
+    Tunable("INGEST_TEXT_MD_ENABLED", "bool", True, _INGEST, "measured",
+            "Ingest takes Markdown (.md) files beside PDFs. A file the walk stops taking is not "
+            "retired by that."),
+    Tunable("INGEST_TEXT_TXT_ENABLED", "bool", False, _INGEST, "measured",
+            "Ingest takes plain-text (.txt) files beside PDFs. A file the walk stops taking is not "
+            "retired by that."),
+    Tunable("INGEST_MAX_TEXT_BYTES", "int", 8388608, _INGEST, "operational",
+            "Bytes of one text document; a larger one is refused, never cut.",
+            minimum=1024, maximum=67108864),
+    # The two-step re-embed (docs/install_and_ops.md#upgrade-across-a-rules-change).
+    Tunable("INGEST_HOLD_BEFORE_SWITCH", "bool", False, _INGEST, "operational",
+            "Ingest builds, seals and verifies the new generation, then stops before the alias "
+            "switch; the same run without the key switches."),
+    Tunable("INGEST_MAX_TEXT_LINE_CHARS", "int", 16384, _INGEST, "operational",
+            "Characters of one line of a text document; a document with a longer line is refused, never cut.",
+            minimum=256, maximum=1000000),
+    # Read when a data generation is created; the live one is never re-quantized in place.
+    Tunable("DENSE_QUANTIZATION", "enum", "scalar_int8", ("ingest",), "measured",
+            "Dense quantization of the next data generation an ingest run builds; a run whose "
+            "live generation has the other form builds one by clone and carry: no model calls "
+            "when carry applies, every document re-embedded when it does not. turboquant_bits4 halves the quantized copy (962 to 483 MB at 234,723 x 4096) "
+            "with blend recall@8 0.9925 to 0.9930 at the serving search parameters: a local "
+            "measurement on synthetic queries made from corpus vectors, not real questions. "
+            "Compare it with scalar_int8 on real questions in a test namespace before a serving "
+            "namespace sets it (docs/deploy.md#dense-quantization). An 8-bit TurboQuant value "
+            "arrives with a later Qdrant pin.",
+            choices=("scalar_int8", "turboquant_bits4")),
 )
 BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 

@@ -23,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests import live_agent_probes as native_probes
-from tests.test_load_tier import _spawn_agent, _stop_agent
+from tests.test_load_tier import _free_port, _spawn_agent, _stop_agent
 
 pytestmark = pytest.mark.integration
 model_server = native_probes.model_server
@@ -2964,3 +2964,633 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
     finally:
         client.close()
         _drop_publish_fixture(qdrant_url)
+
+
+# --- Upgrade across an extraction-rules change: two releases, one store ---------------------
+# The earlier release (A) and this checkout (B) each run in their own interpreter against one
+# Qdrant and one ingest work directory (the inventory and the publish sidecar, as on the
+# ingest-work claim). The order is the one airgap:pipeline runs when the rules changed
+# (docs/install_and_ops.md "Upgrade across a rules change"): build B's generation while A
+# serves, switch, B serves; going back is the alias re-point, then A.
+
+UPGRADE_FROM = "5bdf0ece68d3564f2a94ce62a9db3fb3a1272b60"  # the release at the site before the re-embed
+UPGRADE_ALIAS = "sim-upgrade"
+UPGRADE_QUERY = "IEA500I operator message"
+UPGRADE_PDF_IDS = {"SA22-0000-00", "SA22-7777-01", "widget-guide"}
+UPGRADE_TEXT_ID = "ops-notes"
+UPGRADE_TEXT_QUERY = "ZQXRUN nightly batch window"
+UNAVAILABLE = {"code": "representation_unavailable", "message": "the retrieval generation is not available"}
+
+
+@pytest.fixture(scope="module")
+def earlier_release_tree(tmp_path_factory) -> Path:
+    """The earlier release's src/ (git archive of UPGRADE_FROM). The dependency locks of the two
+    releases are identical, so both trees run on this interpreter's packages."""
+    present = subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-e", f"{UPGRADE_FROM}^{{commit}}"],
+                             capture_output=True, check=False)
+    if present.returncode != 0:
+        pytest.skip(f"release {UPGRADE_FROM[:8]} is not in this clone (git fetch origin {UPGRADE_FROM})")
+    root = tmp_path_factory.mktemp("earlier-release")
+    archive = subprocess.run(["git", "-C", str(REPO_ROOT), "archive", "--format=tar", UPGRADE_FROM, "src"],
+                             capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(root)], input=archive.stdout, check=True)
+    return root
+
+
+def _tree_env(tree: Path, qdrant_url: str, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("QDRANT_API_KEY", "ALLOW_HASH_MODE")}
+    env.update(PYTHONPATH=str(tree / "src"), QDRANT_URL=qdrant_url, QDRANT_COLLECTION=UPGRADE_ALIAS,
+               EMBED_MODE="hash", INGEST_ALIAS_PUBLISH="true", EMBED_MODEL_REVISION="",
+               PYTHONUNBUFFERED="1", ORT_DISABLE_TELEMETRY="1")
+    env.update(extra)
+    return env
+
+
+def _tree_rules(tree: Path) -> str:
+    out = subprocess.run(
+        [sys.executable, "-c", "from mainframe_rag.ingest.rules_version import extraction_rules_version as v; print(v())"],
+        env=_tree_env(tree, ""), cwd=tree, capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def _tree_ingest(tree: Path, qdrant_url: str, corpus: Path, progress: Path, *extra: str,
+                 log: Path, env: dict[str, str] | None = None) -> subprocess.Popen:
+    with open(log, "a") as out:
+        return subprocess.Popen(
+            [sys.executable, "-m", "mainframe_rag.ingest.run_ingest", "--src", str(corpus),
+             "--progress", str(progress), "--workers", "1", *extra],
+            env=_tree_env(tree, qdrant_url, **(env or {})), cwd=tree, stdout=out, stderr=subprocess.STDOUT)
+
+
+def _ingest_run(tree, qdrant_url, corpus, progress, *extra, log, env=None) -> tuple[int, list[dict]]:
+    """Exit status and the inventory records this run appended."""
+    before = progress.read_text().count("\n") if progress.exists() else 0
+    proc = _tree_ingest(tree, qdrant_url, corpus, progress, *extra, log=log, env=env)
+    rc = proc.wait(timeout=600)
+    lines = progress.read_text().splitlines() if progress.exists() else []
+    return rc, [json.loads(line) for line in lines[before:] if line.strip()]
+
+
+def _tree_agent(tree: Path, qdrant_url: str, mock_url: str, log: Path):
+    """Start the tree's agent under uvicorn. Returns (url, proc) once /healthz is 200, or
+    (None, proc) when the process exited during startup."""
+    import time
+
+    port = _free_port()
+    env = _tree_env(tree, qdrant_url, ALLOW_HASH_MODE="true", LLM_BASE_URL=f"{mock_url}/v1",
+                    LLM_MODEL_REASONING="mock-reasoning", LLM_MAX_MODEL_LEN="32768")
+    with open(log, "w") as out:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "mainframe_rag.agent.app:app", "--host", "127.0.0.1",
+             "--port", str(port), "--log-level", "warning"],
+            env=env, cwd=tree, stdout=out, stderr=subprocess.STDOUT)
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return None, proc
+        with suppress(httpx2.HTTPError):
+            if httpx2.get(f"{url}/healthz", timeout=2.0).status_code == 200:
+                return url, proc
+        time.sleep(0.3)
+    proc.kill()
+    raise AssertionError(f"agent from {tree} neither served nor exited: {log.read_text()[-1500:]}")
+
+
+def _stop(proc: subprocess.Popen | None) -> None:
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def _alias_target(qdrant_url: str) -> str | None:
+    aliases = httpx2.get(f"{qdrant_url}/aliases", timeout=10).json()["result"]["aliases"]
+    return next((a["collection_name"] for a in aliases if a["alias_name"] == UPGRADE_ALIAS), None)
+
+
+def _collections(qdrant_url: str) -> set[str]:
+    listed = httpx2.get(f"{qdrant_url}/collections", timeout=10).json()["result"]["collections"]
+    return {c["name"] for c in listed}
+
+
+def _stored(qdrant_url: str, physical: str) -> dict[str, tuple]:
+    """Every point of a collection: id -> (payload, vectors), as stored."""
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        points, offset = {}, None
+        while True:
+            page, offset = client.scroll(physical, limit=256, offset=offset, with_payload=True, with_vectors=True)
+            for p in page:
+                vectors = {k: (v.model_dump() if hasattr(v, "model_dump") else v) for k, v in (p.vector or {}).items()}
+                points[str(p.id)] = (json.dumps(p.payload, sort_keys=True),
+                                     tuple(sorted((k, json.dumps(v, sort_keys=True)) for k, v in vectors.items())))
+            if offset is None:
+                return points
+    finally:
+        client.close()
+
+
+def _changed(before: dict[str, tuple], after: dict[str, tuple]) -> list[str]:
+    """Point ids added, removed, or whose payload or vectors differ (empty when identical)."""
+    def what(pid: str) -> str:
+        if pid not in after or pid not in before:
+            return "removed" if pid not in after else "added"
+        if before[pid][0] != after[pid][0]:
+            return "payload"
+        return "vectors " + ",".join(n for (n, v), (_, w) in zip(before[pid][1], after[pid][1], strict=False) if v != w)
+
+    return [f"{pid}: {what(pid)}" for pid in sorted(set(before) | set(after)) if before.get(pid) != after.get(pid)]
+
+
+def _doc_points(content: dict[str, tuple]) -> dict[str, set[str]]:
+    by_doc: dict[str, set[str]] = {}
+    for pid, (payload, _) in content.items():
+        doc = json.loads(payload).get("doc_id")
+        if doc:
+            by_doc.setdefault(doc, set()).add(pid)
+    return by_doc
+
+
+def _refused_at_startup(tree: Path, log: Path) -> bool:
+    """The agent's log ends in the lifespan refusal of an unservable generation. Logs withhold
+    exception text, so the refusal is named by its raise site in that tree's app.py."""
+    app = tree / "src" / "mainframe_rag" / "agent" / "app.py"
+    lines = app.read_text().splitlines()
+    message = next(i for i, line in enumerate(lines) if "agent refuses a {generation.outcome} collection" in line)
+    raise_line = max(i for i in range(message) if "raise RuntimeError(" in lines[i]) + 1
+    traces = [json.loads(line)["trace"] for line in log.read_text().splitlines()
+              if "rendered traceback withheld" in line]
+    return bool(traces) and traces[-1].splitlines()[-1] == f"{app}:lifespan:{raise_line}"
+
+
+def _search(url: str, query: str = UPGRADE_QUERY) -> httpx2.Response:
+    return httpx2.post(f"{url}/v1/search", json={"query": query}, timeout=30)
+
+
+def _layout_run(qdrant_url: str, *args: str) -> subprocess.CompletedProcess:
+    """scripts/airgap/legacy_layout.py, the deploy preflight and the going-back step, as run."""
+    return subprocess.run(
+        [sys.executable, "-I", str(REPO_ROOT / "scripts" / "airgap" / "legacy_layout.py"), *args,
+         "--collection", UPGRADE_ALIAS],
+        input="sim-writer-key\n", env={"QDRANT_URL": qdrant_url, "PATH": os.environ.get("PATH", "")},
+        capture_output=True, text=True, check=False)
+
+
+def _layout(qdrant_url: str, *args: str) -> list[str]:
+    out = _layout_run(qdrant_url, *args)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return out.stdout.splitlines()
+
+
+def _upgrade_corpus(root: Path) -> Path:
+    from scripts.make_synthetic_pdf import build, build_plain
+
+    build(root / "SA22-0000-00.pdf")
+    build(root / "SA22-7777-01.pdf", doc_id="SA22-7777-01",
+          title="Synthetic Initialization and Tuning Reference", message_id="IEB700I")
+    build_plain(root / "widget-guide.pdf")
+    (root / f"{UPGRADE_TEXT_ID}.md").write_text(
+        "# Nightly batch window\n\nThe ZQXRUN job opens the nightly batch window on the rehearsal "
+        "system.\nOperators hold ZQXRUN while the window is closed.\n")
+    return root
+
+
+def _volume(work: Path) -> dict[str, bytes]:
+    """The ingest-work volume's files (inventory, publish state, record, locks), by name."""
+    return {p.name: p.read_bytes() for p in sorted(work.iterdir()) if p.is_file()}
+
+
+def test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back(
+    qdrant_url, mock_url, earlier_release_tree, tmp_path
+):
+    import time
+
+    earlier, later = earlier_release_tree, REPO_ROOT
+    rules_a, rules_b = _tree_rules(earlier), _tree_rules(later)
+    assert rules_a != rules_b, "the rehearsal needs two releases whose extraction rules differ"
+    _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+    corpus = _upgrade_corpus(tmp_path / "corpus")
+    work = tmp_path / "ingest-work"  # one inventory and sidecar directory for both releases
+    work.mkdir()
+    progress = work / "inventory.jsonl"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    agents: list[subprocess.Popen] = []
+    try:
+        # 1. A publishes and answers.
+        rc, records = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-ingest.log")
+        assert rc == 0, (logs / "a-ingest.log").read_text()[-2000:]
+        gen_a = _alias_target(qdrant_url)
+        assert gen_a is not None
+        a_data, a_control = _stored(qdrant_url, gen_a), _stored(qdrant_url, gen_a + "__completions")
+        assert set(_doc_points(a_data)) == UPGRADE_PDF_IDS, "the earlier release takes PDFs only"
+        assert _layout(qdrant_url, "check", "--rules", rules_a)[-1] == "LAYOUT ok"
+        url_a, proc = _tree_agent(earlier, qdrant_url, mock_url, logs / "a-agent.log")
+        agents.append(proc)
+        assert url_a is not None, (logs / "a-agent.log").read_text()[-2000:]
+        first = _search(url_a)
+        assert first.status_code == 200 and first.json()["hits"]
+        first_docs = [hit["doc_id"] for hit in first.json()["hits"]]
+
+        # The deploy preflight of B names the change and the generation to go back to.
+        check = _layout(qdrant_url, "check", "--rules", rules_b)
+        assert check[-2:] == [f"LIVE {gen_a} {rules_a}", "LAYOUT rules_changed"]
+
+        # 2. B's ordinary ingest refuses before any write: no copy of A, nothing on ingest-work.
+        names, volume = _collections(qdrant_url), _volume(work)
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-ordinary.log")
+        assert rc != 0, "an ordinary ingest across a rules change must refuse"
+        assert "extraction-rules mismatch" in (logs / "b-ordinary.log").read_text()
+        assert not any(r.get("status") == "upserted" for r in records)
+        assert _alias_target(qdrant_url) == gen_a
+        assert _collections(qdrant_url) == names and _volume(work) == volume
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+        assert not _changed(a_control, _stored(qdrant_url, gen_a + "__completions"))
+        # A's own ordinary ingest still runs afterwards: steady over its generation.
+        rc, records = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-after-refusal.log")
+        assert rc == 0, (logs / "a-after-refusal.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records)
+        assert _alias_target(qdrant_url) == gen_a and _collections(qdrant_url) == names
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+
+        # 5a. B's agent refuses A's generation at startup, before the switch.
+        url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent-early.log")
+        agents.append(proc)
+        assert url_b is None and proc.returncode != 0
+        assert _refused_at_startup(later, logs / "b-agent-early.log")
+
+        # 3. B's re-ingest runs while A is polled: every poll answers until the switch.
+        polls: list[tuple[float, int, str | None]] = []
+        build = _tree_ingest(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-reingest.log")
+        while build.poll() is None:
+            status = _search(url_a).status_code
+            polls.append((time.monotonic(), status, _alias_target(qdrant_url)))  # alias read after the answer
+            time.sleep(0.2)
+        assert build.returncode == 0, (logs / "b-reingest.log").read_text()[-2000:]
+        gen_b = _alias_target(qdrant_url)
+        assert gen_b not in (None, gen_a)
+        before = [status for _, status, alias in polls if alias == gen_a]
+        assert before and set(before) == {200}, f"A stopped answering before the switch: {polls}"
+
+        # 4. After the switch A gives its fixed 503; its generation and contract are intact.
+        switched = next((at for at, _, alias in polls if alias == gen_b), time.monotonic())
+        deadline = time.monotonic() + 20
+        while (answer := _search(url_a)).status_code == 200 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert answer.status_code == 503 and answer.json() == UNAVAILABLE
+        print(f"\n[upgrade] A answered {len(before)} polls during the build; first 503 "
+              f"{time.monotonic() - switched:.1f}s after the switch was seen")
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+        assert not _changed(a_control, _stored(qdrant_url, gen_a + "__completions"))
+        assert _layout(qdrant_url, "check", "--rules", rules_b)[-1] == "LAYOUT ok"
+
+        # 5b. B serves its generation: the same PDF documents and chunk ids, and the text document.
+        b_data = _stored(qdrant_url, gen_b)
+        b_docs = _doc_points(b_data)
+        assert set(b_docs) == UPGRADE_PDF_IDS | {UPGRADE_TEXT_ID}
+        a_docs = _doc_points(a_data)
+        for doc in UPGRADE_PDF_IDS:
+            assert b_docs[doc] == a_docs[doc], f"{doc}: chunk ids changed across the re-embed"
+        text_chunks = [json.loads(b_data[pid][0]) for pid in b_docs[UPGRADE_TEXT_ID]]
+        assert any("ZQXRUN" in chunk.get("text", "") for chunk in text_chunks)
+        url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent.log")
+        agents.append(proc)
+        assert url_b is not None, (logs / "b-agent.log").read_text()[-2000:]
+        assert httpx2.get(f"{url_b}/healthz", timeout=10).json()["representation"] == "compatible"
+        assert _search(url_b).status_code == 200
+        found = _search(url_b, UPGRADE_TEXT_QUERY).json()["hits"]
+        assert UPGRADE_TEXT_ID in {hit["doc_id"] for hit in found}
+        b_control = _stored(qdrant_url, gen_b + "__completions")
+
+        # 6. Going back. The wrong order first: A's agent refuses B's generation.
+        _stop(agents[0])
+        url_a, proc = _tree_agent(earlier, qdrant_url, mock_url, logs / "a-agent-wrong-order.log")
+        agents.append(proc)
+        assert url_a is None and proc.returncode != 0
+        assert _refused_at_startup(earlier, logs / "a-agent-wrong-order.log")
+        # The re-point (the written step), then A: it answers as in step 1, and B is kept.
+        assert _layout(qdrant_url, "rollback", "--to", gen_a)[-1] == (
+            f"STATE re-pointed: alias {UPGRADE_ALIAS} -> {gen_a} (was {gen_b}, kept)")
+        assert _alias_target(qdrant_url) == gen_a
+        deadline = time.monotonic() + 20
+        while (answer := _search(url_b)).status_code == 200 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert answer.status_code == 503 and answer.json() == UNAVAILABLE, "B kept serving after going back"
+        url_a, proc = _tree_agent(earlier, qdrant_url, mock_url, logs / "a-agent-back.log")
+        agents.append(proc)
+        assert url_a is not None, (logs / "a-agent-back.log").read_text()[-2000:]
+        again = _search(url_a)
+        assert again.status_code == 200
+        assert [hit["doc_id"] for hit in again.json()["hits"]] == first_docs
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+        assert not _changed(b_data, _stored(qdrant_url, gen_b))
+        assert not _changed(b_control, _stored(qdrant_url, gen_b + "__completions"))
+
+        # 7. The next ordinary operations after going back. The inventory's latest records are
+        # B's (other rules), so A's ordinary ingest refuses its live-generation verification:
+        # it writes nothing, the alias stays, and A keeps answering (docs/install_and_ops.md
+        # "Upgrade across a rules change", going back).
+        rc, records = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-after-back.log")
+        assert rc != 0 and records == [], (logs / "a-after-back.log").read_text()[-2000:]
+        assert "fails verification for" in (logs / "a-after-back.log").read_text()
+        assert _alias_target(qdrant_url) == gen_a
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+        assert _search(url_a).status_code == 200
+        # B's ordinary ingest while A is live again is refused before any write, so the
+        # forward re-point below leaves B's next run nothing to trip on.
+        names, volume = _collections(qdrant_url), _volume(work)
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-while-back.log")
+        assert rc != 0 and "extraction-rules mismatch" in (logs / "b-while-back.log").read_text()
+        assert _collections(qdrant_url) == names and _volume(work) == volume
+        assert _layout(qdrant_url, "rollback", "--to", gen_b)[-1].startswith(
+            f"STATE re-pointed: alias {UPGRADE_ALIAS} -> {gen_b}")
+        names = _collections(qdrant_url)
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-after.log")
+        assert rc == 0, (logs / "b-after.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _alias_target(qdrant_url) == gen_b
+        assert not _changed(b_data, _stored(qdrant_url, gen_b))
+        assert _collections(qdrant_url) == names, "an ordinary run after the re-point allocates nothing"
+    finally:
+        for proc in agents:
+            _stop(proc)
+        _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+
+
+def _logged_action(log: Path, action: str) -> dict:
+    """The last JSON log record of one ingest action (its fields, as logged)."""
+    found = []
+    for line in log.read_text().splitlines():
+        with suppress(ValueError):
+            record = json.loads(line)
+            if isinstance(record, dict) and record.get("action") == action:
+                found.append(record)
+    assert found, f"no {action} record in {log}: {log.read_text()[-1500:]}"
+    return found[-1]
+
+
+def test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back(
+    qdrant_url, mock_url, earlier_release_tree, tmp_path
+):
+    """The two-step form (INGEST_HOLD_BEFORE_SWITCH): the long build stops before the switch,
+    the operator's later short step switches, and a deploy that then fails is undone by the
+    written way back."""
+    import time
+
+    earlier, later = earlier_release_tree, REPO_ROOT
+    _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+    corpus = _upgrade_corpus(tmp_path / "corpus")
+    work = tmp_path / "ingest-work"
+    work.mkdir()
+    progress = work / "inventory.jsonl"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    hold = {"INGEST_HOLD_BEFORE_SWITCH": "true"}
+    agents: list[subprocess.Popen] = []
+    try:
+        rc, _ = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-ingest.log")
+        assert rc == 0, (logs / "a-ingest.log").read_text()[-2000:]
+        gen_a = _alias_target(qdrant_url)
+        assert gen_a is not None
+        a_data, a_control = _stored(qdrant_url, gen_a), _stored(qdrant_url, gen_a + "__completions")
+        url_a, proc = _tree_agent(earlier, qdrant_url, mock_url, logs / "a-agent.log")
+        agents.append(proc)
+        assert url_a is not None, (logs / "a-agent.log").read_text()[-2000:]
+        first_docs = [hit["doc_id"] for hit in _search(url_a).json()["hits"]]
+        assert first_docs
+
+        def a_unchanged() -> None:
+            assert _alias_target(qdrant_url) == gen_a
+            assert not _changed(a_data, _stored(qdrant_url, gen_a))
+            assert not _changed(a_control, _stored(qdrant_url, gen_a + "__completions"))
+
+        # 1. The held build: A answers throughout and afterwards; nothing that serves moves.
+        started = time.monotonic()
+        polls: list[int] = []
+        build = _tree_ingest(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-held.log", env=hold)
+        while build.poll() is None:
+            polls.append(_search(url_a).status_code)
+            time.sleep(0.2)
+        held_s = time.monotonic() - started
+        assert build.returncode == 0, (logs / "b-held.log").read_text()[-2000:]
+        held = _logged_action(logs / "b-held.log", "publish_held")
+        candidate = held["staging"]
+        assert held["live"] == gen_a and candidate != gen_a
+        assert set(polls) <= {200}, f"A stopped answering during the held build: {polls}"
+        a_unchanged()
+        after_hold = _search(url_a)
+        assert after_hold.status_code == 200
+        assert [hit["doc_id"] for hit in after_hold.json()["hits"]] == first_docs
+        c_data, c_control = _stored(qdrant_url, candidate), _stored(qdrant_url, candidate + "__completions")
+        c_docs = _doc_points(c_data)
+        assert set(c_docs) == UPGRADE_PDF_IDS | {UPGRADE_TEXT_ID}, "the held build is the whole new generation"
+        assert any(json.loads(c_control[pid][0]).get("record_type") == "publication-metadata" for pid in c_control), (
+            "the held build is sealed")
+        names = _collections(qdrant_url)
+        # The going-back step refuses the held build: it never served, and the short step's final
+        # check and A's safety snapshot have not happened.
+        refused = _layout_run(qdrant_url, "rollback", "--to", candidate)
+        assert refused.returncode != 0 and "E_REPOINT_NOT_PUBLISHED" in refused.stderr, refused.stdout + refused.stderr
+        a_unchanged()
+
+        # 2. A second held run embeds nothing and changes nothing.
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-held-2.log", env=hold)
+        assert rc == 0, (logs / "b-held-2.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _logged_action(logs / "b-held-2.log", "publish_held")["staging"] == candidate
+        assert not _changed(c_data, _stored(qdrant_url, candidate))
+        assert not _changed(c_control, _stored(qdrant_url, candidate + "__completions"))
+        a_unchanged()
+
+        # 3. During the hold, A's ordinary ingest refuses the recorded build of other inputs.
+        rc, records = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-during-hold.log")
+        assert rc != 0 and records == [], (logs / "a-during-hold.log").read_text()[-2000:]
+        a_unchanged()
+
+        # 4. The corpus changes between the held build and the short step: refused, never
+        # half-published; the same bytes back, and the short step goes on.
+        late = corpus / "late-notes.md"
+        late.write_text("# Late note\n\nAdded while the build was held.\n")
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-changed.log")
+        assert rc != 0 and not any(r.get("status") == "upserted" for r in records)
+        assert "for different inputs" in (logs / "b-changed.log").read_text()
+        a_unchanged()
+        assert not _changed(c_data, _stored(qdrant_url, candidate))
+        assert _collections(qdrant_url) == names
+        late.unlink()
+
+        # 5. The short step: embeds nothing, switches to exactly the content that was held.
+        started = time.monotonic()
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-switch.log")
+        short_s = time.monotonic() - started
+        assert rc == 0, (logs / "b-switch.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _alias_target(qdrant_url) == candidate
+        assert not _changed(c_data, _stored(qdrant_url, candidate))
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+        print(f"\n[upgrade, two steps] held build {held_s:.1f}s ({len(polls)} polls, all answered); "
+              f"short step {short_s:.1f}s, no document embedded")
+
+        # 5b. Killed between the switch and the deploy, the same command again (INGEST_REINGEST is
+        # still set): it finishes, embedding, building and allocating nothing, however often.
+        switched_names = _collections(qdrant_url)
+        for attempt in range(2):
+            rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest",
+                                      log=logs / f"b-rerun-after-switch-{attempt}.log")
+            assert rc == 0, (logs / f"b-rerun-after-switch-{attempt}.log").read_text()[-2000:]
+            assert not any(r.get("status") == "upserted" for r in records), records
+            assert _alias_target(qdrant_url) == candidate
+            assert _collections(qdrant_url) == switched_names
+            assert not _changed(c_data, _stored(qdrant_url, candidate))
+
+        # 6. B's deploy fails (no agent of B starts): A's pods, still running, give the fixed 503.
+        deadline = time.monotonic() + 20
+        while (answer := _search(url_a)).status_code == 200 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert answer.status_code == 503 and answer.json() == UNAVAILABLE
+        # The written way back: the re-point, and A's running pods answer again as before.
+        assert _layout(qdrant_url, "rollback", "--to", gen_a)[-1] == (
+            f"STATE re-pointed: alias {UPGRADE_ALIAS} -> {gen_a} (was {candidate}, kept)")
+        deadline = time.monotonic() + 20
+        while (answer := _search(url_a)).status_code != 200 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert answer.status_code == 200, "A did not answer again after the re-point"
+        assert [hit["doc_id"] for hit in answer.json()["hits"]] == first_docs
+        a_unchanged()
+        assert not _changed(c_data, _stored(qdrant_url, candidate))
+
+        # 7. Retrying the upgrade after going back: re-point forward to the kept new generation
+        # (nothing embedded), and B's agent (its deploy) serves it.
+        assert _layout(qdrant_url, "rollback", "--to", candidate)[-1] == (
+            f"STATE re-pointed: alias {UPGRADE_ALIAS} -> {candidate} (was {gen_a}, kept)")
+        url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent-retry.log")
+        agents.append(proc)
+        assert url_b is not None, (logs / "b-agent-retry.log").read_text()[-2000:]
+        assert UPGRADE_TEXT_ID in {hit["doc_id"] for hit in _search(url_b, UPGRADE_TEXT_QUERY).json()["hits"]}
+
+        # 8. The next ordinary operation after the finished upgrade: one added document is the
+        # only one embedded, and B answers from it.
+        (corpus / "late-notes.md").write_text("# Late note\n\nThe QWVLATE window follows ZQXRUN.\n")
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-add-one.log")
+        assert rc == 0, (logs / "b-add-one.log").read_text()[-2000:]
+        assert [r["doc_id"] for r in records if r.get("status") == "upserted"] == ["late-notes"], records
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if "late-notes" in {hit["doc_id"] for hit in _search(url_b, "QWVLATE window").json()["hits"]}:
+                break
+            time.sleep(0.3)
+        else:
+            raise AssertionError("B did not answer from the added document")
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+    finally:
+        for proc in agents:
+            _stop(proc)
+        _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+
+
+def _form(qdrant_url: str, physical: str) -> str | None:
+    """The dense quantization the server reports for a generation, read as ingest reads it."""
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        return dense_quantization_form(client, physical)
+    finally:
+        client.close()
+
+
+def _logged(log: Path, action: str) -> list[dict]:
+    found = []
+    for line in log.read_text().splitlines():
+        with suppress(ValueError):
+            record = json.loads(line)
+            if isinstance(record, dict) and record.get("action") == action:
+                found.append({k: v for k, v in record.items() if k not in ("ts", "level", "logger")})
+    return found
+
+
+def test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_change_only_carries(
+    qdrant_url, mock_url, earlier_release_tree, tmp_path
+):
+    """DENSE_QUANTIZATION=turboquant_bits4 set before a held upgrade: the one re-embed builds the
+    candidate 4-bit. The key changed back before the short step: the short step switches to the
+    4-bit candidate, embedding nothing, and says so. With INGEST_REINGEST still set, each later
+    key change builds the key's form by clone and carry (4-bit to INT8, then INT8 to 4-bit),
+    embedding nothing; the ordinary run after it is steady, and B answers from the 4-bit
+    generation (docs/ingest.md, "What a publish run builds")."""
+    earlier, later = earlier_release_tree, REPO_ROOT
+    _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+    corpus = _upgrade_corpus(tmp_path / "corpus")
+    work = tmp_path / "ingest-work"
+    work.mkdir()
+    progress = work / "inventory.jsonl"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    bits4, int8 = {"DENSE_QUANTIZATION": "turboquant_bits4"}, {"DENSE_QUANTIZATION": "scalar_int8"}
+    agents: list[subprocess.Popen] = []
+    try:
+        rc, _ = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-ingest.log")
+        assert rc == 0, (logs / "a-ingest.log").read_text()[-2000:]
+        gen_a = _alias_target(qdrant_url)
+        assert gen_a is not None and _form(qdrant_url, gen_a) == "scalar_int8"
+        a_data = _stored(qdrant_url, gen_a)
+        docs = len(UPGRADE_PDF_IDS) + 1
+
+        # 1. The held re-embed with the key set: one build, its candidate 4-bit; A untouched.
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-held.log",
+                                  env={**bits4, "INGEST_HOLD_BEFORE_SWITCH": "true"})
+        assert rc == 0, (logs / "b-held.log").read_text()[-2000:]
+        assert len([r for r in records if r.get("status") == "upserted"]) == docs
+        candidate = _logged_action(logs / "b-held.log", "publish_held")["staging"]
+        assert _alias_target(qdrant_url) == gen_a and not _changed(a_data, _stored(qdrant_url, gen_a))
+        assert _form(qdrant_url, candidate) == "turboquant_bits4"
+        assert _logged(logs / "b-held.log", "dense_quantization")[-1] == {
+            "action": "dense_quantization", "alias": UPGRADE_ALIAS, "candidate": candidate,
+            "form": "turboquant_bits4", "selected": "turboquant_bits4"}
+        c_data = _stored(qdrant_url, candidate)
+
+        # 2. The key changed before the short step: the switch goes to the 4-bit candidate, says so
+        # before switching, and embeds nothing.
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-switch.log",
+                                  env=int8)
+        assert rc == 0, (logs / "b-switch.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _alias_target(qdrant_url) == candidate and not _changed(c_data, _stored(qdrant_url, candidate))
+        assert {"action": "dense_quantization", "alias": UPGRADE_ALIAS, "candidate": candidate,
+                "form": "turboquant_bits4", "selected": "scalar_int8"} in _logged(logs / "b-switch.log", "dense_quantization")
+
+        # 3. INGEST_REINGEST still set; each key change builds by clone and carry, nothing embedded.
+        served = candidate
+        for step, (env, form) in enumerate(((int8, "scalar_int8"), (bits4, "turboquant_bits4"))):
+            log = logs / f"b-key-{step}.log"
+            rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=log, env=env)
+            assert rc == 0, log.read_text()[-2000:]
+            assert not any(r.get("status") == "upserted" for r in records), records
+            built = _alias_target(qdrant_url)
+            assert built not in (gen_a, served) and _form(qdrant_url, built) == form
+            assert _logged_action(log, "done")["carried"] == docs, log.read_text()[-2000:]
+            assert _doc_points(_stored(qdrant_url, built)) == _doc_points(c_data)
+            served = built
+
+        # 4. The ordinary run with the key unchanged: steady; B answers from the 4-bit generation.
+        names = _collections(qdrant_url)
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-ordinary.log", env=bits4)
+        assert rc == 0, (logs / "b-ordinary.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _alias_target(qdrant_url) == served and _collections(qdrant_url) == names
+        url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent.log")
+        agents.append(proc)
+        assert url_b is not None, (logs / "b-agent.log").read_text()[-2000:]
+        assert UPGRADE_TEXT_ID in {hit["doc_id"] for hit in _search(url_b, UPGRADE_TEXT_QUERY).json()["hits"]}
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+    finally:
+        for proc in agents:
+            _stop(proc)
+        _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)

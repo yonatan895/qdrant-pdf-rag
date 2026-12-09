@@ -19,6 +19,8 @@ _RULE_MODULES: tuple[str, ...] = (
     "ingest/walk.py",  # vendor/product/version labels from path and markers
     "ingest/identity.py",  # source-revision key and label normalization
     "ingest/payload.py",  # the stored field mapping
+    "ingest/text_doc.py",  # what a text document stores: normalisation, title, pages, outline
+    "ingest/embed_text.py",  # the string each chunk embeds
 )
 
 

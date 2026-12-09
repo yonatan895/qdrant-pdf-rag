@@ -558,3 +558,143 @@ and by the chart schema.
 
 - removed `airgap_env_keys:UI_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `chart_values:mainframe-rag:ui.enabled`; retired by ADR-0018
+## 2026-12-08 Ingest takes text documents beside PDFs; every corpus is re-embedded once
+
+Ingest now walks UTF-8 Markdown (`.md`) files beside PDFs and stores their
+text as written, in any script
+([adding documents](install_and_ops.md#adding-documents),
+[ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy)). Four site tunables
+are added, read by the ingest Job only: `INGEST_TEXT_MD_ENABLED` (default
+true), `INGEST_TEXT_TXT_ENABLED` (default false), `INGEST_MAX_TEXT_BYTES` and
+`INGEST_MAX_TEXT_LINE_CHARS`.
+
+What an operator does:
+
+- **Re-embed, before the deploy.** The extraction rules version changes, so a
+  corpus written by an earlier release refuses an ordinary ingest, and this
+  release's agent refuses that corpus. Build the new generation first:
+  set `INGEST_REINGEST=true`, `CORPUS_PVC` and `INGEST_TIMEOUT=86400` and run
+  `airgap:pipeline`, which ingests while the earlier release answers, then
+  deploys ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+  For a long re-embed add the new key `INGEST_HOLD_BEFORE_SWITCH=true` (ingest
+  Job, default false, a fifth new row under the site tunables heading): the run builds, seals and verifies the new generation
+  and stops before the switch with nothing deployed, the earlier release still
+  answering; later, at the console, the same pipeline without the key embeds
+  nothing, verifies the build again, switches and deploys. Change nothing
+  under the corpus between the two runs: a changed corpus is refused. A rerun
+  after the switch (a run killed before the deploy) deploys and embeds
+  nothing; going back refuses a generation that never served. An ordinary
+  ingest of this release while the earlier generation serves is refused before
+  any write (no publish-state file, no copy), so the earlier release's own
+  ingest keeps working.
+  `airgap:deploy` alone refuses (`E_RULES_CHANGED`) before any change; after going
+  back, with this release's generation kept, it and `airgap:pipeline` name the forward
+  re-point instead and build nothing.
+  Answers stop from the alias switch until this release's agent is Ready
+  (minutes). Remove `INGEST_REINGEST` afterwards. Both generations stay in
+  Qdrant; going back is `retire_legacy.sh --rollback --to <earlier generation>`,
+  then the earlier release's deploy. No PDF's chunks or chunk ids change,
+  and no stored field of a PDF other than `rules_v`.
+- **Look for `.md` files under the corpus root before that run.** Each one is
+  now a document. A note whose name can be a doc id (two or more parts, such
+  as `meeting-notes.md`) is ingested and citable; only a name that cannot be
+  a doc id (one part such as `README.md`, a blank or a Hebrew letter in the
+  name) is refused and fails the run. Move out every `.md` that is not a
+  document, or set `INGEST_TEXT_MD_ENABLED=false` to keep ingesting PDFs
+  only.
+- **A Markdown source beside the PDF converted from it** (same stem) stops the
+  run before anything is written (`text_pdf_same_stem`, naming both files).
+  For the upgrade run, move the `.md` out of the corpus: the PDF stays as it
+  is. To store the text instead, after the upgrade, remove the `.pdf` and
+  retire its doc id in an ordinary run with the `.md` still out of the
+  corpus, then place the `.md` again in the next run
+  ([adding documents](install_and_ops.md#adding-documents)).
+- **Header-block fields.** A Markdown document that opens with the Word
+  migration tool's header block stores its Kind, Area, Audience, Owner,
+  Status, Reviewed, Review by and Source values, and its English title and
+  summary lines when present, as fields on every chunk (`header_kind` ...
+  `header_english_summary`) as well as text, with Source also split into
+  its file name, digest and migration date when that date is as the tool
+  writes it (`YYYY-MM-DD` or `not stated`). Every chunk of a text document
+  records how it was read (`text_kind`). `text_check plan` reports per file
+  whether the block was recognised (or is one stray blank from it,
+  `near_form`), whether Source splits, and how many fields it gives. Nothing
+  filters, ranks, answers or cites with them yet. They ride this re-embed, so
+  a later index or filter on the keys as stored needs none; a change to their
+  names, form, values or recognition would need another. A document without
+  the block in exactly that form stores no field and is ingested as before
+  ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
+  fields").
+- `airgap:config -- show` gains four rows under the site tunables heading.
+
+Nothing is removed from the extension surface. The text-to-PDF converter is
+unchanged.
+
+## 2026-12-09 Identifiers from a chunk's heading and beside Hebrew letters; embed recipe under the rules version
+
+What an operator does:
+
+- **Re-embed.** The extraction rules version changes. This rides the one
+  re-embed the text-document change already needs: run the first ingest of
+  this release with `INGEST_REINGEST=true`. No chunk text, chunk id, ordinal or
+  `chunk_type` changes.
+- **What changes.** A chunk's `message_ids` and `members` also hold the
+  identifier its own outline leaf (a bookmark or a Markdown heading) names,
+  when the leaf names exactly one; a chunk of a text document with no outline
+  leaf of its own takes the document's file name instead, under the same
+  rule. A converted member library's chunks carry the member's name, a member
+  stored as its own text file (`SITE-PARMLIB-IEASYS03.txt`) carries its
+  name, and a message entry's later chunks the entry's id. A range heading
+  (`ID - ID`), a PDF's title, a cut title and the lead lines of a PDF without
+  an outline add nothing. A question naming a member
+  now finds the member through the identifier filter also when a manual chunk
+  names it; before, the member's own chunks were filtered out. On the local
+  manuals 172 of 235,086 chunks gain an identifier
+  ([ingest §4](ingest.md#4-chunking-chunkpy)).
+- **Identifiers beside Hebrew.** A message id, member or completion code
+  written straight after a Hebrew letter (`בIEASYS00`, `הIEA500I`) is now
+  read, in stored chunks and in questions alike. Only a Hebrew letter does
+  this: beside any other letter or digit (accented Latin, other scripts) an
+  identifier is not read, as before, and Hebrew points are not letters. Every identifier read before
+  is still read; on the local manuals no chunk changes
+  ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)).
+- **The embedded string's recipe is now under the rules version.** No
+  embedded string changes; a later edit to the recipe changes the extraction
+  rules version, so it can no longer be resumed into a collection built with
+  the old one ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-09 Site tunable DENSE_QUANTIZATION: the dense quantization of a new generation
+
+One new [site tunable](deploy.md#site-tunables) of the ingest Job,
+`DENSE_QUANTIZATION` (`scalar_int8`, the default, or `turboquant_bits4`),
+selects the dense quantization a new data generation is created with. Unset, the
+collections an ingest run creates are the same INT8 ones as before. See
+[dense quantization](deploy.md#dense-quantization).
+
+What an operator may notice:
+
+- Every publish run logs one more line, `action: dense_quantization`, with the live
+  generation's form and the selected one, and a second after a cutover with the
+  published generation's form. A held build, and a recorded build switching in a form
+  the key no longer asks for, log a third before the hold or the switch, naming the
+  `candidate` and its form. Existing lines are unchanged.
+- The key's decisions come after the existing ones
+  ([what a publish run builds](ingest.md#what-a-publish-run-builds)): across an
+  extraction-rules change the re-embed creates the new generation in the key's form,
+  one build, and nothing is carried from the other rules' generation; with
+  `INGEST_REINGEST` still set after its re-embed published, a key change builds by
+  clone and carry and embeds nothing (the run logs `reingest_spent` with the `build`
+  it starts). After a hand re-point to a generation of the other form, set
+  the key to that form before the next ingest run, or the run builds the key's form
+  again.
+- `generations.sh list` prints a `DENSE_QUANTIZATION <form>` line under each
+  generation and a `dense_quantization` field in its JSON form.
+- With the key set to a form the live generation does not have, an ingest run over an
+  unchanged corpus builds and publishes a new generation instead of re-verifying the
+  live one. Every change of the key builds one more full-size generation (a copy of
+  live), two if changed while a candidate is held; each stays until disposed of.
+- With the key unset, a publish run reads the collection configuration up to three
+  more times than before (once on a recheck, twice on a fresh publish, three times on
+  a publish that clones): reads only.

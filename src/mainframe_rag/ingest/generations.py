@@ -47,7 +47,11 @@ from mainframe_rag.ingest.generation_errors import (  # noqa: F401 - the module'
 )
 from mainframe_rag.ingest.placement import member_peer_ids
 from mainframe_rag.ingest.publish import read_publication_record, read_publish_state
-from mainframe_rag.ingest.qdrant_io import resolve_live_collection, scroll_all_points
+from mainframe_rag.ingest.qdrant_io import (
+    dense_quantization_form,
+    resolve_live_collection,
+    scroll_all_points,
+)
 from mainframe_rag.ingest.retirement import InvalidTombstone, read_tombstone, tombstone_matches
 from mainframe_rag.ports import QdrantSnapshotAdmin, QdrantSnapshotReader
 
@@ -132,6 +136,8 @@ class Generation:
     sealed: bool = False
     data_present: bool = True
     tombstone: dict[str, Any] | None = None
+    # The data collection's dense quantization as the server reports it; None: unknown.
+    dense_quantization: str | None = None
 
     @property
     def snapshot_bytes(self) -> int:
@@ -357,6 +363,7 @@ def read_registry(
             control_points=control_points, aliases=targeting, foreign_aliases=foreign,
             sealed=payload is not None and "content_seal" in payload, tombstone=tombstone,
             data_present=physical in names,
+            dense_quantization=dense_quantization_form(entry, physical) if physical in names else None,
         )
         if physical in names:
             generation.snapshots = _snapshots(registry, physical)
@@ -437,6 +444,7 @@ def generation_json(g: Generation, labels: dict[int, str]) -> dict[str, Any]:
             "control_snapshot_bytes": g.control_snapshot_bytes,
         },
         "disposable": g.disposable, "reasons": list(g.reasons),
+        "dense_quantization": g.dense_quantization,
         "tombstone": None if g.tombstone is None else {
             key: g.tombstone[key] for key in ("state", "created_at", "retired_at", "plan_digest",
                                               "recovery_ref", "operator", "readers_stopped_at")
@@ -488,6 +496,7 @@ def emit_listing(registry: Registry, keep: int, fmt: str, out: Callable[[str], N
             f"snapshots {len(g.snapshots)} ({g.snapshot_bytes} bytes) control snapshots "
             f"{len(g.control_snapshots)} ({g.control_snapshot_bytes} bytes, retained) "
             f"data bytes not reported; {verdict}")
+        out(f"  DENSE_QUANTIZATION {g.dense_quantization or 'unknown'}")
         if g.tombstone is not None:
             out(f"  TOMBSTONE {g.tombstone['state']} created {g.tombstone['created_at']} "
                 f"retired {g.tombstone['retired_at']} plan {g.tombstone['plan_digest']}")

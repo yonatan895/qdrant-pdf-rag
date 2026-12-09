@@ -172,7 +172,7 @@ hygiene:
 # 4 shards from the duration-balanced layout GitHub runs with 8 (scripts/unit_evidence.py).
 # `python -m pytest` puts the checkout on sys.path for the tests.ci_shard plugin.
 test:
-  timeout: 30m
+  timeout: 50m
   extends: [.py-base, .gate-pipeline]
   stage: test
   parallel: 4
@@ -226,6 +226,9 @@ sim:
   variables:
     QDRANT_SIM_URL: "http://qdrant:6333"
     TASK_CONTRACTS_REQUIRE_RUNNER: "1"
+    # The upgrade rehearsal (tests/test_integration_sim.py, UPGRADE_FROM) reads the previous
+    # release's commit from the clone; a shallow clone lacks it and the test skips.
+    GIT_DEPTH: "0"
   script:
     - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"

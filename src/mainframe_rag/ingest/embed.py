@@ -19,6 +19,9 @@ import httpx2
 from mainframe_rag.config import HASH_EMBED_DIM, Settings, bearer_auth_headers, new_http_client
 from mainframe_rag.ingest.bounds import require_embed_inputs_within
 from mainframe_rag.ingest.chunk import Chunk
+
+# The embedded string's recipe is a rule module: an edit to it moves the rules version.
+from mainframe_rag.ingest.embed_text import chunk_embed_text
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import Embedder, SparseVector
 
@@ -26,35 +29,6 @@ log = logging.getLogger("embed")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 _DENSE_PERSON = b"dense"
 _SPARSE_PERSON = b"spars"
-
-
-def build_embed_text(
-    product: str | None,
-    version: str | None,
-    doc_id: str,
-    title: str,
-    heading_path: str,
-    body: str,
-    context: str | None = None,
-) -> str:
-    """Embed this string, not the body alone (architecture.md section 4.2).
-    The optional contextual prefix sits between the heading path
-    and the body so the chunk's own terms keep the tail position."""
-    header = " ".join(p for p in (product, version, doc_id) if p)
-    return "\n".join(p for p in (header, title, heading_path, context, body) if p)
-
-
-def chunk_embed_text(
-    chunk: Chunk,
-    product: str | None,
-    version: str | None,
-    title: str,
-    context: str | None = None,
-) -> str:
-    return build_embed_text(
-        product, version, chunk.doc_id, title, chunk.heading_path, chunk.text,
-        context=context,
-    )
 
 
 def _token_counts(text: str) -> dict[str, int]:

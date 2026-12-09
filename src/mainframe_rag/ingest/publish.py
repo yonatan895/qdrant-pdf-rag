@@ -286,6 +286,82 @@ def commit_retired_inventory(
     return count
 
 
+def forced_record_path(progress: Path, alias: str) -> Path:
+    """The forced re-embed record beside the sidecar: which generation a `--reingest` build
+    published, read only by this release's ingest (an earlier release and the generations
+    registry never read it)."""
+    state = publish_state_path(progress, alias)
+    return state.with_name(state.name.removesuffix(".json") + ".forced-published.json")
+
+
+def write_forced_record(
+    progress: Path, alias: str, *, physical: str, gen_fp: str, corpus_fp: str, build_id: str | None
+) -> None:
+    """Record, atomically, that a forced build of these inputs is what the alias serves. Written
+    before the sidecar is cleared, so no kill between the two leaves neither."""
+    path = forced_record_path(progress, alias)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({
+        "version": 1, "alias": alias, "physical": physical, "gen_fp": gen_fp,
+        "corpus_fp": corpus_fp, "build_id": build_id,
+    }, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def read_forced_record(progress: Path, alias: str) -> dict | None:
+    """The forced re-embed record, None when absent; an unreadable one raises (never guess)."""
+    path = forced_record_path(progress, alias)
+    if not path.exists():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_publish_state_object)
+    except (ValueError, OSError) as exc:
+        raise RuntimeError(
+            f"unreadable forced re-embed record at {path}: refusing to guess whether this "
+            "re-embed was published — run one ordinary ingest (without INGEST_REINGEST) after "
+            "removing it, then rerun."
+        ) from exc
+    if not (isinstance(record, dict) and record.get("version") == 1 and record.get("alias") == alias
+            and all(isinstance(record.get(k), str) and record[k] for k in ("physical", "gen_fp", "corpus_fp"))):
+        raise RuntimeError(
+            f"unrecognized forced re-embed record at {path}: refusing to guess whether this "
+            "re-embed was published — remove it, then rerun."
+        )
+    return record
+
+
+def forced_record_names(record: dict | None, physical: str | None, gen_fp: str, corpus_fp: str) -> bool:
+    """Whether the forced re-embed record names `physical` as the forced build of these inputs."""
+    return (
+        record is not None
+        and physical is not None
+        and record.get("physical") == physical
+        and record.get("gen_fp") == gen_fp
+        and record.get("corpus_fp") == corpus_fp
+    )
+
+
+def forced_request_published(
+    record: dict | None, *, live: str | None, gen_fp: str, corpus_fp: str, force_reingest: bool,
+    has_retirements: bool,
+) -> bool:
+    """`--reingest` asks once: True when the forced build of these exact inputs is what serves.
+    The request is then spent, so no build this run starts is forced (only the dense
+    quantization key can still start one: clone and carry)."""
+    return force_reingest and not has_retirements and forced_record_names(record, live, gen_fp, corpus_fp)
+
+
+def clear_forced_record(progress: Path, alias: str) -> bool:
+    """Remove the forced re-embed record (the first successful ordinary run does); returns
+    whether one existed."""
+    path = forced_record_path(progress, alias)
+    if not path.exists():
+        return False
+    path.unlink()
+    return True
+
+
 def clear_publish_state(progress: Path, alias: str) -> bool:
     """Remove the sidecar; returns whether one existed."""
     path = publish_state_path(progress, alias)
@@ -567,11 +643,29 @@ def resolve_publish_staging(
     live: str | None,
     force_reingest: bool,
     has_retirements: bool = False,
+    quantization_differs: bool = False,
     state: dict | None,
+    forced_record: dict | None = None,
 ) -> tuple[str, bool]:
-    """Select (staging, resumed): same inputs resume the same recorded build; a record
-    for other inputs or an unrecorded unfinished staging raises. `--reingest` on live
-    allocates a separate repair generation, so live is never built into."""
+    """Select (staging, resumed). The decisions, in this order (docs/ingest.md, "What a
+    publish run builds"):
+
+    1. A recorded build (the sidecar) of these inputs resumes, in the dense quantization it
+       was created with; a record for other inputs raises.
+    2. `--reingest` whose forced build of these inputs already serves (`forced_record`) is
+       spent: with a changed corpus it raises; otherwise it starts no forced build.
+    3. Live built from other inputs (its publication fingerprints differ: extraction rules,
+       embedding, labels or corpus) takes the distinct staging these inputs name, cloned
+       from live; the build's own gates then decide what it carries, embeds or refuses. A
+       live of other extraction rules never gets here without `--reingest`: the caller
+       (run_ingest's resolution) refuses that run before any write, with no publish state,
+       copy or record; with `--reingest` every document is re-embedded and nothing is
+       carried. The dense quantization key decides only the form that staging is created
+       in, never whether a build starts.
+    4. Live built from these inputs: a real `--reingest` or retirements build a separate
+       repair generation (live is never built into); otherwise a known live form that
+       differs from the key builds a separate generation by clone and carry (live itself is
+       never re-quantized); otherwise live is re-certified read-only."""
     base = staging_name_for(settings.qdrant_collection, gen_fp, corpus_fp)
     matched = (
         state
@@ -605,6 +699,25 @@ def resolve_publish_staging(
             return recorded, True
         # Removed outside the lock: rebuild at the recorded name so the sidecar stays accurate.
         return recorded, False
+    published_forced = forced_request_published(
+        forced_record, live=live, gen_fp=gen_fp, corpus_fp=corpus_fp, force_reingest=force_reingest,
+        has_retirements=has_retirements,
+    )
+    if (
+        force_reingest
+        and not has_retirements
+        and forced_record is not None
+        and live is not None
+        and forced_record.get("physical") == live
+        and forced_record.get("gen_fp") == gen_fp
+        and forced_record.get("corpus_fp") != corpus_fp
+    ):
+        raise RuntimeError(
+            f"INGEST_REINGEST (--reingest) is still set, and the re-embed it asked for is published "
+            f"as {live!r}: nothing changed. Remove it and ingest again: an ordinary run embeds the "
+            "added and changed documents only. To re-embed everything again, run one ordinary "
+            "ingest first, then the one with INGEST_REINGEST."
+        )
     if live is not None:
         live_completions = completion_collection_for(live)
         pub_meta = read_publication_metadata(client, live_completions)
@@ -612,9 +725,10 @@ def resolve_publish_staging(
             live == base
         )
         if is_live_steady:
-            if not force_reingest and not has_retirements:
-                return live, False
-            return _fresh_staging_candidate(client, base, live), False
+            forced = force_reingest and not published_forced
+            if forced or has_retirements or quantization_differs:
+                return _fresh_staging_candidate(client, base, live), False
+            return live, False
     if client.collection_exists(base) or client.collection_exists(completion_collection_for(base)):
         from mainframe_rag.ingest.retirement import holds_tombstone
 
@@ -658,7 +772,7 @@ def ensure_staging(
         return "reused"
     if live is None:
         return "fresh"  # inner pipeline creates both collections
-    clone_collection(client, settings, live, staging)
+    clone_collection(client, settings, live, staging, quantization=settings.dense_quantization)
     _transfer_staging_metadata(client, settings, staging_settings, live)
     return "cloned"
 

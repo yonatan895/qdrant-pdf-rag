@@ -266,6 +266,7 @@ case "$*" in
     ;;
   *"get pods"*) echo Succeeded ;;
   *"wait --for=condition=complete"*) test -e replacement-applied ;;
+  *"wait --for=condition=failed"*) exec sleep 60 ;;
 esac
 """)
     result = _run_ingest(ingest_tree, ('AIRGAP_DRYRUN', '0'), ('DELETE_FAILS', str(delete_fails).lower()))
@@ -310,6 +311,8 @@ elif 'logs' in a:
   print('first pod failure',flush=True)
   Path('first-followed').touch()
   sys.exit(1)
+elif '--for=condition=failed' in a and os.environ['JOB_SUCCEEDS']=='true':
+ time.sleep(60)
 elif 'wait' in a:
  deadline=time.monotonic()+8
  while not Path('second-followed').exists():
@@ -328,6 +331,30 @@ elif 'wait' in a:
         os.kill(pid, 0)
 
 
+def test_ingest_returns_at_once_when_the_job_has_failed_for_good(ingest_tree):
+    """The Failed condition ends the launcher in follow mode too, long before INGEST_TIMEOUT, so a
+    chained `ingest && deploy` skips the deploy while the earlier release keeps answering."""
+    import time
+
+    tree, _ = ingest_tree
+    write_stub(tree / "bin/kubectl", """#!/bin/sh
+case "$*" in
+  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
+  *"get pods"*) echo "ingest-a Failed" ;;
+  *"logs"*) echo "ingest pod log" ;;
+  *"wait --for=condition=complete"*) exec sleep 120 ;;
+  *"wait --for=condition=failed"*) sleep 1; exit 0 ;;
+esac
+""")
+    started = time.monotonic()
+    result = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), ("INGEST_TIMEOUT", "86400"))
+    elapsed = time.monotonic() - started
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ingest Job did not complete successfully" in result.stderr
+    assert elapsed < 60, f"the launcher waited {elapsed:.0f}s for a Job that had already failed"
+    assert not (tree / "dist" / "ingest-failed").exists()
+
+
 @pytest.mark.parametrize(("cancel_signal", "cancel_stage"), [("SIGTERM", "logs"), ("SIGINT", "pods")])
 def test_ingest_cancellation_reaps_local_observers(ingest_tree, cancel_signal, cancel_stage):
     import os
@@ -344,6 +371,8 @@ a=sys.argv[1:]
 with open('operations', 'a') as f: f.write(' '.join(a)+'\\n')
 if 'pvc' in a:
  print('persistentvolumeclaim/ingest-work')
+elif '--for=condition=failed' in a:
+ time.sleep(60)
 elif 'wait' in a or os.environ['CANCEL_STAGE'] in a:
  name='wait' if 'wait' in a else 'observer'
  # Publish the pid atomically: the test reads the file as soon as it exists.
@@ -398,6 +427,8 @@ if 'pvc' in a:
  print('persistentvolumeclaim/ingest-work')
 elif 'wait' in a and '--for=delete' in a:
  pass
+elif 'wait' in a and '--for=condition=failed' in a:
+ time.sleep(60)
 elif 'delete' in a:
  # The pre-apply replacement runs before the wait; only a later delete is the refusal cleanup.
  if Path('wait-pid').exists():

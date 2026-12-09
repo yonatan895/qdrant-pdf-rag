@@ -56,6 +56,8 @@ ReasoningDepth = Literal["quick", "standard", "thorough"]
 # Prompt-count sources, see Settings.llm_token_count_source.
 TokenCountSource = Literal["tokenize", "completion_usage", "auto", "estimate"]
 TOKEN_COUNT_SOURCES: tuple[TokenCountSource, ...] = get_args(TokenCountSource)
+# Dense quantization a new data generation is created with (docs/ingest.md section 8).
+DenseQuantization = Literal["scalar_int8", "turboquant_bits4"]
 # The air-gap mapper refuses the same pair with this text (a test pins both).
 CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
@@ -380,6 +382,20 @@ class Settings(BaseSettings):
     ingest_max_pdf_bytes: int = Field(default=0, ge=0)
     ingest_max_doc_pages: int = Field(default=0, ge=0)
     ingest_max_doc_chunks: int = Field(default=0, ge=0)
+    # Text documents the walk takes beside PDFs (docs/ingest.md section 1): Markdown (.md)
+    # files, and plain-text (.txt) files. With both off the corpus is its PDFs.
+    ingest_text_md_enabled: bool = True
+    ingest_text_txt_enabled: bool = False
+    # Per-text-document bounds, checked before the text reaches the chunker; over-bound is
+    # DocumentTooLarge. A text line has no page to bound it, so the line bound keeps one
+    # unbreakable line from becoming one oversized chunk.
+    ingest_max_text_bytes: int = Field(default=8388608, ge=1024, le=67108864)
+    ingest_max_text_line_chars: int = Field(default=16384, ge=256, le=1000000)
+    # Two-step publication (docs/install_and_ops.md#upgrade-across-a-rules-change): the run
+    # builds, seals and verifies the new generation, then stops before the alias switch with
+    # the build still recorded; the identical rerun without it resumes that sealed build,
+    # embeds nothing, verifies it again and switches.
+    ingest_hold_before_switch: bool = False
 
     # Dir for parse workers' private PDF copies; the ingest Job uses /work scratch.
     ingest_parse_tmp_dir: str = ""
@@ -431,6 +447,9 @@ class Settings(BaseSettings):
     ingest_bulk_load: bool = False
     # Alias publication is the only mode; the field exists so an explicit false fails closed.
     ingest_alias_publish: bool = True
+    # Dense quantization of a newly created data generation; a live generation is never
+    # changed in place, and a steady run whose live form differs builds a carried one.
+    dense_quantization: DenseQuantization = "scalar_int8"
 
     @model_validator(mode="after")
     def _one_follow_up_mode(self) -> Settings:

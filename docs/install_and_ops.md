@@ -985,8 +985,11 @@ oc -n mainframe-rag logs -f job/ingest
 <a id="adding-documents"></a>
 #### 4.5.1 Adding documents to the corpus
 
-Ingest reads PDFs only (`ingest/walk.py`). Other sources become PDFs first,
-outside ingest, so the extraction rules and their version stay unchanged:
+Ingest reads PDFs and, beside them, UTF-8 text documents: Markdown (`.md`)
+and, when switched on, plain text (`.txt`) (`ingest/walk.py`,
+[ingest §1](ingest.md#1-discovery-and-vendor-inference-walkpy)). A text
+document is placed in the corpus as it is ("Text documents" below). Other
+sources become PDFs first, outside ingest:
 
 | Source | Converter | Doc id | Title | Heading path |
 |---|---|---|---|---|
@@ -994,8 +997,13 @@ outside ingest, so the extraction rules and their version stay unchanged:
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
 | Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter | `--doc-id` | the TITLE line | H2, H2 > H3 |
+| Markdown or plain text, UTF-8, any script | none: the file is the document | file stem | the first `#` heading, else the doc id | `##`, `## > ###`; plain text: the doc id |
 
-Rules for all three:
+The Markdown converter stays for corpora that hold its PDFs. It takes Latin-1
+text only; a document in another script, or a new Markdown document, goes in
+as text. Documents converted earlier are not moved over.
+
+Rules for the three converted sources:
 
 - **The file name is the doc id.** Citations start with it. Use letters and
   digits joined by `-`, `_` or `.`, with at least two parts and no IBM form
@@ -1559,11 +1567,204 @@ documents.
 
 **3. Place and ingest.** Copy the PDFs into their layout folders on the corpus
 volume, the same way as manuals, then run the ordinary ingest
+**Text documents** (`.md`, `.txt`): no converter. A UTF-8 Markdown file placed
+in the corpus is ingested as it is written, in any script: Hebrew, Hebrew
+mixed with English identifiers, numbers and brackets are stored in the order
+they were typed ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
+"Text documents", lists the few characters that are removed). A Word document
+enters this way once it is saved or converted to Markdown.
+
+- **Name.** The file stem is the doc id, always; the rule of "The file name
+  is the doc id" above applies, and a name that breaks it, or holds an IBM
+  form number, is refused. Text inside the file never changes the id.
+- **Headings.** The first `#` heading is the title; `#`, `##` and `###`
+  headings make the citation path, and each starts a new cited page, so a
+  citation reads `<doc id> <title>, <heading path>, p. PDF n` with n the
+  section's number in the file, not a printed page. Deeper headings and
+  underlined headings are ordinary text. A heading named like a manual's
+  front or back matter (Contents, Index, Notices, Copyright, Trademarks,
+  Figures, Tables, Summary of changes) is refused: reword it. Front matter
+  between a first line `---` and a closing `---` is stored as text, and a
+  `#` comment in it is not a heading; any other `# comment` line is a
+  heading.
+- **Backslashes.** A backslash at a line start before `#`, `>`, `|`, three
+  backticks, three tildes or another backslash, before `|` in a table row, or
+  before a heading's closing `#` marks is removed: it is the Markdown escape the Word migration
+  tool writes, and the stored line is the author's. In a hand-written file
+  that backslash is lost the same way ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
+  "Escapes").
+- **Header block.** A document in the Word migration tool's unified form
+  opens with its title and three header lines (`Document: ...   Kind: ...
+  Area: ...`, `Audience: ...   Owner: ...   Status: ...`, `Reviewed: ...
+  Review by: ...   Source: ...`). Their eight values (Kind, Area, Audience,
+  Owner, Status, Reviewed, Review by, Source) are stored on every chunk as
+  fields (`header_kind` ... `header_source`) as well as text, with the
+  `English title` and `English summary` lines under them
+  (`header_english_title`, `header_english_summary`) when the block holds
+  them; Source is also stored in its three parts (`header_source_file`,
+  `header_source_sha256`, `header_migrated`) when it reads as the tool
+  writes it, its migration date `YYYY-MM-DD` or `not stated` (any other
+  Source is stored whole only). Every chunk of a text document also records how it was read
+  (`text_kind`: `markdown` or `plain_text`). Nothing uses them yet: no
+  search, ranking, answer, citation or user interface reads them. They are
+  stored now so that a later release can filter or flag documents by status,
+  owner or review date without another re-embed. Keep the three lines
+  exactly as the tool writes them: a block edited out of that form (a blank
+  line moved in, two or four spaces instead of three, a space or tab added
+  at the start or end of a value, a renamed label, an emptied value) is stored as
+  text only, without fields, and the document is never refused for it. A
+  re-review that changes a value is an ordinary edit: the next run stores the
+  new values on every chunk
+  ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
+  fields").
+- **Plain text** (`.txt`) has no headings: the title and heading are the doc
+  id and every citation says page 1. Use it for listings; prefer Markdown
+  for anything with sections.
+- **Every `.md` the walk reaches is a document**, in any letter case of
+  the suffix (`NOTES.MD` too); the walk skips only names and folders that
+  start with `.`, `__MACOSX` and `lost+found`. A note whose name
+  can be a doc id (two or more parts: `meeting-notes.md`,
+  `README-FIRST.md`, `release-notes.md`) is ingested and becomes a citable
+  document: its text reaches answers and citations, credentials included. Only
+  a name that cannot be a doc id is refused, and that refusal fails the run:
+  one part (`README.md`, `notes.md`), a character other than ASCII letters,
+  digits, `-`, `_` and `.` (a blank, a Hebrew letter), more than 100
+  characters, or an IBM form number. Move every `.md` that is not a
+  document out of the corpus, or set `INGEST_TEXT_MD_ENABLED=false` to
+  ingest PDFs only. `.txt` files are not
+  walked unless `INGEST_TEXT_TXT_ENABLED=true`. Switching either off while
+  such documents are published is a removal: retire them (4. below).
+- **One document, one file.** A text file and a PDF with the same stem are
+  refused before anything is written (`text_pdf_same_stem`, naming both
+  files): a PDF converted earlier from the same Markdown is the same document.
+  Keep one. To keep the PDF as it is, move the `.md` (or `.txt`) out of the
+  corpus. To store the text instead, remove the `.pdf` and retire the PDF's
+  doc id in that run. A converted PDF's doc id is its stem, the text
+  document's id too, so the text file stays out of the corpus for that run
+  (an id still walked cannot be retired, and an id whose file changes from the
+  PDF to the text file in one run leaves the PDF's chunks as residue) and is
+  placed again in the next run. Two
+  text files with the same bytes under different names are refused
+  (`text_same_bytes`): keep one.
+- **Limits.** UTF-8 only (re-save UTF-16 or a legacy code page as UTF-8);
+  `INGEST_MAX_TEXT_BYTES` (default 8 MiB) per file and
+  `INGEST_MAX_TEXT_LINE_CHARS` (default 16,384) per line.
+- **Credentials.** Ingest does not look for them in any document. The plan
+  check below lists the lines that look like literal credentials; read those
+  lines before the file is placed.
+- **Corpus layout and licensing** are as above, e.g.
+  `site/procedures/<year>/<name>.md`.
+
+Check the files before placing them, where the checkout and its packages are
+(as for the converter). It needs no service and prints one line per file with
+counts, line numbers and states, never text:
+
+```bash
+find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
+  -exec python3 -m mainframe_rag.tools.text_check plan {} +
+```
+
+The suffix is matched in any letter case (`-iname`), as the walk matches it:
+a `NOTES.MD` is a document too.
+
+`result` is `ok`, `review_secret_like_lines` (with the line numbers) or
+`refused` with the code ingest would record. `header_block` says whether a
+Markdown file's header block is recognised (`recognised`; `near_form` when
+one space added, or one space or tab removed, on one line would make it so;
+`not_recognised`; or `plain_text` for a `.txt` file), `header_source_form`
+whether its Source is stored split into its three parts (`split`), only
+whole because its migration date or another part is not as the tool writes
+it (`whole`), or not at all (`none`), and `header_fields` how many
+`header_` keys each chunk would carry: 0, or the eight fields, plus the three
+parts of Source when it splits and one for each English line with a value
+(13 for a block in the tool's full form). A migrated document that reads
+`near_form` has a stray blank in its block, and one that reads
+`not_recognised` a block out of the tool's form (or none): correct it before
+placing the file, or it is stored without fields. Exit 0 only when every file is
+`ok`. The two size limits are read from the environment the check runs in,
+not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
+`INGEST_MAX_TEXT_LINE_CHARS` first when they are set. A refused file in the
+corpus fails the whole run and nothing is published; after removing or renaming it, the failed build's recorded inputs
+no longer match, so remove that build's `publish-<alias>.json` as
+[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
+run again.
+
+**After ingest: is the document's text what is stored?** A read-only check,
+run in the agent pod (it has the serving Qdrant address and the read-only
+key). The file travels over the `oc exec` stream only and no copy is left in
+the pod:
+
+```bash
+oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
+  python3 -m mainframe_rag.tools.text_check stored - --name SITE-BACKUP-PROC-1.md \
+  < /work/corpus/site/procedures/2026/SITE-BACKUP-PROC-1.md
+```
+
+It prints one JSON line of ids, digests and counts. `result` is `pass` when
+the stored revision is this file (`source_rev_matching` equals
+`chunks_stored`), the stored chunks are the ones this release makes of it
+(`chunks_expected` = `chunks_stored` = `chunk_ids_matching` =
+`chunk_texts_equal`) and every line of the file is found in them
+(`source_lines_not_stored` is 0). For a Hebrew document read
+`right_to_left_lines` against `right_to_left_lines_stored`: equal numbers
+mean every Hebrew line is stored in typing order. `not_stored` means the doc
+id has no points in the collection the agent serves; `other_revision` means
+the corpus file changed since the last ingest. Exit 0 on `pass`, 1 on any
+other result, 2 on a refusal.
+
+Where the file and a questions file are both on the side that runs the
+command and the settings reach Qdrant with the read-only key, `stored FILE
+--questions QUESTIONS.txt` (one question per line) adds lexical-leg counts.
+Outside the agent pod, also export `BM25_CACHE_DIR` naming the directory of
+the pinned BM25 weights; without it the sparse model is not found and the
+check refuses ("the sparse model could not be loaded"). The counts:
+how many of the questions' search terms occur in the document's chunks
+(`query_terms_in_document` of `query_terms`,
+`questions_with_no_term_in_document`). A Hebrew question shares no term with
+an English-only document and the reverse. On that leg a Hebrew word matches
+only the same spelling: a word with a prefix letter (`ה`, `ב`, `ל`, `ו`)
+is another term than the bare word, and a word with vowel points is cut at
+each point into pieces that share no term with the unpointed word.
+Identifiers inside Hebrew lines match as written. It makes no model call and
+says nothing about the dense leg; whether a question in one language finds a
+document in the other there is the embedding model's property and is
+measured with the evaluation tools ([eval.md](eval.md)).
+
+**What the re-embed means.** The release that first takes text documents
+changes the extraction rules version, so every corpus written by an earlier
+release is stale as a whole, PDFs included, although no PDF's chunks, ids or
+stored fields change. The new release's agent refuses the earlier
+generation, so the new generation is built before that release is deployed:
+[upgrade across a rules change](#upgrade-across-a-rules-change)
+(`airgap:pipeline` with `INGEST_REINGEST=true`; the forced re-run of
+[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). The earlier
+release answers while the Job parses and embeds every document into a new
+generation; with `INGEST_HOLD_BEFORE_SWITCH=true` the build stops there and a
+later short run switches, so the switch happens with the operator at the
+console. Answers stop from the alias switch until the new agent is Ready
+(the deploy, minutes). Size the ingest window and the embedding endpoint for
+the whole corpus, once. Before that run, list the text
+files the walk will take, in any letter case and without the folders it
+skips (the `.txt` lines matter only with `INGEST_TEXT_TXT_ENABLED=true`):
+
+```bash
+find /work/corpus \( -name '.*' -o -name __MACOSX -o -name lost+found \) -prune \
+  -o -type f \( -iname '*.md' -o -iname '*.txt' \) -print
+```
+
+Move out every one that is not a document, and move out each Markdown source kept
+beside the PDF converted from it, or the run stops at `text_pdf_same_stem`.
+Replacing such a PDF by its text document is done after the upgrade, in two
+ordinary runs as above.
+
+**3. Place and ingest.** Copy the PDFs and text documents into their layout
+folders on the corpus volume, the same way as manuals, then run the ordinary
+ingest
 (`sh scripts/tools/run-task.sh airgap:ingest`, above). Only new or changed
 files are parsed and embedded.
 
 **4. Retire an older export.** When `SITE-MACLIB-SYSA-20261117` replaces
-`SITE-MACLIB-SYSA-20260501`, remove the old PDF from the corpus volume and set
+`SITE-MACLIB-SYSA-20260501`, remove the old file from the corpus volume and set
 `INGEST_RETIRE_DOCS=SITE-MACLIB-SYSA-20260501` in `airgap.env` for that one
 ingest run, then clear it. A file missing from the walk is not a removal
 instruction: without the retirement the publication refuses
@@ -2109,6 +2310,184 @@ sh scripts/tools/run-task.sh airgap:validate
 sh scripts/tools/run-task.sh airgap:pipeline          # or: sh scripts/airgap/pipeline.sh --skip-load
 ```
 
+<a id="upgrade-across-a-rules-change"></a>
+**Upgrade across a rules change.** When B changes the extraction-rules
+version (its release note says every corpus is re-embedded), B's agent refuses
+A's generation at startup, so deploying B first would stall at the rollout.
+The stored-layout check compares the rules the live generation records with
+B's, before any cluster change: `airgap:validate` names the change and still
+passes, `airgap:deploy` alone refuses (`E_RULES_CHANGED`, nothing changed),
+and `airgap:pipeline` runs validate, load, **ingest, deploy**, smoke, so A
+answers while the Job builds B's generation.
+
+For a long re-embed, use two steps, so the switch happens while you are at the
+console:
+
+```sh
+# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>, INGEST_TIMEOUT=86400,
+# and INGEST_HOLD_BEFORE_SWITCH=true
+sh scripts/tools/run-task.sh airgap:validate
+sh scripts/tools/run-task.sh airgap:pipeline   # the build: ends HELD, nothing deployed
+# later, at the console: remove INGEST_HOLD_BEFORE_SWITCH (keep INGEST_REINGEST=true)
+sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B's deploy
+```
+
+- **The build** parses and embeds every document into B's generation, seals and
+  verifies it, and stops before the alias switch (`publish_held` in the Job
+  log; the pipeline prints `HELD before the switch` and deploys nothing). The
+  alias, A's generation and A's answers are untouched, for as long as you like;
+  rerunning it embeds nothing.
+- **Change nothing under the corpus between the steps.** The build records the
+  corpus it was built from; a changed corpus is refused by the short step
+  ("publish state records staging … for different inputs") with the alias
+  untouched. Put the same files back and run the short step, or start a new
+  build: removing the state file on `ingest-work` abandons the held build, whose
+  sealed generation then stays in Qdrant as a retained generation until it is
+  disposed of ([retained generations](deploy.md#generations-job)).
+- **A during the hold:** query A and restart A's agent as usual. Do not add,
+  retire or re-embed documents with A: its ingest refuses (`publish state
+  records staging … for different inputs`), because B's build writes its
+  publish-state file on `ingest-work` before its first embed. A's message
+  suggests removing that file: do not. Removing it throws away the held build
+  (the short step then re-embeds everything into another generation) and A's
+  ingest still refuses, now on B's inventory records.
+- **An ordinary ingest of B while A serves** (`airgap:ingest` from B's workspace) is
+  refused (`extraction-rules mismatch`) before any write: no publish-state file, no copy
+  of A's generation, so A's own ingest still runs. Earlier releases refused it only after
+  writing both; such a leftover (A's ingest then refuses with `publish state records
+  staging … for different inputs`) is consumed by the upgrade run of the release that
+  left it: with `INGEST_REINGEST=true` it resumes the recorded copy, re-embeds every
+  document into it, publishes it and clears the state file, with no further copy.
+- **Never run A's ingest after the switch.** Run from A's workspace while B's generation
+  is live, A's `airgap:ingest` copies B's live generation in full and writes a
+  publish-state file before it refuses (`extraction-rules mismatch`); A's code is not
+  changed by this release. B's ingest then refuses until that file is removed from
+  `ingest-work`, as its message says. The copy stays and holds one generation's storage:
+  `generations.sh list` shows it as `NOT_MANAGED`, `dispose` refuses it
+  (`E_UNKNOWN_BUILD`), and no command of this release removes it. Deleting its two
+  collections (the copy and its `__completions` companion) directly in Qdrant with the
+  writer credentials is the only way, and it is outside the tooling's checks.
+- **The short step** embeds nothing and parses nothing. It reads every corpus
+  file once (to prove the corpus is the one built), checks the sealed
+  generation's content seal and every document's completion again (a full read
+  of the new generation's points), takes the safety snapshot of A's generation,
+  switches the alias, and then runs B's deploy. It is much shorter than the
+  build, but it reads the whole new generation and snapshots the old one, so it
+  is not instant; its length at site scale is unmeasured.
+- **One command** (the same lines without `INGEST_HOLD_BEFORE_SWITCH`) builds,
+  switches and deploys in one run. It suits a short re-embed with the operator
+  at hand: a deploy that fails after an unattended switch leaves no answers
+  until someone acts.
+
+Both forms:
+
+- **Before the run:** take step 1's snapshot, and clear the corpus of the
+  `.md` files that are not documents ([what the re-embed means](#adding-documents)):
+  a refused file fails the run after hours, and fixing the corpus then
+  starts the build again.
+- **The operator's word:** without `INGEST_REINGEST=true`, `CORPUS_PVC` and an
+  `INGEST_TIMEOUT` of at least 86400 (the ingest Job's own deadline), or with
+  `--skip-ingest`, the pipeline refuses before the ingest (`E_RULES_CHANGED`,
+  naming what is missing) and A keeps answering. A shorter wait would let the
+  launcher give up while the Job runs on (and, without the hold, switches with
+  no deploy behind it); for the same reason run the pipeline from a session
+  that survives a disconnect.
+- **Minutes without answers:** from the switch until B's first agent pod is
+  Ready. Within about 5 s of the switch A's pods answer every question with
+  the fixed 503 `representation_unavailable` (Open WebUI: "The documentation
+  index is not available right now. Retry later.").
+- **A failed Job:** the launcher returns as soon as the Job is Failed (its
+  retry spent or its deadline passed), the pipeline stops with
+  `E_REEMBED_NOT_DEPLOYED` and skips the deploy, the alias has not moved and A
+  keeps answering. Rerun the pipeline after fixing the cause; the same corpus
+  and settings resume the build.
+- **A failed or killed run after the switch** (`E_DEPLOY_AFTER_SWITCH`, or a
+  session lost between the switch and the deploy): no agent answers until B's
+  deploy succeeds. Run the same pipeline again, with the same `airgap.env`: the
+  deploy passes the rules check now and runs, and the ingest after it finds
+  this re-embed published and only re-checks it (`reingest_already_published`
+  in the Job log), embedding and building nothing. That holds while the
+  `ingest-work` volume is kept: the record of the published re-embed lives on
+  it, and with the volume replaced or the record removed the rerun re-embeds
+  the whole corpus into another generation and switches to it. Or go back.
+  Nothing goes back by itself.
+- **Afterwards:** remove `INGEST_REINGEST` from `airgap.env` (the pipeline
+  prints the reminder), then `sh scripts/airgap/prove.sh`. The next ordinary
+  ingest ends this re-embed (it clears the record of it on `ingest-work`) and
+  embeds only added and changed documents. While `INGEST_REINGEST` stays set
+  after the re-embed published, an ingest of the same corpus re-checks and
+  embeds nothing (while `ingest-work`, which holds that record, is kept), and
+  one with a changed corpus refuses (`INGEST_REINGEST
+  (--reingest) is still set, and the re-embed it asked for is published …`),
+  before any write. To re-embed everything again on purpose later, run one
+  ordinary ingest first, then the one with `INGEST_REINGEST=true`.
+- **With `DENSE_QUANTIZATION` set** ([dense quantization](deploy.md#dense-quantization)):
+  the re-embed creates B's generation in the key's form, one build with no second
+  generation for the form; a held candidate is already in that form (the hold logs
+  `action: dense_quantization` with `candidate` and its form). A key changed between the
+  build and the short step does not stop the switch: the short step switches to the held
+  candidate in its own form and logs both forms first, and the next ingest builds the
+  key's form by clone and carry (a third generation, nothing embedded). That third
+  generation is one more full copy on claims sized for two, and A is then no longer the
+  newest superseded build, so the keep rule stops protecting it: to avoid both, set the
+  key back to the candidate's form before the next ingest. After a re-point
+  (going back, or the forward retry below) to a generation whose form is not the key's,
+  set `DENSE_QUANTIZATION` to that generation's form before the next ingest of this
+  release, or that run builds and publishes the key's form again; an earlier release
+  without the key never reads it.
+- **Two generations are kept.** A's generation stays in Qdrant with its own
+  contract, protected by the keep rule as the newest superseded build
+  (`generations.sh list` marks it `KEEP_N`): the claims hold two full copies
+  until it is disposed of ([retained generations](deploy.md#generations-job)).
+- **Safety snapshots:** each run that reaches the switch takes one snapshot of
+  A's data collection (A's full size) before switching, so every attempt
+  interrupted between the snapshot and the switch leaves one more.
+  `sh scripts/airgap/generations.sh list` shows them under A's build with
+  their sizes on every peer. `generations.sh dispose-snapshots --build-id <A's
+  build id>` removes all data snapshots of A, never all but the newest, and it
+  refuses while A is the newest superseded build (`KEEP_N`, also with
+  `--allow-below-keep`): they stay until A is no longer kept, so size the
+  snapshot volume for them.
+- **Going back** (the pipeline prints this line with A's generation): with no
+  ingest Job running, from B's workspace,
+  `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
+  (one atomic alias call, only to a generation that served under the alias:
+  published, with its build aliases and a readable manifest; through the agent
+  pod, or with `--qdrant-url` and a port-forward), then `airgap:deploy` from
+  A's workspace. A held or interrupted build that never switched is refused
+  (`E_REPOINT_NOT_PUBLISHED`, nothing changed): switch to it with the short
+  step instead. In that order: A's
+  agent refuses B's generation, so deploying A first stalls its rollout. A's
+  pods still running after a failed deploy answer again within seconds of
+  the re-point; B's pods answer the fixed 503 from the re-point until A's
+  deploy replaces them; B's generation is kept. After going back, A's
+  ordinary ingest refuses (`fails verification … operator intervention
+  required`) and changes nothing, because the inventory on `ingest-work`
+  holds B's records: add documents again after re-upgrading.
+- **Retrying the upgrade after going back:** B's generation is kept, so point
+  the alias forward again, with nothing embedded:
+  `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <B's generation>`,
+  then `airgap:deploy` from B's workspace; B's next ordinary ingest embeds only
+  added and changed documents. While A is live, B's `airgap:deploy` refusal
+  (`E_RULES_CHANGED`) names this re-point and every kept generation of B's rules that
+  served under the alias (more than one after a `DENSE_QUANTIZATION` change: pick with
+  `generations.sh list`); `airgap:pipeline` stops at that same refusal, before its
+  ingest stage, and builds nothing, also with `INGEST_REINGEST` still set. Remove
+  `INGEST_REINGEST` from `airgap.env` all the same: `airgap:ingest` run directly with
+  it while A is live re-embeds the whole corpus into a third generation.
+- **Rehearsed** by `tests/test_integration_sim.py` (`sim` job), the previous
+  release's code and this checkout against one store, every step above but
+  the cluster scripts: `test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back`
+  (one command) and
+  `test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back`
+  (two steps, with a rerun after the switch, the refused re-point to the held
+  build, going back, the forward retry and one added document), and
+  `test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_change_only_carries`
+  (`DENSE_QUANTIZATION` set before a held upgrade, changed before the short step and
+  twice after it with `INGEST_REINGEST` still set). The publication
+  side is pinned in `tests/test_ingest_publish.py`; the scripts' order and refusals in
+  `tests/test_airgap_pipeline_sh.py` and `tests/test_airgap_deploy_sh.py`.
+
 <a id="upgrade-without-reingest"></a>
 **Upgrade without re-ingest.** When B keeps A's representation (same
 `RULES_VERSION_PIN`, embedding model, revision and dimensions, sparse model and
@@ -2313,13 +2692,16 @@ Qdrant 1.19 reports an alias name as an existing collection):
 | No alias, but a collection `mainframe_manuals` | refuse `E_LEGACY_COLLECTION` |
 | Alias -> T without a build-bound publication record | refuse `E_UNBOUND_PUBLICATION` |
 | Alias -> `mainframe_manuals_d53595e_keep` (after a rollback) | refuse `E_ROLLED_BACK` |
+| Alias -> T bound, but `T__completions` holds no readable representation manifest | refuse `E_NO_CONTRACT` |
+| Alias -> T bound, built under other extraction rules than this release's (`rules_changed`) | validate names it and passes; deploy refuses `E_RULES_CHANGED`; the pipeline builds first, except after going back, where both name the forward re-point to this release's kept generation and build nothing ([upgrade across a rules change](#upgrade-across-a-rules-change)) |
 | StatefulSet present but no running `rag-agent` pod can read the store, or any read fails | refuse `E_LAYOUT_UNVERIFIED` |
 
 `airgap:validate` (with cluster access) and `airgap:deploy` apply it before
 any change (the namespace, Route deletes and both Helm upgrades come after
 it), so `airgap:pipeline` stops at stage 1. The check runs inside the running
 agent pod (the Qdrant image has no shell client or Python) with that pod's
-read-only key, and prints only the state code.
+read-only key, and prints only the state code (for `rules_changed` also the live
+generation's name and rules version).
 
 **Two stages, never one command.** `retire_legacy.sh` refuses without
 `--stage copy` or `--stage retire`, so nothing is deleted by accident.

@@ -24,11 +24,11 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
     names = {p.name for p in rule_module_paths()}
     assert names == {
         "regexes.py", "ibm_pdf.py", "chrome.py", "chunk.py", "classify.py",
-        "walk.py", "identity.py", "payload.py",
+        "walk.py", "identity.py", "payload.py", "text_doc.py", "embed_text.py",
     }
 
 
-RULES_VERSION_PIN = "6930569f7b0057a9"
+RULES_VERSION_PIN = "b64347b0440e9657"
 
 
 def test_rules_version_changes_only_deliberately() -> None:
@@ -115,6 +115,42 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     )
     assert client.points[0].payload["context"] == "situating gist"
     assert client.points[0].payload["rules_v"] == extraction_rules_version()
+
+
+# The embedded string's recipe as it was before it moved into a rule module, kept here so the move
+# is proven byte-identical: header (product, version, doc id), title, heading path, the optional
+# contextual prefix and the body, empty parts dropped, joined by newlines.
+def _embed_text_as_before(product, version, doc_id, title, heading_path, body, context=None) -> str:
+    header = " ".join(p for p in (product, version, doc_id) if p)
+    return "\n".join(p for p in (header, title, heading_path, context, body) if p)
+
+
+def test_the_embedded_string_is_owned_by_a_rule_module_and_unchanged_by_the_move(tmp_path) -> None:
+    """Old against new through the real parse and chunk step on generated documents (PDF member
+    library and manual, Hebrew Markdown, plain-text member): every chunk's string, on both legs
+    and with or without a context, is byte-identical to the recipe as it was."""
+    import inspect
+
+    from mainframe_rag.ingest import embed, embed_text
+    from tests.helpers_generated_documents import generated_documents
+
+    hashed = {p.resolve() for p in rule_module_paths()}
+    assert Path(inspect.getfile(embed_text.build_embed_text)).resolve() in hashed
+    assert Path(inspect.getfile(embed_text.chunk_embed_text)).resolve() in hashed
+    assert embed.chunk_embed_text is embed_text.chunk_embed_text  # what embed_batch calls
+    compared = 0
+    for parsed, chunks in generated_documents(tmp_path).values():
+        for chunk in chunks:
+            for context in (None, "", "a situating gist"):
+                for product, version in ((parsed.product, parsed.version), (None, None), ("p", None)):
+                    assert embed_text.chunk_embed_text(chunk, product, version, parsed.title, context) == (
+                        _embed_text_as_before(product, version, chunk.doc_id, parsed.title,
+                                              chunk.heading_path, chunk.text, context))
+                    compared += 1
+    assert compared > 100
+    for heading in ("", "H"):
+        assert embed_text.build_embed_text(None, "", "D", "", heading, "") == _embed_text_as_before(
+            None, "", "D", "", heading, "")
 
 
 def test_hash_changes_when_rules_change(tmp_path) -> None:

@@ -253,8 +253,9 @@ artifact/topology acceptance stays in [the release gate](release-verification.md
 src/mainframe_rag/
   ports.py            # Layer-boundary protocols (Embedder, QdrantReader/QdrantPoints, Reranker, LLMClient, Tokenizer)
   ingest/
-    walk.py           # *.pdf discovery
+    walk.py           # *.pdf discovery, and text documents by suffix
     ibm_pdf.py        # PDF parser & metadata extraction
+    text_doc.py       # Text-document reader (Markdown, plain text) for the same chunker
     chrome.py         # Running header/footer stripping
     chunk.py          # Outline-based chunking, code-atomic regions & UUID5 generation
     classify.py       # Message, syntax, table, narrative classification
@@ -266,7 +267,8 @@ src/mainframe_rag/
     catalog.py        # Publish-time source catalog, one entry per published revision
     bounds.py         # Opt-in embed-input and per-document size bounds; refuse, never truncate
     inventory.py      # Ingest progress tracking
-    embed.py          # vLLM dense & FastEmbed BM25 embedder; embed-text builder
+    embed.py          # vLLM dense & FastEmbed BM25 embedder
+    embed_text.py     # The string each chunk embeds (an extraction-rules module)
     qdrant_io.py      # Collection creation & upsert batching
     payload.py        # The stored point payload (an extraction-rules module)
     run_ingest.py     # Ingest CLI worker orchestration
