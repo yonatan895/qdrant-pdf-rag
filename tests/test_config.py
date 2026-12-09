@@ -172,11 +172,11 @@ def test_chat_bounds_are_enforced():
     with pytest.raises(ValidationError):
         Settings(_env_file=None, chat_max_turns=0)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, chat_max_turns=51)
+        Settings(_env_file=None, chat_max_turns=201)
     with pytest.raises(ValidationError):
         Settings(_env_file=None, chat_max_prior_turn_chars=100)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, chat_max_prior_turn_chars=6000)
+        Settings(_env_file=None, chat_max_prior_turn_chars=200_001)
 
 
 def test_request_body_bounds_are_enforced():
@@ -193,8 +193,8 @@ def test_request_body_bounds_are_enforced():
 
 
 @pytest.mark.parametrize("field,low,high", [
-    ("answer_hit_limit", 1, 32), ("retrieve_max_chunks_per_doc", 1, 10),
-    ("answer_expand_budget", 0, 32), ("answer_expand_per_hit", 1, 8),
+    ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 10),
+    ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -226,7 +226,7 @@ def test_simple_thinking_reserve_loads_from_env(monkeypatch, reserve):
     assert settings.llm_max_model_len == 262144
 
 
-@pytest.mark.parametrize("reserve", [-1, 16385])
+@pytest.mark.parametrize("reserve", [-1, 65537])
 def test_simple_thinking_reserve_rejects_out_of_range(reserve):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_thinking_reserve_tokens_simple=reserve)
@@ -731,12 +731,12 @@ def test_chat_image_types_refuse_unknown_or_duplicate_entries(raw):
 
 
 @pytest.mark.parametrize("field,low,high", [
-    ("research_max_rounds", 1, 2),
-    ("research_max_searches", 1, 3),
-    ("research_max_packed_excerpts", 1, 64),
-    ("research_plan_max_excerpts", 1, 32),
+    ("research_max_rounds", 1, 6),
+    ("research_max_searches", 1, 7),
+    ("research_max_packed_excerpts", 1, 256),
+    ("research_plan_max_excerpts", 1, 64),
     ("research_plan_excerpt_chars", 100, 4000),
-    ("research_plan_max_tokens", 32, 16384),
+    ("research_plan_max_tokens", 32, 32768),
 ])
 def test_research_mode_hard_ceilings_are_enforced(field, low, high):
     """ADR-0013 D4: hard ceilings in code."""
@@ -747,7 +747,7 @@ def test_research_mode_hard_ceilings_are_enforced(field, low, high):
             Settings(_env_file=None, **{field: value})
 
 
-@pytest.mark.parametrize("bad_budget", [0.0, -1.0, 120.1])
+@pytest.mark.parametrize("bad_budget", [0.0, -1.0, 900.1])
 def test_research_stage_budget_bounds(bad_budget):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, research_stage_budget_s=bad_budget)

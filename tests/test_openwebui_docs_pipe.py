@@ -1714,7 +1714,7 @@ def test_switch_off_a_research_id_sends_what_an_unknown_entry_sends(monkeypatch)
 
 
 @pytest.mark.parametrize("count,note", [
-    (1, "Research mode: 1 search"), (2, "Research mode: 2 searches"), (3, "Research mode: 3 searches"),
+    (1, "Research mode: 1 search"), (2, "Research mode: 2 searches"), (7, "Research mode: 7 searches"),
 ])
 def test_research_answer_banner_shows_only_the_search_count(research_on, count, note):
     fake = FakeAgent(_frames("Answer.", meta=_final_meta(research_searches=count)))
@@ -1724,7 +1724,7 @@ def test_research_answer_banner_shows_only_the_search_count(research_on, count, 
 
 
 @pytest.mark.parametrize("count", [
-    pytest.param(None, id="absent"), 0, 4, -1, True, 2.0, "2",
+    pytest.param(None, id="absent"), 0, 8, -1, True, 2.0, "2",
     pytest.param("IEASYSxx LFAREA real storage", id="text"),
 ])
 def test_an_unusable_search_count_shows_the_fixed_note_without_a_number(research_on, count):

@@ -14,6 +14,8 @@
   only, the model may choose among the closed allowlist of read operations
   (decision 1 and the rejected "LLM-chosen tool calls"); the per-request
   total across sources is 4, with z/OS still at most 2 (decision 7).
+  ADR-0017 D2 as amended 2026-12-09 (maintainer) raises both, in that stage
+  only, to 6; the ordinary read path keeps 2.
   Everywhere else the model still never chooses a read.
 - **Context:** ADR-0001 keeps Splunk as system of record (context in, not
   crawl) and `/v1/answer` accepts caller-supplied `splunk_context`. Operators

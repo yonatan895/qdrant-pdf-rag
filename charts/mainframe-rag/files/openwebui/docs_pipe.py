@@ -113,7 +113,7 @@ _DEPTH_IDS = frozenset(depth.id for depth in DEPTHS)
 RESEARCH_ENV = "RAG_RESEARCH_MODE"
 RESEARCH = Depth("research", "Rosetta \N{EN DASH} research")
 RESEARCH_DEPTH = "standard"
-RESEARCH_MAX_SEARCHES = 3  # the agent's ceiling, first search included
+RESEARCH_MAX_SEARCHES = 7  # the agent's ceiling, first search included
 RESEARCH_NOTE = "Research mode"
 
 # Tool-directed research (ADR-0017 D10): one more entry that is not an answer depth, listed

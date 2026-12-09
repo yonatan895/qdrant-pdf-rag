@@ -291,7 +291,7 @@ def test_hit_limit_sets_the_sibling_pool_depth_and_is_recorded(site_eval, extra,
         assert ("hit_limit" in params) == bool(extra)
 
 
-@pytest.mark.parametrize("bad", ["0", "33", "16.0", "x"])
+@pytest.mark.parametrize("bad", ["0", "101", "16.0", "x"])
 def test_hit_limit_takes_the_agent_bounds(site_eval, bad):
     with pytest.raises(SystemExit) as exc:
         site_eval(lambda r: pytest.fail("no request"), [_entry()], ["--hit-limit", bad])

@@ -25,15 +25,15 @@ except ModuleNotFoundError:
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
-    "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 262144),
-    "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 16384),
-    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": ("thinkingReserveTokensSimple", 0, 16384),
-    "LLM_THINKING_RESERVE_TOKENS_COMPLEX": ("thinkingReserveTokensComplex", 0, 16384),
+    "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 1048576),
+    "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 65536),
+    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": ("thinkingReserveTokensSimple", 0, 65536),
+    "LLM_THINKING_RESERVE_TOKENS_COMPLEX": ("thinkingReserveTokensComplex", 0, 65536),
     # Chat history caps: prior turns kept, characters kept per prior turn.
-    "CHAT_MAX_TURNS": ("chatMaxTurns", 1, 50),
-    "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 5000),
+    "CHAT_MAX_TURNS": ("chatMaxTurns", 1, 200),
+    "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 200000),
     # Retrieval depth: hits per answer, chunks kept per manual.
-    "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 32),
+    "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 100),
     "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 10),
     # Tokens priced per pasted image, then pasted-image limits (only the agent
     # hop reads them): config.Settings bounds.

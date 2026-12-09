@@ -1183,7 +1183,7 @@ default 16. Candidate selection stays at its deployed value in both arms.
 | Arm | Agent environment | Compare with |
 |---|---|---|
 | `expand-on` (release default) | `ANSWER_HIT_LIMIT=N`, `ANSWER_EXPAND_BUDGET=B` (default 16; `ANSWER_EXPAND_PER_HIT` at its default 4) | `expand-control` |
-| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=N+B` (at most 32) | n/a |
+| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=N+B` (at most 100) | n/a |
 
 - The control packs the same number of chunks by plain retrieval depth, so
   the difference is which chunks fill the extra slots, not how many. With

@@ -585,6 +585,61 @@ def test_estimator_drift_trims_past_four_rounds_instead_of_refusing():
     assert _DenseTokenizer().count_messages(prepared.messages) <= limit
 
 
+class _FixedTokenizer:
+    """Remote-style counter that answers one fixed count and records each call."""
+
+    remote_confirmed = True
+
+    def __init__(self, count: int) -> None:
+        self.count, self.calls = count, 0
+
+    def count_messages(self, messages, *, reasoning_effort=None) -> int:
+        self.calls += 1
+        return self.count
+
+
+_WIDEST = {"llm_max_model_len": 1_048_576, "llm_reserved_output_tokens": 65_536,
+           "llm_thinking_reserve_tokens_simple": 65_536, "llm_token_safety_margin": 1024}
+
+
+def test_the_budget_at_the_window_and_reserve_ceilings_fills_the_window_exactly():
+    """1,048,576 - 65,536 - 65,536 - 1,024 = 916,480 prompt tokens; the cap sent beside a
+    verified prompt of that size ends the request at the window minus the margin."""
+    from mainframe_rag.agent.answer_core import _output_cap
+
+    settings = _tokenizer_settings(**_WIDEST)
+    prepared = build_messages("q", [_hit(JCL_TEXT)], tokenizer=_FixedTokenizer(916_480),
+                              settings=settings, complexity="simple")
+    assert (prepared.budget_verified, prepared.prompt_tokens) == (True, 916_480)
+    cap = _output_cap(settings, "simple", prepared)
+    assert cap == 131_072 and prepared.prompt_tokens + cap + 1024 == 1_048_576
+
+
+def test_reserves_above_the_window_refuse_the_request_not_the_start():
+    """No start-up rule relates the window to the reserves: the request gets the fixed
+    budget error, as below the old ceilings."""
+    settings = _tokenizer_settings(**{**_WIDEST, "llm_max_model_len": 65_536})
+    with pytest.raises(PromptBudgetExceeded):
+        build_messages("q", [_hit(JCL_TEXT)], tokenizer=_FixedTokenizer(200),
+                       settings=settings, complexity="simple")
+
+
+def test_a_count_that_never_falls_stops_at_the_trim_round_bound():
+    """The bound grows with the excerpt count (4 + 2n rounds for an answer, plus one
+    confirming count); it is what holds 384 excerpts at the ceilings to 773 counts."""
+    from mainframe_rag.agent.answer import _trim_round_limit
+
+    settings = _tokenizer_settings()
+    limit = (settings.llm_max_model_len - settings.llm_reserved_output_tokens
+             - settings.llm_thinking_reserve_tokens_simple - settings.llm_token_safety_margin)
+    tokenizer = _FixedTokenizer(limit + 1)
+    hits = [_hit(f"Synthetic passage {n}. " * 20, chunk_type="narrative", index=f"c{n}", page=str(n))
+            for n in range(1, 7)]
+    with pytest.raises(PromptBudgetExceeded):
+        build_messages("q", hits, tokenizer=tokenizer, settings=settings, complexity="simple")
+    assert tokenizer.calls == _trim_round_limit(6) + 1 == 17
+
+
 # Requested-passage range selection with truthful source offsets.
 
 

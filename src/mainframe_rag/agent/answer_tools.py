@@ -51,15 +51,16 @@ tracer: trace.Tracer = trace.get_tracer("mainframe-rag.agent")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.agent")
 log = logging.getLogger(__name__)
 
-# Ceilings (ADR-0017 D2). A refused or failed call counts; step 0 is a z/OS call and not a
-# planning call.
-MAX_PLANNING_CALLS: Final = 6
-MAX_SOURCE_CALLS: Final = 4
-SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 2})
-# Model-written manuals searches, counted apart from source calls: with the first retrieval
-# that is the three searches per request of ADR-0013 D4. The hits they add are bounded by
-# research mode's own packed cap, the Setting `research_max_packed_excerpts` (ADR-0013 D4).
-MAX_MANUALS_SEARCHES: Final = 2
+# Ceilings (ADR-0017 D2 as amended 2026-12-09); the Settings default below each. A refused or
+# failed call counts; step 0 is a z/OS call and not a planning call. The ordinary read path
+# keeps its own 2 (live_state.MAX_TOOL_CALLS).
+MAX_PLANNING_CALLS: Final = 12
+MAX_SOURCE_CALLS: Final = 6
+SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6})
+# Model-written manuals searches, counted apart from source calls. The hits they add are
+# bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
+# (ADR-0013 D4).
+MAX_MANUALS_SEARCHES: Final = 4
 # The closed table of tools and the source each belongs to (ADR-0017 D3).
 SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals"}
