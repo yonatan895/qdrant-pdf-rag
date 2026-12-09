@@ -48,6 +48,7 @@ class Store:
         self.on_delete = None
         self.on_aliases = None
         self.on_list = None
+        self.dense_quantization: dict[str, object] = {}
 
 
 class Peer:
@@ -85,7 +86,9 @@ class Peer:
 
     def get_collection(self, collection_name):
         self._up()
-        return SimpleNamespace(points_count=len(self.store.collections[collection_name]))
+        dense = SimpleNamespace(quantization_config=self.store.dense_quantization.get(collection_name))
+        return SimpleNamespace(points_count=len(self.store.collections[collection_name]),
+                               config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": dense})))
 
     def scroll(self, collection_name, *, scroll_filter=None, limit=10, with_payload=True,
                with_vectors=False, offset=None):
@@ -620,3 +623,20 @@ def test_a_missing_inventory_file_refuses(tmp_path, capsys, command):
 
 def test_fake_satisfies_the_admin_port():
     assert isinstance(Peer(Store(), 0), QdrantSnapshotAdmin)
+
+
+
+def test_listing_prints_each_generations_dense_quantization_as_the_server_reports_it(tmp_path):
+    store = three_generations()
+    store.dense_quantization[P3] = models.TurboQuantization(
+        turbo=models.TurboQuantQuantizationConfig(bits=models.TurboQuantBitSize.BITS4, always_ram=True))
+    store.dense_quantization[P2] = models.ScalarQuantization(
+        scalar=models.ScalarQuantizationConfig(type=models.ScalarType.INT8, quantile=0.99, always_ram=True))
+    gens, _ = listing(store, tmp_path)
+    assert {g: gens[g]["dense_quantization"] for g in (G1, G2, G3)} == {
+        G1: None, G2: "scalar_int8", G3: "turboquant_bits4"}
+    rc, lines = run(store, tmp_path, "list", "--progress", str(progress(tmp_path)))
+    assert rc == 0
+    for build, form in ((G3, "turboquant_bits4"), (G2, "scalar_int8"), (G1, "unknown")):
+        at = next(i for i, line in enumerate(lines) if f" build {build} " in line)
+        assert lines[at + 1] == f"  DENSE_QUANTIZATION {form}"

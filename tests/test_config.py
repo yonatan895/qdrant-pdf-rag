@@ -417,6 +417,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_request_bytes": 25165824,  # 24 MiB, under the 32 MiB server limit
     "ingest_bulk_load": False,
     "ingest_alias_publish": True,
+    "dense_quantization": "scalar_int8",
     "bm25_model": "Qdrant/bm25",
     "bm25_cache_dir": None,
     "bm25_weights_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",

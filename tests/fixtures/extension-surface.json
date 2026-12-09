@@ -30,6 +30,7 @@
       "CONTEXT_LLM_MODEL",
       "CORPUS_PVC",
       "DENSE_DIM",
+      "DENSE_QUANTIZATION",
       "EMBED_BASE_URL",
       "EMBED_MAX_INPUT_CHARS",
       "EMBED_MODE",

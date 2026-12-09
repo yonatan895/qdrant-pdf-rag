@@ -12,7 +12,7 @@ from uuid import UUID
 
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
+from mainframe_rag.config import DenseQuantization, Settings
 from mainframe_rag.ingest.chunk import Chunk
 from mainframe_rag.ingest.rules_version import extraction_rules_version
 from mainframe_rag.ports import QdrantPoints, QdrantReader, SparseVector
@@ -108,25 +108,61 @@ def set_bulk_indexing(client: QdrantPoints, collection: str, *, bulk: bool) -> N
     )
 
 
-def _dense_params(dim: int) -> models.VectorParams:
+DEFAULT_DENSE_QUANTIZATION: DenseQuantization = "scalar_int8"
+
+
+def _quantization_config(form: DenseQuantization) -> models.QuantizationConfig:
+    if form == "turboquant_bits4":
+        # Half the quantized copy of INT8; the float32 originals stay on disk for rescore.
+        return models.TurboQuantization(
+            turbo=models.TurboQuantQuantizationConfig(
+                bits=models.TurboQuantBitSize.BITS4, always_ram=True
+            )
+        )
+    if form != "scalar_int8":
+        raise ValueError(f"unknown dense quantization {form!r}")
+    return models.ScalarQuantization(
+        scalar=models.ScalarQuantizationConfig(
+            type=models.ScalarType.INT8, quantile=0.99, always_ram=True
+        )
+    )
+
+
+def _dense_params(
+    dim: int, quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION
+) -> models.VectorParams:
     return models.VectorParams(
         size=dim,
         distance=models.Distance.COSINE,
         on_disk=True,
         hnsw_config=models.HnswConfigDiff(m=HNSW_M, ef_construct=HNSW_EF_CONSTRUCT),
-        quantization_config=models.ScalarQuantization(
-            scalar=models.ScalarQuantizationConfig(
-                type=models.ScalarType.INT8, quantile=0.99, always_ram=True
-            )
-        ),
+        quantization_config=_quantization_config(quantization),
     )
 
 
+def dense_quantization_form(client: QdrantReader, collection: str) -> DenseQuantization | None:
+    """The dense quantization the server reports for `collection`: scalar_int8, turboquant_bits4,
+    or None for any other form or an unreadable config (display and drift only, never raises)."""
+    try:
+        params = client.get_collection(collection).config.params
+        vectors = params.vectors
+        dense = vectors.get("dense") if isinstance(vectors, dict) else vectors
+        config = getattr(dense, "quantization_config", None)
+    except Exception:  # noqa: BLE001 - an unknown form never triggers a build
+        return None
+    if isinstance(config, models.ScalarQuantization) and config.scalar.type == models.ScalarType.INT8:
+        return "scalar_int8"
+    if isinstance(config, models.TurboQuantization) and config.turbo.bits == models.TurboQuantBitSize.BITS4:
+        return "turboquant_bits4"
+    return None
+
+
 def collection_vector_configs(
-    dim: int,
+    dim: int, quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION
 ) -> tuple[dict[str, models.VectorParams], dict[str, models.SparseVectorParams]]:
-    """Dense + BM25 configs shared by corpus and completion collections so they cannot drift."""
-    return {"dense": _dense_params(dim)}, {
+    """Dense + BM25 configs shared by corpus and completion collections so they cannot drift;
+    only a data collection passes the selected dense quantization (controls keep INT8)."""
+    return {"dense": _dense_params(dim, quantization)}, {
         "bm25": models.SparseVectorParams(
             modifier=models.Modifier.IDF, index=models.SparseIndexParams(on_disk=True)
         )
@@ -166,7 +202,7 @@ def ensure_collection(client: QdrantPoints, settings: Settings) -> None:
         ensure_payload_indexes(client, collection)
         return
 
-    vectors_config, sparse_vectors_config = collection_vector_configs(dim)
+    vectors_config, sparse_vectors_config = collection_vector_configs(dim, settings.dense_quantization)
     client.create_collection(
         collection,
         vectors_config=vectors_config,
@@ -349,11 +385,17 @@ def _upsert_each(client: QdrantPoints, dst: str, batches: list[list[models.Point
 
 
 def clone_collection(
-    client: QdrantPoints, settings: Settings, src: str, dst: str
+    client: QdrantPoints,
+    settings: Settings,
+    src: str,
+    dst: str,
+    *,
+    quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION,
 ) -> None:
     """Copy src -> dst (dst must not exist) via scroll/upsert, covering every shard, in
     byte-bounded requests (a page of 4096-dim points can exceed the server request limit);
-    raises unless dst then holds exactly src's point ids."""
+    raises unless dst then holds exactly src's point ids. dst is created with
+    `quantization`, whatever src's form; the stored float32 vectors copy unchanged."""
     if client.collection_exists(dst):
         raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
     info = client.get_collection(src)
@@ -361,7 +403,7 @@ def clone_collection(
     dense = vectors.get("dense") if isinstance(vectors, dict) else None
     if dense is None:
         raise RuntimeError(f"copy source {src!r} has no named dense vector — refusing to copy it.")
-    vectors_config, sparse_vectors_config = collection_vector_configs(dense.size)
+    vectors_config, sparse_vectors_config = collection_vector_configs(dense.size, quantization)
     client.create_collection(
         dst,
         vectors_config=vectors_config,

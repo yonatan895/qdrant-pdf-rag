@@ -416,3 +416,102 @@ def test_clone_sizes_each_request_by_bytes_and_keeps_the_barrier(policy, count, 
         assert waits[-1] is True and not any(waits[:-1])
     else:
         assert all(waits)
+
+
+
+# ------------------------------------------------------------------ dense quantization
+
+# The create request main sends for a 768-dimension collection, as the pinned client serializes
+# it (exclude_unset, exclude_none). A literal: the default must not drift with this code.
+_MAIN_CREATE_BODY_768 = (
+    '{"vectors":{"dense":{"size":768,"distance":"Cosine","hnsw_config":{"m":16,"ef_construct":128},'
+    '"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":true}},"on_disk":true}},'
+    '"on_disk_payload":true,"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"}}}'
+)
+
+
+def _create_body(created: dict) -> str:
+    """The body the pinned client sends for these create_collection arguments."""
+    from qdrant_client.http.api.collections_api import jsonable_encoder
+
+    assert set(created) == {"vectors_config", "sparse_vectors_config", "on_disk_payload"}
+    return jsonable_encoder(models.CreateCollection(
+        vectors=created["vectors_config"], sparse_vectors=created["sparse_vectors_config"],
+        on_disk_payload=created["on_disk_payload"],
+    ))
+
+
+@pytest.mark.parametrize("overrides", [{}, {"dense_quantization": "scalar_int8"}], ids=["unset", "scalar_int8"])
+def test_the_default_create_request_is_byte_identical_to_the_int8_one(overrides, monkeypatch):
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    client = RecordingClient(exists=False)
+    ensure_collection(client, _settings(768, **overrides))
+    assert _create_body(client.created) == _MAIN_CREATE_BODY_768
+
+
+def test_turboquant_bits4_changes_only_the_dense_quantization_of_the_create_request():
+    import json
+
+    client = RecordingClient(exists=False)
+    ensure_collection(client, _settings(768, dense_quantization="turboquant_bits4"))
+    expected = json.loads(_MAIN_CREATE_BODY_768)
+    expected["vectors"]["dense"]["quantization_config"] = {"turbo": {"bits": "bits4", "always_ram": True}}
+    assert json.loads(_create_body(client.created)) == expected
+
+
+def test_a_bad_dense_quantization_is_refused_by_the_settings():
+    from pydantic import ValidationError
+
+    for value in ("turbo4", "bits4", "int8", "TURBOQUANT_BITS4", ""):
+        with pytest.raises(ValidationError):
+            _settings(768, dense_quantization=value)
+
+
+@pytest.mark.parametrize("form", ["scalar_int8", "turboquant_bits4"])
+def test_the_real_client_in_local_mode_stores_and_reads_back_each_form(form):
+    """Local mode keeps the config it was given; it neither quantizes nor validates like a
+    server, so this proves the client models and the read-back, not the server's acceptance."""
+    from contextlib import closing
+
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest.qdrant_io import collection_vector_configs, dense_quantization_form
+
+    with closing(QdrantClient(":memory:")) as client:
+        vectors, sparse = collection_vector_configs(8, form)
+        client.create_collection("c", vectors_config=vectors, sparse_vectors_config=sparse, on_disk_payload=True)
+        stored = client.get_collection("c").config.params.vectors["dense"]
+        assert stored.quantization_config == vectors["dense"].quantization_config
+        assert (stored.size, stored.distance) == (8, models.Distance.COSINE)
+        assert dense_quantization_form(client, "c") == form
+
+
+def _reader(quantization_config):
+    dense = SimpleNamespace(size=8, quantization_config=quantization_config)
+    return SimpleNamespace(get_collection=lambda _name: SimpleNamespace(
+        config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": dense}))))
+
+
+@pytest.mark.parametrize("config", [
+    None,
+    models.BinaryQuantization(binary=models.BinaryQuantizationConfig(always_ram=True)),
+    models.TurboQuantization(turbo=models.TurboQuantQuantizationConfig(bits=models.TurboQuantBitSize.BITS2)),
+    models.TurboQuantization(turbo=models.TurboQuantQuantizationConfig()),
+    models.ProductQuantization(product=models.ProductQuantizationConfig(compression=models.CompressionRatio.X16)),
+], ids=["none", "binary", "turbo-bits2", "turbo-unset", "product"])
+def test_any_other_form_reads_as_unknown(config):
+    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+
+    assert dense_quantization_form(_reader(config), "c") is None
+
+
+def test_an_unreadable_config_reads_as_unknown_and_int8_of_any_quantile_as_int8():
+    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+
+    def down(_name):
+        raise ConnectionError("peer down")
+
+    assert dense_quantization_form(SimpleNamespace(get_collection=down), "c") is None
+    other_quantile = models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
+        type=models.ScalarType.INT8, quantile=0.95))
+    assert dense_quantization_form(_reader(other_quantile), "c") == "scalar_int8"

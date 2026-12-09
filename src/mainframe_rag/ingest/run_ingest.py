@@ -156,6 +156,7 @@ from mainframe_rag.ingest.publish import (
 )
 from mainframe_rag.ingest.qdrant_io import (
     delete_by_revision,
+    dense_quantization_form,
     ensure_collection,
     resolve_live_collection,
     set_bulk_indexing,
@@ -2452,6 +2453,14 @@ def _resolve_publication(
             f"retired document(s) {sorted(conflicts)} still present in "
             "the walked corpus: remove their files or drop the --retire-doc flag."
         )
+    # The live form comes from the server's config, never from a record: a steady run
+    # whose known live form differs from the key builds a carried generation in that form.
+    live_form = dense_quantization_form(client, live) if live is not None else None
+    if live is not None:
+        log.info(json.dumps({
+            "action": "dense_quantization", "alias": alias, "live": live,
+            "live_form": live_form or "unknown", "selected": settings.dense_quantization,
+        }))
     staging, resumed = resolve_publish_staging(
         client,
         settings,
@@ -2460,6 +2469,7 @@ def _resolve_publication(
         live=live,
         force_reingest=force_reingest,
         has_retirements=bool(retire_docs),
+        quantization_differs=live_form is not None and live_form != settings.dense_quantization,
         state=state,
     )
     return _Resolution(
@@ -2865,6 +2875,11 @@ def _build_and_cut_over(
     if retire_plan:
         commit_retired_inventory(progress, load_inventory(progress), retire_plan)
     clear_publish_state(progress, alias)
+    log.info(json.dumps({
+        "action": "dense_quantization", "alias": alias, "published": staging,
+        "form": dense_quantization_form(client, staging) or "unknown",
+        "selected": settings.dense_quantization,
+    }))
     log.info(json.dumps({"action": "publish", **{k: str(v) for k, v in summary.items()}}))
     return 0
 

@@ -56,6 +56,8 @@ ReasoningDepth = Literal["quick", "standard", "thorough"]
 # Prompt-count sources, see Settings.llm_token_count_source.
 TokenCountSource = Literal["tokenize", "completion_usage", "auto", "estimate"]
 TOKEN_COUNT_SOURCES: tuple[TokenCountSource, ...] = get_args(TokenCountSource)
+# Dense quantization a new data generation is created with (docs/ingest.md section 8).
+DenseQuantization = Literal["scalar_int8", "turboquant_bits4"]
 # The air-gap mapper refuses the same pair with this text (a test pins both).
 CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
@@ -432,6 +434,9 @@ class Settings(BaseSettings):
     ingest_bulk_load: bool = False
     # Alias publication is the only mode; the field exists so an explicit false fails closed.
     ingest_alias_publish: bool = True
+    # Dense quantization of a newly created data generation; a live generation is never
+    # changed in place, and a steady run whose live form differs builds a carried one.
+    dense_quantization: DenseQuantization = "scalar_int8"
 
     @model_validator(mode="after")
     def _one_follow_up_mode(self) -> Settings:

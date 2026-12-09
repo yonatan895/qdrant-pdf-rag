@@ -6,6 +6,7 @@ document verifies; PublishFake models alias + snapshot semantics.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from itertools import permutations
@@ -5220,3 +5221,173 @@ def test_retirement_only_build_carries_the_retained_documents(tmp_path, monkeypa
     assert _doc_points(fake, gen2, DOC_B) == old_b
     _assert_carried(fake, gen2, DOC_B, gen1)
     assert _doc_markers(fake, gen2, DOC_A) == []
+
+
+
+# ------------------------------------------------- dense quantization of a new generation
+_INT8 = models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
+    type=models.ScalarType.INT8, quantile=0.99, always_ram=True))
+_BITS4 = models.TurboQuantization(turbo=models.TurboQuantQuantizationConfig(
+    bits=models.TurboQuantBitSize.BITS4, always_ram=True))
+
+
+class _QuantizationFake(PublishFake):
+    """Reports each collection's dense quantization as it was created, as the server does,
+    and records every update_collection call (none may re-quantize a collection)."""
+
+    def __init__(self):
+        super().__init__()
+        self.quantization: dict[str, object] = {}
+        self.updates: list[dict] = []
+
+    def create_collection(self, name, **kwargs):
+        self.quantization[name] = kwargs["vectors_config"]["dense"].quantization_config
+        return super().create_collection(name, **kwargs)
+
+    def get_collection(self, name):
+        info = super().get_collection(name)
+        info.config.params.vectors["dense"].quantization_config = self.quantization.get(self._physical(name))
+        return info
+
+    def update_collection(self, *a, **k):
+        self.updates.append(k)
+        return super().update_collection(*a, **k)
+
+
+def _quantization_lines(capsys) -> list[dict]:
+    """The run's dense_quantization log lines since the last read, without the stamp fields."""
+    rows = []
+    for line in capsys.readouterr().err.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("action") == "dense_quantization":
+            rows.append({k: v for k, v in row.items() if k not in ("ts", "level", "logger")})
+    return rows
+
+
+@pytest.mark.parametrize("form,expected", [("scalar_int8", _INT8), ("turboquant_bits4", _BITS4)])
+def test_clone_creates_the_copy_in_the_given_dense_quantization(form, expected):
+    """Whatever the source's form: the copy gets the one it is given, with the same points."""
+    from mainframe_rag.ingest.qdrant_io import clone_collection
+
+    fake = _RecordingTopologyFake(1, 1)
+    live = _seed_live_pair(fake)
+    before = _point_records(fake, live)
+    clone_collection(fake, _settings(), live, "mainframe_manuals__genNEW", quantization=form)
+    assert fake.created["mainframe_manuals__genNEW"]["vectors_config"]["dense"].quantization_config == expected
+    assert _point_records(fake, "mainframe_manuals__genNEW") == before
+    clone_collection(fake, _settings(), live, "mainframe_manuals__genCTL")
+    assert fake.created["mainframe_manuals__genCTL"]["vectors_config"]["dense"].quantization_config == _INT8
+
+
+def test_a_steady_run_builds_the_selected_dense_quantization_by_clone_and_carry(tmp_path, monkeypatch, capsys):
+    """The key is read when a generation is created. An unchanged corpus whose live
+    generation has the other form gets a new generation in the selected form, carried from
+    live with nothing parsed or embedded, and live itself is never re-quantized; the next
+    run is steady again, and setting the key back goes back the same way."""
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert fake.quantization[gen1] == _INT8 and fake.quantization[gen1 + "__completions"] == _INT8
+    parsed = _capture_parses(monkeypatch)
+    points1 = {d: _doc_points(fake, gen1, d) for d in (DOC_A, DOC_B)}
+
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1, "the default key against an INT8 live is the steady path, as on main"
+    assert _quantization_lines(capsys) == [{"action": "dense_quantization", "alias": ALIAS, "live": gen1,
+                                            "live_form": "scalar_int8", "selected": "scalar_int8"}]
+
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed == []
+    assert fake.quantization[gen2] == _BITS4 and fake.quantization[gen2 + "__completions"] == _INT8
+    assert fake.quantization[gen1] == _INT8 and gen1 in fake.collections
+    assert not any("vectors_config" in update or "quantization_config" in update for update in fake.updates)
+    for doc in (DOC_A, DOC_B):
+        assert _doc_points(fake, gen2, doc) == points1[doc]
+        _assert_carried(fake, gen2, doc, gen1)
+    assert _quantization_lines(capsys) == [
+        {"action": "dense_quantization", "alias": ALIAS, "live": gen1, "live_form": "scalar_int8",
+         "selected": "turboquant_bits4"},
+        {"action": "dense_quantization", "alias": ALIAS, "published": gen2, "form": "turboquant_bits4",
+         "selected": "turboquant_bits4"},
+    ]
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2 and parsed == []
+
+    monkeypatch.setenv("DENSE_QUANTIZATION", "scalar_int8")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and parsed == [] and fake.quantization[gen3] == _INT8
+    for doc in (DOC_A, DOC_B):
+        assert _doc_points(fake, gen3, doc) == points1[doc]
+        _assert_carried(fake, gen3, doc, gen2)
+
+
+def test_an_unknown_live_form_never_starts_a_build(tmp_path, monkeypatch, capsys):
+    """A live config that reports no recognised form (here: none at all) keeps the steady
+    path under any key; only a known, different form builds."""
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    parsed = _capture_parses(monkeypatch)
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1 and parsed == [] and _gen_collections(fake) == [gen1]
+    assert _quantization_lines(capsys) == [{"action": "dense_quantization", "alias": ALIAS, "live": gen1,
+                                            "live_form": "unknown", "selected": "turboquant_bits4"}]
+
+
+
+def test_with_carry_off_a_key_only_build_re_embeds_every_document(tmp_path, monkeypatch):
+    """Carry has its own conditions (a sealed live whose clone matches its seal, among
+    others). When one fails, the build the key starts parses and embeds every document."""
+    from mainframe_rag.ingest import run_ingest
+
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    parsed = _capture_parses(monkeypatch)
+    monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: False)
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and fake.quantization[gen2] == _BITS4
+    assert sorted(parsed) == ["doc_a", "doc_b"]
+    assert all(m.get("carried_from") is None for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d))
+
+
+def test_a_recorded_build_finishes_in_its_own_form_and_the_next_run_builds_the_key(tmp_path, monkeypatch, capsys):
+    """The key changes while a build is recorded but not yet swapped: the resumed build keeps
+    the form it was created with and says so; the next run builds the selected form."""
+    monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _two_doc_corpus(corpus)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    fake.fail_swap = "raise"
+    with pytest.raises(RuntimeError, match="injected swap failure"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1
+    fake.fail_swap = None
+    monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+    _quantization_lines(capsys)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and fake.quantization[gen2] == _INT8
+    assert _quantization_lines(capsys)[-1] == {"action": "dense_quantization", "alias": ALIAS, "published": gen2,
+                                              "form": "scalar_int8", "selected": "turboquant_bits4"}
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and fake.quantization[gen3] == _BITS4 and parsed == []

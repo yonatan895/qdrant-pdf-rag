@@ -1181,7 +1181,8 @@ cannot schedule on one node — proven).
   `qdrant-sizing` skill dropped them at pin `e80a4d52`. Let `n` be points × replication
   factor on a node.
   - Resident in RAM:
-    - the quantized dense copy, `n × DENSE_DIM × 1 B` for INT8;
+    - the quantized dense copy, `n × DENSE_DIM × 1 B` for INT8 and `n × DENSE_DIM × 0.5 B`
+      for TurboQuant 4-bit ([dense quantization](#dense-quantization));
     - HNSW links, about `n × m × 2 × 4 B × 1.2` (`m` = 16);
     - the ID tracker, about `n × 52 B`;
     - payload indexes, roughly twice the bytes of the indexed fields.
@@ -1192,6 +1193,50 @@ cannot schedule on one node — proven).
   - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
     for the rescore reads. These are estimates; the real figures come from
     `GET /collections/{name}/memory`.
+
+<a id="dense-quantization"></a>
+- Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
+  `scalar_int8` is the default and creates exactly today's INT8 scalar quantization
+  (`quantile=0.99`, `always_ram`). `turboquant_bits4` creates Qdrant's TurboQuant
+  quantization at 4 bits (`always_ram`) and halves the quantized copy. Cosine distance,
+  the embedding model, chunk identity, the stored float32 originals and the search
+  parameters (`hnsw_ef` 128, rescore, oversampling 2.0) are the same for both. The key is
+  not part of the representation manifest: changing it costs no model time.
+  - Measured locally on a retired 234,723-point, 4096-dimension corpus with 1,000 synthetic
+    queries made from corpus vectors (not real questions), against exact float32 search,
+    re-quantizing one collection in place on the pinned server: blend recall@8 0.9925
+    (INT8) and 0.9930 (4-bit) at the serving search parameters, 0.965 and 0.971 without
+    rescore; quantized copy 962 MB and 483 MB. Fresh builds on a newer server differed by
+    less than INT8's own spread between builds. Not measured: real questions, fused or
+    reranked results, rescore reads from a cold disk.
+  - Before any serving namespace sets the key, a generation built with it in a test
+    namespace is compared with a `scalar_int8` one on real questions (never the holdout).
+  - What a run does. The key is read only when a data generation is created: a first
+    build, and the clone that starts every distinct staging generation. A live generation
+    is never re-quantized in place. Every publish run logs
+    `action: dense_quantization` with the live generation's form as the server reports
+    it (`scalar_int8`, `turboquant_bits4` or `unknown`) and the selected one, and again
+    after a cutover with the form of the generation it published. When the corpus is
+    unchanged but the live form is known and differs from the key, the run builds a
+    distinct generation in the selected form: a clone of live that carries every
+    unchanged document, then the ordinary verification and cutover. That costs no model
+    calls only when carry applies (a sealed live whose clone matches its seal, the same
+    contract, no `--reingest` attempt; see
+    [ingest](ingest.md#9-orchestration-run_ingestpy-inventorypy)); when it does not, the
+    build the key starts re-embeds every document, so check the `carry` line of a
+    test-namespace run first. An `unknown` live form never starts a build. A build
+    already recorded when the key changes finishes in the form it was created with; the
+    next run then builds the selected form. Going back is the same: set the key back and
+    run once more. Control collections (`__completions`) stay INT8 whatever the key.
+    `generations.sh list` prints each generation's form (`DENSE_QUANTIZATION` line,
+    `dense_quantization` in JSON).
+  - Server support: TurboQuant quantization arrived in Qdrant 1.18.0; the pinned
+    1.19.2 server's API schema lists it with `bits4` as a collection's quantization, and
+    the pinned client has the matching models. An older server would refuse the create
+    request, which is the first write of a staging build, before any point is copied or
+    embedded. TurboQuant at 8 bits and the `turbo8`/`turbo16` datatypes need Qdrant 1.20
+    on both server and client (absent from the pinned 1.19.2 schema and client 1.19.0
+    models), so an 8-bit value arrives with a later Qdrant pin.
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
