@@ -4,7 +4,9 @@ Operator-to-render round trips live in test_map_values and the airgap suites.
 """
 import hashlib
 import json
+import os
 import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -768,12 +770,13 @@ def test_every_rendered_pod_is_hardened_without_fixed_identities():
     docs = run_new_template(
         {
             "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
+            "siteEval": {"enabled": True},
             **FEEDBACK_ON,
         }
     )
     # Every workload kind that carries a PodSpec, so a new kind cannot escape.
     pods = {
-        key: doc["spec"]["template"]["spec"]
+        key: _pod_spec(doc)
         for key, doc in docs.items()
         if key[0] in ("Deployment", "StatefulSet", "Job", "DaemonSet", "CronJob")
     }
@@ -782,6 +785,7 @@ def test_every_rendered_pod_is_hardened_without_fixed_identities():
         ("Deployment", "openobserve"),
         ("StatefulSet", "rag-feedback"),
         ("Job", "ingest"),
+        ("CronJob", "rag-site-eval"),
     }
     assert pods["StatefulSet", "rag-feedback"]["automountServiceAccountToken"] is False
     assert {c['name'] for c in pods['Deployment', 'rag-agent']['containers']} == {'agent'}
@@ -794,15 +798,17 @@ def test_no_workload_automounts_a_service_account_token():
     extra = {
         "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
         "metrics": {"enabled": True},
+        "siteEval": {"enabled": True},
         **FEEDBACK_ON,
     }
     docs = run_new_template(extra)
     pods = {
-        key: doc["spec"]["template"]["spec"]
+        key: _pod_spec(doc)
         for key, doc in docs.items()
         if key[0] in ("Deployment", "StatefulSet", "Job", "DaemonSet", "CronJob")
     }
-    assert {k[1] for k in pods} >= {"rag-agent", "openobserve", "otelcol", "ingest", "rag-feedback"}
+    assert {k[1] for k in pods} >= {"rag-agent", "openobserve", "otelcol", "ingest", "rag-feedback",
+                                    "rag-site-eval"}
     for key, pod in pods.items():
         assert pod.get("automountServiceAccountToken") is False, key
     sa_path = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -829,6 +835,8 @@ def _assert_app_read_only_paths(pod, container_name, writable_paths):
     assert volumes[mounts["/tmp"]["name"]] == {"name": mounts["/tmp"]["name"], "emptyDir": {}}
     if container_name == "feedback":
         assert volumes[mounts['/data']['name']]['persistentVolumeClaim'] == {'claimName': 'rag-feedback-data'}
+    if container_name == "site-eval":
+        assert volumes[mounts["/lab"]["name"]]["persistentVolumeClaim"] == {"claimName": "rag-site-eval"}
     if container_name == "ingest":
         assert mounts["/corpus"]["readOnly"] is True
         assert volumes[mounts["/work"]["name"]]["persistentVolumeClaim"] == {"claimName": "ingest-work"}
@@ -838,13 +846,15 @@ def test_app_read_only_roots_keep_only_declared_writable_paths():
     """Baked source/weights stay read-only; temporary/work writes have mounts. Chart
     boundary only: whether the paths cover runtime writes is image evidence."""
     extras = {"gateway": {"caConfigMapName": "model-ca"}, **FEEDBACK_ON}
-    docs = run_new_template({**extras, "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
+    docs = run_new_template({**extras, "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
+                             "siteEval": {"enabled": True}})
     for key, container_name, writable_paths in (
         (("Deployment", "rag-agent"), "agent", {"/tmp"}),
         (("Job", "ingest"), "ingest", {"/tmp", "/work"}),
         (("StatefulSet", "rag-feedback"), "feedback", {"/tmp", "/data"}),
+        (("CronJob", "rag-site-eval"), "site-eval", {"/tmp", "/lab"}),
     ):
-        pod = docs[key]["spec"]["template"]["spec"]
+        pod = _pod_spec(docs[key])
         _assert_app_read_only_paths(pod, container_name, writable_paths)
 
 
@@ -4878,3 +4888,398 @@ def test_no_render_reaches_the_agent_through_a_route_or_an_oauth_port(owui_chart
     assert {p["port"] for rule in policy for p in rule["ports"]} == {8080}
     assert not [rule for rule in policy for peer in rule["from"]
                 if peer.get("namespaceSelector", {}).get("matchLabels") == ROUTER_LABEL]
+
+
+# ------------------------------------------------- scheduled site evaluation
+
+SITE_EVAL_OBJECTS = {("CronJob", "rag-site-eval"), ("PersistentVolumeClaim", "rag-site-eval")}
+SITE_EVAL_ENV = ("SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS", "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS",
+                 "SITE_EVAL_CONCURRENCY", "SITE_EVAL_STOP_AFTER_FAILURES", "SITE_EVAL_JOB")
+
+
+def _pod_spec(doc: dict) -> dict:
+    """The PodSpec of a workload, a CronJob's included (one level deeper)."""
+    if doc["kind"] == "CronJob":
+        return doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    return doc["spec"]["template"]["spec"]
+
+
+def _every_agent_env_values(**site_eval) -> dict:
+    """Every optional agent env entry on: feedback, z/OS reads, tool research, the gateway key
+    and CA, OpenObserve (the base values' tracing), metrics, optional model fields, tunables."""
+    values = _tools_values()
+    merge_values(values, {
+        **FEEDBACK_ON,
+        "gateway": {"apiKeySecretName": "gw-keys", "caConfigMapName": "gw-ca"},
+        "metrics": {"enabled": True},
+        "requestDeadlineSeconds": 200,
+        "models": {"embedding": {"maxInputChars": 4000},
+                   "reasoning": {"baseUrl": "http://llm/v1", "model": "m", "maxModelLen": 65536,
+                                 "chatImagesEnabled": True, "chatImageMaxBytes": 2097152,
+                                 "extraBody": {"a": 1}}},
+        "tunables": {"agent": {"RESEARCH_MAX_ROUNDS": 1, "HTTP_CONNECT_RETRIES": 3}},
+    })
+    if site_eval:
+        values["siteEval"] = site_eval
+    return values
+
+
+def test_site_eval_off_by_default_renders_nothing_and_changes_nothing(zos_chart):
+    """Default off: no rag-site-eval object and no SITE_EVAL_* entry anywhere; an explicit
+    off with every other siteEval value set renders the default bytes."""
+    for values in (base_values(), merge_values(base_values(), _every_agent_env_values())):
+        chart = zos_chart if "zosRead" in values else CHART
+        default = _helm_template_with_values(values, chart=chart)
+        assert default.returncode == 0, default.stderr
+        assert "rag-site-eval" not in default.stdout and "SITE_EVAL" not in default.stdout
+        off = merge_values(json.loads(json.dumps(values)), {"siteEval": {
+            "enabled": False, "start": "23:59", "windowMinutes": 720, "maxCalls": 102, "pauseSeconds": 0.5,
+            "rows": 48, "concurrency": 4, "stopAfterFailures": 10}})
+        explicit = _helm_template_with_values(off, chart=chart)
+        assert explicit.returncode == 0, explicit.stderr
+        assert explicit.stdout == default.stdout
+
+
+def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zos_chart):
+    """On adds exactly the CronJob and the claim; every other object, the agent Deployment and
+    every NetworkPolicy included, is unchanged. No policy selects the evaluation pod, so none
+    admits traffic to it; none is needed for Qdrant or the model gateway (no policy there
+    admits callers by pod label)."""
+    for extra, chart in (({}, CHART), (_every_agent_env_values(), zos_chart)):
+        off = run_new_template(extra, chart=chart)
+        on = run_new_template({**extra, "siteEval": {"enabled": True}}, chart=chart)
+        assert set(on) - set(off) == SITE_EVAL_OBJECTS and set(off) <= set(on)
+        assert {key for key in off if on[key] != off[key]} == set()
+        pod_labels = on["CronJob", "rag-site-eval"]["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"]
+        for key, policy in on.items():
+            if key[0] == "NetworkPolicy":
+                selector = policy["spec"]["podSelector"].get("matchLabels") or {}
+                assert selector and any(pod_labels.get(k) != v for k, v in selector.items()), key
+
+
+# The Secret references the evaluation pod may hold: the read-only Qdrant key and the gateway's
+# model keys, the ones its own agent process calls with. Any other is refused by name.
+SITE_EVAL_SECRET_ENV = {"QDRANT_API_KEY", "LLM_API_KEY", "EMBED_API_KEY", "RERANK_API_KEY"}
+
+
+def _secret_refs(doc) -> set:
+    """Every (Secret, key) a rendered object references, wherever it sits."""
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            ref = node.get("secretKeyRef")
+            if isinstance(ref, dict):
+                found.add((ref.get("name"), ref.get("key")))
+            if isinstance(node.get("secret"), dict):    # a volume, or a projected source
+                secret = node["secret"]
+                found.add((secret.get("secretName") or secret.get("name"), "*volume*"))
+            if isinstance(node.get("secretRef"), dict):
+                found.add((node["secretRef"].get("name"), "*envFrom*"))
+            for pull in node.get("imagePullSecrets") or ():
+                found.add((pull.get("name"), "*imagePullSecrets*"))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(doc)
+    return found
+
+
+def test_site_eval_job_env_is_the_agent_env_in_order_without_unlisted_secrets(zos_chart):
+    """One env list: the Job's entries are the agent container's, in the same order, less every
+    Secret reference not in the allowed set, then the five SITE_EVAL_* entries; no name twice;
+    the agent gains none of them."""
+    for extra, chart in (({}, CHART), (_every_agent_env_values(), zos_chart)):
+        docs = run_new_template({**extra, "siteEval": {"enabled": True}}, chart=chart)
+        agent = container_map(docs["Deployment", "rag-agent"])["agent"]["env"]
+        job = next(c for c in _pod_spec(docs["CronJob", "rag-site-eval"])["containers"] if c["name"] == "site-eval")
+        names = [e["name"] for e in job["env"]]
+        assert len(names) == len(set(names)), "duplicate env name"
+        carried = [e for e in agent if "valueFrom" not in e or e["name"] in SITE_EVAL_SECRET_ENV]
+        assert job["env"][:len(carried)] == carried
+        assert tuple(names[len(carried):]) == SITE_EVAL_ENV
+        assert not [e for e in agent if e["name"].startswith("SITE_EVAL")]
+        env = {e["name"]: e for e in job["env"]}
+        assert env["SITE_EVAL_JOB"] == {"name": "SITE_EVAL_JOB", "valueFrom": {
+            "fieldRef": {"fieldPath": "metadata.labels['job-name']"}}}
+        # The read-only Qdrant key, never the writer key.
+        assert env["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"]["key"] == "read-only-api-key"
+    every = env_map({"spec": {"template": {"spec": _pod_spec(docs["CronJob", "rag-site-eval"])}}}, "site-eval")
+    for name in ("FEEDBACK_ENABLED", "ZOWE_MCP_ENABLED", "TOOL_RESEARCH_ENABLED", "SSL_CERT_FILE",
+                 "LLM_API_KEY", "RESEARCH_MAX_ROUNDS"):
+        assert name in every, name
+    for name in ("FEEDBACK_API_KEY", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_PIPE_SECRET", "OTEL_EXPORTER_OTLP_HEADERS",
+                 "TOOL_RESEARCH_ENTRY_SECRET"):
+        assert name not in every, name
+
+
+@pytest.mark.parametrize("key", [None, "shared-key"])
+def test_site_eval_pod_holds_only_the_secrets_its_agent_process_calls_with(zos_chart, key):
+    """Every integration on (feedback, z/OS reads with their bridge token, Pipe secret and audit
+    key, tool research, Open WebUI, OpenObserve, the gateway key and CA, metrics): the CronJob
+    references exactly the read-only Qdrant key and the gateway's three model keys, and no
+    other Secret by env, envFrom, volume or projected volume; the image pull Secret (the
+    kubelet's, not the process's) is the only other reference. The agent Deployment keeps every reference it had."""
+    values = _every_agent_env_values()
+    merge_values(values, {"pullSecret": {"name": "pull"}})
+    if key:
+        merge_values(values, {"gateway": {"apiKeySecretKey": key}})
+    docs = run_new_template({**values, "siteEval": {"enabled": True}}, chart=zos_chart)
+    agent_env = env_map(docs["Deployment", "rag-agent"])
+    qdrant = agent_env["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"]["name"]
+    assert agent_env["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"]["key"] == "read-only-api-key"
+    allowed = {(qdrant, "read-only-api-key")} | {
+        ("gw-keys", key or default) for default in ("llm-api-key", "embed-api-key", "rerank-api-key")}
+    # The image pull Secret is the kubelet's, never in the process environment.
+    assert _secret_refs(docs["CronJob", "rag-site-eval"]) == allowed | {("pull", "*imagePullSecrets*")}
+    held = {(e["valueFrom"]["secretKeyRef"]["name"], e["valueFrom"]["secretKeyRef"]["key"])
+            for e in agent_env.values() if "secretKeyRef" in e.get("valueFrom", {})}
+    assert held > allowed       # the serving agent still holds its integration credentials
+    for name in ("fb-secret", "zos-bridge", "zos-pipe", "zos-audit", "zos-read", "rag-tools-pipe",
+                 "openobserve-credentials", "owui-secrets"):
+        assert name not in {n for n, _ in _secret_refs(docs["CronJob", "rag-site-eval"])}
+    # The tool-research entry's own Secret is in the agent's list, and only there filtered out.
+    assert ("rag-tools-pipe", "pipe-secret") in held
+
+
+def test_site_eval_pod_holds_only_the_qdrant_key_with_tool_research_alone(zos_chart):
+    """Tool research on with z/OS reads off: the entry's Secret (agent) and its audit key (Open
+    WebUI only) stay with the serving pods; without a gateway key the pod holds the read-only
+    Qdrant key alone."""
+    docs = run_new_template({**_tools_alone_values(), "siteEval": {"enabled": True}}, chart=zos_chart)
+    qdrant = env_map(docs["Deployment", "rag-agent"])["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"]["name"]
+    assert _secret_refs(docs["CronJob", "rag-site-eval"]) == {(qdrant, "read-only-api-key")}
+    assert ("rag-tools-pipe", "pipe-secret") in _secret_refs(docs["Deployment", "rag-agent"])
+    assert ("rag-tools-audit", "audit-key") in _secret_refs(docs["Deployment", "rag-openwebui"])
+
+
+def _night_env(container: dict) -> dict:
+    """A rendered container's environment as a process would see it: a Secret reference reads
+    as a stand-in value; the job-name label as a Job started by hand."""
+    env = {}
+    for entry in container["env"]:
+        source = entry.get("valueFrom") or {}
+        if "secretKeyRef" in source:
+            env[entry["name"]] = "secret-" + source["secretKeyRef"]["key"]
+        elif "fieldRef" in source:
+            env[entry["name"]] = "rag-site-eval-rehearse-1"
+        else:
+            env[entry["name"]] = entry["value"]
+    return env
+
+
+# Each serving integration the night switches off, as chart values (z/OS reads, tool research
+# and Open WebUI need the z/OS chart); research mode stays on, as served.
+SITE_EVAL_SWITCH_VALUES = {
+    "feedback": FEEDBACK_ON,
+    "metrics": {"metrics": {"enabled": True}},
+    "zos_reads": _zos_values(),
+    "tool_research": _tools_values({"tools": ["dataset_read", "manuals_search"]}),
+    "tool_research_alone": _tools_alone_values(),
+    "research_mode": {"requestDeadlineSeconds": 270, "models": {"reasoning": {"researchModeEnabled": True}}},
+}
+
+_CHILD_AGENT = """
+import http.server, json, sys
+from mainframe_rag.config import Settings
+port = int(sys.argv[sys.argv.index("--port") + 1])
+print(json.dumps({"action": "settings_away_from_default", "settings": Settings().away_from_default()}),
+      flush=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/livez" else 404)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"""
+
+
+# "all": every switch together; tool research alone means z/OS reads off, so it is not among them.
+@pytest.mark.parametrize("switches", [(name,) for name in SITE_EVAL_SWITCH_VALUES] + [
+    tuple(name for name in SITE_EVAL_SWITCH_VALUES if name != "tool_research_alone")],
+                         ids=[*SITE_EVAL_SWITCH_VALUES, "all"])
+def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_path, monkeypatch, switches):
+    """The rendered pod environment, each serving integration on alone and all together (trace
+    export is the base values' OpenObserve): the night's configuration loads, its own agent
+    process (a real Settings in a child of the module's own launcher) reports the expected
+    start-up list, and the night ends ran / rehearsed. The expected list is the same whether it
+    is derived from the CronJob's environment or the serving Deployment's."""
+    import sys
+
+    from mainframe_rag.eval import site_night as sn
+
+    values = {"siteEval": {"enabled": True}}
+    for name in switches:
+        values = merge_values(values, json.loads(json.dumps(SITE_EVAL_SWITCH_VALUES[name])))
+    docs = run_new_template(values, chart=zos_chart)
+    job = next(c for c in _pod_spec(docs["CronJob", "rag-site-eval"])["containers"] if c["name"] == "site-eval")
+    env = _night_env(job)
+    serving = _night_env(container_map(docs["Deployment", "rag-agent"])["agent"])
+    assert sn.expected_settings(env) == sn.expected_settings(serving)
+    src = str(Path(sn.__file__).resolve().parents[2])
+    env.update(PATH=os.environ.get("PATH", ""), PYTHONPATH=src, ORT_DISABLE_TELEMETRY="1",
+               SITE_EVAL_PAUSE_S="0")
+
+    class Identity:
+        def __init__(self, _settings, expected, release):
+            self.expected = expected
+
+        def read(self):
+            return sn.Identity(servable=True, release="r", build="b", model="m", settings=self.expected)
+
+        def build(self):
+            return "b"
+
+    class Generator:
+        def __init__(self, *_args):
+            pass
+
+        def part(self, *, seed, positions, want, seen, gate):
+            asked = list(positions)[:want or 2]
+            for _ in asked:
+                gate.call(lambda: True, 1)
+            rows = [{"id": f"GEN-{i:012x}", "query": "q", "gold_chunk_ids": ["c"]} for i in asked]
+            return sn.GoldPart(rows=rows, manifest={"counts": {"sampled": len(rows), "kept": len(rows)}},
+                               asked=asked, failed=[])
+
+    class Agents(sn.SiteAgents):
+        def __init__(self, pod_env, tmp):
+            super().__init__(pod_env, tmp, start_s=60, argv=[sys.executable, "-c", _CHILD_AGENT])
+
+    monkeypatch.setattr(sn, "SiteIdentity", Identity)
+    monkeypatch.setattr(sn, "SiteGenerator", Generator)
+    monkeypatch.setattr(sn, "SiteAgents", Agents)
+    monkeypatch.setattr(sn.SiteAgent, "ask", lambda self, row: {"verdict": "pass", "seconds": 1.0})
+    root, receipt = tmp_path / "lab", tmp_path / "termination"
+    assert sn._main(root, receipt, env) == 0
+    got = json.loads(receipt.read_text())
+    assert (got["state"], got["reason"], got["units"]) == ("ran", "rehearsed", "4/4")
+
+
+@pytest.mark.parametrize(("site", "schedule", "deadline", "numbers"), [
+    ({}, "30 1 * * *", 240 * 60 + 1200, ("240", "600", "2", "200", "1", "3")),
+    ({"start": "08:09", "windowMinutes": 30, "maxCalls": 102, "pauseSeconds": 0, "rows": 48, "concurrency": 2,
+      "stopAfterFailures": 1}, "9 8 * * *", 30 * 60 + 1200, ("30", "102", "0", "48", "2", "1")),
+    ({"start": "23:59", "windowMinutes": 720, "maxCalls": 20000, "pauseSeconds": 0.5, "rows": 400,
+      "concurrency": 4, "stopAfterFailures": 10}, "59 23 * * *", 720 * 60 + 1200,
+     ("720", "20000", "0.5", "400", "4", "10")),
+    ({"start": "00:00"}, "0 0 * * *", 240 * 60 + 1200, ("240", "600", "2", "200", "1", "3")),
+])
+def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
+    resources = {"requests": {"cpu": "300m", "memory": "600Mi"}, "limits": {"cpu": "3", "memory": "3Gi"}}
+    docs = run_new_template({"siteEval": {"enabled": True, **site}, "resources": {"agent": resources},
+                             "gateway": {"caConfigMapName": "model-ca"}, "pullSecret": {"name": "pull"},
+                             "_namespace": "rag-ns"})
+    cron = docs["CronJob", "rag-site-eval"]
+    assert cron["metadata"] == {"name": "rag-site-eval", "namespace": "rag-ns", "labels": {"app": "rag-site-eval"}}
+    spec = cron["spec"]
+    assert spec["schedule"] == schedule
+    assert (spec["concurrencyPolicy"], spec["startingDeadlineSeconds"]) == ("Forbid", 3600)
+    assert (spec["successfulJobsHistoryLimit"], spec["failedJobsHistoryLimit"]) == (7, 7)
+    job = spec["jobTemplate"]["spec"]
+    assert spec["jobTemplate"]["metadata"]["labels"] == {"app": "rag-site-eval"}
+    assert job["backoffLimit"] == 2 and job["activeDeadlineSeconds"] == deadline
+    assert job["podFailurePolicy"] == {"rules": [
+        {"action": "FailJob", "onExitCodes": {"containerName": "site-eval", "operator": "In", "values": [3]}},
+        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
+    ]}
+    assert job["template"]["metadata"]["labels"] == {"app": "rag-site-eval"}
+    pod = _pod_spec(cron)
+    assert pod["restartPolicy"] == "Never" and pod["automountServiceAccountToken"] is False
+    assert "serviceAccountName" not in pod and "serviceAccount" not in pod
+    assert pod["imagePullSecrets"] == [{"name": "pull"}]
+    # The ingest Job's pod and container hardening, exactly.
+    ingest = _pod_spec(run_new_job_only({"ingest": {"corpusPVC": "corpus"}})["Job", "ingest"])
+    assert pod["securityContext"] == ingest["securityContext"]
+    (container,) = pod["containers"]
+    assert container["securityContext"] == ingest["containers"][0]["securityContext"]
+    agent = container_map(docs["Deployment", "rag-agent"])["agent"]
+    assert container["name"] == "site-eval" and container["image"] == agent["image"]
+    assert container["imagePullPolicy"] == agent["imagePullPolicy"]
+    assert container["command"] == ["python3", "-m", "mainframe_rag.eval.site_night"]
+    assert container["args"] == ["--root", "/lab"]
+    assert (container["terminationMessagePath"], container["terminationMessagePolicy"]) == (
+        "/dev/termination-log", "File")
+    assert container["resources"] == resources == agent["resources"]
+    assert "ports" not in container and "readinessProbe" not in container
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert tuple(env[name] for name in SITE_EVAL_ENV[:6]) == numbers
+    _assert_app_read_only_paths(pod, "site-eval", {"/tmp", "/lab"})
+    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes[mounts["/lab"]["name"]]["persistentVolumeClaim"] == {"claimName": "rag-site-eval"}
+    assert mounts["/etc/gateway-ca"]["readOnly"] is True
+    assert volumes[mounts["/etc/gateway-ca"]["name"]] == next(
+        v for v in _pod_spec(docs["Deployment", "rag-agent"])["volumes"] if v["name"] == "gateway-ca")
+
+
+def test_site_eval_claim_is_kept_rwo_1gi_on_the_data_class():
+    """Turning the key off removes the CronJob (Helm prunes what the release no longer renders)
+    and keeps the claim: helm.sh/resource-policy keep, like the chart's other data claims."""
+    on = run_new_template({"siteEval": {"enabled": True}, "storage": {"className": "block-rwo"}})
+    claim = on["PersistentVolumeClaim", "rag-site-eval"]
+    assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
+    assert claim["metadata"]["labels"] == {"app": "rag-site-eval"}
+    assert claim["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "block-rwo",
+                             "resources": {"requests": {"storage": "1Gi"}}}
+    feedback = run_new_template({**FEEDBACK_ON, "storage": {"className": "block-rwo"}})
+    assert claim["spec"]["storageClassName"] == feedback["PersistentVolumeClaim", "rag-feedback-data"]["spec"][
+        "storageClassName"]
+    off = run_new_template({"siteEval": {"enabled": False}, "storage": {"className": "block-rwo"}})
+    assert not SITE_EVAL_OBJECTS & set(off)
+
+
+def test_site_eval_never_renders_in_the_ingest_or_generations_render(tmp_path):
+    """ingest.sh and generations.sh render only the ingest Job (and the work claim) templates:
+    with the key on, those renders are the bytes of the key off and hold neither object."""
+    on = {"siteEval": {"enabled": True}}
+    for mode, templates in (
+            ({"ingest": {"enabled": True, "corpusPVC": "corpus"}},
+             ("templates/ingest-job.yaml", "templates/ingest-work-pvc.yaml")),
+            ({"ingest": {"enabled": False, "generations": {"args": ["list"]}}}, ("templates/ingest-job.yaml",))):
+        for template in templates:
+            renders = []
+            for extra in ({}, on):
+                values_file = tmp_path / "values.yaml"
+                values_file.write_text(yaml.safe_dump(
+                    merge_values(merge_values(base_values(), json.loads(json.dumps(mode))), extra)))
+                r = run(["helm", "template", "mainframe-rag", str(CHART), "--namespace", "ns",
+                         "-f", str(values_file), "--show-only", template], cwd=REPO)
+                assert r.returncode == 0, r.stderr
+                renders.append(r.stdout)
+            assert renders[0] == renders[1], (mode, template)
+            assert "rag-site-eval" not in renders[1] and "CronJob" not in renders[1]
+
+
+@pytest.mark.parametrize("site", [
+    {"start": "25:00"}, {"start": "1:30"}, {"start": "24:00"}, {"start": "12:60"}, {"start": ""},
+    {"start": "01:30:00"}, {"windowMinutes": 5}, {"windowMinutes": 29}, {"windowMinutes": 721},
+    {"windowMinutes": 240.5}, {"maxCalls": 20001}, {"maxCalls": -1}, {"maxCalls": 0}, {"maxCalls": 101}, {"rows": 47}, {"rows": 401},
+    {"pauseSeconds": 61}, {"pauseSeconds": -1}, {"pauseSeconds": "2"}, {"enabled": "true"},
+    {"arms": "x"}, {"storageSize": "2Gi"}, {"resources": {}},
+    # An explicit null drops the value; the key must not render a zero or "<nil>".
+    {"start": None}, {"windowMinutes": None}, {"maxCalls": None}, {"pauseSeconds": None}, {"rows": None},
+    {"concurrency": 0}, {"concurrency": 5}, {"concurrency": 1.5}, {"concurrency": None},
+    {"stopAfterFailures": 0}, {"stopAfterFailures": 11}, {"stopAfterFailures": None},
+])
+def test_site_eval_schema_refuses_invalid_selection(site):
+    values = merge_values(base_values(), {"siteEval": {"enabled": True, **site}})
+    r = _helm_template_with_values(values)
+    assert r.returncode != 0 and "siteEval" in r.stderr, site
+
+
+def test_site_eval_objects_are_in_the_deploy_ownership_inventory():
+    """The next deploy adopts what this one created: every object the release renders with the
+    key on passes the application ownership preflight."""
+    from scripts.airgap import check_app_ownership
+
+    docs = run_new_template({"siteEval": {"enabled": True}, **FEEDBACK_ON})
+    items = [{"apiVersion": d["apiVersion"], "kind": d["kind"],
+              "metadata": {"name": d["metadata"]["name"], "namespace": d["metadata"]["namespace"]}}
+             for d in docs.values()]
+    assert {(i["kind"], i["metadata"]["name"]) for i in items} >= SITE_EVAL_OBJECTS
+    check_app_ownership.check({"kind": "List", "items": items}, "ns")

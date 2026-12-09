@@ -78,6 +78,11 @@ ALLOWED = {
     ('v1', 'Service', 'rag-mcp-ftp'),
     ('v1', 'ConfigMap', 'rag-mcp-ftp'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-mcp-ftp'),
+    # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
+    # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim
+    # (helm.sh/resource-policy: keep) is never deleted by any deploy path.
+    ('batch/v1', 'CronJob', 'rag-site-eval'),
+    ('v1', 'PersistentVolumeClaim', 'rag-site-eval'),
 }
 
 

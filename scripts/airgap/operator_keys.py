@@ -41,7 +41,8 @@ except ModuleNotFoundError:
 # The preflight bounds tables (model_config) that must carry the registry range.
 PREFLIGHT_BOUNDS_TABLES = (
     "REASONING_INTEGER_FIELDS", "REQUEST_INTEGER_FIELDS", "INGEST_INTEGER_FIELDS",
-    "INGEST_SECONDS_FIELDS", "EMBEDDING_INTEGER_FIELDS",
+    "INGEST_SECONDS_FIELDS", "EMBEDDING_INTEGER_FIELDS", "SITE_EVAL_INTEGER_FIELDS",
+    "SITE_EVAL_SECONDS_FIELDS",
 )
 
 KeyType = Literal["bool", "int", "float", "enum", "str", "path", "secret-ref"]
@@ -129,6 +130,7 @@ _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
 _SEC_TEAM_GITLAB = "Team tools: GitLab gateway (ADR-0014)"
 _SEC_ZOS = "Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, default OFF)"
 _SEC_TOOL_RESEARCH = "Tool-directed research for the Docs chat (ADR-0017, default OFF)"
+_SEC_SITE_EVAL = "Scheduled site evaluation (default OFF)"
 _SEC_INGEST = "Optional ingest (sh scripts/tools/run-task.sh airgap:ingest)"
 _SEC_POLICY = "Collection distribution policy"
 _SEC_FORBID = "Forbid list (scripts refuse these)"
@@ -156,6 +158,7 @@ SECTIONS: tuple[str, ...] = (
     _SEC_TEAM_GITLAB,
     _SEC_ZOS,
     _SEC_TOOL_RESEARCH,
+    _SEC_SITE_EVAL,
     _SEC_INGEST,
     _SEC_POLICY,
     _SEC_FORBID,
@@ -1092,6 +1095,64 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_AUDIT_SECRET_KEY", _SEC_TOOL_RESEARCH, "str", "audit-key",
         "Data key of the audit-tag key in TOOL_RESEARCH_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="toolResearch.auditKey.key",
+    ),
+
+    # --- Scheduled site evaluation (default OFF) ---
+    # The load defaults (start 01:30, a 240-minute window, 600 calls, a 2 s pause, one call at a
+    # time, the stop after three failed calls in a row) are the maintainer's (2026-12-08), each a
+    # site key; the bounds, the 102 floor and the row count are as built and await his decision.
+    OperatorKey(
+        "SITE_EVAL_ENABLED", _SEC_SITE_EVAL, "bool", False,
+        "Render the CronJob and the kept 1Gi claim rag-site-eval: each night the agent image measures "
+        "itself at the site (never calls the serving agent). false removes the CronJob and keeps the claim.",
+        _EX_MAP, helm_path="siteEval.enabled",
+    ),
+    OperatorKey(
+        "SITE_EVAL_START", _SEC_SITE_EVAL, "str", "01:30",
+        "Daily start HH:MM (00:00..23:59) on the cluster's CronJob clock.",
+        _EX_MAP, helm_path="siteEval.start",
+    ),
+    OperatorKey(
+        "SITE_EVAL_WINDOW_MINUTES", _SEC_SITE_EVAL, "int", 240,
+        "Minutes from the scheduled start after which no generator call or answer starts and the "
+        "night's agent process is killed (30..720). A late or replaced pod gets only the rest of it.",
+        _EX_CHART, helm_path="siteEval.windowMinutes", chart_env=("SITE_EVAL_WINDOW_MINUTES",),
+        min_value=30, max_value=720,
+    ),
+    OperatorKey(
+        "SITE_EVAL_MAX_CALLS", _SEC_SITE_EVAL, "int", 600,
+        "Model calls one night may make, summed over every pod of that night (102..20000). Exact "
+        "when prompts fit: a prompt the agent must trim adds one uncounted 1-token count request per "
+        "trim round, up to the agent's own round limit.",
+        _EX_CHART, helm_path="siteEval.maxCalls", chart_env=("SITE_EVAL_MAX_CALLS",),
+        min_value=102, max_value=20000,
+    ),
+    OperatorKey(
+        "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,
+        "Seconds a call slot waits after each generator call and each answer (0..60).",
+        _EX_CHART, helm_path="siteEval.pauseSeconds", chart_env=("SITE_EVAL_PAUSE_S",),
+        min_value=0, max_value=60,
+    ),
+    OperatorKey(
+        "SITE_EVAL_ROWS", _SEC_SITE_EVAL, "int", 200,
+        "Generated questions per comparison (48..400).",
+        _EX_CHART, helm_path="siteEval.rows", chart_env=("SITE_EVAL_ROWS",),
+        min_value=48, max_value=400,
+    ),
+    OperatorKey(
+        "SITE_EVAL_CONCURRENCY", _SEC_SITE_EVAL, "int", 1,
+        "Answers in flight at once (1..4), never more than the stop allows, each followed by the pause "
+        "and charged against the ceiling before it is asked; question generation stays one call at "
+        "a time. Refused above REQUEST_MAX_CONCURRENT when that is set.",
+        _EX_CHART, helm_path="siteEval.concurrency", chart_env=("SITE_EVAL_CONCURRENCY",),
+        min_value=1, max_value=4,
+    ),
+    OperatorKey(
+        "SITE_EVAL_STOP_AFTER_FAILURES", _SEC_SITE_EVAL, "int", 3,
+        "Failed calls in a row (each generator call and each answer counts one, every step alike) "
+        "that end the night as endpoint_pressure; no more are started (1..10).",
+        _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
+        min_value=1, max_value=10,
     ),
 
     # --- Optional ingest ---

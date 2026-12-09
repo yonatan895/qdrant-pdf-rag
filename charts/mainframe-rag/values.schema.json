@@ -385,6 +385,30 @@
         }
       ]
     },
+    "siteEval": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Scheduled site evaluation: one CronJob and one claim, both rag-site-eval, rendered only when enabled.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "start": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "windowMinutes": { "type": "integer", "minimum": 30, "maximum": 720 },
+        "maxCalls": { "type": "integer", "minimum": 102, "maximum": 20000 },
+        "pauseSeconds": { "type": "number", "minimum": 0, "maximum": 60 },
+        "rows": { "type": "integer", "minimum": 48, "maximum": 400 },
+        "concurrency": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "stopAfterFailures": { "type": "integer", "minimum": 1, "maximum": 10 }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          },
+          "then": { "required": ["start", "windowMinutes", "maxCalls", "pauseSeconds", "rows", "concurrency", "stopAfterFailures"] }
+        }
+      ]
+    },
     "openwebui": {
       "type": "object",
       "additionalProperties": false,

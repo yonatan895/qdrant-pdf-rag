@@ -145,6 +145,7 @@ OPERATOR_BOOL_KEYS = (
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
+    "SITE_EVAL_ENABLED",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -313,6 +314,53 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "expose it on a bearer token alone"
         )
     return {"enabled": True, "secretName": secret, "storageSize": size, "retentionDays": days}
+
+
+# Scheduled site evaluation, default off: the chart's siteEval values (one CronJob and one
+# claim, both rag-site-eval). Unset keeps the chart default; the load defaults are the
+# maintainer's (2026-12-08), the bounds as built and awaiting his decision. Bounds match
+# values.schema.json (operator_keys.py --check compares them).
+SITE_EVAL_INTEGER_FIELDS = {
+    "SITE_EVAL_WINDOW_MINUTES": ("windowMinutes", 30, 720),
+    "SITE_EVAL_MAX_CALLS": ("maxCalls", 102, 20000),
+    "SITE_EVAL_ROWS": ("rows", 48, 400),
+    "SITE_EVAL_CONCURRENCY": ("concurrency", 1, 4),
+    "SITE_EVAL_STOP_AFTER_FAILURES": ("stopAfterFailures", 1, 10),
+}
+SITE_EVAL_SECONDS_FIELDS = {
+    "SITE_EVAL_PAUSE_S": ("pauseSeconds", 0, 60),
+}
+_HH_MM = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's siteEval values: only the keys the operator set, or None while none is
+    set, so an unset key renders nothing. Every set key is checked whatever the switch says.
+    Diagnostics name the key and its range, never the value."""
+    result: dict[str, object] = {}
+    if values.get("SITE_EVAL_ENABLED", "") != "":
+        result["enabled"] = parse_strict_bool("SITE_EVAL_ENABLED", values["SITE_EVAL_ENABLED"], False)
+    start = values.get("SITE_EVAL_START", "")
+    if start != "":
+        if _HH_MM.fullmatch(start) is None:
+            raise ValueError("SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59")
+        result["start"] = start
+    result.update(_bounded_integers(values, SITE_EVAL_INTEGER_FIELDS))
+    for name, (field, minimum, maximum) in SITE_EVAL_SECONDS_FIELDS.items():
+        raw = values.get(name, "")
+        if raw == "":
+            continue
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw) or not minimum <= float(raw) <= maximum:
+            raise ValueError(f"{name} must be a number from {minimum} to {maximum}")
+        result[field] = float(raw) if "." in raw else int(raw)
+    # The night's own agent process admits REQUEST_MAX_CONCURRENT requests (0: any number);
+    # wider batches would be refused, each refusal a failed call. Known here only when both
+    # keys are set; the night refuses the same plan with a record.
+    admitted = values.get("REQUEST_MAX_CONCURRENT", "")
+    width = result.get("concurrency")
+    if isinstance(width, int) and re.fullmatch(r"[0-9]{1,6}", admitted) and 0 < int(admitted) < width:
+        raise ValueError("SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set")
+    return result or None
 
 
 # Optional Open WebUI docs front end (ADR-0007). Default retention 30 days; the
@@ -1575,6 +1623,7 @@ def main(argv: list[str] | None = None) -> int:
         team_tools_config(os.environ)
         zos_read_config(os.environ)
         tool_research_config(os.environ)
+        site_eval_config(os.environ)
         # Site tunables (tunables.py): each set key against its own range.
         tunables.overrides(os.environ)
         validate_model_config(os.environ)

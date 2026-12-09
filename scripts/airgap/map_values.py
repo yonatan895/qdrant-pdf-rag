@@ -36,6 +36,7 @@ try:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        site_eval_config,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -66,6 +67,7 @@ except ModuleNotFoundError:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        site_eval_config,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -307,6 +309,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # ADR-0017 tool-directed research, default off; after the z/OS owner, whose guards it needs.
     try:
         tool_research = tool_research_config(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
+    # Scheduled site evaluation, default off: only the keys the operator set, so an unset
+    # key renders nothing; a refused value stops here, before any change.
+    try:
+        site_eval = site_eval_config(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -555,6 +564,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
         **({"toolResearch": tool_research} if tool_research else {}),
+        **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
         "route": {
             "timeoutSeconds": 300,

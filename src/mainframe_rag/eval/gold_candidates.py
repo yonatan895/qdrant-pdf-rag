@@ -503,12 +503,21 @@ def candidate_row(
     }
 
 
-def generate(
-    client: QdrantReader, model: CandidateModel, *, collection: str, count: int,
-    classes: Sequence[str], seed: int, model_label: str, page_size: int = 256,
-    max_overlap: float = DEFAULT_MAX_OVERLAP, model_request: dict[str, Any] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Candidate rows and their manifest; an injected model records ``model_request`` None."""
+@dataclass(frozen=True)
+class Corpus:
+    """One scan of a collection: what sampling and the manifest need, never text."""
+
+    alias: str | None
+    physical: str
+    identities: list[PointIdentity]
+    rules_version: str
+    eligible: Counter[str]
+
+
+def scan_corpus(
+    client: QdrantReader, *, collection: str, classes: Sequence[str], page_size: int = 256,
+) -> Corpus:
+    """The refusals that need no model call, then every chunk's identity, once."""
     require_rc_for_collection(collection)
     alias, physical = resolve_collection(client, collection)
     require_rc_for_collection(physical)
@@ -521,33 +530,70 @@ def generate(
     eligible = Counter(c for p in identities for c in eligible_classes(p, classes))
     if any(not eligible[c] for c in classes):
         raise Refused("class_without_eligible_chunk")
-    samples = stratified_sample(identities, count=count, classes=classes, seed=seed)
+    return Corpus(alias, physical, identities, rules[0], eligible)
+
+
+def generate(
+    client: QdrantReader, model: CandidateModel, *, collection: str, count: int,
+    classes: Sequence[str], seed: int, model_label: str, page_size: int = 256,
+    max_overlap: float = DEFAULT_MAX_OVERLAP, model_request: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Candidate rows and their manifest; an injected model records ``model_request`` None."""
+    corpus = scan_corpus(client, collection=collection, classes=classes, page_size=page_size)
+    samples = stratified_sample(corpus.identities, count=count, classes=classes, seed=seed)
+    return ask_samples(client, model, corpus, samples, collection=collection, count=count,
+                       classes=classes, seed=seed, model_label=model_label,
+                       max_overlap=max_overlap, model_request=model_request)
+
+
+def ask_samples(
+    client: QdrantReader, model: CandidateModel, corpus: Corpus, samples: Sequence[Sample], *,
+    collection: str, count: int, classes: Sequence[str], seed: int, model_label: str,
+    max_overlap: float = DEFAULT_MAX_OVERLAP, model_request: dict[str, Any] | None = None,
+    seen: set[str] | None = None, want: int | None = None,
+    stop_on: tuple[type[BaseException], ...] = (), outcomes: list[str | None] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Ask the model about ``samples`` in order: rows and their manifest. ``seen`` carries
+    question keys kept earlier (a batch asked in parts); with ``want``, asking stops once that
+    many rows are kept, and the manifest counts only the samples asked. An exception of
+    ``stop_on`` raised by the model ends asking before that sample, which is not counted as
+    asked. ``outcomes`` receives each asked sample's drop code, None for a kept row."""
+    identities = corpus.identities
     sampled_ids = [s.point.chunk_id for s in samples]
     gold = section_gold(identities, sampled_ids)
     texts = fetch_texts(client, collection, sampled_ids)
 
     rows: list[dict[str, Any]] = []
     dropped: Counter[str] = Counter()
-    seen: set[str] = set()
+    seen = set() if seen is None else seen
+    asked: list[Sample] = []
     for sample in samples:
+        if want is not None and len(rows) >= want:
+            break
         chunk_id = sample.point.chunk_id
-        code = _candidate(model, sample, texts.get(chunk_id), seen, rows, gold[chunk_id],
-                          model_label=model_label, seed=seed, max_overlap=max_overlap,
-                          model_request=model_request)
+        try:
+            code = _candidate(model, sample, texts.get(chunk_id), seen, rows, gold[chunk_id],
+                              model_label=model_label, seed=seed, max_overlap=max_overlap,
+                              model_request=model_request)
+        except stop_on:
+            break
+        asked.append(sample)
+        if outcomes is not None:
+            outcomes.append(code)
         if code is not None:
             dropped[code] += 1
             log.info("gold candidate dropped chunk_id=%s code=%s", chunk_id, code)
     requested = requested_per_class(count, classes)
-    sampled_classes = Counter(s.query_class for s in samples)
+    sampled_classes = Counter(s.query_class for s in asked)
     kept_classes = Counter(r["query_class"] for r in rows)
     manifest = {
         "kind": "gold-candidates-manifest",
         "version": 1,
         "status": "candidate",
         "reviewers": [],
-        "collection_alias": alias,
-        "collection": physical,
-        "rules_version": rules[0],
+        "collection_alias": corpus.alias,
+        "collection": corpus.physical,
+        "rules_version": corpus.rules_version,
         "seed": seed,
         "model": model_label,
         "model_request": None if model_request is None else dict(model_request),
@@ -562,7 +608,7 @@ def generate(
         "text_sha256_rule": TEXT_SHA256_RULE,
         "counts": {
             "scanned": len(identities),
-            "sampled": len(samples),
+            "sampled": len(asked),
             "kept": len(rows),
             "gold_truncated": sum(1 for r in rows if r["gold_chunk_ids_truncated"]),
             "overlap_bands": _band_counts(rows),
@@ -570,7 +616,7 @@ def generate(
             "classes": {
                 c: {
                     "requested": requested[c],
-                    "eligible": eligible[c],
+                    "eligible": corpus.eligible[c],
                     "sampled": sampled_classes[c],
                     "kept": kept_classes[c],
                 }

@@ -1370,6 +1370,110 @@ differs from A2. Classes with 10 rows or fewer (table, negative, the abstain
 rows) are read in aggregate only. The paired per-row comparison runs on the
 connected side from the exports and is not part of this tool.
 
+<a id="scheduled-evaluation-at-a-site"></a>
+### Scheduled evaluation at a site
+
+`python -m mainframe_rag.eval.site_night --root /lab` runs in the pod the chart renders
+with `SITE_EVAL_ENABLED` ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed;
+keys, the status and rehearse commands and the claim:
+[deploy](deploy.md#scheduled-site-evaluation)). It asks generated questions of the site's
+own model twice, on the same rows, at temperature 0, over streamed `/v1/answer`, without
+an operator. It runs no arm and makes no recommendation. Decided by the maintainer on
+2026-12-08, and only these: unreviewed generated questions are asked and scored for
+ranking only; a result is only a candidate recommendation for a site key he applies by
+hand; he reviews the sealed check set at his next visit; and the load defaults, each a
+site key: one call at a time, a 2-second pause, 600 model calls a night, a 4-hour window
+from 01:30, stop after three failed calls in a row
+([deploy](deploy.md#scheduled-site-evaluation)). The rest of the design below is as built
+and awaits his decision.
+
+- **A comparison** is one batch of generated questions under one identity: release,
+  corpus build, reasoning model id, serving settings away from default, row count
+  (`SITE_EVAL_ROWS`). A change of any of them closes the open comparison void. Numbers
+  from two identities are never pooled.
+- **Runs.** Every row is asked twice, as run `base-1` and then run `base-2`, each in an
+  agent process the pod starts on 127.0.0.1 with the serving environment, with
+  feedback, metrics, trace export, z/OS reads and tool research off. The
+  process's own start-up list of settings away from default must equal the serving list
+  with those switches applied, or the night fails as `config_mismatch` (as does a
+  configuration that does not load). One derivation clears each switch and everything
+  that depends on it (its tool list, endpoint and keys), so a site with any of them on
+  still runs. Every generator call and every answer of every step passes one gate before
+  it starts: none starts after the window's end (the night's agent process is killed
+  there, so none of its own model calls starts after it either), none past the ceiling (each charged before it starts,
+  over every pod of the night), and the night ends as `endpoint_pressure` when
+  `SITE_EVAL_STOP_AFTER_FAILURES` calls in a row have failed, generator calls and answers
+  alike; with f failed in a row at most the key − f are in flight. A pause follows each
+  generator call and each answer; no call is made again
+  ([deploy](deploy.md#scheduled-site-evaluation)).
+- **Questions** are generated through the functions of
+  [7.1](#71-generated-gold-candidates) in small parts until the row count is reached.
+  Each part is a new file with a manifest beside it; a part without a matching manifest
+  digest is never read. Too few usable rows once 12 passages per planned row are answered
+  (asked without a failed call; a passage with no stored text counts) or once the sample
+  order is spent ends the night as `gold_too_small` and voids the comparison. A failed
+  call is never evidence about the corpus: a passage whose call failed is not answered,
+  does not count, and once the order is spent is asked again, up to three times in all. A
+  part the gate cut keeps the passages finished before the refused call. At the defaults
+  (200 rows, 600 calls a night, `LLM_STREAM` off) a comparison takes 4 nights after the
+  rehearsal at a usable-question rate of 0.5, 6 at 0.25 and 9 at 0.10 (6, 9 and 16 with
+  `LLM_STREAM` on; simulated through the night's own gate, every passage and answer
+  counted at its upper bound). The night's record and receipt carry the measured rate (`rate`, usable rows
+  per answered passage; absent when nothing was answered). After two comparisons in a row
+  end too small, nights are `idle` / `idle_gold_too_small` and make no model call; after
+  six of them one probe comparison opens: while it has kept no row it may make 20
+  passages' worth of calls over every night and pod of it, closed too small if 20 answered
+  passages keep no row, closed void (`call_ceiling`) if its calls run out first, else run
+  on as usual.
+- **The first run under a release is a rehearsal**: up to 20 passages sampled from an
+  order seeded by the night's own name, 2 questions, each asked in both runs, one record
+  `ran` / `rehearsed` when every answer it asked was answered. Its rows belong to no
+  comparison. Until one has passed, every run is a rehearsal, and a Job started by hand
+  only ever rehearses. A failed rehearsal is followed by one over other passages; after
+  two in a row kept no row from answered passages, nights wait idle (six) and then
+  rehearse again, as comparisons do; failed generator calls are `endpoint_pressure`, not
+  too small. Simulated over 120 generated corpora per usable-question rate (64 passages,
+  a verdict fixed per passage), every corpus with a usable passage opens its first
+  comparison: `tests/test_site_night.py` prints the nights it took.
+- **Signals.** Per row and run: the answer cites the passage the question was written
+  from (a packed excerpt whose hit is one of the row's `gold_chunk_ids` and that the
+  answer cited), that passage was packed, the structural verdict, refusal. A structural
+  pass on a generated row is not correctness: an unrelated answer with one valid
+  citation passes.
+- **When every unit exists** the comparison closes once with: rows, kept and dropped
+  counts by filter, overlap bands, the rows that differ between the two runs per signal,
+  refusals, truncations, token and seconds-per-call percentiles, and the smallest
+  difference a comparison of this size could find at that flip rate. Later nights are
+  `idle` / `idle_no_arm` and make no call.
+- **A night** is a Job. Its key is the Job's name, its window is the scheduled one (a late
+  start ends with it), and its call ceiling covers every pod of it, generation included.
+  It ends with one terminal record: `ran`, `failed`, `skipped` or `idle`, with one of
+  `complete`, `window_closed`, `call_ceiling`, `endpoint_pressure`,
+  `model_unreachable`, `model_not_listed` (the listing was read and lacks the model),
+  `corpus_not_servable`, `corpus_changed`, `gold_too_small`, `config_mismatch`,
+  `agent_not_started`, `idle_no_arm`, `idle_gold_too_small`, `interrupted`,
+  `rehearsed`. A comparison closes `complete`, or void as `identity_changed`,
+  `corpus_changed`, `gold_too_small` or (a probe that spent its calls) `call_ceiling`;
+  `config_mismatch` and `agent_not_started` leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
+  `skipped`; an idle night is never counted as failed; a second process refused by the ledger lock exits 3
+  and writes nothing. A unit already on file is never asked again; a second run of a
+  finished night changes nothing; a night left without a terminal record is marked
+  `interrupted` by the next, and a night whose pods started five times ends
+  `interrupted` itself.
+- **What it writes.** `/lab/ledger.jsonl`, `/lab/nights/<job>/calls.jsonl` and
+  `/lab/nights/<job>/units.jsonl` hold numbers, identifiers, digests and closed words,
+  built from an allow-list. A unit holds
+  only: night, comparison, row id, run, settings digest, structural verdict, gold passage
+  packed, gold passage cited, refused, finish reason, verification state, token counts,
+  seconds, error code, calls counted. Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
+  privacy rule. No answer, excerpt or prompt text is stored anywhere. The page (stdout)
+  and the receipt (the termination message) are renderings of the ledger, labelled
+  `generated, unreviewed`.
+- **Limits.** Everything in 7.1 about generated rows applies: report by overlap band; one
+  question per passage favours shallow depth; the model that answers wrote the questions.
+  No result of this section is an absolute rate, an acceptance result or evidence for a
+  release default.
+
 ### Corpus coverage check
 
 A read-only check of which publicly available documents the
@@ -1892,6 +1996,15 @@ release set and writes no baseline.
   entry point exits 2 before it scores or writes). `verify_golden`, which reads
   its files itself, reports the same fixed message as a FAIL for the file,
   verifies none of its rows and exits 1.
+- **The scheduled evaluation's reader.** `eval.site_night` reads candidate rows it
+  generated itself, from its own claim, to ask them and to compare two runs on the same
+  rows ([scheduled evaluation](#scheduled-evaluation-at-a-site)). It has no `--golden`
+  input, writes no baseline, reports no pass rate as a result, and labels every output
+  `generated, unreviewed`. Every golden reader's refusal above is unchanged, and no file
+  it writes is loadable by one. The maintainer decided on 2026-12-08 that the nightly run
+  may ask and score such unreviewed rows through this reader, for ranking only, and that
+  its result is only a candidate recommendation for a site key he applies by hand
+  ([ADR-0020](adr/0020-scheduled-site-evaluation.md)).
 - **Reports on sets with generated rows are text-free, private and outside git.**
   When any loaded row has `source` `generated` (matched in any case and
   ignoring surrounding space, so `Generated` is the same marker),

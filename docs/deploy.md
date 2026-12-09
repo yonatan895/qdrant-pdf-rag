@@ -1272,7 +1272,9 @@ cannot schedule on one node — proven).
     `--execute` needs `--plan-digest` (the dry run's `PLAN DIGEST`) and
     `--recovery-ref`, each once, also when it resumes an interrupted
     disposal; `--readers-stopped` and `--progress` are never the
-    operator's. Before anything changes it needs this release's packed
+    operator's. It refuses while the scheduled site evaluation's CronJob
+    exists or one of its pods has not ended
+    ([scheduled site evaluation](#site-eval-disposal)). Before anything changes it needs this release's packed
     MANIFEST (without one it refuses: nothing would be proven), verifies the
     ingest and agent images in the registry, and refuses unless the agent
     container of `deployment/rag-agent` is exactly
@@ -4326,6 +4328,154 @@ Render tests prove wiring under their fixtures;
 real trust/identity/model readiness still needs the application-pod gateway probe
 and release acceptance. `/healthz` plus search does not prove reasoning readiness.
 Known metadata/publication gaps and broader CI enforcement remain open.
+
+<a id="scheduled-site-evaluation"></a>
+### Scheduled site evaluation (default OFF)
+
+The chart can run the evaluation of [docs/eval.md](eval.md#scheduled-evaluation-at-a-site)
+on a schedule ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed). Decided by the
+maintainer on 2026-12-08, and only these: unreviewed generated questions are asked and
+scored for ranking only; a result is only a candidate recommendation for a site key he
+applies by hand; he reviews the sealed check set at his next visit; and the load defaults,
+each a site key in the table: one call at a time, a 2-second pause, 600 model calls a night,
+a 4-hour window from 01:30, stop after three failed calls in a row. Each limit holds at
+whatever value its key is set to. Everything else in this section (the bounds, the row
+count, the ceiling's floor of 102, the pod, the commands, the records, the gate's rules
+below) is as built and awaits his decision. Eight operator keys on the classic registry
+path (`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses
+a value outside its range with a fixed message that does not show the value. Chart values:
+`siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows,concurrency,stopAfterFailures}`.
+
+| Key | Type, range | Default | Meaning |
+|---|---|---|---|
+| `SITE_EVAL_ENABLED` | bool | false | renders the CronJob and its claim, both `rag-site-eval` |
+| `SITE_EVAL_START` | HH:MM | 01:30 | daily start, on the cluster's CronJob clock |
+| `SITE_EVAL_WINDOW_MINUTES` | int 30..720 | 240 | no generator call or answer starts after the end of the scheduled window, and the night's agent process is killed there |
+| `SITE_EVAL_MAX_CALLS` | int 102..20000 | 600 | model calls per night (question generation, answers at their upper bound when the prompt fits, agent starts), charged before they start, over every pod of the night; a prompt the agent must trim adds one uncounted 1-token count request per trim round, up to the agent's own round limit |
+| `SITE_EVAL_PAUSE_S` | number 0..60 | 2 | pause after every generator call and every answer |
+| `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
+| `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
+| `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
+
+**The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
+`python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
+`site-eval`, with the agent Deployment's environment (one shared template), the
+`SITE_EVAL_*` entries and no API token, the ingest Job's
+restricted security context and read-only root, `/tmp` as emptyDir and the agent's
+resources. A Job deadline of the window plus 20 minutes bounds it (below); exit 3 fails the
+Job without a second pod (`podFailurePolicy`), and a night whose pods started five times
+ends `failed` / `interrupted` (disruptions do not count toward the Job's back-off). A Job the CronJob created is named
+`rag-site-eval-<minutes since the Unix epoch of its scheduled time>`; any other name is a
+Job started by hand, and such a Job only rehearses. A Job created by hand under a
+scheduled-form name (`kubectl create job --from=cronjob/rag-site-eval
+rag-site-eval-<minutes>`) is read as scheduled and runs a full night; only the rehearse
+command below is the supported way to start a run. The deploy starts no run.
+
+**Credentials.** Of the agent environment's Secret references the pod keeps an
+allow-list only: `QDRANT_API_KEY` (the read-only key) and, when
+`GATEWAY_API_KEY_SECRET` is set, `LLM_API_KEY`, `EMBED_API_KEY` and `RERANK_API_KEY`.
+The feedback token, the z/OS bridge token and Pipe secret, the tool-research entry secret,
+the trace-export headers and any reference added to the agent's list later are not rendered
+into it. Plain values stay:
+they are the serving settings the night compares.
+
+**Check (read-only).** `sh scripts/airgap/site_eval.sh status` prints the schedule, the
+claim, every kept Job's state, each pod's exit code and receipt, the cluster's reason
+for a night that got no pod, and the page from the newest pod. It needs view on the
+namespace and creates nothing. Its output is text-free. With the key off it prints one
+line and exits 0.
+
+**Switch-on.** Set `SITE_EVAL_ENABLED=true` and deploy. Then
+`sh scripts/airgap/site_eval.sh rehearse`: it creates one Job from the CronJob under a
+name that is not a scheduled one (`rag-site-eval-rehearse-<UTC time>`), prints the name
+and returns. That run only rehearses (up to 20 passages sampled, 2 questions, each asked
+in both runs). Read it with the check above: `ran` / `rehearsed`, or `failed` with its
+reason, or the cluster's reason for no pod. Rehearse again after a fix. It is the only
+command that starts a run by hand; no command starts a full night by hand.
+
+<a id="site-eval-disposal"></a>
+**Load (as built; awaits the maintainer's decision, the defaults excepted).** Every
+generator call and every answer of every step (the rehearsal, question generation, answers)
+passes one gate before it starts, which refuses it when the failed calls in a row have reached
+`SITE_EVAL_STOP_AFTER_FAILURES`, when the window has ended, or when its upper-bound cost
+would pass `SITE_EVAL_MAX_CALLS`. A generator call is one completion; an answer is one
+request to the night's own agent process, charged at the calls it can make when its prompt
+fits (the selection call when selection is on, one prompt count when the agent can count
+through a completion, the streamed answer and its one permitted recovery request: 4, or 5
+with `LLM_STREAM`); the pause follows each generator call and each answer, not each
+request inside an answer. The agent counts through a completion under
+`LLM_TOKEN_COUNT_SOURCE=completion_usage`, and under `auto` once `/tokenize` is found not
+served; the night cannot know which beforehand, so under `auto` it charges the count even
+where the gateway serves `/tokenize`. Under `auto` each agent process start is charged one
+call (its start-up count), through the same gate, with no pause after it; a start that
+returns leaves the failed calls in a row as they were. A `/tokenize` request, the start-up
+probe included, is not a completion and is not charged. A prompt the agent
+must trim adds one uncounted 1-token count request per trim round, up to the agent's own
+round limit (4 + 2 per packed excerpt): the ceiling is exact in model requests when prompts
+fit, and not otherwise. The model calls inside an answer (selection, the agent's prompt
+counts, the answer and its recovery) are the agent's: the night kills its agent process
+(SIGKILL to its process group, start-up included) at the window's end, so none of them
+starts after it; an answer cut there is not asked (no unit, not a failed call, its charge
+stays) and a later night asks it. A failed answer counts one toward the stop however many
+of its calls failed. Failures in a
+row count across generation, both runs and the
+boundary between them. With `SITE_EVAL_CONCURRENCY` above 1 the night asks answers in
+batches: with f failed calls in a row, at most `SITE_EVAL_STOP_AFTER_FAILURES` − f are in
+flight, and no more than the ceiling allows, so neither limit is passed at any width (at a
+stop of 1, answers go one at a time). Each slot pauses after its call; answers that started
+together may end in any order, so a batch with a success leaves its failures as the count
+in a row. Generation stays one call at a time at every value.
+
+The admitted calls are charged in `nights/<job>/calls.jsonl` before they start and settled
+when they end, so the calls of a night over all its pods never pass the ceiling when prompts
+fit (trimmed prompts: above): a killed
+pod can lose a charged call, never make an uncharged one. The cost of a kill is at most one
+part of question generation (10 passages, 20 calls at the defaults) or one batch of
+answers (4 calls at the defaults, 16 at four in flight) or one agent start (1 call), and a charge never settled counts
+as that many failed calls in a row: an unsettled batch of w answers adds w, so a kill during a
+batch that reaches the stop (any batch or agent start at a stop of 1) ends that night as `endpoint_pressure`. The agent's embedding and rerank requests, its start-up checks other
+than the prompt count, the model listing and the store reads are not completions and are not
+counted; the listing and the store are read only while the window is open, and an agent
+process starts only when the gate would admit its start and its first answer. No request is sent twice by a transport: the
+reasoning-model clients have no transport retries, and the agent's embedding, rerank and
+store clients retry only a connection that was never made (`HTTP_CONNECT_RETRIES`). A
+failed call is never made again by the night (a failed answer is a unit on file; a passage
+whose call failed is asked again, as a new gated call, only once the sample order is spent).
+
+A generator call admitted before the window's end may finish after it (answers are cut at
+the end). A generated question is read within `ANSWER_TIMEOUT_S` per frame with no total
+the night enforces, and with `LLM_STREAM` its one recovery request can start after the end
+(one request at most), so the Job's deadline, the window plus 20 minutes, is the hard
+bound: a call still in flight then is killed with the pod, its charge is on file, and
+the next night records the night `interrupted`. Validate refuses a ceiling below 102: the
+rehearsal's upper bound with `LLM_STREAM`, selection and prompt counts through completions
+on is 102 calls (20 passages × 4, 4 answers × 5, 2 agent starts × 1, computed by the night's
+code), and a smaller ceiling could never pass it. The window binds before the ceiling once a call takes more than
+about 22 seconds (240 minutes over 600 calls, less the pause). The pod uses the agent's
+gateway key; a separate key with its own limits is the platform's to issue.
+
+**How many nights a comparison takes (as built; awaits the maintainer's decision).** At the
+defaults (`LLM_STREAM` off, selection on, calls under about 22 seconds), 4 nights after the
+rehearsal at a usable-question rate of 0.5, 6 at 0.25 and 9 at 0.10 (the floor the passage
+budget is sized for: 12 answered passages per row); with `LLM_STREAM` on, 6, 9 and 16. The
+receipt's `rate` is the measured rate. A night of an idle plan, or one waiting after two
+comparisons (or two rehearsals) ended too small, is `idle`, exits 0 and makes no model
+call; after six waiting nights one probe comparison opens, bounded at 20 passages' worth
+of calls until it keeps a row (or the rehearsal is tried again)
+([eval](eval.md#scheduled-evaluation-at-a-site)).
+
+**Disposal.** `generations.sh dispose --execute` refuses while the CronJob exists, or a
+Job or pod labelled `app=rag-site-eval` has not ended, or it cannot read them: the
+evaluation is a reader of the corpus that the agent selector does not see. Set `SITE_EVAL_ENABLED=false`, deploy, wait for a running night to
+end, dispose, then turn the key on again and deploy. Nothing runs until the next
+scheduled start.
+
+**Claim.** `rag-site-eval`, 1 Gi, RWO, mounted at `/lab`,
+`helm.sh/resource-policy: keep` like the chart's other data claims. Turning the key off
+removes the CronJob and keeps the claim; deleting the claim by hand deletes the ledger and
+the generated questions. It holds `ledger.jsonl`, `nights/<job>/calls.jsonl`,
+`nights/<job>/units.jsonl` and the generated-question parts under `gold/` (mode 0600, the
+only files with question text). No answer, excerpt or prompt text is written anywhere.
 
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy
