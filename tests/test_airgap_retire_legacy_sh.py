@@ -26,6 +26,7 @@ from tests.helpers_airgap import (
 L, LC = "mainframe_manuals", "mainframe_manuals__completions"
 K, KC = "mainframe_manuals_d53595e_keep", "mainframe_manuals_d53595e_keep__completions"
 GEN_A, GEN_B = "mainframe_manuals__genA", "mainframe_manuals__genB"
+GEN_X = "mainframe_manuals__genX"  # never created
 
 KUBECTL = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$KC_LOG"
@@ -156,7 +157,8 @@ def _two_generations(qdrant):
     ("--confirm", L, "--to", GEN_A), ("--rollback", "--to", GEN_A), ("--rollback", "--to", GEN_A, "--confirm"),
     ("--rollback", "--confirm", "other", "--to", GEN_A),
     ("--rollback", "--confirm", L, "--to", GEN_A, "--qdrant-url", "http://qdrant:6333"),
-], ids=["no-mode", "no-confirm", "value-missing", "confirm-other", "non-loopback-url"])
+    ("--rollback", "--rollback", "--confirm", L, "--to", GEN_A),
+], ids=["no-mode", "no-confirm", "value-missing", "confirm-other", "non-loopback-url", "rollback-twice"])
 def test_without_the_rollback_mode_and_confirmation_nothing_is_called(tree, qdrant, args):
     _two_generations(qdrant)
     result = _run(tree, qdrant, *args)
@@ -186,11 +188,13 @@ def test_a_retired_operator_key_refuses_before_any_call(tree, qdrant):
 # --- the retired flat-collection stages -----------------------------------------
 
 
-def test_the_retired_stages_refuse_naming_the_last_release_that_has_them(tree, qdrant):
+@pytest.mark.parametrize("retired", [("--stage", "copy"), ("--space-verified",), ("--no-keep-ok",)],
+                         ids=["stage", "space-verified", "no-keep-ok"])
+def test_the_retired_stages_refuse_naming_the_last_release_that_has_them(tree, qdrant, retired):
     """--stage, --space-verified and --no-keep-ok share one refusing arm (ADR-0021): fixed text,
     before any cluster or Qdrant call, on a site that still holds the plain collection."""
     _legacy_site(qdrant)
-    result = _run(tree, qdrant, "--stage", "copy", "--confirm", L, "--space-verified")
+    result = _go_back(tree, qdrant, *retired)
     assert result.returncode == 1
     assert result.stderr == (
         "FAIL: E_LEGACY_RETIRED: --stage, --space-verified and --no-keep-ok migrated the plain collection "
@@ -272,18 +276,18 @@ def test_going_back_re_points_the_alias_at_a_retained_generation_atomically(tree
     _assert_no_secret(tree, result)
 
 
-@pytest.mark.parametrize(("target", "code"), [
-    ("mainframe_manuals__genX", "E_REPOINT_TARGET"),   # absent
-    (K, "E_REPOINT_TARGET"),                            # not published under the alias
-    (L, "E_REPOINT_TARGET"),                            # the alias itself
-])
-def test_going_back_refuses_anything_but_a_generation_of_the_alias(tree, qdrant, target, code):
+@pytest.mark.parametrize(("target", "message"), [
+    (GEN_X, f"E_REPOINT_TARGET: {GEN_X} is not a generation published under mainframe_manuals; nothing changed"),
+    (K, f"E_REPOINT_TARGET: {K} is not a generation published under mainframe_manuals; nothing changed"),
+    (L, "E_REPOINT_TARGET: mainframe_manuals is an alias, not a generation; nothing changed"),
+], ids=["absent", "not-published-under-the-alias", "the-alias-itself"])
+def test_going_back_refuses_anything_but_a_generation_of_the_alias(tree, qdrant, target, message):
     _two_generations(qdrant)
     qdrant.add_collection(K, _points(3))
     qdrant.add_collection(KC, [])
     result = _run(tree, qdrant, "--rollback", "--confirm", L, "--to", target)
     assert result.returncode != 0
-    assert code in result.stderr
+    assert f"FAIL: {message}\n" in result.stderr
     assert qdrant.aliases[L] == "mainframe_manuals__genB"
     assert "aliases_update" not in qdrant.ops
 
