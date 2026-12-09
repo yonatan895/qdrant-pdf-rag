@@ -228,7 +228,10 @@ def test_hostile_patch_is_refused_after_the_patch_is_applied(ingest_tree, patch)
     assert "INGEST_EXTRA_PATCH may only change container resources" in r.stderr
 
 
-@pytest.mark.parametrize("value", ["true", "yes", "TRUE"])
+@pytest.mark.parametrize("value", [
+    "yes",   # the yes word
+    "TRUE",  # the true word, case-folded (one case-insensitive pattern per word)
+])
 def test_ingest_dryrun_spellings_never_apply_or_delete(ingest_tree, value):
     """The natural spelling of a preview must not mutate the cluster."""
     r = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", value))
@@ -280,7 +283,9 @@ esac
         assert (tree / "replacement-applied").exists()
 
 
-@pytest.mark.parametrize("job_succeeds", [False, True])
+@pytest.mark.parametrize("job_succeeds", [
+    False,  # a failed Job; the success path reaps through the same stop_job_observers call
+])
 def test_ingest_logs_follow_retry_and_stop_owned_stream(ingest_tree, job_succeeds):
     """A failed first pod must not hide the retry or leave its logs child alive."""
     import os

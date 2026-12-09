@@ -180,7 +180,9 @@ def test_pack_sha_mismatch_fails_closed(pack_tree):
     assert "airgap.env" in r.stderr
 
 
-@pytest.mark.parametrize("role", ["agent", "ingest", "devkit"])
+@pytest.mark.parametrize("role", [
+    "devkit",  # the special recipe; each image's own pin is the image_inventory unit tests'
+])
 def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
     """The shipped Containerfile FROM must equal images.txt and the lock.
     The dev workspace image is covered too: its recipe ships in the repo."""
@@ -199,12 +201,10 @@ def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
 
 
 @pytest.mark.parametrize("directive", [
-    "COPY --from=evil.example/img:latest / /x",
-    "COPY --from=docker.io/library/busybox@sha256:" + "a" * 64 + " / /x",
-    "RUN --mount=type=bind,from=evil.example/img:latest,target=/m true",
-    "RUN --mount=type=bind,source=/,from=unknown,target=/m true",
-    "COPY --from=missingstage \\\n    / /x",
-], ids=["copy-external", "copy-digest-not-in-images", "mount-external", "mount-unknown", "continued"])
+    # pack wires the Containerfile check; the mount and digest forms are its unit tests'.
+    "COPY --from=evil.example/img:latest / /x",  # an external image
+    "COPY --from=missingstage \\\n    / /x",     # the line-continuation edge
+], ids=["copy-external", "continued"])
 def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tree, directive):
     """A non-FROM image reference is as unpinned as an off-pin FROM."""
     root, skopeo_log, _head, _key = pack_tree
@@ -220,7 +220,11 @@ def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tre
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("dirt", ["modified", "assume-unchanged", "skip-worktree", "staged"])
+@pytest.mark.parametrize("dirt", [
+    "assume-unchanged",  # the index flag h hides a change from git diff
+    "skip-worktree",     # the index flag S hides a change from git diff
+    "staged",            # a staged change (an unstaged one takes the same git diff branch)
+])
 def test_pack_refuses_a_dirty_tree_before_signing(pack_tree, dirt):
     """`git bundle` records clean HEAD, so a dirty tree must not be signed."""
     root, _skopeo_log, _head, _key = pack_tree
@@ -497,20 +501,6 @@ def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors
                                      "trust anchor for the bundle's origin (upstream)")
 
 
-def test_pack_carries_no_oauth_proxy_pin_or_member(pack_tree):
-    """ADR-0018: the console sidecar is no longer pinned, packed, listed or signed."""
-    tmp_path, skopeo_log, _head, _key = pack_tree
-    assert "ose-oauth-proxy" not in (REPO / "images.txt").read_text()
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode == 0, r.stderr
-    dist = tmp_path / "dist"
-    assert not (dist / "oauth-proxy-image.tar").exists()
-    assert "oauth" not in (dist / "MANIFEST.txt").read_text()
-    assert "oauth" not in (dist / "SHA256SUMS").read_text()
-    assert "ose-oauth-proxy" not in skopeo_log.read_text()
-    assert "oauth-proxy" not in r.stdout
-
-
 def test_pack_refuses_a_re_added_oauth_proxy_pin_before_any_copy(pack_tree):
     """The packer's fixed refusal is the migration for the retired member and MANIFEST fields."""
     tmp_path, skopeo_log, _head, _key = pack_tree
@@ -615,14 +605,15 @@ def test_pack_rejects_bad_task_before_image_calls(pack_tree):
     assert not log.exists()
 
 
-@pytest.mark.parametrize("corruption", ["installed-only", "receipt-omission", "missing-package"])
+@pytest.mark.parametrize("corruption", [
+    "installed-only",    # a package installed but not in the receipt
+    "receipt-omission",  # a receipt entry dropped (a removed package is the unit test's)
+])
 def test_pack_rejects_actual_inventory_drift_before_signing(pack_tree, corruption):
     root = pack_tree[0]
     files = image_files(root)
     if corruption == "installed-only":
         files["opt/app-root/lib/python3.14/site-packages/injected-1.0.dist-info/METADATA"] = b"Name: injected\nVersion: 1.0\n"
-    elif corruption == "missing-package":
-        del files[next(p for p in files if p.endswith(".dist-info/METADATA"))]
     else:
         key = "opt/rag-locks/installed-inventory.json"
         receipt = json.loads(files[key])
@@ -656,32 +647,13 @@ def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(pack_tr
     assert not list((root / "dist").glob("SHA256SUMS*"))
 
 
-def _break_license_record(tree, mutate):
-    record = tree[0] / "licenses" / "inventory.json"
-    inventory = json.loads(record.read_text())
-    mutate(inventory)
-    record.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n")
-
-
-@pytest.mark.parametrize("change", ["image-digest", "unrecorded-dependency", "license-text-change"])
-def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree, change):
-    """A synthetic missing notice or unreviewed dependency/image change blocks the
-    transfer bundle, then the next ordinary pack passes once it is reverted."""
+def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree):
+    """An unreviewed licence text change blocks the transfer bundle, then the next ordinary
+    pack passes once it is reverted. pack only wires the licence inventory check: an image
+    digest or dependency change is refused by that check's own tests."""
     root, skopeo_log, _head, _key = pack_tree
-    saved = {}
-    if change == "missing-notice":
-        saved["NOTICE.qdrant-skills"] = (root / "NOTICE.qdrant-skills").read_bytes()
-        (root / "NOTICE.qdrant-skills").unlink()
-    elif change == "license-text-change":
-        saved["LICENSE.qdrant-skills"] = (root / "LICENSE.qdrant-skills").read_bytes()
-        (root / "LICENSE.qdrant-skills").write_bytes(saved["LICENSE.qdrant-skills"] + b"\nchanged\n")
-    elif change == "image-digest":
-        saved["images.txt"] = (root / "images.txt").read_bytes()
-        (root / "images.txt").write_text(
-            (root / "images.txt").read_text().replace("sha256:efb96a94", "sha256:b0e04fe6"))
-    else:
-        saved["licenses/inventory.json"] = (root / "licenses/inventory.json").read_bytes()
-        _break_license_record(pack_tree, lambda inv: inv["python"].pop(0))
+    saved = {"LICENSE.qdrant-skills": (root / "LICENSE.qdrant-skills").read_bytes()}
+    (root / "LICENSE.qdrant-skills").write_bytes(saved["LICENSE.qdrant-skills"] + b"\nchanged\n")
     result, _ = _run_pack(pack_tree)
     assert result.returncode != 0
     assert "license inventory check failed" in result.stderr

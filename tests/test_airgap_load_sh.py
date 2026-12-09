@@ -512,9 +512,10 @@ def test_load_refuses_consistent_archive_of_another_image(load_tree):
     assert not _copies(skopeo_log)
 
 
-@pytest.mark.parametrize("declared", [None, "docker-archive"])
-def test_load_refuses_docker_archive_bundle_then_loads_the_next_oci_bundle(load_tree, declared):
-    """Refused with a fixed message before any registry call; its own release loads it."""
+def test_load_refuses_docker_archive_bundle_then_loads_the_next_oci_bundle(load_tree):
+    """Refused with a fixed message before any registry call; its own release loads it. The
+    bundle declares no format: it is never taken as oci-archive (a declared value other than
+    oci-archive is refused with the same line in the signed-manifest reader-form test)."""
     tmp_path, skopeo_log = load_tree
     artdir = tmp_path / "dist"
     _make_artifacts(artdir)
@@ -522,7 +523,7 @@ def test_load_refuses_docker_archive_bundle_then_loads_the_next_oci_bundle(load_
         write_docker_archive(artdir / tar, [{"etc/legacy": b"legacy"}])
     _edit_manifest_and_resign(
         artdir,
-        lambda t: t.replace("image_format: oci-archive\n", "" if declared is None else f"image_format: {declared}\n"),
+        lambda t: t.replace("image_format: oci-archive\n", ""),
     )
     r = _run_load(load_tree)
     assert r.returncode == 1

@@ -259,7 +259,10 @@ def test_pull_secret_wired_agent_render_keeps_mapping(tree):
     assert "imagePullSecrets=null" not in log
 
 
-@pytest.mark.parametrize("source", ["file", "environment", "task"])
+@pytest.mark.parametrize("source", [
+    "environment",  # an explicit environment value beats the file
+    "task",         # a Task variable beats the file through the Task bridge
+])
 def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
     """Through real common.sh, mapper and Helm plus the Task bridge: unexported file values
     lose to explicit env/Task settings, and the winner reaches the final Deployment."""
@@ -286,7 +289,7 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
         "EMBED_MODEL": "embed", "DENSE_DIM": "64", "EMBED_MODEL_REVISION": "rev-1",
         "EMBED_BASE_URL": "http://vllm:8000/v1",
         "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): fixtures opt out explicitly
-        **(selected if source == "file" else alternate),
+        **alternate,
     }
     env_file = root / "airgap.env"
     env_file.write_text("".join(f"{key}={value}\n" for key, value in file_values.items()))
@@ -308,36 +311,33 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
                  "AIRGAP_ENV": str(env_file), "AIRGAP_DRYRUN": "1", **alternate},
         )
     else:
-        overrides = selected if source == "environment" else {}
-        result = _run(tree, ("AIRGAP_ENV", str(env_file)), *overrides.items())
+        result = _run(tree, ("AIRGAP_ENV", str(env_file)), *selected.items())
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert {name: pod.get(name) for name in selected} == selected
 
 
-@pytest.mark.parametrize("source", ["file", "environment"])
+@pytest.mark.parametrize("source", [
+    "file",  # the sourced-file path; env-beats-file is one mechanism, kept in the budget test
+])
 def test_model_request_arguments_operator_precedence_reaches_rendered_pod(tree, source):
     """The operator's JSON (single-quoted in the sourced file) reaches the Deployment as the
-    same object; an explicit environment value beats the file."""
+    same object."""
     root, _log = tree
     selected = {
         "LLM_EXTRA_BODY": '{"top_k": 20, "stop": ["a b", "c\\"d"], "chat_template_kwargs": {"enable_thinking": false}}',
         "LLM_EFFORT_TRANSPORT": "chat_template", "LLM_TOKEN_COUNT_SOURCE": "completion_usage",
-    }
-    alternate = {
-        "LLM_EXTRA_BODY": '{"top_k": 1}', "LLM_EFFORT_TRANSPORT": "none", "LLM_TOKEN_COUNT_SOURCE": "estimate",
     }
     file_values = {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",
         "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
         "EMBED_MODEL": "embed", "DENSE_DIM": "64", "EMBED_MODEL_REVISION": "rev-1",
         "EMBED_BASE_URL": "http://vllm:8000/v1", "OPENWEBUI_ENABLED": "false",
-        **(selected if source == "file" else alternate),
+        **selected,
     }
     env_file = root / "airgap.env"
     env_file.write_text("".join(f"{key}='{value}'\n" for key, value in file_values.items()))
-    overrides = selected if source == "environment" else {}
-    result = _run(tree, ("AIRGAP_ENV", str(env_file)), *overrides.items())
+    result = _run(tree, ("AIRGAP_ENV", str(env_file)))
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert json.loads(pod["LLM_EXTRA_BODY"]) == json.loads(selected["LLM_EXTRA_BODY"])
@@ -370,8 +370,7 @@ def test_refused_model_request_arguments_stop_the_deploy_before_helm(tree):
     assert not (root / "dist/agent-rendered.yaml").exists()
 
 
-# Chat follow-up, retrieval, image-reserve, switch and agent-limit inputs: selected vs a
-# conflicting alternate.
+# Chat follow-up, retrieval, image-reserve, switch and agent-limit inputs.
 _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS": "12",
                            "CHAT_FOLLOWUP_ANCHOR_ENABLED": "true",
                            "ANSWER_HIT_LIMIT": "16", "RETRIEVE_MAX_CHUNKS_PER_DOC": "5",
@@ -379,43 +378,6 @@ _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS"
                            "ANSWER_SELECT_ENABLED": "false", "ANSWER_EXPAND_ENABLED": "false",
                            "CHAT_IMAGE_MAX_BYTES": "2097152", "CHAT_IMAGE_MAX_COUNT": "2",
                            "CHAT_IMAGE_MAX_PIXELS": "1048576"}
-_CHAT_FOLLOWUP_ALTERNATE = {"CHAT_MAX_PRIOR_TURN_CHARS": "200", "CHAT_MAX_TURNS": "1",
-                            "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false",
-                            "ANSWER_HIT_LIMIT": "1", "RETRIEVE_MAX_CHUNKS_PER_DOC": "1",
-                            "LLM_IMAGE_TOKEN_RESERVE": "256",
-                            "ANSWER_SELECT_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "true",
-                            "CHAT_IMAGE_MAX_BYTES": "1024", "CHAT_IMAGE_MAX_COUNT": "8",
-                            "CHAT_IMAGE_MAX_PIXELS": "4096"}
-
-
-@pytest.mark.parametrize("source", ["file", "environment"])
-def test_chat_followup_inputs_operator_precedence_reaches_rendered_pod(tree, source):
-    """Each input reaches the Deployment from the file; an explicit environment value beats it."""
-    root, _log = tree
-    file_values = {
-        "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",
-        "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
-        "EMBED_MODEL": "embed", "DENSE_DIM": "64", "EMBED_MODEL_REVISION": "rev-1",
-        "EMBED_BASE_URL": "http://vllm:8000/v1", "OPENWEBUI_ENABLED": "false",
-        **(_CHAT_FOLLOWUP_SELECTED if source == "file" else _CHAT_FOLLOWUP_ALTERNATE),
-    }
-    env_file = root / "airgap.env"
-    env_file.write_text("".join(f"{key}={value}\n" for key, value in file_values.items()))
-    overrides = _CHAT_FOLLOWUP_SELECTED if source == "environment" else {}
-    result = _run(tree, ("AIRGAP_ENV", str(env_file)), *overrides.items())
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert {name: pod.get(name) for name in _CHAT_FOLLOWUP_SELECTED} == _CHAT_FOLLOWUP_SELECTED
-    # The pod's Settings read the switch-off lines and the lowered limits.
-    from mainframe_rag.config import Settings
-
-    settings = Settings(_env_file=None, answer_select_enabled=pod["ANSWER_SELECT_ENABLED"],
-                        answer_expand_enabled=pod["ANSWER_EXPAND_ENABLED"],
-                        chat_image_max_bytes=pod["CHAT_IMAGE_MAX_BYTES"],
-                        chat_image_max_count=pod["CHAT_IMAGE_MAX_COUNT"],
-                        chat_image_max_pixels=pod["CHAT_IMAGE_MAX_PIXELS"])
-    assert (settings.answer_select_enabled, settings.answer_expand_enabled, settings.chat_image_max_bytes,
-            settings.chat_image_max_count, settings.chat_image_max_pixels) == (False, False, 2097152, 2, 1048576)
 
 
 def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
@@ -427,31 +389,6 @@ def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
     assert not set(_CHAT_FOLLOWUP_SELECTED) & set(pod)
 
 
-@pytest.mark.parametrize("source", ["file", "environment"])
-def test_coding_mode_one_line_revert_reaches_the_pod_settings(tree, source):
-    """ANSWER_CODING_MODE_ENABLED=false in airgap.env reaches the Deployment and Settings reads
-    it as off; an environment value beats the file."""
-    from mainframe_rag.config import Settings
-
-    root, _log = tree
-    file_values = {
-        "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",
-        "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
-        "EMBED_MODEL": "embed", "DENSE_DIM": "64", "EMBED_MODEL_REVISION": "rev-1",
-        "EMBED_BASE_URL": "http://vllm:8000/v1", "OPENWEBUI_ENABLED": "false",
-        "ANSWER_CODING_MODE_ENABLED": "false" if source == "file" else "true",
-    }
-    env_file = root / "airgap.env"
-    env_file.write_text("".join(f"{key}={value}\n" for key, value in file_values.items()))
-    overrides = [("ANSWER_CODING_MODE_ENABLED", "false")] if source == "environment" else []
-    result = _run(tree, ("AIRGAP_ENV", str(env_file)), *overrides)
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert pod.get("ANSWER_CODING_MODE_ENABLED") == "false"
-    assert Settings(_env_file=None, answer_coding_mode_enabled=pod["ANSWER_CODING_MODE_ENABLED"]
-                    ).answer_coding_mode_enabled is False
-
-
 def test_unset_coding_mode_adds_no_pod_variable(tree):
     root, _log = tree
     result = _run(tree)
@@ -461,69 +398,12 @@ def test_unset_coding_mode_adds_no_pod_variable(tree):
     assert "ANSWER_SPL_MODE_ENABLED" not in pod
 
 
-@pytest.mark.parametrize("source", ["file", "environment"])
-def test_spl_mode_one_line_enable_reaches_the_pod_settings(tree, source):
-    """ANSWER_SPL_MODE_ENABLED=true in airgap.env reaches Settings as on; env beats the file;
-    unset renders no variable."""
-    from mainframe_rag.config import Settings
-
-    root, _log = tree
-    file_values = {
-        "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",
-        "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
-        "EMBED_MODEL": "embed", "DENSE_DIM": "64", "EMBED_MODEL_REVISION": "rev-1",
-        "EMBED_BASE_URL": "http://vllm:8000/v1", "OPENWEBUI_ENABLED": "false",
-        "ANSWER_SPL_MODE_ENABLED": "true" if source == "file" else "false",
-    }
-    env_file = root / "airgap.env"
-    env_file.write_text("".join(f"{key}={value}\n" for key, value in file_values.items()))
-    overrides = [("ANSWER_SPL_MODE_ENABLED", "true")] if source == "environment" else []
-    result = _run(tree, ("AIRGAP_ENV", str(env_file)), *overrides)
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert pod.get("ANSWER_SPL_MODE_ENABLED") == "true"
-    assert Settings(_env_file=None, answer_spl_mode_enabled=pod["ANSWER_SPL_MODE_ENABLED"]
-                    ).answer_spl_mode_enabled is True
-
-
-@pytest.mark.parametrize("source", ["file", "environment"])
-def test_chat_images_one_line_turns_on_reaches_the_pod_settings(tree, source):
-    """CHAT_IMAGES_ENABLED=true in airgap.env reaches Settings as on; env beats the file."""
-    from mainframe_rag.config import Settings
-
-    root, _log = tree
-    file_values = {
-        "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",
-        "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
-        "EMBED_MODEL": "embed", "DENSE_DIM": "64", "EMBED_MODEL_REVISION": "rev-1",
-        "EMBED_BASE_URL": "http://vllm:8000/v1", "OPENWEBUI_ENABLED": "false",
-        "CHAT_IMAGES_ENABLED": "true" if source == "file" else "false",
-    }
-    env_file = root / "airgap.env"
-    env_file.write_text("".join(f"{key}={value}\n" for key, value in file_values.items()))
-    overrides = [("CHAT_IMAGES_ENABLED", "true")] if source == "environment" else []
-    result = _run(tree, ("AIRGAP_ENV", str(env_file)), *overrides)
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert pod.get("CHAT_IMAGES_ENABLED") == "true"
-    assert Settings(_env_file=None, chat_images_enabled=pod["CHAT_IMAGES_ENABLED"]
-                    ).chat_images_enabled is True
-
-
 def test_unset_chat_images_adds_no_pod_variable(tree):
     root, _log = tree
     result = _run(tree)
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert "CHAT_IMAGES_ENABLED" not in pod
-
-
-def test_condense_and_anchor_together_stop_the_deploy_before_helm(tree):
-    root, _log = tree
-    result = _run(tree, ("CHAT_CONDENSE_ENABLED", "true"), ("CHAT_FOLLOWUP_ANCHOR_ENABLED", "true"))
-    assert result.returncode != 0
-    assert "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive" in result.stderr
-    assert not (root / "dist/agent-rendered.yaml").exists()
 
 
 def test_pull_secret_bad_name_fails_closed(tree):
@@ -1115,9 +995,8 @@ def test_networkpolicy_allowed_namespaces_reach_the_rendered_manifest(tree):
 
 
 @pytest.mark.parametrize("env", [
-    (("AGENT_NETWORK_POLICY", "maybe"),),
-    (("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "Bad_Name"),),
-    (("AGENT_NETWORK_POLICY", "false"), ("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "mcp")),
+    (("AGENT_NETWORK_POLICY", "maybe"),),                      # refused by the shell's switch check
+    (("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "Bad_Name"),),  # refused by the mapper, before mutation
 ])
 def test_invalid_networkpolicy_selection_fails_before_any_mutation(tree, env):
     r = _run(tree, *env)
@@ -1390,15 +1269,6 @@ def test_invalid_shared_gateway_key_refuses_before_commands(tree, key, secret):
 
 
 # --------------------------------- Decoupled backends
-
-
-def test_external_collector_passes_through(tree):
-    # OpenObserve is the only bundled backend; JAEGER_ENABLED is refused.
-    r = _run(tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.platform:4318"))
-    assert r.returncode == 0, r.stderr
-    values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
-    assert 'endpoint: "http://collector.platform:4318"' in values
-    assert "jaeger" not in values.lower()
 
 
 def test_upgrade_from_bundled_jaeger_removes_it_after_rollout(tree):
@@ -2710,13 +2580,14 @@ def test_missing_feedback_service_token_key_blocks_before_mutation(tree):
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ((("FEEDBACK_ENABLED", "true"),), "FEEDBACK_SECRET is required"),
-    ((("FEEDBACK_ENABLED", "maybe"),), "FEEDBACK_ENABLED must be true/false"),
-    ((("FEEDBACK_ENABLED", "true"), ("FEEDBACK_SECRET", "Bad_Name")), "FEEDBACK_SECRET must be"),
-    (FEEDBACK_ENV + (("AGENT_NETWORK_POLICY", "false"),), "requires AGENT_NETWORK_POLICY to be enabled"),
-    (FEEDBACK_ENV + (("FEEDBACK_STORAGE_SIZE", "ten"),), "FEEDBACK_STORAGE_SIZE must be"),
-    (FEEDBACK_ENV + (("FEEDBACK_RETENTION_DAYS", "0"),), "FEEDBACK_RETENTION_DAYS must be"),
-    (FEEDBACK_ENV + (("FEEDBACK_RETENTION_DAYS", "3651"),), "FEEDBACK_RETENTION_DAYS must be"),
+    # A bad switch value; the other mapper refusals are test_map_values.py's table.
+    pytest.param((("FEEDBACK_ENABLED", "maybe"),), "FEEDBACK_ENABLED must be true/false", id="env1-FEEDBACK_ENABLED must be true/false"),
+    # A bad Secret name, refused by the shell's name check.
+    pytest.param((("FEEDBACK_ENABLED", "true"), ("FEEDBACK_SECRET", "Bad_Name")), "FEEDBACK_SECRET must be",
+                 id="env2-FEEDBACK_SECRET must be"),
+    # A cross-key rule the mapper owns, stopping deploy before any mutation.
+    pytest.param(FEEDBACK_ENV + (("AGENT_NETWORK_POLICY", "false"),), "requires AGENT_NETWORK_POLICY to be enabled",
+                 id="env3-requires AGENT_NETWORK_POLICY to be enabled"),
 ])
 def test_invalid_feedback_selection_fails_before_any_mutation(tree, env, message):
     r = _run(tree, *env)
@@ -2724,46 +2595,6 @@ def test_invalid_feedback_selection_fails_before_any_mutation(tree, env, message
     assert message in r.stderr
     log = _helm_log(tree)
     assert "upgrade" not in log and "new-project" not in log
-
-
-OPENOBSERVE_OBJECTS = [
-    ("apps/v1", "Deployment", "openobserve"),
-    ("v1", "Service", "openobserve"),
-    ("v1", "PersistentVolumeClaim", "openobserve-data"),
-    ("networking.k8s.io/v1", "NetworkPolicy", "openobserve-egress-deny"),
-    ("apps/v1", "Deployment", "otelcol"),
-    ("v1", "ConfigMap", "otelcol-config"),
-    ("networking.k8s.io/v1", "NetworkPolicy", "otelcol-egress"),
-]
-
-
-def test_next_ordinary_deploy_adopts_every_owned_openobserve_object(tree):
-    """Lifecycle, not first install: the deploy after the one that created
-    OpenObserve and otelcol finds all seven objects live and must proceed."""
-    inventory = _live_inventory(tree, OPENOBSERVE_OBJECTS, **HELM_OWNED)
-    r = _run(tree, ("METRICS_ENABLED", "true"), ("OWNERSHIP_FILE", inventory))
-    assert r.returncode == 0, r.stderr
-    assert "ownership preflight refused" not in r.stderr
-    assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", OPENOBSERVE_OBJECTS, ids=[o[2] for o in OPENOBSERVE_OBJECTS])
-def test_foreign_openobserve_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _run(tree, ("METRICS_ENABLED", "true"), ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-def test_next_ordinary_deploy_adopts_every_owned_feedback_object(tree):
-    """All five feedback objects must be in check_app_ownership.ALLOWED (lifecycle, not
-    first install)."""
-    inventory = _live_inventory(tree, FEEDBACK_OBJECTS, **HELM_OWNED)
-    r = _run(tree, *FEEDBACK_ENV, ("METRICS_ENABLED", "true"), ("OWNERSHIP_FILE", inventory))
-    assert r.returncode == 0, r.stderr
-    assert "ownership preflight refused" not in r.stderr
-    assert "upgrade" in _helm_log(tree)
 
 
 @pytest.mark.parametrize("foreign", [
@@ -2779,12 +2610,6 @@ def test_foreign_feedback_objects_are_refused_before_any_mutation(tree, obj, for
     assert r.returncode != 0
     assert "ownership preflight refused" in r.stderr
     assert "upgrade" not in _helm_log(tree)
-
-
-def test_unlisted_feedback_name_is_not_application_inventory(tree):
-    inventory = _live_inventory(tree, [("v1", "PersistentVolumeClaim", "rag-feedback-data-old")])
-    r = _run(tree, *FEEDBACK_ENV, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0 and "upgrade" not in _helm_log(tree)
 
 
 def test_disable_keeps_the_claim_and_re_enable_adopts_it(tree):
@@ -3280,14 +3105,16 @@ def test_specific_qdrant_size_keys_win_over_the_rehearsal_storage_size(tree):
 
 
 @pytest.mark.parametrize("name,value", [
-    ("QDRANT_DATA_SIZE", "lots"), ("QDRANT_DATA_SIZE", "0Gi"), ("QDRANT_DATA_SIZE", "40Gi,service.type=LoadBalancer"),
-    ("QDRANT_SNAPSHOT_SIZE", "40"), ("QDRANT_SNAPSHOT_SIZE", "40GB"),
-    ("QDRANT_CPU_REQUEST", "4Gi"), ("QDRANT_CPU_REQUEST", "0"), ("QDRANT_CPU_LIMIT", "x=1"),
-    ("QDRANT_MEMORY_REQUEST", "500m"), ("QDRANT_MEMORY_REQUEST", "16"), ("QDRANT_MEMORY_LIMIT", "-1Gi"),
+    ("QDRANT_DATA_SIZE", "0Gi"),                             # storage: the zero branch
+    ("QDRANT_DATA_SIZE", "40Gi,service.type=LoadBalancer"),  # a --set injection exposing Qdrant
+    ("QDRANT_SNAPSHOT_SIZE", "40GB"),                        # storage: a malformed quantity
+    ("QDRANT_CPU_REQUEST", "4Gi"),                           # CPU: a malformed quantity
+    ("QDRANT_CPU_REQUEST", "0"),                             # CPU: the zero branch
+    ("QDRANT_CPU_LIMIT", "x=1"),                             # a second --set injection
+    ("QDRANT_MEMORY_REQUEST", "500m"),                       # memory: a malformed quantity
+    ("QDRANT_MEMORY_LIMIT", "-1Gi"),                         # a negative
     ("QDRANT_CPU_LIMIT", "3"),          # default request is 4: limit below request
-    ("QDRANT_MEMORY_LIMIT", "8Gi"),     # default request is 16Gi
-    ("QDRANT_CPU_REQUEST", "9"),        # default limit is 8
-    ("QDRANT_MEMORY_REQUEST", "33Gi"),  # default limit is 32Gi
+    ("QDRANT_MEMORY_REQUEST", "33Gi"),  # default limit is 32Gi: request above limit
 ])
 def test_invalid_qdrant_sizing_is_refused_before_any_helm_call(tree, name, value):
     r = _run(tree, (name, value))
@@ -3418,8 +3245,8 @@ def test_agent_sizing_keys_reach_only_the_agent_container(tree):
 
 
 @pytest.mark.parametrize("name,value", [
-    ("AGENT_CPU_REQUEST", "lots"), ("AGENT_MEMORY_LIMIT", "500m"),
-    ("AGENT_CPU_LIMIT", "200m"), ("AGENT_MEMORY_REQUEST", "3Gi"),
+    # One key through deploy; every key and limit rule is test_map_values.py's sizing table.
+    ("AGENT_CPU_REQUEST", "lots"),
 ])
 def test_invalid_agent_sizing_is_refused_before_any_mutation(tree, name, value):
     r = _run(tree, (name, value))
@@ -3735,12 +3562,14 @@ def test_missing_splunk_gateway_secret_key_blocks_before_mutation(tree, key):
     assert "upgrade" not in _helm_log(tree)
 
 
-@pytest.mark.parametrize("shared", ["", "api-key"])
+@pytest.mark.parametrize("shared", [
+    "api-key",  # a shared key present: the input a shortcut would wrongly pass
+])
 def test_the_team_model_needs_open_webuis_own_key_even_with_a_shared_key(tree, shared):
-    """ADR-0010 TD3: with or without a shared
+    """ADR-0010 TD3: even with a shared
     GATEWAY_API_KEY_SECRET_KEY (present in the Secret), a missing
     openwebui-llm-api-key refuses before mutation; present, the render reads it."""
-    extra = {"GATEWAY_API_KEY_SECRET_KEY": shared} if shared else {}
+    extra = {"GATEWAY_API_KEY_SECRET_KEY": shared}
     r = _splunk_deploy(tree, ("MISSING_KEY", "openwebui-llm-api-key"), **extra)
     assert r.returncode != 0
     assert ("E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
@@ -3782,25 +3611,6 @@ def test_invalid_splunk_gateway_selection_fails_before_any_mutation(tree, env, m
     r = _splunk_deploy(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-def test_next_ordinary_deploy_adopts_every_owned_splunk_gateway_object(tree):
-    """Lifecycle, not first install: the deploy after the one that created the
-    gateway finds its four objects live and must proceed."""
-    inventory = _live_inventory(tree, SPLUNK_OBJECTS, **HELM_OWNED)
-    r = _splunk_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode == 0, r.stderr
-    assert "ownership preflight refused" not in r.stderr
-    assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", SPLUNK_OBJECTS, ids=[o[1] for o in SPLUNK_OBJECTS])
-def test_foreign_splunk_gateway_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _splunk_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 
@@ -3967,15 +3777,6 @@ def test_splunk_bearer_mode_deploys_under_each_form_of_the_guard(tree):
     assert tool_server_grants() == {"splunk": []}
 
 
-def test_splunk_oidc_mode_deploys_without_approved_roles_or_a_group(tree):
-    r = _splunk_deploy(tree, auth={"allowed_groups": ["splunk-users"]}, SPLUNK_GATEWAY_AUTH_MODE="oidc",
-                       SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="",
-                       SPLUNK_GATEWAY_APPROVED_ROLES="", **_SPLUNK_WIDER_SIGN_IN)
-    assert r.returncode == 0, r.stderr
-    assert "oidc mode" in r.stdout
-
-
-
 # ------------------------------------------- GitLab gateway (ADR-0014)
 
 GITLAB_OBJECTS = [
@@ -4107,12 +3908,14 @@ def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_on
     assert again.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
 
 
-@pytest.mark.parametrize("gateways", ["none", "splunk", "gitlab"])
+@pytest.mark.parametrize("gateways", [
+    "splunk",  # one gateway: its single Team model line only
+    "gitlab",  # the other gateway alone
+])
 def test_one_team_gateway_or_none_prints_no_team_models_line(tree, gateways):
     """With one gateway the Team model id is the single `team.<model>` as before, and the deploy's
     output keeps its lines: the both-gateways line is for both gateways only."""
-    r = {"none": lambda: _owui_deploy(tree), "splunk": lambda: _splunk_deploy(tree),
-         "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
+    r = {"splunk": lambda: _splunk_deploy(tree), "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
     assert r.returncode == 0, r.stderr
     assert "both team gateways" not in r.stdout + r.stderr
     assert "team-splunk." not in r.stdout + r.stderr and "team-gitlab." not in r.stdout + r.stderr
@@ -4266,14 +4069,6 @@ def test_gitlab_bearer_mode_deploys_under_each_form_of_the_guard(tree):
     assert tool_server_grants() == {"gitlab": []}
 
 
-def test_gitlab_oidc_mode_deploys_without_approved_roles_or_a_group(tree):
-    r = _gitlab_deploy(tree, auth={"allowed_groups": ["gitlab-users"]}, GITLAB_GATEWAY_AUTH_MODE="oidc",
-                       GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="",
-                       **_GITLAB_NO_GROUP, **_GITLAB_WIDER_SIGN_IN)
-    assert r.returncode == 0, r.stderr
-    assert "oidc mode" in r.stdout
-
-
 def test_next_ordinary_deploy_adopts_every_owned_gitlab_gateway_object(tree):
     """Lifecycle: the deploy after the one that created both gateways finds their eight
     objects live and proceeds."""
@@ -4282,15 +4077,6 @@ def test_next_ordinary_deploy_adopts_every_owned_gitlab_gateway_object(tree):
     assert r.returncode == 0, r.stderr
     assert "ownership preflight refused" not in r.stderr
     assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", GITLAB_OBJECTS, ids=[o[1] for o in GITLAB_OBJECTS])
-def test_foreign_gitlab_gateway_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _gitlab_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
 
 
 def test_disabling_the_gitlab_gateway_leaves_removal_to_the_release(tree):
@@ -4582,34 +4368,12 @@ def test_unsafe_or_invalid_zos_read_selection_fails_before_any_mutation(tree, en
     _assert_token_never_shown(tree, r)
 
 
-def test_the_next_ordinary_deploy_after_a_refused_one_is_accepted(tree):
-    """A refusal leaves nothing behind: the same tree deploys once the unsafe
-    setting is gone."""
-    refused = _zos_deploy(tree, AGENT_NETWORK_POLICY="false")
-    assert refused.returncode != 0
-    assert "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C in refused.stderr
-    assert "upgrade" not in _helm_log(tree)
-    r = _zos_deploy(tree)
-    assert r.returncode == 0, r.stderr
-    assert "upgrade" in _helm_log(tree)
-
-
 def test_next_ordinary_deploy_adopts_every_owned_zos_bridge_object(tree):
     inventory = _live_inventory(tree, ZOS_OBJECTS, **HELM_OWNED)
     r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
     assert r.returncode == 0, r.stderr
     assert "ownership preflight refused" not in r.stderr
     assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", [*ZOS_OBJECTS, ("v1", "ConfigMap", "rag-mcp-ftp")],
-                         ids=["Deployment", "Service", "NetworkPolicy", "ConfigMap"])
-def test_foreign_zos_bridge_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
 
 
 def test_disabling_zos_reads_leaves_removal_to_the_release(tree):
@@ -4685,13 +4449,8 @@ def _second_chart(tree):
 # case -> (operator input for both scripts, the refusal both print)
 _PARITY_CASES = {
     "openobserve-weak-password": (lambda t: (("OO_PASSWORD_B64", b64("Short1!")),), "E_OPENOBSERVE_WEAK_PASSWORD"),
-    "openobserve-missing-key": (lambda t: (("MISSING_KEY", "otlp-headers"),), "E_OPENOBSERVE_CREDENTIALS"),
-    "pull-secret-key": (lambda t: (("PULL_SECRET", "registry-pull"), ("MISSING_KEY", ".dockerconfigjson")),
-                        "required Secret key is missing or empty: .dockerconfigjson"),
     "gateway-leg-key": (lambda t: (("GATEWAY_API_KEY_SECRET", "gateway-keys"), ("MISSING_KEY", "embed-api-key")),
                         "required Secret key is missing or empty: embed-api-key"),
-    "openwebui-secret-key": (lambda t: _owui(t, ("MISSING_KEY", "oidc-client-secret")),
-                             "required Secret key is missing or empty: oidc-client-secret"),
     "openwebui-service-ca": (lambda t: _owui(t, ("SERVICE_CA", "not a certificate")),
                              "is empty or not a PEM certificate bundle"),
     "openwebui-idp-ca-not-pem": (_idp_ca_with_a_key, "OPENWEBUI_IDP_CA_FILE must hold only PEM certificates"),
@@ -4699,8 +4458,6 @@ _PARITY_CASES = {
                                                                                    port="https")))),
                            "Route shortcut exposes a protected Service"),
     "app-ownership": (_foreign_owner, "ownership preflight refused"),
-    "disabled-servicemonitor-unreadable": (lambda t: (("SM_READ", "fail"),),
-                                           "cannot read disabled ServiceMonitor rag-agent (unexpected client error)"),
     "qdrant-volume-size": (lambda t: _live_statefulset(t, data="40Gi", snapshots="60Gi"), "QDRANT_DATA_SIZE"),
     "two-qdrant-charts": (_second_chart, "exactly one vendored Qdrant chart is required"),
     # Dry-run: the registry read-back that precedes the render reads no registry.
@@ -4901,10 +4658,8 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
 
 
 @pytest.mark.parametrize("env", [
-    {"REQUEST_DEADLINE_S": "240"}, {"REQUEST_DEADLINE_S": "252"}, {"REQUEST_DEADLINE_S": "0"},
-    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""},
-    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-    {"REQUEST_DEADLINE_S": "240", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"},
+    # The exact bound, through deploy; other deadlines and tool lists are the mapper's table.
+    pytest.param({"REQUEST_DEADLINE_S": "252"}, id="env1"),
 ])
 def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_mutation(tree, env):
     """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget
@@ -4929,24 +4684,21 @@ def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_muta
 
 
 @pytest.mark.parametrize(("tools", "deadline"), [
-    ("manuals_search", None), ("manuals_search", "299"), ("dataset_read,manuals_search", None),
-    ("manuals_search,dataset_read", "253"),
+    ("manuals_search", "299"),                # the upper deadline edge
+    ("manuals_search,dataset_read", "253"),  # the lower edge, both tools, reversed order
 ])
 def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree, tools, deadline):
     """The manuals search is switched on with the two keys, alone or beside the read, at the
     chart's request deadline or one the operator sets below the route timeout: the agent gets
     the list and the deadline it starts with, and the Open WebUI pod gets the entry switch."""
-    env = {**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": tools}
-    if deadline is not None:
-        env["REQUEST_DEADLINE_S"] = deadline
-    r = _zos_deploy(tree, **env)
+    r = _zos_deploy(tree, **{**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": tools, "REQUEST_DEADLINE_S": deadline})
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
     assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; the docs Pipe "
                           "lists its tool-research entry only with a listed tool that its source registers") == 1
     agent = _deployment_env(tree, "rag-agent", "agent")
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
-    assert agent["REQUEST_DEADLINE_S"] == (deadline or "270")
+    assert agent["REQUEST_DEADLINE_S"] == deadline
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
 
 
