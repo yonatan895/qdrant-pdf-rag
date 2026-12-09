@@ -1692,9 +1692,11 @@ collection created with the selected policy, and refuses unless the copy
 holds exactly the source's point ids; the cutover gates then verify the
 staging pair's distribution and placement. A physical collection squatting
 on the alias name (the pre-publication layout) is unsupported and refused,
-never migrated; deploy and validate refuse it before any change, and the
-upgrade from it is the maintenance-window procedure in
-[install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection). Supported recovery from lost distributed storage is
+never migrated; deploy and validate refuse it before any change. Its
+migration stages are retired ([ADR-0021](adr/0021-retire-flat-collection-migration.md)):
+the refusal names 5bdf0ece as the last release with them, and a direct upgrade
+is supported from release 2cd8f67d or later
+([install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection)). Supported recovery from lost distributed storage is
 still a fresh complete generation rebuilt from the protected originals
 (accepted downtime). Node-addressed restore, replacement-peer
 join and replica repair stay unqualified until site evidence exists. The

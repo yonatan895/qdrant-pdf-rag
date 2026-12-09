@@ -2104,7 +2104,9 @@ def test_validate_live_reports_the_stored_layout(tree, layout):
     if layout == "legacy":
         assert r.returncode != 0
         assert "E_LEGACY_COLLECTION" in r.stderr
-        assert "retire_legacy.sh --stage copy --confirm mainframe_manuals" in r.stderr
+        assert ("Nothing was changed. This release cannot migrate it: the last release with the "
+                "flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is "
+                "5bdf0ece") in r.stderr
         assert "SUCCESS" not in r.stdout
     else:
         assert r.returncode == 0, r.stderr

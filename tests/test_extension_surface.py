@@ -34,6 +34,10 @@ def test_snapshot_equals_the_surface_derived_from_the_code():
     assert surface.compare(ROOT) == []
 
 
+# The refusing stubs the real tree carries: retirements with a release note (ADR-0021).
+RETIRED_STUBS = {("script_flags", f"retire_legacy.sh {flag}") for flag in ("--stage", "--space-verified", "--no-keep-ok")}
+
+
 def test_derivation_covers_what_the_gap_reads():
     """Independent anchors: names ADR-0009 and the operator docs use directly."""
     current = surface.derive(ROOT)
@@ -45,7 +49,7 @@ def test_derivation_covers_what_the_gap_reads():
                          "mainframe-rag:feedback.secretName", "mainframe-rag:ingest.retireDocs",
                          "qdrant:persistence.size", "qdrant:resources.limits.memory",
                          "qdrant:imagePullSecrets[0].name", "qdrant:imagePullSecrets"},
-        "script_flags": {"pipeline.sh --dry-run", "pipeline.sh -h", "retire_legacy.sh --stage",
+        "script_flags": {"pipeline.sh --dry-run", "pipeline.sh -h", "retire_legacy.sh --rollback",
                          "import-script SHA", "import-script SNEAKERNET_TRUSTED_PUB"},
         "gap_paths": {"gap/patches.md", "gap/config/", ".gitlab/CODEOWNERS"},
         # What the §4 import script reads from the bundle.
@@ -54,7 +58,7 @@ def test_derivation_covers_what_the_gap_reads():
     }
     for category, items in expected.items():
         assert items <= set(current[category]), category
-    assert current.stubs == {}
+    assert set(current.stubs) == RETIRED_STUBS
 
 
 def test_names_match_as_whole_tokens():
@@ -296,7 +300,7 @@ def test_a_conditional_refusal_in_a_real_task_is_not_a_stub(tree):
 
     current = surface.derive(tree)
     assert "airgap:pipeline" in current["task_names"]
-    assert current.stubs == {}
+    assert set(current.stubs) == RETIRED_STUBS
     assert surface.compare(tree) == []
 
 

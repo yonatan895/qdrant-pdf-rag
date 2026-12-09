@@ -698,3 +698,19 @@ What an operator may notice:
 - With the key unset, a publish run reads the collection configuration up to three
   more times than before (once on a recheck, twice on a fresh publish, three times on
   a publish that clones): reads only.
+
+## 2026-12-09 ADR-0021 The flat-collection migration stages are retired
+
+`airgap:retire-legacy` (`scripts/airgap/retire_legacy.sh`) keeps only going
+back across an extraction-rules change: `--rollback --confirm mainframe_manuals
+--to <generation>`, unchanged. The stages that migrated release d53595e's plain
+collection, and `--rollback` without `--to`, refuse before any cluster call
+with `E_LEGACY_RETIRED`. The preflight's `E_LEGACY_COLLECTION` and
+`E_ROLLED_BACK` keep their codes and opening sentences; their remedy now names
+5bdf0ece as the last release with the migration. A direct upgrade is supported
+from release 2cd8f67d or later. Nothing to do on an install that serves a
+generation.
+
+- removed `script_flags:retire_legacy.sh --stage`; retired by ADR-0021
+- removed `script_flags:retire_legacy.sh --space-verified`; retired by ADR-0021
+- removed `script_flags:retire_legacy.sh --no-keep-ok`; retired by ADR-0021

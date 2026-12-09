@@ -565,11 +565,8 @@
       "pipeline.sh -h",
       "retire_legacy.sh --confirm",
       "retire_legacy.sh --help",
-      "retire_legacy.sh --no-keep-ok",
       "retire_legacy.sh --qdrant-url",
       "retire_legacy.sh --rollback",
-      "retire_legacy.sh --space-verified",
-      "retire_legacy.sh --stage",
       "retire_legacy.sh --to",
       "retire_legacy.sh -h"
     ],
@@ -669,7 +666,11 @@
       "mainframe-rag:images.oauthProxy.tag",
       "mainframe-rag:route.enabled"
     ],
-    "script_flags": [],
+    "script_flags": [
+      "retire_legacy.sh --no-keep-ok",
+      "retire_legacy.sh --space-verified",
+      "retire_legacy.sh --stage"
+    ],
     "gap_paths": [],
     "bundle_layout": [
       "manifest oauth_proxy",
