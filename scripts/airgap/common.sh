@@ -808,16 +808,6 @@ REEMBED_RUNBOOK="docs/install_and_ops.md#upgrade-across-a-rules-change"
 # activeDeadlineSeconds): a launcher that gives up sooner leaves a Job that can
 # switch the alias with no deploy behind it.
 INGEST_JOB_DEADLINE_S=86400
-# This release's extraction-rules version, by the package's own rule
-# (src/mainframe_rag/ingest/rules_version.py, standard library only) over this
-# checkout's rule modules: the version its agent requires of the live generation.
-release_rules_version() {
-    python3 -I -c 'import importlib.util as u, sys
-s = u.spec_from_file_location("rules_version", sys.argv[1])
-m = u.module_from_spec(s)
-s.loader.exec_module(m)
-print(m.extraction_rules_version())' src/mainframe_rag/ingest/rules_version.py
-}
 LAYOUT_BOOT='import sys;k=sys.stdin.readline().rstrip("\n");s=sys.stdin.read();sys.argv[0]="legacy_layout.py";exec(compile(s,"legacy_layout.py","exec"),{"__name__":"__main__","QDRANT_KEY_FROM_STDIN":k})'
 # Vendored Qdrant chart `qdrant.fullname`: the release name when it contains
 # "qdrant", else <release>-qdrant; StatefulSet, Service, pods and Secret use it.
@@ -859,7 +849,7 @@ check_stored_layout() {
         unset _sts _rel
         return 0
     fi
-    _rules=$(release_rules_version 2>/dev/null) || _rules=""
+    _rules=$(release_rules_version 2>/dev/null) || _rules=""  # preflight.sh
     printf '%s\n' "$_rules" | grep -Eqx '[0-9a-f]{16}' ||
         die "E_LAYOUT_UNVERIFIED: cannot read this release's extraction-rules version from src/mainframe_rag/ingest/rules_version.py in this checkout. Nothing was changed."
     _check=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" --rules "$_rules" 2>/dev/null) || _check=""

@@ -3171,12 +3171,13 @@ def test_a_generation_without_a_readable_manifest_refuses(tree, qdrant):
 
 
 def test_the_bastion_rules_version_is_the_packages(tree):
-    """common.sh computes this checkout's rules version with the package's own rule."""
+    """The preflight (preflight.sh, after common.sh) computes this checkout's rules version with
+    the package's own rule."""
     from mainframe_rag.ingest.rules_version import extraction_rules_version
 
     tmp_path, _ = tree
     probe = tmp_path / "scripts" / "airgap" / "rules-probe.sh"
-    probe.write_text('. "$(dirname -- "$0")/common.sh"\nrelease_rules_version\n')
+    probe.write_text('. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\nrelease_rules_version\n')
     r = subprocess.run(["sh", str(probe)], capture_output=True, text=True, cwd=tmp_path, check=False,
                        env={"PATH": system_path(tmp_path / "bin")})
     assert r.returncode == 0, r.stderr

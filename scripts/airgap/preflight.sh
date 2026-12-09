@@ -4,6 +4,20 @@
 # and validate.sh only, so it stays out of the signing closure. Functions write only
 # under the work directory they are given (deploy: dist; validate: a temp directory).
 
+# This release's extraction-rules version, by the package's own rule
+# (src/mainframe_rag/ingest/rules_version.py, standard library only) over this
+# checkout's rule modules: the version its agent requires of the live generation.
+# check_stored_layout (common.sh) calls it; it lives here, with the preflight that
+# runs that check, because it loads the module by path, which the signing closure
+# (tests/helpers_signing_closure.py) refuses in any file it reaches.
+release_rules_version() {
+    python3 -I -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("rules_version", sys.argv[1])
+m = u.module_from_spec(s)
+s.loader.exec_module(m)
+print(m.extraction_rules_version())' src/mainframe_rag/ingest/rules_version.py
+}
+
 require_qdrant_values_file() {
     [ -f charts/qdrant-openshift.values.yaml ] && [ -r charts/qdrant-openshift.values.yaml ] ||
         die "required Qdrant values file is missing or unreadable: charts/qdrant-openshift.values.yaml"
