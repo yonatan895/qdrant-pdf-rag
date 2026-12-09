@@ -1330,6 +1330,27 @@ def test_a_named_data_set_puts_the_chunk_that_holds_it_first(question, enabled, 
     assert hits[0].chunk_id == first
 
 
+def test_a_name_written_with_a_member_keeps_the_member_chunk():
+    """NAME(MEMBER) is left to the identifier lane: a member's own text does not name its
+    library, so a phrase on the library would drop it for a manual chunk that names both."""
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(":memory:")
+    client.create_collection("c", **_REAL_COLLECTION_KW)
+    client.upsert("c", [
+        models.PointStruct(id=1, vector={"dense": [0.1] * 4, "bm25": models.SparseVector(indices=[3], values=[1.0])},
+                           payload={"doc_id": "SITE-PARMLIB-IEASYS00", "chunk_type": "narrative",
+                                    "text": "CLOCK=00,CMD=(00,01)", "members": ["IEASYS00"]}),
+        models.PointStruct(id=2, vector={"dense": [0.1] * 4, "bm25": models.SparseVector(indices=[3], values=[1.0])},
+                           payload={"doc_id": "SA23-1380-60", "chunk_type": "narrative",
+                                    "text": "The IEASYS00 member of SYS1.PARMLIB holds system parameters.",
+                                    "members": ["IEASYS00"]}),
+    ])
+    hits, _, _ = search(client, FakeEmbedder(), "c", "SYS1.PARMLIB(IEASYS00)", limit=5,
+                        settings=_settings(retrieve_name_phrase_enabled=True))
+    assert sorted(h.chunk_id for h in hits) == ["1", "2"]
+
+
 def test_a_name_no_chunk_holds_falls_back_to_the_ordinary_search():
     client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
     question = "which job reads PROD.PAY.NOSUCH"

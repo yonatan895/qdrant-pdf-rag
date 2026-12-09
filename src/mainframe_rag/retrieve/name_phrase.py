@@ -32,12 +32,14 @@ _ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRST
 def dataset_names(question: str) -> list[str]:
     """The data set names a question holds, upper-cased, in question order, without
     repeats, at most MAX_PHRASE_NAMES. Only ASCII letters are folded, so no other character
-    becomes a name letter. As on the docs path (live_state._docs_target), a name needs three
-    qualifiers, or two and a member; the member is not part of the phrase."""
+    becomes a name letter. A name needs three qualifiers (as on the docs path, a bare A.B is
+    too weak). A name written with a member, NAME(MEMBER), is left to the identifier lane:
+    the member's own text rarely holds its library's name, so a phrase on the name would
+    drop the member's chunks."""
     names: list[str] = []
     for match in _NAME_SCAN_RE.finditer(question.translate(_ASCII_UPPER)):
         dsn, member = match.group(2), match.group(3)
-        if len(dsn) > MVS_DSN_MAX or (member is None and dsn.count(".") < 2):
+        if len(dsn) > MVS_DSN_MAX or member is not None or dsn.count(".") < 2:
             continue
         if dsn not in names:
             names.append(dsn)

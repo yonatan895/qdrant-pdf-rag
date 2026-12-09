@@ -586,25 +586,34 @@ holds the name. With `RETRIEVE_NAME_PHRASE_ENABLED=true` (`retrieve_name_phrase_
 `name_phrase_filter` (`retrieve/name_phrase.py`) takes the data set names of the
 operator's question, in the ADR-0012 grammar the docs-path read uses
 (`mainframe_rag/zos_names.py`): ASCII letters folded to upper case (only ASCII, so no other
-character becomes a name letter), three or more qualifiers, or two with a member (the
-member is not part of the phrase), at most 44 characters, standing alone (a full stop,
-comma or quote ends it; `&HLQ..X` is not a name), at most four per question. A
-two-qualifier name without a member (`SYS1.PARMLIB`) is not taken, as on the docs path.
+character becomes a name letter), three or more qualifiers, at most 44 characters,
+standing alone (a full stop, comma or quote ends it; `&HLQ..X` is not a name), at most
+four per question. A two-qualifier name (`SYS1.PARMLIB`) is not taken, as on the docs
+path. A name written with a member (`SYS1.PARMLIB(IEASYS00)`) is not taken either: the
+member already filters through the identifier lane (§2), and a member's own text rarely
+holds its library's name, so a phrase on the library would drop the member's chunks for a
+manual chunk that names both.
 
 Each leg's prefetch then runs first under the query's own filter AND "the stored `text`
 holds one of the names as a phrase" (`models.MatchPhrase`). When both legs come back
 empty, the ordinary prefetch runs unchanged (its own identifier retry included), so a name
 no chunk holds never empties the result: it costs one extra batch. When the phrase batch
 returns anything, that is the result: chunks that do not hold the name are not mixed in.
-No model is called and the query text is unchanged.
+No model is called and the query text is unchanged. The empty-result step is the same
+kind of rule as the identifier filter's relaxed retry (§2): a filter that matched nothing
+is dropped. It is not corrective retrieval (ROADMAP PR-12), which would judge a non-empty
+result by a confidence signal and search again; here a non-empty phrase result is always
+kept.
 
 The server needs the full-text index that `INGEST_TEXT_PHRASE_INDEX_ENABLED` builds
-([ingest.md](ingest.md) §8): word tokenizer, lower case, phrase matching. There the phrase
-matches the name's word tokens in a row, case-insensitively, so `PROD.PAY.MASTER` also
-matches `PROD.PAY.MASTER.OLD` and `prod pay master`. Without the index the server scans
-every candidate's payload for the exact substring (case-sensitive, slow on a large
-collection); set the agent key only after an ingest run with the index key has published.
-Local mode builds no index and always uses the substring form.
+([ingest.md](ingest.md) §8): word tokenizer, lower case, phrase matching. Read from the
+pinned client (qdrant-client 1.19.0: `TextIndexParams.phrase_matching`, `MatchPhrase`, and
+its local-mode notes), not run against a pinned server: with the index, the phrase is the
+name's word tokens in a row, case-insensitively, so `PROD.PAY.MASTER` also matches
+`PROD.PAY.MASTER.OLD` and `prod pay master`; without one, the server checks each
+candidate's payload for the exact substring (case-sensitive, and expected to be slow on a
+large collection). Set the agent key only after an ingest run with the index key has
+published. Local mode builds no index and always uses the substring form.
 
 Measured on generated documents on a dev host (sparse leg only, Qdrant local mode, i.e.
 the substring form; 395 generated jobs and 5 PARMLIB members, 406 chunks on either path;

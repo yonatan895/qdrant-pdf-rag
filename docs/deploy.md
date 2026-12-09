@@ -4283,7 +4283,8 @@ fixes, each a measured agent key with no model call ([retrieval](retrieval.md#he
 without the index gets a carried generation: no re-embed, no model calls when carry
 applies, a second generation's storage until the superseded one is disposed of), then set
 `RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. Turning a key off is the rollback; the index
-stays and costs nothing at query time.
+stays and search does not read it while the agent key is off (its memory and build time
+on a production-size collection are not measured).
 
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by

@@ -166,11 +166,11 @@ from mainframe_rag.ingest.qdrant_io import (
     delete_by_revision,
     dense_quantization_form,
     ensure_collection,
-    has_text_phrase_index,
     resolve_live_collection,
     set_bulk_indexing,
     stored_rules_version,
     swap_alias_to,
+    text_phrase_index_state,
     upsert_chunks,
 )
 from mainframe_rag.ingest.representation import (
@@ -2718,12 +2718,13 @@ def _resolve_publication(
         }))
     # The phrase index key adds a full-text index to the generations a run creates; a live
     # generation without it gets a carried one (one direction: an unset key builds nothing).
+    # Only a schema read as `absent` builds; `unknown` stays steady, like an unknown live form.
     text_index_missing = False
     if settings.ingest_text_phrase_index_enabled and live is not None:
-        text_index_missing = not has_text_phrase_index(client, live)
+        index_state = text_phrase_index_state(client, live)
+        text_index_missing = index_state == "absent"
         log.info(json.dumps({
-            "action": "text_phrase_index", "alias": alias, "live": live,
-            "present": not text_index_missing,
+            "action": "text_phrase_index", "alias": alias, "live": live, "index": index_state,
         }))
     forced_record = read_forced_record(progress, alias)
     staging, resumed = resolve_publish_staging(

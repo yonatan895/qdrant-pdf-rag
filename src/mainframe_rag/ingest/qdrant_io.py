@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from qdrant_client import models
@@ -194,19 +194,32 @@ def ensure_payload_indexes(client: QdrantPoints, collection: str, *, text_phrase
         )
 
 
-def has_text_phrase_index(client: QdrantReader, collection: str) -> bool:
-    """Whether the collection's server config holds a phrase-enabled full-text index on the
-    stored text. False for any other or unreadable schema (local mode builds no index)."""
+TextPhraseIndexState = Literal["present", "absent", "unknown"]
+
+
+def text_phrase_index_state(client: QdrantReader, collection: str) -> TextPhraseIndexState:
+    """The phrase index as the collection's server config reports it: `present` (a
+    phrase-enabled full-text index on the stored text), `absent` (a readable schema that
+    holds this release's keyword indexes and nothing on the text), else `unknown` (an
+    unreadable config, a schema without the keyword indexes, as local mode reports, or a
+    text index of other parameters). Only `absent` ever starts a build."""
     try:
-        index = (client.get_collection(collection).payload_schema or {}).get(TEXT_PHRASE_FIELD)
-    except Exception:  # noqa: BLE001 - unreadable reads as absent
-        return False
+        schema = client.get_collection(collection).payload_schema
+    except Exception:  # noqa: BLE001 - an unreadable config never triggers a build
+        return "unknown"
+    if not isinstance(schema, dict) or not set(_KEYWORD_INDEXES) <= set(schema):
+        return "unknown"
+    index = schema.get(TEXT_PHRASE_FIELD)
+    if index is None:
+        return "absent"
     params = getattr(index, "params", None)
-    return (
+    if (
         getattr(index, "data_type", None) == models.PayloadSchemaType.TEXT
         and isinstance(params, models.TextIndexParams)
         and bool(params.phrase_matching)
-    )
+    ):
+        return "present"
+    return "unknown"
 
 
 def ensure_collection(client: QdrantPoints, settings: Settings) -> None:

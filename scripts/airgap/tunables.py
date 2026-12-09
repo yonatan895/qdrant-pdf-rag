@@ -248,7 +248,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "forms first, and the question itself is always kept whole.",
             minimum=1, maximum=4096),
     Tunable("RETRIEVE_NAME_PHRASE_ENABLED", "bool", False, _AGENT, "measured",
-            "A question naming a data set (three qualifiers, or two and a member) is searched first with "
+            "A question naming a data set (three or more qualifiers, no member) is searched first with "
             "the name as a phrase on stored text, then as before when no chunk holds it. Set it after an "
             "ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED has published (docs/retrieval.md section 7c)."),
     Tunable("INGEST_TEXT_PHRASE_INDEX_ENABLED", "bool", False, _INGEST, "operational",

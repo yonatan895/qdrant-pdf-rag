@@ -6416,3 +6416,15 @@ def test_the_phrase_index_key_builds_a_carried_generation_once_and_unset_never_d
     assert _run_main(monkeypatch, corpus, progress) == 0
     gen3 = fake.aliases[ALIAS]
     assert gen3 not in (gen1, gen2) and fake.schema[gen3]["text"] == TEXT_PHRASE_INDEX
+
+
+def test_an_unreadable_index_schema_never_starts_a_build(tmp_path, monkeypatch):
+    """A live whose server config reports no payload schema (as local mode, or an unreadable
+    config) keeps the steady path with the phrase index key on; only a readable schema
+    without the index builds."""
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    parsed = _capture_parses(monkeypatch)
+    monkeypatch.setenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen1 and parsed == [] and _gen_collections(fake) == [gen1]

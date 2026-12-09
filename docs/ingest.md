@@ -1006,15 +1006,17 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   tokenizer, lower case, phrase matching, memory `cold`), which the dotted-name phrase match
   reads ([retrieval](retrieval.md#dotted-name-phrase)). It is built from the stored text: no
   re-embed, no point or payload change, outside the manifest and the generation
-  fingerprint. A data generation a run creates gets it (`ensure_collection`); a steady run
-  whose live generation lacks it (`has_text_phrase_index` reads the server's payload
-  schema) builds a carried generation, like a dense-quantization change ("What a publish
-  run builds", step 4), and logs `action: text_phrase_index` with `present`; live itself is
-  never indexed in place. One direction: unsetting the key builds nothing and drops no
+  fingerprint. A data generation a run creates gets it (`ensure_collection`). A steady run
+  reads live's payload schema (`text_phrase_index_state`): `absent` (readable, holds the
+  keyword indexes, nothing on `text`) builds a carried generation, like a
+  dense-quantization change ("What a publish run builds", step 4); `present`, and
+  `unknown` (unreadable, no keyword indexes, or a text index of other parameters), stay
+  steady, as an unknown dense form does. The run logs `action: text_phrase_index` with
+  `index`; live itself is never indexed in place. One direction: unsetting the key builds nothing and drops no
   index, and `clone_collection` recreates a full-text index with its own parameters (any
   other index from its type, as before). Creating it is a writer action of the ingest Job;
-  serving credentials only read it. Local mode builds no payload index, so there every run
-  with the key reads the index as missing. Its memory and build time on a production-size
+  serving credentials only read it. Local mode builds no payload index and reads as
+  `unknown`. Not run against a pinned server; its memory and build time on a production-size
   collection are not measured.
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
