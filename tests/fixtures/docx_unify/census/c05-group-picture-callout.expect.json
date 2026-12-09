@@ -1,0 +1,24 @@
+{
+ "case": "c05-group-picture-callout",
+ "construct": "Anchored DrawingML group holding one pic:pic and one callout text box (wedgeRectCallout), inside mc:AlternateContent whose VML fallback repeats the picture (v:imagedata) and the callout text.",
+ "spec": [
+  "ECMA-376-1:2016 20.4.2.39 wgp (WordprocessingML Shape Group): \"This element specifies a shape group in WordprocessingML.\"",
+  "ECMA-376-1:2016 19.3.1.37 pic (Picture): \"This element specifies the existence of a picture object within the document.\"",
+  "ECMA-376-3:2015 9.3 Step 2: \"A Choice element shall be marked as selected if ... No preceding sibling Choice element is marked as selected\"; the Fallback (with v:imagedata) is then not selected, so the picture counts once."
+ ],
+ "carried_in_order": [
+  "Picture group census opens before the panel photo.",
+  "The panel photo carries one callout.",
+  "Callout: breaker four trips first",
+  "Picture group census closes after the panel photo."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 1,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 5
+ }
+}

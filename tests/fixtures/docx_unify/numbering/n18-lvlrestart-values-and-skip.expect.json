@@ -1,0 +1,439 @@
+{
+ "case": "n18-lvlrestart-values-and-skip",
+ "construct": "Five abstractNums, one w:num each. The first four are walked 0,1,2,3,3,2,3,1,3,0,3 with level 3 lvlRestart 0 (never), 1 (only level 0 restarts it), 2 (levels 0-1 restart it), 4 (= ilvl+1, out of range: flagged); the fourth list then also uses level 8 with lvlRestart 8 (above the 0-7 Word allows: flagged). The fifth list skips from level 0 straight to level 3 (level text \"%2.%4\" names the unstarted level 1: flagged), then uses levels 1 and 2, which restart level 3, then level 0 again, which un-starts level 1.",
+ "spec": [
+  "17.9.10 lvlRestart: \"A numbering level restarts when an instance of the specified numbering level, which shall be higher (earlier than this level) or any earlier level is used in the given document's contents. [Example: If this value is 2, then both level two and level one reset this value. end example] If this element is omitted, the numbering level shall restart each time the previous numbering level or any earlier level is used. If the specified level is higher than the current level, then this element shall be ignored. As well, a value of 0 shall specify that this level shall never restart.\"",
+  "MS-OI29500 2.1.282 (17.9.10) a: \"Word only allows values between 0 and 7 for lvlRestart.\" c: \"Word restarts a numbering level when an instance of the specified numbering level or any higher level is used.\" d: \"If this element is omitted, Word restarts the numbering level each time the previous numbering level or any higher level is used.\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document, as well as whenever it is restarted via the properties set in the lvlRestart element (17.9.10).\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\""
+ ],
+ "carried_in_order": [
+  "Restart rule checks for level three",
+  "Restart rule step 01 at level 0: check the rack doors",
+  "Restart rule step 02 at level 1: read the inlet sensor",
+  "Restart rule step 03 at level 2: log the fan speed",
+  "Restart rule step 04 at level 3: test the smoke detector",
+  "Restart rule step 05 at level 3: inspect the floor tiles",
+  "Restart rule step 06 at level 2: clean the air filter",
+  "Restart rule step 07 at level 3: verify the cable labels",
+  "Restart rule step 08 at level 1: count the spare drives",
+  "Restart rule step 09 at level 3: trace the patch cord",
+  "Restart rule step 10 at level 0: note the humidity value",
+  "Restart rule step 11 at level 3: reseat the power cord",
+  "Restart rule step 12 at level 0: photograph the busbar",
+  "Restart rule step 13 at level 1: check the rack doors",
+  "Restart rule step 14 at level 2: read the inlet sensor",
+  "Restart rule step 15 at level 3: log the fan speed",
+  "Restart rule step 16 at level 3: test the smoke detector",
+  "Restart rule step 17 at level 2: inspect the floor tiles",
+  "Restart rule step 18 at level 3: clean the air filter",
+  "Restart rule step 19 at level 1: verify the cable labels",
+  "Restart rule step 20 at level 3: count the spare drives",
+  "Restart rule step 21 at level 0: trace the patch cord",
+  "Restart rule step 22 at level 3: note the humidity value",
+  "Restart rule step 23 at level 0: reseat the power cord",
+  "Restart rule step 24 at level 1: photograph the busbar",
+  "Restart rule step 25 at level 2: check the rack doors",
+  "Restart rule step 26 at level 3: read the inlet sensor",
+  "Restart rule step 27 at level 3: log the fan speed",
+  "Restart rule step 28 at level 2: test the smoke detector",
+  "Restart rule step 29 at level 3: inspect the floor tiles",
+  "Restart rule step 30 at level 1: clean the air filter",
+  "Restart rule step 31 at level 3: verify the cable labels",
+  "Restart rule step 32 at level 0: count the spare drives",
+  "Restart rule step 33 at level 3: trace the patch cord",
+  "Restart rule step 34 at level 0: note the humidity value",
+  "Restart rule step 35 at level 1: reseat the power cord",
+  "Restart rule step 36 at level 2: photograph the busbar",
+  "Restart rule step 37 at level 3: check the rack doors",
+  "Restart rule step 38 at level 3: read the inlet sensor",
+  "Restart rule step 39 at level 2: log the fan speed",
+  "Restart rule step 40 at level 3: test the smoke detector",
+  "Restart rule step 41 at level 1: inspect the floor tiles",
+  "Restart rule step 42 at level 3: clean the air filter",
+  "Restart rule step 43 at level 0: verify the cable labels",
+  "Restart rule step 44 at level 3: count the spare drives",
+  "Restart rule step 45 at level 8: trace the patch cord",
+  "Restart rule step 46 at level 8: note the humidity value",
+  "Restart rule step 47 at level 7: reseat the power cord",
+  "Restart rule step 48 at level 8: photograph the busbar",
+  "Restart rule step 49 at level 0: check the rack doors",
+  "Restart rule step 50 at level 8: read the inlet sensor",
+  "Restart rule step 51 at level 0: log the fan speed",
+  "Restart rule step 52 at level 3: test the smoke detector",
+  "Restart rule step 53 at level 3: inspect the floor tiles",
+  "Restart rule step 54 at level 1: clean the air filter",
+  "Restart rule step 55 at level 3: verify the cable labels",
+  "Restart rule step 56 at level 2: count the spare drives",
+  "Restart rule step 57 at level 3: trace the patch cord",
+  "Restart rule step 58 at level 0: note the humidity value",
+  "Restart rule step 59 at level 3: reseat the power cord"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Restart rule step 01 at level 0: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 02 at level 1: read the inlet sensor",
+   "format": "decimal",
+   "word_label": "1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 03 at level 2: log the fan speed",
+   "format": "decimal",
+   "word_label": "1.1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 04 at level 3: test the smoke detector",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 05 at level 3: inspect the floor tiles",
+   "format": "lowerLetter",
+   "word_label": "(b)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 06 at level 2: clean the air filter",
+   "format": "decimal",
+   "word_label": "1.1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 07 at level 3: verify the cable labels",
+   "format": "lowerLetter",
+   "word_label": "(c)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 08 at level 1: count the spare drives",
+   "format": "decimal",
+   "word_label": "1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 09 at level 3: trace the patch cord",
+   "format": "lowerLetter",
+   "word_label": "(d)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 10 at level 0: note the humidity value",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 11 at level 3: reseat the power cord",
+   "format": "lowerLetter",
+   "word_label": "(e)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 12 at level 0: photograph the busbar",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 13 at level 1: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 14 at level 2: read the inlet sensor",
+   "format": "decimal",
+   "word_label": "1.1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 15 at level 3: log the fan speed",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 16 at level 3: test the smoke detector",
+   "format": "lowerLetter",
+   "word_label": "(b)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 17 at level 2: inspect the floor tiles",
+   "format": "decimal",
+   "word_label": "1.1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 18 at level 3: clean the air filter",
+   "format": "lowerLetter",
+   "word_label": "(c)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 19 at level 1: verify the cable labels",
+   "format": "decimal",
+   "word_label": "1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 20 at level 3: count the spare drives",
+   "format": "lowerLetter",
+   "word_label": "(d)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 21 at level 0: trace the patch cord",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 22 at level 3: note the humidity value",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 23 at level 0: reseat the power cord",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 24 at level 1: photograph the busbar",
+   "format": "decimal",
+   "word_label": "1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 25 at level 2: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 26 at level 3: read the inlet sensor",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 27 at level 3: log the fan speed",
+   "format": "lowerLetter",
+   "word_label": "(b)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 28 at level 2: test the smoke detector",
+   "format": "decimal",
+   "word_label": "1.1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 29 at level 3: inspect the floor tiles",
+   "format": "lowerLetter",
+   "word_label": "(c)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 30 at level 1: clean the air filter",
+   "format": "decimal",
+   "word_label": "1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 31 at level 3: verify the cable labels",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 32 at level 0: count the spare drives",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 33 at level 3: trace the patch cord",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 34 at level 0: note the humidity value",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 35 at level 1: reseat the power cord",
+   "format": "decimal",
+   "word_label": "1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 36 at level 2: photograph the busbar",
+   "format": "decimal",
+   "word_label": "1.1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 37 at level 3: check the rack doors",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 38 at level 3: read the inlet sensor",
+   "format": "lowerLetter",
+   "word_label": "(b)",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 39 at level 2: log the fan speed",
+   "format": "decimal",
+   "word_label": "1.1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 40 at level 3: test the smoke detector",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 41 at level 1: inspect the floor tiles",
+   "format": "decimal",
+   "word_label": "1.2",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 42 at level 3: clean the air filter",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 43 at level 0: verify the cable labels",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 44 at level 3: count the spare drives",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 45 at level 8: trace the patch cord",
+   "format": "upperRoman",
+   "word_label": "I]",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 46 at level 8: note the humidity value",
+   "format": "upperRoman",
+   "word_label": "II]",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 47 at level 7: reseat the power cord",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 48 at level 8: photograph the busbar",
+   "format": "upperRoman",
+   "word_label": "I]",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 49 at level 0: check the rack doors",
+   "format": "decimal",
+   "word_label": "3.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 50 at level 8: read the inlet sensor",
+   "format": "upperRoman",
+   "word_label": "I]",
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 51 at level 0: log the fan speed",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 52 at level 3: test the smoke detector",
+   "format": "decimal",
+   "word_label": null,
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 53 at level 3: inspect the floor tiles",
+   "format": "decimal",
+   "word_label": null,
+   "expect": "flag"
+  },
+  {
+   "text": "Restart rule step 54 at level 1: clean the air filter",
+   "format": "upperLetter",
+   "word_label": "1.A",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 55 at level 3: verify the cable labels",
+   "format": "decimal",
+   "word_label": "A.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 56 at level 2: count the spare drives",
+   "format": "lowerRoman",
+   "word_label": "i)",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 57 at level 3: trace the patch cord",
+   "format": "decimal",
+   "word_label": "A.1",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 58 at level 0: note the humidity value",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Restart rule step 59 at level 3: reseat the power cord",
+   "format": "decimal",
+   "word_label": null,
+   "expect": "flag"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 60
+ },
+ "census_values": {}
+}

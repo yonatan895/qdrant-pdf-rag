@@ -1,0 +1,89 @@
+{
+ "case": "n09-lvlrestart",
+ "construct": "list A: level 1 (lowerLetter \"%2)\") has w:lvlRestart 0 and keeps counting across level-0 items; list B (separate abstractNum): level 1 has no lvlRestart and restarts after each level-0 item",
+ "spec": [
+  "17.9.10 lvlRestart: \"As well, a value of 0 shall specify that this level shall never restart.\"; \"If this element is omitted, the numbering level shall restart each time the previous numbering level or any earlier level is used.\"",
+  "MS-OI29500 2.1.282 (17.9.10) d: \"If this element is omitted, Word restarts the numbering level each time the previous numbering level or any higher level is used.\"; a: \"Word only allows values between 0 and 7 for lvlRestart.\"",
+  "17.18.59 ST_NumberFormat lowerLetter example: \"a, b, c, ...\"",
+  "17.18.59 ST_NumberFormat decimal: \"The set of characters used by this numbering format for values 0-9 is U+0030-U+0039, respectively.\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\""
+ ],
+ "carried_in_order": [
+  "Weekly backup verification round",
+  "Verify the database backup set",
+  "Restore one table to the scratch host",
+  "Compare row counts with the source",
+  "Verify the file server backup set",
+  "Restore one folder to the scratch share",
+  "Second system group",
+  "Verify the mail archive backup",
+  "Open one archived mailbox",
+  "Verify the ticket system backup",
+  "Open one archived ticket"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Verify the database backup set",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Restore one table to the scratch host",
+   "format": "lowerLetter",
+   "word_label": "a)",
+   "expect": "label"
+  },
+  {
+   "text": "Compare row counts with the source",
+   "format": "lowerLetter",
+   "word_label": "b)",
+   "expect": "label"
+  },
+  {
+   "text": "Verify the file server backup set",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Restore one folder to the scratch share",
+   "format": "lowerLetter",
+   "word_label": "c)",
+   "expect": "label"
+  },
+  {
+   "text": "Verify the mail archive backup",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Open one archived mailbox",
+   "format": "lowerLetter",
+   "word_label": "a)",
+   "expect": "label"
+  },
+  {
+   "text": "Verify the ticket system backup",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Open one archived ticket",
+   "format": "lowerLetter",
+   "word_label": "a)",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 11
+ }
+}

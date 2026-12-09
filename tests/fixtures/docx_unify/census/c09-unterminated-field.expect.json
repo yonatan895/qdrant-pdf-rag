@@ -1,0 +1,28 @@
+{
+ "case": "c09-unterminated-field",
+ "construct": "A complex field begin (with an instrText field code) that has no separate and no end before the end of the story, followed by two ordinary paragraphs.",
+ "spec": [
+  "ECMA-376-1:2016 17.16.18 fldChar: \"A complex field is defined via the use of the two required complex field characters: a start character ... and an end character\"",
+  "ECMA-376-1:2016 17.16.18 fldChar: \"If a complex field is not closed before the end of a document story, then no field shall be generated and each individual run shall be processed as if the field characters did not exist (i.e. the contents of all field code run content shall not be displayed, and the field results shall be displayed as literal text).\""
+ ],
+ "carried_in_order": [
+  "Before the open field the log lists three alarms.",
+  "The cooling status code is",
+  "First paragraph after the open field names the north chiller.",
+  "Second paragraph after the open field names the south chiller."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "DOCPROPERTY",
+  "CoolingStatus"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "unterminated_field_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 5
+ }
+}

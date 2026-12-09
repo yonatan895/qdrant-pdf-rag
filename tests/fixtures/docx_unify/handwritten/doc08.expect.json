@@ -1,0 +1,130 @@
+{
+ "doc": "doc08",
+ "language": "mixed",
+ "title": "Control Room Shift Handover / העברת משמרת בחדר הבקרה",
+ "title_source": "body_line",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Outgoing operator tasks",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "אין לעזוב את חדר הבקרה לפני חתימת המפעיל הנכנס",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "a",
+     "text": "Stop accepting new job requests at 06:30",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "b",
+     "text": "Print the open-incident list and mark each item",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "c",
+     "text": "Return the keys of cabinet K-3 to the key safe",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "d",
+     "text": "Sign the handover sheet",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "משימות המפעיל הנכנס",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "קרא את רשימת התקלות הפתוחות",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "הרץ את הפקודה sysmon status ובדוק שכל השירותים במצב UP",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "אם היא מעל 27 מעלות, התקשר למוקד",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "חתום על טופס ההעברה",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "data",
+   "rows": 4,
+   "cols": 3,
+   "header": [
+    "Item",
+    "פריט",
+    "OK?"
+   ],
+   "row_samples": [
+    [
+     "Open incidents",
+     "תקלות פתוחות",
+     "✓"
+    ],
+    [
+     "Tape drives",
+     "כונני קלטות"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "Shift date: 18/01/2026",
+  "Console: Console B",
+  "Both operators complete their part",
+  "tick the box: ☐"
+ ],
+ "must_not_appear": [
+  "Console A"
+ ],
+ "decoys_not_headings": [
+  "זהירות: אין לעזוב את חדר",
+  "פריט"
+ ],
+ "notes": "Bilingual form: an English half and a Hebrew half in one file, so language is \"mixed\". docProps title is empty and there is no header; the title is the first body paragraph (style Title) wrapped in a block-level content control (w:sdt), and it is bilingual: English, \" / \", Hebrew, split over four runs. Inline content controls hold real values that are part of the visible text: a date picker (18/01/2026), a drop-down list whose selected value is \"Console B\" (the unselected item \"Console A\" exists only as a listItem attribute and must not be emitted) and a check box rendered as the character U+2610. The \"Remarks:\" line holds a content control that still shows its placeholder (\"Click or tap here to enter text.\"); it prints on paper, but it is not authored content, so it is in neither must list: a reader may keep or drop it. Step a of the first procedure contains a w:smartTag (time) around \"06:30\"; its text is part of the step. The first procedure uses automatic lowerLetter numbering (a-d). The Hebrew warning paragraph (bold label \"caution:\", then \"do not leave the control room before the incoming operator has signed\") sits after the last English step and before the Hebrew heading; it is addressed to the outgoing operator and is taken as a procedure-level warning of the first procedure, although a reader could attach it to the following Hebrew procedure because of its language. The Hebrew procedure has typed numbers \"1. \" to \"4. \" as separate left-to-right runs at the start of right-to-left paragraphs; step 2 embeds the English command \"sysmon status\" and the token UP, step 3 is conditional (\"if it is above 27 degrees, call the hotline\") after a semicolon in the same paragraph. The last heading 2 (\"Sign-off\") introduces a bilingual check table, not a procedure; the Hebrew column cells are bidi paragraphs and the last column holds a check mark (U+2713) or is empty."
+}

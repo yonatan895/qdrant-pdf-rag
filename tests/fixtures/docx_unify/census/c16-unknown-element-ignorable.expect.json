@@ -1,0 +1,27 @@
+{
+ "case": "c16-unknown-element-ignorable",
+ "construct": "A paragraph holding an element of an invented namespace (declared on the root and listed in mc:Ignorable) whose own character data is text, between two runs.",
+ "spec": [
+  "ECMA-376-3:2015 7.2 Ignorable Attribute: \"For each namespace prefix in the list, there shall be an in-scope namespace to which that prefix is bound ... This in-scope namespace is said to be declared as ignorable by this Ignorable attribute.\"",
+  "ECMA-376-3:2015 9.2 Step 1: \"An element shall be marked as ignored if all of the following conditions are satisfied: 1) The namespace of this element is declared as ignorable by an Ignorable attribute of this element or of an ancestor element; 2) The namespace of this element is not included in the given application configuration\""
+ ],
+ "carried_in_order": [
+  "Unknown element census opens here.",
+  "Seal check text before the marker",
+  "and seal check text after the marker.",
+  "Unknown element census closes here."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Rack seal number checked twice"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "unknown_element_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 5
+ }
+}

@@ -1,0 +1,121 @@
+{
+ "doc": "doc05",
+ "language": "en",
+ "title": "Replacing a Failed Disk in the Archive Shelf",
+ "title_source": "textbox",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Identify the failed disk",
+   "heading_signal": "outline_level",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Open the shelf status page on the service laptop",
+     "image_only": false,
+     "has_image": true,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "",
+     "image_only": true,
+     "has_image": true,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "slot number shown beside the amber lamp",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Swap the carrier",
+   "heading_signal": "outline_level",
+   "preconditions": [
+    "the replacement disk is the same model"
+   ],
+   "warnings": [
+    {
+     "text": "Wear the antistatic strap before touching any carrier",
+     "scope": "procedure",
+     "step_index": null
+    },
+    {
+     "text": "removing the carrier earlier can score the platters",
+     "scope": "step",
+     "step_index": 2
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Press the blue release latch on the failed carrier",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Pull the carrier out as shown",
+     "image_only": false,
+     "has_image": true,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Wait thirty seconds for the platters to stop",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "Slide in the replacement until the latch clicks",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "",
+     "image_only": true,
+     "has_image": true,
+     "in_table": false
+    },
+    {
+     "label": "6",
+     "text": "slot lamp turns green within two minutes",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [],
+ "images": {
+  "total": 5,
+  "with_alt_text": 2,
+  "without_any_text": 3
+ },
+ "must_appear": [
+  "Replacing a Failed Disk in the Archive Shelf",
+  "work instruction SO-WI-022",
+  "Wear the antistatic strap before touching any carrier",
+  "Shelf status page with slot 7 marked amber",
+  "Hand pulling a disk carrier from slot 7",
+  "storage cage in an antistatic bag"
+ ],
+ "must_not_appear": [],
+ "decoys_not_headings": [
+  "Storage operations · work instruction SO-WI-022"
+ ],
+ "notes": "The document title exists only inside a floating text box anchored in the first (otherwise empty) body paragraph; docProps title is empty and there is no header. Both text boxes are mc:AlternateContent with a wps Choice and a v:textbox Fallback that hold identical paragraphs: each text-box sentence must come out exactly once, not twice (this cannot be expressed in must_not_appear because the duplicate is the same string). Text-box runs are split (\"Replacing a Failed Disk \" + \"in the Archive Shelf\"). The CAUTION text box is anchored between the heading \"Swap the carrier\" and the \"Before you start\" line; it is a procedure-level warning. Neither procedure heading uses a heading style or heading-like typography (not bold, body size, only a dark blue colour): \"Identify the failed disk\" carries w:outlineLvl=0 directly on the paragraph, \"Swap the carrier\" gets outlineLvl 0 from its custom paragraph style Section Head, which is based on Normal. Five pictures: step 1 of the first procedure has text, a soft break and an inline DrawingML picture with title and descr; step 2 is a numbered paragraph whose only content is a DrawingML picture with no alt text (image-only step, label 2 comes from numbering); step 2 of the second procedure has text plus a legacy VML picture (w:pict/v:imagedata) with an alt attribute (its o:title \"carrier\" is a file stem, not a description); step 5 is an image-only VML picture with no alt and an empty o:title; the last picture is a floating wp:anchor decoration in an unnumbered paragraph and is NOT a step. images.without_any_text counts pictures that have no alt text and share their paragraph with no text (three here). The Note after step 3 is an unnumbered List Paragraph that follows the step it comments on; numbering continues with 4 after it. The final sentence about returning the failed disk is unnumbered closing text; a reader might attach it to the last procedure as a trailing remark."
+}

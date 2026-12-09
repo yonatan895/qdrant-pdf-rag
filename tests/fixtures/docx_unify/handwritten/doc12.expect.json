@@ -1,0 +1,211 @@
+{
+ "doc": "doc12",
+ "language": "en",
+ "title": null,
+ "title_source": "none",
+ "pending_tracked_changes": true,
+ "has_comments": true,
+ "procedures": [
+  {
+   "name": "Cooling alarm in Hall Β",
+   "heading_signal": "typed_number",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "DO NOT OPEN THE REAR DOORS WHILE THE HORN SOUNDS",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1.1",
+     "text": "Acknowledge the alarm with the key marked “СБРОС”",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "1.2",
+     "text": "note them as T1 and T2 on the log sheet",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "1.3",
+     "text": "is above 27 °C, go to section 2",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "1.3",
+     "text": "Otherwise wait ten minutes and repeat the reading",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "1.4",
+     "text": "on the log sheet and sign it",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Chiller restart → manual mode",
+   "heading_signal": "typed_number",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "μ-controller firmware below 4.2 needs the long press",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "2.1",
+     "text": "Set the selector to “РУЧН” (manual)",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2.2",
+     "text": "Press ПУСК and hold for the time in the table",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2.3",
+     "text": "Wait until the flow lamp is steady green ✔",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2.4",
+     "text": "Record the restart time in the BMS journal",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    }
+   ]
+  },
+  {
+   "name": "Reset the door contact Δ-sensor",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "Do this only with the hall door closed"
+   ],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Open the sensor cover with the 3 mm hex key",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Press the reset pin until the LED blinks twice",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Confirm that the panel shows “ДВЕРЬ ЗАКР” within 5 s",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "warning_box",
+   "rows": 1,
+   "cols": 1,
+   "header": null,
+   "row_samples": [
+    [
+     "μ-controller firmware below 4.2 needs the long press"
+    ]
+   ]
+  },
+  {
+   "kind": "steps",
+   "rows": 4,
+   "cols": 2,
+   "header": null,
+   "row_samples": [
+    [
+     "2.1",
+     "Set the selector to “РУЧН” (manual)"
+    ],
+    [
+     "2.3",
+     "flow lamp is steady green ✔"
+    ],
+    [
+     "2.4",
+     "Record the restart time in the BMS journal"
+    ]
+   ]
+  },
+  {
+   "kind": "data",
+   "rows": 3,
+   "cols": 2,
+   "header": [
+    "Firmware",
+    "Hold"
+   ],
+   "row_samples": [
+    [
+     "≥ 4.2",
+     "2 s"
+    ],
+    [
+     "< 4.2",
+     "8 s"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "⚠ Halon release is armed in Hall Β",
+  "leave by the nearest exit if the strobe flashes",
+  "the panel shows “ПЕРЕГРЕВ” (overheat) in red",
+  "key marked “СБРОС” → the horn stops",
+  "The cover is held by a short lanyard",
+  "Close the cover and tighten the screw",
+  "Hall Β / Hall Γ notes"
+ ],
+ "must_not_appear": [
+  "vendor callback code 5521",
+  "position AUTO-2 on the old panel",
+  "Old panel was removed in March",
+  "LED strip in Hall Γ"
+ ],
+ "decoys_not_headings": [
+  "DO NOT OPEN THE REAR DOORS WHILE THE HORN SOUNDS",
+  "Note – μ-controller firmware below 4.2",
+  "Do this only with the hall door closed",
+  "Firmware"
+ ],
+ "notes": "Nasty document: a notes file that three authors pasted procedures into; it has no title anywhere (docProps title empty, header only says \"Internal – Operations\" and \"Hall Β / Hall Γ notes\"), so title is null. Non-Latin-1 content on purpose: Greek capitals that look Latin (Hall Β is U+0392, Hall Γ, Δ-sensor, ΔT, μ-controller), Cyrillic panel captions (ПЕРЕГРЕВ, СБРОС, РУЧН, ПУСК, ДВЕРЬ ЗАКР), typographic quotes, en dashes, arrows, ≥, °, a no-break space (between \"6\" and \"°C\" in the introduction only), check marks (U+2714 as a character in step 2.3; a Wingdings w:sym check mark in step 1.4 that has no Unicode text at all) and a warning sign. The first body paragraph is an EMPTY Heading 2 that only anchors a floating text box (wps Choice plus v:textbox Fallback with identical text, emit once) holding a hall-wide halon warning; the empty heading is not a procedure and the warning belongs to no single procedure, so it is only in must_appear. Procedures 1 and 2 have no heading style: their names are bold Normal paragraphs that start with typed numbers \"1.\" and \"2.\"; the name is given without the typed number. Their steps carry typed numbers \"1.1\"... and \"2.1\"...; the author typed 1.3 twice (labels 1.1, 1.2, 1.3, 1.3, 1.4). In 1.2 and 1.3 the digits of T1/T2 are separate subscript runs; 1.3 ends with an internal w:hyperlink (\"section 2\") to a bookmark on the second procedure name. The paragraph styled Heading 3 \"DO NOT OPEN THE REAR DOORS WHILE THE HORN SOUNDS\" is a warning that somebody styled as a heading to make it big; it is not a procedure (a reader that trusts heading styles will get this wrong, and that is a defensible reading of the XML but not of the page). The introduction of procedure 1 ends with hidden text (w:vanish) that must not be emitted. Procedure 2: a one-cell shaded box holds a note (bold \"Note –\"), then a headerless two-column steps table with typed numbers; step 2.1 has a tracked deletion replaced by an insertion plus a comment anchored on the deleted words; step 2.2 holds a nested Firmware/Hold table (its \"<\" is an escaped character); step 2.3 has a comment on the whole sentence. Procedure 3 uses a real Heading 2 and an automatic decimal list: the unnumbered paragraph after step 1 is a List Paragraph with numId 0 (numbering switched off), a continuation of step 1 that also reads as a caution; the paragraph mark after \"blinks twice.\" is a tracked deletion (with an inserted space), so after accepting, that paragraph and \"Close the cover and tighten the screw hand-tight.\" are ONE step 2 and the last step is 3. A reader that does not merge them reports four steps; in All Markup view Word also still prints four numbers. \"hand-tight\" contains a w:noBreakHyphen element between two runs. The bold line \"Do this only with the hall door closed.\" is a precondition, not a heading. Language is \"en\"; the Greek and Cyrillic tokens are labels, not prose."
+}

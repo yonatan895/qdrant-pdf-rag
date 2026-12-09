@@ -1,0 +1,170 @@
+{
+ "doc": "doc11",
+ "language": "en",
+ "title": "Weekly Rotation of the Scratch Tape Pool",
+ "title_source": "header",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Prepare the scratch list",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "weekend backup cycle has finished without open alerts",
+    "key for the tape safe in room B14"
+   ],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Run the report tpmgr expired --pool SCR-WEEKLY",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Strike out every cartridge that carries a legal hold flag",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Take the printed list to the tape room",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Swap the cartridges",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "do not load cartridges with a red label",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Open mail slot B on the library front panel",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Remove the expired cartridges listed on the report",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Type each barcode into the console",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "Load the fresh cartridges label side up",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "reports an unreadable label, go to step 3",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Confirm the inventory",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Run tpmgr inventory --library TL-2",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2",
+     "text": "Compare the count with the printed list",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "3",
+     "text": "File the list in the tape register",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "steps",
+   "rows": 4,
+   "cols": 3,
+   "header": [
+    "No.",
+    "Check",
+    "Result to record"
+   ],
+   "row_samples": [
+    [
+     "1",
+     "Run tpmgr inventory --library TL-2",
+     "Count of scratch cartridges"
+    ],
+    [
+     "3",
+     "File the list in the tape register",
+     "Initials and time"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "Review date: 2024-11-03",
+  "Weekly Rotation of the Scratch Tape Pool",
+  "Owner: Storage Operations",
+  "Type each barcode into the console",
+  "Forms are on the storage forms page",
+  "Keep the signed list for 12 months"
+ ],
+ "must_not_appear": [
+  "Procedure Template",
+  "HYPERLINK",
+  "intranet.example.invalid",
+  " PAGE ",
+  "NUMPAGES"
+ ],
+ "decoys_not_headings": [
+  "Prerequisites:",
+  "Result to record",
+  "do not load cartridges with a red label"
+ ],
+ "notes": "Near-duplicate pair: doc10 and doc11 are the same document at two points in time. They differ in exactly two places: the review date in the header (doc10 2026-05-20, doc11 2024-11-03) and step 3 of \"Swap the cartridges\" (doc10 \"Scan each barcode with the handheld reader before loading.\", doc11 \"Type each barcode into the console before loading.\"). This file (doc11) is the STALE copy: its review date is the older one. Everything else, including docProps, is byte-identical, so the review date in the header is the only way to tell which copy is current. docProps title is \"Procedure Template\", left over from the template the file was created from (docProps subject \"Template v3\", attached template OpsProcedure.dotx); the true title is only in the header, with document number, owner and review date. Headings are real Heading 1 / Heading 2 styles that also carry automatic outline numbering through the styles (multilevel list linked to the heading styles): on paper they read \"1 Purpose and scope\", \"2 Rotation procedure\", \"2.1 Prepare the scratch list\", \"2.2 Swap the cartridges\", \"2.3 Confirm the inventory\", \"3 Records\". These numbers are heading numbers, not step numbers, and the procedure names are given without them. The three Heading 2 paragraphs under \"Rotation procedure\" are taken as the procedures (each owns its own steps starting at 1); a reader could instead report one procedure \"Rotation procedure\" with three stages. The two step lists share one abstractNum; the second restarts at 1 through w:lvlOverride/w:startOverride. \"Prerequisites:\" is a bold one-line label followed by two bullets (preconditions). The warning in \"Swap the cartridges\" is typed in lower case and formatted bold with w:caps, so it prints as \"DO NOT LOAD CARTRIDGES WITH A RED LABEL\" and looks like a heading; the expected phrase uses the stored lower-case text, compare it case-insensitively. Step 5 is conditional and points back to step 3. The third procedure is a steps table with typed numbers in the \"No.\" column. \"Records\" ends with a HYPERLINK complex field: the display text \"storage forms page\" is content, the field code and URL are not body text."
+}

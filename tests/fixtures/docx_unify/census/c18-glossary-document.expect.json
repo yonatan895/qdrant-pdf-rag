@@ -1,0 +1,26 @@
+{
+ "case": "c18-glossary-document",
+ "construct": "A glossary document part (word/glossary/document.xml, relationship type glossaryDocument) holding two building blocks with text; the body does not use them.",
+ "spec": [
+  "ECMA-376-1:2016 11.3.8 Glossary Document Part: \"An instance of this part type is a supplementary document storage location which stores the definition and content for content that shall be carried\"",
+  "ECMA-376-1:2016 17.12.10 glossaryDocument: \"A glossary document is an supplementary document story in a WordprocessingML that shall be afforded all of the relationships of the Main Document part\"",
+  "ECMA-376-4:2016 9.2.8 Glossary Document Part (Transitional): source relationship \"http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument\""
+ ],
+ "carried_in_order": [
+  "Glossary census opens in the body.",
+  "Glossary census closes in the body."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Glossary block about the visitor badge desk",
+  "קטע שמור על דלפק המבקרים"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 2,
+  "word/glossary/document.xml": 2
+ }
+}

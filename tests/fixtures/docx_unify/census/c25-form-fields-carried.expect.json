@@ -1,0 +1,45 @@
+{
+ "case": "c25-form-fields-carried",
+ "construct": "Legacy form fields that are carried: FORMTEXT with a result and a default text (complex) and a w:fldSimple FORMTEXT; FORMDROPDOWN selected by w:result, by w:default only, and by neither (entry 0); FORMCHECKBOX checked by w:checked with no w:val, checked by w:default only, unchecked by w:checked w:val=\"0\" over a checked default, and with neither element.",
+ "spec": [
+  "ECMA-376-1:2016 17.16.17 ffData: \"This form field can be of any of the following types (with the associated field codes in parentheses): Checkbox (FORMCHECKBOX) Drop-down List (FORMDROPDOWN) Text box (FORMTEXT)\"",
+  "ECMA-376-1:2016 17.16.10 default (Default Text Box Form Field String): \"This string is the content which shall be displayed in the document story within this form field if its current run contents are empty\"",
+  "ECMA-376-1:2016 17.16.28 result (Drop-Down List Selection): \"This element specifies the zero-based index of the currently selected entry for the parent drop-down list form field. If this element is omitted, then the current drop-down list form field shall have the selection specified by the value of the default element\"",
+  "ECMA-376-1:2016 17.16.11 default (Default Drop-Down List Item Index): \"If this element is omitted, then the current drop-down list form field shall have a default value of 0 (its first entry).\"",
+  "ECMA-376-1:2016 17.16.8 checked: \"This element specifies the current state for a checkbox form field.\" \"If this element is omitted, then the parent form field checkbox has no state, and its state shall be determined based on the value of the default element\"",
+  "ECMA-376-1:2016 17.16.12 default (Default Checkbox Form Field State): \"If this element is omitted, then the current checkbox form field shall have a default value of 0 (unchecked).\"",
+  "ECMA-376-1:2016 17.16.8 checked: \"This element's content model is defined by the common boolean property definition in 17.17.4.\"",
+  "ECMA-376-1:2016 17.16.19 fldSimple: \"This element specifies the presence of a simple field at the current location in the document. The semantics of this field are defined via its field codes (17.16.5).\" Example: \"The current field result for the field is Example Document.docx.\""
+ ],
+ "carried_in_order": [
+  "Operator on shift: night operator of hall C",
+  "Chiller state: Both chillers running at handover.",
+  "Duty pump: Pump B on duty",
+  "Generator test outcome: Generator test passed",
+  "Fire panel reset [check box: checked] before leaving.",
+  "Gas valve shut [check box: checked] at the riser.",
+  "Roof hatch latched [check box: not checked] after the storm.",
+  "Spill kit restocked [check box: not checked] this month.",
+  "Shift lead note: all racks reported green"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Type the operator name",
+  "Chiller one running",
+  "Chiller two running",
+  "No chiller running",
+  "Pump A on duty",
+  "Pump C on duty",
+  "Generator test failed"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 24
+ },
+ "census_values": {
+  "word/document.xml": 15
+ }
+}

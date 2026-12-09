@@ -1,0 +1,155 @@
+{
+ "doc": "doc07",
+ "language": "he",
+ "title": "נוהל גיבוי יומי של בסיס הנתונים",
+ "title_source": "core_property",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "ביצוע הגיבוי",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "ודא שריצת האצווה הלילית הסתיימה",
+    "לפחות 40 GB פנויים בדיסק הגיבוי"
+   ],
+   "warnings": [
+    {
+     "text": "אין להפסיק את הגיבוי באמצע הריצה",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "התחבר לשרת DBSRV02 עם משתמש התפעול",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "הרץ את הפקודה dbbackup --full --target /backup/daily",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "בדוק שבקובץ היומן מופיעה ההודעה BACKUP COMPLETE",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "אם מופיעה שגיאה BKP-031, עבור לשלב 6",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "רשום את שעת הסיום ביומן המשמרת",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "6",
+     "text": "פתח קריאה לצוות האחסון וצרף את קובץ היומן",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "שחזור לבדיקה",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "השחזור אורך כעשרים דקות",
+     "scope": "step",
+     "step_index": 1
+    }
+   ],
+   "steps": [
+    {
+     "label": "א",
+     "text": "בחר את הגיבוי האחרון מתוך הרשימה",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "ב",
+     "text": "שחזר אותו לסביבת הבדיקות TESTDB",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "ג",
+     "text": "השווה את מספר הרשומות מול סביבת הייצור",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "ד",
+     "text": "מחק את הסביבה הזמנית בפקודה dbrestore --drop TESTDB",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "data",
+   "rows": 3,
+   "cols": 2,
+   "header": [
+    "תפקיד",
+    "שלוחה"
+   ],
+   "row_samples": [
+    [
+     "מנהל משמרת",
+     "4410"
+    ],
+    [
+     "צוות אחסון",
+     "4425"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "מסמך מס' OPS-HE-0042",
+  "תאריך סקירה: 01/02/2026",
+  "בעלים: צוות תפעול",
+  "ואת שחזור הבדיקה השבועי",
+  "יש לבצע את השחזור פעם בשבוע"
+ ],
+ "must_not_appear": [
+  " PAGE ",
+  "NUMPAGES"
+ ],
+ "decoys_not_headings": [
+  "לפני שמתחילים:",
+  "אזהרה: אין להפסיק את הגיבוי",
+  "הערה: השחזור אורך",
+  "שלוחה"
+ ],
+ "notes": "Hebrew document written with a Hebrew Word: all text is stored in logical order, paragraphs carry w:bidi, Hebrew runs carry w:rtl and w:rFonts hint=\"cs\", bold Hebrew uses w:b plus w:bCs, the section is bidi and the table is bidiVisual (the first w:tc is the right-most column on paper). English command names, host names, message ids and some digits are separate left-to-right runs inside the Hebrew sentences; the expected phrases are the logical concatenation (for example the Hebrew words, then DBSRV02, then more Hebrew). Style ids are the ones a Hebrew Word writes: \"a\" is Normal, \"1\" and \"2\" are heading 1 and heading 2 (w:name stays English), \"a3\" is List Paragraph; headings must be found through w:name or outline level. The docProps title is correct and equals the heading 1 text and the header title. The header also carries the document number, owner and review date (dd/mm/yyyy); the footer is \"page X of Y\" in Hebrew with PAGE and NUMPAGES complex fields. The first procedure uses decimal automatic numbering; step 4 is conditional (\"if error BKP-031 appears, go to step 6\") and the digit 6 is its own run. The second procedure uses numFmt hebrew1, so the printed labels are the Hebrew letters alef, bet, gimel, dalet; the unnumbered note paragraph after step bet (\"the restore takes about twenty minutes\") follows the step it describes and numbering continues with gimel. \"Before you start:\" (first decoy) is a bold one-line label that introduces two bulleted preconditions inside the first procedure; the warning line has a bold red label only. The last heading 2 (\"contacts\") introduces a contact table of role names and phone extensions, not a procedure; its header row is bold. Language is given as \"he\" although Latin tokens are embedded."
+}

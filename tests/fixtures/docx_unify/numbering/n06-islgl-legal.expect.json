@@ -1,0 +1,53 @@
+{
+ "case": "n06-islgl-legal",
+ "construct": "two-level legal list: level 0 upperRoman \"%1.\", level 1 decimal with w:isLgl and \"%1.%2\"",
+ "spec": [
+  "17.9.4 isLgl: \"If this element is present, then all numbering levels present in the lvlTxt element (17.9.11) shall be converted to their decimal equivalents when they are displayed in this level in the numbering format.\"",
+  "MS-OI29500 2.1.278 (17.9.4) a: \"Word isLgl affects all numbering levels, including the immediate level.\"",
+  "17.9.10 lvlRestart: \"If this element is omitted, the numbering level shall restart each time the previous numbering level or any earlier level is used.\"",
+  "17.18.59 ST_NumberFormat upperRoman example: \"I, II, III, IV, ...\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\""
+ ],
+ "carried_in_order": [
+  "Incident review outline for the storage outage",
+  "Timeline of the outage",
+  "First alarm from array SA-2",
+  "Corrective actions",
+  "Replace the failed controller board"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Timeline of the outage",
+   "format": "upperRoman",
+   "word_label": "I.",
+   "expect": "label"
+  },
+  {
+   "text": "First alarm from array SA-2",
+   "format": "decimal",
+   "word_label": "1.1",
+   "expect": "label"
+  },
+  {
+   "text": "Corrective actions",
+   "format": "upperRoman",
+   "word_label": "II.",
+   "expect": "label"
+  },
+  {
+   "text": "Replace the failed controller board",
+   "format": "decimal",
+   "word_label": "2.1",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 5
+ }
+}

@@ -1,0 +1,46 @@
+{
+ "case": "c27-not-shown-fields",
+ "construct": "Fields Word does not show: XE and TC with no result, ASK with a result, PRIVATE with w:fldData (complex and w:fldSimple), SET with a nested REF in its result, SET with a nested DOCPROPERTY in its instruction, and a w:fldSimple XE. Words around each field are carried.",
+ "spec": [
+  "ECMA-376-1:2016 17.16.5.72 XE: \"Defines the text and page number for an index entry, which is used by an INDEX field\" \"Field Value: None.\"",
+  "ECMA-376-1:2016 17.16.5.63 TC: \"Defines the text and page number for a table of contents (including a table of figures) entry, which is used by a TOC field\" \"Field Value: None.\"",
+  "ECMA-376-1:2016 17.16.5.3 ASK: \"Prompts the user to enter information and assigns the bookmark designated by field-argument-1 to represent the user's response.\" \"Field Value: None.\"",
+  "ECMA-376-1:2016 17.16.5.57 SET: \"Defines the bookmark name specified by field-argument-1 to represent the information specified by field-argument-2. Field Value: None.\"",
+  "ECMA-376-1:2016 17.16.5.48 PRIVATE: \"Provides a private storage area.\" \"A PRIVATE field is formatted as hidden text.\" \"Field Value: None.\"",
+  "ECMA-376-4:2016 14.10.5 fldData: \"This element specifies custom field data which shall be associated with the parent field. No information or semantics are applied to the contents of this data by ECMA-376\"",
+  "ECMA-376-1:2016 17.16.18 fldChar: \"A complex field is defined via the use of the two required complex field characters: a start character, which specifies the beginning of a complex field within the document content; and an end character, which specifies the end of a complex field. This syntax allows multiple fields to be embedded (or \"nested\") within each other in a document.\""
+ ],
+ "carried_in_order": [
+  "Index entry follows here in the text.",
+  "Basin work is logged weekly.",
+  "Supply check prompt is answered at the desk.",
+  "Private data sits here and stays unseen.",
+  "Rack total is kept for the report.",
+  "Hall label is set once.",
+  "Seal stock is indexed.",
+  "Converted block is kept as is."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Chiller:north loop",
+  "Tower basin cleaning",
+  "Enter the supply temperature",
+  "nineteen degrees supply",
+  "RackTotal",
+  "forty racks counted",
+  "HallLabelG",
+  "hall G east",
+  "Pump:spare seals",
+  "QUFBQkJCQ0NDRERE"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 27
+ },
+ "census_values": {
+  "word/document.xml": 2
+ }
+}

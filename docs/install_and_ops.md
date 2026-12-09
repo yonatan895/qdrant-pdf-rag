@@ -993,6 +993,7 @@ outside ingest, so the extraction rules and their version stay unchanged:
 | Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
+| Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter | `--doc-id` | the TITLE line | H2, H2 > H3 |
 
 Rules for all three:
 
@@ -1128,6 +1129,433 @@ with a comma, a page mark or a form number, or an unusable file name. These
 are reported as notices: missing bookmarks, headings that ingest skips by
 name, and headings with a page mark or form number, which the citation drops.
 Commas and typographic characters in headings are fine.
+
+**Word procedure documents, migrated once** (`docx_unify`; standard library
+only, local files only, no Word, no network, no model). The unified Markdown
+becomes the source people edit in the site GitLab; Word stops being the source.
+Per document:
+
+```bash
+D=/work/migrate/batch1   # one folder per batch: near-duplicates are looked for across it
+python3 -m mainframe_rag.tools.docx_unify extract /work/word/backup.docx --out $D/backup.lines.json
+python3 -m mainframe_rag.tools.docx_unify propose $D/backup.lines.json --out $D/backup.roles.txt
+# fill or correct backup.roles.txt (the gap's coding agent or a person), then:
+python3 -m mainframe_rag.tools.docx_unify render $D/backup.lines.json --roles $D/backup.roles.txt \
+  --doc-id SITE-PROC-BACKUP-2026 --out-dir $D --owner "Operations team" --status current
+python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
+  --lines $D/backup.lines.json --roles $D/backup.roles.txt
+```
+
+1. **extract** reads every text-bearing part into numbered lines with the
+   author's signals: body, lists with the labels Word prints, tables, text
+   boxes, content controls, footnotes and endnotes, running heads and feet,
+   document properties. Pending tracked changes are carried as accepted and
+   counted. Its **census** is the tool's own invariant: every text element
+   and every picture of every XML part of the package (`docProps/` and
+   `customXml/` aside) is either carried into the lines or counted under one
+   named reason, and the two sums equal the package's total. A difference is
+   a failed check that names element kinds and counts, never text.
+   - *Carried:* paragraphs and runs, hyperlinks, field results, tracked
+     insertions; the words before and after a field mark in the same
+     paragraph (no paragraph is dropped whole for a mark: a heading that
+     starts with a table of contents' end mark keeps its words); what a
+     button field shows (`MACROBUTTON`, `GOTOBUTTON`: the instruction after
+     its first argument); the result of an `ADDIN` field (where reference
+     managers keep citations and bibliographies: Word shows it); a form
+     field's shown value (a text field's result, or its default text when the
+     result is empty, a drop-down list's chosen entry, a check box as
+     `[check box: checked]` or `[check box: not checked]`); tables with rows and cells inside content controls or custom
+     XML at any level; content controls and custom XML at block, row, cell
+     and run level; every text box of a drawing or group (DrawingML or VML)
+     in the order the file holds them, after the paragraph that anchors them;
+     the chosen branch of alternate content; footnotes and endnotes after the
+     line that refers to them; running heads and feet (the parts the document
+     references); every picture, as one image marker (a group of a picture and
+     a callout gives one marker and the callout's text).
+   - *Counted, not carried:* deleted and moved-from tracked text, field codes
+     (and anything inside another field's instruction), a table of contents'
+     cached lines, the result of a field Word does not show (`XE`, `TC`,
+     `SET` and the others in the table), a text form field's default when
+     it has a result, the list entries not chosen, a content control's list items, date and check
+     box state (its content is what it shows), the fallback copy of alternate content,
+     hidden text (direct, or from a character, paragraph or table style through
+     its basedOn chain; `w:vanish` toggles across style levels as ECMA-376
+     17.7.3 says), comments, content-control placeholder text, page-number and
+     repeated running-head fields, unreferenced notes, the glossary (building
+     blocks), the SmartArt drawing copy and definitions, a leftover Title
+     property.
+   - *Counted and flagged for a person* (`needs_person`, reason
+     `text_not_carried`): SmartArt text, imported chunks (`altChunk`), chart
+     text, equations, WordArt, an element the reader does not know, a part
+     nothing references, the instruction of a field that never ends (such
+     a field is no field, ECMA-376 17.16.18, so what follows it is carried as
+     text), a field kind not in the table (`unknown_field_text`; `DATA`, which
+     17.16.5 does not define, is one), and what a
+     field shows that the file does not hold or the tool cannot place
+     (`field_shown_not_carried`: `AUTONUM`, `LISTNUM`, `EQ`, `SYMBOL` and
+     the others the table names computed; a button whose instruction holds a
+     quote, a backslash or a nested field, spans paragraphs or has a result; a
+     drop-down list whose index names no entry).
+   The census reason of any text inside a field comes from one table of field
+   kinds (`FIELD_KINDS` in `extract.py`): result shown, table of contents,
+   instruction shown, form, computed by Word, not shown; the census also
+   counts values held in attributes (a simple field's instruction, form field
+   defaults, entries and check boxes, content-control list items, dates and
+   check boxes). Their order in the body is not well defined, so the tool does not
+     place them; a person who adds their words by hand after the check sees
+     them as extra words, reviewed in the merge request.
+   **Numbers.** A list label is printed only when the tool can prove from
+   ECMA-376 (17.9, 17.18.59) and Microsoft's implementation notes what Word
+   prints. The numbering definition is resolved through list styles
+   (`numStyleLink`, `styleLink`), level overrides and start overrides; an
+   omitted format is decimal and an omitted start is 0; every numbered
+   paragraph Word numbers advances the count, an empty one too (counted as
+   `empty_numbered_items` and flagged, because the Markdown skips its number).
+   Counts belong to the abstract definition, shared by every list instance
+   that uses it. A start override, on any level, restarts that level and the
+   deeper ones at the instance's first paragraph and is the level's start
+   when it first starts for that instance. A whole level override replaces
+   the level's format, text and `isLgl`; Word ignores its start and restart
+   rule (MS-OI29500 2.1.292 b, 2.1.282 b), so a different value there, or a
+   count mixing it with another instance, is flagged. A level restarts when
+   any higher level is used, or as `lvlRestart` names (17.9.10 with MS-OI29500
+   2.1.282 c, d; 0 never); a rule naming a level not higher is flagged.
+   Two readings are conservative, awaiting a check in Word, and flag rather
+   than print:
+   - *A restart under a start override*
+     (`restart_under_start_override`): when a level restarts for an instance
+     after that instance first started it, the first edition (2.9.28)
+     restarts at the override and the fifth (17.9.26 with 17.9.10 and
+     17.9.25) at the level's own start. Where the two values differ, the
+     restarted items and every item that prints that level's number after
+     them are flagged, until the level starts again where they agree.
+   - *A list in more than one story* (`list_in_several_stories`): 17.9
+     does not say how one count runs across the main text, a header or
+     footer part, the footnotes, the endnotes, the comments and each text
+     box. Every item of a numbering definition used in more than one of
+     them is flagged and prints no number (a bullet stays a bullet).
+
+   | Format | Printed for | Example |
+   |---|---|---|
+   | `decimal` | 0 and up | 0, 1, 12 |
+   | `decimalZero` | 1 and up | 01, 09, 10 |
+   | `lowerLetter`, `upperLetter` | 1 to 780 | a, z, aa, zz, aaa |
+   | `lowerRoman`, `upperRoman` | 1 to 3999 | iv, xl, mcmxciv |
+   | `hebrew1` | 1 to 11, 15, 16, the round tens, the round hundreds to 400, and 123 | א, יא, טו, טז, כ, ק, קכג |
+   | `hebrew2` | 1 to 22, and 123 | U+200F then one letter (Word adds the mark) |
+   | `bullet` | always | `-` |
+   | `none` | always | nothing (not a list item) |
+   | a level with `isLgl` | every number of its text in decimal | 1.1 |
+
+   Any other format or value (the other `hebrew1` values, which combine
+   letters in an order the standard does not settle: its fifth-edition
+   enumeration example writes 17-19 and 21 with the ones letter first,
+   against its steps, ECMA-376 17.18.59; 11 is printed because the first
+   edition's example writes it, 123 because the field-switch example of
+   17.16.4.3 does; the other `hebrew2` values;
+   an unsettled override or restart rule as above; the two conservative
+   readings above; a level or definition that does not resolve)
+   is carried as a `-` list item with no number of the tool's own and counted
+   in `unrendered_numbering` by format name or reason; the document needs a
+   person.
+
+2. **propose** writes the roles file, one line per source line:
+   `number key ROLE explicit|inferred rule | preview`. Roles: `TITLE SECTION
+   PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, and for tables `T_STEPS
+   T_LAYOUT T_DATA T_BOX`. Header, footer, property and note lines take
+   `TEXT` or `TITLE`.
+3. **Fill or correct the roles.** The roles file is the only input that
+   carries judgement. Change a ROLE and write the rule that justifies it
+   (`person`, `model`). A role outside the list, a table role on a paragraph,
+   a line or key that does not exist, a line without a role or a rule, and
+   titles with different text are refused. `propose --keep OLD.roles.txt`
+   carries corrected roles to a new extraction by line key, so an unchanged
+   line keeps its role when lines around it move. Lines with identical text
+   share a key; their roles are carried only when the number of copies is
+   unchanged and every copy had the same role, otherwise propose refuses and
+   names the lines, so a correction never moves to another copy. A key reads
+   every run of blanks and line ends as one blank, so a role a person set is
+   carried across a change of blanks alone. A lines file of an earlier format
+   is refused: extract the `.docx` again with this version, then propose with
+   `--keep` and the earlier roles file. A roles file of the previous format
+   (`docx-unify-lines/3`) is matched by the key that format gave, where the
+   line's text then can be told from its text now (its blanks at the start and
+   next to a line break dropped, a cell's paragraphs joined by one blank). A
+   role a person set (rule `person`, `model` or one a person typed) that is
+   not carried, because its line is gone or that format joined its words (at a
+   page or column break, or across a symbol, an inline picture or a note
+   reference), is named in the receipt (`person_roles_not_kept_at_lines`, the
+   earlier roles file's line numbers) and propose exits 1, with the roles file
+   written: set those roles again.
+4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
+   unless its own word and label checks pass. With an unbalanced census it
+   writes both for the person and exits 1. It overwrites a different file
+   only with `--replace`.
+5. **check** compares the document's words with the extraction (below).
+6. **Review the structure report**: counts, rule names and line numbers only.
+   It lists the title source, headings explicit and inferred, roles and the
+   rules that gave them, images with and without text, image-only lines,
+   tracked changes, comments, dropped text by reason, unknown elements,
+   right-to-left lines, near-duplicates among the other `*.lines.json` in the
+   folder (word 3-gram similarity), the census, unrendered numbering, and
+   `needs_person` with its reasons, and `changed_blanks` (below). Names in it
+   are closed lists: reasons; element kinds as `prefix:name` for an element
+   the reader names, `prefix:other` for any other element of a known
+   namespace, `other` otherwise; format names from ST_NumberFormat or
+   `other`; and each role's rule as `explicit|inferred: <code>`, where the
+   code is one of the rules propose writes (a rule naming a Word style is
+   reported by its kind alone: `style map`, `heading_style`,
+   `based_on_style`, `title_style`, `font size`), `person`, `model`, or
+   `other` for any rule a person typed. A refusal names a package part only
+   when Word writes that name (`word/document.xml`, `word/header2.xml`),
+   otherwise "a part with a name of the package's own". The owner approves
+   the outline and the flags, not the full text.
+7. **Convert or wait.** A document in printable Latin-1 goes through the
+   Markdown converter above. A document with Hebrew or other text outside
+   Latin-1 is not converted to PDF: it waits for the text entry into ingest.
+   The converter is not this tool's reader: it reads the escapes below as
+   text and keeps every escape backslash (`\#`, `\\`, `\|`, a heading's
+   `\#`) in the PDF's text and bookmarks, and joins a prose line's blank runs,
+   the header block's three-blank separators and a JCL card's columns
+   among them. It also joins the lines of a Markdown paragraph into one line,
+   so on that route the cards of a sample typed in one Word paragraph, and a
+   card written directly under the line before it to keep its indent, run
+   into their neighbours; a card that is a paragraph of its own stays a line of
+   its own, its blank runs joined. It refuses a line of dashes or equals signs
+   under a prose line (an underlined heading), a heading whose blank runs a
+   citation would collapse, and a title with a comma. On that route a leading
+   mark the author typed reads with its backslash.
+
+The unified form:
+
+```text
+# <title>
+Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
+Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
+Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+English title: <one line>
+English summary: <one line>
+Property <name>: <value>
+Header: <running head line>
+Footer: <running foot line>
+
+<the body: the source's words, in order, and closed scaffolding only>
+```
+
+The fields come from `--kind`, `--area`, `--audience`, `--owner`,
+`--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
+`--english-summary`, or the settings' `header_defaults`; otherwise they read
+`not stated`. Nothing in the document is inferred into them, and no output
+carries a clock value. The body adds only: `##`/`###` for sections and
+procedures, `####` for labels, the list label Word prints, `-` for a bullet,
+table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
+marks, and two image markers, `[image without text: the instruction in this
+image is not available as text]` and `[image, alternative text: ...]`.
+
+**The header block** is a contract with ingest, which stores the values of
+its three field lines and its two English lines as fields; Property, Header
+and Footer lines are stored as text only. Its exact form:
+
+- It stands right after the title line (line 1, `# <title>`) and ends at the
+  first empty line; the body follows.
+- Lines 2 to 6 are always written, in this order:
+  - `Document: <doc id>   Kind: <kind>   Area: <area>`
+  - `Audience: <who>   Owner: <owner>   Status: <status>`
+  - `Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>`
+  - `English title: <value>`
+  - `English summary: <value>`
+- Then optional lines, in the document's order: one `Property <name>: <value>`
+  per document property with text (the core `title`, `subject`,
+  `description`, `keywords`, `category`, then custom properties by
+  their names), one `Header: <field>` per running-head field, then one
+  `Footer: <field>` per running-foot field (a field is the text between
+  tabs, line ends and the paragraphs of a table cell; a field that repeats one
+  already written is dropped and counted, `header_footer_repeats`).
+- A field is its label, a colon, one blank and the value. Fields on one line
+  are joined by exactly three blanks (U+0020). The Source value is read from
+  the right: `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`;
+  the file name is what is left (it may hold a comma).
+- No value is escaped, trimmed or otherwise changed: a value that cannot be
+  written as it is, is refused. A field value (from the options or the
+  settings) must be one line of printable characters (a no-break space is
+  not; the direction marks LRM, RLM and ALM, U+200E, U+200F and U+061C, which
+  the reader keeps, are allowed, but not alone: a value of marks only is
+  empty to ingest), with no blank at either end, no run of three blanks and at most 200
+  characters. `Kind` and `Status` are closed lists: `procedure`, `runbook`,
+  `reference`, `form`; `current`, `superseded`, `unknown` (or `not stated`);
+  adding a value is a change to the tool and to ingest. The source file name
+  takes the same check and must not hold `, sha256 ` or `, migrated `. A
+  property name must be printable and must not hold a colon followed by a
+  blank or end in a colon.
+- An empty value is written `not stated`. A date (`Reviewed`, `Review by`,
+  `migrated`) is `YYYY-MM-DD`, a real calendar date, or `not stated`.
+- Property, header and footer values are the document's text with every run
+  of blanks written as one blank and the blanks at either end dropped
+  (counted, `header_value_edge_blanks_dropped`). When collapsing changes a
+  value inside it (`header_block_value_changed`), the report's
+  `needs_person` names it.
+- Ingest reads the block as follows (docs/ingest.md, "Header block
+  fields"): the three field lines, their fields joined by exactly three
+  blanks, each value with no blank at either end, not empty (a value of
+  blanks, no-break spaces or direction marks only is empty), at most 512
+  characters, and none but Source holding a run of three blanks; otherwise it
+  stores no field for the block. The tool writes at most 200 characters a
+  value. Source is also stored in its three parts, read from the right as
+  above. Then, up to the first empty line, an optional `English title:`
+  line and an optional `English summary:` line, once each and in that order
+  (one over its bound, 512 or 2,048 characters, loses only its own field),
+  and any number of lines starting `Property ` and a character that is not
+  white space, `Header:` or `Footer:` (with or without a blank after the
+  colon; the tool writes one), stored as text only (the tool writes property
+  names with their blanks collapsed). Any other
+  line there: no field for the block.
+- The word check reads the block with patterns that are the exact inverse of
+  this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
+  fails the check. The block has no other line type: a new one needs a
+  reader change first.
+
+Refused, naming file and line only: a `.doc` or encrypted file (save it as
+`.docx` first); a file that is not a `.docx` package, a macro document or a
+template; a file over 256 MiB, an XML part over 16 MiB, XML parts over 48 MiB
+together, more than 1,000,000 XML elements, nesting deeper than 200
+elements, a document type declaration anywhere in a part (pictures are never
+read, so they do not count); a literal credential
+(the converter's pattern; review and pass `--allow-secret-like`); a doc id
+outside the file-name rule above; a title a citation would change (a comma
+with a blank before it, two commas with only blanks between, or one at either
+end; a page mark, a form number, ` > `, a control or format character other
+than LRM, RLM and ALM, no letter or digit, over 200 characters). The title is
+one line: a line end in it is one blank (`line_ends_as_blank`, flagged
+`lines_joined`), a character the reader removes is dropped
+(`title_removed_characters`) and blank runs are written as one blank
+(`title_blanks_collapsed`), each counted. A comma the citation keeps is
+carried (a JCL job card as a title keeps `(ACCT),'TK',CLASS=A`); the
+direction marks are stored in the title and a citation does not show them.
+The Markdown converter still refuses a comma in a title (step 7).
+
+Settings (`--settings site.json`; an unknown key is refused): `style_roles`
+(Word style name to role, one entry per document family),
+`infer_headings_from_bold`, `infer_headings_from_size`,
+`infer_headings_from_caps`, `heading_size_ratio`, `heading_max_chars`,
+`warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
+`typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
+`junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
+`refuse`), `near_duplicate_threshold` and `header_defaults`. Not settings:
+the role list, the word check and the image markers (both define the corpus
+text), and the doc id rule (ingest and citations own it).
+
+**Site check (read-only).** On a rendered document and the files it came
+from, before its first edit:
+
+```bash
+python3 -m mainframe_rag.tools.docx_unify check /work/migrate/batch1/SITE-PROC-BACKUP-2026.md \
+  --lines /work/migrate/batch1/backup.lines.json --roles /work/migrate/batch1/backup.roles.txt
+```
+
+It writes nothing and prints one receipt: `result`, `source_words`,
+`document_words`, `missing`, `extra`, `lines_wrong`, the source line numbers
+of missing words and of words on a wrong line and the Markdown line numbers of
+extra words (the first 50 of each),
+header-block lines out of form, the census (`balanced` or `unbalanced`, with
+what was unaccounted or counted twice by element kind) and the label check
+(`labels_checked`, `labels_mismatched`). Counts and line numbers only, never
+text. Words are compared as written, whitespace-separated with their
+punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
+`RC=0`) is a changed word; a run of punctuation alone is not compared, except
+as the whole of a line (a JCL `/*` or `//` card), which is compared by all its
+chunks. Lines are compared too: each word aligned with its source must stand on
+the Markdown line render puts its source line on (one line per line of a lines
+kind or an unwrapped cell, one per heading, label or wrapped row), so a line
+removed, joined, split or moved fails the check (`lines_wrong`). The check reads the escapes below
+back as the ingest text reader does. The
+label check reads each list label of a paragraph or a top-level table cell as
+the Markdown prints it (the words the word check aligns with the source's
+label; a label inside a nested table or on the title line is not read back) back against its level text, with
+a decoder that shares nothing with the formatter, and compares it with the
+number the extraction counted. It does not recount: a count that is wrong
+the same way in the lines file and the document is not caught by the check;
+the numbering rules above are tested against expectations written from the
+standard. Exit 0 pass, 1 fail, 2 refused, 3 an internal
+error (a fixed message, no traceback). It proves the migration lost and added
+no word; later edits show as extra or missing words, and their review is the
+merge request.
+
+**Lines and the ingest text reader.** Every line render writes reads back through the ingest text reader
+(docs/ingest.md, section 2, "Text documents", as the text entry into
+ingest adds it) as the author's text, and no line reads as
+structure the author did not write. The reader first removes U+0000-0008,
+U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
+U+FEFF and a terminal escape sequence as a whole, and ends a line at U+000A,
+U+000D, U+0085, U+2028 and U+2029. The tool restates both lists
+(`READER_REMOVED`, `READER_LINE_ENDS` in `unified.py`, pinned by a test to
+the documented ones) and decides every escape on the line as the reader sees
+it, without the characters it removes, so a removed character before a mark
+never hides the mark. The stored text is the author's text less those
+characters.
+
+| Line kind | Written as | Reader rule | Stored |
+|---|---|---|---|
+| Title | `# ` and the title on one line (line ends one blank, removed characters dropped, blanks collapsed, each counted); one `\` before a final blank-then-`\`s-then-`#`s run | heading-end escape: drops that `\` | the title |
+| Section, procedure | `## ` or `### ` and the words on one line (a line end is one blank, counted), the same final-run escape; no letter or digit: refused | the same | the words |
+| Label (`PRE_LABEL`, `STEP_LABEL`) | `#### ` and the words on one line (the same) | level 4 is text | the line as written |
+| Body, step, precondition, warning, a layout or box cell, a note's later line | one Markdown line per line the author wrote, each with one `\` before the first kept character when, after at most three blanks, it is `#`, three backticks, `~~~`, `>`, `\|`, or a `\` before one of those or before another `\` | drops that one `\` | each line |
+| Sub-step | three blanks before its first line, then the same escape, decided on the whole line; later lines as a body line | the same | each line |
+| A note's first line | `[^n]: ` and the first line; later lines as a body line | text | each line |
+| Table row (steps or data table) | `\| cell \| cell \|`, a `\|` in a cell as `\\|`; a cell's lines and paragraphs joined by one blank (`cell_lines_joined`) | on a row, every `\\|` is `\|` | the row |
+| Header block | `Label: value`, never escaped (refused instead) | text, stored as fields | the line |
+
+**Line ends.** A line break, a carriage return, a page or column break (also
+counted in `read.page_and_column_breaks`), U+0085, U+2028 or U+2029 inside a
+paragraph ends a line, and so does each paragraph of a table cell and each
+line of each cell of a table nested in a cell (cell by cell, in reading order;
+no ` ; ` or ` / ` is written between them). In a body,
+step, precondition, warning, sub-step or note paragraph and in a layout or box
+cell each line is its own Markdown line, with the same escape decision as any
+other line, so a JCL sample keeps one card per line with its columns however
+it was typed: one paragraph per card, one paragraph with line breaks, a table
+cell, a text box, tabs, a monospaced style, or an indented in-stream card. A
+kind whose form is one line (the title, a section, a procedure, a label, a row
+of a steps or data table) writes each line end as one blank, counted
+(`line_ends_as_blank`, `cell_lines_joined`), and `needs_person` names
+`lines_joined`. Empty lines at either end of a paragraph (a page break before
+a heading) are dropped and counted (`edge_line_breaks_dropped`).
+
+**Blanks.** Every line keeps the blanks, tabs and no-break spaces inside it
+and at its start (a card's columns and indent); blanks at the end of a line are
+dropped and counted (`trailing_blanks_dropped`). The reader's chunker drops
+the blanks a paragraph (the lines between empty lines) starts with, so a block
+whose first line starts with blanks is written directly under the body, step,
+precondition, warning, sub-step or cell lines before it, where the reader keeps
+them. Where the form cannot keep them (the first line after a heading, a table
+row, a note's opening line or an empty line, and the start of a heading, whose
+words the reader starts at the first visible one) they are counted
+(`leading_blanks_dropped`) and `needs_person` names it. An indent set in
+Word's paragraph format, not typed as blanks, is formatting and is not
+carried. The title, running heads and feet and properties collapse runs to one
+blank (`title_blanks_collapsed`, `running_head_blanks_collapsed`,
+`property_blanks_collapsed`).
+
+**Between two words.** Something Word shows between two words that the lines
+do not carry as text (a symbol-font character, an inline picture, a note
+reference, an equation, a page number or date glyph, a placeholder, a field the
+tool does not place) is written as one blank when it stands between two
+characters that are not blanks (letters, digits, punctuation, Hebrew points, a
+geresh: `object_between_words_as_blank`) and as nothing next to a blank, so two
+words are never joined (a note reference before a full stop is written
+`word .`). A floating drawing or text box (anchored, or a VML shape positioned
+absolutely) stands beside the text: nothing is written for it there. A soft hyphen shows only
+where Word breaks the line, so the words on either side stay one word; a
+no-break hyphen is `-`; a tab is a tab. Word's accepted state of a deleted
+paragraph mark joins two paragraphs; it is a pending tracked change, counted
+and named in `needs_person`.
+
+The tool's tests hold, besides the generated documents, two sets written apart
+from the tool: hand-written procedure packages (12) and construct packages for
+the census and numbering, whose expectations were written from the file format
+before the tool ran on them. The hand-written set's figures (29 of 32
+procedures, 118 of 130 steps, 11 of 12 titles) are a regression floor on
+documents the prototype's rules were tuned on, not a measure on unseen
+documents.
 
 **3. Place and ingest.** Copy the PDFs into their layout folders on the corpus
 volume, the same way as manuals, then run the ordinary ingest

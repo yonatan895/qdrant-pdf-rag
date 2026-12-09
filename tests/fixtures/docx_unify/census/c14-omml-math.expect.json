@@ -1,0 +1,28 @@
+{
+ "case": "c14-omml-math",
+ "construct": "OMML math: an inline m:oMath between two runs of one paragraph, and a display m:oMathPara (with a fraction) alone in a paragraph.",
+ "spec": [
+  "ECMA-376-1:2016 22.1.2.77 oMath (Office Math): \"This element specifies an instance of mathematical text. When used independently (not inside an oMathPara) with non-mathematical text preceding and/or following it, an independent oMath is interpreted as an inline math zone.\""
+ ],
+ "carried_in_order": [
+  "Math census opens before the heat balance.",
+  "The heat load follows",
+  "for each chilled water loop.",
+  "Math census closes after the heat balance."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Q=ṁ·c·ΔT",
+  "ΔTcoil",
+  "Qcoil"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "math_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 8
+ }
+}

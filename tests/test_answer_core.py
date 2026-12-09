@@ -3065,6 +3065,9 @@ PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.eval.reports",
     "mainframe_rag.eval.spot_check",
 )
+# Offline tools that read no PDF: classified so a launcher naming them is covered, and probed
+# like serving entries so the PDF library never becomes a dependency of theirs.
+NO_PDF_OFFLINE_ENTRY_MODULES = ("mainframe_rag.tools.docx_unify.__main__",)
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -3120,8 +3123,9 @@ def test_every_launch_target_is_classified_as_serving_or_pdf_scope():
     assert {"mainframe_rag.agent.app", "mainframe_rag.feedback.service", "mainframe_rag.gateways.splunk",
             "mainframe_rag.ops.cli", "mainframe_rag.ingest.run_ingest",
             "mainframe_rag.ingest.generations"} <= targets  # each launcher source is read
-    assert targets - set(SERVING_ENTRY_MODULES) - set(PDF_SCOPE_ENTRY_MODULES) == set()
-    assert not set(SERVING_ENTRY_MODULES) & set(PDF_SCOPE_ENTRY_MODULES)
+    classified = (set(SERVING_ENTRY_MODULES), set(PDF_SCOPE_ENTRY_MODULES), set(NO_PDF_OFFLINE_ENTRY_MODULES))
+    assert targets - set().union(*classified) == set()
+    assert all(not a & b for i, a in enumerate(classified) for b in classified[i + 1:])
 
 
 def _pdf_libraries_after_fresh_import(module):
@@ -3139,7 +3143,7 @@ def _pdf_libraries_after_fresh_import(module):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("module", SERVING_ENTRY_MODULES)
+@pytest.mark.parametrize("module", SERVING_ENTRY_MODULES + NO_PDF_OFFLINE_ENTRY_MODULES)
 def test_serving_entry_module_never_loads_pymupdf(module):
     assert _pdf_libraries_after_fresh_import(module) == []
 

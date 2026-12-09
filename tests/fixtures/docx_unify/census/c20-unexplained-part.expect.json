@@ -1,0 +1,26 @@
+{
+ "case": "c20-unexplained-part",
+ "construct": "An XML part word/fieldnotes.xml (content type application/xml through the Default) that no relationship targets and that holds text.",
+ "spec": [
+  "not defined: ECMA-376-1:2016 Part 1 does not say how a consumer treats a part that no relationship targets; the maintainer decision counts its text under unknown_part_text"
+ ],
+ "carried_in_order": [
+  "Orphan part census opens in the body.",
+  "Orphan part census closes in the body."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Orphan part line about the generator fuel log",
+  "Second orphan line about the roof drains"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "unknown_part_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 2,
+  "word/fieldnotes.xml": 2
+ }
+}

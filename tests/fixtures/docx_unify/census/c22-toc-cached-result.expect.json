@@ -1,0 +1,33 @@
+{
+ "case": "c22-toc-cached-result",
+ "construct": "A TOC field whose begin follows words in its first paragraph, whose cached result (three entries with nested PAGEREF fields and one nested MACROBUTTON) spans three paragraphs, and whose end mark starts a Heading 1 paragraph that has its own words. The cached entries are stale: they do not match the headings.",
+ "spec": [
+  "ECMA-376-1:2016 17.16.18 fldChar: \"A complex field is defined via the use of the two required complex field characters: a start character, which specifies the beginning of a complex field within the document content; and an end character, which specifies the end of a complex field. This syntax allows multiple fields to be embedded (or \"nested\") within each other in a document.\"",
+  "ECMA-376-1:2016 17.16.5.68 TOC: \"Builds a table of contents ... and inserts that table at this place in the document. Each table entry is a separate paragraph.\" \"Field Value: The table of contents.\"",
+  "ECMA-376-1:2016 17.16.5.45 PAGEREF: \"Field Value: The number of the page containing the bookmark.\"",
+  "ECMA-376-1:2016 17.16.18 fldChar: \"these two items are separated by the optional separator character, which defines the end of the field codes and the beginning of the field contents. The omission of this character shall be used to specify that the contents of the field are entirely field codes (i.e. the field has no result).\""
+ ],
+ "carried_in_order": [
+  "Binder index below.",
+  "Fuel rota for the standby generators",
+  "Fill the day tank before the weekly load test.",
+  "Dip stick handling",
+  "Read the dip stick at eye level and log the value."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Generator fuel rota summary",
+  "Diesel tank dip readings",
+  "Battery room walk list",
+  "BatteryListMacro",
+  "Open the battery list"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 16
+ },
+ "census_values": {}
+}

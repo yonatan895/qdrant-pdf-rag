@@ -1,0 +1,33 @@
+{
+ "case": "c06-smartart",
+ "construct": "Inline SmartArt: dgm:relIds points at diagram data, layout, quick style and colors parts; the data part holds the node text and the Microsoft diagram drawing part holds a copy of it.",
+ "spec": [
+  "ECMA-376-1:2016 14.2.4 Diagram Data Part: \"An instance of this part type contains the semantic data for a diagram.\"",
+  "ECMA-376-1:2016 21.4.3.5 pt (Point): \"A point is not only responsible for holding the data associated with a node in a diagram\"",
+  "ECMA-376-1:2016 21.4.3.8 t (Text Body): \"There should be a signle paragraph and no text runs. Any runs in the first paragraph and paragraphs in addition to the first are ignored.\" (spec text contradicts what Word writes; see README)",
+  "MS-ODRAWXML Diagram Layout (drawing part): \"Content Type application/vnd.ms-office.drawingml.diagramDrawing+xml ... Source Relationship http://schemas.microsoft.com/office/2007/relationships/diagramDrawing ... An instance of this part specifies the last successful layout of a diagram.\"",
+  "ECMA-376-4:2016 12.2.4 Diagram Data Part (Transitional): source relationship \"http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData\""
+ ],
+ "carried_in_order": [
+  "SmartArt census opens before the diagram.",
+  "The isolation steps are drawn below.",
+  "SmartArt census closes after the diagram."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Isolate the pump feed",
+  "Drain the coil loop",
+  "Tag the valve handle"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "smartart_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 3,
+  "word/diagrams/data1.xml": 3,
+  "word/diagrams/drawing1.xml": 3
+ }
+}

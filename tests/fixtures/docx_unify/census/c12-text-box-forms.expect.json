@@ -1,0 +1,37 @@
+{
+ "case": "c12-text-box-forms",
+ "construct": "Text boxes in five forms: inline wps, anchored wps, VML v:textbox in w:pict, an anchored wps inside a table cell, and an anchored wps nested inside another text box (no mc:AlternateContent, so each text exists once).",
+ "spec": [
+  "ECMA-376-1:2016 20.4.2.8 inline: \"This element specifies that the DrawingML object located at this position in the document is an inline object.\"",
+  "ECMA-376-1:2016 20.4.2.3 anchor: \"This element specifies that the DrawingML object located at this position in the document is a floating object.\"",
+  "ECMA-376-1:2016 20.4.2.38 txbxContent: \"This element specifies that its contents shall be any rich WordprocessingML content, and that this content is the rich contents of a drawing object defined using DrawingML syntax.\"",
+  "ECMA-376-4:2016 19.1.2.22 textbox (Text Box): \"This element is used to define text that appears inside the shape.\"",
+  "ECMA-376-1:2016 20.4.2.38 txbxContent: \"If this element contains within any of its contents any of the following content, then the document shall be considered non-conformant: ... Additional txbxContent elements (as part of nested DrawingML objects)\" (the nested box is non-conformant; see README)",
+  "MS-OI29500 2.1.1779 (Part 4 14.9.1.1 txbxContent) a: \"Word does not allow textbox content inside endnotes, footnotes, comments, or other textboxes.\""
+ ],
+ "carried_in_order": [
+  "Text box census opens here.",
+  "Inline box sits in this sentence",
+  "Inline box: check the humidity sensor",
+  "The raised floor note is anchored here",
+  "Anchored box: lift floor tiles with two hands",
+  "Legacy box paragraph about cable trays",
+  "Legacy box: trays carry power only",
+  "Patch panel row",
+  "Cell anchor paragraph",
+  "Cell box: label every patch cord",
+  "Outer frame paragraph about the tape library",
+  "Outer box: robot parks at slot zero",
+  "Inner box: never open during a mount",
+  "Text box census closes here."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 14
+ }
+}
