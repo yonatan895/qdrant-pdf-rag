@@ -3054,10 +3054,12 @@ def test_after_going_back_the_refusal_names_the_forward_re_point_to_the_kept_gen
         "changed. This release's generation mainframe_manuals__genB served before and is kept: point the alias "
         "forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm "
         "mainframe_manuals --to mainframe_manuals__genB, then run sh scripts/tools/run-task.sh airgap:deploy "
-        "again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the whole corpus "
-        "into a third generation (docs/install_and_ops.md#upgrade-across-a-rules-change).")
+        "again. Do not set INGEST_REINGEST (remove it from airgap.env if it is still set) or run "
+        "airgap:pipeline for this: that re-embeds the whole corpus into a third generation "
+        "(docs/install_and_ops.md#upgrade-across-a-rules-change).")
     tmp_path, _ = tree
-    assert (tmp_path / "dist" / "stored-rules-changed").read_text() == "mainframe_manuals__genA\n"
+    # No build-first record: the pipeline stops with this refusal and builds nothing.
+    assert not (tmp_path / "dist" / "stored-rules-changed").exists()
     _first_mutation_free(tree)
     assert _mutations(tree) == []
     assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
@@ -3078,8 +3080,41 @@ def test_after_going_back_with_several_kept_generations_the_refusal_names_each_a
         "mainframe_manuals__genB2. Point the alias forward to the one to serve (sh scripts/airgap/generations.sh "
         "list lists them; DENSE_QUANTIZATION must then name the chosen one's form), with nothing embedded: sh scripts/airgap/retire_legacy.sh "
         "--rollback --confirm mainframe_manuals --to <generation>, then run sh scripts/tools/run-task.sh "
-        "airgap:deploy again. Do not set INGEST_REINGEST or run airgap:pipeline for this: that re-embeds the "
-        "whole corpus into another generation (docs/install_and_ops.md#upgrade-across-a-rules-change).")
+        "airgap:deploy again. Do not set INGEST_REINGEST (remove it from airgap.env if it is still set) or "
+        "run airgap:pipeline for this: that re-embeds the whole corpus into another generation "
+        "(docs/install_and_ops.md#upgrade-across-a-rules-change).")
+    assert not (tree[0] / "dist" / "stored-rules-changed").exists()
+    _first_mutation_free(tree)
+    assert _mutations(tree) == []
+
+
+@pytest.mark.parametrize("reingest", ["true", ""], ids=["INGEST_REINGEST_still_set", "INGEST_REINGEST_unset"])
+def test_after_going_back_the_pipeline_stops_at_deploys_forward_refusal_and_builds_nothing(tree, qdrant, reingest):
+    """The whole chain after going back, as an operator runs it: airgap:pipeline with this
+    release's real deploy and the store in the gone-back state. Deploy refuses with the forward
+    re-point; the pipeline stops there with deploy's exit, before the ingest stage, so nothing
+    is embedded and no generation is created, whether or not INGEST_REINGEST is still set; the
+    only refusal printed is the forward one."""
+    tmp_path, _ = tree
+    shutil.copy(REPO / "scripts" / "airgap" / "pipeline.sh", tmp_path / "scripts" / "airgap" / "pipeline.sh")
+    stages = tmp_path / "stages.log"
+    for stage in ("validate", "load", "ingest", "smoke"):
+        write_stub(tmp_path / "scripts" / "airgap" / f"{stage}.sh", f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n')
+    _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
+    _kept_generation(qdrant, "mainframe_manuals__genB", "6f1d2a54-0b6e-4c1e-9a43-1f2d3c4b5a69")
+    collections, aliases = sorted(qdrant.collections), dict(qdrant.aliases)
+    result = _run(tree, *_layout_env(qdrant), ("STAGE_LOG", str(stages)), ("CORPUS_PVC", "corpus"),
+                  ("INGEST_REINGEST", reingest), ("INGEST_TIMEOUT", "86400"), script="pipeline.sh")
+    assert result.returncode == 1
+    assert stages.read_text().splitlines() == ["validate", "load"]
+    fails = [line for line in result.stderr.splitlines() if line.startswith("FAIL:")]
+    assert len(fails) == 1 and fails[0].startswith(
+        "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other extraction rules")
+    assert "point the alias forward to it, with nothing embedded" in fails[0]
+    assert "CORPUS INGESTION FIRST" not in result.stdout and "INGEST_REINGEST=true;" not in result.stderr
+    assert not (tmp_path / "dist" / "stored-rules-changed").exists()
+    assert sorted(qdrant.collections) == collections and qdrant.aliases == aliases
+    assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
     _first_mutation_free(tree)
     assert _mutations(tree) == []
 

@@ -2462,7 +2462,8 @@ Both forms:
   added and changed documents. While A is live, B's `airgap:deploy` refusal
   (`E_RULES_CHANGED`) names this re-point and every kept generation of B's rules that
   served under the alias (more than one after a `DENSE_QUANTIZATION` change: pick with
-  `generations.sh list`). Do not rerun the pipeline for this: with
+  `generations.sh list`); `airgap:pipeline` stops at that same refusal, before its
+  ingest stage, and builds nothing, also with `INGEST_REINGEST` still set. Do not rerun the pipeline for this: with
   `INGEST_REINGEST=true` and A live it re-embeds the whole corpus into a third
   generation.
 - **Rehearsed** by `tests/test_integration_sim.py` (`sim` job), the previous
