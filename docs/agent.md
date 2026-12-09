@@ -2466,7 +2466,8 @@ Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only; the console,
 amends it; the image is `images/openwebui/Containerfile` and the offline Kind
 acceptance lane is `scripts/openwebui/acceptance.sh` ([openwebui-dev](openwebui-dev.md)).
 The console stays the supported fallback and HA path (ADR-0008). **Decision owner:**
-[`integrations/openwebui/docs_pipe.py`](../integrations/openwebui/docs_pipe.py).
+[`charts/mainframe-rag/files/openwebui/docs_pipe.py`](../charts/mainframe-rag/files/openwebui/docs_pipe.py)
+(the only copy; the chart ships it).
 **Evidence:** [Pipe tests](../tests/test_openwebui_docs_pipe.py), which drive
 the documented Pipe interface against a fake agent built from the agent's own
 SSE formatters and `SuppliedExcerpt`, plus a round trip through the real app.
@@ -2519,7 +2520,7 @@ secret identifies the Pipe, not a user).
 **Install (admin; verify each step on the pinned version).**
 
 1. Review the file at a merged commit and record `sha256sum
-   integrations/openwebui/docs_pipe.py`.
+   charts/mainframe-rag/files/openwebui/docs_pipe.py`.
 2. Admin Panel → Functions → new function: id `docs`, name `Docs`, content =
    the file. The API equivalent is `POST /api/v1/functions/create` with
    `{"id": "docs", "name": "Docs", "content": <file>, "meta": {...}}` and an
@@ -2550,8 +2551,8 @@ wherever the feedback store is on.
 **Decision owners:**
 [ADR-0005](adr/0005-answer-feedback-data-boundary.md) (store, D5) and
 [ADR-0007 V2](adr/0007-open-webui-docs-front-end.md). **Code:**
-[`integrations/openwebui/rating_action.py`](../integrations/openwebui/rating_action.py)
-(chart copy pinned equal). **Evidence:**
+[`charts/mainframe-rag/files/openwebui/rating_action.py`](../charts/mainframe-rag/files/openwebui/rating_action.py)
+(the only copy; the chart ships it). **Evidence:**
 [Action tests](../tests/test_openwebui_rating_action.py), including a round trip from the Pipe
 through the real `/v1/chat` and `/v1/feedback`.
 

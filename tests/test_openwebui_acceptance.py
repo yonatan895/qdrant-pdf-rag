@@ -52,7 +52,7 @@ def test_trial_directory_is_gone_and_pins_are_complete():
 def test_dev_environment_reads_the_working_tree_not_git_refs():
     dev = (DIR / "dev.sh").read_text() + (DIR / "lib.sh").read_text()
     assert "CHART_REF" not in dev and "PIPE_REF" not in dev and "git archive" not in dev
-    assert "integrations/openwebui/docs_pipe.py" in dev and "charts/mainframe-rag" in dev
+    assert "charts/mainframe-rag/files/openwebui/docs_pipe.py" in dev and "charts/mainframe-rag" in dev
 
 
 def test_lock_conflict_is_reported_not_silent():
@@ -96,7 +96,7 @@ def test_pod_security_restricted_shape():
 
 def test_harness_model_ids_are_the_pipe_entries():
     """v0.13.4 lists the manifold Pipe as one `<Function id>.<entry id>` model per entry."""
-    from integrations.openwebui import docs_pipe
+    from tests.helpers_openwebui import docs_pipe
 
     spec = importlib.util.spec_from_file_location(
         "owui_provision_pipe", ROOT / "charts" / "mainframe-rag" / "files" / "openwebui" / "provision_pipe.py")
@@ -2078,10 +2078,9 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     its header; the lane's tool list, stop reasons and entry are the product's."""
     import typing
 
-    from integrations.openwebui import docs_pipe
-
     from mainframe_rag import config
     from mainframe_rag.agent import answer_research, answer_tools
+    from tests.helpers_openwebui import docs_pipe
 
     server, _url = _mock("words", {})
     names = _mock_names(server)

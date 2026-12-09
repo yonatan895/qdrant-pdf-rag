@@ -1722,7 +1722,7 @@ def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_complet
 def test_keepalive_interval_is_below_every_hop_idle_limit():
     """The comment must reach each hop before its idle limit: the smallest default a hop falls
     back to is the OpenShift router's 30 s (scripts/openwebui/checks.py)."""
-    from integrations.openwebui import docs_pipe
+    from tests.helpers_openwebui import docs_pipe
 
     hop_limits = [30.0, docs_pipe.Pipe.Valves().TIMEOUT_S, 300.0, 600.0]
     assert sse_mod.KEEPALIVE_INTERVAL_S == KEEPALIVE_INTERVAL_S < min(hop_limits)

@@ -945,7 +945,8 @@ def _pipe_session(turn_one: bytes, question: str, follow_up: str) -> tuple[str, 
     import asyncio
 
     import httpx
-    from integrations.openwebui import docs_pipe
+
+    from tests.helpers_openwebui import docs_pipe
 
     sent: list[dict] = []
 
@@ -2250,7 +2251,8 @@ def _pipe_body(turns: list[dict]) -> dict:
     import asyncio
 
     import httpx
-    from integrations.openwebui import docs_pipe
+
+    from tests.helpers_openwebui import docs_pipe
 
     sent: list[dict] = []
 
@@ -2439,7 +2441,7 @@ def test_session_flags_are_refused_when_inconsistent(tmp_path, extra):
 
 def test_a_history_the_pipe_cannot_fit_is_a_fixed_error_row(site_eval, tmp_path):
     """Over the Pipe's body cap the Pipe makes no call, so no request is sent."""
-    from integrations.openwebui import docs_pipe
+    from tests.helpers_openwebui import docs_pipe
 
     turns = [{"role": "user", "content": "x" * (docs_pipe.DEFAULT_MAX_BODY_CHARS + 1)}]
     path = _write_sessions(tmp_path, [_session(turns=turns)])

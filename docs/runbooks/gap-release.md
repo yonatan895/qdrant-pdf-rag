@@ -29,7 +29,9 @@ The record each release fills in is the
   released from the gap: report it upstream (D2). Inside
   `charts/mainframe-rag/`, a nested `charts/` subtree (vendored subchart)
   and any `Chart.lock` are refused too: third-party chart code would reach
-  the deployment with no licence or provenance record. The allow-list sees
+  the deployment with no licence or provenance record. So are the docs Pipe
+  and the rating Action (`files/openwebui/docs_pipe.py`, `rating_action.py`):
+  Open WebUI integration inputs not shown safe for gap releases. The allow-list sees
   paths only, so it cannot see a `dependencies:` edit in `Chart.yaml`.
 - `release.sh classify` lists every changed path with its verdict.
 
