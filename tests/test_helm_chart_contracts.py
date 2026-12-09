@@ -4502,7 +4502,7 @@ def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
-TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search (ADR-0017 D3); "
+TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
@@ -4555,7 +4555,7 @@ def test_tool_research_off_by_default_changes_nothing(zos_chart):
     with open(CHART / "values.yaml", encoding="utf-8") as f:
         assert yaml.safe_load(f)["toolResearch"] == {
             "enabled": False, "tools": [], "pipeSecret": {"secretName": ""},
-            "auditKey": {"secretName": "", "key": "audit-key"}}
+            "auditKey": {"secretName": "", "key": "audit-key"}, "splunk": {"secretName": "", "smf": {}}}
     named = {"pipeSecret": {"secretName": "rag-tools-pipe"}, "auditKey": {"secretName": "rag-tools-audit"}}
     for inputs in (json.loads(json.dumps(OWUI_ON)), _zos_values()):
         absent = _helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart)
@@ -4701,7 +4701,7 @@ def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos
                  TOOLS_NEEDS_MODE, id="tool with the mode off"),
     pytest.param(lambda: _tools_values({"tools": ["dataset_read", "job_status"]}), TOOLS_CATALOGUE,
                  id="a bridge tool outside the mode's catalogue"),
-    pytest.param(lambda: _tools_values({"tools": ["splunk_search"]}), TOOLS_CATALOGUE,
+    pytest.param(lambda: _tools_values({"tools": ["gitlab_search"]}), TOOLS_CATALOGUE,
                  id="unknown tool"),
     pytest.param(lambda: _zos_values(toolResearch={"tools": ["no_such_tool"]}), TOOLS_CATALOGUE,
                  id="unknown tool with the mode off"),
@@ -4741,7 +4741,7 @@ def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     name or other value is echoed."""
     stderr = _tools_fail(zos_chart, values())
     assert want in stderr
-    for value in ("splunk_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit", "zos-read",
+    for value in ("gitlab_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit", "zos-read",
                   "zos-bridge", "rag-tools-pipe", "rag-tools-audit", "other-key"):
         assert value not in stderr.split("execution error")[-1]
 
@@ -4803,16 +4803,167 @@ def test_tool_research_chart_catalogue_is_the_agents():
     assert TOOLS_CATALOGUE.startswith(
         f"toolResearch.tools must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
     # The names whose source is the bridge, which must register a tool before the agent
-    # offers it (answer_tools.start_catalogue); the manuals search needs no registration.
+    # offers it (answer_tools.start_catalogue); the manuals search and the Splunk search
+    # need no registration.
     (bridged,) = re.findall(r'\$bridged := list((?: "[a-z_]+")+) -', helpers)
     assert tuple(re.findall(r'"([a-z_]+)"', bridged)) == tuple(
-        name for name, source in SOURCE_TOOLS.items() if source != "manuals")
+        name for name, source in SOURCE_TOOLS.items() if source == "zos")
     # The listing rule names no tool beyond that list: it follows the lists, not one name.
     entry = helpers.split('define "mainframe-rag.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
     assert [line for line in entry.splitlines()
             if any(f'"{name}"' in line for name in TOOL_RESEARCH_TOOL_NAMES)] == [
         next(line for line in entry.splitlines() if "$bridged :=" in line)]
 
+
+
+# --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D4) ---
+
+SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
+                "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
+SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
+SPLUNK_TOOL_GATEWAY_OFF = (
+    "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the "
+    "Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true "
+    "in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS")
+SPLUNK_TOOL_NO_SECRET = (
+    "toolResearch.tools names splunk_search without toolResearch.splunk.secretName: the agent calls the Splunk "
+    "gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key "
+    "agent-secret) and set it (TOOL_RESEARCH_SPLUNK_SECRET in airgap.env), or remove splunk_search from "
+    "TOOL_RESEARCH_TOOLS")
+SPLUNK_TOOL_SECRET_REUSED = (
+    "toolResearch.splunk.secretName must differ from teamTools.splunk.secretName, toolResearch.pipeSecret.secretName, "
+    "toolResearch.auditKey.secretName and every zosRead Secret: the agent's gateway secret has its own Secret, "
+    "rotation and readers")
+SPLUNK_TOOL_NO_SMF = (
+    "toolResearch.tools names splunk_search without a block in toolResearch.splunk.smf (smf30, smf14_15 or "
+    "smf62_64): the gateway's SMF templates have no default site names (ADR-0017 D3). Set at least one "
+    "(TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env), or "
+    "remove splunk_search from TOOL_RESEARCH_TOOLS")
+SPLUNK_TOOL_SMF30_KEYS = (
+    "toolResearch.splunk.smf.smf30 must have exactly the keys index, sourcetype, retention_days, job, step, procstep, "
+    "program, completion, abend, subtype (ADR-0017 D3); names and values are not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
+    "in airgap.env)")
+SPLUNK_TOOL_ROLES = (
+    "toolResearch.tools names splunk_search: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles "
+    "must be listed in teamTools.splunk.approvedRoles, in either gateway auth mode (ADR-0017 D4); role names are not "
+    "shown. Approve the role after the premise review (SPLUNK_GATEWAY_APPROVED_ROLES in airgap.env), or remove "
+    "splunk_search from TOOL_RESEARCH_TOOLS")
+
+
+def _splunk_tool_values(mode: str = "bearer", splunk_tool: dict | None = None, tools=("manuals_search", "splunk_search"),
+                        gateway: dict | None = None) -> dict:
+    """The Splunk gateway on with every sign-in and admin role approved, and the mode on with the
+    manuals search and the Splunk search listed: the entry's Secrets, the agent's own gateway
+    Secret and the SMF 30 site names. `splunk_tool` replaces the toolResearch.splunk block."""
+    values = _splunk_values(mode, {"approvedRoles": ["staff", *SPLUNK_ADMIN_ROLES], **(gateway or {})})
+    values["toolResearch"] = {
+        "enabled": True, "tools": list(tools), "pipeSecret": {"secretName": "rag-tools-pipe"},
+        "auditKey": {"secretName": "rag-tools-audit"},
+        "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}} if splunk_tool is None
+        else splunk_tool}
+    return values
+
+
+def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, monkeypatch):
+    """With splunk_search listed the agent gets the gateway's URL and its own bearer by reference;
+    the gateway gets the same reference, the SMF site names as smf.json in its configuration
+    (which rolls the pod) and the agent's pods in its ingress. Nothing else changes, and the
+    caller mode's own Secret and ingress stay as they were. The gateway's loader takes the
+    rendered names file and the agent starts with the tool from the rendered pod."""
+    from mainframe_rag.config import Settings
+    from mainframe_rag.gateways import smf
+
+    on = run_new_template(_splunk_tool_values(), chart=owui_chart)
+    off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
+    assert set(on) == set(off)
+    assert {key for key in off if on[key] != off[key]} == {
+        ("Deployment", "rag-agent"), *(key for key in SPLUNK_KEYS if key[0] != "Service")}
+    agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
+    assert {n: e for n, e in agent.items() if n not in agent_off} == {
+        "TOOL_RESEARCH_SPLUNK_URL": {"name": "TOOL_RESEARCH_SPLUNK_URL", "value": "http://rag-splunk-gateway:8080"},
+        "TOOL_RESEARCH_SPLUNK_SECRET": {"name": "TOOL_RESEARCH_SPLUNK_SECRET", "valueFrom": SPLUNK_AGENT_REF}}
+    assert agent["TOOL_RESEARCH_TOOLS"]["value"] == "manuals_search,splunk_search"
+    gw, gw_off = on["Deployment", "rag-splunk-gateway"], off["Deployment", "rag-splunk-gateway"]
+    env, env_off = env_map(gw, "gateway"), env_map(gw_off, "gateway")
+    assert {n: e for n, e in env.items() if n not in env_off} == {
+        "SPLUNK_GATEWAY_AGENT_SECRET": {"name": "SPLUNK_GATEWAY_AGENT_SECRET", "valueFrom": SPLUNK_AGENT_REF},
+        "SPLUNK_SMF_NAMES_FILE": {"name": "SPLUNK_SMF_NAMES_FILE", "value": f"{SPLUNK_MOUNT}/smf.json"}}
+    assert {n: e for n, e in env.items() if n in env_off} == env_off
+    mounts = gw["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+    assert {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True} in mounts
+    data, data_off = on["ConfigMap", "rag-splunk-gateway"]["data"], off["ConfigMap", "rag-splunk-gateway"]["data"]
+    names = json.loads(data.pop("smf.json"))
+    assert names == {"smf30": SPLUNK_SMF30} and data == data_off
+    assert env["SPLUNK_SMF_NAMES_FILE"]["value"].endswith("/smf.json") and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
+    allowed = json.loads(data["config.json"])["backend"]["allowed_indexes"]
+    assert smf.site_names_from_doc(names, smf.load_templates()[0], allowed) == names
+    checksum = "checksum/config"
+    assert (gw["spec"]["template"]["metadata"]["annotations"][checksum]
+            != gw_off["spec"]["template"]["metadata"]["annotations"][checksum])
+    policy = on["NetworkPolicy", "rag-splunk-gateway"]
+    for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
+        assert policy_allows(policy, "ns", {}, 8080, labels)
+    for labels in ({"app": "rag-feedback"}, {}):
+        assert not policy_allows(policy, "ns", {}, 8080, labels)
+    assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
+    assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
+    assert policy["spec"]["egress"] == off["NetworkPolicy", "rag-splunk-gateway"]["spec"]["egress"]
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_SPLUNK_URL", "REQUEST_DEADLINE_S"):
+        monkeypatch.setenv(name, agent[name]["value"])
+    monkeypatch.setenv("TOOL_RESEARCH_SPLUNK_SECRET", "Sa7_-" * 8)  # the Secret's value, a stand-in
+    assert Settings(_env_file=None).tool_research_tool_names() == ("manuals_search", "splunk_search")
+
+
+def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
+    """The agent's gateway Secret and the SMF site names, set while splunk_search is not listed
+    (with the mode on or off), render the same bytes as no such values."""
+    for tools, enabled in ((("manuals_search",), True), ((), False)):
+        values = _splunk_tool_values(tools=tools)
+        values["toolResearch"]["enabled"] = enabled
+        named = _splunk_render(owui_chart, values)
+        del values["toolResearch"]["splunk"]
+        bare = _splunk_render(owui_chart, values)
+        assert named.returncode == bare.returncode == 0, named.stderr + bare.stderr
+        assert named.stdout == bare.stdout
+        assert "SPLUNK_SMF" not in named.stdout and "agent-secret" not in named.stdout
+
+
+@pytest.mark.parametrize(("values", "want"), [
+    pytest.param(lambda: _splunk_tool_values(gateway={"enabled": False}), SPLUNK_TOOL_GATEWAY_OFF,
+                 id="the gateway off"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"smf": {"smf30": dict(SPLUNK_SMF30)}}),
+                 SPLUNK_TOOL_NO_SECRET, id="no agent Secret"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "splunk-gw", "smf": {"smf30": SPLUNK_SMF30}}),
+                 SPLUNK_TOOL_SECRET_REUSED, id="the agent Secret is Open WebUI's"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {}}),
+                 SPLUNK_TOOL_NO_SMF, id="no SMF block"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": {k: v for k, v in SPLUNK_SMF30.items() if k != "abend"}}}), SPLUNK_TOOL_SMF30_KEYS,
+                 id="a block without one of its names"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": {**SPLUNK_SMF30, "dataset": "F8"}}}), SPLUNK_TOOL_SMF30_KEYS, id="a block with another name"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": {**SPLUNK_SMF30, "job": "Index"}}}),
+                 "toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 "
+                 "or '_', and no search keyword or reserved field; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
+                 "in airgap.env)", id="a field name that is a reserved field"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": {**SPLUNK_SMF30, "index": "idx_other"}}}),
+                 "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of "
+                 "teamTools.splunk.config: the gateway refuses to start otherwise (ADR-0015 D2); the value is not "
+                 "shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)", id="an index the gateway may not search"),
+    pytest.param(lambda: _splunk_tool_values("oidc", gateway={"approvedRoles": list(SPLUNK_ADMIN_ROLES)}),
+                 SPLUNK_TOOL_ROLES, id="a sign-in role outside the gateway's approved roles in oidc mode"),
+])
+def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
+    """ADR-0017 D4: splunk_search is refused without the gateway, without the agent's own
+    Secret, without SMF site names in their exact shape, and unless every sign-in and admin
+    role is the gateway's approved role in either auth mode. No name or value is echoed."""
+    stderr = _tools_fail(owui_chart, values())
+    assert want in stderr
+    shown = stderr.split("execution error")[-1]
+    for value in ("rag-tools-splunk", "splunk-gw", "idx_other", "st:a", "Index", "F8", "staff", "docs-admins"):
+        assert value not in shown, value
 
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]
 

@@ -1049,7 +1049,123 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue. These scripts run on the
 # bastion without the agent package and the chart cannot read Python, so each keeps a copy;
 # tests fail when the three differ.
-TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
+TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search", "splunk_search")
+
+# splunk_search's site names (ADR-0017 D3): one operator key per SMF source of the gateway's
+# fixed templates, each comma-separated name=value pairs with exactly that source's names. No
+# default: an unset key offers none of that source's templates. The names are site facts, so
+# a refusal names the key and the rule, never a supplied name or value.
+TOOL_RESEARCH_SPLUNK_SMF_KEYS: dict[str, str] = {
+    "smf30": "TOOL_RESEARCH_SPLUNK_SMF30",
+    "smf14_15": "TOOL_RESEARCH_SPLUNK_SMF14_15",
+    "smf62_64": "TOOL_RESEARCH_SPLUNK_SMF62_64",
+}
+_SMF_COMMON = ("index", "sourcetype", "retention_days", "job")
+TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
+    "smf30": (*_SMF_COMMON, "step", "procstep", "program", "completion", "abend", "subtype"),
+    "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
+    "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
+}
+_SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
+_SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_SMF_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+_SMF_RETENTION = re.compile(r"[0-9]{1,3}")
+# Search keywords and fields a template's own terms set; a site field name is never one.
+SMF_RESERVED_FIELDS = ("index", "earliest", "latest", "source", "sourcetype", "host", "splunk_server", "as",
+                       "by", "or", "and", "not", "xor", "in", "like", "true", "false", "null")
+
+
+def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
+    """One SMF source's site names from its operator key, or None while it is unset."""
+    if not raw.strip():
+        return None
+    key, wanted = TOOL_RESEARCH_SPLUNK_SMF_KEYS[source], TOOL_RESEARCH_SPLUNK_SMF_NAMES[source]
+    names: dict[str, object] = {}
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        name, sep, value = item.partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or not name or not value:
+            raise ValueError(f"{key} must be comma-separated name=value pairs; the value is not shown")
+        if name not in wanted:
+            raise ValueError(f"{key} may name only {', '.join(wanted)}; the other name is not shown")
+        if name in names:
+            raise ValueError(f"{key} names one of its site names twice; the value is not shown")
+        if name == "index":
+            if _SMF_INDEX.fullmatch(value) is None:
+                raise ValueError(f"{key} index must be 1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with "
+                                 "'-'; the value is not shown")
+        elif name == "sourcetype":
+            if _SMF_SOURCETYPE.fullmatch(value) is None:
+                raise ValueError(f"{key} sourcetype must be 1 to 128 of A-Z, a-z, 0-9, '_', '.', ':' or '-'; "
+                                 "the value is not shown")
+        elif name == "retention_days":
+            if _SMF_RETENTION.fullmatch(value) is None or not 1 <= int(value) <= 366:
+                raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
+            names[name] = int(value)
+            continue
+        elif _SMF_FIELD.fullmatch(value) is None:
+            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
+                             "'_'; the value is not shown")
+        elif value.lower() in SMF_RESERVED_FIELDS:
+            raise ValueError(f"{key} {name} must not be a search keyword or reserved field "
+                             f"({', '.join(SMF_RESERVED_FIELDS)}, in any case); the value is not shown")
+        names[name] = value
+    missing = [name for name in wanted if name not in names]
+    if missing:
+        raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
+    return {name: names[name] for name in wanted}
+
+
+def _tool_research_splunk(values: Mapping[str, str], secret: str,
+                          smf: dict[str, dict[str, object]]) -> dict[str, object]:
+    """ADR-0017 D4's render guards of splunk_search, in the chart helper's order: the gateway
+    is deployed, the agent has a bearer Secret of its own, at least one SMF source has its site
+    names, each SMF index is one the gateway may search, and every sign-in and admin role is an
+    approved role of the gateway, in either of its auth modes (the agent knows no group on the
+    Docs path)."""
+    if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
+                         "reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set "
+                         "SPLUNK_GATEWAY_ENABLED=true, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    if not secret:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent "
+                         "calls the Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
+                         "D4). Create the Secret (key agent-secret) and set it, or remove splunk_search from "
+                         "TOOL_RESEARCH_TOOLS")
+    others = ("SPLUNK_GATEWAY_SECRET", "TOOL_RESEARCH_PIPE_SECRET", "TOOL_RESEARCH_AUDIT_SECRET", "ZOS_READ_SECRET",
+              "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")
+    if secret in [values.get(key, "") for key in others]:
+        raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, "
+                         "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the "
+                         "agent's gateway secret has its own Secret, rotation and readers")
+    if not smf:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
+                         "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF "
+                         "templates have no default site names (ADR-0017 D3). Set at least one, or remove "
+                         "splunk_search from TOOL_RESEARCH_TOOLS")
+    # The gateway searches only its allowed indexes and refuses to start with an SMF index
+    # outside them (one replica: the Team model's tools would go down with it).
+    try:
+        doc = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
+        allowed = doc["backend"]["allowed_indexes"]
+    except (ValueError, KeyError, TypeError):
+        allowed = []
+    for source, site_names in smf.items():
+        if not isinstance(allowed, list) or site_names["index"] not in allowed:
+            raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
+                             "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
+                             "the value is not shown")
+    approved = _approved_roles("SPLUNK_GATEWAY_APPROVED_ROLES", values)
+    signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+                 for role in values.get(key, "").split(",") if role.strip()]
+    if any(role not in approved for role in signed_in):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+                         "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in SPLUNK_GATEWAY_APPROVED_ROLES, in either "
+                         "gateway auth mode (ADR-0017 D4); role names are not shown. Approve the role after the "
+                         "premise review, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    return {"secretName": secret, "smf": smf}
 
 
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
@@ -1106,6 +1222,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     that owner first. A name outside the closed list is refused whatever the switch says.
     A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
     one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
+    splunk_search's guards are the gateway's caller rules (_tool_research_splunk).
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
     pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
@@ -1117,6 +1234,15 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
+    # splunk_search's inputs are checked whenever set, and written only while it is listed.
+    splunk_secret = values.get("TOOL_RESEARCH_SPLUNK_SECRET", "")
+    if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
+        raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
+    smf: dict[str, dict[str, object]] = {}
+    for source, smf_key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items():
+        site_names = _smf_site_names(source, values.get(smf_key, ""))
+        if site_names is not None:
+            smf[source] = site_names
     tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
     if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
         raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
@@ -1160,6 +1286,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
                              "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
                              "and set it, or clear TOOL_RESEARCH_TOOLS")
+    splunk = _tool_research_splunk(values, splunk_secret, smf) if "splunk_search" in tools else None
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
     # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
@@ -1204,6 +1331,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "enabled": True, "tools": tools,
         **({"pipeSecret": {"secretName": pipe_secret}} if pipe_secret else {}),
         **({"auditKey": {"secretName": audit_secret, "key": audit_key}} if audit_secret else {}),
+        **({"splunk": splunk} if splunk else {}),
     }
 
 

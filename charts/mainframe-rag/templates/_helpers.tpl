@@ -597,14 +597,15 @@ keys, never values. A tool switch is refused without the mode switch, without th
 Secret and without its source's render guards. dataset_read's guards (approved roles, closed
 caller paths, the read's own Secrets) are the z/OS read's, so this helper asks that owner
 instead of repeating them, and they are all a read in the mode needs beyond the mode's own
-secret; the manuals search is the agent's own retrieval and has none. The entry's audit tag
+secret; the manuals search is the agent's own retrieval and has none; splunk_search's are the
+gateway's caller rules (toolResearchSplunkGuards). The entry's audit tag
 is keyed by the z/OS read's key while that read is on, so a user has one tag, and by the
 entry's own key otherwise.
 */}}
 {{- define "mainframe-rag.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -640,8 +641,97 @@ entry's own key otherwise.
 {{- fail "toolResearch.auditKey.key must not be empty" -}}
 {{- end -}}
 {{- end -}}
+{{- if has "splunk_search" $tools -}}
+{{- include "mainframe-rag.toolResearchSplunkGuards" . -}}
+{{- end -}}
 {{- end -}}
 {{- if $t.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+splunk_search's render guards (ADR-0017 D4), the mapper's in model_config.tool_research_config
+in the same order; messages name keys and rules, never values (the SMF names are site facts).
+The agent is the Splunk gateway's second caller: the gateway is deployed, the agent has a
+bearer Secret of its own (never Open WebUI's, the mode's or a z/OS read's), the gateway's
+fixed SMF templates have their site names (no default) on indexes the gateway may search
+(it refuses to start otherwise), and everyone who can reach the mode
+can already search what the gateway returns: every sign-in and admin role is an approved role
+of the gateway, in either auth mode, with no group waiver (the agent sees no group on the
+Docs path). Renders nothing.
+*/}}
+{{- define "mainframe-rag.toolResearchSplunkGuards" -}}
+{{- $t := .Values.toolResearch | default dict -}}
+{{- $s := $t.splunk | default dict -}}
+{{- $team := (.Values.teamTools | default dict).splunk | default dict -}}
+{{- $z := .Values.zosRead | default dict -}}
+{{- if not (include "mainframe-rag.splunkGatewayEnabled" .) -}}
+{{- fail "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- $secret := toString ($s.secretName | default "") -}}
+{{- if not $secret -}}
+{{- fail "toolResearch.tools names splunk_search without toolResearch.splunk.secretName: the agent calls the Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_SPLUNK_SECRET in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- $others := list (toString ($team.secretName | default "")) (toString (($t.pipeSecret | default dict).secretName | default "")) (toString (($t.auditKey | default dict).secretName | default "")) (toString ($z.secretName | default "")) (toString (($z.bridgeToken | default dict).secretName | default "")) (toString (($z.pipeSecret | default dict).secretName | default "")) (toString (($z.auditKey | default dict).secretName | default "")) -}}
+{{- if has $secret (compact $others) -}}
+{{- fail "toolResearch.splunk.secretName must differ from teamTools.splunk.secretName, toolResearch.pipeSecret.secretName, toolResearch.auditKey.secretName and every zosRead Secret: the agent's gateway secret has its own Secret, rotation and readers" -}}
+{{- end -}}
+{{- $smf := $s.smf | default dict -}}
+{{- if not $smf -}}
+{{- fail "toolResearch.tools names splunk_search without a block in toolResearch.splunk.smf (smf30, smf14_15 or smf62_64): the gateway's SMF templates have no default site names (ADR-0017 D3). Set at least one (TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- $common := list "index" "sourcetype" "retention_days" "job" -}}
+{{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
+{{- /* The gateway check above parsed the configuration; its backend is an object there. */ -}}
+{{- $allowed := ((fromJson (toString $team.config)).backend | default dict).allowed_indexes | default list -}}
+{{- $reserved := list "index" "earliest" "latest" "source" "sourcetype" "host" "splunk_server" "as" "by" "or" "and" "not" "xor" "in" "like" "true" "false" "null" -}}
+{{- range $source, $block := $smf -}}
+{{- $want := index $wanted $source -}}
+{{- $key := printf "TOOL_RESEARCH_SPLUNK_%s" (upper $source) -}}
+{{- $exact := and (kindIs "map" $block) (eq (len (keys ($block | default dict))) (len $want)) -}}
+{{- range $want -}}
+{{- if not (and (kindIs "map" $block) (hasKey $block .)) }}{{ $exact = false }}{{ end -}}
+{{- end -}}
+{{- if not $exact -}}
+{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) $key) -}}
+{{- end -}}
+{{- range $name, $value := $block -}}
+{{- $text := toString $value -}}
+{{- $rule := "a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or '_', and no search keyword or reserved field" -}}
+{{- $fits := and (kindIs "string" $value) (regexMatch "^[A-Za-z][A-Za-z0-9_]{0,63}$" $text) (not (has (lower $text) $reserved)) -}}
+{{- if eq $name "index" -}}
+{{- $rule = "1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with '-'" -}}
+{{- $fits = and (kindIs "string" $value) (regexMatch "^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$" $text) -}}
+{{- else if eq $name "sourcetype" -}}
+{{- $rule = "1 to 128 of A-Z, a-z, 0-9, '_', '.', ':' or '-'" -}}
+{{- $fits = and (kindIs "string" $value) (regexMatch "^[A-Za-z0-9_.:-]{1,128}$" $text) -}}
+{{- else if eq $name "retention_days" -}}
+{{- $rule = "an integer from 1 to 366" -}}
+{{- $fits = and (not (kindIs "string" $value)) (regexMatch "^[0-9]{1,3}$" $text) -}}
+{{- if $fits }}{{ $fits = and (ge (int $value) 1) (le (int $value) 366) }}{{ end -}}
+{{- end -}}
+{{- if not $fits -}}
+{{- fail (printf "toolResearch.splunk.smf.%s.%s must be %s; the value is not shown (%s in airgap.env)" $source $name $rule $key) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has (toString $block.index) $allowed) -}}
+{{- fail (printf "toolResearch.splunk.smf.%s.index must be listed in backend.allowed_indexes of teamTools.splunk.config: the gateway refuses to start otherwise (ADR-0015 D2); the value is not shown (%s in airgap.env)" $source $key) -}}
+{{- end -}}
+{{- end -}}
+{{- $approved := $team.approvedRoles | default list -}}
+{{- $oidc := .Values.openwebui.oidc | default dict -}}
+{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
+{{- $role := trim $raw -}}
+{{- if and $role (not (has $role $approved)) -}}
+{{- fail "toolResearch.tools names splunk_search: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.splunk.approvedRoles, in either gateway auth mode (ADR-0017 D4); role names are not shown. Approve the role after the premise review (SPLUNK_GATEWAY_APPROVED_ROLES in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Whether splunk_search renders: the mode is on (its guards passed) and the tool is listed. */}}
+{{- define "mainframe-rag.toolResearchSplunk" -}}
+{{- if and (include "mainframe-rag.toolResearchEnabled" .) (has "splunk_search" ((.Values.toolResearch | default dict).tools | default list)) -}}
 true
 {{- end -}}
 {{- end -}}

@@ -179,6 +179,12 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
             "z/OS reads of a tool-research turn; the key can only lower the ceiling.",
             minimum=1, maximum=2),
+    Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
+            "Splunk searches of a tool-research turn; the key can only lower the ceiling.",
+            minimum=1, maximum=2),
+    Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
+            "Seconds the agent waits for one Splunk search of a tool-research turn.",
+            minimum=5, maximum=120),
     Tunable("TOOL_RESEARCH_MAX_SEARCHES", "int", 2, _AGENT, "measured",
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval; "
             "the key can only lower the ceiling.",

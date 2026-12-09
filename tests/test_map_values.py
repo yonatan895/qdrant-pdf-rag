@@ -47,7 +47,8 @@ ZOS_KEYS = (
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
-                      "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY")
+                      "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
+                      "TOOL_RESEARCH_SPLUNK_SMF30", "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64")
 SITE_EVAL_KEYS = ("SITE_EVAL_ENABLED", "SITE_EVAL_START", "SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS",
                   "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS")
 MAPPER_KEYS = [
@@ -3426,7 +3427,7 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
-TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); "
+TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
@@ -3706,6 +3707,138 @@ def test_tool_research_mapper_catalogue_is_the_agents():
 
     assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
     assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
+
+
+# --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D3, D4) ---
+
+# Synthetic site names, with blanks and a trailing comma as an operator may write them.
+SMF30_RAW = (" index=idx_a, sourcetype=st:a ,retention_days=30,job=F1,step=F2,procstep=F3,program=F4,"
+             "completion=F5,abend=F6,subtype=F7,")
+SMF30_MAPPED = {"index": "idx_a", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
+                "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
+SMF14_15_RAW = "index=idx_b,sourcetype=st:b,retention_days=366,job=G1,dataset=G2,record_type=G3"
+_SPLUNK_TOOL = {
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,splunk_search",
+    "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+    "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW,
+}
+# The values no refusal may show.
+_SPLUNK_TOOL_SHOWN_NEVER = ("tools-splunk", "splunk-gw", "idx_a", "idx_z", "st:a", "F2", "F9", "Host", "400", "1st", "staff")
+
+
+def _smf_gateway_doc() -> dict:
+    """The gateway configuration with the synthetic SMF indexes allowed."""
+    doc = _gateway_doc()
+    doc["backend"]["allowed_indexes"] += ["idx_a", "idx_b"]
+    return doc
+
+
+def _splunk_tool_config(tmp_path, **env):
+    """tool_research_config on the gateway's and Open WebUI's keys with the Splunk search listed;
+    a None value unsets the key."""
+    from scripts.airgap import model_config
+
+    config = tmp_path / "splunk-gateway.json"
+    config.write_text(json.dumps(_smf_gateway_doc()))
+    values = {**OWUI_ON, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+              "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_APPROVED_ROLES": SPLUNK_TEAM_ROLES,
+              **_SPLUNK_TOOL, **env}
+    return model_config.tool_research_config({k: v for k, v in values.items() if v is not None})
+
+
+def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkeypatch, mapper_env, tmp_path):
+    """Operator text -> values -> chart: the agent and the gateway reference the agent's own
+    Secret, and the gateway's smf.json holds the site names as written, retention as an integer.
+    The same keys with splunk_search not listed write nothing."""
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in _SPLUNK_TOOL.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert load_values(out)["toolResearch"]["splunk"] == {"secretName": "tools-splunk", "smf": {"smf30": SMF30_MAPPED}}
+    ref = {"secretKeyRef": {"name": "tools-splunk", "key": "agent-secret"}}
+    assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_SPLUNK_SECRET"] == ref
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(out), "--namespace", "ns",
+         "--show-only", "templates/team-gateways.yaml"], capture_output=True, text=True, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    assert json.loads(docs["ConfigMap", "rag-splunk-gateway"]["data"]["smf.json"]) == {"smf30": SMF30_MAPPED}
+    gateway = docs["Deployment", "rag-splunk-gateway"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {"name": "SPLUNK_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "manuals_search")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert "splunk" not in load_values(out)["toolResearch"] and b"tools-splunk" not in out.read_bytes()
+
+
+def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
+    """Each set key is one source of the gateway's templates; an unset key is none."""
+    got = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, TOOL_RESEARCH_SPLUNK_SMF14_15=SMF14_15_RAW)
+    assert got["splunk"]["smf"] == {"smf14_15": {"index": "idx_b", "sourcetype": "st:b", "retention_days": 366,
+                                                 "job": "G1", "dataset": "G2", "record_type": "G3"}}
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
+                 "job, step, procstep, program, completion, abend, subtype; the other name is not shown",
+                 id="a name outside the source's"),
+    pytest.param(SMF30_RAW.replace("abend=F6,", ""), "TOOL_RESEARCH_SPLUNK_SMF30 must name each of index, sourcetype, "
+                 "retention_days, job, step, procstep, program, completion, abend, subtype; missing: abend",
+                 id="a name missing"),
+    pytest.param(SMF30_RAW.replace("job=F1", "job=1st"), "TOOL_RESEARCH_SPLUNK_SMF30 job must be a field name: a "
+                 "letter, then up to 63 of A-Z, a-z, 0-9 or '_'; the value is not shown", id="a value outside its grammar"),
+    pytest.param(SMF30_RAW.replace("job=F1", "job=Host"), "TOOL_RESEARCH_SPLUNK_SMF30 job must not be a search "
+                 "keyword or reserved field (", id="a reserved field name"),
+    pytest.param(SMF30_RAW.replace("retention_days=30", "retention_days=400"),
+                 "TOOL_RESEARCH_SPLUNK_SMF30 retention_days must be an integer from 1 to 366; the value is not shown",
+                 id="retention out of range"),
+])
+def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, want):
+    """A malformed SMF key is refused whenever it is set, naming the key and the rule, never
+    a supplied name or value (they are site facts)."""
+    with pytest.raises(ValueError) as refused:
+        _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=raw, TOOL_RESEARCH_TOOLS="manuals_search")
+    assert want in str(refused.value)
+    for value in _SPLUNK_TOOL_SHOWN_NEVER:
+        assert value not in str(refused.value), value
+
+
+@pytest.mark.parametrize(("env", "want"), [
+    pytest.param({"SPLUNK_GATEWAY_ENABLED": None},
+                 "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool reads through "
+                 "the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set SPLUNK_GATEWAY_ENABLED=true, "
+                 "or remove splunk_search from TOOL_RESEARCH_TOOLS", id="the gateway off"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SECRET": None},
+                 "TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent calls the "
+                 "Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret "
+                 "(key agent-secret) and set it, or remove splunk_search from TOOL_RESEARCH_TOOLS", id="no agent Secret"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SECRET": "splunk-gw"},
+                 "TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, TOOL_RESEARCH_PIPE_SECRET, "
+                 "TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's gateway secret has its own "
+                 "Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": None},
+                 "TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
+                 "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF templates have no "
+                 "default site names (ADR-0017 D3). Set at least one, or remove splunk_search from TOOL_RESEARCH_TOOLS",
+                 id="no SMF key"),
+    pytest.param({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_APPROVED_ROLES": "docs-admins"},
+                 "TOOL_RESEARCH_TOOLS names splunk_search: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+                 "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in SPLUNK_GATEWAY_APPROVED_ROLES, in either gateway auth "
+                 "mode (ADR-0017 D4); role names are not shown. Approve the role after the premise review, or remove "
+                 "splunk_search from TOOL_RESEARCH_TOOLS", id="a sign-in role outside the approved roles in oidc mode"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW.replace("idx_a", "idx_z")},
+                 "TOOL_RESEARCH_SPLUNK_SMF30 index must be listed in backend.allowed_indexes of "
+                 "SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); the value is not "
+                 "shown", id="an index the gateway may not search"),
+])
+def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
+    """ADR-0017 D4, before any change: the chart's splunk_search render guards, by airgap.env key."""
+    with pytest.raises(ValueError) as refused:
+        _splunk_tool_config(tmp_path, **env)
+    assert str(refused.value) == want
+    for value in _SPLUNK_TOOL_SHOWN_NEVER:
+        assert value not in str(refused.value), value
 
 
 # --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---
