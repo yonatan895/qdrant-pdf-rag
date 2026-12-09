@@ -137,6 +137,19 @@ def shown(value: Value) -> str:
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 TUNABLES: tuple[Tunable, ...] = (
+    # Answer depth beside ANSWER_HIT_LIMIT (docs/agent.md#candidate-selection and
+    # #neighbour-expansion); each switch keeps its own key.
+    Tunable("ANSWER_SELECT_CANDIDATES", "int", 40, _AGENT, "measured",
+            "Hits one retrieval offers candidate selection; at or below ANSWER_HIT_LIMIT selection "
+            "makes no call.",
+            minimum=2, maximum=100),
+    Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
+            "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
+            "adds none.",
+            minimum=1, maximum=128),
+    Tunable("ANSWER_EXPAND_PER_HIT", "int", 4, _AGENT, "measured",
+            "Reading-order neighbours neighbour expansion adds per hit.",
+            minimum=1, maximum=16),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",

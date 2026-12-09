@@ -24,10 +24,13 @@
   stands.
   **Amended 2026-12-09 (maintainer):** "Yes, build the wider ceilings with defaults unchanged". D2's constants become 12
   planning calls, 6 site-source calls per request, z/OS at most 6 and 4
-  model-written manuals searches (the stage budget's ceiling of 900 s is the
-  build's reading, pending the maintainer's approval); no default changes, and a default change is a separate decision on
+  model-written manuals searches; no default changes, and a default change is a separate decision on
   measurements. Marked "Amended 2026-12-09" in D2 and C6; ADR-0003's header
   points here.
+  **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": the stage
+  budget's ceiling becomes 900 s, and z/OS at most 6 in this stage (ADR-0003
+  decision 7 for this stage only) is approved. Marked "Decided 2026-12-10" in
+  D2.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -205,11 +208,9 @@
    numbers above; the Settings keep their defaults (6 steps, 2 z/OS calls, 2
    searches, a 20 s stage budget, an 8,192-token reply cap) and can now be set
    up to the constants (reply cap up to 32,768), so a site tries a longer
-   chain with a key, not a release. *The build's reading, pending the
-   maintainer's approval:* the stage budget's ceiling becomes 900 s (was 120),
-   added the same day under his standing rule that needing a release to try a
-   value is the bigger risk, so that the raised steps are not cut off by the
-   clock. Worst case per request
+   chain with a key, not a release. **Decided 2026-12-10 (maintainer):** the
+   stage budget's ceiling becomes 900 s (was 120), so that the raised steps
+   are not cut off by the clock. Worst case per request
    at the ceilings: 12 planning calls, each with one prompt count; 6 bridge
    reads under the bridge's one identity, step 0 included (was 2); 5
    retrieval calls, the first included (was 3), each with per path one embed

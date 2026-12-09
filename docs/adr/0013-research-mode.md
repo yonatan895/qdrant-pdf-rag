@@ -16,9 +16,10 @@
   **Amended 2026-12-09 (maintainer):** "Yes, build the wider ceilings with defaults unchanged". D4's ceilings in code become 6
   follow-up rounds and 7 searches per request, and the ceilings of the packed
   cap, the planning excerpt count and the planning reply cap become 256, 64 and
-  32,768 tokens; the stage budget's ceiling of 900 s is the build's reading,
-  pending the maintainer's approval. No default changes; a default change is a
-  separate decision on measurements. Marked "Amended 2026-12-09" in D4.
+  32,768 tokens. No default changes; a default change is a separate decision on
+  measurements. Marked "Amended 2026-12-09" in D4.
+  **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": the stage
+  budget's ceiling becomes 900 s. Marked "Decided 2026-12-10" in D4.
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
@@ -144,11 +145,9 @@ one answer call. Each decision names the alternative considered.
    search, so the search ceiling is the round ceiling plus one). The Settings'
    other ceilings become: packed cap 256 (was 64), planning excerpt count 64
    (was 32), planning reply cap 32,768 tokens (was 16,384); the excerpt length
-   stays at 4,000 characters, a whole chunk. *The build's reading, pending the
-   maintainer's approval:* the stage budget's ceiling becomes 900 s (was 120),
-   added the same day under his standing rule that needing a release to try a
-   value is the bigger risk, so that the raised rounds are not cut off by the
-   clock. The defaults stay 2 rounds, 3 searches, 30 s, 24, 16, 2,000 and
+   stays at 4,000 characters, a whole chunk. **Decided 2026-12-10
+   (maintainer):** the stage budget's ceiling becomes 900 s (was 120), so that
+   the raised rounds are not cut off by the clock. The defaults stay 2 rounds, 3 searches, 30 s, 24, 16, 2,000 and
    8,192. Worst case per request at the ceilings: 6 planning calls, each with
    one prompt count; 7 searches, each one retrieval call (per path one embed
    and the dense and sparse Qdrant legs, at most two paths, C24, and one

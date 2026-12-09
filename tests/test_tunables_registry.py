@@ -603,8 +603,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "dense_hnsw_ef", "dense_quant_rescore", "dense_quant_oversampling", "rrf_weight_dense_nl",
         "rrf_weight_sparse_nl", "rrf_weight_dense_identifier", "rrf_weight_sparse_identifier",
         "rrf_sparse_boost_syntax", "rrf_sparse_boost_table", "retrieve_max_chunks_per_page",
-        "answer_select_candidates", "answer_expand_budget", "answer_expand_per_hit", "llm_temperature",
-        "llm_max_chunk_tokens_narrative", "rerank_candidates", "rerank_fusion_alpha",
+        "llm_temperature", "llm_max_chunk_tokens_narrative", "rerank_candidates", "rerank_fusion_alpha",
     ),
 }
 
