@@ -1210,8 +1210,8 @@ JOINED = "STATEMENTS READ OVER CONTINUATION RECORDS"
 _SPLIT_HEAD = "//XS{n}     EXEC PGM=RVOPS5,PARM='"
 SPLIT = _SPLIT_HEAD + " " * (71 - (len(_SPLIT_HEAD) - 1) - len("RV.ZSP")) + "RV.ZSP\n//" + " " * 13 + "LIT{n}.DS'"
 # Operands of every statement that can hold the name of a data set, a program, a procedure, a
-# member, a job or a symbol, written from memory of the JCL Reference and from the third review's
-# table of probes (not checked against the Reference), with records of every other class. Each
+# member, a job or a symbol, written from memory of the JCL Reference (not checked against it),
+# with records of every other class. Each
 # entry is the statement ({n} its number), the query kind and the name, whether a field the walk
 # reads holds it (then an entry cites its record), and else the class of the records that hold it.
 OPERANDS = [
@@ -1318,7 +1318,7 @@ def test_every_operand_that_can_hold_a_name_is_found_where_the_member_holds_it(t
     field the walk reads), or names the member and the class of the records that hold it, with
     their count. No answer says NOT FOUND, under any query kind."""
     text, entries = operands_member()
-    assert len(entries) >= 75 and len(entries) < 100  # the third review's 75 probes; {n} stays two digits
+    assert len(entries) >= 75 and len(entries) < 100  # at least 75 operands; {n} stays two digits
     manifest = G.write_libraries(tmp_path / "src", {"RV.JCLLIB/OPS": text}, order=("RV.PROCLIB",))
     assert run_cli("build", "--manifest", manifest, "--src", tmp_path / "src", "--out", tmp_path / "out")[0] == 0
     relations_file = tmp_path / "out" / "relations.sqlite"
