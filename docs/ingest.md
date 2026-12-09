@@ -343,74 +343,113 @@ Footer: <running foot line>
 ```
 
 The tool writes a value it was not given as `not stated`, a date as
-`YYYY-MM-DD` or `not stated`, and no value that is empty, longer than 200
-characters, holds a run of three blanks or a character Python does not print;
-the Source file name is not checked by the tool. It escapes no header line.
+`YYYY-MM-DD` or `not stated`, Kind and Status from its closed lists (or
+`not stated`), and no value that is empty, longer than 200 characters, has a
+blank at either end, holds a run of three blanks or a character Python does
+not print (a no-break space included). The Source file name takes the same
+check and never holds `, sha256 ` or `, migrated `. It escapes no header
+line.
 
 The rule: a Markdown file has header fields when, on the lines the reader
 reads structure from (after 1. and 2. above, in the same order of operations
 as every other structure rule), its first line is a level-1 heading and its
-next three lines are exactly the three field lines above, with these labels in
-this order and letter case, each followed by `: `, the pairs of a line joined
-by exactly three blanks, and every value non-empty after trimming blanks, at
-most 512 characters and, except Source (the rest of its line), free of a run
-of three blanks, and the lines after them up to the first blank line or the
-end of the file are only an `English title: ` line, then an
-`English summary: ` line (each optional, at most once, in that order), then
-any number of `Property <name>: `, `Header: ` and `Footer: ` lines; any
-other file has none of the fields. In a recognised block, each English line
-the block holds adds its own field (below).
+next three lines are the three field lines above in this form: the labels in
+this order and letter case, each followed by a colon, one blank and its
+value; a value with no blank at either end, not empty, at most 512
+characters and, except Source (the rest of its line), free of a run of three
+blanks; the fields of a line joined by exactly three blanks; blanks at the
+end of the line ignored. The lines after them up to the first blank line or
+the end of the file are only a line starting `English title:`, then a line
+starting `English summary:` (each optional, at most once, in that order),
+then any number of `Property <name>: `, `Header: ` and `Footer: ` lines.
+Any other file has none of the fields. In a recognised block, Source adds its
+three parts when it splits, and each English line adds its own field (below).
+Recognition is never a gate.
 
-| Payload key | Value of |
-|---|---|
-| `header_kind` | Kind |
-| `header_area` | Area |
-| `header_audience` | Audience |
-| `header_owner` | Owner |
-| `header_status` | Status |
-| `header_reviewed` | Reviewed |
-| `header_review_by` | Review by |
-| `header_source` | Source: the file name, digest and migration date as one string |
-| `header_english_title` | English title, when the line is in the block |
-| `header_english_summary` | English summary, when the line is in the block |
+| Payload key | Value of | State |
+|---|---|---|
+| `header_kind` | Kind | built, names pending |
+| `header_area` | Area | built, names pending |
+| `header_audience` | Audience | built, names pending |
+| `header_owner` | Owner | built, names pending |
+| `header_status` | Status | built, names pending |
+| `header_reviewed` | Reviewed | built, names pending |
+| `header_review_by` | Review by | built, names pending |
+| `header_source` | Source, whole: the file name, digest and migration date as one string | built, names pending |
+| `header_source_file` | the Source file name, when Source splits | built and pending |
+| `header_source_sha256` | the Source digest, when Source splits | built and pending |
+| `header_migrated` | the Source migration date, when Source splits | built and pending |
+| `header_english_title` | English title, when the line is in the block | built, names pending |
+| `header_english_summary` | English summary, when the line is in the block | built, names pending |
+| `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built and pending |
 
-- **Values** are the line's text after the reader's sanitising, trimmed of
-  leading and trailing blanks; no backslash is removed (a header line starts
-  with a label, never a mark). `not stated` is stored as written. Dates are
-  stored as written and never parsed; the tool writes ISO dates or
-  `not stated`. A value longer than 512 characters (above anything the tool
-  writes) means the block is not recognised: the document is stored without
-  the fields, never refused.
-- **English lines.** Each is stored only with the eight, as its own key, when
-  its line is in the block and its trimmed value is non-empty and within its
-  bound: 512 characters for the title, 2,048 for the summary (the tool writes
-  at most 200). A line over its bound or without a value stores no key of its
-  own; the eight fields and the other English line are still stored, and the
-  document is never refused. They are the Latin-script handle on a Hebrew
-  procedure, stored now so no later use needs a re-embed.
+- **Three blanks, exactly.** The fields of a line are joined by three
+  blanks; four, or two blanks after a colon, or a blank at either end of a
+  value, is not the form and stores no field. Blanks at the end of a field
+  line are ignored.
+- **Empty values.** A value made only of blanks, no-break spaces (U+00A0,
+  U+2007, U+202F) and direction marks (U+200E, U+200F, U+061C) is empty: the
+  block stores no field. Otherwise a value is stored as written, after the
+  reader's sanitising; no backslash is removed (a header line starts with a
+  label, never a mark).
+- **Bounds, and their asymmetry.** One of the eight values over 512
+  characters stores no field at all; an English line over its own bound (512
+  for the title, 2,048 for the summary) or without a value loses only its own
+  key. The tool writes at most 200. Neither ever refuses the document.
+- **English lines in any documented form.** `English title: <value>`,
+  `English title: ` and `English title:` (an editor trimmed the blank of an
+  emptied line) are each the English title line, and likewise for the
+  summary: the value is the rest of the line, trimmed of blanks. None costs
+  the eight fields or the other English line.
+- **Kind and Status are free strings.** They are stored as written, also
+  outside the tool's closed lists (a Hebrew Kind, `draft`); never a gate.
+- **The Document value is not compared** with the file name, and not stored:
+  the doc id is the file stem. It must hold a value.
+- **`not stated` is stored as written**, in every field and English line.
+  A later reader treats `not stated` as absent.
+- **Source split.** Source is read from the right, as the tool documents it:
+  `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`; the file
+  name is what is left and may hold a comma. The three parts are stored as
+  written, the date unparsed. A Source that does not split that way (a
+  digest of another length or letter case, the parts out of order, no file
+  name or no date) stores `header_source` whole and no split key; the other
+  fields are stored, never a refusal.
+- **`text_kind`** lets a later citation form for documents without pages
+  tell a text document's chunks from a PDF's: no other stored key does
+  (`page_label` is empty on PDFs without printed labels as well).
 - **All eight or none.** No block, part of a block, an unknown or duplicated
   line anywhere in the block (under the field lines too), lines or labels out
-  of order, an empty value, a block not directly
-  under a first-line title (a blank line, text or front matter before it), a
-  near form (other separators, letter case or punctuation), a `.txt` file and
-  every PDF store none of the keys: they are absent, never empty or null.
-  Recognition never refuses or skips a document.
+  of order, an empty value, a block not directly under a first-line title (a
+  blank line, text or front matter before it), a near form (other
+  separators, letter case or punctuation), a `.txt` file and every PDF store
+  none of the `header_` keys: they are absent, never empty or null.
+- **Cost.** A field line longer than its longest form (three values at 512)
+  is measured and not read, and every other header line is read in a fixed
+  number of passes, so reading the block costs no more than reading its
+  lines. Ingest and `text_check plan` read the block only after the file's
+  bounds: a refused file's block is never read.
 - **Flat keys with a common prefix:** every payload index, filter and
   `with_payload` list of this repository names flat top-level keys (§8), so a
   later index or filter on `header_status` is the same change as one on
   `doc_id`; the prefix keeps them apart from `chunk_type`, `source_rev` and
-  `title` and lets an allowlist name them as one family. The Document value
-  is not stored (the doc id is the file stem); the English lines and the
-  carried `Property`, `Header:` and `Footer:` lines are text only.
+  `title` and lets an allowlist name them as one family. The English lines
+  are fields; the carried `Property`, `Header:` and `Footer:` lines are
+  text only, whatever their length.
+- **What a later change costs.** Every key and value here is produced by a
+  rule module (`text_doc.py`, `payload.py`), so changing a name, a form, a
+  value, a bound or the recognition, or folding values, is a re-embed of
+  every corpus; there is no payload-only rewrite. A payload index on these
+  keys, read-side aliasing of a name, and read-side parsing need none.
 - **What is not done with them.** The lines stay in the chunk text exactly as
   before: title, pages, outline, chunks and every stored character are
   unchanged. No identity input reads a value: doc id, document hash, source
   revision and chunk keys are computed as for a file without the block. No
   payload index, filter, boost, rerank, selection, prompt, citation, evidence
   reference, API field, UI, log line, audit line, metric label or receipt
-  reads or carries them: retrieval fetches `RETRIEVE_PAYLOAD_FIELDS`, the
-  neighbour read `IDENTITY_FIELDS`, and the hit conversion and the evidence
-  envelope name their fields; none names a `header_` key.
+  reads or carries them or `text_kind`: retrieval fetches
+  `RETRIEVE_PAYLOAD_FIELDS`, the neighbour read `IDENTITY_FIELDS`, and the
+  hit conversion and the evidence envelope name their fields; none names a
+  `header_` key or `text_kind`.
 - **Lifecycle.** A changed value changes the file's bytes, so it is a new
   revision like any edit: the next ordinary run replaces every chunk, and the
   stored values are the new ones on every point; retirement removes them with
@@ -464,8 +503,10 @@ The run's `start` log line and its trace attribute keep their names (`pdfs`,
 Contract tests: `tests/test_text_doc.py` (structure, every code point of the
 Basic Multilingual Plane against the declared set, Hebrew and mixed lines code
 point for code point, the unified form's escapes and front matter, the header
-block's literal forms and every input that stores no field, generated
-documents through the chunker, each refusal,
+block's literal forms and every input that stores no field, the Source split,
+the cost of a long field line and the heading reader against the pattern it
+replaced, generated documents through the chunker, each refusal and the
+bounds read before the header block,
 the citation round trip, the checks of `tools/text_check.py`),
 `tests/test_ingest_publish.py` (publication, replacement, retirement, a
 changed header block, and the planning refusals of §9) and
@@ -917,9 +958,12 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   header_reviewed, header_review_by, header_source`, on every chunk (§2,
   "Header block fields": flat keys for the same index and filter path as the
   rest, all eight or none); unindexed, and never read by retrieval or
-  serving. Every other point, every PDF's included, has none of them. Each of
-  `header_english_title` and `header_english_summary` is added when its line
-  is in such a block (§2). Point id = `chunk_id` (UUID5 over the
+  serving. Every other point, every PDF's included, has none of them. Such a
+  block adds `header_source_file`, `header_source_sha256` and
+  `header_migrated` when its Source splits, and each of
+  `header_english_title` and `header_english_summary` when its line is in the
+  block (§2). Every chunk of a text document carries `text_kind`
+  (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client

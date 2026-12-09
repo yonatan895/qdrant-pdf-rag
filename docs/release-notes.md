@@ -495,9 +495,9 @@ What an operator does:
 
 - **Re-embed.** The extraction rules version changes, so a corpus written by
   an earlier release refuses an ordinary ingest. Run the first ingest of this
-  release with `INGEST_REINGEST=true`. No PDF's chunks, chunk ids or stored
-  fields change; the published corpus serves until the new generation cuts
-  over.
+  release with `INGEST_REINGEST=true`. No PDF's chunks or chunk ids change,
+  and no stored field of a PDF other than `rules_v`; the published corpus
+  serves until the new generation cuts over.
 - **Look for `.md` files under the corpus root before that run.** Each one is
   now a document. A note whose name can be a doc id (two or more parts, such
   as `meeting-notes.md`) is ingested and citable; only a name that cannot be
@@ -516,11 +516,14 @@ What an operator does:
   migration tool's header block stores its Kind, Area, Audience, Owner,
   Status, Reviewed, Review by and Source values, and its English title and
   summary lines when present, as fields on every chunk (`header_kind` ...
-  `header_english_summary`) as well as text. `text_check plan` reports per
-  file whether the block was recognised and how many fields it gives. Nothing filters,
-  ranks, answers or cites with them yet; they ride this re-embed so a later
-  use needs none. A document without the block in exactly that form stores
-  no field and is ingested as before
+  `header_english_summary`) as well as text, with Source also split into
+  its file name, digest and migration date. Every chunk of a text document
+  records how it was read (`text_kind`). `text_check plan` reports per file
+  whether the block was recognised and how many fields it gives. Nothing
+  filters, ranks, answers or cites with them yet. They ride this re-embed, so
+  a later index or filter on the keys as stored needs none; a change to their
+  names, form, values or recognition would need another. A document without
+  the block in exactly that form stores no field and is ingested as before
   ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
   fields").
 - `airgap:config -- show` gains four rows under the site tunables heading.

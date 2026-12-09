@@ -70,6 +70,8 @@ class ParsedDoc:
     # A text document's header-block fields as (payload key, value) pairs
     # (text_doc.header_fields); empty for a PDF.
     header_fields: tuple[tuple[str, str], ...] = ()
+    # How a text document was read, "markdown" or "plain_text" (text_doc); empty for a PDF.
+    text_kind: str = ""
 
 
 def sha256_file(path: Path) -> str:

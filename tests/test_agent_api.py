@@ -4590,7 +4590,8 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
 
         llm = FakeLLM()
         out: dict = {}
-        with agent_client(monkeypatch, llm=llm, search=search, env={"ANSWER_EXPAND_ENABLED": "true"}) as c:
+        with agent_client(monkeypatch, llm=llm, search=search,
+                          env={"ANSWER_EXPAND_ENABLED": "true", "METRICS_ENABLED": "true"}) as c:
             monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
             for path, body in (("/v1/search", {"query": "IEA500I"}),
                                ("/v1/answer", {"query": "IEA500I restart the widget service"})):
@@ -4598,6 +4599,10 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
                 assert resp.status_code == 200
                 out[path] = _stable(resp.json())
             out["prompt"] = [(m.role, m.content) for m in llm.last_messages]
+            metrics = c.get("/metrics")
+            assert metrics.status_code == 200 and 'otel_scope_name="mainframe-rag"' in metrics.text, (
+                "the application's own series were read")
+            assert marker not in metrics.text
         out["cites"] = [hit["cite"] for hit in out["/v1/search"]["hits"]]
         binding = BuildBinding(BUILD_A, LOGICAL, "p", "0123456789abcdef", "c" * 12)
         out["evidence"] = [build_evidence(binding, cid, p).reference for cid, p in corpus.payloads.items()]

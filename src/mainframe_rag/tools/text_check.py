@@ -15,7 +15,8 @@ reader and chunker and reports what ingest would refuse (the name, bytes that ar
 UTF-8, a heading ingest skips by name, the size and line bounds, no text), the pages,
 outline entries and chunks it would store, whether a Markdown file's header block is
 recognised (header_block: recognised, not_recognised or plain_text) and how many header
-fields each chunk would carry (header_fields; never a value), and the numbers of the lines
+keys each chunk would carry (header_fields: the eight, the three parts of Source when it
+splits, and each English line stored, so 0 or 8 to 13; never a value), and the numbers of the lines
 that look like literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
 not look for credentials: review those lines before the file enters the corpus.
 
@@ -58,7 +59,12 @@ from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, make_chunks
 from mainframe_rag.ingest.ibm_pdf import sanitize_page_text
 from mainframe_rag.ingest.identity import parsed_source_rev
 from mainframe_rag.ingest.rules_version import extraction_rules_version
-from mainframe_rag.ingest.text_doc import TextDocumentNotUtf8, markdown_lines, text_document
+from mainframe_rag.ingest.text_doc import (
+    TextDocumentNotUtf8,
+    markdown_lines,
+    read_header,
+    text_document,
+)
 from mainframe_rag.ingest.walk import MARKDOWN_SUFFIX, is_text_document
 
 PAYLOAD_KEYS = ["doc_id", "text", "sha256", "source_rev", "rules_v", "vendor", "product", "version"]
@@ -285,7 +291,7 @@ def plan(path: Path) -> dict[str, Any]:
     try:
         run_ingest.require_text_doc_id(path)
         require_document_within("text_bytes", len(raw), settings.ingest_max_text_bytes)
-        text = text_document(raw, path, sha256=receipt["source_sha256"])
+        text = text_document(raw, path, sha256=receipt["source_sha256"], header=False)
         require_document_within(
             "text_line_chars",
             max((len(line) for page in text.page_texts for line in page.split("\n")), default=0),
@@ -296,6 +302,8 @@ def plan(path: Path) -> dict[str, Any]:
         return {**receipt, "result": "refused", "refusal": exc.code}
     except DocumentTooLarge as exc:
         return {**receipt, "result": "refused", "refusal": f"over_bound_{exc.dimension}"}
+    # As in ingest, the header block is read only after every refusal above.
+    text = read_header(text)
     chunks = make_chunks(text.parsed, list(text.page_texts), None)
     types: dict[str, int] = {}
     for chunk in chunks:
@@ -304,8 +312,8 @@ def plan(path: Path) -> dict[str, Any]:
     receipt.update(
         pages=text.parsed.page_count, outline_entries=len(text.parsed.toc), chunks=len(chunks),
         chunk_types=types, title_is_doc_id=text.parsed.title == text.parsed.doc_id,
-        # Whether the header block was recognised, as a closed word, and how many header
-        # fields every chunk would carry; never a value (docs/ingest.md, "Header block fields").
+        # Whether the header block was recognised, as a closed word, and how many header_ keys
+        # every chunk would carry; never a value (docs/ingest.md, "Header block fields").
         header_block=("recognised" if text.parsed.header_fields else "not_recognised") if markdown
         else "plain_text",
         header_fields=len(text.parsed.header_fields),

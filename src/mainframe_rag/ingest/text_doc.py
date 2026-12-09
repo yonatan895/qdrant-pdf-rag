@@ -9,8 +9,9 @@ What is stored is the file's text in the order it was written. The reader change
 things and nothing else:
 
 - characters the PDF path also removes at extraction (`ibm_pdf.sanitize_page_text`:
-  terminal escape sequences, C0 controls and DEL, the bidirectional embedding, override
-  and isolate controls, zero-width characters and every U+FEFF, wherever it stands;
+  terminal escape sequences, the C0 controls other than tab, LF and CR (U+0000-0008,
+  U+000B, U+000C, U+000E-001F), DEL, the bidirectional embedding, override and isolate
+  controls, zero-width characters and every U+FEFF, wherever it stands;
   U+FB00-FB06 ligatures are spelled out). The directional marks U+200E, U+200F and
   U+061C stay;
 - every line end (CR LF, CR, NEL, LS, PS) is one LF;
@@ -30,11 +31,17 @@ character is added, dropped or moved. Chrome stripping is not applied: a text fi
 running header, footer or folio, and that rule would delete a label repeated under several
 headings and a bare number at the edge of a page.
 
-Header block (`header_fields`): a Markdown file that opens with the unified form's title
-line and its three field lines stores the eight values of those lines as payload fields on
-every chunk, with each English line it holds, read from the same sanitised lines as every
-other structure rule. The lines
-stay stored as text, and no other file has the fields.
+Every rule reads a line in a fixed number of passes, so reading a file costs time in
+proportion to its length.
+
+Header block (`header_fields`, `read_header`): a Markdown file that opens with the unified
+form's title line and its three field lines stores the eight values of those lines as payload
+fields on every chunk, Source also split into its three parts when it reads in the tool's
+form, and each English line the block holds, read from the same sanitised lines as every
+other structure rule. The lines stay stored as text, and no other file has the fields. Ingest
+and `text_check plan` read the block only after the file's bounds, so a refused file's block
+is never read. Every chunk of a text document also stores `text_kind` (`markdown` or
+`plain_text`), and no PDF's does.
 
 Identity: the document id is the file stem, always. Product and version come from the
 corpus layout or the run's labels, never from the text, and never from the header block.
@@ -44,7 +51,9 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 
 from mainframe_rag.ingest.ibm_pdf import (
@@ -59,9 +68,11 @@ from mainframe_rag.ingest.walk import MARKDOWN_SUFFIX, detect_vendor, infer_from
 # through a PDF outline. Deeper headings are text.
 BOOKMARK_MAX_LEVEL = 3
 
-# An ATX heading (CommonMark): at most three spaces, one to six `#`, then blank and the
-# text, or the line end; an optional closing run of `#` after a blank is not text.
-_HEADING_RE = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
+# An ATX heading (CommonMark), read by `_atx_heading` in a fixed number of passes: at most
+# three spaces, one to six `#`, then a blank and the text, or the line end; a closing run of
+# `#` after a blank, and blanks at the end, are not text.
+ATX_MAX_LEVEL = 6
+_BLANKS = " \t"
 # A code fence opens with three or more backticks or tildes; it closes on a line holding
 # only a run of the same character at least as long. No heading is read inside one.
 _FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
@@ -82,35 +93,49 @@ _HEADING_END_ESCAPE_RE = re.compile(r"(?<=[ \t])\\(\\*#+)$")
 _FRONT_MATTER_OPEN = ("---",)
 _FRONT_MATTER_CLOSE = ("---", "...")
 # The unified form's header block, restated from the Word migration tool's documented form
-# (never imported): after the title line, these three lines in this order, each label
-# followed by a colon and a blank, the label-value pairs of a line joined by exactly three
-# blanks. A label paired with None is required and not stored (the doc id is the file stem).
+# (never imported): after the title line, these three lines in this order. A field is its
+# label, a colon, one blank and its value, and a value has no blank at either end; the fields
+# of a line are joined by exactly three blanks (U+0020); blanks at the end of the line are
+# ignored. A label paired with None must hold a value and is not stored: the doc id is the
+# file stem, and the Document value is never compared with it.
 HEADER_LINES: tuple[tuple[tuple[str, str | None], ...], ...] = (
     (("Document", None), ("Kind", "header_kind"), ("Area", "header_area")),
     (("Audience", "header_audience"), ("Owner", "header_owner"), ("Status", "header_status")),
     (("Reviewed", "header_reviewed"), ("Review by", "header_review_by"), ("Source", "header_source")),
 )
 HEADER_VALUE_MAX_CHARS = 512
-# The English lines the block may hold, each stored alone when the eight fields are: the key
-# and the bound of its value. One over its bound or without a value stores no key of its own.
-HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
-    ("English title: ", "header_english_title", HEADER_VALUE_MAX_CHARS),
-    ("English summary: ", "header_english_summary", 2048),
-)
-_HEADER_SEPARATOR = "   "
-_HEADER_PATTERNS = tuple(
-    re.compile(_HEADER_SEPARATOR.join(
-        f"{re.escape(label)}: (.+?)" if n < len(labels) - 1 else f"{re.escape(label)}: (.+)"
-        for n, (label, _) in enumerate(labels)
-    ))
+HEADER_SEPARATOR = "   "
+# The longest field line of the form: its labels with their colons and blanks, three values at
+# the bound and the separators. A longer line (blanks at its end not counted) is not the form
+# and none of its characters is read, so a header costs at most one pass over lines this long.
+FIELD_LINE_MAX_CHARS = max(
+    sum(len(label) + 2 + HEADER_VALUE_MAX_CHARS for label, _ in labels)
+    + len(HEADER_SEPARATOR) * (len(labels) - 1)
     for labels in HEADER_LINES
 )
-# The lines the block may hold after its field lines, up to the first blank line: the two
-# English lines once each and in this order, then carried property, header and footer lines.
-_HEADER_TAIL_RE = re.compile(
-    r"(?:English title: [^\n]*\n)?(?:English summary: [^\n]*\n)?"
-    r"(?:(?:Property \S|Header: |Footer: )[^\n]*\n)*"
+# A value made only of these is empty: blanks, the no-break spaces U+00A0, U+2007 and U+202F,
+# and the direction marks U+200E, U+200F and U+061C. A value is stored as written otherwise.
+_EMPTY_VALUE_CHARS = " \t\u00a0\u2007\u202f\u200e\u200f\u061c"
+# Source is also stored split, read from the right as the tool documents it: `, migrated `
+# and the date, then `, sha256 ` and 64 lowercase hex digits; the file name is what is left.
+# Each part is stored as written. A value that does not split that way stores no split key.
+SOURCE_SPLIT_KEYS = ("header_source_file", "header_source_sha256", "header_migrated")
+_SOURCE_MIGRATED = ", migrated "
+_SOURCE_SHA256 = ", sha256 "
+_SHA256_DIGITS = frozenset("0123456789abcdef")
+# The English lines the block may hold, once each and in this order: the label, the key and the
+# bound of the value, which is the rest of the line after the label, trimmed of blanks. Each is
+# stored only with the eight fields; one empty or over its bound stores no key of its own, and
+# the other fields are still stored (one of the eight over its bound stores no field at all).
+HEADER_ENGLISH: tuple[tuple[str, str, int], ...] = (
+    ("English title:", "header_english_title", HEADER_VALUE_MAX_CHARS),
+    ("English summary:", "header_english_summary", 2048),
 )
+# The carried lines the block may hold after the English lines, stored as text only: a running
+# head, a running foot, and a document property whose name starts with a character that is not
+# a blank.
+_HEADER_CARRIED = ("Header: ", "Footer: ")
+_HEADER_PROPERTY = "Property "
 
 
 class TextDocumentNotUtf8(ValueError):
@@ -127,14 +152,35 @@ class TextDocumentNotUtf8(ValueError):
 class TextDocument:
     parsed: ParsedDoc
     page_texts: tuple[str, ...]
+    # The lines a header block can occupy (a Markdown file's lines before its first blank line),
+    # kept until `read_header` reads them; empty once read and for a plain-text file.
+    head: tuple[str, ...] = ()
+
+
+def _atx_heading(line: str) -> tuple[int, str] | None:
+    """(level, text) of an ATX heading line of any level, else None, in a fixed number of passes
+    over the line. The text is what follows the marks and their blanks, less blanks at the end
+    and less a closing run of `#` that follows a blank."""
+    marks = line.lstrip(" ")
+    if len(line) - len(marks) > 3:
+        return None
+    after = marks.lstrip("#")
+    level = len(marks) - len(after)
+    if not 1 <= level <= ATX_MAX_LEVEL or after[:1] not in ("", " ", "\t"):
+        return None
+    text = after.strip(_BLANKS)
+    unclosed = text.rstrip("#")
+    if unclosed != text and unclosed[-1:] in (" ", "\t"):
+        text = unclosed.rstrip(_BLANKS)
+    return level, text
 
 
 def _heading(line: str) -> tuple[int, str] | None:
     """(level, words) for an ATX heading of level 1-3 that has words, else None."""
-    match = _HEADING_RE.fullmatch(line)
-    if match is None:
+    atx = _atx_heading(line)
+    if atx is None:
         return None
-    level, words = len(match.group(1)), match.group(2) or ""
+    level, words = atx
     # A heading without a letter or digit names nothing (the chunker skips an empty title).
     if level > BOOKMARK_MAX_LEVEL or not any(ch.isalnum() for ch in _metadata_line(words)):
         return None
@@ -149,48 +195,85 @@ def _unescaped(line: str) -> str:
     return line if escape is None else escape.group(1) + line[escape.end():]
 
 
-def header_fields(lines: list[str]) -> tuple[tuple[str, str], ...]:
+def _empty(value: str) -> bool:
+    return not value.strip(_EMPTY_VALUE_CHARS)
+
+
+def _field_values(line: str, labels: tuple[tuple[str, str | None], ...]) -> list[str] | None:
+    """The values of one field line in the form, else None. Blanks at the end of the line are
+    ignored; a line longer than `FIELD_LINE_MAX_CHARS` after that is measured and not read."""
+    line = line.rstrip(_BLANKS)
+    if len(line) > FIELD_LINE_MAX_CHARS:
+        return None
+    parts = line.split(HEADER_SEPARATOR, len(labels) - 1)
+    if len(parts) != len(labels):
+        return None
+    values: list[str] = []
+    for part, (label, _) in zip(parts, labels, strict=True):
+        name = f"{label}: "
+        value = part[len(name):]
+        # Only the last value of a line can hold three blanks; only Source may.
+        if (not part.startswith(name) or _empty(value) or value[0] in _BLANKS or value[-1] in _BLANKS
+                or len(value) > HEADER_VALUE_MAX_CHARS or (label != "Source" and HEADER_SEPARATOR in value)):
+            return None
+        values.append(value)
+    return values
+
+
+def _source_parts(source: str) -> tuple[tuple[str, str], ...]:
+    """Source's file name, digest and migration date, read from the right, or ()."""
+    rest, migrated_sep, migrated = source.rpartition(_SOURCE_MIGRATED)
+    name, digest_sep, digest = rest.rpartition(_SOURCE_SHA256)
+    if (not migrated_sep or not digest_sep or _empty(name) or _empty(migrated) or len(digest) != 64
+            or not _SHA256_DIGITS.issuperset(digest)):
+        return ()
+    return tuple(zip(SOURCE_SPLIT_KEYS, (name, digest, migrated), strict=True))
+
+
+def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
     """The header block's (payload key, value) pairs, or () when the file does not open with it.
 
     `lines` are the file's lines after sanitising. The first is a level-1 heading and the next
-    three fullmatch `HEADER_LINES` in order. Each value is trimmed of blanks and must be
-    non-empty and at most `HEADER_VALUE_MAX_CHARS`; a value other than Source (the rest of its
-    line) must not hold the separator. The lines after them up to the first blank line or the
-    end of the file are `_HEADER_TAIL_RE`'s. Anything else gives (): the eight fields or
-    none, and never a refusal. Then each `HEADER_ENGLISH` line held, trimmed, non-empty and
-    within its bound, adds its own field. No value is parsed: dates, kinds and statuses are
-    stored as written."""
+    three are `HEADER_LINES` in the form (`_field_values`), every value non-empty and at most
+    `HEADER_VALUE_MAX_CHARS`. The lines after them, up to the first blank line or the end of
+    the file, are only the `HEADER_ENGLISH` lines, once each and in that order, then carried
+    lines. Anything else gives (): the eight fields or none, and never a refusal. Source adds
+    its three parts when it splits (`_source_parts`), and each English line with a value within
+    its bound adds its own field. No value is parsed: dates, kinds and statuses are stored as
+    written. Each line is read in a fixed number of passes."""
     if len(lines) <= len(HEADER_LINES):
         return ()
     title = _heading(lines[0])
     if title is None or title[0] != 1:
         return ()
     fields: list[tuple[str, str]] = []
-    for line, pattern, labels in zip(lines[1:], _HEADER_PATTERNS, HEADER_LINES, strict=False):
-        match = pattern.fullmatch(line)
-        if match is None:
+    source = ""
+    for line, labels in zip(islice(lines, 1, None), HEADER_LINES, strict=False):
+        values = _field_values(line, labels)
+        if values is None:
             return ()
-        for (label, key), raw in zip(labels, match.groups(), strict=True):
-            value = raw.strip(" \t")
-            if not value or len(value) > HEADER_VALUE_MAX_CHARS or (
-                label != "Source" and _HEADER_SEPARATOR in value
-            ):
-                return ()
+        for (label, key), value in zip(labels, values, strict=True):
             if key is not None:
                 fields.append((key, value))
-    tail: list[str] = []
-    for line in lines[1 + len(HEADER_LINES):]:
-        if not line.strip(" \t"):
+            if label == "Source":
+                source = value
+    fields.extend(_source_parts(source))
+    allowed = 0  # the first HEADER_ENGLISH line still allowed; past the last, carried lines only
+    for line in islice(lines, 1 + len(HEADER_LINES), None):
+        if not line.strip(_BLANKS):
             break
-        tail.append(line + "\n")
-    if _HEADER_TAIL_RE.fullmatch("".join(tail)) is None:
-        return ()
-    for line in tail:
-        for prefix, key, bound in HEADER_ENGLISH:
-            if line.startswith(prefix):
-                value = line[len(prefix):].rstrip("\n").strip(" \t")
-                if value and len(value) <= bound:
+        for n, (label, key, bound) in enumerate(HEADER_ENGLISH):
+            if n >= allowed and line.startswith(label):
+                allowed = n + 1
+                value = line[len(label):].strip(_BLANKS)
+                if not _empty(value) and len(value) <= bound:
                     fields.append((key, value))
+                break
+        else:
+            if not (line.startswith(_HEADER_CARRIED) or (
+                    line.startswith(_HEADER_PROPERTY) and line[len(_HEADER_PROPERTY):len(_HEADER_PROPERTY) + 1].strip())):
+                return ()
+            allowed = len(HEADER_ENGLISH)
     return tuple(fields)
 
 
@@ -271,14 +354,25 @@ def read_text_document(
     version: str | None = None,
     corpus_root: Path | None = None,
     sha256: str | None = None,
+    *,
+    header: bool = True,
 ) -> TextDocument:
     """Read one text document. Raises TextDocumentNotUtf8 for bytes that are not UTF-8.
-    sha256: the caller's digest of the file, else the digest of the bytes read here."""
+    sha256: the caller's digest of the file, else the digest of the bytes read here.
+    header: as for `text_document`."""
     path = Path(path)
     return text_document(
         path.read_bytes(), path, vendor=vendor, product=product, version=version,
-        corpus_root=corpus_root, sha256=sha256,
+        corpus_root=corpus_root, sha256=sha256, header=header,
     )
+
+
+def read_header(text: TextDocument) -> TextDocument:
+    """The document with its header-block fields (`header_fields` of its head lines). A
+    document whose head is already read, or a plain-text file, is returned as it is."""
+    if not text.head:
+        return text
+    return replace(text, parsed=replace(text.parsed, header_fields=header_fields(text.head)), head=())
 
 
 def text_document(
@@ -290,9 +384,11 @@ def text_document(
     version: str | None = None,
     corpus_root: Path | None = None,
     sha256: str | None = None,
+    header: bool = True,
 ) -> TextDocument:
     """The document these bytes are under this path. The path gives the id, the suffix and
-    the layout labels; it is not opened."""
+    the layout labels; it is not opened. header=False leaves the header block unread: ingest
+    and `text_check plan` apply the file's bounds to the pages first, then call `read_header`."""
     try:
         decoded = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -302,10 +398,12 @@ def text_document(
     title: str | None = None
     pages: list[list[str]] = [lines]
     toc: list[tuple[int, str, int]] = []
-    header: tuple[tuple[str, str], ...] = ()
-    if path.suffix.lower() == MARKDOWN_SUFFIX:
+    head: tuple[str, ...] = ()
+    markdown = path.suffix.lower() == MARKDOWN_SUFFIX
+    if markdown:
         title, pages, toc = _markdown_pages(lines)
-        header = header_fields(lines)
+        blank = next((n for n, line in enumerate(lines) if not line.strip(_BLANKS)), len(lines))
+        head = tuple(lines[:blank])
     layout_product, layout_version = "unknown", ""
     if corpus_root is not None:
         _, layout_product, layout_version = infer_from_path(path, corpus_root)
@@ -319,6 +417,7 @@ def text_document(
         vendor=vendor or detect_vendor(path, corpus_root) or "unknown",
         toc=tuple(toc),
         page_count=len(pages),
-        header_fields=header,
+        text_kind="markdown" if markdown else "plain_text",
     )
-    return TextDocument(parsed, tuple("\n".join(page) for page in pages))
+    text = TextDocument(parsed, tuple("\n".join(page) for page in pages), head)
+    return read_header(text) if header else text

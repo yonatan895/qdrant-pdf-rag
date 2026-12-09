@@ -180,7 +180,7 @@ from mainframe_rag.ingest.representation import (
     require_attested_revision,
 )
 from mainframe_rag.ingest.rules_version import extraction_rules_version
-from mainframe_rag.ingest.text_doc import TextDocument, read_text_document
+from mainframe_rag.ingest.text_doc import TextDocument, read_header, read_text_document
 from mainframe_rag.ingest.walk import detect_vendor, infer_from_path, is_text_document
 from mainframe_rag.logs import configure_logging
 from mainframe_rag.ports import QdrantPoints, QdrantReader, SparseVector
@@ -585,13 +585,15 @@ def read_walked_text(
     product: str | None,
     version: str | None,
     corpus_root: Path | None,
+    header: bool = True,
 ) -> TextDocument:
     """Read one walked text document with the run's CLI labels, its corpus root and its
     walk digest: the text counterpart of the PDF mapping in `parse_walked`, which also
-    goes through it. No PDF library touches the file."""
+    goes through it. No PDF library touches the file. header=False leaves the header block
+    for `text_doc.read_header` (the parse worker reads it after the bounds)."""
     return read_text_document(
         path, vendor=vendor, product=product, version=version,
-        corpus_root=corpus_root, sha256=sha,
+        corpus_root=corpus_root, sha256=sha, header=header,
     )
 
 
@@ -685,7 +687,7 @@ def _parse_one(
             # (a text file has no running header, footer or folio to strip).
             text = read_walked_text(
                 work_path, sha, vendor=vendor, product=product, version=version,
-                corpus_root=work_root,
+                corpus_root=work_root, header=False,
             )
             parsed = text.parsed
             source_rev = walked_source_rev(parsed)
@@ -696,6 +698,10 @@ def _parse_one(
                 settings.ingest_max_text_line_chars,
             )
             require_kept_headings(parsed)
+            # The header block is read only after every refusal above, so a refused file's
+            # header lines are never read (docs/ingest.md section 2, "Header block fields").
+            text = read_header(text)
+            parsed = text.parsed
             stripped, page_labels = list(text.page_texts), None
         else:
             doc = pymupdf.open(work_path)

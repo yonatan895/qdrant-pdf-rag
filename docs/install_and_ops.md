@@ -1194,14 +1194,17 @@ enters this way once it is saved or converted to Markdown.
   fields (`header_kind` ... `header_source`) as well as text, with the
   `English title` and `English summary` lines under them
   (`header_english_title`, `header_english_summary`) when the block holds
-  them. Nothing uses
-  them yet: no search, ranking, answer, citation or user interface reads them. They
-  are stored now so that a later release can filter or flag documents by
-  status, owner or review date without another re-embed. Keep the three
-  lines exactly as the tool writes them: a block edited out of that form (a
-  blank line moved in, two blanks instead of three, a renamed label, an
-  emptied value) is stored as text only, without fields, and the document is
-  never refused for it. A re-review that changes a value is an ordinary edit:
+  them; Source is also stored in its three parts (`header_source_file`,
+  `header_source_sha256`, `header_migrated`) when it reads as the tool
+  writes it. Every chunk of a text document also records how it was read
+  (`text_kind`: `markdown` or `plain_text`). Nothing uses them yet: no
+  search, ranking, answer, citation or user interface reads them. They are
+  stored now so that a later release can filter or flag documents by status,
+  owner or review date without another re-embed. Keep the three lines
+  exactly as the tool writes them: a block edited out of that form (a blank
+  line moved in, two or four blanks instead of three, a blank added at the
+  start or end of a value, a renamed label, an emptied value) is stored as
+  text only, without fields, and the document is never refused for it. A re-review that changes a value is an ordinary edit:
   the next run stores the new values on every chunk
   ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
   fields").
@@ -1258,8 +1261,10 @@ a `NOTES.MD` is a document too.
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. `header_block` says whether a
 Markdown file's header block is recognised (`recognised`, `not_recognised`,
-or `plain_text` for a `.txt` file) and `header_fields` how many header
-fields each chunk would carry (10 with both English lines). A migrated
+or `plain_text` for a `.txt` file) and `header_fields` how many `header_`
+keys each chunk would carry: 0, or the eight fields, plus the three parts of
+Source when it splits and one for each English line with a value (13 for a
+block in the tool's full form). A migrated
 document that reads `not_recognised` has a block out of the tool's form:
 correct it before placing the file, or it is stored without fields. Exit 0 only when every file is
 `ok`. The two size limits are read from the environment the check runs in,
