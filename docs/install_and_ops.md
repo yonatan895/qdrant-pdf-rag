@@ -2454,7 +2454,10 @@ Both forms:
   (one command) and
   `test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back`
   (two steps, with a rerun after the switch, the refused re-point to the held
-  build, going back, the forward retry and one added document). The publication
+  build, going back, the forward retry and one added document), and
+  `test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_change_only_carries`
+  (`DENSE_QUANTIZATION` set before a held upgrade, changed before the short step and
+  twice after it with `INGEST_REINGEST` still set). The publication
   side is pinned in `tests/test_ingest_publish.py`; the scripts' order and refusals in
   `tests/test_airgap_pipeline_sh.py` and `tests/test_airgap_deploy_sh.py`.
 

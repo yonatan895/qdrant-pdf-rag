@@ -3471,3 +3471,106 @@ def test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back(
         for proc in agents:
             _stop(proc)
         _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+
+
+def _form(qdrant_url: str, physical: str) -> str | None:
+    """The dense quantization the server reports for a generation, read as ingest reads it."""
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        return dense_quantization_form(client, physical)
+    finally:
+        client.close()
+
+
+def _logged(log: Path, action: str) -> list[dict]:
+    found = []
+    for line in log.read_text().splitlines():
+        with suppress(ValueError):
+            record = json.loads(line)
+            if isinstance(record, dict) and record.get("action") == action:
+                found.append({k: v for k, v in record.items() if k not in ("ts", "level", "logger")})
+    return found
+
+
+def test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_change_only_carries(
+    qdrant_url, mock_url, earlier_release_tree, tmp_path
+):
+    """DENSE_QUANTIZATION=turboquant_bits4 set before a held upgrade: the one re-embed builds the
+    candidate 4-bit. The key changed back before the short step: the short step switches to the
+    4-bit candidate, embedding nothing, and says so. With INGEST_REINGEST still set, each later
+    key change builds the key's form by clone and carry (4-bit to INT8, then INT8 to 4-bit),
+    embedding nothing; the ordinary run after it is steady, and B answers from the 4-bit
+    generation (docs/ingest.md, "What a publish run builds")."""
+    earlier, later = earlier_release_tree, REPO_ROOT
+    _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+    corpus = _upgrade_corpus(tmp_path / "corpus")
+    work = tmp_path / "ingest-work"
+    work.mkdir()
+    progress = work / "inventory.jsonl"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    bits4, int8 = {"DENSE_QUANTIZATION": "turboquant_bits4"}, {"DENSE_QUANTIZATION": "scalar_int8"}
+    agents: list[subprocess.Popen] = []
+    try:
+        rc, _ = _ingest_run(earlier, qdrant_url, corpus, progress, log=logs / "a-ingest.log")
+        assert rc == 0, (logs / "a-ingest.log").read_text()[-2000:]
+        gen_a = _alias_target(qdrant_url)
+        assert gen_a is not None and _form(qdrant_url, gen_a) == "scalar_int8"
+        a_data = _stored(qdrant_url, gen_a)
+        docs = len(UPGRADE_PDF_IDS) + 1
+
+        # 1. The held re-embed with the key set: one build, its candidate 4-bit; A untouched.
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-held.log",
+                                  env={**bits4, "INGEST_HOLD_BEFORE_SWITCH": "true"})
+        assert rc == 0, (logs / "b-held.log").read_text()[-2000:]
+        assert len([r for r in records if r.get("status") == "upserted"]) == docs
+        candidate = _logged_action(logs / "b-held.log", "publish_held")["staging"]
+        assert _alias_target(qdrant_url) == gen_a and not _changed(a_data, _stored(qdrant_url, gen_a))
+        assert _form(qdrant_url, candidate) == "turboquant_bits4"
+        assert _logged(logs / "b-held.log", "dense_quantization")[-1] == {
+            "action": "dense_quantization", "alias": UPGRADE_ALIAS, "candidate": candidate,
+            "form": "turboquant_bits4", "selected": "turboquant_bits4"}
+        c_data = _stored(qdrant_url, candidate)
+
+        # 2. The key changed before the short step: the switch goes to the 4-bit candidate, says so
+        # before switching, and embeds nothing.
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=logs / "b-switch.log",
+                                  env=int8)
+        assert rc == 0, (logs / "b-switch.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _alias_target(qdrant_url) == candidate and not _changed(c_data, _stored(qdrant_url, candidate))
+        assert {"action": "dense_quantization", "alias": UPGRADE_ALIAS, "candidate": candidate,
+                "form": "turboquant_bits4", "selected": "scalar_int8"} in _logged(logs / "b-switch.log", "dense_quantization")
+
+        # 3. INGEST_REINGEST still set; each key change builds by clone and carry, nothing embedded.
+        served = candidate
+        for step, (env, form) in enumerate(((int8, "scalar_int8"), (bits4, "turboquant_bits4"))):
+            log = logs / f"b-key-{step}.log"
+            rc, records = _ingest_run(later, qdrant_url, corpus, progress, "--reingest", log=log, env=env)
+            assert rc == 0, log.read_text()[-2000:]
+            assert not any(r.get("status") == "upserted" for r in records), records
+            built = _alias_target(qdrant_url)
+            assert built not in (gen_a, served) and _form(qdrant_url, built) == form
+            assert _logged_action(log, "done")["carried"] == docs, log.read_text()[-2000:]
+            assert _doc_points(_stored(qdrant_url, built)) == _doc_points(c_data)
+            served = built
+
+        # 4. The ordinary run with the key unchanged: steady; B answers from the 4-bit generation.
+        names = _collections(qdrant_url)
+        rc, records = _ingest_run(later, qdrant_url, corpus, progress, log=logs / "b-ordinary.log", env=bits4)
+        assert rc == 0, (logs / "b-ordinary.log").read_text()[-2000:]
+        assert not any(r.get("status") == "upserted" for r in records), records
+        assert _alias_target(qdrant_url) == served and _collections(qdrant_url) == names
+        url_b, proc = _tree_agent(later, qdrant_url, mock_url, logs / "b-agent.log")
+        agents.append(proc)
+        assert url_b is not None, (logs / "b-agent.log").read_text()[-2000:]
+        assert UPGRADE_TEXT_ID in {hit["doc_id"] for hit in _search(url_b, UPGRADE_TEXT_QUERY).json()["hits"]}
+        assert not _changed(a_data, _stored(qdrant_url, gen_a))
+    finally:
+        for proc in agents:
+            _stop(proc)
+        _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
