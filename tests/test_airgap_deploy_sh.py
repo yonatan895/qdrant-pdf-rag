@@ -2597,6 +2597,26 @@ def test_invalid_feedback_selection_fails_before_any_mutation(tree, env, message
     assert "upgrade" not in log and "new-project" not in log
 
 
+OPENOBSERVE_OBJECTS = [
+    ("apps/v1", "Deployment", "openobserve"),
+    ("v1", "Service", "openobserve"),
+    ("v1", "PersistentVolumeClaim", "openobserve-data"),
+    ("networking.k8s.io/v1", "NetworkPolicy", "openobserve-egress-deny"),
+    ("apps/v1", "Deployment", "otelcol"),
+    ("v1", "ConfigMap", "otelcol-config"),
+    ("networking.k8s.io/v1", "NetworkPolicy", "otelcol-egress"),
+]
+
+
+@pytest.mark.parametrize("obj", OPENOBSERVE_OBJECTS, ids=[o[2] for o in OPENOBSERVE_OBJECTS])
+def test_foreign_openobserve_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _run(tree, ("METRICS_ENABLED", "true"), ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
 @pytest.mark.parametrize("foreign", [
     {"annotations": {"meta.helm.sh/release-name": "other"}},
     {"annotations": {"meta.helm.sh/release-namespace": "elsewhere"}},
@@ -3614,6 +3634,15 @@ def test_invalid_splunk_gateway_selection_fails_before_any_mutation(tree, env, m
     assert "upgrade" not in _helm_log(tree)
 
 
+@pytest.mark.parametrize("obj", SPLUNK_OBJECTS, ids=[o[1] for o in SPLUNK_OBJECTS])
+def test_foreign_splunk_gateway_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _splunk_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
 def test_disabling_the_splunk_gateway_leaves_removal_to_the_release(tree):
     """Rollback is SPLUNK_GATEWAY_ENABLED=false: nothing of the gateway renders
     and nothing joins the disabled-cleanup inventory (Helm prunes the four
@@ -4079,6 +4108,15 @@ def test_next_ordinary_deploy_adopts_every_owned_gitlab_gateway_object(tree):
     assert "upgrade" in _helm_log(tree)
 
 
+@pytest.mark.parametrize("obj", GITLAB_OBJECTS, ids=[o[1] for o in GITLAB_OBJECTS])
+def test_foreign_gitlab_gateway_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _gitlab_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
 def test_disabling_the_gitlab_gateway_leaves_removal_to_the_release(tree):
     r = _run(tree, ("GITLAB_GATEWAY_ENABLED", "false"))
     assert r.returncode == 0, r.stderr
@@ -4374,6 +4412,16 @@ def test_next_ordinary_deploy_adopts_every_owned_zos_bridge_object(tree):
     assert r.returncode == 0, r.stderr
     assert "ownership preflight refused" not in r.stderr
     assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize("obj", [*ZOS_OBJECTS, ("v1", "ConfigMap", "rag-mcp-ftp")],
+                         ids=["Deployment", "Service", "NetworkPolicy", "ConfigMap"])
+def test_foreign_zos_bridge_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
 
 
 def test_disabling_zos_reads_leaves_removal_to_the_release(tree):

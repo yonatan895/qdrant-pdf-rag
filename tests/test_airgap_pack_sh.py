@@ -202,10 +202,11 @@ def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
 
 
 @pytest.mark.parametrize("directive", [
-    # pack wires the Containerfile check; the mount and digest forms are its unit tests'.
+    # pack wires the Containerfile check; the mount forms are its unit tests'.
     "COPY --from=evil.example/img:latest / /x",  # an external image
+    "COPY --from=docker.io/library/busybox@sha256:" + "a" * 64 + " / /x",  # digest-pinned, not in images.txt
     "COPY --from=missingstage \\\n    / /x",     # the line-continuation edge
-], ids=["copy-external", "continued"])
+], ids=["copy-external", "copy-digest-not-in-images", "continued"])
 def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tree, directive):
     """A non-FROM image reference is as unpinned as an off-pin FROM."""
     root, skopeo_log, _head, _key = pack_tree
@@ -222,9 +223,10 @@ def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tre
 
 
 @pytest.mark.parametrize("dirt", [
+    "modified",          # an unstaged edit to a tracked file
     "assume-unchanged",  # the index flag h hides a change from git diff
     "skip-worktree",     # the index flag S hides a change from git diff
-    "staged",            # a staged change (an unstaged one takes the same git diff branch)
+    "staged",            # a staged change
 ])
 def test_pack_refuses_a_dirty_tree_before_signing(pack_tree, dirt):
     """`git bundle` records clean HEAD, so a dirty tree must not be signed."""

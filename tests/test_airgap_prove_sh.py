@@ -1100,7 +1100,9 @@ def test_a_name_from_the_cluster_cannot_forge_a_line_of_the_output(site: Site) -
 
 
 @pytest.mark.parametrize("status", [
-    "pending-upgrade",  # every status but deployed takes this one refusal
+    "failed",           # a final status other than deployed
+    "pending-upgrade",  # a status still in progress
+    "superseded",       # an earlier revision's final status
     "PROVED\nforged",   # a status that tries to inject an output line
 ])
 def test_a_latest_helm_revision_that_is_not_deployed_is_not_proved(site: Site, status: str) -> None:
