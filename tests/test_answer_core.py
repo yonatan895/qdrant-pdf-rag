@@ -3035,7 +3035,6 @@ def test_selection_order_rule_is_pinned_then_model_order_then_retrieval_fill():
 # Every launch target the repository names is classified as serving entry or PDF scope.
 SERVING_ENTRY_MODULES = (
     "mainframe_rag.agent.app",
-    "mainframe_rag.webui.routes",
     "mainframe_rag.feedback.service",
     "mainframe_rag.feedback.exchange",
     "mainframe_rag.feedback.report",
@@ -3065,9 +3064,11 @@ PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.eval.reports",
     "mainframe_rag.eval.spot_check",
 )
-# Offline tools that read no PDF: classified so a launcher naming them is covered, and probed
-# like serving entries so the PDF library never becomes a dependency of theirs.
-NO_PDF_OFFLINE_ENTRY_MODULES = ("mainframe_rag.tools.docx_unify.__main__",)
+# Offline and batch tools that read no PDF: classified so a launcher naming them is covered, and
+# probed like serving entries so the PDF library never becomes a dependency of theirs. The
+# scheduled evaluation runs in the agent image; it is not a serving entry for the static walk
+# because it loads the docs Pipe by file path, which that walk cannot follow.
+NO_PDF_OFFLINE_ENTRY_MODULES = ("mainframe_rag.tools.docx_unify.__main__", "mainframe_rag.eval.site_night")
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 
