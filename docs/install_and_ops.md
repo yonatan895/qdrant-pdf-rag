@@ -1190,7 +1190,9 @@ substitution stated. A procedure or INCLUDE group is one entry under its
 name holding every call of it: the resolved ones with the library the call
 found, and the unresolved ones as `UNRESOLVED` with the reason, so its total
 counts both. Every header counts the members read, expanded and not
-expanded, and names the libraries not read: a procedure-library
+expanded, counts what no answer searches (each class of record other than
+statements, and the statement records whose comments field or columns 72-80
+hold text), and names the libraries not read: a procedure-library
 concatenation a job selects through JES (`/*JOBPARM PROCLIB=`, `//*MAIN
 PROC=`) that the manifest does not declare, a library of role `other`, a
 library named in a search order and not exported, and a JCLLIB library
@@ -1199,21 +1201,35 @@ marked `WRITTEN WITH A SYMBOL`.
 
 A query names one name: a run of characters with no blank, comma, equals
 sign or apostrophe, compared in capitals, without the `//`, `//*` or `/*`
-a record starts with and without parentheses of a list around it. The build also records, for every record of every member read
-(statements, comments, JES and delimiter records, in-stream data, CNTL
-groups), for the member names, the manifest's values and the values of every
-relation, which such runs occur and where. When no entry of the listing asked
+a record starts with and without parentheses of a list around it. The build also records which
+such runs occur where: in the statement records of every member read (each
+up to the end of the operands on it), in the member names, in the JCLLIB
+entries as each job resolved them, in the manifest's values and in the values
+of every relation. It never reads into the index, or stores, a record of
+in-stream data, a comment (`//*`) or JES2 (`/*`) record, a delimiter, a
+CNTL group record, a record it cannot tell from data (`UNDECIDED RECORDS`:
+those of a statement it could not parse and what follows one that may start
+in-stream data), or the comments field and columns 72-80 of a statement
+record: these are counted, not searched. When no entry of the listing asked
 is filed under the name, the answer names the other listings that have one,
-and the places whose text holds the name, as a whole name or inside longer
-names (with those names), each with its member, its kind of record and a
-count. Only when no listing files an entry under the name and no place
-holds its characters does the answer read
-`NOT FOUND IN THE SNAPSHOT OF <date>: NO RECORD OF ANY KIND OF THE <n>
-MEMBERS READ (<r> RECORDS) OF <libraries read>, NO MEMBER NAME, NO VALUE OF
-THE MANIFEST AND NO VALUE OF A RELATION HOLDS THE CHARACTERS <name>;
-LIBRARIES NOT READ: <libraries>.` No other text of the tool says NOT FOUND.
-A name split over a continuation is found where the statement's joined
-field holds it (`STATEMENTS READ OVER CONTINUATION RECORDS`).
+says when the name is a library not read and which jobs (or the manifest)
+name it, and names the places whose text holds the name as a whole name, or
+counts the longer names holding it, each place with its member, its kind
+of record and a count. An answer prints no text of a member beyond the
+characters asked. Only when nothing of this holds the characters does the
+answer read
+`NOT FOUND IN THE SNAPSHOT OF <date>: NO STATEMENT OF THE <n> MEMBERS READ
+(<s> STATEMENT RECORDS) OF <libraries read>, NO MEMBER NAME, NO VALUE OF THE
+MANIFEST AND NO VALUE OF A RELATION HOLDS THE CHARACTERS <name>. NOT
+SEARCHED: <d> IN-STREAM DATA RECORDS, <c> COMMENT AND JES3 RECORDS, <j> JES2
+AND DELIMITER RECORDS, <k> CNTL GROUP RECORDS, <u> UNDECIDED RECORDS, THE
+COMMENT FIELDS AND COLUMNS 72-80 OF <f> STATEMENT RECORDS, AND NAMES WRITTEN
+WITH A SYMBOL IN <g> STATEMENTS EXCEPT AS CODED AND AS A JOB SUBSTITUTED
+THEM; LIBRARIES NOT READ: <libraries>.` No other text of the tool says NOT
+FOUND. So a name that only in-stream data or a comment holds is NOT FOUND,
+and the sentence says those records were not searched. A name split over a
+continuation is found where the statement's joined field holds it
+(`STATEMENTS READ OVER CONTINUATION RECORDS`).
 
 **Licensing:** the relations file and the listing hold names and lines of
 site library members, so the licensing rule above applies to them and to the
@@ -1280,13 +1296,19 @@ python3 -m mainframe_rag.tools.estate_map build \
 
 It prints one line of counts and writes into `--out`:
 
-- `relations.sqlite`: every relation with the member records that establish it,
-  and the text index the query answers from: each run of characters of every
-  record read, the member, the kind of record and the record numbers. It holds
-  site names and words of comments and in-stream data, so treat it as the
-  member text itself: it stays in `--out`, with the same permissions and
-  disposal as the rest of the build, and no printed line, log or receipt
-  shows it. A relations file of an earlier layout is refused with
+- `relations.sqlite`: every relation with the statement records that
+  establish it, and the text index the query answers from: each run of
+  characters of every statement record read, the member, the kind of place
+  and the record numbers. It stores statement records only, each up to the
+  end of its operands: no in-stream data, no comment or JES2 record, no CNTL
+  group, no undecided record, no comments field and no columns 72-80, only
+  their counts. It still holds the site's names and every operand a
+  statement codes (`PARM=` and `SET` values included), so it stays in
+  `--out`, with the same permissions and disposal as the rest of the build.
+  No printed line, log or receipt shows in-stream or comment text, and a
+  query prints no text of a member beyond the characters asked. A relations
+  file of an earlier layout (a file built before this layout held statement
+  text only) is refused with
   `not a relations file of this version; build the snapshot again with this
   version (build --replace)`;
 - `listings/<doc id>/`: one folder per listing document, one 80-column text
@@ -1339,8 +1361,9 @@ python3 -m mainframe_rag.tools.estate_map audit \
   --relations /work/estate/20261208/relations.sqlite --sample 20
 ```
 
-Each relation is printed with the records that establish it, as they were
-read. `--seed N` selects another sample. A relation that a member line does
+Each relation is printed with the statement records that establish it, as
+they were read, up to the end of their operands; the data record of a SYSIN
+the system generates is printed as `(RECORD NOT STORED)`. `--seed N` selects another sample. A relation that a member line does
 not support is a defect: report it with the relation type and the rule, not
 with the site lines.
 

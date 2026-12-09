@@ -147,7 +147,13 @@ class Cover:
         out = wrap(f"SNAPSHOT {self.date}  {len(self.libraries)} LIBRARIES READ  {self.members} MEMBERS READ")
         out += wrap(f"{self.expanded} MEMBERS EXPANDED  {self.not_expanded} MEMBERS READ BUT NOT EXPANDED"
                     f"  {self.without_statement} WITH NO STATEMENT")
-        out += wrap(f"{self.unresolved} UNRESOLVED  {self.not_parsed} NOT PARSED  {self.in_stream} IN-STREAM RECORDS NOT READ")
+        # What no answer searches, counted: each record class other than statements, and the
+        # statement records whose comments field or columns 72-80 hold text.
+        out += wrap(f"{self.unresolved} UNRESOLVED  {self.not_parsed} NOT PARSED  NOT SEARCHED:"
+                    f" {self.counted(DATA)} IN-STREAM DATA, {self.counted(COMMENT)} COMMENT AND JES3,"
+                    f" {self.counted(JES)} JES2 AND DELIMITER, {self.counted(CONTROL)} CNTL GROUP,"
+                    f" {self.counted(UNDECIDED)} UNDECIDED RECORDS, COMMENT FIELDS OF {self.comment_fields}"
+                    " STATEMENT RECORDS")
         if self.not_read:
             out += wrap(f"LIBRARIES NOT READ: {self.unread(UNREAD_SHOWN)}")
         if self.oldest != self.date:
