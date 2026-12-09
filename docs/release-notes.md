@@ -587,7 +587,9 @@ What an operator does:
   ingest of this release while the earlier generation serves is refused before
   any write (no publish-state file, no copy), so the earlier release's own
   ingest keeps working.
-  `airgap:deploy` alone refuses (`E_RULES_CHANGED`) before any change.
+  `airgap:deploy` alone refuses (`E_RULES_CHANGED`) before any change; after going
+  back, with this release's generation kept, it and `airgap:pipeline` name the forward
+  re-point instead and build nothing.
   Answers stop from the alias switch until this release's agent is Ready
   (minutes). Remove `INGEST_REINGEST` afterwards. Both generations stay in
   Qdrant; going back is `retire_legacy.sh --rollback --to <earlier generation>`,

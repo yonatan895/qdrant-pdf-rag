@@ -9,6 +9,9 @@
 # otherwise it refuses, naming them ($REEMBED_RUNBOOK). With
 # INGEST_HOLD_BEFORE_SWITCH=true the Job stops before the switch and the pipeline
 # ends there, nothing deployed; the same pipeline without the key switches and deploys.
+# After going back, when a generation of this release that served is kept,
+# deploy's refusal names the forward re-point and records nothing: the
+# pipeline stops with it and builds nothing.
 #
 #   sh scripts/airgap/pipeline.sh [--skip-load] [--skip-ingest] [--dry-run]
 

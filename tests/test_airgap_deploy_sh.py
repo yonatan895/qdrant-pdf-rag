@@ -3054,8 +3054,8 @@ def test_after_going_back_the_refusal_names_the_forward_re_point_to_the_kept_gen
         "changed. This release's generation mainframe_manuals__genB served before and is kept: point the alias "
         "forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm "
         "mainframe_manuals --to mainframe_manuals__genB, then run sh scripts/tools/run-task.sh airgap:deploy "
-        "again. Do not set INGEST_REINGEST (remove it from airgap.env if it is still set) or run "
-        "airgap:pipeline for this: that re-embeds the whole corpus into a third generation "
+        "again. Remove INGEST_REINGEST from airgap.env if it is still set: an ingest with it while this "
+        "generation is not live re-embeds the whole corpus into a third generation "
         "(docs/install_and_ops.md#upgrade-across-a-rules-change).")
     tmp_path, _ = tree
     # No build-first record: the pipeline stops with this refusal and builds nothing.
@@ -3080,8 +3080,8 @@ def test_after_going_back_with_several_kept_generations_the_refusal_names_each_a
         "mainframe_manuals__genB2. Point the alias forward to the one to serve (sh scripts/airgap/generations.sh "
         "list lists them; DENSE_QUANTIZATION must then name the chosen one's form), with nothing embedded: sh scripts/airgap/retire_legacy.sh "
         "--rollback --confirm mainframe_manuals --to <generation>, then run sh scripts/tools/run-task.sh "
-        "airgap:deploy again. Do not set INGEST_REINGEST (remove it from airgap.env if it is still set) or "
-        "run airgap:pipeline for this: that re-embeds the whole corpus into another generation "
+        "airgap:deploy again. Remove INGEST_REINGEST from airgap.env if it is still set: an ingest with it "
+        "while this generation is not live re-embeds the whole corpus into another generation "
         "(docs/install_and_ops.md#upgrade-across-a-rules-change).")
     assert not (tree[0] / "dist" / "stored-rules-changed").exists()
     _first_mutation_free(tree)
@@ -3112,6 +3112,11 @@ def test_after_going_back_the_pipeline_stops_at_deploys_forward_refusal_and_buil
         "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other extraction rules")
     assert "point the alias forward to it, with nothing embedded" in fails[0]
     assert "CORPUS INGESTION FIRST" not in result.stdout and "INGEST_REINGEST=true;" not in result.stderr
+    # The stored-layout line validate and deploy both print (one function) names the
+    # forward re-point, not the build.
+    assert "airgap:pipeline builds it before the deploy" not in result.stdout
+    assert ("This release's generations that served before are kept (mainframe_manuals__genB): point the "
+            "alias forward to one, with nothing embedded") in result.stdout
     assert not (tmp_path / "dist" / "stored-rules-changed").exists()
     assert sorted(qdrant.collections) == collections and qdrant.aliases == aliases
     assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
