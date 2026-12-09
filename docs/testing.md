@@ -588,17 +588,6 @@ releases continue to use their own bundled scripts.
 | Four deploy overlay-source pins (Qdrant key, revision token, gateway comment block, endpoint-order token) | Rendered chart contracts and launcher's mutation/refusal/round-trip tests; token spellings and comment layout have no runtime contract |
 | Three ingest overlay-source pins (Qdrant key, policy placeholders, gateway comment block) | Explicit Job contracts and `test_airgap_ingest_sh.py` policy, key-refusal and model/key rendering cases |
 | Direct hash-only `openshift-e2e` workflow | Existing published-bundle `airgap-rehearsal`: same two original synthetic PDFs, outline-message and generic widget expected-substring searches, Qdrant/agent readiness and explicit ingestion; HTTP mock computation replaces the redundant hash-only lane |
-| Tool-research reserve cells with every switch on; a read under the mode deadline | `test_chat_api.py`: each slow place, tool and deadline source once; `test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_not_failed` |
-| Chat validation repeated per path or stream | Kept cases: one request model and handler serve both paths, before any stream |
-| Depth resolution over every effort list through the app | `test_settings_resolve_each_depth_from_the_offered_efforts`; app cells keep the all-four and two-efforts rows |
-| Verification-state stream copies; non-finite scores twice per surface | One stream per state; NaN on every surface, Infinity on the buffered chat's own check |
-| Site-night load-key pairings and extra corpus rates | Each key value once, width below and above the stop; rate 0.10 |
-| Agent-probe port retry and child reaping, broker client isolation | The tests using those helpers ([D.5](#evidence-design)) |
-| Implementation-only pins: broker audit-flusher shutdown (one daemon per container), worker-brief prose, brace-group fixture idiom | None; `test_a_conditional_refusal_in_a_real_task_is_not_a_stub` keeps the refusal behavior |
-| Real skills tree check | `scripts/check_agent_context.py` in `qa:context` and the gap pipeline |
-| Agent spec transition budgets | `test_fixed_model_holds_every_property`: exact states and depth per configuration |
-| Repeated missing-lane and free-space pass cases | One case per lookup shape; the raised-floor refusal |
-| Connected-install retry backoff in the unit lane | `ConnectedPreparationBackoffTests`, run by agent-context's `--unittest tests.test_agent_doctor`; not in the gap pipeline |
 
 The byte-for-byte parsed backend config comparison is narrowed to its storage,
 receiver, exporter and pipeline contracts. Log verbosity and mapping layout

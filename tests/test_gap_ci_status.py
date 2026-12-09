@@ -346,8 +346,7 @@ def test_allow_failure_is_a_failure(stub: Stub, token: Path, status: str) -> Non
     assert 'sim: allow_failure is set' in result.stdout
 
 
-# Every gate job is checked by the same expected-job comparison: one missing job proves it.
-@pytest.mark.parametrize('missing', ['gate-l1'])
+@pytest.mark.parametrize('missing', ['gate-l1', 'load', 'agent-probes'])
 def test_merge_request_pipeline_missing_lane_fails(stub: Stub, token: Path, missing: str) -> None:
     mr_pipeline(stub, [j for j in gate_jobs() if j['name'] != missing])
     result = run(stub, token)
