@@ -85,9 +85,9 @@ def load_settings(path: Path | None) -> dict[str, Any]:
             raise Refused(f"{where}: key {key!r} has a value of the wrong type or range")
         settings[key] = value
     if bad := sorted(set(settings["style_roles"].values()) - set(PARAGRAPH_ROLES)):
-        raise Refused(f"{where}: style_roles maps to a role outside the paragraph roles: {', '.join(bad)}")
+        raise Refused(f"{where}: style_roles maps to a role outside the paragraph roles: {', '.join(map(shown_name, bad))}")
     if bad := sorted(set(settings["header_defaults"]) - set(HEADER_FIELDS)):
-        raise Refused(f"{where}: header_defaults has an unknown field: {', '.join(bad)}")
+        raise Refused(f"{where}: header_defaults has an unknown field: {', '.join(map(shown_name, bad))}")
     for key in _PATTERNS:
         for pattern in settings[key]:
             try:
