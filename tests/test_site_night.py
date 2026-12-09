@@ -5,6 +5,7 @@ are the module's own."""
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import json
@@ -86,6 +87,8 @@ class World:
     gen_fails: Any = None                             # predicate on the generator call number
     ask_fails: Any = None                             # predicate on the answer number
     ask_s: float = 12.0                               # seconds one answer takes
+    ask_calls: int = 3                                # model calls one ok answer makes
+    start_calls: int = 0                              # model calls one agent start makes
     # Every call the fakes make: (start, end, failed, step), the arrival-recording endpoint.
     log: list[tuple[float, float, bool, str]] = field(default_factory=list)
 
@@ -191,7 +194,7 @@ class FakeAgent:
         if failed:
             self.w.real_calls += 1
             return {"error": "upstream_error", "seconds": 1.0, "answer": CANARY}
-        self.w.real_calls += 3
+        self.w.real_calls += self.w.ask_calls
         rid = row["id"]
         flaky = _u("flaky", rid) < 0.1
         cited = _u("flip", rid, self.run) < 0.5 if flaky else _u("base", rid) < 0.6
@@ -214,6 +217,11 @@ class FakeAgents:
 
     def start(self, run: str) -> FakeAgent | None:
         self.started.append(run)
+        if self.w.start_calls:           # the start-up prompt count (LLM_TOKEN_COUNT_SOURCE=auto)
+            start = self.w.clock.t
+            self.w.clock.t += 0.1
+            self.w.real_calls += self.w.start_calls
+            self.w.log.append((start, self.w.clock.t, False, "start"))
         if self.w.agent_dead:
             return None
         return FakeAgent(self.w, run)
@@ -1288,22 +1296,59 @@ def test_a_configuration_that_does_not_load_ends_the_night_with_a_record_and_a_r
     assert (root / sn.LEDGER).read_bytes() == before
 
 
-def test_the_smallest_call_ceiling_lets_a_rehearsal_finish_at_its_upper_bound() -> None:
-    """MIN_CALLS is the rehearsal's worst case (LLM_STREAM and selection on), so any ceiling
-    validate accepts can pass a rehearsal and generate a part; one below it never could."""
+def _counting(source: str = "auto", stream: bool = False, served: bool = True) -> Any:
+    """The night's agent settings as call_bounds reads them: selection on, a gateway and a
+    model configured (served False: neither), prompt counts from source."""
     from types import SimpleNamespace
 
-    unit, passage = sn.call_bounds(SimpleNamespace(llm_stream=True, answer_select_enabled=True))
-    worst = sn.REHEARSAL_PASSAGES * passage + sn.REHEARSAL_ROWS * len(sn.RUNS) * unit
-    assert worst <= sn.MIN_CALLS < worst + 10
-    assert sn.PART_PASSAGES * passage <= sn.MIN_CALLS
+    return SimpleNamespace(llm_stream=stream, answer_select_enabled=True,
+                           llm_token_count_source=source, request_max_concurrent=0,
+                           llm_base_url="http://gateway.invalid" if served else "",
+                           llm_model_reasoning="m" if served else "")
+
+
+def test_the_smallest_call_ceiling_lets_a_rehearsal_finish_at_its_upper_bound() -> None:
+    """MIN_CALLS is the rehearsal's worst case (LLM_STREAM, selection and prompt counts through
+    completions on, one start-up count per agent process), so any ceiling validate accepts can
+    pass a rehearsal and generate a part; one below it never could. Every surface that carries
+    the floor carries this number."""
+    from types import SimpleNamespace
+
+    from scripts.airgap import model_config, operator_keys
+
+    # 20 passages x 4 (two generator calls, each with its streamed recovery) + 2 rows x 2 runs
+    # x 5 (selection x 2, one prompt count, the answer, its recovery) + 2 agent starts x 1.
+    assert sn.MIN_CALLS == 20 * 4 + 2 * 2 * 5 + 2 * 1 == 102
+    worst = sn.plan_from_env({}, _counting("auto", stream=True))
+    assert (worst.passage_calls, worst.unit_calls, worst.start_calls) == (4, 5, 1)
+    assert sn.PART_PASSAGES * worst.passage_calls <= sn.MIN_CALLS
+    assert model_config.SITE_EVAL_INTEGER_FIELDS["SITE_EVAL_MAX_CALLS"][1] == sn.MIN_CALLS
+    key = operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_MAX_CALLS"]
+    assert key.min_value == sn.MIN_CALLS and f"({sn.MIN_CALLS}..20000)" in key.description
+    schema = json.loads((Path(__file__).resolve().parents[1] / "charts" / "mainframe-rag"
+                         / "values.schema.json").read_text(encoding="utf-8"))
+    assert schema["properties"]["siteEval"]["properties"]["maxCalls"]["minimum"] == sn.MIN_CALLS
     plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True)
-    assert sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "100"}, plain).max_calls == 100
+    assert sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "102"}, plain).max_calls == 102
+    with pytest.raises(sn.PlanError):
+        sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "101"}, plain)
     assert sn.plan_from_env({}, plain) == sn.Plan()
     assert sn.plan_from_env({"SITE_EVAL_PAUSE_S": "1e-07"}, plain).pause_s == 1e-07
-    for raw in ("99", "20001", "-1", "1e3", "600.0"):
+    for raw in ("99", "101", "20001", "-1", "1e3", "600.0"):
         with pytest.raises(sn.PlanError):
             sn.plan_from_env({"SITE_EVAL_MAX_CALLS": raw}, plain)
+
+
+@pytest.mark.parametrize(("source", "served", "count", "start"), [
+    ("auto", True, 1, 1), ("completion_usage", True, 1, 0), ("tokenize", True, 0, 0),
+    ("estimate", True, 0, 0), ("auto", False, 0, 0), ("completion_usage", False, 0, 0)])
+def test_a_prompt_count_that_can_go_through_a_completion_is_charged(
+        source: str, served: bool, count: int, start: int) -> None:
+    """One prompt count per answer when the agent can count through a completion (auto once
+    /tokenize is not served, which the night cannot know; completion_usage always), and auto's
+    one start-up count per agent process; tokenize, estimate or no model configured never."""
+    plan = sn.plan_from_env({}, _counting(source, served=served))
+    assert (plan.unit_calls, getattr(plan, "start_calls", 0)) == (3 + count, start)
 
 
 @pytest.mark.parametrize(("listed", "raised"), [(None, sn.Unreachable), (False, sn.ModelNotListed)])
@@ -1719,9 +1764,9 @@ class RequestAgents:
     is cut there."""
 
     def __init__(self, world: World, model: RequestModel, tokenize: bool, call_s: float,
-                 rounds: int = 2, retrieval_s: float = 0.5) -> None:
+                 rounds: int = 2, retrieval_s: float = 0.5, recovery: bool = False) -> None:
         self.w, self.model, self.tokenize, self.call_s = world, model, tokenize, call_s
-        self.rounds, self.retrieval_s = rounds, retrieval_s
+        self.rounds, self.retrieval_s, self.recovery = rounds, retrieval_s, recovery
         self.end = math.inf
 
     def stop_at(self, end: float, now: Any) -> None:
@@ -1753,6 +1798,8 @@ class RequestAgents:
                         launcher.request("tokenize" if launcher.tokenize else "count", 1.0)
                     launcher.request("select", launcher.call_s)
                     launcher.request("answer", launcher.call_s)
+                    if launcher.recovery:          # its one permitted recovery request
+                        launcher.request("recovery", launcher.call_s)
                 except Cut:
                     return {"cut": True}
                 return {"verdict": "pass", "gold_packed": True, "gold_cited": True, "refused": False,
@@ -1802,6 +1849,120 @@ def test_no_request_of_the_nights_agent_starts_after_the_window(
     assert units_before < plan.rows                         # the cut rows were not written
     assert run(tmp_path, world, job(3), plan) == 0 and last(tmp_path)["reason"] == "complete"
     _one_terminal_per_night_and_no_duplicate_unit(tmp_path)
+
+
+def _questions_on_file(root: Path, world: World, plan: sn.Plan) -> int:
+    """A rehearsed claim whose open comparison has every question on file and nothing asked
+    (each night's agent does not start); returns the next night's day."""
+    rehearsed(root, world)
+    world.agent_dead = True
+    day = 1
+    while True:
+        run(root, world, job(day), dataclasses.replace(plan, max_calls=sn.MAX_CALLS))
+        day += 1
+        if last(root)["reason"] == "agent_not_started":
+            break
+        assert day < 12, last(root)
+    world.agent_dead = False
+    return day
+
+
+def _seen_and_charged(root: Path, name: str, plan: sn.Plan, world: World,
+                      agents: RequestAgents) -> tuple[list[tuple[float, float, str]], int]:
+    """One night asking through agents: the requests the endpoint saw, the calls charged."""
+    gen_before = world.gen_calls
+    world.clock.at_job(name)
+    sn.Night(root=root, job=name, plan=plan, identity=FakeIdentity(world),
+             generator=FakeGenerator(world), agents=agents, now=world.clock.now,
+             sleep=world.clock.sleep, batch=sim_batch(world)).run()
+    assert world.gen_calls == gen_before                    # it only asked
+    calls = sn.read_lines(root / "nights" / name / "calls.jsonl")[0]
+    return agents.model.log, sum(r["calls"] for r in calls if r.get("kind") == "charge")
+
+
+@pytest.mark.parametrize("tokenize", [True, False], ids=["tokenize", "no tokenize"])
+@pytest.mark.parametrize("width", [1, 2, 4])
+@pytest.mark.parametrize("ceiling", [102, 157])
+def test_the_requests_the_endpoint_sees_never_exceed_the_ceiling_when_prompts_fit(
+        tmp_path: Path, width: int, tokenize: bool, ceiling: int) -> None:
+    """Counted from the endpoint's side at a binding ceiling, every answer at its upper bound
+    for a prompt that fits (one prompt count, selection, the answer, its recovery) and each
+    agent process making its start-up count: the requests seen never exceed the ceiling, with
+    or without /tokenize served (the night cannot know which, so both are charged), and none
+    starts after the window."""
+    plan = sn.plan_from_env({"SITE_EVAL_MAX_CALLS": str(ceiling), "SITE_EVAL_ROWS": "48",
+                             "SITE_EVAL_CONCURRENCY": str(width), "SITE_EVAL_PAUSE_S": "1"},
+                            _counting("auto"))
+    world = World()
+    day = _questions_on_file(tmp_path, world, plan)
+    agents = RequestAgents(world, RequestModel(), tokenize, call_s=5.0, rounds=1, recovery=True)
+    name = job(day)
+    seen, charged = _seen_and_charged(tmp_path, name, plan, world, agents)
+    end = sn.scheduled_minute(name) * 60 + plan.window_minutes * 60
+    print(f"W2 width={width} tokenize={tokenize} ceiling={ceiling}: requests seen={len(seen)} "
+          f"charged={charged} starts={sum(1 for r in seen if r[0] == r[1] - 0.1)}")
+    assert last(tmp_path)["reason"] == "call_ceiling"       # the ceiling binds
+    assert len(seen) <= charged <= ceiling
+    assert all(r[0] < end for r in seen)
+
+
+def test_a_prompt_that_must_be_trimmed_exceeds_the_ceiling_by_exactly_its_trim_rounds(
+        tmp_path: Path) -> None:
+    """The documented exception: each trim round adds one uncounted prompt count, so the
+    requests seen exceed the calls charged (at most the ceiling) by exactly the trim rounds."""
+    plan = sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "102", "SITE_EVAL_ROWS": "48"},
+                            _counting("auto"))
+    world = World()
+    day = _questions_on_file(tmp_path, world, plan)
+    rounds = 3                                              # two trims, then it fits
+    agents = RequestAgents(world, RequestModel(), False, call_s=5.0, rounds=rounds, recovery=True)
+    seen, charged = _seen_and_charged(tmp_path, job(day), plan, world, agents)
+    answers = sum(1 for r in seen if r[2] == "answer")
+    print(f"W2 trims: requests seen={len(seen)} charged={charged} answers={answers}")
+    assert last(tmp_path)["reason"] == "call_ceiling" and answers > 0
+    assert charged <= plan.max_calls < len(seen)
+    assert len(seen) - charged == (rounds - 1) * answers
+
+
+@pytest.mark.parametrize("width", [1, 2, 4])
+def test_a_kill_at_every_write_keeps_the_ceiling_when_each_agent_start_makes_a_call(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
+    """The kill-at-every-write harness at a binding ceiling while asking, each agent process
+    making its start-up count and each answer its prompt count: over both pods of the night
+    the calls made never exceed the ceiling."""
+    derived = sn.plan_from_env({}, _counting("auto"))
+    seed = tmp_path / "seed"
+    world, base = _binding_scenario(seed, "asking")
+    plan = dataclasses.replace(base, concurrency=width, **{
+        k: v for k, v in vars(derived).items() if k in ("unit_calls", "start_calls")})
+    world.ask_calls, world.start_calls = 4, 1               # what the agent can send
+    state = {k: v for k, v in world.__dict__.items() if k != "log"}
+    name = job(2)
+    clean = tmp_path / "clean"
+    shutil.copytree(seed, clean)
+    counter = _arm_kill_charged(monkeypatch, 10**9)
+    w = World(**{**state, "clock": Clock(), "log": []})
+    run(clean, w, name, plan)
+    monkeypatch.undo()
+    writes = counter[0]
+    assert writes > 10 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
+    most = 0
+    for at in range(1, writes + 1):
+        root = tmp_path / f"k{at}"
+        shutil.copytree(seed, root)
+        w = World(**{**state, "clock": Clock(), "log": []})
+        _arm_kill_charged(monkeypatch, at)
+        with pytest.raises(Kill):
+            run(root, w, name, plan)
+        monkeypatch.undo()
+        night(root, w, name, plan).run()            # the replacement pod: same Job, same window
+        made = w.real_calls - state["real_calls"]
+        most = max(most, made)
+        assert made <= plan.max_calls, (at, made)
+        assert last(root)["calls"] <= plan.max_calls, at
+        _one_terminal_per_night_and_no_duplicate_unit(root)
+        shutil.rmtree(root)
+    print(f"W2 kills width={width}: writes={writes} most calls made={most} ceiling={plan.max_calls}")
 
 
 # ---- one gate: the window, the stop, the ceiling and the width at every key value ---------------

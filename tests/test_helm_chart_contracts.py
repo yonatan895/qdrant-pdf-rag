@@ -5045,7 +5045,7 @@ def test_site_eval_off_by_default_renders_nothing_and_changes_nothing(zos_chart)
         assert default.returncode == 0, default.stderr
         assert "rag-site-eval" not in default.stdout and "SITE_EVAL" not in default.stdout
         off = merge_values(json.loads(json.dumps(values)), {"siteEval": {
-            "enabled": False, "start": "23:59", "windowMinutes": 720, "maxCalls": 100, "pauseSeconds": 0.5,
+            "enabled": False, "start": "23:59", "windowMinutes": 720, "maxCalls": 102, "pauseSeconds": 0.5,
             "rows": 48, "concurrency": 4, "stopAfterFailures": 10}})
         explicit = _helm_template_with_values(off, chart=chart)
         assert explicit.returncode == 0, explicit.stderr
@@ -5275,8 +5275,8 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
 
 @pytest.mark.parametrize(("site", "schedule", "deadline", "numbers"), [
     ({}, "30 1 * * *", 240 * 60 + 1200, ("240", "600", "2", "200", "1", "3")),
-    ({"start": "08:09", "windowMinutes": 30, "maxCalls": 100, "pauseSeconds": 0, "rows": 48, "concurrency": 2,
-      "stopAfterFailures": 1}, "9 8 * * *", 30 * 60 + 1200, ("30", "100", "0", "48", "2", "1")),
+    ({"start": "08:09", "windowMinutes": 30, "maxCalls": 102, "pauseSeconds": 0, "rows": 48, "concurrency": 2,
+      "stopAfterFailures": 1}, "9 8 * * *", 30 * 60 + 1200, ("30", "102", "0", "48", "2", "1")),
     ({"start": "23:59", "windowMinutes": 720, "maxCalls": 20000, "pauseSeconds": 0.5, "rows": 400,
       "concurrency": 4, "stopAfterFailures": 10}, "59 23 * * *", 720 * 60 + 1200,
      ("720", "20000", "0.5", "400", "4", "10")),
@@ -5371,7 +5371,7 @@ def test_site_eval_never_renders_in_the_ingest_or_generations_render(tmp_path):
 @pytest.mark.parametrize("site", [
     {"start": "25:00"}, {"start": "1:30"}, {"start": "24:00"}, {"start": "12:60"}, {"start": ""},
     {"start": "01:30:00"}, {"windowMinutes": 5}, {"windowMinutes": 29}, {"windowMinutes": 721},
-    {"windowMinutes": 240.5}, {"maxCalls": 20001}, {"maxCalls": -1}, {"maxCalls": 0}, {"maxCalls": 99}, {"rows": 47}, {"rows": 401},
+    {"windowMinutes": 240.5}, {"maxCalls": 20001}, {"maxCalls": -1}, {"maxCalls": 0}, {"maxCalls": 101}, {"rows": 47}, {"rows": 401},
     {"pauseSeconds": 61}, {"pauseSeconds": -1}, {"pauseSeconds": "2"}, {"enabled": "true"},
     {"arms": "x"}, {"storageSize": "2Gi"}, {"resources": {}},
     # An explicit null drops the value; the key must not render a zero or "<nil>".

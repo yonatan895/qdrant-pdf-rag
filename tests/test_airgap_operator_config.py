@@ -850,16 +850,16 @@ def test_config_check_mirrors_the_site_eval_refusals():
 
     assert site_errors({}) == []
     assert site_errors({"SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "00:00", "SITE_EVAL_WINDOW_MINUTES": "720",
-                        "SITE_EVAL_MAX_CALLS": "100", "SITE_EVAL_PAUSE_S": "0.25", "SITE_EVAL_ROWS": "48",
+                        "SITE_EVAL_MAX_CALLS": "102", "SITE_EVAL_PAUSE_S": "0.25", "SITE_EVAL_ROWS": "48",
                         "SITE_EVAL_CONCURRENCY": "4", "SITE_EVAL_STOP_AFTER_FAILURES": "1"}) == []
     for chosen, rule in (
         ({"SITE_EVAL_ENABLED": "on"}, "SITE_EVAL_ENABLED must be true/false"),
         ({"SITE_EVAL_START": "24:00"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
         ({"SITE_EVAL_START": "7:15"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
         ({"SITE_EVAL_WINDOW_MINUTES": "29"}, "SITE_EVAL_WINDOW_MINUTES must be an integer from 30 to 720"),
-        ({"SITE_EVAL_MAX_CALLS": "20001"}, "SITE_EVAL_MAX_CALLS must be an integer from 100 to 20000"),
-        ({"SITE_EVAL_MAX_CALLS": "99"}, "SITE_EVAL_MAX_CALLS must be an integer from 100 to 20000"),
-        ({"SITE_EVAL_MAX_CALLS": "0"}, "SITE_EVAL_MAX_CALLS must be an integer from 100 to 20000"),
+        ({"SITE_EVAL_MAX_CALLS": "20001"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+        ({"SITE_EVAL_MAX_CALLS": "101"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+        ({"SITE_EVAL_MAX_CALLS": "0"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
         ({"SITE_EVAL_PAUSE_S": "90"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
         ({"SITE_EVAL_ROWS": "401"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
         ({"SITE_EVAL_CONCURRENCY": "0"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
