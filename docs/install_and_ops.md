@@ -1204,8 +1204,9 @@ enters this way once it is saved or converted to Markdown.
   exactly as the tool writes them: a block edited out of that form (a blank
   line moved in, two or four blanks instead of three, a blank added at the
   start or end of a value, a renamed label, an emptied value) is stored as
-  text only, without fields, and the document is never refused for it. A re-review that changes a value is an ordinary edit:
-  the next run stores the new values on every chunk
+  text only, without fields, and the document is never refused for it. A
+  re-review that changes a value is an ordinary edit: the next run stores the
+  new values on every chunk
   ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
   fields").
 - **Plain text** (`.txt`) has no headings: the title and heading are the doc
