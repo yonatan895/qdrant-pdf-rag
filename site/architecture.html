@@ -20,17 +20,15 @@
 <!-- header:end -->
 <main id="main" class="wrap">
 <h1>How it works</h1>
-<p class="lede">Two paths share one index. Ingest turns manuals into a searchable index. The answer path searches that index and asks a model to answer from what it found. Search itself never calls a model.</p>
+<p class="lede">Two paths share one index. Ingest turns manuals into a searchable index. The answer path searches that index and asks a language model to answer from what it found. Search embeds the query through the platform gateway, but it never calls a language model.</p>
 
 <figure>
 <svg class="diagram" viewBox="0 0 900 330" role="img" aria-labelledby="ap-t ap-d" xmlns="http://www.w3.org/2000/svg">
 <title id="ap-t">How an answer is made</title>
-<desc id="ap-d">A question goes to hybrid search, which reads dense and BM25 vectors from the Qdrant index and fuses them with weighted reciprocal rank fusion. The search endpoint stops there and returns ranked hits without calling any model. For an answer, an optional reranker (off by default) reorders the hits, the evidence is selected and packed within the token budget, the reasoning model is called through the platform gateway, and every citation in the reply is checked against the excerpts that were supplied. The reply carries the answer text, the checked citations and a verification state.</desc>
+<desc id="ap-d">A question goes to hybrid search. Search sends the query to the platform gateway for its dense embedding, computes the BM25 sparse vector locally, reads dense and BM25 candidates from the Qdrant index and fuses them with weighted reciprocal rank fusion. An optional cross-encoder reranker, off by default and drawn dashed, then reorders the hits; when it is on it also calls a model through the gateway. The search endpoint returns the ranked hits at this point: no language model has been called. For an answer, the model first picks the relevant candidates at its lowest effort (on by default), the evidence is packed within the token budget, the reasoning model is called through the gateway, and every citation in the reply is checked against the excerpts that were supplied. The reply carries the answer text, the checked citations and a verification state.</desc>
 <defs><marker id="ap-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrow" d="M0 0L10 5L0 10z"/></marker></defs>
-<rect class="core" x="132" y="24" width="150" height="56" rx="6"/>
-<text x="207" y="49" text-anchor="middle">Qdrant index</text><text class="sub" x="207" y="66" text-anchor="middle">dense + BM25 vectors</text>
-<rect class="node" x="588" y="24" width="130" height="56" rx="6"/>
-<text x="653" y="49" text-anchor="middle">Platform gateway</text><text class="sub" x="653" y="66" text-anchor="middle">models, not ours</text>
+<rect class="node" x="132" y="16" width="758" height="54" rx="6"/>
+<text x="511" y="39" text-anchor="middle">Platform gateway</text><text class="sub" x="511" y="57" text-anchor="middle">embedding, rerank and reasoning models; not part of this product</text>
 <rect class="node" x="10" y="150" width="100" height="60" rx="6"/>
 <text x="60" y="185" text-anchor="middle">Question</text>
 <rect class="core" x="132" y="150" width="150" height="60" rx="6"/>
@@ -43,23 +41,31 @@
 <text x="653" y="177" text-anchor="middle">Answer call</text><text class="sub" x="653" y="194" text-anchor="middle">reasoning model</text>
 <rect class="core" x="740" y="150" width="150" height="60" rx="6"/>
 <text x="815" y="177" text-anchor="middle">Check citations</text><text class="sub" x="815" y="194" text-anchor="middle">against supplied text</text>
-<rect class="node" x="132" y="256" width="240" height="56" rx="6"/>
-<text x="252" y="281" text-anchor="middle">/v1/search stops here</text><text class="sub" x="252" y="298" text-anchor="middle">ranked hits, no model call</text>
+<rect class="core" x="132" y="256" width="150" height="56" rx="6"/>
+<text x="207" y="281" text-anchor="middle">Qdrant index</text><text class="sub" x="207" y="298" text-anchor="middle">dense + BM25 vectors</text>
+<rect class="node" x="304" y="256" width="262" height="56" rx="6"/>
+<text x="435" y="281" text-anchor="middle">/v1/search returns here</text><text class="sub" x="435" y="298" text-anchor="middle">ranked hits; no language model called</text>
 <rect class="core" x="650" y="256" width="240" height="56" rx="6"/>
 <text x="770" y="281" text-anchor="middle">Reply</text><text class="sub" x="770" y="298" text-anchor="middle">answer, citations, state</text>
-<path class="edge" d="M207 80 V148" marker-end="url(#ap-arrow)"/>
 <path class="edge" d="M110 180 H130" marker-end="url(#ap-arrow)"/>
 <path class="edge" d="M282 180 H302" marker-end="url(#ap-arrow)"/>
 <path class="edge" d="M414 180 H434" marker-end="url(#ap-arrow)"/>
 <path class="edge" d="M566 180 H586" marker-end="url(#ap-arrow)"/>
 <path class="edge" d="M718 180 H738" marker-end="url(#ap-arrow)"/>
-<path class="edge" d="M653 150 V82" marker-end="url(#ap-arrow)"/>
-<path class="edge" d="M207 210 V254" marker-end="url(#ap-arrow)"/>
+<path class="edge" d="M207 150 V72" marker-end="url(#ap-arrow)"/>
+<path class="edge off" d="M359 150 V72" marker-end="url(#ap-arrow)"/>
+<path class="edge" d="M501 150 V72" marker-end="url(#ap-arrow)"/>
+<path class="edge" d="M653 150 V72" marker-end="url(#ap-arrow)"/>
+<path class="edge" d="M207 256 V212" marker-end="url(#ap-arrow)"/>
+<path class="edge" d="M359 210 V254" marker-end="url(#ap-arrow)"/>
 <path class="edge" d="M815 210 V254" marker-end="url(#ap-arrow)"/>
-<text class="sub" x="215" y="120" text-anchor="start">reads</text>
-<text class="sub" x="661" y="120" text-anchor="start">HTTPS</text>
+<text class="sub" x="199" y="116" text-anchor="end">dense query embedding</text>
+<text class="sub" x="367" y="116" text-anchor="start">scores, if on</text>
+<text class="sub" x="509" y="116" text-anchor="start">selection</text>
+<text class="sub" x="661" y="116" text-anchor="start">answer</text>
+<text class="sub" x="215" y="238" text-anchor="start">reads</text>
 </svg>
-<figcaption>The answer path. Solid outlines run on every request; the dashed reranker is off by default. Drawn for this page from the agent and retrieval contracts.</figcaption>
+<figcaption>The answer path with its defaults. Solid parts are on by default; the dashed reranker is off. Candidate selection can be turned off, and when search finds nothing the answer path declines before any model call. The BM25 query vector is computed locally. Drawn for this page from the agent and retrieval contracts.</figcaption>
 </figure>
 
 <h2 id="ingest">Ingest</h2>
@@ -78,36 +84,37 @@
 <h2 id="search">Search</h2>
 <ol class="steps">
 <li><strong>Read the query.</strong> A query that contains a document number, a message id, a member name or a system code is an identifier query; anything else is natural language. The kind sets the fusion weights: identifier queries weigh the BM25 leg three times the dense leg.</li>
+<li><strong>Embed the query.</strong> The dense query vector comes from the embedding model, through the platform gateway; the BM25 sparse vector is computed locally.</li>
 <li><strong>Retrieve both ways at once.</strong> One batched Qdrant query fetches dense and BM25 candidates, with any product or version filter applied inside each leg.</li>
 <li><strong>Fuse.</strong> The two ranked lists are merged locally with weighted reciprocal rank fusion (<code>k = 60</code>).</li>
-<li><strong>Shape the list.</strong> At most one chunk per page and five per document. A comparative question (&ldquo;A versus B&rdquo;) is split and its results merged per document. A cross-encoder reranker exists but is off by default, and identifier queries always skip it.</li>
+<li><strong>Shape the list.</strong> By default, at most one chunk per page and five per document. A comparative question (&ldquo;A versus B&rdquo;) is split and its results merged per document. A cross-encoder reranker, reached through the gateway, exists but is off by default; identifier queries skip it.</li>
 </ol>
-<p><code>/v1/search</code> returns the ranked hits here. No model has been called. Owner contract: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/retrieval.md">docs/retrieval.md</a>.</p>
+<p><code>/v1/search</code> returns the ranked hits here. By this point search has embedded the query and, when the reranker is on, scored the hits; it has called no language model. Owner contract: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/retrieval.md">docs/retrieval.md</a>.</p>
 
 <h2 id="answer">Answer</h2>
 <ol class="steps">
-<li><strong>Gather evidence.</strong> The answer path retrieves up to 16 hits. By default it also asks the model, at its lowest effort, to pick the relevant candidates from a wider pool, and adds each hit&rsquo;s neighbours in reading order, within two pages.</li>
-<li><strong>Pack.</strong> Excerpts are trimmed to fixed limits, cutting only at whole statements, rows or records, and the prompt is measured with the model&rsquo;s own tokenizer before it is sent.</li>
+<li><strong>Gather evidence.</strong> The answer path retrieves up to 16 hits by default. If search finds nothing, the reply declines without calling the model. Otherwise, by default, it asks the model at its lowest effort to pick the relevant candidates from a wider pool, and adds each hit&rsquo;s neighbours in reading order, within two pages.</li>
+<li><strong>Pack.</strong> Excerpts are trimmed to fixed limits, cutting only at whole statements, rows or records, and, when a tokenizer is configured, the prompt is measured with the model&rsquo;s own tokenizer before it is sent.</li>
 <li><strong>Ask the model.</strong> The reasoning model answers from the packed excerpts, at medium effort by default, through the platform gateway.</li>
-<li><strong>Check the citations.</strong> Only citation strings that were in the prompt can reach the reader, matched exactly. A bare <code>[n]</code> marker is mapped to its excerpt and flagged as inferred.</li>
+<li><strong>Check the citations.</strong> A citation line reaches the reader only if it matches, exactly, a citation string that was in the prompt. A bare <code>[n]</code> marker is mapped to the excerpt it numbers and flagged as inferred.</li>
 <li><strong>Label the outcome.</strong> The reply carries a verification state. A decline starts with a fixed sentence and carries no citations. A reply cut short is <code>generation_incomplete</code>, never <code>accepted</code>.</li>
 </ol>
-<p><code>/v1/answer</code> and the chat routes can stream: answer streams send tokens and then one final event; chat streams use OpenAI-style chunks ending in <code>[DONE]</code>. An error body is always <code>{code, message}</code> with a fixed message and a stable code, never exception or upstream text. <code>GET /v1/evidence/{reference}</code> returns the stored chunk behind a citation without any model, embedding or search call. Owner contract: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent.md">docs/agent.md</a>.</p>
+<p><code>/v1/answer</code> and the chat routes can stream: answer streams send tokens and then one final event; chat streams use OpenAI-style chunks ending in <code>[DONE]</code>. A JSON error body is <code>{code, message}</code> with a fixed message and a stable code, never exception or upstream text; a chat stream that has already started carries the error as its error frame instead. <code>GET /v1/evidence/{reference}</code> returns the stored chunk behind a citation without any model, embedding or search call. Owner contract: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent.md">docs/agent.md</a>.</p>
 
 <h2 id="modes">Optional answer modes</h2>
 <p>Both modes below are built and off by default. Each is turned on per site, and then used only on a request that asks for it.</p>
 <dl class="facts">
-<dt>Research mode</dt><dd>On a chat request that opts in, the model may ask for a small, fixed number of further searches before the one answer call (at most 2 rounds and 3 searches). <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0013-research-mode.md">ADR-0013</a>.</dd>
-<dt>Tool-directed research</dt><dd>On a streaming chat request that carries the docs front end&rsquo;s own secret, the model may call allowlisted read-only tools, such as a z/OS data set read or a manuals search, within fixed step and time bounds. Each tool has its own switch. <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0017-tool-directed-research.md">ADR-0017</a>.</dd>
+<dt>Research mode</dt><dd>On a chat request that opts in, the model may ask for a small, fixed number of further searches before the one answer call: at most 2 follow-up rounds and 3 searches in all, the first retrieval included. <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0013-research-mode.md">ADR-0013</a>.</dd>
+<dt>Tool-directed research</dt><dd>On a streaming chat request that carries the mode&rsquo;s own secret and an audit tag, the model may call read-only tools within fixed step and time bounds. There are two tools, a z/OS data set read and a manuals search, and the operator lists which are offered. The docs front end&rsquo;s tool-research entry is what sends such requests. <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0017-tool-directed-research.md">ADR-0017</a>.</dd>
 </dl>
 
 <h2 id="rules">Rules the design keeps</h2>
 <div class="cards">
-<div class="card"><h3>Search never calls a model</h3><p>Ranking is deterministic code, testable without a model. Only answers and chat use the reasoning model.</p></div>
+<div class="card"><h3>Search never calls a language model</h3><p>Search embeds the query and ranks in deterministic code, testable without a language model. Answers and chat use the reasoning model. Ingest calls a language model only for its optional contextual prefixes, off by default.</p></div>
 <div class="card"><h3>Answers only from supplied evidence</h3><p>A citation that was not in the prompt cannot reach the reader. Citation checks prove where a claim points, not that the claim is right.</p></div>
 <div class="card"><h3>Read-only serving</h3><p>Serving holds read-only Qdrant credentials and a read-only interface in code. Only ingest and admin tasks use the writer key.</p></div>
 <div class="card"><h3>Stable identity</h3><p>UUID5 chunk ids and the four chunk types are protected: changing either needs its own approved decision.</p></div>
-<div class="card"><h3>Nothing downloaded at run time</h3><p>Images, Python wheels and BM25 weights are pinned and built in. Models are reached only through the platform gateway.</p></div>
+<div class="card"><h3>Nothing downloaded at run time</h3><p>Images, Python wheels and BM25 weights are pinned and built in. The embedding, rerank and reasoning models are reached through the platform gateway; BM25 sparse vectors are computed locally.</p></div>
 <div class="card"><h3>No text in logs</h3><p>Logs and traces carry ids and counts, never secrets or manual text.</p></div>
 </div>
 <p>Design map: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/architecture.md">docs/architecture.md</a>. Every decision record: <a href="decisions.html">Decisions</a>.</p>

@@ -510,7 +510,9 @@ when testing a host gateway fix with an older published agent image.
 ## 9. Scripted demo recording
 
 Regenerates the project-site demo (`site/media/demo.mp4`, `demo.webm`,
-`poster.jpg`, at most 3 MB together) on the Synthetic Corp corpus. Local tooling
+`poster.jpg`, at most 3 MB together) on the Synthetic Corp corpus. The site no
+longer carries this demo: it recorded the retired operator console (ADR-0018), and
+a recording of Open WebUI has not been made. Local tooling
 only: never CI, never the air gap, never a real corpus. Run it under the
 heavy-job guard.
 

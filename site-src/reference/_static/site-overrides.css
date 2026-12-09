@@ -2,3 +2,11 @@
 :focus-visible { outline: 3px solid var(--color-brand-primary); outline-offset: 2px; }
 .content { max-width: 50rem; }
 article h1 { letter-spacing: -0.02em; }
+/* The sidebar brand is the project site's name, linking back to it; the reference title sits below. */
+.sidebar-brand.site-home { padding-bottom: 0.1rem; font-weight: 700; }
+.sidebar-brand.site-home .sidebar-brand-text { font-size: 1.15rem; }
+.site-reference-home {
+  display: block; padding: 0 var(--sidebar-item-spacing-horizontal) var(--sidebar-item-spacing-vertical);
+  color: var(--color-foreground-secondary); text-decoration: none; font-size: var(--sidebar-item-font-size);
+}
+.site-reference-home:hover { color: var(--color-brand-primary); }

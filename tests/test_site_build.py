@@ -3,6 +3,7 @@ repository's own files at build time, the shared shell of the hand-written
 pages, and the checker that guards links, assets and loads from other origins."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -24,7 +25,8 @@ SOURCES = (
     "scripts/airgap/operator_keys.py",
     "scripts/airgap/tunables.py",
     "scripts/airgap/model_config.py",
-    "src/mainframe_rag/agent/app.py",
+    "src/mainframe_rag",
+    "docs/agent.md",
     "tests/fixtures/openapi-chat-body.json",
 )
 
@@ -36,10 +38,11 @@ def _repo_copy(tmp_path: Path) -> Path:
         src, dst = ROOT / rel, repo / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("reference", *sb.GENERATED))
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("reference", "__pycache__", *sb.GENERATED))
         else:
             shutil.copyfile(src, dst)
-    for record in sorted(set(re.findall(r'"record": "([^"]+)"', (ROOT / "site/data/results.json").read_text()))):
+    groups = json.loads((ROOT / sb.RESULTS).read_text(encoding="utf-8"))["groups"]
+    for record in sorted({record for group in groups for record in group["records"]}):
         (repo / record).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / record, repo / record)
     return repo
@@ -51,6 +54,21 @@ def _build(repo: Path, root: Path, commit: str = COMMIT_A) -> Path:
     (root / "reference").mkdir(exist_ok=True)
     (root / "reference" / "index.html").write_text("<!doctype html><title>ref</title>", encoding="utf-8")
     return root
+
+
+def _fails(repo: Path, tmp_path: Path, message: str) -> None:
+    """The build stops with exactly this message and leaves no output behind."""
+    root = tmp_path / "out"
+    with pytest.raises(sb.SiteError) as caught:
+        sb.build(repo, root, COMMIT_A, DATE)
+    assert str(caught.value) == message
+    assert not root.exists()
+
+
+def _results(repo: Path, change) -> None:
+    path = repo / sb.RESULTS
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(change(data) if callable(change) else change, encoding="utf-8")
 
 
 def _files(root: Path) -> dict[str, bytes]:
@@ -183,7 +201,10 @@ def test_issue_references_are_stripped_from_generated_text():
     n = "9" + "001"  # built here so this file holds no literal citation
     assert sb.strip_refs(f"2026-10-30 GH#{n} Deploy refuses") == "2026-10-30 Deploy refuses"
     assert sb.strip_refs(f"the holdout (#{n}) is exposed") == "the holdout is exposed"
-    assert sb.strip_refs(f"for issue #{n}'s last criterion") == "for last criterion"
+    assert sb.strip_refs(f"for issue #{n}'s last criterion") == "for the last criterion"
+    # A parenthesis that holds a reference goes whole, so no empty "()" or dangling text is left.
+    assert sb.strip_refs(f"the audit tag (a release that contains `#{n}`). With reads on") == \
+        "the audit tag. With reads on"
     assert sb.strip_refs("ADR-0009 section 9 and #/components") == "ADR-0009 section 9 and #/components"
 
 
@@ -204,3 +225,101 @@ def test_the_checker_reports_remote_loads_missing_assets_and_anchors(tmp_path):
         assert expected in joined
     assert "example.org" not in joined and "index.html#top" not in joined
     assert weights["index.html"] > 0
+
+
+def _dump(data: dict) -> str:
+    return json.dumps(data)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("{", "is not valid JSON"),
+        (lambda d: _dump({"groups": {}}), "is not a list of record groups"),
+        (lambda d: _dump({"groups": []}), "is empty"),
+        (lambda d: _dump({"groups": [{**d["groups"][0], "date": ""}]}), "has a group without date"),
+        (lambda d: _dump({"groups": [{**d["groups"][0], "records": []}]}), "has a group without records"),
+        (lambda d: _dump({"groups": [{**d["groups"][0], "records": ["docs/records/none.md"]}]}),
+         "names a record that is not in the repository"),
+        (lambda d: _dump({"groups": [{**d["groups"][0], "rows": []}]}), "has a group without rows"),
+        (lambda d: _dump({"groups": [{**d["groups"][0], "rows": ["0.7"]}]}), "has a row that is not an object"),
+        (lambda d: _dump({"groups": [{**d["groups"][0], "limits": "one run"}]}),
+         "has a group whose limits are not a list of text"),
+    ],
+)
+def test_malformed_results_fail_with_a_fixed_message_and_write_nothing(tmp_path, change, message):
+    repo = _repo_copy(tmp_path)
+    _results(repo, change)
+    _fails(repo, tmp_path, f"{sb.RESULTS} {message}")
+
+
+def test_the_evaluation_page_without_results_markers_fails(tmp_path):
+    repo = _repo_copy(tmp_path)
+    page = repo / "site/evaluation.html"
+    page.write_text(re.sub(r"<!-- results:start -->.*?<!-- results:end -->", "", page.read_text(encoding="utf-8"),
+                           flags=re.DOTALL), encoding="utf-8")
+    _fails(repo, tmp_path, "site/evaluation.html has no results markers")
+    page.unlink()
+    _fails(repo, tmp_path, f"{sb.RESULTS} has nowhere to go: no page holds the results markers")
+
+
+def test_every_results_group_shows_its_conditions_and_limits(tmp_path):
+    root = _build(_repo_copy(tmp_path), tmp_path / "site")
+    page = (root / "evaluation.html").read_text(encoding="utf-8")
+    for group in json.loads((ROOT / sb.RESULTS).read_text(encoding="utf-8"))["groups"]:
+        block = page.split(f'id="{group["id"]}"', 1)[1].split("</section>", 1)[0]
+        for fact in ("Date", "Commit", "Set", "Profile", "Venue"):
+            assert f"<dt>{fact}</dt>" in block, (group["id"], fact)
+        assert all(f"<code>{record}</code>" in block for record in group["records"]), group["id"]
+        assert block.count("<li>") == len(group["limits"]) > 0, group["id"]
+
+
+def test_an_unparsable_application_fails_with_a_fixed_message(tmp_path):
+    repo = _repo_copy(tmp_path)
+    (repo / sb.APP).write_text("def broken(:\n", encoding="utf-8")
+    _fails(repo, tmp_path, f"{sb.APP} cannot be parsed")
+
+
+@pytest.mark.parametrize("content", ["not json", '{"schemas": {}}'])
+def test_a_fixture_without_a_chat_schema_fails(tmp_path, content):
+    repo = _repo_copy(tmp_path)
+    (repo / sb.FIXTURE).write_text(content, encoding="utf-8")
+    _fails(repo, tmp_path, f"{sb.FIXTURE} has no readable ChatRequest schema")
+
+
+def test_an_undescribed_router_fails(tmp_path):
+    repo = _repo_copy(tmp_path)
+    app = repo / sb.APP
+    app.write_text(app.read_text(encoding="utf-8") + "\napp.include_router(other_router)\n", encoding="utf-8")
+    _fails(repo, tmp_path, f"{sb.APP} includes a router the API page does not describe: other_router")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("## 1. Endpoints", "## 1. Routes", "docs/agent.md has no section 1. Endpoints"),
+        ("No LLM involved.", "No model involved.", "docs/agent.md no longer says the phrase quoted for POST /v1/search"),
+        ("- `GET /healthz`", "- `GET /ready`", "docs/agent.md does not describe GET /healthz"),
+    ],
+)
+def test_a_moved_or_reworded_owner_fails(tmp_path, old, new, message):
+    repo = _repo_copy(tmp_path)
+    doc = repo / "docs/agent.md"
+    text = doc.read_text(encoding="utf-8")
+    assert old in text
+    doc.write_text(text.replace(old, new), encoding="utf-8")
+    _fails(repo, tmp_path, message)
+
+
+def test_the_api_page_has_a_summary_for_every_route_and_names_what_it_leaves_out(tmp_path):
+    root = _build(_repo_copy(tmp_path), tmp_path / "site")
+    page = (root / "api.html").read_text(encoding="utf-8")
+    routes = page.split('<table class="routes', 1)[1].split("</tbody>", 1)[0]
+    cells = re.findall(r"</a></td><td>(.*?)</td></tr>", routes)
+    assert cells and all(re.sub(r"<[^>]+>", "", cell).strip() for cell in cells)
+    assert "Not listed here" in page and "<code>/ui</code>" in page and "<code>/openapi.json</code>" in page
+    routes_found, models, _ = sb.read_api(ROOT)
+    assert models["UiFeedbackRequest"][1] == "src/mainframe_rag/webui/routes.py"
+    assert models["UiFeedbackRequest"][0]
+    assert "Defined in <code>src/mainframe_rag/webui/routes.py</code>" in page
+    assert len(cells) == len(routes_found)

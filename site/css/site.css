@@ -8,7 +8,7 @@
   --code-bg: #eef1f5; --callout: #edf3fa; --tag: #e6ecf3; --node: #ffffff; --node-core: #edf3fa;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Liberation Sans", Arial, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --measure: 72ch; --wide: 76rem;
+  --measure: 44rem; --col: 52rem;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -33,12 +33,13 @@ body {
   font: 400 1.0625rem/1.65 var(--font);
   font-kerning: normal; text-rendering: optimizeLegibility;
 }
-.wrap { max-width: var(--wide); margin: 0 auto; padding: 0 1.25rem; }
+/* One column for every page: header, content and footer share its edges. Headings, rules,
+   tables, figures and cards use the full column; running text and step lists keep to the
+   measure inside it. */
+.wrap { max-width: calc(var(--col) + 2.5rem); margin: 0 auto; padding: 0 1.25rem; }
 main.wrap { padding-top: 2.5rem; padding-bottom: 4rem; }
-main > * { max-width: var(--measure); }
-main > .tablewrap, main > figure, main > .cards, main > .steps, main > section, main > .toc { max-width: none; }
-main > section > * { max-width: var(--measure); }
-main > section > .tablewrap, main > section > .cards { max-width: none; }
+main p, main ul, main ol, main dl, main figcaption, main pre, main .callout, main .generated { max-width: var(--measure); }
+main .tablewrap p, main .tablewrap ul, main .card p, main nav ul, main nav ol, main dl.facts { max-width: none; }
 
 /* Type scale: 1.25 ratio from 17px body. */
 h1, h2, h3, h4 { line-height: 1.2; letter-spacing: -0.01em; font-weight: 650; margin: 2.2em 0 0.6em; }
@@ -58,7 +59,9 @@ a:hover { color: var(--accent-strong); text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 
 code, pre, kbd { font-family: var(--mono); font-size: 0.88em; }
-code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; overflow-wrap: anywhere; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; overflow-wrap: break-word; }
+/* In tables a token (path, key, commit, date) never breaks inside itself: the table scrolls. */
+td code, th code, td time { white-space: nowrap; overflow-wrap: normal; }
 pre { background: var(--code-bg); padding: 0.9rem 1rem; border-radius: 6px; overflow-x: auto; line-height: 1.5; }
 pre code { background: none; padding: 0; overflow-wrap: normal; }
 
@@ -67,20 +70,22 @@ pre code { background: none; padding: 0; overflow-wrap: normal; }
 
 /* Header and navigation */
 header.site { border-bottom: 1px solid var(--border); background: var(--surface); }
-header.site .bar { display: flex; align-items: center; gap: 1rem 1.5rem; flex-wrap: wrap; padding-top: 0.75rem; padding-bottom: 0.75rem; }
+header.site .bar { display: flex; align-items: center; gap: 0.5rem 1.5rem; flex-wrap: wrap; padding-top: 0.75rem; padding-bottom: 0.5rem; }
 .brand { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 700; color: var(--text); text-decoration: none; font-size: 1.05rem; }
 .brand:hover { color: var(--text); }
 .brand .mark { width: 1.4rem; height: 1.4rem; fill: var(--accent); }
-nav ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 0.25rem; }
+nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25rem; }
 nav li + li { margin-top: 0; }
-nav.primary { flex: 1 1 auto; overflow-x: auto; }
+/* The navigation has a row of its own and wraps, so every item, and the current one, stays visible. */
+nav.primary { order: 3; flex: 1 1 100%; margin-left: -0.65rem; }
 nav.primary a, nav.subnav a { display: block; padding: 0.35rem 0.65rem; border-radius: 6px; color: var(--muted); text-decoration: none; white-space: nowrap; font-size: 0.97rem; }
 nav.primary a:hover, nav.subnav a:hover { color: var(--text); background: var(--tag); }
 nav.primary a[aria-current], nav.subnav a[aria-current="page"] { color: var(--text); background: var(--tag); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
-nav.subnav { padding-bottom: 0.6rem; overflow-x: auto; }
+nav.subnav { padding-bottom: 0.6rem; }
+nav.subnav ul { margin-left: -0.6rem; }
 nav.subnav a { font-size: 0.9rem; padding: 0.25rem 0.6rem; }
 button.theme {
-  font: inherit; font-size: 0.9rem; color: var(--text); background: var(--bg);
+  margin-left: auto; font: inherit; font-size: 0.9rem; color: var(--text); background: var(--bg);
   border: 1px solid var(--border); border-radius: 6px; padding: 0.3rem 0.7rem; cursor: pointer;
 }
 button.theme:hover { border-color: var(--line); }
@@ -95,9 +100,11 @@ footer.site .stamp { color: var(--text); }
 .callout > :last-child { margin-bottom: 0; }
 .generated { font-size: 0.92rem; color: var(--muted); border: 1px dashed var(--border); padding: 0.6rem 0.9rem; border-radius: 6px; }
 .tag { display: inline-block; margin: 0.25rem 0 0 0.4rem; padding: 0 0.45rem; font-size: 0.75rem; font-weight: 500; border-radius: 999px; background: var(--tag); color: var(--muted); vertical-align: middle; font-family: var(--font); }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; margin: 0 0 1.5rem; }
+/* Three across on a wide screen (five cards make rows of three and two), one across on a narrow one. */
+.cards { display: grid; grid-template-columns: 1fr; gap: 1rem; margin: 0 0 1.5rem; }
+@media (min-width: 48rem) { .cards { grid-template-columns: repeat(3, 1fr); } }
 .card { border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.1rem; background: var(--surface); }
-.card h3 { margin: 0 0 0.4rem; font-size: 1.05rem; }
+.card h2, .card h3 { margin: 0 0 0.4rem; font-size: 1.05rem; padding: 0; border: 0; letter-spacing: 0; }
 .card p { margin: 0 0 0.5rem; }
 .card > :last-child { margin-bottom: 0; }
 ol.steps { counter-reset: step; list-style: none; padding: 0; }
@@ -119,14 +126,20 @@ tbody tr:last-child > * { border-bottom: 0; }
 tbody th { font-weight: 600; }
 td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 table.keys th[scope="row"] code, table.fields th code { white-space: nowrap; }
-table.keys td:last-child, table.decisions td:last-child { min-width: 18rem; }
+table.keys tr.key > * { border-bottom: 0; padding-bottom: 0.15rem; }
+table.keys tr.what > td { padding-top: 0.1rem; color: var(--text); }
+table.decisions td:last-child { min-width: 18rem; }
+section.result { margin: 0 0 2.5rem; }
+section.result h3 { margin-top: 1.5rem; }
+p.limits { margin-bottom: 0.3rem; }
+ul.limits { color: var(--muted); }
 table.decisions th[scope="row"] { white-space: nowrap; }
 .method { display: inline-block; font-family: var(--mono); font-size: 0.78rem; font-weight: 650; padding: 0.05rem 0.4rem; border-radius: 4px; background: var(--tag); color: var(--text); }
 
 /* Diagrams: inline SVG drawn in page colours, so they follow the theme. */
 figure { margin: 1.5rem 0 2rem; overflow-x: auto; }
 /* On a narrow screen a diagram keeps a readable size and scrolls sideways. */
-figure svg.diagram { width: 100%; min-width: 42rem; height: auto; display: block; max-width: 60rem; }
+figure svg.diagram { width: 100%; min-width: 42rem; height: auto; display: block; }
 figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 0.6rem; max-width: var(--measure); }
 .diagram text { fill: var(--text); font-family: var(--font); font-size: 14px; }
 .diagram text.sub { fill: var(--muted); font-size: 12px; }
@@ -146,7 +159,16 @@ figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 0.6rem; max-wi
   h2 { font-size: 1.4rem; }
   .lede { font-size: 1.08rem; }
   header.site .bar { gap: 0.6rem; }
-  nav.primary { order: 3; flex-basis: 100%; }
+  /* On a phone the "What runs" style tables stack: one block per row, its first cell as a heading. */
+  table.stack thead { display: none; }
+  table.stack tr { display: block; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); }
+  table.stack tbody tr:last-child { border-bottom: 0; }
+  table.stack th[scope="row"], table.stack td { display: block; border: 0; padding: 0.1rem 0; }
+  table.stack.defaults td:first-of-type { color: var(--muted); }
+  table.stack.defaults td:first-of-type::before { content: "Default: "; font-weight: 600; }
+  table.stack.decisions td:nth-of-type(2) { color: var(--muted); }
+  table.stack.decisions td:nth-of-type(2)::before { content: "Status: "; font-weight: 600; }
+  table.stack.decisions td:nth-of-type(3)::before { content: "Decision: "; font-weight: 600; }
   dl.facts { grid-template-columns: 1fr; }
   dl.facts dd { margin-bottom: 0.5rem; }
 }
@@ -154,5 +176,14 @@ figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 0.6rem; max-wi
   a, nav a, button.theme { transition: color 120ms ease, background-color 120ms ease; }
 }
 @media print {
-  header.site, footer.site, .skip, button.theme { display: none; }
+  /* Paper is light whatever the screen theme. */
+  :root, :root[data-theme="dark"] {
+    --bg: #ffffff; --surface: #ffffff; --text: #000000; --muted: #333333; --accent: #0a3d75;
+    --border: #999999; --line: #444444; --code-bg: #f2f2f2; --callout: #ffffff; --tag: #eeeeee;
+    --node: #ffffff; --node-core: #ffffff; color-scheme: light;
+  }
+  header.site, .skip, button.theme { display: none; }
+  footer.site { border-top: 1px solid #999999; padding: 0.8rem 0 0; }
+  .tablewrap, figure { overflow: visible; }
+  main a[href^="https://github.com"]::after { content: " (" attr(href) ")"; font-size: 0.8em; color: var(--muted); overflow-wrap: anywhere; }
 }

@@ -95,6 +95,8 @@ rst_epilog = f"""
 # theme choice under the same key as the site's switch.
 _FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Liberation Sans", Arial, sans-serif'
 _MONO = 'ui-monospace, "SFMono-Regular", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "Liberation Mono", monospace'
+# The sidebar's brand links back to the project site (_templates/sidebar/brand.html).
+templates_path = ["_templates"]
 html_static_path = ["_static"]
 html_css_files = ["site-overrides.css"]
 html_theme_options = {

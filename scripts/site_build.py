@@ -81,8 +81,11 @@ def esc(text: object) -> str:
 
 _ISSUE_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/(?:issues|pull)/\d+[^\s)]*")
 _GH_REF = re.compile(r"\s*\bGH#\d+\b")
-_PAREN_REFS = re.compile(r"\s*\((?:issues?\s+|PR\s+)?#\d+(?:[,;]?\s*(?:and\s+)?#\d+)*\)")
-_BARE_REF = re.compile(r"(?:\b(?:issues?|PR)\s+)?(?<![\w/&])#\d{2,}\b(?:'s)?")
+# A parenthesis that holds a reference is an aside about tracking: it goes whole, so no
+# clause is left without its object ("(a release that contains #N)").
+_PAREN_WITH_REF = re.compile(r"\s*\([^()]*?(?<![\w/&])`?#\d{2,}\b[^()]*\)")
+_POSSESSIVE_REF = re.compile(r"\b(?:issues?|PR)\s+`?#\d{2,}`?'s\b")
+_BARE_REF = re.compile(r"(?:\b(?:issues?|PR)\s+)?`?(?<![\w/&])#\d{2,}\b`?(?:'s)?")
 
 
 def strip_refs(text: str) -> str:
@@ -91,7 +94,8 @@ def strip_refs(text: str) -> str:
     text = re.sub(r"\[([^\]]*)\]\(" + _ISSUE_URL.pattern + r"\)", r"\1", text)
     text = _ISSUE_URL.sub("", text)
     text = _GH_REF.sub("", text)
-    text = _PAREN_REFS.sub("", text)
+    text = _PAREN_WITH_REF.sub("", text)
+    text = _POSSESSIVE_REF.sub("the", text)
     text = _BARE_REF.sub("", text)
     text = re.sub(r"\(\s*[,;]?\s*\)", "", text)
     return re.sub(r"[ \t]{2,}", " ", text)
@@ -507,11 +511,11 @@ def decisions_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
         "decision (for a record that decides a numbered list of points, the titles of its first points). The "
         "record itself holds the context, the options and the consequences.</p>\n"
         + generated_note("<code>docs/adr/</code>", commit, date)
-        + '\n<div class="tablewrap"><table class="decisions"><thead><tr><th scope="col">Record</th>'
+        + '\n<div class="tablewrap"><table class="decisions stack"><thead><tr><th scope="col">Record</th>'
         '<th scope="col">Title</th><th scope="col">Status</th><th scope="col">Decision</th>'
         "</tr></thead><tbody>\n" + "\n".join(rows) + "\n</tbody></table></div>\n"
-        "<p>A record that says &ldquo;accepting it enables nothing&rdquo; ships its feature off by default; "
-        'the <a href="settings.html">operator settings</a> page shows each switch and its default.</p>'
+        '<p>Where a decision ships its feature off by default, the <a href="settings.html">operator settings</a> '
+        "page shows the switch and its default.</p>"
     )
     return page("decisions", "Decisions", "Index of the architecture decision records.", body, stamp_html)
 
@@ -592,8 +596,9 @@ def load_registry(repo: Path):
 # Sections whose keys remain only until a recorded retirement is carried out.
 RETIRING = {
     "Operator console selection (default on)": (
-        "The operator console is retired by ADR-0018. These keys stay in the registry until its removal ships; "
-        "Open WebUI is the front end."
+        "ADR-0018 retires the operator console, and its removal has not shipped. Until it does, the chart's "
+        "default still turns the console on (UI_ENABLED true, ui.enabled: true): the agent pod serves it inside the "
+        "cluster, with no Route unless one is enabled. Open WebUI is the front end people use."
     ),
 }
 
@@ -643,16 +648,17 @@ def settings_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
             if secret:
                 flags.append("names a Secret, never holds one")
             flag_html = "".join(f'<span class="tag">{esc(f)}</span>' for f in flags)
+            # Two rows per key: the facts, then what it does across the full width.
             rows.append(
-                f'<tr id="{esc(key.name)}"><th scope="row"><code>{esc(key.name)}</code>{flag_html}</th>'
-                f"<td>{esc(key.key_type)}</td><td>{default}</td><td>{_range(key)}</td>"
-                f"<td>{inline(strip_refs(key.description), links=False)}</td></tr>"
+                f'<tr id="{esc(key.name)}" class="key"><th scope="row"><code>{esc(key.name)}</code>{flag_html}</th>'
+                f"<td>{esc(key.key_type)}</td><td>{default}</td><td>{_range(key) or '&mdash;'}</td></tr>"
+                f'<tr class="what"><td colspan="4">{inline(strip_refs(key.description), links=False)}</td></tr>'
             )
         note = f'<p class="callout">{esc(RETIRING[section])}</p>' if section in RETIRING else ""
         parts.append(
             f'<section id="{sid}" aria-labelledby="{sid}-h"><h2 id="{sid}-h">{esc(section)}</h2>{note}'
             '<div class="tablewrap"><table class="keys"><thead><tr><th scope="col">Key</th><th scope="col">Type</th>'
-            '<th scope="col">Default</th><th scope="col">Range or choices</th><th scope="col">What it does</th>'
+            '<th scope="col">Default</th><th scope="col">Range or choices</th>'
             "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div></section>"
         )
     body = (
@@ -732,14 +738,103 @@ def _model_fields(cls: ast.ClassDef, classes: dict[str, ast.ClassDef], lines: li
     return fields
 
 
-def read_api(repo: Path) -> tuple[list[dict], dict[str, list[Field]]]:
-    path = repo / APP
+# Routes whose handler has no docstring: the owner document, its section and, where the
+# route's entry there has one, a phrase from that entry. The build checks all three, so a
+# moved or reworded owner fails the build instead of publishing a stale pointer.
+ROUTE_OWNERS = {
+    ("GET", "/healthz"): ("docs/agent.md", "1. Endpoints", "readiness"),
+    ("POST", "/v1/search"): ("docs/agent.md", "1. Endpoints", "No LLM involved."),
+    ("POST", "/v1/answer"): ("docs/agent.md", "1. Endpoints", ""),
+}
+# Routers the application includes. Their routes are not on the page; the reason is given.
+INCLUDED_ROUTERS = {
+    "webui_router": (
+        "the operator console. ADR-0018 retires it and its removal has not shipped: on main the chart still "
+        "turns it on by default (<code>ui.enabled: true</code>), served by the agent pod inside the cluster"
+    ),
+}
+FRAMEWORK_ROUTES = (("openapi_url", "/openapi.json"), ("docs_url", "/docs"), ("redoc_url", "/redoc"))
+
+
+def _parse(repo: Path, rel: str) -> tuple[ast.Module, list[str]]:
+    path = repo / rel
     if not path.is_file():
-        raise SiteError(f"{APP} is missing")
+        raise SiteError(f"{rel} is missing")
     source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    lines = source.split("\n")
+    try:
+        return ast.parse(source), source.split("\n")
+    except SyntaxError as exc:
+        raise SiteError(f"{rel} cannot be parsed") from exc
+
+
+def _module_path(repo: Path, module: str) -> str:
+    """The source file of a first-party module (a plain module or a package)."""
+    base = "src/" + module.replace(".", "/")
+    return base + "/__init__.py" if (repo / base / "__init__.py").is_file() else base + ".py"
+
+
+def github_slug(heading: str) -> str:
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+def _owner(repo: Path, method: str, route_path: str) -> dict | None:
+    entry = ROUTE_OWNERS.get((method, route_path))
+    if entry is None:
+        return None
+    doc, heading, phrase = entry
+    path = repo / doc
+    if not path.is_file():
+        raise SiteError(f"{doc} is missing")
+    lines = path.read_text(encoding="utf-8").split("\n")
+    if f"## {heading}" not in lines:
+        raise SiteError(f"{doc} has no section {heading}")
+    start = next((i for i, line in enumerate(lines) if line.startswith(f"- `{method} {route_path}")), None)
+    if start is None:
+        raise SiteError(f"{doc} does not describe {method} {route_path}")
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("  "):
+        end += 1
+    text = " ".join(line.strip() for line in lines[start:end])
+    if phrase and phrase not in text:
+        raise SiteError(f"{doc} no longer says the phrase quoted for {method} {route_path}")
+    return {"doc": doc, "heading": heading, "anchor": github_slug(heading), "phrase": phrase}
+
+
+def read_api(repo: Path) -> tuple[list[dict], dict[str, tuple[list[Field], str]], dict]:
+    if not (repo / APP).is_file():
+        raise SiteError(f"{APP} is missing")
+    tree, lines = _parse(repo, APP)
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    imported: dict[str, tuple[str, str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("mainframe_rag."):
+            for alias in node.names:
+                imported[alias.asname or alias.name] = (node.module, alias.name)
+    models: dict[str, tuple[list[Field], str]] = {}
+
+    def model(name: str) -> None:
+        if name in models:
+            return
+        if name in classes:
+            models[name] = (_model_fields(classes[name], classes, lines), APP)
+            return
+        if name in imported:
+            rel = _module_path(repo, imported[name][0])
+            other, other_lines = _parse(repo, rel)
+            other_classes = {n.name: n for n in other.body if isinstance(n, ast.ClassDef)}
+            if imported[name][1] not in other_classes:
+                raise SiteError(f"{rel} has no model named {imported[name][1]}")
+            models[name] = (_model_fields(other_classes[imported[name][1]], other_classes, other_lines), rel)
+            return
+        raise SiteError(f"{APP} has no model named {name}")
+
+    def _imported_model(name: str) -> bool:
+        """A class defined in the first-party module the name is imported from."""
+        if name not in imported:
+            return False
+        other, _ = _parse(repo, _module_path(repo, imported[name][0]))
+        return any(isinstance(n, ast.ClassDef) and n.name == imported[name][1] for n in other.body)
+
     routes: list[dict] = []
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -750,7 +845,7 @@ def read_api(repo: Path) -> tuple[list[dict], dict[str, list[Field]]]:
                     and dec.func.attr in ("get", "post", "put", "patch", "delete")
                     and dec.args and isinstance(dec.args[0], ast.Constant)):
                 continue
-            route_path = str(dec.args[0].value)
+            method, route_path = dec.func.attr.upper(), str(dec.args[0].value)
             kwargs = {kw.arg: kw.value for kw in dec.keywords}
             response = kwargs.get("response_model")
             response_name = response.id if isinstance(response, ast.Name) and response.id in classes else None
@@ -760,35 +855,70 @@ def read_api(repo: Path) -> tuple[list[dict], dict[str, list[Field]]]:
                 if arg.arg in SKIP_PARAMS:
                     continue
                 ann = ast.unparse(arg.annotation) if arg.annotation else ""
-                if ann in classes:
+                if ann in classes or _imported_model(ann):
                     body_name = ann
                 else:
                     params.append((arg.arg, ann))
             doc = ast.get_docstring(node) or ""
+            summary = strip_refs(re.sub(r"\s+", " ", doc.split("\n\n")[0]).strip())
+            owner = None if summary else _owner(repo, method, route_path)
+            if not summary and owner is None:
+                raise SiteError(f"{APP} {method} {route_path} has no docstring and no owner entry")
             routes.append({
-                "method": dec.func.attr.upper(), "path": route_path, "handler": node.name,
-                "summary": strip_refs(re.sub(r"\s+", " ", doc.split("\n\n")[0]).strip()),
+                "method": method, "path": route_path, "handler": node.name, "summary": summary, "owner": owner,
                 "params": params,
                 "request": body_name or REQUEST_OF.get(route_path),
                 "response": response_name or BODY_OF.get(route_path),
             })
     if not routes:
         raise SiteError(f"{APP} declares no routes")
-    models: dict[str, list[Field]] = {}
     for route in routes:
         for name in (route["request"], route["response"]):
-            if name and name not in models:
-                if name not in classes:
-                    raise SiteError(f"{APP} has no model named {name}")
-                models[name] = _model_fields(classes[name], classes, lines)
+            if name:
+                model(name)
     fixture = repo / FIXTURE
     if not fixture.is_file():
         raise SiteError(f"{FIXTURE} is missing")
-    pinned = json.loads(fixture.read_text(encoding="utf-8"))
-    published = set(pinned["schemas"]["ChatRequest"]["properties"])
-    if {f.name for f in models.get("ChatRequest", [])} != published:
+    try:
+        published = set(json.loads(fixture.read_text(encoding="utf-8"))["schemas"]["ChatRequest"]["properties"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SiteError(f"{FIXTURE} has no readable ChatRequest schema") from exc
+    if {f.name for f in models.get("ChatRequest", ([], ""))[0]} != published:
         raise SiteError(f"{APP} ChatRequest and {FIXTURE} disagree")
-    return routes, models
+    left_out = _left_out(repo, tree, imported)
+    return routes, models, left_out
+
+
+def _left_out(repo: Path, tree: ast.Module, imported: dict[str, tuple[str, str]]) -> dict:
+    """What the application serves that the page does not list: included routers, and the
+    framework's own schema and documentation routes unless the constructor turns them off."""
+    routers = []
+    framework = []
+    for node in tree.body:
+        call = node.value if isinstance(node, (ast.Expr, ast.Assign)) else None
+        if not isinstance(call, ast.Call):
+            continue
+        func = ast.unparse(call.func)
+        if func == "app.include_router" and call.args and isinstance(call.args[0], ast.Name):
+            name = call.args[0].id
+            if name not in INCLUDED_ROUTERS:
+                raise SiteError(f"{APP} includes a router the API page does not describe: {name}")
+            prefix, rel = "", ""
+            if name in imported:
+                rel = _module_path(repo, imported[name][0])
+                other, _ = _parse(repo, rel)
+                for item in other.body:
+                    if (isinstance(item, ast.Assign) and isinstance(item.value, ast.Call)
+                            and any(isinstance(t, ast.Name) and t.id == imported[name][1] for t in item.targets)):
+                        for kw in item.value.keywords:
+                            if kw.arg == "prefix" and isinstance(kw.value, ast.Constant):
+                                prefix = str(kw.value.value)
+            routers.append({"name": name, "prefix": prefix, "module": rel, "why": INCLUDED_ROUTERS[name]})
+        elif func == "FastAPI" and isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "app" for t in node.targets):
+            off = {kw.arg for kw in call.keywords if isinstance(kw.value, ast.Constant) and kw.value.value is None}
+            framework = [path for arg, path in FRAMEWORK_ROUTES if arg not in off]
+    return {"routers": routers, "framework": framework}
 
 
 def _fields_table(fields: list[Field]) -> str:
@@ -803,18 +933,29 @@ def _fields_table(fields: list[Field]) -> str:
             f'<th scope="col">Default</th><th scope="col">Notes</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
+def _route_summary(route: dict, commit: str, short: bool) -> str:
+    if route["summary"]:
+        text = first_sentence(route["summary"], 160) if short else route["summary"]
+        return inline(text, links=False)
+    owner = route["owner"]
+    link = (f'<a href="{REPO_URL}/blob/{esc(commit)}/{esc(owner["doc"])}#{esc(owner["anchor"])}">'
+            f'{esc(owner["doc"])}, {esc(owner["heading"])}</a>')
+    phrase = owner["phrase"]
+    quote = (f'The owner says: &ldquo;{esc(phrase)}&rdquo;' + ("" if phrase.endswith(".") else ".") + " ") if phrase else ""
+    return f'{quote}Described in {link}.' + ("" if short else " The handler has no docstring.")
+
+
 def api_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
-    routes, models = read_api(repo)
+    routes, models, left_out = read_api(repo)
     index = "".join(
         f'<tr><td><span class="method">{r["method"]}</span></td><td><a href="#{_route_id(r)}"><code>{esc(r["path"])}</code></a></td>'
-        f'<td>{inline(first_sentence(r["summary"], 160), links=False) if r["summary"] else ""}</td></tr>'
+        f'<td>{_route_summary(r, commit, short=True)}</td></tr>'
         for r in routes
     )
     parts = []
     for r in routes:
-        bits = [f'<h3 id="{_route_id(r)}"><span class="method">{r["method"]}</span> <code>{esc(r["path"])}</code></h3>']
-        if r["summary"]:
-            bits.append(f"<p>{inline(r['summary'], links=False)}</p>")
+        bits = [f'<h3 id="{_route_id(r)}"><span class="method">{r["method"]}</span> <code>{esc(r["path"])}</code></h3>',
+                f"<p>{_route_summary(r, commit, short=False)}</p>"]
         if r["params"]:
             bits.append("<p>Parameters: " + ", ".join(
                 f"<code>{esc(n)}</code>" + (f" (<code>{esc(a)}</code>)" if a else "") for n, a in r["params"]) + ".</p>")
@@ -824,12 +965,26 @@ def api_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
             bits.append(f'<p>Response body (JSON): <a href="#m-{esc(r["response"])}"><code>{esc(r["response"])}</code></a>.</p>')
         parts.append("\n".join(bits))
     model_parts = "".join(
-        f'<h3 id="m-{esc(name)}"><code>{esc(name)}</code></h3>{_fields_table(fields)}' for name, fields in sorted(models.items())
+        f'<h3 id="m-{esc(name)}"><code>{esc(name)}</code></h3>'
+        + (f'<p class="muted">Defined in <code>{esc(where)}</code>.</p>' if where != APP else "")
+        + _fields_table(fields)
+        for name, (fields, where) in sorted(models.items())
     )
+    not_listed = [
+        f'<li>Routes under <code>{esc(r["prefix"] or "/")}</code>, added with <code>app.include_router</code> from '
+        f'<code>{esc(r["module"] or APP)}</code>: {r["why"]}.</li>'
+        for r in left_out["routers"]
+    ]
+    if left_out["framework"]:
+        not_listed.append("<li>The web framework&rsquo;s own schema and documentation routes: "
+                          + ", ".join(f"<code>{esc(p)}</code>" for p in left_out["framework"]) + ".</li>")
+    not_listed.append("<li>Other programs in the repository that serve HTTP, such as the answer-feedback service "
+                      "and the MCP servers. They are separate services, not the agent.</li>")
     body = (
         "<h1>HTTP API</h1>\n"
-        '<p class="lede">The agent&rsquo;s routes, their parameters and their JSON bodies. Error bodies are always '
-        "<code>{code, message}</code> with a fixed message and a stable code; the "
+        '<p class="lede">The agent&rsquo;s routes, their parameters and their JSON bodies. Every JSON error body is '
+        "<code>{code, message}</code> with a fixed message and a stable code; a chat stream that has already "
+        "started carries the error as its error frame instead. The "
         f'<a href="{REPO_URL}/blob/{esc(commit)}/docs/agent.md">agent contract</a> owns streaming, errors and '
         "verification states.</p>\n"
         + generated_note(f"<code>{APP}</code>, read as source", commit, date)
@@ -837,9 +992,13 @@ def api_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
         "is not installed there), so this page reads the route declarations and body models from the source. "
         f"The chat request fields are checked against <code>{FIXTURE}</code>, the committed copy of the "
         "published OpenAPI schema for the chat routes that a test keeps equal to the running application&rsquo;s "
-        "<code>/openapi.json</code>. A running agent serves the full document at <code>/openapi.json</code>.</p>\n"
-        '<h2 id="routes">Routes</h2>\n<div class="tablewrap"><table class="routes"><thead><tr><th scope="col">Method</th>'
+        "<code>/openapi.json</code>. Where a handler has no docstring, the summary points to the section of the "
+        "owner contract that describes the route; the build checks that the section and the quoted phrase are "
+        "still there.</p>\n"
+        '<h2 id="routes">Routes</h2>\n<div class="tablewrap"><table class="routes stack"><thead><tr><th scope="col">Method</th>'
         f'<th scope="col">Path</th><th scope="col">Summary</th></tr></thead><tbody>{index}</tbody></table></div>\n'
+        + '<h3 id="not-listed">Not listed here</h3>\n<ul>' + "".join(not_listed) + "</ul>\n"
+        + '<h2 id="details">Route details</h2>\n'
         + "\n".join(parts)
         + f'\n<h2 id="models">Bodies</h2>\n{model_parts}'
     )
@@ -853,33 +1012,75 @@ def _route_id(route: dict) -> str:
 # --------------------------------------------------------------------------- evaluation results
 
 
+RESULTS = "site/data/results.json"
+
+
+def _text(value: object, field: str, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise SiteError(f"{RESULTS} has {where} without {field}")
+    return value
+
+
 def results_table(repo: Path, commit: str) -> str:
-    path = repo / "site" / "data" / "results.json"
+    """The Evaluation page's results: one block per committed record, with its date,
+    commit, set, profile, venue and stated limits beside its numbers."""
+    path = repo / RESULTS
     if not path.is_file():
-        raise SiteError("site/data/results.json is missing")
-    rows = json.loads(path.read_text(encoding="utf-8"))
-    if not rows:
-        raise SiteError("site/data/results.json is empty")
+        raise SiteError(f"{RESULTS} is missing")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SiteError(f"{RESULTS} is not valid JSON") from exc
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        raise SiteError(f"{RESULTS} is not a list of record groups")
+    if not groups:
+        raise SiteError(f"{RESULTS} is empty")
     out = []
-    for row in rows:
-        record = row.get("record")
-        if not record or not (repo / record).is_file():
-            raise SiteError("site/data/results.json names a record that is not in the repository")
-        for field in ("label", "value", "date", "commit", "set", "profile", "venue"):
-            if row.get(field) in (None, ""):
-                raise SiteError("site/data/results.json has a row without " + field)
+    for group in groups:
+        if not isinstance(group, dict):
+            raise SiteError(f"{RESULTS} is not a list of record groups")
+        gid = _text(group.get("id"), "id", "a group")
+        fields = {f: _text(group.get(f), f, "a group") for f in ("title", "date", "commit", "set", "profile", "venue")}
+        records = group.get("records")
+        if not isinstance(records, list) or not records:
+            raise SiteError(f"{RESULTS} has a group without records")
+        for record in records:
+            if not isinstance(record, str) or not (repo / record).is_file():
+                raise SiteError(f"{RESULTS} names a record that is not in the repository")
+        rows = group.get("rows")
+        if not isinstance(rows, list) or not rows:
+            raise SiteError(f"{RESULTS} has a group without rows")
+        body = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise SiteError(f"{RESULTS} has a row that is not an object")
+            rid, label, value = (_text(row.get(f), f, "a row") for f in ("id", "label", "value"))
+            note = row.get("note", "")
+            if not isinstance(note, str):
+                raise SiteError(f"{RESULTS} has a row whose note is not text")
+            body.append(f'<tr id="{esc(rid)}"><th scope="row">{esc(label)}</th><td class="num">{esc(value)}</td>'
+                        f"<td>{esc(note)}</td></tr>")
+        limits = group.get("limits", [])
+        if not isinstance(limits, list) or not all(isinstance(x, str) and x.strip() for x in limits):
+            raise SiteError(f"{RESULTS} has a group whose limits are not a list of text")
+        status = group.get("status", "")
+        links = ", ".join(f'<a href="{REPO_URL}/blob/{esc(commit)}/{esc(r)}"><code>{esc(r)}</code></a>' for r in records)
+        facts = [("Date", f'<time datetime="{esc(fields["date"][:10])}">{esc(fields["date"])}</time>'),
+                 ("Commit", f'<code>{esc(fields["commit"])}</code>'), ("Set", esc(fields["set"])),
+                 ("Profile", esc(fields["profile"])), ("Venue", esc(fields["venue"])), ("Record", links)]
         out.append(
-            f'<tr id="{esc(row["id"])}"><th scope="row">{esc(row["label"])}</th><td class="num">{esc(row["value"])}</td>'
-            f'<td>{esc(row["set"])}</td><td><time datetime="{esc(row["date"][:10])}">{esc(row["date"])}</time></td>'
-            f'<td><code>{esc(row["commit"])}</code></td><td>{esc(row["profile"])}</td><td>{esc(row["venue"])}</td>'
-            f'<td><a href="{REPO_URL}/blob/{esc(commit)}/{esc(record)}">{esc(record.rsplit("/", 1)[-1])}</a></td></tr>'
+            f'<section class="result" id="{esc(gid)}" aria-labelledby="{esc(gid)}-h"><h3 id="{esc(gid)}-h">{esc(fields["title"])}</h3>'
+            + (f'<p>{esc(status)}</p>' if isinstance(status, str) and status.strip() else "")
+            + '<dl class="facts">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in facts) + "</dl>"
+            + '<div class="tablewrap"><table class="results"><thead><tr><th scope="col">Measurement</th>'
+            '<th scope="col">Value</th><th scope="col">Note</th></tr></thead><tbody>' + "".join(body)
+            + "</tbody></table></div>"
+            + ('<p class="limits"><strong>Limits stated by the record:</strong></p><ul class="limits">'
+               + "".join(f"<li>{esc(x)}</li>" for x in limits) + "</ul>" if limits else "")
+            + "</section>"
         )
-    return (
-        '<div class="tablewrap"><table class="results"><thead><tr><th scope="col">Measurement</th>'
-        '<th scope="col">Value</th><th scope="col">Set</th><th scope="col">Date</th><th scope="col">Commit</th>'
-        '<th scope="col">Profile</th><th scope="col">Venue</th><th scope="col">Record</th></tr></thead><tbody>'
-        + "".join(out) + "</tbody></table></div>"
-    )
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- build
@@ -901,6 +1102,7 @@ def build(repo: Path, root: Path, commit: str, date: str) -> list[str]:
     }
     table = results_table(repo, commit)
     handwritten = {}
+    placed = False
     for path in sorted(source.glob("*.html")):
         if path.name in GENERATED:
             continue
@@ -910,9 +1112,13 @@ def build(repo: Path, root: Path, commit: str, date: str) -> list[str]:
             raise SiteError(f"site/{path.name} has no data-page")
         text = replace_marker(text, "header", header(m.group(1)), f"site/{path.name}")
         text = replace_marker(text, "footer", footer(stamp_html), f"site/{path.name}")
-        if "<!-- results:start -->" in text:
+        # The Evaluation page must hold the results; a page without them is not published.
+        if m.group(1) == "evaluation" or "<!-- results:start -->" in text:
             text = replace_marker(text, "results", table, f"site/{path.name}")
+            placed = True
         handwritten[path.name] = text
+    if not placed:
+        raise SiteError(f"{RESULTS} has nowhere to go: no page holds the results markers")
     if source.resolve() != root.resolve():
         root.mkdir(parents=True, exist_ok=True)
         for item in sorted(source.iterdir()):

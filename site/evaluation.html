@@ -20,36 +20,37 @@
 <!-- header:end -->
 <main id="main" class="wrap">
 <h1>Evaluation</h1>
-<p class="lede">Every number on this page has a committed record behind it, and shows its date, commit, set and conditions. Where a measurement has a known weakness, the weakness is stated next to it.</p>
+<p class="lede">Every number on this page has a committed record behind it, and shows its date, commit, set and conditions. The limits each record states are listed with its numbers.</p>
 
 <h2 id="method">Method</h2>
 <h3>Two question sets</h3>
-<p>The <strong>dev golden set</strong> (127 rows) is the set the project tunes against. The <strong>frozen holdout</strong> (76 rows, pinned by SHA-256) is a regression gate that is never used for tuning. Both are built from expert seed questions plus questions mined from the corpus, split by class. Tests elsewhere in the repository use synthetic documents only.</p>
+<p>The <strong>dev golden set</strong> (127 rows) is the set the project tunes against. The <strong>frozen holdout</strong> (76 rows, pinned by SHA-256) is a regression gate; the rule is to tune against the dev set only. Both are built from expert seed questions plus questions mined from the corpus, split by class. Tests elsewhere in the repository use synthetic documents only.</p>
 <p class="callout"><strong>The holdout is not an independent estimate.</strong> An audit dated 2026-10-21 found that 71 of its 76 rows had informed choices that shipped. It still works as a regression gate, because each candidate is compared with its own recorded baseline, but no holdout number is shown on this site. The dev set is the tuning set, so its numbers are not independent either. Record: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/records/2026-10-21-holdout-contamination-audit.md">holdout contamination audit</a>.</p>
 
 <h3>What the numbers mean</h3>
 <dl class="facts">
 <dt>recall@k</dt><dd>The share of scored rows whose expected document appears in the first <em>k</em> search results.</dd>
 <dt>MRR</dt><dd>Mean reciprocal rank: 1 when the expected document is first, &frac12; when second, and so on, averaged over scored rows.</dd>
-<dt>Answer pass</dt><dd>A row whose answer the evaluation judged a pass. Rows with no verdict count as not run, never as a pass.</dd>
+<dt>Answer pass</dt><dd>A row whose answer the evaluation judged a pass. Rows without a pass, fail or error verdict are counted apart as unjudged, and pass rates are over judged rows only.</dd>
 <dt>Abstain rows declined</dt><dd>Questions the manuals cannot answer, where the reply correctly declined with <code>insufficient_evidence</code>.</dd>
 </dl>
 
-<h3>Changing a default</h3>
-<p>A default changes only when a rule written before the measurement is met. The retrieval gate needs zero trap failures, no per-class drop beyond a fixed floor, and at least one primary metric (recall@5 or MRR) improving with a paired-bootstrap 95% interval that excludes zero (2000 seeded resamples). Live comparisons run both arms in the same session on the same rows. For example, the fusion constant <code>rrf_k</code> moved from 2 to 60 after a live run met its pre-registered rule: on the dev set, recall@1 went from 0.658 to 0.702 (2026-10-21, commit <code>2a723c6</code>, Qwen3-Embedding-8B, corpus rules <code>c47352b2</code>, rerank off, on the retired Colab lane; historical, <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/eval.md">run log in docs/eval.md</a>).</p>
+<h3>How defaults have changed</h3>
+<p>The retrieval gate compares a candidate with its recorded baseline. It passes when there are no trap failures, no class drops by more than a fixed floor, and at least one primary metric (recall@5 or MRR) improves with a paired-bootstrap 95% interval that excludes zero (2000 seeded resamples).</p>
+<p>Not every default has moved through that gate. The fusion constant <code>rrf_k</code> moved from 2 to 60 after one live session ran both values on the same rows and met a rule written before the run; that run skipped the bootstrap check. On the dev set, recall@1 went from 0.658 to 0.702 (2026-10-21, commit <code>2a723c6</code>, Qwen3-Embedding-8B, corpus rules <code>c47352b2</code>, rerank off, on the retired Colab lane; historical). The medium reasoning-effort default was the maintainer&rsquo;s decision after the effort runs shown below, whose arms did not all run in the same session; live confirmation of that default has not been run. Both are recorded in the <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/eval.md">run log in docs/eval.md</a>.</p>
 
 <h3>Release acceptance</h3>
-<p>Absolute release criteria on an independent, expert-written question set are written down and accepted by the maintainer, but the machine-readable criteria file still says <code>proposed</code>, and no scored acceptance run is recorded. Until both change, no run certifies a release.</p>
+<p>Absolute release criteria are written down and accepted by the maintainer. The question set they are to be scored on is written by the maintainer, outside the repository, with an authoring kit that the repository holds; no such set and no scored run is recorded. The machine-readable criteria file still says <code>proposed</code>, so no run can certify a release yet.</p>
 
-<h3>Where measurements run now</h3>
-<p>Answer quality is measured on the deployed site. Retrieval experiments replay captured candidate pools on a local Kind cluster. The rented-GPU Colab lane that produced the results below is retired (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0019-retire-colab-pipeline.md">ADR-0019</a>); its results stay as measured, with their venue named.</p>
+<h3>Where measurements are to run</h3>
+<p><a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0019-retire-colab-pipeline.md">ADR-0019</a> retires the rented-GPU Colab lane that produced the results below. It names the deployed site as the venue for answer quality, and a local Kind cluster, replaying candidate pools already captured, as the venue for retrieval experiments. No answer-quality result from the site is recorded in the repository yet. The Colab results stay as measured, with their venue named.</p>
 
 <h2 id="results">Results</h2>
-<p class="callout"><strong>Historical results.</strong> Every row below comes from the retired Colab lane in October 2026. Its answers came from a smaller stand-in reasoning model, not the model a site runs, so the answer rows do not transfer to a site. They are kept as dated records of the decisions they informed, such as the choice of medium reasoning effort.</p>
+<p class="callout"><strong>Historical results.</strong> Every number below comes from the retired Colab lane in October 2026. Its answers came from a smaller stand-in reasoning model, not the model a site runs, so the answer numbers do not transfer to a site. They are kept as dated records.</p>
 <!-- results:start -->
 <p>The results table is rendered at build time from <a href="data/results.json">data/results.json</a>.</p>
 <!-- results:end -->
-<p>The same answer runs show why medium effort became the default: at the highest effort, 31 of 126 replies were cut short (<code>generation_incomplete</code>) and the median reply took 212.5&nbsp;s, against 87.5&nbsp;s at medium. Every dated run, including superseded ones, is in the <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/eval.md">run log in docs/eval.md</a>.</p>
+<p>Every dated run, including superseded ones, is in the <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/eval.md">run log in docs/eval.md</a>.</p>
 </main>
 <!-- footer:start -->
 <footer class="site"><div class="wrap">

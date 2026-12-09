@@ -20,16 +20,16 @@
 <!-- header:end -->
 <main id="main" class="wrap">
 <h1>Answers from mainframe manuals, with citations, inside an air gap</h1>
-<p class="lede">Mainframe RAG answers questions from mainframe operators and system programmers, using the manuals their site already holds. Every answer cites the document, the section and the printed page it relies on. It runs on an OpenShift cluster with no connection to the internet.</p>
+<p class="lede">Mainframe RAG answers questions from mainframe operators and system programmers, using the manuals their site already holds. An answer cites the document, the section and the page it relies on. It runs on an OpenShift cluster with no connection to the internet.</p>
 
 <h2>What it is for</h2>
 <p>Operators ask about messages, abend codes, commands, JCL and how a product is meant to behave. The answers are in a large private collection of vendor manuals: mostly IBM, plus other mainframe vendors. Searching those manuals by hand is slow.</p>
-<p>The service finds the passages that answer a question. A reasoning model then writes the answer from those passages only. If the passages do not answer the question, the reply says so instead of guessing.</p>
+<p>The service finds the passages that answer a question. A reasoning model is then asked to write the answer from those passages only. If the passages do not answer the question, the reply says so instead of guessing.</p>
 
 <h2>What a reader gets</h2>
 <ul>
 <li><strong>An answer</strong> written from the passages that were found.</li>
-<li><strong>Citations</strong>: document number, title, heading path and printed page label. Each one is checked against the text the model was given.</li>
+<li><strong>Citations</strong>: document number, title, heading path and the printed page label, or the PDF page where the manual has no label. Each one is checked against the text the model was given. A reply that declines carries none, and a reply with no citation that passes the check is labelled <code>unverified_draft</code>.</li>
 <li><strong>A verification state</strong>: <code>accepted</code>, <code>insufficient_evidence</code>, <code>unverified_draft</code> or <code>generation_incomplete</code>.</li>
 <li><strong>The exact evidence</strong> behind a citation, which can be read back without any model call.</li>
 <li><strong>Draft scripts</strong> (JCL, REXX, operator steps) when asked, always marked for human review.</li>
@@ -37,7 +37,7 @@
 
 <h2>What it does not do</h2>
 <ul>
-<li>Search never calls a language model. Only the answer step does.</li>
+<li>Search never calls a language model; it uses the embedding model only to embed the query. The answer step calls the language model.</li>
 <li>It changes nothing on the mainframe. Its optional z/OS reads are read-only and off by default.</li>
 <li>Manuals stay inside the enterprise. None are in the source repository, and none are on this site.</li>
 <li>It hosts no models. The platform team serves them; this product calls them over HTTP.</li>

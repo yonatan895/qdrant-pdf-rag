@@ -30,8 +30,8 @@
 <li><strong>One owner per contract.</strong> Each behaviour contract lives in one document, updated in the same change as the behaviour. A checked context map says which document owns what.</li>
 <li><strong>No silent changes</strong> to a default, an identity, a chunk type, a dependency or a baseline. Each needs its own approved decision.</li>
 <li><strong>Prove outcomes.</strong> Inspect stored content, not only metadata about it. Never weaken a test or rewrite a baseline to get a green run. A skipped check is not a pass.</li>
-<li><strong>Hard boundaries.</strong> No manuals, vectors, snapshots or secrets in git. No runtime downloads. Search never calls a model. Client errors carry fixed messages and stable codes.</li>
-<li><strong>A process budget.</strong> Changes to process (instructions, CI, review tooling) need a linked defect, a measured cost or a maintainer request.</li>
+<li><strong>Hard boundaries.</strong> No manuals, vectors, snapshots or secrets in git. No runtime downloads. Search never calls a language model. Client errors carry fixed messages and stable codes.</li>
+<li><strong>Start from value.</strong> A task links what it moves: the active tracker or a robustness item, with its baseline and expected direction, an escaped defect, or a maintainer request. Changes to process (agent instructions, CI, verifier and acceptance files, workflow documents) need the same link and stay word-neutral unless an incident requires more.</li>
 </ul>
 
 <h2 id="review">Review</h2>
@@ -39,7 +39,7 @@
 <li>Every change gets a written review on two axes: <strong>Spec</strong> (does it do what was asked, with evidence) and <strong>Standards</strong> (does it keep the owner contracts, the testing rules and the hard boundaries).</li>
 <li>A finding blocks only when it is in scope and changes what a user sees, the integrity of data, or a security boundary. Other findings are parked for later.</li>
 <li>Reviews are bounded: at most three blockers per review and two re-reviews, after which the maintainer decides.</li>
-<li>Pull requests are drafts. Only the maintainer marks one ready or merges it. A separate verifier owns the CI and acceptance files, and a change cannot approve its own verifier.</li>
+<li>Pull requests are drafts. Only the maintainer marks one ready or merges it. The CI and acceptance files are Verifier-owned: acceptance trusts their bytes from the approved base, a change to them needs the maintainer&rsquo;s separate Verifier decision, and a candidate&rsquo;s workflow cannot approve its own replacement verifier.</li>
 </ul>
 <p>Protocol: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent-workflow.md">docs/agent-workflow.md</a>.</p>
 
@@ -48,23 +48,25 @@
 <div class="tablewrap"><table>
 <thead><tr><th scope="col">A change to</th><th scope="col">needs at least</th></tr></thead>
 <tbody>
-<tr><th scope="row">Documents only</th><td>The context check, offline.</td></tr>
-<tr><th scope="row">Tests or tooling only</th><td>The focused hermetic tests.</td></tr>
-<tr><th scope="row">Packaging or deployment</th><td>The quality checks and the air-gap dry run.</td></tr>
+<tr><th scope="row">Prose only</th><td>The context check, offline, and a review of each claim against the paths it cites.</td></tr>
+<tr><th scope="row">Tests or tooling only</th><td>The relevant tool checks, lint and types, and the focused tests.</td></tr>
+<tr><th scope="row">Operator console browser code</th><td>The console&rsquo;s browser contract tests in an offline headless Chrome (the console is retired but still in the tree).</td></tr>
 <tr><th scope="row">Open WebUI chart helpers</th><td>Script tests and image contracts.</td></tr>
-<tr><th scope="row">HTTP or lifecycle behaviour</th><td>Live probes of a running agent.</td></tr>
-<tr><th scope="row">Index publication or retirement</th><td>A disposable Qdrant, no GPU.</td></tr>
-<tr><th scope="row">High availability</th><td>A three-peer pinned Qdrant.</td></tr>
-<tr><th scope="row">Extraction or ranking</th><td>A real-corpus census and a retrieval evaluation.</td></tr>
+<tr><th scope="row">HTTP or lifecycle behaviour</th><td>The common checks, and live probes of a running agent.</td></tr>
+<tr><th scope="row">Index publication or retirement</th><td>The common checks, and a disposable Qdrant, no GPU.</td></tr>
+<tr><th scope="row">High availability</th><td>The common checks, and a three-peer pinned Qdrant.</td></tr>
+<tr><th scope="row">Extraction or ranking</th><td>The common checks, a real-corpus census and a retrieval evaluation.</td></tr>
+<tr><th scope="row">Packaging or deployment</th><td>The quality checks and the air-gap dry run, plus the rows the change also touches.</td></tr>
 <tr><th scope="row">A release</th><td>The exact bundle, the frozen holdout and site acceptance.</td></tr>
 </tbody></table></div>
+<p>The common checks are a local verification receipt for the tested commit plus green lint, type and unit-test lanes in CI on that commit.</p>
 
 <h2 id="testing">Testing</h2>
 <ul>
 <li><strong>Hermetic unit tests</strong> run without a cluster, a GPU or a network, and CI runs them in shards.</li>
 <li><strong>Simulation</strong> ingests generated documents into a real Qdrant through the real application, with a mock model server as the only stand-in.</li>
 <li><strong>The local stack</strong> runs local model servers behind the real, digest-pinned LiteLLM gateway, so the production wire contract is what gets tested, and it checks that a trace lands in OpenObserve.</li>
-<li><strong>Property tests</strong> (Hypothesis) cover chunk identity, request handling and the gateways&rsquo; input checks, in the suites that own them.</li>
+<li><strong>Property tests</strong> (Hypothesis) sit in the suites that own what they test, for example chunk identity, the agent API and the gateways&rsquo; input checks.</li>
 <li><strong>Test documents are original.</strong> Tests generate their own PDFs; no manual text is used.</li>
 </ul>
 <p>Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/testing.md">docs/testing.md</a>.</p>
@@ -82,7 +84,7 @@
 <p>The repository also holds the tooling for offline coding agents on a virtual machine in the air gap, behind an outbound network fence and a GitLab broker. Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agents-vm.md">docs/agents-vm.md</a>.</p>
 
 <h2 id="tasks">One entry point</h2>
-<p>Every build, test and deployment command runs through one pinned task runner: <code>sh scripts/tools/run-task.sh --list</code> names the tasks, and <code>&lt;task&gt; --summary</code> shows each one&rsquo;s inputs and side effects. Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/task-runner.md">docs/task-runner.md</a>.</p>
+<p>Builds, tests and deployment steps run through one pinned task runner: <code>sh scripts/tools/run-task.sh --list</code> names the tasks, and <code>&lt;task&gt; --summary</code> shows each one&rsquo;s inputs and side effects. Owner: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/task-runner.md">docs/task-runner.md</a>.</p>
 </main>
 <!-- footer:start -->
 <footer class="site"><div class="wrap">
