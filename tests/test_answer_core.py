@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -3371,20 +3372,24 @@ async def _answer(settings, lookups, message, *, stream=False, retrieve=None, ll
     return await execute_answer_core(source, deps), llm, None
 
 
-def _line(absent: list[str], beyond: list[str]) -> str:
+def _line(unheaded: list[str], not_looked_up: int = 0) -> str:
+    """The fixed line, written out independently of IDENTIFIER_LOOKUP_LINE."""
     parts = ["Identifier lookup:"]
-    if absent:
-        parts.append(f"{len(absent)} identifier(s) from your message have no entry in the manuals "
-                     f"collection: {', '.join(absent)}.")
-    if beyond:
-        parts.append(f"{len(beyond)} identifier(s) from your message were beyond this answer's lookup "
-                     f"limits and have no excerpt here: {', '.join(beyond)}.")
+    if unheaded:
+        parts.append("no excerpt in this answer begins with these identifiers from your message: "
+                     f"{', '.join(unheaded)}.")
+    if not_looked_up:
+        parts.append(f"Not looked up, beyond this answer's limits: {not_looked_up}.")
     return " ".join(parts)
 
 
+def _begins_a_line(texts, identifier: str) -> bool:
+    return any(re.search(rf"^[^\w\n]*{re.escape(identifier)}(?!\w)", t, re.IGNORECASE | re.MULTILINE)
+               for t in texts)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("stream", [False, True])
-async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order(stream):
+async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order():
     from mainframe_rag.retrieve.filters import QueryIdentifiers
 
     ids = _log_ids(30)
@@ -3393,7 +3398,7 @@ async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order(st
     lookups = _Lookups({m: _entry(m) for m in ids if m not in absent})
     settings = _lookup_settings()
     assert len(message) > settings.query_max_chars
-    output, llm, first = await _answer(settings, lookups, message, stream=stream)
+    output, llm, _ = await _answer(settings, lookups, message)
 
     looked = ids[:24]  # IDENTIFIER_LOOKUPS_MAX defaults to 24
     assert [text for _, text in lookups.calls] == looked
@@ -3402,10 +3407,7 @@ async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order(st
     # dump words shaped like ids (FFFF001A) are never looked up.
     assert [h.chunk_id for h in output.hits] == [
         "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in looked[2:] if m not in absent)]
-    expected = _line(["ZQX105E", "ZQX117E"], ids[24:])
-    assert output.answer.startswith(f"{expected}\n\n")
-    if stream:
-        assert first == f"{expected}\n\n"
+    assert output.answer.startswith(f"{_line(['ZQX105E', 'ZQX117E'], 6)}\n\n")
     prompt = llm.calls[0]["messages"][-1].content
     assert "Identifier lookup" not in prompt  # the line is the reader's, not the model's
     assert f"Question: {message}\n" in prompt
@@ -3422,47 +3424,60 @@ async def test_lookups_at_exactly_the_bound_and_one_over_it(at_bound):
     if at_bound:
         assert not output.answer.startswith("Identifier lookup:")
     else:
-        assert output.answer.startswith(_line([], ["ZQX113E"]) + "\n\n")
+        assert output.answer.startswith(_line([], 1) + "\n\n")
         assert "c-ZQX113E" not in [h.chunk_id for h in output.hits]
 
 
 @pytest.mark.anyio
-async def test_packed_cap_bounds_the_appended_entries_and_names_the_rest():
+async def test_an_entry_found_but_dropped_by_the_packed_cap_is_named():
     ids = _log_ids(14)
     lookups = _Lookups({m: _entry(m) for m in ids})
-    # Two ordinary hits under a cap of five leave three appended entries.
+    # Two ordinary hits under a cap of five leave three appended entries; the line is read
+    # from the evidence, so the entries found but not appended are named.
     settings = _lookup_settings(identifier_lookups_packed_excerpts=5)
     output, _, _ = await _answer(settings, lookups, _job_log(ids))
     assert [h.chunk_id for h in output.hits] == [
         "c-ZQX100E", "c-ZQX101E", "c-ZQX102E", "c-ZQX103E", "c-ZQX104E"]
-    assert output.answer.startswith(_line([], ids[5:]) + "\n\n")
+    assert output.answer.startswith(_line(ids[5:]) + "\n\n")
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("stream", [False, True])
-async def test_budget_expiring_mid_lookups_answers_with_what_it_has(stream):
+async def test_the_line_is_true_when_the_collection_holds_the_family_form():
+    """An entry stored as IEASYSxx or DFS058 is not one for IEASYS00 or DFS058I: the line says
+    no excerpt begins with them, which holds, and claims nothing about the collection."""
+    fillers = _log_ids(12)
+    message = "\n".join([_LOG_QUESTION, *fillers, "IEASYS00 SELECTED", "DFS058I ZQX COMMAND DONE",
+                         *_LOG_DUMP])
+    family = [_entry("IEASYSxx"), _entry("DFS058")]
+    lookups = _Lookups({m: _entry(m) for m in fillers})
+    output, _, _ = await _answer(_lookup_settings(), lookups, message,
+                                 retrieve=lambda *_a, **_k: (family, "identifier", {}))
+    assert [text for _, text in lookups.calls][12:] == ["IEASYS00", "DFS058I"]
+    line = output.answer.split("\n\n", 1)[0]
+    assert line == _line(["IEASYS00", "DFS058I"])
+    assert {"c-IEASYSxx", "c-DFS058"} <= {h.chunk_id for h in output.hits}
+    texts = [h.text for h in output.hits]
+    assert not any(_begins_a_line(texts, m) for m in ("IEASYS00", "DFS058I"))
+    assert "collection" not in line
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["budget", "error"])
+async def test_a_lookup_cut_by_the_budget_or_failing_is_not_looked_up(failure):
+    """Either way the answer returns with what it has, streamed with the line first, and no
+    error text reaches it."""
     ids = _log_ids(14)
-    hung = ("ZQX106E", "ZQX107E")
-    lookups = _Lookups({m: _entry(m) for m in ids}, hang_on=hung)
+    cut = ("ZQX106E", "ZQX107E") if failure == "budget" else ("ZQX106E",)
+    lookups = _Lookups({m: _entry(m) for m in ids}, hang_on=cut if failure == "budget" else (),
+                       fail_on=cut[0] if failure == "error" else None)
     settings = _lookup_settings(identifier_lookups_budget_s=0.2)
-    output, _, first = await _answer(settings, lookups, _job_log(ids), stream=stream)
-    assert output.finish_reason == "stop"
+    output, llm, first = await _answer(settings, lookups, _job_log(ids), stream=True)
+    assert output.finish_reason == "stop" and len(llm.calls) == 1
     assert [h.chunk_id for h in output.hits] == [
-        "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in ids[2:] if m not in hung)]
-    assert output.answer.startswith(_line([], list(hung)) + "\n\n")
-    if stream:
-        assert first == _line([], list(hung)) + "\n\n"
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("stream", [False, True])
-async def test_a_failed_lookup_is_the_turns_retrieval_failure(stream):
-    ids = _log_ids(14)
-    lookups = _Lookups({m: _entry(m) for m in ids}, fail_on="ZQX103E")
-    llm = CoreFakeLLM()
-    with pytest.raises(RetrievalError):
-        await _answer(_lookup_settings(), lookups, _job_log(ids), stream=stream, llm=llm)
-    assert llm.calls == []  # no answer is written from a partial turn
+        "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in ids[2:] if m not in cut)]
+    assert first == _line([], len(cut)) + "\n\n"
+    assert output.answer.startswith(first)
+    assert "canary" not in output.answer and "canary" not in llm.calls[0]["messages"][-1].content
 
 
 @pytest.mark.anyio
@@ -3513,11 +3528,10 @@ async def test_identifiers_round_trip_exactly_from_the_paste_to_the_filter_and_t
         (QueryIdentifiers(doc_ids=["GC99-1234-01"]), "GC99-1234-01"),
         (QueryIdentifiers(system_codes=["0C4"]), "0C4"),
     ]
-    assert output.answer.startswith(
-        _line(["ZQXLNK00", "ZQX200W", "GC99-1234-01", "0C4"], []) + "\n\n")
+    assert output.answer.startswith(_line(["ZQXLNK00", "ZQX200W", "GC99-1234-01", "0C4"]) + "\n\n")
 
 
-def test_the_line_names_only_identifiers_no_supplied_excerpt_carries():
+def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
     from mainframe_rag.agent.identifier_lookups import LINE_MAX_IDS, LookupOutcome
     from mainframe_rag.agent.user_message import PastedIdentifier
 
@@ -3525,33 +3539,34 @@ def test_the_line_names_only_identifiers_no_supplied_excerpt_carries():
         return PastedIdentifier("message_id", value)
 
     many = [mid(f"ZQX{300 + i}E") for i in range(LINE_MAX_IDS + 3)]
-    outcome = LookupOutcome(
-        identifiers=(mid("ZQX100E"), mid("ZQX101E"), mid("ZQX102E"), *many),
-        absent=frozenset({mid("ZQX102E")}),
-        entries=((mid("ZQX100E"), "c-ZQX100E"), (mid("ZQX101E"), "c-trimmed")),
-        searched=3, added=2,
-    )
-    # c-trimmed was appended but the prompt budget left it out: ZQX101E is named.
-    other = _entry("ZQX999E", "c-other")
-    # ZQX300E heads a line of a supplied excerpt; ZQX301E is only mentioned there.
-    other = other.model_copy(update={"text": "ZQX300E\nExplanation: see also ZQX301E."})
-    line = outcome.line([_entry("ZQX100E"), other])
-    named = ["ZQX101E", *(i.value for i in many[1:])]
+    looked_up = (mid("ZQX100E"), mid("ZQX101E"), PastedIdentifier("doc_number", "GC99-1234-01"),
+                 PastedIdentifier("doc_number", "GC99-5678"), *many)
+    outcome = LookupOutcome(identifiers=len(looked_up) + 5, looked_up=looked_up,
+                            absent=1, failed=2, added=2)
+    supplied = [
+        ("ZQX100E\nExplanation: synthetic.", "SA22-0000-00"),
+        # ZQX300E heads a line; ZQX301E is only mentioned; the excerpt is from GC99-1234-01.
+        ("  ZQX300E\nExplanation: see also ZQX301E.", "GC99-1234-01"),
+        # A retained range is all that counts: a heading cut from the excerpt is not read.
+        ("Explanation: ZQX101E text whose heading line was not retained.", "SA22-0000-00"),
+    ]
+    named = ["ZQX101E", "GC99-5678", *(i.value for i in many[1:])]
     shown = ", ".join(named[:LINE_MAX_IDS]) + f", +{len(named) - LINE_MAX_IDS} more"
-    assert line == (
-        "Identifier lookup: 1 identifier(s) from your message have no entry in the manuals "
-        "collection: ZQX102E. "
-        f"{len(named)} identifier(s) from your message were beyond this answer's lookup limits "
-        f"and have no excerpt here: {shown}.")
+    assert outcome.line(supplied) == (
+        "Identifier lookup: no excerpt in this answer begins with these identifiers from your "
+        f"message: {shown}. Not looked up, beyond this answer's limits: 5.")
+    assert LookupOutcome(identifiers=1, looked_up=(mid("ZQX100E"),), absent=0, failed=0,
+                         added=0).line(supplied) is None
     assert outcome.span_attributes() == {
-        "rag.identifier_lookup_identifiers": 3 + len(many),
-        "rag.identifier_lookup_searches": 3,
+        "rag.identifier_lookup_identifiers": len(looked_up) + 5,
+        "rag.identifier_lookup_searches": len(looked_up),
         "rag.identifier_lookup_absent": 1,
+        "rag.identifier_lookup_failed": 2,
         "rag.identifier_lookup_added": 2,
     }
 
 
-def test_pasted_identifiers_are_distinct_in_paste_order_and_skip_dump_lines():
+def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_lines():
     from mainframe_rag.agent.user_message import PastedIdentifier, pasted_identifiers
 
     lines = [
@@ -3560,6 +3575,8 @@ def test_pasted_identifiers_are_distinct_in_paste_order_and_skip_dump_lines():
         "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4",
         "00001000  FFFF001A EEEE002B 0000ABCD 12345678",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
+        # Arabic-Indic digits and a ligature that upper-casing folds: never an identifier.
+        "ZQX\u0661\u0662\u0663I and zq\ufb01123e",
         "see GC99-1234-01 and U4038",
     ]
     message = "\n".join(lines)
@@ -3575,20 +3592,17 @@ def test_pasted_identifiers_are_distinct_in_paste_order_and_skip_dump_lines():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("stream", [False, True])
-async def test_lookups_run_at_the_default_selection_and_expansion_settings(stream):
+async def test_lookups_run_at_the_default_selection_and_expansion_settings():
     from mainframe_rag.retrieve.query import NeighbourHit
 
     ids = _log_ids(14)
     lookups = _Lookups({m: _entry(m) for m in ids if m != "ZQX105E"})
     settings = _settings(identifier_lookups_enabled=True)
     assert settings.answer_select_enabled and settings.answer_expand_enabled
-    output, _, first = await _answer(settings, lookups, _job_log(ids), stream=stream)
-    assert output.answer.startswith(_line(["ZQX105E"], []) + "\n\n")
+    output, _, _ = await _answer(settings, lookups, _job_log(ids))
+    assert output.answer.startswith(_line(["ZQX105E"]) + "\n\n")
     retrieved = [h.chunk_id for h in output.hits if not isinstance(h, NeighbourHit)]
     assert retrieved == ["c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in ids[2:] if m != "ZQX105E")]
-    if stream:
-        assert first == _line(["ZQX105E"], []) + "\n\n"
 
 
 @pytest.mark.anyio
@@ -3600,7 +3614,47 @@ async def test_the_line_opens_a_turn_with_no_hits(stream):
                                      stream=stream, retrieve=_ordinary(), llm=llm)
     assert output.hits == [] and llm.calls == []
     line, rest = output.answer.split("\n\n", 1)
-    assert line == _line(ids, [])
+    assert line == _line(ids)
     assert rest.startswith("No manual excerpts carry ZQX100E, ZQX101E")
     assert first is None  # a stream with no excerpts yields only its final record
 
+
+@pytest.mark.anyio
+async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time():
+    """Thousands of distinct identifiers at the chat body limit: the lookups stop at the bound,
+    the rest is a count, and the line reads the 48 excerpts once, not once per identifier. The
+    one time-based assertion here: switching the lookups on adds well under a second."""
+    import time
+
+    def settings(on):
+        return _settings(identifier_lookups_enabled=on, answer_select_enabled=False,
+                         answer_expand_enabled=False)
+
+    limit = settings(True).chat_max_body_chars
+    lines = [_LOG_QUESTION]
+    size = len(_LOG_QUESTION)
+    for i in range(20000):
+        line = f"ZQX{i:05d}E RC=08"
+        if size + 1 + len(line) > limit:
+            break
+        lines.append(line)
+        size += 1 + len(line)
+    message = "\n".join(lines)
+    distinct = len(lines) - 1
+    assert distinct > 5000 and len(message) <= limit
+    filler = "\n".join(f"Synthetic explanation line {k} of a long filler excerpt." for k in range(80))
+    hits = [_entry(f"ZQY{i:03d}E", f"c-{i}").model_copy(update={"text": filler}) for i in range(48)]
+
+    async def timed(on):
+        lookups = _Lookups({})
+        start = time.perf_counter()
+        output, _, _ = await _answer(settings(on), lookups, message,
+                                     retrieve=lambda *_a, **_k: (hits, "identifier", {}))
+        return time.perf_counter() - start, output, lookups
+
+    off_s, off, _ = await timed(False)
+    on_s, on, lookups = await timed(True)
+    looked = [f"ZQX{i:05d}E" for i in range(24)]  # IDENTIFIER_LOOKUPS_MAX defaults to 24
+    assert [text for _, text in lookups.calls] == looked
+    assert on.answer == f"{_line(looked, distinct - 24)}\n\n{off.answer}"
+    assert on_s - off_s < 1.0

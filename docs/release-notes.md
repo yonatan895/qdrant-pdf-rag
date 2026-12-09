@@ -705,7 +705,10 @@ Five new [site tunables](deploy.md#site-tunables) of the agent,
 `IDENTIFIER_LOOKUPS_ENABLED`, `IDENTIFIER_LOOKUPS_MAX`, `IDENTIFIER_LOOKUPS_CONCURRENCY`,
 `IDENTIFIER_LOOKUPS_BUDGET_S` and `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS`, switch on and bound
 one exact lookup per identifier of a long pasted message and the line that names the
-identifiers with no entry ([identifier lookups](deploy.md#identifier-lookups)). Unset, no
+looked-up identifiers no excerpt in the answer begins with and counts those not looked up
+([identifier lookups](deploy.md#identifier-lookups)). With the switch on and
+`REQUEST_DEADLINE_S` set, the agent refuses to start unless `IDENTIFIER_LOOKUPS_BUDGET_S`
+is below it. Unset, no
 values file, manifest, answer or output of validate and deploy differs.
 
 What an operator may notice:

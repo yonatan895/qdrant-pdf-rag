@@ -221,7 +221,9 @@ model.
   (`retrieve.query.identifier_lookup`) filters with `build_filter` of that one
   identifier in its one family (a document number with its edition family, as above) and
   the request's product and version, with no relaxed retry, so an empty result means no
-  chunk in that scope carries it. It is ranked by the BM25 leg of the identifier as
+  chunk in that scope carries it as written (an entry stored under its family form, such
+  as `IEASYSxx` for `IEASYS00`, is not matched; the line therefore states only what the
+  answer's excerpts begin with). It is ranked by the BM25 leg of the identifier as
   written, a chunk with a line headed by it first (§4's entry-headed rule), at most 8;
   when that leg returns nothing (a chunk spelling `S0C4` for `0C4` is out of its reach),
   one filtered read with no vector decides. No dense leg, split, fusion, rerank or model

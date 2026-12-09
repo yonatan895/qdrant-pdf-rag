@@ -2895,23 +2895,26 @@ and every answer are unchanged.
 - **What it does.** A Docs message longer than the query length (2,000 characters) that
   holds more identifiers than its retrieval query carries (a pasted job log) gets one exact
   lookup per identifier, in the order they appear, and the answer opens with one line naming
-  the identifiers the manuals collection has no entry for and those beyond the limits
-  ([agent contract](agent.md#long-messages)). The line's wording awaits the maintainer's
+  the looked-up identifiers no excerpt in the answer begins with and counting those not
+  looked up ([agent contract](agent.md#long-messages)). The line claims nothing about the
+  collection: an entry stored under a family form (`IEASYSxx` for `IEASYS00`) is not one
+  that begins with the pasted identifier, so that identifier is named. The line's wording awaits the maintainer's
   approval. No model call is added.
 - **What the numbers do.** `IDENTIFIER_LOOKUPS_MAX` lookups per message at most, later
-  identifiers named as beyond the limits; `IDENTIFIER_LOOKUPS_CONCURRENCY` Qdrant reads at
+  identifiers counted as not looked up; `IDENTIFIER_LOOKUPS_CONCURRENCY` Qdrant reads at
   a time; after `IDENTIFIER_LOOKUPS_BUDGET_S` the lookups still running are dropped and the
-  answer goes on. `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` bounds the retrieved excerpts a turn
+  answer goes on. A failed lookup is counted the same way and never fails the answer. `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` bounds the retrieved excerpts a turn
   holds once the lookups have added theirs, by research mode's rule
   ([packed cap](#research-packed-cap)): 32 beside 16 ordinary hits leaves 16 for entries.
-- **Time.** The budget adds at most its own seconds before the answer starts; keep it well
-  below `REQUEST_DEADLINE_S` (270 s in the chart). No start-up rule compares the two.
+- **Time.** The budget adds at most its own seconds before the answer starts. With the key
+  on and `REQUEST_DEADLINE_S` set (270 s in the chart), the agent refuses to start unless
+  the budget is below it; keep it well below.
 - **Trying it at a site.** Set `IDENTIFIER_LOOKUPS_ENABLED=true`, run `airgap:validate`
   (it names the key under "Site tunables set" and as a measured key away from its default)
   and `airgap:deploy`. Paste a real job log in a Docs chat and compare the answer with the
   key unset.
 - **What to watch.** The trace of a turn that looked up carries
-  `rag.identifier_lookup_identifiers`, `_searches`, `_absent` and `_added` (counts
+  `rag.identifier_lookup_identifiers`, `_searches`, `_absent`, `_failed` and `_added` (counts
   only; no log line or metric changes). A larger prompt takes the model longer to read, and
   `evidence_omitted` in the response counts excerpts the prompt budget trimmed.
 - **Going back.** Remove the lines and re-run `airgap:deploy`.

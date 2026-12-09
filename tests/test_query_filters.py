@@ -1311,7 +1311,7 @@ def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on(embedder
     from mainframe_rag.agent.core_ports import RetrievalResult
     from mainframe_rag.agent.identifier_lookups import run_identifier_lookups
     from mainframe_rag.agent.user_message import derive_retrieval_query
-    from mainframe_rag.eval.identifier_coverage import absent_from_collection, identifier_coverage
+    from mainframe_rag.eval.identifier_coverage import identifier_coverage, not_found_as_written
     from mainframe_rag.retrieve.query import async_search, identifier_lookup
 
     ids = [f"ZZQ{100 + i}I" for i in range(20)]
@@ -1343,14 +1343,14 @@ def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on(embedder
         off = RetrievalResult(hits, kind, timings)
         on = await run_identifier_lookups(log, off, lookup=lookup, product=None, version=None,
                                           settings=settings)
-        absent = await absent_from_collection(log, lookup, settings=settings)
-        return off, on, absent
+        not_found = await not_found_as_written(log, lookup, settings=settings)
+        return off, on, not_found
 
-    off, on, absent = asyncio.run(run())
-    assert sorted(i.value for i in absent) == sorted(undocumented)
-    assert identifier_coverage(log, off.hits, absent).as_dict() == {
-        "identifiers": 20, "in_evidence": 11, "absent_from_collection": 3}
-    assert identifier_coverage(log, on.hits, absent).as_dict() == {
-        "identifiers": 20, "in_evidence": 17, "absent_from_collection": 3}
+    off, on, not_found = asyncio.run(run())
+    assert sorted(i.value for i in not_found) == sorted(undocumented)
+    assert identifier_coverage(log, off.hits, not_found).as_dict() == {
+        "identifiers": 20, "in_evidence": 11, "not_found_as_written": 3}
+    assert identifier_coverage(log, on.hits, not_found).as_dict() == {
+        "identifiers": 20, "in_evidence": 17, "not_found_as_written": 3}
     assert on.hits[: len(off.hits)] == off.hits  # ordinary hits first, untouched
 

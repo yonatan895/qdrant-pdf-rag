@@ -769,6 +769,15 @@ def test_identifier_lookup_bounds_are_enforced(field, low, high):
             Settings(_env_file=None, identifier_lookups_budget_s=bad)
 
 
+def test_identifier_lookup_budget_stays_below_a_set_request_deadline():
+    on = {"_env_file": None, "identifier_lookups_enabled": True}
+    with pytest.raises(ValidationError, match="IDENTIFIER_LOOKUPS_BUDGET_S"):
+        Settings(**on, request_deadline_s=10.0, identifier_lookups_budget_s=10.0)
+    assert Settings(**on, request_deadline_s=10.0, identifier_lookups_budget_s=9.5)
+    assert Settings(**on, request_deadline_s=0.0)  # no deadline set: nothing to compare
+    assert Settings(_env_file=None, request_deadline_s=2.0)  # the switch off: never refused
+
+
 @pytest.mark.parametrize("bad_budget", [0.0, -1.0, 120.1])
 def test_research_stage_budget_bounds(bad_budget):
     with pytest.raises(ValidationError):

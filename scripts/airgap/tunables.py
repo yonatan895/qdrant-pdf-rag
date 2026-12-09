@@ -163,18 +163,18 @@ TUNABLES: tuple[Tunable, ...] = (
     # Identifier lookups of a long pasted message (docs/agent.md#long-messages).
     Tunable("IDENTIFIER_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
             "A message over the query length gets one exact lookup per distinct identifier its "
-            "retrieval query leaves out, and a line naming the identifiers with no entry "
+            "retrieval query leaves out, and a line naming those no supplied excerpt begins with "
             "(docs/deploy.md#identifier-lookups)."),
     Tunable("IDENTIFIER_LOOKUPS_MAX", "int", 24, _AGENT, "measured",
-            "Exact identifier lookups of one message, in paste order; later identifiers are named "
-            "as beyond the limits.",
+            "Exact identifier lookups of one message, in paste order; later identifiers are counted "
+            "as not looked up.",
             minimum=1, maximum=64),
     Tunable("IDENTIFIER_LOOKUPS_CONCURRENCY", "int", 4, _AGENT, "operational",
             "Exact identifier lookups of one message running at a time.",
             minimum=1, maximum=16),
     Tunable("IDENTIFIER_LOOKUPS_BUDGET_S", "float", 10.0, _AGENT, "operational",
             "Seconds the identifier lookups of one message may take; a lookup still running then is "
-            "dropped and its identifier named as beyond the limits.",
+            "cancelled and counted as not looked up. Must be below REQUEST_DEADLINE_S when that is set.",
             minimum=1, maximum=60),
     Tunable("IDENTIFIER_LOOKUPS_PACKED_EXCERPTS", "int", 32, _AGENT, "measured",
             "Retrieved excerpts a turn holds once identifier lookups have added theirs; the ordinary "

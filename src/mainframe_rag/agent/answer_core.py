@@ -683,15 +683,19 @@ def _join_notice(first: str | None, second: str | None) -> str | None:
 def _lookup_line(
     input_data: AnswerCoreInput, hits: list[SearchHit], prepared: PreparedPrompt | None
 ) -> str | None:
-    """The identifier-lookup line for the excerpts the model was given; None when no lookups ran."""
+    """The identifier-lookup line for the text of the excerpts the model was given (each
+    entry's retained range, after selection, expansion and packing); None when no lookups ran."""
     outcome = input_data.identifier_lookups
     if outcome is None:
         return None
-    supplied = (
-        set() if prepared is None
-        else {e.chunk_id for e in prepared.evidence.entries if e.included_chars > 0}
-    )
-    return outcome.line([hit for hit in hits if hit.chunk_id in supplied])
+    if prepared is None:
+        return outcome.line(())
+    by_chunk = {hit.chunk_id: hit for hit in hits}
+    return outcome.line([
+        (by_chunk[e.chunk_id].text.strip()[e.start_char:e.included_chars], e.doc_id)
+        for e in prepared.evidence.entries
+        if e.included_chars > 0 and e.chunk_id in by_chunk
+    ])
 
 
 def _answer_notice(

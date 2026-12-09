@@ -5,15 +5,17 @@ With IDENTIFIER_LOOKUPS_ENABLED on, a message over `query_max_chars` whose disti
 identifiers are not all carried by its derived retrieval query gets, after the ordinary
 retrieval, one exact lookup per distinct identifier in paste order: bounded in number, in
 concurrency and in time, no model call. Their hits are appended after the turn's hits under
-a packed cap (`answer_research.packed_room`), and a line written here, never by the model,
-names the identifiers with no entry in the collection and those beyond the limits. Nothing
-here logs; spans get counts only, never an identifier or any text.
+a packed cap (`answer_research.packed_room`). A line written here, never by the model, says
+only what the code knows about this answer's evidence: which looked-up identifiers no
+supplied excerpt begins with, and how many were not looked up. It claims nothing about the
+collection. Nothing here logs; spans get counts only, never an identifier or any text.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -27,7 +29,7 @@ from mainframe_rag.agent.user_message import (
     pasted_identifiers,
 )
 from mainframe_rag.retrieve.filters import QueryIdentifiers, parse_query
-from mainframe_rag.retrieve.query import SearchHit, entry_headed
+from mainframe_rag.retrieve.query import SearchHit
 
 if TYPE_CHECKING:
     from mainframe_rag.config import Settings
@@ -35,23 +37,22 @@ if TYPE_CHECKING:
 
 class _LookupLine(NamedTuple):
     lead: str
-    absent: str
-    beyond: str
+    unheaded: str
+    not_looked_up: str
     more: str
 
 
 # The one text of the line (fixed; identifiers are the user's own input, never manual text).
 IDENTIFIER_LOOKUP_LINE = _LookupLine(
     lead="Identifier lookup:",
-    absent="{count} identifier(s) from your message have no entry in the manuals collection: {ids}.",
-    beyond=(
-        "{count} identifier(s) from your message were beyond this answer's lookup limits "
-        "and have no excerpt here: {ids}."
-    ),
+    unheaded="no excerpt in this answer begins with these identifiers from your message: {ids}.",
+    not_looked_up="Not looked up, beyond this answer's limits: {count}.",
     more=", +{count} more",
 )
-# Identifiers named per part of the line; the rest are counted.
+# Identifiers named in the first part; the rest are counted there.
 LINE_MAX_IDS = 40
+# A line's leading word, after leading non-word characters (`entry_headed`'s rule).
+_LINE_HEAD = re.compile(r"[^\w\n]*([\w-]+)")
 
 
 def lookup_filter(identifier: PastedIdentifier) -> QueryIdentifiers:
@@ -82,62 +83,88 @@ def carried_by_query(query: str) -> Callable[[PastedIdentifier], bool]:
     return lambda identifier: _named_by(parsed, identifier)
 
 
-def evidence_carries(hits: Sequence[SearchHit]) -> Callable[[PastedIdentifier], bool]:
-    """Whether some hit is an entry for an identifier: a line of its stored text begins with
-    the identifier (`entry_headed`, the ranking's rule), or, for a document number, the hit
-    is from that document. A mention elsewhere (a running header, a cross-reference) is not
-    an entry."""
-    doc_ids = {hit.doc_id for hit in hits}
+def excerpt_heads(texts: Iterable[str]) -> frozenset[str]:
+    """Every identifier some line of `texts` begins with, upper-cased, in one pass over the text.
 
-    def carries(identifier: PastedIdentifier) -> bool:
-        if identifier.family == "doc_number":
-            return bool(doc_ids & set(lookup_filter(identifier).doc_ids))
-        return any(entry_headed(hit.text, [identifier.value]) for hit in hits)
+    `entry_headed`'s rule: after leading non-word characters, the line's leading word, and
+    each part of it that ends before a hyphen (`GC99-1234-01` heads `GC99-1234-01` and
+    `GC99-1234`). An identifier heads a line exactly when its upper-cased form is in the set."""
+    heads: set[str] = set()
+    for text in texts:
+        for line in text.split("\n"):
+            match = _LINE_HEAD.match(line)
+            if match is None:
+                continue
+            token = match.group(1).upper()
+            heads.add(token)
+            cut = token.find("-")
+            while cut > 0:
+                heads.add(token[:cut])
+                cut = token.find("-", cut + 1)
+    return frozenset(heads)
 
-    return carries
+
+def begun_by(supplied: Sequence[tuple[str, str]]) -> Callable[[PastedIdentifier], bool]:
+    """Whether an excerpt, given as (retained text, doc_id), begins with an identifier: a line
+    of its text begins with it, or, for a document number, the excerpt is from that document.
+    A mention elsewhere (a running header, a cross-reference) does not count. One pass over
+    the text; each question after that is a set lookup."""
+    heads = excerpt_heads(text for text, _ in supplied)
+    doc_ids = {doc_id for _, doc_id in supplied}
+
+    def begun(identifier: PastedIdentifier) -> bool:
+        if identifier.value.upper() in heads:
+            return True
+        return identifier.family == "doc_number" and bool(
+            doc_ids & set(lookup_filter(identifier).doc_ids)
+        )
+
+    return begun
 
 
 def _named(template: str, values: Sequence[str]) -> str:
     shown = ", ".join(values[:LINE_MAX_IDS])
     if len(values) > LINE_MAX_IDS:
         shown += IDENTIFIER_LOOKUP_LINE.more.format(count=len(values) - LINE_MAX_IDS)
-    return template.format(count=len(values), ids=shown)
+    return template.format(ids=shown)
 
 
 @dataclass(frozen=True)
 class LookupOutcome:
-    """What a message's lookups found: identifiers in paste order, those with no entry in the
-    collection, and the chunk each found identifier's entry is held as."""
+    """A message's lookups: the identifiers whose lookup finished (paste order, at most the
+    lookup bound), and counts. Failed, cancelled and unlaunched lookups are only counted."""
 
-    identifiers: tuple[PastedIdentifier, ...]
-    absent: frozenset[PastedIdentifier]
-    entries: tuple[tuple[PastedIdentifier, str], ...]
-    searched: int
+    identifiers: int
+    looked_up: tuple[PastedIdentifier, ...]
+    absent: int
+    failed: int
     added: int
 
-    def line(self, supplied: Sequence[SearchHit]) -> str | None:
-        """The fixed line for the excerpts the model was given, or None when every identifier
-        has an excerpt there. An identifier an excerpt carries is never named."""
-        held = {hit.chunk_id for hit in supplied}
-        entries = dict(self.entries)
-        carries = evidence_carries(supplied)
-        open_ids = [i for i in self.identifiers if entries.get(i) not in held and not carries(i)]
-        absent = list(dict.fromkeys(i.value for i in open_ids if i in self.absent))
-        beyond = list(dict.fromkeys(i.value for i in open_ids if i not in self.absent))
-        parts = [
-            _named(template, values)
-            for template, values in (
-                (IDENTIFIER_LOOKUP_LINE.absent, absent), (IDENTIFIER_LOOKUP_LINE.beyond, beyond),
-            )
-            if values
-        ]
+    @property
+    def not_looked_up(self) -> int:
+        return self.identifiers - len(self.looked_up)
+
+    def line(self, supplied: Sequence[tuple[str, str]]) -> str | None:
+        """The fixed line for the excerpts the prompt carries, as (retained text, doc_id) pairs,
+        or None when it has nothing to say. True by construction: the first part names only
+        looked-up identifiers no retained line begins with (a document number is left out when
+        an excerpt is from that document); the second is a count. One pass over the evidence,
+        then a set lookup per looked-up identifier."""
+        begun = begun_by(supplied)
+        unheaded = list(dict.fromkeys(i.value for i in self.looked_up if not begun(i)))
+        parts = []
+        if unheaded:
+            parts.append(_named(IDENTIFIER_LOOKUP_LINE.unheaded, unheaded))
+        if self.not_looked_up:
+            parts.append(IDENTIFIER_LOOKUP_LINE.not_looked_up.format(count=self.not_looked_up))
         return " ".join([IDENTIFIER_LOOKUP_LINE.lead, *parts]) if parts else None
 
     def span_attributes(self) -> dict[str, int]:
         return {
-            "rag.identifier_lookup_identifiers": len(self.identifiers),
-            "rag.identifier_lookup_searches": self.searched,
-            "rag.identifier_lookup_absent": len(self.absent),
+            "rag.identifier_lookup_identifiers": self.identifiers,
+            "rag.identifier_lookup_searches": len(self.looked_up),
+            "rag.identifier_lookup_absent": self.absent,
+            "rag.identifier_lookup_failed": self.failed,
             "rag.identifier_lookup_added": self.added,
         }
 
@@ -163,10 +190,10 @@ async def run_identifier_lookups(
     `query_max_chars` or its derived query carries every identifier.
 
     At most `identifier_lookups_max` lookups, `identifier_lookups_concurrency` at a time;
-    those still running after `identifier_lookups_budget_s` are cancelled and their identifiers
-    count as beyond the limits. A lookup failure propagates (the turn's fixed retrieval
-    failure). Each found identifier's top hit is appended in paste order, unless the turn holds
-    it already, while `packed_room` under `identifier_lookups_packed_excerpts` leaves room."""
+    those still running after `identifier_lookups_budget_s` are cancelled. A failed lookup
+    never fails the turn: like a cancelled one it counts as not looked up, with no error text
+    kept. Each found identifier's top hit is appended in paste order, unless the turn holds it
+    already, while `packed_room` under `identifier_lookups_packed_excerpts` leaves room."""
     if len(message) <= settings.query_max_chars:
         return found
     identifiers = pasted_identifiers(message)
@@ -186,7 +213,7 @@ async def run_identifier_lookups(
     tasks = [asyncio.create_task(_one(identifier)) for identifier in todo]
     try:
         async with asyncio.timeout(settings.identifier_lookups_budget_s) as budget:
-            await asyncio.gather(*tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
     except TimeoutError:
         if not budget.expired():
             await _cancel(tasks)
@@ -199,30 +226,29 @@ async def run_identifier_lookups(
     hits = list(found.hits)
     held = {hit.chunk_id for hit in hits}
     first = len(hits)
-    absent: set[PastedIdentifier] = set()
-    entries: list[tuple[PastedIdentifier, str]] = []
-    searched = 0
+    looked_up: list[PastedIdentifier] = []
+    absent = failed = 0
     for identifier, task in zip(todo, tasks, strict=True):
         if task.cancelled():
             continue
+        if task.exception() is not None:
+            failed += 1
+            continue
         ranked = task.result()
-        searched += 1
+        looked_up.append(identifier)
         if not ranked:
-            absent.add(identifier)
+            absent += 1
             continue
         top = ranked[0]
         room = packed_room(settings.identifier_lookups_packed_excerpts, first, len(hits) - first)
         if top.chunk_id not in held and room > 0:
             hits.append(top)
             held.add(top.chunk_id)
-        entry = next((hit.chunk_id for hit in ranked if hit.chunk_id in held), None)
-        if entry is not None:
-            entries.append((identifier, entry))
     outcome = LookupOutcome(
-        identifiers=tuple(identifiers),
-        absent=frozenset(absent),
-        entries=tuple(entries),
-        searched=searched,
+        identifiers=len(identifiers),
+        looked_up=tuple(looked_up),
+        absent=absent,
+        failed=failed,
         added=len(hits) - first,
     )
     if parent_span is not None:
