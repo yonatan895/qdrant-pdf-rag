@@ -321,6 +321,10 @@ issue first — this section records what exists so agents stop re-proposing it.
   its OAuth Route and its tests in five ordered removal steps. The console
   application and its tests are removed; `/ui` answers the standard 404
   envelope.
+- **Flat-collection migration retirement (ADR-0021, accepted 2026-12-09):**
+  [ADR-0021](docs/adr/0021-retire-flat-collection-migration.md) retires the
+  `retire_legacy.sh` stages that migrated release d53595e's plain collection;
+  each refuses, naming 5bdf0ece. Going back with `--rollback --to` stays.
 
 ---
 

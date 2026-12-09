@@ -804,6 +804,9 @@ LEGACY_COLLECTION=mainframe_manuals
 LAYOUT_RUNBOOK="docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070"
 # Upgrade across an extraction-rules change: build first, then deploy (pipeline.sh).
 REEMBED_RUNBOOK="docs/install_and_ops.md#upgrade-across-a-rules-change"
+# The remedy for a plain collection, or a rollback to its kept copy: the stages
+# that migrated it are retired (docs/adr/0021-retire-flat-collection-migration.md).
+FLAT_MIGRATION="This release cannot migrate it: the last release with the flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is 5bdf0ece; run it from that release's workspace by its runbook, then upgrade from there ($LAYOUT_RUNBOOK)."
 # The ingest Job's own deadline (charts/mainframe-rag/templates/ingest-job.yaml
 # activeDeadlineSeconds): a launcher that gives up sooner leaves a Job that can
 # switch the alias with no deploy behind it.
@@ -871,9 +874,9 @@ check_stored_layout() {
         no_contract)
             die "E_NO_CONTRACT: alias $LEGACY_COLLECTION points at a generation without a readable representation manifest, which no agent serves. Nothing was changed. See $REEMBED_RUNBOOK." ;;
         flat_legacy)
-            die "E_LEGACY_COLLECTION: $LEGACY_COLLECTION is a plain collection without an alias (the layout of release d53595e), which this release cannot serve or ingest. Nothing was changed. Upgrade in a maintenance window: sh scripts/airgap/retire_legacy.sh --stage copy --confirm $LEGACY_COLLECTION (before the window), then --stage retire, deploy and a full ingest ($LAYOUT_RUNBOOK)." ;;
+            die "E_LEGACY_COLLECTION: $LEGACY_COLLECTION is a plain collection without an alias (the layout of release d53595e), which this release cannot serve or ingest. Nothing was changed. $FLAT_MIGRATION" ;;
         rolled_back)
-            die "E_ROLLED_BACK: alias $LEGACY_COLLECTION points at the kept d53595e copy (a rollback is in place). Nothing was changed. To upgrade again: sh scripts/airgap/retire_legacy.sh --stage retire --confirm $LEGACY_COLLECTION (removes the alias), then deploy and a full ingest ($LAYOUT_RUNBOOK)." ;;
+            die "E_ROLLED_BACK: alias $LEGACY_COLLECTION points at the kept d53595e copy (a rollback is in place). Nothing was changed. $FLAT_MIGRATION" ;;
         unbound_alias)
             die "E_UNBOUND_PUBLICATION: alias $LEGACY_COLLECTION points at a publication without a build binding, which this release refuses. Nothing was changed. See $LAYOUT_RUNBOOK." ;;
         *)

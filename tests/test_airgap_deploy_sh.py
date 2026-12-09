@@ -2984,7 +2984,11 @@ def test_legacy_plain_collection_refuses_before_any_mutation(tree, qdrant):
     result = _run(tree, *_layout_env(qdrant))
     assert result.returncode != 0
     assert "E_LEGACY_COLLECTION" in result.stderr
-    assert "retire_legacy.sh --stage copy --confirm mainframe_manuals" in result.stderr
+    assert ("(the layout of release d53595e), which this release cannot serve or ingest. Nothing was changed. "
+            "This release cannot migrate it: the last release with the flat-collection migration "
+            "(airgap:retire-legacy --stage copy, then --stage retire) is 5bdf0ece; run it from that "
+            "release's workspace by its runbook, then upgrade from there "
+            "(docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070).") in result.stderr
     assert "install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070" in result.stderr
     _first_mutation_free(tree)
     assert _mutations(tree) == []
@@ -3224,13 +3228,17 @@ def test_unreadable_layout_refuses_rather_than_passes(tree, qdrant, failure):
     assert _mutations(tree) == []
 
 
-def test_rolled_back_layout_refuses_with_the_reopen_step(tree, qdrant):
+def test_rolled_back_layout_refuses_naming_the_last_release_with_the_migration(tree, qdrant):
     qdrant.add_collection("mainframe_manuals_d53595e_keep", [{"id": 1, "vector": {"dense": [0.0] * 4}}])
     qdrant.aliases["mainframe_manuals"] = "mainframe_manuals_d53595e_keep"
     result = _run(tree, *_layout_env(qdrant))
     assert result.returncode != 0
     assert "E_ROLLED_BACK" in result.stderr
-    assert "retire_legacy.sh --stage retire --confirm mainframe_manuals" in result.stderr
+    assert ("(a rollback is in place). Nothing was changed. "
+            "This release cannot migrate it: the last release with the flat-collection migration "
+            "(airgap:retire-legacy --stage copy, then --stage retire) is 5bdf0ece; run it from that "
+            "release's workspace by its runbook, then upgrade from there "
+            "(docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070).") in result.stderr
     assert _mutations(tree) == []
 
 
