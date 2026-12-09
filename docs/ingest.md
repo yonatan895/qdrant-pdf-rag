@@ -810,7 +810,16 @@ for citations and filters.
   instead when the title is the file name (`ParsedDoc.title_from_name`, set
   by `text_doc.py`: no leading level-1 heading) and names exactly one
   identifier, so a member stored as its own text file
-  (`SITE-PARMLIB-IEASYS03.txt`) carries its name. When both exist, the chunk's
+  (`SITE-PARMLIB-IEASYS03.txt`) carries its name. As built, a name gives its
+  identifier when it holds exactly one, set off by non-word characters:
+  `SITE-PARMLIB-IEASYS03`, `SYS1.PARMLIB.IEASYS03` and `PROD.JCLLIB.IEASYS03` give
+  `IEASYS03` and `SITE-IEF450I` gives `IEF450I`. These give none: an
+  underscore-joined name (`SITE_PARMLIB_IEASYS03`: the underscore is a word
+  character, so no boundary sets the identifier off) and a name with a second
+  identifier-shaped part (`SITE-PARMLIB-IEASYS03.COMMND00`,
+  `SITE-IEASYS03-COMMND00`). A bare eight-character name (`IEASYS03.txt`) is
+  not ingested at all: ingest's file-name rule refuses a one-part name, which
+  cannot be a document id. When both exist, the chunk's
   own outline leaf applies, else the file-name title. A file name is never cut
   (a longer one is refused). Nothing else counts, as its owner stored it: a
   parent heading, a PDF's title, a Markdown title taken from its first
