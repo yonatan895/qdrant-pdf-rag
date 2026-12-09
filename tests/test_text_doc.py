@@ -7,6 +7,7 @@ their own lines, never read back from the reader.
 from __future__ import annotations
 
 import random
+import re
 import uuid
 from pathlib import Path
 
@@ -1081,10 +1082,15 @@ HDR_BODY = [
     "Check that the return code is 0 and record the end time in the shift log.",
 ]
 HDR_ENGLISH = ("header_english_title", "header_english_summary")
+# The default Source value, read from the right as the tool documents it.
+SOURCE_SPLIT = {"header_source_file": "gibuy-shvui.docx", "header_source_sha256": SOURCE_SHA,
+                "header_migrated": "2026-12-08"}
+HDR_SPLIT = tuple(SOURCE_SPLIT)
 ENGLISH_VALUES = dict(zip(HDR_ENGLISH, (HDR_BODY[0].removeprefix("English title: "),
                                         HDR_BODY[1].removeprefix("English summary: ")), strict=True))
 ZWSP = "\N{ZERO WIDTH SPACE}"
 BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
+NBSP = "\N{NO-BREAK SPACE}"
 
 
 def _field_lines(doc_id: str = HDR_STEM, **values: str) -> list[str]:
@@ -1126,7 +1132,9 @@ def test_a_header_block_in_the_tool_form_is_stored_on_every_chunk_as_its_fields(
     for payload in payloads:
         assert {k: payload[k] for k in HDR_FIELDS} == _expected_fields()
         assert {k: payload[k] for k in HDR_ENGLISH} == ENGLISH_VALUES
-        assert _header_keys([payload]) == {*HDR_FIELDS, *HDR_ENGLISH}
+        assert {k: payload[k] for k in HDR_SPLIT} == SOURCE_SPLIT
+        assert _header_keys([payload]) == {*HDR_FIELDS, *HDR_SPLIT, *HDR_ENGLISH}
+        assert payload["text_kind"] == "markdown"
     # The header lines stay stored as text, as written: no line disappears from a chunk.
     stored_lines = {line for payload in payloads for line in payload["text"].split("\n")}
     assert set(_field_lines()) <= stored_lines
@@ -1152,7 +1160,7 @@ def test_header_fields_never_move_a_chunk_key_a_stored_character_or_the_revision
 
     path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text())
     text = read_text_document(path)
-    assert dict(text.parsed.header_fields) == {**_expected_fields(), **ENGLISH_VALUES}
+    assert dict(text.parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT, **ENGLISH_VALUES}
     chunks = make_chunks(text.parsed, list(text.page_texts), None)
     assert [c.chunk_id for c in chunks] == BASE_CHUNK_IDS
     assert hashlib.sha256("\0".join(c.text for c in chunks).encode("utf-8")).hexdigest() == BASE_TEXTS_SHA256
@@ -1182,12 +1190,17 @@ def test_header_fields_never_move_a_chunk_key_a_stored_character_or_the_revision
         pytest.param({"area": "| a \\| b"}, {}, id="vertical-bar"),
         pytest.param({"area": "\\# x", "owner": "\\\\server\\share"}, {}, id="backslash"),
         pytest.param({"owner": "ops: night shift", "audience": "a:b"}, {}, id="colon"),
-        pytest.param({"owner": "night shift  "}, {"header_owner": "night shift"}, id="trailing-blanks-trimmed"),
-        pytest.param({"owner": "  night shift"}, {"header_owner": "night shift"}, id="leading-blanks-trimmed"),
+        pytest.param({"status": "current  "}, {"header_status": "current"}, id="blanks-at-the-line-end-ignored"),
+        pytest.param({"area": "storage \t"}, {"header_area": "storage"}, id="blank-and-tab-at-the-line-end-ignored"),
+        pytest.param({"owner": f"{NBSP}night shift"}, {}, id="no-break-space-kept-as-written"),
+        pytest.param({"kind": "נוהל", "status": "superseded since 2026-11"}, {}, id="kind-and-status-free-strings"),
+        pytest.param({"kind": "Runbook", "status": "draft"}, {}, id="kind-and-status-outside-the-tool-lists"),
+        pytest.param({"doc_id": "SITE-ANOTHER-DOC-1"}, {}, id="document-value-not-compared-with-the-file-name"),
         pytest.param({"owner": f"night{ZWSP}shift"}, {"header_owner": "nightshift"}, id="sanitised-like-any-line"),
         pytest.param({"owner": f"{RLM}צוות{RLM} A"}, {}, id="direction-mark-kept"),
         pytest.param({"source": "a   b.docx, sha256 x, migrated not stated"}, {}, id="source-is-the-rest-of-its-line"),
         pytest.param({"area": "x" * 512, "source": "y" * 512}, {}, id="at-the-length-bound"),
+        pytest.param({"reviewed": "r" * 512, "review_by": "b" * 512, "source": "s" * 512}, {}, id="longest-field-line"),
     ],
 )
 def test_the_tool_form_contract_literals_are_stored_as_written(tmp_path, values, stored):
@@ -1212,11 +1225,27 @@ _ABSENT = [
                                       *_LINES[1:]]), id="labels-out-of-order"),
     pytest.param("md", _unified_text(owner=""), id="empty-value"),
     pytest.param("md", _unified_text(owner="   "), id="blank-value"),
+    pytest.param("md", _unified_text(owner="  night shift"), id="blank-at-the-start-of-a-value"),
+    pytest.param("md", _unified_text(owner="night shift  "), id="blank-at-the-end-of-a-value"),
+    pytest.param("md", _unified_text(owner="night shift\t"), id="tab-at-the-end-of-a-value"),
+    pytest.param("md", _unified_text(owner=NBSP), id="no-break-space-value"),
+    pytest.param("md", _unified_text(owner=f"{NBSP}\N{NARROW NO-BREAK SPACE}\N{FIGURE SPACE} "),
+                 id="no-break-spaces-value"),
+    pytest.param("md", _unified_text(owner=RLM), id="direction-mark-only-value"),
+    pytest.param("md", _unified_text(doc_id=""), id="empty-document-value"),
     pytest.param("md", _unified_text(owner="night   shift"), id="three-blanks-inside-a-value"),
     pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "  ") for line in _LINES)]),
                  id="two-blank-separator"),
     pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "\t") for line in _LINES)]),
                  id="tab-separator"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "    ") for line in _LINES)]),
+                 id="four-blank-separator"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0].replace("   Kind", "    Kind"), *_LINES[1:]]),
+                 id="four-blanks-once"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", ":  ", 1) for line in _LINES)]),
+                 id="two-blanks-after-a-colon"),
+    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", ":", 1) for line in _LINES)]),
+                 id="no-blank-after-a-colon"),
     pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.lower() for line in _LINES)]), id="lower-case-labels"),
     pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", " - ") for line in _LINES)]),
                  id="hand-written-near-form"),
@@ -1249,6 +1278,7 @@ def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_pa
     payloads = _payloads(path)
     assert payloads, "the document is stored"
     assert _header_keys(payloads) == set()
+    assert {p["text_kind"] for p in payloads} == {"markdown" if suffix == "md" else "plain_text"}
     assert read_text_document(path).parsed.header_fields == ()
     monkeypatch.setattr(text_doc, "header_fields", lambda lines: ())
     assert _payloads(path) == payloads
@@ -1267,7 +1297,7 @@ def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_pa
 def test_the_lines_under_the_field_lines_are_optional(tmp_path, tail, english):
     text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail]) + "\n"
     parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
-    assert dict(parsed.header_fields) == {**_expected_fields(), **english}
+    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT, **english}
 
 
 @pytest.mark.parametrize(
@@ -1289,7 +1319,7 @@ def test_each_english_line_is_stored_alone_and_never_costs_the_other_fields(tmp_
     text = "\n".join([f"# {HDR_TITLE}", *_LINES, f"English title: {title}", f"English summary: {summary}",
                       "", "## Steps", "", "Body text."]) + "\n"
     payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
-    expected = {**_expected_fields(),
+    expected = {**_expected_fields(), **SOURCE_SPLIT,
                 **(english if english is not None else {"header_english_title": title,
                                                          "header_english_summary": summary})}
     assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
@@ -1313,9 +1343,10 @@ def test_a_pdf_payload_never_carries_a_header_field():
     from mainframe_rag.ingest.payload import point_payload
 
     parsed = ParsedDoc(path=Path("SA22-0001-00.pdf"), sha256="a" * 64, doc_id="SA22-0001-00", title="T")
-    assert parsed.header_fields == ()
+    assert parsed.header_fields == () and parsed.text_kind == ""
     chunks = make_chunks(parsed, ["Some body text of a manual page."], None)
-    assert chunks and not _header_keys([point_payload(parsed, c, "v") for c in chunks])
+    payloads = [point_payload(parsed, c, "v") for c in chunks]
+    assert chunks and not _header_keys(payloads) and not [p for p in payloads if "text_kind" in p]
 
 
 def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys):
@@ -1327,12 +1358,14 @@ def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys)
     _worker_settings(monkeypatch)
     root = tmp_path / "corpus"
     root.mkdir()
-    text = _unified_text(owner=marker, area=marker + "-AREA").replace(
+    text = _unified_text(owner=marker, area=marker + "-AREA",
+                         source=f"{marker}.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08").replace(
         HDR_BODY[1], f"English summary: {marker} summary")
     path = _write(root, f"{HDR_STEM}.md", text)
     stored = _stored_points(path, root)
     assert stored and all(p["header_owner"] == marker for _, p in stored)
     assert all(p["header_english_summary"] == f"{marker} summary" for _, p in stored)
+    assert all(p["header_source_file"] == f"{marker}.docx" for _, p in stored)
     receipt = text_check.check_stored(path.read_bytes(), path, stored)
     assert receipt["result"] == "pass" and marker not in json.dumps(receipt, ensure_ascii=False)
     # The plan line says, per file, whether the block was recognised and how many fields
@@ -1344,9 +1377,184 @@ def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys)
     captured = capsys.readouterr()
     receipts = {r["doc_id"]: r for r in map(json.loads, captured.out.splitlines())}
     assert {d: (r["result"], r["header_block"], r["header_fields"]) for d, r in receipts.items()} == {
-        HDR_STEM: ("ok", "recognised", 10),
+        HDR_STEM: ("ok", "recognised", 13),
         "SITE-HDR-NEAR-1": ("ok", "not_recognised", 0),
         "SITE-HDR-PLAIN-1": ("ok", "plain_text", 0),
         "SITE-HDR-NONE-1": ("ok", "not_recognised", 0),
     }
     assert marker not in captured.out + captured.err
+
+
+# ------------------------------------- header block: Source split, English forms, cost ---
+
+
+@pytest.mark.parametrize(
+    ("source", "split"),
+    [
+        pytest.param(f"gibuy-shvui.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08", SOURCE_SPLIT, id="tool-form"),
+        pytest.param(f"a, b.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08",
+                     {**SOURCE_SPLIT, "header_source_file": "a, b.docx"}, id="comma-in-the-file-name"),
+        pytest.param(f"גיבוי שבועי.docx, sha256 {SOURCE_SHA}, migrated not stated",
+                     {**SOURCE_SPLIT, "header_source_file": "גיבוי שבועי.docx", "header_migrated": "not stated"},
+                     id="hebrew-file-name-and-not-stated"),
+        pytest.param(f"a, sha256 b.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08",
+                     {**SOURCE_SPLIT, "header_source_file": "a, sha256 b.docx"}, id="read-from-the-right"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-02-30",
+                     {**SOURCE_SPLIT, "header_source_file": "x.docx", "header_migrated": "2026-02-30"},
+                     id="date-stored-as-written"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08   ",
+                     {**SOURCE_SPLIT, "header_source_file": "x.docx"}, id="blanks-at-the-line-end"),
+        pytest.param(f"x.docx, migrated 2026-12-08, sha256 {SOURCE_SHA}", None, id="parts-out-of-order"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA.upper()}, migrated 2026-12-08", None, id="upper-case-digest"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA[:-1]}, migrated 2026-12-08", None, id="short-digest"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}0, migrated 2026-12-08", None, id="long-digest"),
+        pytest.param(f", sha256 {SOURCE_SHA}, migrated 2026-12-08", None, id="no-file-name"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated {NBSP}", None, id="no-migration-date"),
+        pytest.param(f"x.docx,sha256 {SOURCE_SHA},migrated 2026-12-08", None, id="near-form"),
+        pytest.param("x.docx", None, id="file-name-only"),
+        pytest.param("not stated", None, id="not-stated"),
+    ],
+)
+def test_source_is_stored_whole_and_also_split_when_it_reads_in_the_tool_form(tmp_path, source, split):
+    """Source is read from the right as the tool documents it: `, migrated <date>`, then
+    `, sha256 <64 lowercase hex digits>`; the file name is what is left. A value that does not
+    split that way stores Source whole and no split key, and the document is never refused."""
+    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", _unified_text(source=source)))
+    expected = {**_expected_fields(source=source.rstrip(" ")), **(split or {})}
+    assert payloads
+    for payload in payloads:
+        assert {k: payload[k] for k in payload if k.startswith("header_") and k not in HDR_ENGLISH} == expected
+
+
+@pytest.mark.parametrize(
+    ("lines", "english"),
+    [
+        pytest.param(["English title:", "English summary: s"], {"header_english_summary": "s"},
+                     id="title-label-alone"),
+        pytest.param(["English title: ", "English summary:"], {}, id="both-without-a-value"),
+        pytest.param(["English title:   t  ", "English summary:\ts"],
+                     {"header_english_title": "t", "header_english_summary": "s"}, id="blanks-around-the-value"),
+        pytest.param([f"English title: {NBSP}", f"English summary: {RLM}"], {}, id="no-visible-value"),
+        pytest.param(["English title: not stated", "English summary: not stated"],
+                     {"header_english_title": "not stated", "header_english_summary": "not stated"},
+                     id="not-stated-as-written"),
+        pytest.param(["English summary:"], {}, id="summary-label-alone"),
+    ],
+)
+def test_an_english_line_in_any_documented_form_never_drops_the_other_fields(tmp_path, lines, english):
+    """The tool writes each English line as its label, a blank and a value; an editor that trims
+    the blank of an emptied line leaves the label alone. Either way only that line's own key is
+    at stake."""
+    text = "\n".join([f"# {HDR_TITLE}", *_LINES, *lines, "", "## Steps", "", "Body text."]) + "\n"
+    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
+    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT, **english}
+
+
+def test_many_carried_lines_under_the_block_are_each_read_once(tmp_path):
+    tail = [f"Property p{n}: value {n}" for n in range(20_000)] + ["Header: h" * 2_000, "Footer: f"]
+    text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail, "", "## Steps", "", "Body text."]) + "\n"
+    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
+    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT}
+
+
+class _MeasuredOnly:
+    """A field line that can only be measured: it has no blank at its end, and reading any of
+    its characters fails. A reader that scans an over-long field line before measuring it fails
+    here, which is what made the cost of a long line grow with its square."""
+
+    def __init__(self, length: int) -> None:
+        self.length = length
+
+    def __len__(self) -> int:
+        return self.length
+
+    def rstrip(self, chars: str | None = None) -> _MeasuredOnly:
+        assert chars is not None and not chars.strip(" \t"), "only blanks are trimmed from a field line's end"
+        return self
+
+
+@pytest.mark.parametrize("length", [131_072, 262_144, 1_000_000, 8 * 1024 * 1024])
+@pytest.mark.parametrize("position", [1, 2, 3])
+def test_a_field_line_longer_than_the_form_is_measured_and_never_scanned(position, length):
+    from mainframe_rag.ingest.text_doc import header_fields
+
+    lines: list = [f"# {HDR_TITLE}", *_LINES, *HDR_BODY]
+    assert dict(header_fields(lines)), "the block is read when every line is in the form"
+    lines[position] = _MeasuredOnly(length)
+    assert header_fields(lines) == ()
+
+
+def test_the_bounds_refuse_before_the_header_block_is_read(tmp_path, monkeypatch):
+    """On the ingest path and in text_check plan, a refusal by the file's bounds comes before any
+    header line is read, with the same refusal and count as before; within the bounds the block
+    is read once."""
+    from mainframe_rag.ingest import text_doc
+    from mainframe_rag.tools import text_check
+
+    read: list[int] = []
+    real = text_doc.header_fields
+
+    def counted(lines):
+        read.append(len(lines))
+        return real(lines)
+
+    monkeypatch.setattr(text_doc, "header_fields", counted)
+    long_line = "Check the return code " * 20
+    path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text().replace(HDR_BODY[-1], long_line))
+    _worker_settings(monkeypatch, ingest_max_text_line_chars=256)
+    record = run_ingest._parse_one(_task(path, tmp_path))[0]
+    assert (record.status, record.error) == ("error", f"document exceeds ingest bound: text_line_chars {len(long_line)} > 256")
+    _worker_settings(monkeypatch, ingest_max_text_line_chars=256, ingest_max_doc_pages=1)
+    record = run_ingest._parse_one(_task(path, tmp_path))[0]
+    assert record.error.startswith("document exceeds ingest bound: pages "), "the pages bound is still read first"
+    monkeypatch.setenv("INGEST_MAX_TEXT_LINE_CHARS", "256")
+    assert text_check.plan(path)["refusal"] == "over_bound_text_line_chars"
+    assert read == [], "no header line was read before a refusal"
+    _worker_settings(monkeypatch)
+    monkeypatch.delenv("INGEST_MAX_TEXT_LINE_CHARS")
+    assert run_ingest._parse_one(_task(path, tmp_path))[0].status == "pending"
+    assert text_check.plan(path)["header_fields"] == 13
+    assert len(read) == 2, "read once on each path within the bounds"
+
+
+# A heading is stored as its words; an escaped line keeps its `#` and loses its backslash.
+@pytest.mark.parametrize(("mark", "words", "kept"), [("## ", "h", 0), ("\\#", "e", 1)])
+def test_the_line_bound_measures_the_line_as_stored(tmp_path, monkeypatch, mark, words, kept):
+    """A heading is measured by its words and an escaped line without its backslash, as before."""
+    _worker_settings(monkeypatch, ingest_max_text_line_chars=256)
+    stored_256 = _write(tmp_path, "SITE-STORED-LINE-1.md", f"# T\n\nintro\n\n{mark}{words * (256 - kept)}\n\nend\n")
+    assert run_ingest._parse_one(_task(stored_256, tmp_path))[0].status == "pending"
+    stored_257 = _write(tmp_path, "SITE-STORED-LINE-2.md", f"# T\n\nintro\n\n{mark}{words * (257 - kept)}\n\nend\n")
+    assert run_ingest._parse_one(_task(stored_257, tmp_path))[0].error == (
+        "document exceeds ingest bound: text_line_chars 257 > 256")
+
+
+# The ATX heading pattern the reader used before it read headings without backtracking (its
+# cost grew with the square of a run of blanks inside a heading line). The reader must read
+# every line exactly as this pattern did.
+_PATTERN_READER = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
+
+
+def _pattern_heading(line: str) -> tuple[int, str] | None:
+    match = _PATTERN_READER.fullmatch(line)
+    return None if match is None else (len(match.group(1)), match.group(2) or "")
+
+
+def test_the_heading_reader_reads_every_short_line_as_the_pattern_it_replaces():
+    from itertools import product
+
+    from mainframe_rag.ingest.text_doc import _atx_heading
+
+    alphabet = (" ", "\t", "#", "\\", "a", NBSP)
+    checked = 0
+    for length in range(8):
+        for chars in product(alphabet, repeat=length):
+            line = "".join(chars)
+            assert _atx_heading(line) == _pattern_heading(line), repr(line)
+            checked += 1
+    rng = random.Random(20261209)
+    for _ in range(20_000):
+        line = (" " * rng.randint(0, 4) + "#" * rng.randint(0, 8)
+                + "".join(rng.choice((*alphabet, "b", "x y", "\\#")) for _ in range(rng.randint(0, 30))))
+        assert _atx_heading(line) == _pattern_heading(line), repr(line)
+    assert checked == sum(len(alphabet) ** n for n in range(8))

@@ -5533,7 +5533,8 @@ def test_the_retirement_check_reads_a_walked_text_document_by_its_own_reader(tmp
 # ------------------------------------- header block fields of a text document
 
 _HDR_FIELDS = ("header_kind", "header_area", "header_audience", "header_owner", "header_status",
-               "header_reviewed", "header_review_by", "header_source")
+               "header_reviewed", "header_review_by", "header_source",
+               "header_source_file", "header_source_sha256", "header_migrated", "text_kind")
 _HDR_KEPT = "SITE-NOHAL-SHIKUM-2"
 
 
@@ -5556,7 +5557,8 @@ def _unified_doc(stem: str, *, owner: str, status: str, reviewed: str) -> bytes:
 
 def _hdr_expected(owner: str, status: str, reviewed: str) -> dict[str, str]:
     return dict(zip(_HDR_FIELDS, ("procedure", "storage", "operators", owner, status, reviewed, "2027-05-30",
-                                  f"gibuy.docx, sha256 {'ab' * 32}, migrated 2026-12-08"), strict=True))
+                                  f"gibuy.docx, sha256 {'ab' * 32}, migrated 2026-12-08",
+                                  "gibuy.docx", "ab" * 32, "2026-12-08", "markdown"), strict=True))
 
 
 def _live_fields(fake: PublishFake, doc_id: str) -> list[dict]:
@@ -5583,7 +5585,7 @@ def test_a_changed_header_is_on_every_stored_chunk_after_the_next_run_and_retire
     assert len(kept) >= 3 and kept == [_hdr_expected("day shift", "current", "2026-10-01")] * len(kept)
     kept_points = _doc_points(fake, live_1, _HDR_KEPT)
     pdf_points = _doc_points(fake, live_1, DOC_A)
-    assert pdf_points and not [k for p in pdf_points for k in p["payload"] if k.startswith("header_")]
+    assert pdf_points and not [k for p in pdf_points for k in p["payload"] if k.startswith(("header_", "text_kind"))]
 
     # The owner re-reviews the document: new status and review date, the same body.
     changed.write_bytes(_unified_doc(TEXT_DOC, owner=marker, status="superseded", reviewed="2026-12-08"))

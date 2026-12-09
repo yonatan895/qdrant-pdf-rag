@@ -4567,8 +4567,11 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
         "header_status": "current", "header_reviewed": "2026-11-30", "header_review_by": "2027-05-30",
         "header_source": f"{marker}.docx, sha256 {'a' * 64}, migrated 2026-12-08",
         "header_english_title": marker, "header_english_summary": f"{marker} summary",
+        "header_source_file": f"{marker}.docx", "header_source_sha256": "a" * 64, "header_migrated": marker,
+        "text_kind": marker,
     }
     assert not {k for k in (*query_mod.RETRIEVE_PAYLOAD_FIELDS, *IDENTITY_FIELDS) if k.startswith("header_")}
+    assert "text_kind" not in {*query_mod.RETRIEVE_PAYLOAD_FIELDS, *IDENTITY_FIELDS}
     caplog.set_level(logging.DEBUG)
 
     def served(with_fields: bool) -> dict:
