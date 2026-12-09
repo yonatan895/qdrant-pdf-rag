@@ -11,21 +11,17 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
-from mainframe_rag.tools.estate_map.cards import JES_SELECTION, NO_PARAMETER_OPERATIONS
+from mainframe_rag.tools.estate_map.cards import name_of, runs
 from mainframe_rag.tools.estate_map.relations import (
-    COMMAND_VERBS,
     EXPRESSION,
     IN_STREAM_LIBRARY,
-    KNOWN_OPERATIONS,
+    MEMBER_NAME,
     MODEL_OPERANDS,
-    NAME_FIELDS,
-    SUBSTITUTED_IN_APOSTROPHES,
     UNRESOLVED,
     EstateError,
-    Field,
     Manifest,
     Ref,
     Row,
@@ -80,41 +76,17 @@ CODED_LISTINGS = {"dataset": "DATASETS", "program": "PROGRAMS", "proc": "PROCS",
                   "symbol": "SYMBOLS"}
 # The states of a library not read (libraries_not_read), in the order they are named.
 NOT_DECLARED, ROLE_OTHER, NOT_EXPORTED = "NOT DECLARED", "ROLE OTHER", "NOT EXPORTED"
+WITH_SYMBOL = "WRITTEN WITH A SYMBOL"
 CONCATENATION = "CONCATENATION "
-# The only words that state an absence, always with what was and was not searched (Cover.not_found).
+# The only words that state an absence, always with everything that was searched (Cover.not_found).
 NOT_FOUND = "NOT FOUND"
+# An answer for a name no entry is filed under names at most this many places and longer names.
+PLACES_SHOWN = 24
+LONGER_SHOWN = 8
+NOT_ONE_NAME = "the name is not one name: it holds a blank, a comma, an equals sign or an apostrophe"
 NOT_REACHED = "READ, NOT EXPANDED: NO EXPANDED JOB REACHED IT"
 NO_JOB_STATEMENT = "READ, NOT EXPANDED: IT HOLDS NO JOB STATEMENT"
 _FILE_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@#$")
-
-
-def _field_words(field: Field) -> str:
-    """How an empty answer names one field of NAME_FIELDS."""
-    words = {
-        "leading": f"{field.operation} {f'{field.field}=' if field.field else 'FIRST OPERAND'}",
-        "name": f"{field.operation} NAME FIELD",
-        "in_stream_name": f"{field.operation} NAME FIELD IN A JOBS LIBRARY",
-        "symbols": f"{field.operation} EXPRESSION FOR SYMBOLS",
-        "defines": f"{field.operation} SYMBOL NAMES",
-        "references": "SYMBOLS IN EVERY OPERAND OUTSIDE APOSTROPHES AND IN "
-                      + ", ".join(f"{key}=" for key in sorted(SUBSTITUTED_IN_APOSTROPHES)),
-    }
-    return words.get(field.how, f"{field.operation} {field.field}=")
-
-
-def _and(names: list[str]) -> str:
-    return ", ".join(names[:-1]) + f" AND {names[-1]}" if len(names) > 1 else "".join(names)
-
-
-# The fields an empty answer says were searched and were not: every field of NAME_FIELDS; the
-# other operands of the statements read for names; every operand of the other statements that
-# take operands; the command statements.
-_NAMING = sorted({f.operation for f in NAME_FIELDS if f.how and f.kind != "symbol"})
-_SYMBOLS_ONLY = sorted(KNOWN_OPERATIONS - set(_NAMING) - COMMAND_VERBS - NO_PARAMETER_OPERATIONS - {JES_SELECTION})
-SEARCHED_WORDS = ", ".join(_field_words(f) for f in NAME_FIELDS if f.how)
-NOT_SEARCHED_WORDS = ", ".join([*(_field_words(f) for f in NAME_FIELDS if not f.how),
-                                f"OTHER OPERANDS OF {_and(_NAMING)}", f"EVERY OPERAND OF {_and(_SYMBOLS_ONLY)}",
-                                "JCL COMMAND STATEMENTS"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +104,7 @@ class Cover:
     not_read: tuple[tuple[str, str], ...] = ()  # (name, state) of each library not read: libraries_not_read
     expanded: int = 0  # members some job's expansion reached
     without_statement: int = 0  # members read that hold no statement
+    records: int = 0  # records of the members read
 
     def unread(self, limit: int = 0, first: Iterable[tuple[str, str]] = ()) -> str:
         """The libraries not read, `first` ones first and never cut; past `limit` of them (or
@@ -156,20 +129,14 @@ class Cover:
             out.append(f"LIBRARY EXPORT DATES {self.oldest} TO {self.date}")
         return out
 
-    def not_found(self) -> list[str]:
-        """The one sentence an empty answer states: what was searched and what was not, written
-        from NAME_FIELDS, the table the walk over every statement follows. Every name a field
-        read holds in a statement of a member read has an entry (a CODED one at the least), so
-        this is all an absence can claim."""
+    def not_found(self, name: str) -> list[str]:
+        """The one sentence of an empty answer: the text index (relations.Snapshot.seen) holds the
+        characters of `name` in no place, so no record of any kind of the members read, no member
+        name, no manifest value and no relation value holds them."""
         return wrap(
-            f"{NOT_FOUND} IN THE SNAPSHOT OF {self.date}: NO STATEMENT OF THE {self.members} MEMBERS READ"
-            f" ({self.expanded} EXPANDED IN JOBS, {self.not_expanded} NOT EXPANDED,"
-            f" {self.without_statement} WITH NO STATEMENT) OF {', '.join(self.libraries) or 'NO LIBRARY'} NAMES IT"
-            f" IN A FIELD SEARCHED: {SEARCHED_WORDS}. NOT SEARCHED EXCEPT FOR &NAME SYMBOL REFERENCES:"
-            f" {NOT_SEARCHED_WORDS}. NOT SEARCHED: {self.in_stream} IN-STREAM RECORDS, {self.not_parsed} STATEMENTS"
-            " NOT PARSED, RECORDS IN CNTL GROUPS, COMMENTS AND JES CONTROL STATEMENTS, NAMES WRITTEN WITH A SYMBOL,"
-            " VALUES GIVEN TO SYMBOLS, VALUES THAT ARE NOT NAMES (BACKWARD AND DDNAME REFERENCES, NULLFILE);"
-            f" LIBRARIES NOT READ: {self.unread()}.")
+            f"{NOT_FOUND} IN THE SNAPSHOT OF {self.date}: NO RECORD OF ANY KIND OF THE {self.members} MEMBERS READ"
+            f" ({self.records} RECORDS) OF {', '.join(self.libraries) or 'NO LIBRARY'}, NO MEMBER NAME, NO VALUE OF THE"
+            f" MANIFEST AND NO VALUE OF A RELATION HOLDS THE CHARACTERS {name}; LIBRARIES NOT READ: {self.unread()}.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,31 +213,35 @@ def base_name(dataset: str) -> str:
     return dataset.split("(", 1)[0]
 
 
-def libraries_not_read(manifest: Manifest, orders: Iterable[str], selections: Iterable[str]) -> tuple[tuple[str, str], ...]:
+def libraries_not_read(manifest: Manifest, orders: Iterable[str], symbol_orders: Iterable[str],
+                       selections: Iterable[str]) -> tuple[tuple[str, str], ...]:
     """(name, state) of every library whose members a statement or a lookup may need and the
-    snapshot did not read, from what the jobs code (the libraries of each JCLLIB ORDER, the JES
-    selections) and what the manifest declares: a selection no concatenation is declared for
-    (NOT DECLARED), a library of role other (ROLE OTHER), a library a search order names that
-    the manifest does not list (NOT EXPORTED)."""
+    snapshot did not read, from what the jobs code (each JCLLIB ORDER entry as a job resolves it,
+    the JES selections) and what the manifest declares: a selection no concatenation is declared
+    for (NOT DECLARED), a library of role other (ROLE OTHER), a library a search order names that
+    the manifest does not list (NOT EXPORTED), a JCLLIB entry written with a symbol not resolved
+    where it stands, as coded (WRITTEN WITH A SYMBOL)."""
     libraries = manifest.libraries
     declared = manifest.jes_proclib_selections
     named = {*manifest.default_order, *(lib for order in declared.values() for lib in order), *orders}
     return (*((f"{CONCATENATION}{name}", NOT_DECLARED) for name in sorted(set(selections) - set(declared))),
             *((name, ROLE_OTHER) for name in sorted(name for name, lib in libraries.items() if lib.role == "other")),
-            *((name, NOT_EXPORTED) for name in sorted(name for name in named if name not in libraries and "&" not in name)))
+            *((name, NOT_EXPORTED) for name in sorted(name for name in named if name not in libraries)),
+            *((name, WITH_SYMBOL) for name in sorted(set(symbol_orders))))
 
 
 def cover_of(snapshot: Snapshot) -> Cover:
     manifest = snapshot.manifest
     libraries = manifest.libraries
     counts = snapshot.counts
-    not_read = libraries_not_read(manifest, (str(row[3]) for row in snapshot.rows.get("jcllib", {})),
+    not_read = libraries_not_read(manifest, snapshot.orders, snapshot.symbol_orders,
                                   (str(row[1]) for row in snapshot.rows.get("jes_selection", {})))
     return Cover(snapshot.snapshot_date, snapshot.oldest_date,
                  tuple(sorted(name for name, lib in libraries.items() if lib.role != "other")),
                  counts.get("members", 0) - counts.get("members_not_read", 0), snapshot.unresolved_rows(),
                  len(snapshot.not_parsed), counts.get("members_not_expanded", 0), counts.get("in_stream_records", 0),
-                 not_read, counts.get("members_expanded", 0), counts.get("members_without_statement", 0))
+                 not_read, counts.get("members_expanded", 0), counts.get("members_without_statement", 0),
+                 counts.get("records", 0))
 
 
 def split_job(job: str) -> tuple[str, int]:
@@ -631,6 +602,8 @@ def coverage_lines(snapshot: Snapshot) -> Iterator[tuple[str, str]]:
     for name, state in cover_of(snapshot).not_read:
         if state == NOT_EXPORTED:
             yield "LIBRARY", f"LIBRARY {name} NOT EXPORTED, NAMED IN A SEARCH ORDER"
+        elif state == WITH_SYMBOL:
+            yield "LIBRARY", f"LIBRARY {name} WRITTEN WITH A SYMBOL, NAMED IN A JCLLIB ORDER"
         elif state == NOT_DECLARED:
             selected = jobs[name.removeprefix(CONCATENATION)]
             yield "LIBRARY", f"{name} NOT DECLARED IN THE MANIFEST, SELECTED BY {selected} JOBS"
@@ -734,12 +707,73 @@ def documents(all_entities: list[Entity], cover: Cover, *, budget: int = PART_BU
     return out
 
 
-def answer(listing: str, name: str, found: list[tuple[str, str, list[str]]], cover: Cover) -> list[str]:
+def query_name(text: str) -> str:
+    """The name a query asks for, cut by the rule the text index was cut by (cards.runs): one run,
+    without the parentheses of a list around it. Anything else is refused."""
+    found = runs(text)
+    if len(found) != 1 or not name_of(found[0]):
+        raise EstateError(NOT_ONE_NAME)
+    return name_of(found[0])
+
+
+# (run, library, member, place, numbers of the records or values of the place that hold the run)
+Seen = Sequence[tuple[str, str, str, str, frozenset[int]]]
+
+
+def _place_lines(places: dict[tuple[str, str, str], set[int]]) -> list[str]:
+    """One line per place, in the order given, at most PLACES_SHOWN of them."""
+    out = []
+    for library, member, place in list(places)[:PLACES_SHOWN]:
+        count = len(places[(library, member, place)])
+        if place == MEMBER_NAME:
+            out.append(f"{INDENT}{library}({member}) {place}")
+        elif library:
+            out.append(f"{INDENT}{library}({member}) {count} {place}")
+        else:
+            out.append(f"{INDENT}{count} {place}")
+    if len(places) > PLACES_SHOWN:
+        out.append(f"{INDENT}{len(places) - PLACES_SHOWN} MORE PLACES")
+    return out
+
+
+def occurrences(listing: str, name: str, seen: Seen, elsewhere: Iterable[str]) -> list[str]:
+    """What an answer says of a name no entry of the listing is filed under and that the text
+    index or another listing holds: the other listings, the places that hold it as a whole name,
+    and those that hold it inside longer names, with the longer names. `seen` holds every run that
+    contains the name, in place order."""
+    out = wrap(f"NO ENTRY OF THE {listing} LISTING IS FILED UNDER {name}.")
+    others = list(elsewhere)
+    if others:
+        out += wrap(f"OTHER LISTINGS WITH ENTRIES UNDER {name}: {', '.join(others)}")
+    whole: dict[tuple[str, str, str], set[int]] = {}
+    inside: dict[tuple[str, str, str], set[int]] = {}
+    longer: set[str] = set()
+    for run, library, member, place, numbers in seen:
+        named = name_of(run)
+        if named != name:
+            longer.add(named)
+        (whole if named == name else inside).setdefault((library, member, place), set()).update(numbers)
+    if whole:
+        out += [*wrap(f"{name} OCCURS AS A WHOLE NAME IN {len(whole)} PLACES:"), *_place_lines(whole)]
+    if inside:
+        names = sorted(longer)
+        shown = ", ".join(names[:LONGER_SHOWN]) + (f", {len(names) - LONGER_SHOWN} MORE" if len(names) > LONGER_SHOWN else "")
+        out += [*wrap(f"{name} OCCURS INSIDE {len(names)} LONGER NAMES ({shown}) IN {len(inside)} PLACES:"),
+                *_place_lines(inside)]
+    return out
+
+
+def answer(listing: str, name: str, found: list[tuple[str, str, list[str]]], cover: Cover, seen: Seen = (),
+           elsewhere: Iterable[str] = ()) -> list[str]:
     """The lines of a query answer: the same header lines as a listing part, then every entry;
-    `found` holds (entity, total line, entry lines) per matching entity."""
+    `found` holds (entity, total line, entry lines) per matching entity. With none, what the text
+    index and the other listings hold of the name, or, when they hold nothing, the one sentence of
+    an absence."""
     label = LISTINGS[listing]
     if not found:
-        return [*wrap(f"{label} {name}"), *cover.lines(), *cover.not_found()]
+        head = [*wrap(f"{label} {name}"), *cover.lines()]
+        others = list(elsewhere)
+        return [*head, *(occurrences(listing, name, seen, others) if seen or others else cover.not_found(name))]
     out: list[str] = []
     for entity, total, lines in found:
         if out:

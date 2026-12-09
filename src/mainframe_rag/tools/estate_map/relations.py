@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -25,6 +25,7 @@ from mainframe_rag.tools.estate_map.cards import (
     Operand,
     Statement,
     read_member,
+    runs,
     split_top,
     sublist,
     unquote,
@@ -67,27 +68,22 @@ DD_KINDS = {"SYSOUT": "sysout", "DDNAME": "ddname_ref", "PATH": "path", "SUBSYS"
 
 
 class Field(NamedTuple):
-    """A field of a statement that can hold a name, and how the snapshot reads it."""
+    """A field of a statement that holds a name, and how the walk over every statement reads it."""
 
     operation: str
     field: str  # the keyword as coded ("VOL=REF": the REF subparameter of VOL), "" for the first positional operand
     kind: str  # the kind of name it holds
-    how: str  # how it is read (see NAME_FIELDS); "" when it is not
+    how: str  # how it is read (see NAME_FIELDS)
 
 
 NAME_FIELD = "(NAME)"
 EXPRESSION = "(EXPRESSION)"
-SYMBOL_NAMES = "(SYMBOL NAMES)"
-EVERY_OPERAND = "*"
-# What the snapshot reads for names, and what it does not: the one table the walk over every
-# statement (name_coded) follows and the sentence of an empty answer is written from. How a
-# field is read: "value" the operand's value; "first" its first subparameter when that is not a
-# keyword; "ref" the REF subparameter; "each" every subparameter; "leading" the statement's first
-# operand only; "name" the name field; "in_stream_name" the name field in a jobs library;
-# "symbols" each symbol in it, as coded. "defines" and "references" are the symbol facts
-# (symbol_def, symbol_use) read with every statement. The fields read for no name are written
-# from memory of the JCL Reference, not checked against it: operands that can hold a data set,
-# program, member or symbol name that this slice does not read.
+# The fields the walk over every statement (name_coded) reads for names. How a field is read:
+# "value" the operand's value; "first" its first subparameter when that is not a keyword; "ref"
+# the REF subparameter; "each" every subparameter; "leading" the statement's first operand only;
+# "name" the name field; "in_stream_name" the name field in a jobs library; "symbols" each symbol
+# in it, as coded. A name no field of this table holds is still found by a query: the text index
+# (Snapshot.seen) holds every run of every record read.
 NAME_FIELDS: tuple[Field, ...] = (
     Field("DD", "DSN", "dataset", "value"),
     Field("DD", "DSNAME", "dataset", "value"),
@@ -104,40 +100,10 @@ NAME_FIELDS: tuple[Field, ...] = (
     Field("JOB", NAME_FIELD, "job", "name"),
     Field("PROC", NAME_FIELD, "proc", "in_stream_name"),
     Field("IF", EXPRESSION, "symbol", "symbols"),
-    Field("SET", SYMBOL_NAMES, "symbol", "defines"),
-    Field("PROC", SYMBOL_NAMES, "symbol", "defines"),
-    Field("EXEC", SYMBOL_NAMES, "symbol", "defines"),
-    Field(EVERY_OPERAND, EVERY_OPERAND, "symbol", "references"),
-    Field("DD", "LGSTREAM", "dataset", ""),
-    Field("DD", "PATH", "dataset", ""),
-    Field("DD", "SUBSYS", "dataset", ""),
-    Field("DD", "SYSOUT", "program", ""),
-    Field("DD", "FCB", "member", ""),
-    Field("DD", "UCS", "member", ""),
-    Field("DD", "CHARS", "member", ""),
-    Field("DD", "FLASH", "member", ""),
-    Field("DD", "MODIFY", "member", ""),
-    Field("DD", "SYMLIST", "symbol", ""),
-    Field("EXEC", "PARM", "dataset", ""),
-    Field("OUTPUT", "USERLIB", "dataset", ""),
-    Field("OUTPUT", "FORMDEF", "member", ""),
-    Field("OUTPUT", "PAGEDEF", "member", ""),
-    Field("OUTPUT", "COMSETUP", "member", ""),
-    Field("OUTPUT", "OVERLAYF", "member", ""),
-    Field("OUTPUT", "OVERLAYB", "member", ""),
-    Field("OUTPUT", "COLORMAP", "member", ""),
-    Field("OUTPUT", "FCB", "member", ""),
-    Field("OUTPUT", "UCS", "member", ""),
-    Field("OUTPUT", "CHARS", "member", ""),
-    Field("OUTPUT", "FLASH", "member", ""),
-    Field("OUTPUT", "MODIFY", "member", ""),
-    Field("OUTPUT", "WRITER", "program", ""),
-    Field("EXPORT", "SYMLIST", "symbol", ""),
 )
 # Operands that name a data set as a model or a reference: listed as coded, with no use and no
 # disposition. From memory, not checked against the JCL Reference.
 MODEL_OPERANDS = frozenset({"DCB", "LIKE", "VOL=REF", "VOLUME=REF", "SECMODEL"})
-_WALKED = ("value", "first", "ref", "each", "leading", "name", "in_stream_name", "symbols")
 
 # A name of more than eight characters after an ampersand is not a symbol.
 _SYMBOL_RE = re.compile(r"&&|&([A-Z0-9#@$]{1,8})(?![A-Z0-9#@$])(\.?)")
@@ -154,6 +120,11 @@ _TEMPORARY_RE = re.compile(r"&&[A-Z@#$][A-Z0-9@#$]{0,7}(?:\([A-Z@#$][A-Z0-9@#$]{
 _KEYWORD_PART_RE = re.compile(r"[A-Z0-9#@$]+=")
 _SELECTION_KEY_RE = re.compile(r"(?:JOBPARM PROCLIB|MAIN PROC)=[A-Z0-9@#$]{1,8}")
 MANIFEST_KEYS = ("libraries", "default_order", "system_symbols", "exec_keywords", "jes_proclib_selections")
+# Places of the text index beside the record classes of cards.RECORD_CLASSES.
+JOINED = "STATEMENTS READ OVER CONTINUATION RECORDS"
+MEMBER_NAME = "MEMBER NAME"
+MANIFEST_VALUES = "MANIFEST VALUES"
+RELATIONS_PLACE = "{kind} RELATIONS"
 
 Row = tuple[str | int, ...]
 
@@ -214,6 +185,22 @@ class Snapshot:
     lines: dict[tuple[str, str, int], str] = field(default_factory=dict)
     # (library, member) of every member read: libraries with role jobs or procs.
     members_read: set[tuple[str, str]] = field(default_factory=set)
+    # The text index: (run, library, member, place) -> the records (or values) of that place that
+    # hold the run, by number. Places: each record class of a member read, its joined statements
+    # and its name (library and member set), the manifest's values and each kind of relation
+    # (library and member empty).
+    seen: dict[tuple[str, str, str, str], set[int]] = field(default_factory=dict)
+    # The libraries JCLLIB ORDER entries name: as each job resolves an entry, or as coded where no
+    # symbol stands in it; and, as coded, each entry with a symbol not resolved where it stands.
+    orders: set[str] = field(default_factory=set)
+    symbol_orders: set[str] = field(default_factory=set)
+
+    def saw(self, texts: Iterable[str], library: str, member: str, place: str, number: int,
+            besides: frozenset[str] = frozenset()) -> None:
+        """Note that record (or value) `number` of this place holds each run of `texts`, except
+        the runs in `besides`."""
+        for run in {run for text in texts for run in runs(text)} - besides:
+            self.seen.setdefault((run, library, member, place), set()).add(number)
 
     def add(self, kind: str, row: Row, refs: tuple[Ref, ...]) -> None:
         self.rows.setdefault(kind, {}).setdefault(row, _unique(refs))
@@ -231,6 +218,11 @@ class Snapshot:
 
     def unresolved_rows(self) -> int:
         return sum(1 for rows in self.rows.values() for row in rows if is_unresolved(row))
+
+
+def row_order(row: Row) -> tuple[tuple[int, int, str], ...]:
+    """The order rows are stored and listed in: numbers before texts, item by item."""
+    return tuple((0, item, "") if isinstance(item, int) else (1, 0, item) for item in row)
 
 
 def is_unresolved(row: Row) -> bool:
@@ -555,8 +547,7 @@ _VISITS: dict[str, Callable[[_Walk, Statement, bool], Emitted]] = {
                     _visit_nothing),
 }
 _FIELDS_WALKED: dict[str, tuple[Field, ...]] = {
-    operation: tuple(f for f in NAME_FIELDS if f.operation == operation and f.how in _WALKED)
-    for operation in {f.operation for f in NAME_FIELDS if f.how in _WALKED}
+    operation: tuple(f for f in NAME_FIELDS if f.operation == operation) for operation in {f.operation for f in NAME_FIELDS}
 }
 
 
@@ -691,6 +682,8 @@ class Estate:
         self.keywords = EXEC_KEYWORDS | manifest.exec_keywords
         # (library, member, line) of every statement some job's expansion reached.
         self.reached: set[tuple[str, str, int]] = set()
+        # (library, member, line) of every JCLLIB statement a job's search order took.
+        self.jcllib_read: set[tuple[str, str, int]] = set()
 
     # ------------------------------------------------------------------ loading and facts
     def load(self) -> None:
@@ -717,6 +710,7 @@ class Estate:
                 records = read_records(entry, self.encoding)
                 parsed = read_member(records)
                 snap.members_read.add((name, member))
+                self.index_text(name, member, records, parsed)
                 self.members[(name, member)] = parsed
                 self.records[(name, member)] = records
                 snap.count("records", parsed.records)
@@ -725,6 +719,36 @@ class Estate:
                 for item in parsed.not_parsed:
                     snap.not_parsed.append((name, member, item.line, item.what))
                 self.facts(library, member, parsed)
+
+    def index_text(self, library: str, member: str, records: list[str], parsed: Member) -> None:
+        """Every run of every record of a member read, under the record's class; each run a
+        statement's continuation records hold only once joined; the member's name."""
+        snap = self.snapshot
+        for number, (record, place) in enumerate(zip(records, parsed.classes, strict=True), 1):
+            snap.saw((record,), library, member, place, number)
+        for numbers, joined in parsed.joined:
+            alone = frozenset(run for number in numbers for run in runs(records[number - 1]))
+            snap.saw((joined,), library, member, JOINED, numbers[0], alone)
+        snap.saw((member,), library, member, MEMBER_NAME, 1)
+
+    def index_values(self) -> None:
+        """Every value the manifest states, and every text value of every relation row (an
+        UNRESOLVED one as its reason and its value): the names the tool derives stand here."""
+        snap = self.snapshot
+        manifest = self.manifest
+        values = [text for _, lib in sorted(manifest.libraries.items())
+                  for text in (lib.name, lib.role, lib.exported, lib.folder)]
+        values += [*manifest.default_order, *sorted(manifest.system_symbols), *sorted(manifest.exec_keywords)]
+        values += [text for selection, order in sorted(manifest.jes_proclib_selections.items())
+                   for text in (selection, *order)]
+        for number, value in enumerate(values, 1):
+            snap.saw((value,), "", "", MANIFEST_VALUES, number)
+        for kind in sorted(snap.rows):
+            place = RELATIONS_PLACE.format(kind=kind.upper())
+            for number, row in enumerate(sorted(snap.rows[kind], key=row_order), 1):
+                texts = [item[len(UNRESOLVED) :].replace(":", " ", 1) if item.startswith(UNRESOLVED) else item
+                         for item in row if isinstance(item, str)]
+                snap.saw(texts, "", "", place, number)
 
     def symbols_in(self, operand: Operand) -> Iterator[tuple[str, int]]:
         """(symbol, offset) for each symbol reference the system would substitute in an operand."""
@@ -866,6 +890,11 @@ class Estate:
             for statement in parsed.every:
                 here = (lib, member, statement.line) in self.reached
                 reached = reached or here
+                if statement.op == "JCLLIB" and (lib, member, statement.line) not in self.jcllib_read:
+                    # No job substituted its symbols: each entry is named as coded.
+                    for operand in (o for o in statement.operands if o.key == "ORDER"):
+                        for part in (unquote(p) for p in sublist(operand.value)):
+                            (snap.symbol_orders if _LONE_AMPERSAND_RE.search(part) else snap.orders).add(part)
                 visit = _VISITS.get(statement.op)
                 if visit is None:
                     continue  # an unknown operation: listed as not parsed
@@ -899,6 +928,7 @@ class Estate:
                 job.order = list(job.base)
                 self.stream(job, statements[start:end], library, member, {}, _Call())
         self.not_expanded()
+        self.index_values()
         snap = self.snapshot
         snap.not_parsed.sort()
         for rows in snap.rows.values():
@@ -1108,12 +1138,15 @@ class Estate:
             if op == "PROC":
                 continue
             if op == "JCLLIB" and top:
+                self.jcllib_read.add((lib, mem, statement.line))
                 order: list[tuple[str, str]] = []
                 for operand in statement.operands:
                     if operand.key == "ORDER":
                         for part in sublist(operand.value):
                             value = self.substitute(unquote(part), env)
-                            order.append((unquote(part) if value.unresolved else value.text, "jcllib"))
+                            library = unquote(part) if value.unresolved else value.text
+                            (snap.symbol_orders if value.unresolved else snap.orders).add(library)
+                            order.append((library, "jcllib"))
                 job.order = order + job.base
             elif op == "SET":
                 before = dict(env)

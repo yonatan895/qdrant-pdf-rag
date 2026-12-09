@@ -32,6 +32,54 @@ _JOBPARM_PROCLIB_RE = re.compile(r"(?:^|,)((?:PROCLIB|P)=([^,]*))")
 _MAIN_PROC_RE = re.compile(r"(?:^|,)(PROC=([^,]*))")
 JES_SELECTION = "JESPROCLIB"
 
+# The class of each record of a member, as the reader takes it (Member.classes); the answer of a
+# query names a place by these words.
+STATEMENT = "STATEMENT RECORDS"  # a // record (not //*) read as JCL, continuations and null statements included
+COMMENT = "COMMENT AND JES3 RECORDS"  # a //* record outside data
+JES = "JES2 AND DELIMITER RECORDS"  # a /* record outside data, or a delimiter coded by DLM=
+DATA = "IN-STREAM DATA RECORDS"  # data after DD *, DD DATA, XMIT, //*DATASET, or with no DD before it
+CONTROL = "CNTL GROUP RECORDS"  # records between CNTL and ENDCNTL
+RECORD_CLASSES = (STATEMENT, COMMENT, JES, DATA, CONTROL)
+
+# A name-like run: what lies between separators, upper-cased. JCL ends an operand, a subparameter
+# or a quoted value at white space, a comma, an equals sign or an apostrophe, and no data set,
+# member, program or symbol name holds one; every other character stays in the run, so a
+# qualified name, a member or generation in parentheses, a path, a symbol (&NAME, &&TEMP), a
+# scheduler variable (%%NAME) and a name with special characters are each one run. The identifier
+# a JCL record starts with (//, //* or /*) is not part of the name after it: //STEP1 is STEP1.
+# Records, queries, manifest values and relation values are all cut by this one rule.
+_SEPARATORS_RE = re.compile(r"[\s,=']+")
+_IDENTIFIER_RE = re.compile(r"^(?://\*?|/\*)")
+
+
+def runs(text: str) -> list[str]:
+    """The name-like runs of a text, in order."""
+    cut = (_IDENTIFIER_RE.sub("", run) for run in _SEPARATORS_RE.split(text.upper()))
+    return [run for run in cut if run]
+
+
+def name_of(run: str) -> str:
+    """A run without the parentheses of a list around it: "(A", "A)" and "(A)" are A, while
+    "LIB(MEM)" and "GDG(+1)" keep theirs."""
+    while run.startswith("("):
+        close = _closing(run)
+        if 0 < close < len(run) - 1:
+            break  # "(A)B": the parenthesis closes inside the run
+        run = run[1:close] if close > 0 else run[1:]
+    while run.endswith(")") and run.count(")") > run.count("("):
+        run = run[:-1]
+    return run
+
+
+def _closing(run: str) -> int:
+    """The index of the parenthesis that closes the one the run starts with, or -1."""
+    depth = 0
+    for index, ch in enumerate(run):
+        depth += (ch == "(") - (ch == ")")
+        if depth == 0:
+            return index
+    return -1
+
 
 @dataclass(frozen=True, slots=True)
 class Operand:
@@ -68,6 +116,10 @@ class Member:
     in_stream_records: int  # data records skipped, with or without a DD statement before them
     # Statements after a null statement and before the next JOB statement: part of no job.
     after_end: tuple[Statement, ...] = ()
+    classes: tuple[str, ...] = ()  # the class of each record (RECORD_CLASSES)
+    # (record numbers, parameter field) of each statement whose parameter field the reader joins
+    # over more than one record, as the statement reads it.
+    joined: tuple[tuple[tuple[int, ...], str], ...] = ()
 
     @property
     def every(self) -> tuple[Statement, ...]:
@@ -158,6 +210,13 @@ class _Reader:
         self.not_parsed: list[NotParsed] = []
         self.in_stream_records = 0
         self.broken_at = 0
+        self.classes: list[str | None] = [None] * len(records)
+        self.joined: list[tuple[tuple[int, ...], str]] = []
+
+    def data(self, index: int) -> None:
+        """Count the record at `index` as in-stream data."""
+        self.in_stream_records += 1
+        self.classes[index] = DATA
 
     def emit(self, statement: Statement) -> None:
         if statement.op == "JOB" and statement.name:
@@ -276,6 +335,7 @@ class _Reader:
                 return
             if delimiter is not None:
                 if record.startswith(delimiter):
+                    self.classes[self.index] = JES
                     self.index += 1
                     return
                 if slashes_end and record.startswith("//") and not self.is_comment(self.index):
@@ -290,7 +350,7 @@ class _Reader:
                 return
             elif slashes_end and record.startswith("//"):
                 return
-            self.in_stream_records += 1
+            self.data(self.index)
             self.index += 1
         if delimiter is not None:
             self.not_parsed.append(NotParsed(first + 1, "delimiter missing"))
@@ -303,7 +363,7 @@ class _Reader:
             self.index += 1
             if record.startswith(prefix):
                 return
-            self.in_stream_records += 1
+            self.data(self.index - 1)
 
     def head(self, index: int) -> tuple[str, str, str]:
         """(name, operation, rest) of the JCL record at `index`."""
@@ -374,7 +434,7 @@ class _Reader:
                 self.index += 1
                 if record.strip() and not record.startswith(("//", "/*")):
                     # Data with no DD statement before it: the system generates //SYSIN DD *.
-                    self.in_stream_records += 1
+                    self.data(first)
                     word = record.split()[0][:LAST_PARAMETER_COLUMN]
                     self.emit(Statement(first + 1, "SYSIN", "DD", (Operand(None, "*", first + 1),),
                                         in_stream=True, generated=word))
@@ -391,6 +451,8 @@ class _Reader:
             if in_control_group and not self.starts_job(first):
                 # Records between CNTL and ENDCNTL are program control statements, not JCL.
                 in_control_group = op != "ENDCNTL"
+                if in_control_group:
+                    self.classes[first] = CONTROL
                 self.index += 1
                 continue
             if not op:
@@ -420,6 +482,9 @@ class _Reader:
                 self.index = self.broken_at + 1
                 continue
             field, lines, last = parameters
+            spanned = tuple(sorted(set(lines)))
+            if len(spanned) > 1:
+                self.joined.append((spanned, field))
             operands = self.operands(field, lines)
             self.index = last + 1
             in_stream = op == "DD" and bool(operands) and operands[0].key is None and operands[0].value in ("*", "DATA")
@@ -436,5 +501,15 @@ def read_member(records: list[str]) -> Member:
     """Statements of one member, in order, with what could not be read."""
     reader = _Reader(records)
     reader.run()
+    classes = tuple(given or _record_class(record) for given, record in zip(reader.classes, records, strict=True))
     return Member(tuple(reader.statements), tuple(reader.not_parsed), len(records), reader.in_stream_records,
-                  tuple(reader.after_end))
+                  tuple(reader.after_end), classes, tuple(reader.joined))
+
+
+def _record_class(record: str) -> str:
+    """The class of a record the reader did not take as data or a CNTL group record."""
+    if record.startswith("//*"):
+        return COMMENT
+    if record.startswith("//"):
+        return STATEMENT
+    return JES if record.startswith("/*") else DATA

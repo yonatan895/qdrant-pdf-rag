@@ -1192,17 +1192,27 @@ found, and the unresolved ones as `UNRESOLVED` with the reason, so its total
 counts both. Every header counts the members read, expanded and not
 expanded, and names the libraries not read: a procedure-library
 concatenation a job selects through JES (`/*JOBPARM PROCLIB=`, `//*MAIN
-PROC=`) that the manifest does not declare, a library of role `other`, and
-a library named in a search order and not exported. An empty answer reads
-`NOT FOUND IN THE SNAPSHOT OF <date>: NO STATEMENT OF THE <n> MEMBERS READ
-(...) OF <libraries read> NAMES IT IN A FIELD SEARCHED: <fields>. NOT
-SEARCHED EXCEPT FOR &NAME SYMBOL REFERENCES: <operands and statements>. NOT
-SEARCHED: <m> IN-STREAM RECORDS, <k> STATEMENTS NOT PARSED, ...; LIBRARIES
-NOT READ: <libraries>.` Its fields come from the table the reading itself
-follows (`NAME_FIELDS` in `src/mainframe_rag/tools/estate_map/relations.py`),
-which also lists the operands known to hold a name that are not read. No
-other text of the tool says NOT FOUND, and this one claims what was searched
-and nothing more.
+PROC=`) that the manifest does not declare, a library of role `other`, a
+library named in a search order and not exported, and a JCLLIB library
+written with a symbol the tool could not resolve, printed as coded and
+marked `WRITTEN WITH A SYMBOL`.
+
+A query names one name: a run of characters with no blank, comma, equals
+sign or apostrophe, compared in capitals, without parentheses of a list
+around it. The build also records, for every record of every member read
+(statements, comments, JES and delimiter records, in-stream data, CNTL
+groups), for the member names, the manifest's values and the values of every
+relation, which such runs occur and where. When no entry of the listing asked
+is filed under the name, the answer names the other listings that have one,
+and the places whose text holds the name, as a whole name or inside longer
+names (with those names), each with its member, its kind of record and a
+count. Only when no place holds the characters does the answer read
+`NOT FOUND IN THE SNAPSHOT OF <date>: NO RECORD OF ANY KIND OF THE <n>
+MEMBERS READ (<r> RECORDS) OF <libraries read>, NO MEMBER NAME, NO VALUE OF
+THE MANIFEST AND NO VALUE OF A RELATION HOLDS THE CHARACTERS <name>;
+LIBRARIES NOT READ: <libraries>.` No other text of the tool says NOT FOUND.
+A name split over a continuation is found where the statement's joined
+field holds it (`STATEMENTS READ OVER CONTINUATION RECORDS`).
 
 **Licensing:** the relations file and the listing hold names and lines of
 site library members, so the licensing rule above applies to them and to the
@@ -1269,7 +1279,15 @@ python3 -m mainframe_rag.tools.estate_map build \
 
 It prints one line of counts and writes into `--out`:
 
-- `relations.sqlite`: every relation with the member records that establish it;
+- `relations.sqlite`: every relation with the member records that establish it,
+  and the text index the query answers from: each run of characters of every
+  record read, the member, the kind of record and the record numbers. It holds
+  site names and words of comments and in-stream data, so treat it as the
+  member text itself: it stays in `--out`, with the same permissions and
+  disposal as the rest of the build, and no printed line, log or receipt
+  shows it. A relations file of an earlier layout is refused with
+  `not a relations file of this version; build the snapshot again with this
+  version (build --replace)`;
 - `listings/<doc id>/`: one folder per listing document, one 80-column text
   file per part;
 - `documents.json`: doc id, title, folder and part count of each listing document;

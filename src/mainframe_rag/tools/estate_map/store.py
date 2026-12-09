@@ -13,13 +13,27 @@ import hashlib
 import json
 import os
 import sqlite3
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
+from mainframe_rag.tools.estate_map import listing
+from mainframe_rag.tools.estate_map.cards import RECORD_CLASSES
 from mainframe_rag.tools.estate_map.listing import Cover, Entity, cover_of
-from mainframe_rag.tools.estate_map.relations import EstateError, Row, Snapshot, is_unresolved
+from mainframe_rag.tools.estate_map.relations import (
+    JOINED,
+    MANIFEST_VALUES,
+    MEMBER_NAME,
+    EstateError,
+    Row,
+    Snapshot,
+    is_unresolved,
+)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+# The order an answer names the places of the text index in: a member's record classes, its
+# joined statements and its name, by library and member; then the manifest; then the relations.
+_PLACE_ORDER = (*RECORD_CLASSES[:1], JOINED, *RECORD_CLASSES[1:], MEMBER_NAME, MANIFEST_VALUES)
 _SCHEMA = (
     "CREATE TABLE snapshot (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE relation (id INTEGER PRIMARY KEY, type TEXT NOT NULL, fields TEXT NOT NULL, resolved INTEGER NOT NULL)",
@@ -43,7 +57,35 @@ _SCHEMA = (
         " text TEXT NOT NULL, PRIMARY KEY (listing, name, n))"
     ),
     "CREATE INDEX relation_type ON relation (type)",
+    # The text index (relations.Snapshot.seen): each run once, each place once, and which records
+    # (or values) of a place hold a run, as their numbers joined by commas.
+    "CREATE TABLE name_run (id INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE)",
+    (
+        "CREATE TABLE name_place (id INTEGER PRIMARY KEY, library TEXT NOT NULL, member TEXT NOT NULL,"
+        " class TEXT NOT NULL)"
+    ),
+    (
+        "CREATE TABLE name_seen (run INTEGER NOT NULL, place INTEGER NOT NULL, at TEXT NOT NULL,"
+        " PRIMARY KEY (run, place)) WITHOUT ROWID"
+    ),
 )
+
+
+def _place_key(place: tuple[str, str, str]) -> tuple[bool, str, str, int, str]:
+    library, member, name = place
+    rank = _PLACE_ORDER.index(name) if name in _PLACE_ORDER else len(_PLACE_ORDER)
+    return not library, library, member, rank, name
+
+
+def _write_index(db: sqlite3.Connection, snapshot: Snapshot) -> None:
+    seen = snapshot.seen
+    run_ids = {run: n for n, run in enumerate(sorted({key[0] for key in seen}), 1)}
+    place_ids = {place: n for n, place in enumerate(sorted({key[1:] for key in seen}, key=_place_key), 1)}
+    db.executemany("INSERT INTO name_run VALUES (?, ?)", [(n, run) for run, n in run_ids.items()])
+    db.executemany("INSERT INTO name_place VALUES (?, ?, ?, ?)", [(n, *place) for place, n in place_ids.items()])
+    db.executemany("INSERT INTO name_seen VALUES (?, ?, ?)", sorted(
+        (run_ids[key[0]], place_ids[key[1:]], ",".join(str(n) for n in sorted(numbers)))
+        for key, numbers in seen.items()))
 
 
 def _sort_key(row: Row) -> tuple[tuple[int, int, str], ...]:
@@ -90,6 +132,7 @@ def write(snapshot: Snapshot, entities: list[Entity], path: Path) -> None:
                                [(number, n, *ref) for n, ref in enumerate(rows[row])])
         db.executemany("INSERT INTO line VALUES (?, ?, ?, ?)",
                        [(*key, text) for key, text in sorted(snapshot.lines.items())])
+        _write_index(db, snapshot)
         db.executemany("INSERT INTO not_parsed VALUES (?, ?, ?, ?)", snapshot.not_parsed)
         for entity in entities:
             db.execute("INSERT INTO entity VALUES (?, ?, ?)", (entity.listing, entity.name, "\n".join(entity.summary())))
@@ -113,7 +156,8 @@ def _open(path: Path) -> sqlite3.Connection:
         raise EstateError(f"{path.name}: not a relations file") from exc
     if version != SCHEMA_VERSION:
         db.close()
-        raise EstateError(f"{path.name}: not a relations file of this version")
+        raise EstateError(f"{path.name}: not a relations file of this version; build the snapshot again with this"
+                          " version (build --replace)")
     return db
 
 
@@ -124,26 +168,52 @@ def read_cover(db: sqlite3.Connection) -> Cover:
                  tuple(name for name, role, _ in libraries if role != "other"), int(facts["members"]),
                  int(facts["unresolved"]), int(facts["not_parsed"]), int(facts["not_expanded"]),
                  int(facts["in_stream_not_read"]), tuple((name, state) for name, state in json.loads(facts["not_read"])),
-                 int(facts["expanded"]), int(facts["without_statement"]))
+                 int(facts["expanded"]), int(facts["without_statement"]), int(json.loads(facts["counts"]).get("records", 0)))
 
 
-def lookup(path: Path, listing: str, name: str) -> tuple[Cover, list[tuple[str, str, list[str]]]]:
-    """(cover, [(entity, total line, entry lines)]) for the entities a name or alias matches."""
+def _entities(db: sqlite3.Connection, kind: str, name: str) -> list[tuple[str, str, list[str]]]:
+    """(entity, total line, entry lines) of each entity of a listing that a name or alias matches."""
+    found = []
+    names = [row[0] for row in db.execute(
+        "SELECT DISTINCT name FROM alias WHERE listing = ? AND alias = ? ORDER BY name", (kind, name))]
+    for entity in names:
+        total = db.execute("SELECT total FROM entity WHERE listing = ? AND name = ?", (kind, entity)).fetchone()[0]
+        lines: list[str] = []
+        for (text,) in db.execute("SELECT text FROM entry WHERE listing = ? AND name = ? ORDER BY n", (kind, entity)):
+            if lines:
+                lines.append("")
+            lines += text.split("\n")
+        found.append((entity, total, lines))
+    return found
+
+
+def _seen(db: sqlite3.Connection, name: str) -> listing.Seen:
+    """Every run of the text index that holds the name, with each place that holds it."""
+    return [(run, library, member, place, frozenset(int(n) for n in at.split(",")))
+            for run, library, member, place, at in db.execute(
+                "SELECT r.text, p.library, p.member, p.class, s.at FROM name_run r"
+                " JOIN name_seen s ON s.run = r.id JOIN name_place p ON p.id = s.place"
+                " WHERE instr(r.text, ?) > 0 ORDER BY p.id, r.text", (name,))]
+
+
+@contextmanager
+def reader(path: Path) -> Iterator[Callable[[str, str], list[str]]]:
+    """A query function over one relations file: (query kind, name as asked) -> answer lines."""
     with closing(_open(path)) as db:
         cover = read_cover(db)
-        found = []
-        names = [row[0] for row in db.execute(
-            "SELECT DISTINCT name FROM alias WHERE listing = ? AND alias = ? ORDER BY name", (listing, name))]
-        for entity in names:
-            total = db.execute("SELECT total FROM entity WHERE listing = ? AND name = ?", (listing, entity)).fetchone()[0]
-            lines: list[str] = []
-            for (text,) in db.execute("SELECT text FROM entry WHERE listing = ? AND name = ? ORDER BY n",
-                                      (listing, entity)):
-                if lines:
-                    lines.append("")
-                lines += text.split("\n")
-            found.append((entity, total, lines))
-        return cover, found
+
+        def answer(kind: str, asked: str) -> list[str]:
+            chosen = listing.QUERY_KINDS[kind]
+            name = listing.query_name(asked)
+            keys = {key: listing.base_name(name) if key == "DATASETS" else name for key in listing.LISTINGS}
+            found = _entities(db, chosen, keys[chosen])
+            if found:
+                return listing.answer(chosen, keys[chosen], found, cover)
+            elsewhere = [key for key in listing.LISTINGS if key != chosen and db.execute(
+                "SELECT 1 FROM alias WHERE listing = ? AND alias = ? LIMIT 1", (key, keys[key])).fetchone()]
+            return listing.answer(chosen, name, [], cover, _seen(db, name), elsewhere)
+
+        yield answer
 
 
 def sample(path: Path, count: int, seed: int) -> list[str]:

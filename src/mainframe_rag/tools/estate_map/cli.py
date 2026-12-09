@@ -81,12 +81,8 @@ def build(args: argparse.Namespace) -> int:
 
 
 def query(args: argparse.Namespace) -> int:
-    kind = listing.QUERY_KINDS[args.kind]
-    name = args.name.upper()
-    if kind == "DATASETS":
-        name = listing.base_name(name)
-    cover, found = store.lookup(args.relations, kind, name)
-    print("\n".join(listing.answer(kind, name, found, cover)))
+    with store.reader(args.relations) as answer:
+        print("\n".join(answer(args.kind, args.name)))
     return 0
 
 
