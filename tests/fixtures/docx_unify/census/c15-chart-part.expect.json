@@ -1,0 +1,31 @@
+{
+ "case": "c15-chart-part",
+ "construct": "Inline chart (graphicData uri .../chart, c:chart r:id) whose chart part has a title (a:t), one category (c:v) and one value (c:v), plus c:f and c:formatCode carriers.",
+ "spec": [
+  "ECMA-376-1:2016 14.2.1 Chart Part: \"An instance of this part type describes a chart.\"",
+  "ECMA-376-1:2016 21.2.2.29 chartSpace: \"This element specifies overall settings for a single chart, and is the root node for the chart part.\"",
+  "ECMA-376-1:2016 21.2.2.223 v (Text Value): \"This element specifies a text value for a category axis label or a series name.\"",
+  "ECMA-376-1:2016 21.2.2.210 title (Title): \"This element specifies a title.\"",
+  "ECMA-376-4:2016 12.2.1 Chart Part (Transitional): source relationship \"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart\""
+ ],
+ "carried_in_order": [
+  "Chart census opens before the inlet chart.",
+  "The inlet chart sits below.",
+  "Chart census closes after the inlet chart."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Inlet temperature by aisle",
+  "Cold aisle seven"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "chart_text"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 3,
+  "word/charts/chart1.xml": 3
+ }
+}

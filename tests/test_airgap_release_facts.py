@@ -34,17 +34,19 @@ MEMBERS = (
     "bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", "task_linux_amd64.tar.gz", "task-pin.txt",
     "task-LICENSE", "qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar",
     "app-ingest-{sha}.tar", "app-agent-{sha}.tar",
-    "oauth-proxy-image.tar", "openwebui-image.tar", "openwebui-proxy-image.tar",
+    "openwebui-image.tar", "openwebui-proxy-image.tar",
     "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "THIRD-PARTY-NOTICES.txt", "sneakernet-signing.pub",
 )
-OPTIONAL = ("oauth-proxy-image.tar", "openwebui-image.tar", "openwebui-proxy-image.tar")
+OPTIONAL = ("openwebui-image.tar", "openwebui-proxy-image.tar")
+# Packed before ADR-0018 retired the console sidecar; no reader accepts it in a member list now.
+RETIRED = "oauth-proxy-image.tar"
 
 
 def _sums(names):
     return "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in names)
 
 
-# The fixture bundle's shape: every required member and the OAuth proxy image.
+# The fixture bundle's shape: every required member and the Open WebUI image.
 LISTED = [name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL[1:]]
 VALID_SUMS = _sums(LISTED)
 
@@ -349,14 +351,14 @@ def test_the_member_list_exists_once_and_matches_what_pack_and_bootstrap_name():
     assert release_facts.member_names(SHA) == required
     assert release_facts.member_names(SHA, OPTIONAL) == [name.format(sha=SHA) for name in MEMBERS]
     assert release_facts.member_names(SHA, ("openwebui-image.tar",)) == [
-        name.format(sha=SHA) for name in MEMBERS if name not in ("oauth-proxy-image.tar", "openwebui-proxy-image.tar")]
+        name.format(sha=SHA) for name in MEMBERS if name != "openwebui-proxy-image.tar"]
     assert release_facts.OPTIONAL_IMAGE_MEMBERS == release.OPTIONAL_IMAGE_MEMBERS == OPTIONAL
     assert release._expected_members(SHA, OPTIONAL) == [name.format(sha=SHA) for name in MEMBERS]
     # pack.sh signs this list, in this order; bootstrap.sh requires the same names.
     pack = (REPO / "scripts" / "airgap" / "pack.sh").read_text()
     signed = re.search(r"\n    sha256sum (bootstrap\.sh [^>]*)> SHA256SUMS\n", pack)[1].replace("\\\n", " ").split()
     in_pack = {'"$TASK_ASSET"': "task_linux_amd64.tar.gz", 'app-ingest-"$IMAGE_SHA".tar': "app-ingest-{sha}.tar",
-               'app-agent-"$IMAGE_SHA".tar': "app-agent-{sha}.tar", "$OAUTH_TAR": "oauth-proxy-image.tar",
+               'app-agent-"$IMAGE_SHA".tar': "app-agent-{sha}.tar",
                "$OPENWEBUI_TAR": "openwebui-image.tar", "$OPENWEBUI_PROXY_TAR": "openwebui-proxy-image.tar"}
     assert tuple(in_pack.get(word, word) for word in signed) == MEMBERS
     bootstrap = (REPO / "scripts" / "airgap" / "bootstrap.sh").read_text()
@@ -369,12 +371,14 @@ def test_the_optional_images_a_list_names():
     sums = release_facts.parse_sums(VALID_SUMS)
     assert list(sums) == LISTED
     assert sums["repo.bundle"] == hashlib.sha256(b"repo.bundle").hexdigest()
-    assert release_facts.optional_members(sums, SHA) == ("oauth-proxy-image.tar",)
+    assert release_facts.optional_members(sums, SHA) == ("openwebui-image.tar",)
     assert release_facts.members("sha: " + SHA + "\n", VALID_SUMS) == sums
     for optional in ((), OPTIONAL, ("openwebui-image.tar", "openwebui-proxy-image.tar")):
         names = [name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL or name in optional]
         assert release_facts.optional_members(release_facts.parse_sums(_sums(names)), SHA) == optional
     assert _refusal(release_facts.members, "sha: " + "f" * 40 + "\n", VALID_SUMS) == ("members", "")
+    # A list packed before the console sidecar was retired names a member no release has now.
+    assert _refusal(release_facts.members, "sha: " + SHA + "\n", _sums([*LISTED, RETIRED])) == ("members", "")
 
 
 # --- no character at which another reader ends a line or a field ---------------------------------

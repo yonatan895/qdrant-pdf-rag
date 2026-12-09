@@ -60,6 +60,8 @@ CHART_SUBTREE_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/charts/mainframe-rag/charts", "nested or vendored subchart enters the deployed chart without licence or provenance record"),
     ("/charts/mainframe-rag/Chart.lock", "pins vendored chart dependencies"),
     ("/charts/mainframe-rag/*/Chart.lock", "pins vendored chart dependencies"),
+    ("/charts/mainframe-rag/files/openwebui/docs_pipe.py", "Open WebUI integration inputs not shown safe for gap releases"),
+    ("/charts/mainframe-rag/files/openwebui/rating_action.py", "Open WebUI integration inputs not shown safe for gap releases"),
 )
 
 # .agents/ is allowed except what feeds a member copied from the base (the
@@ -79,9 +81,8 @@ LAYER_DIRS: frozenset[str] = frozenset({"/src", "/scripts"})
 
 # Refused inside /src/**: vendored assets are licence-tracked (licenses/inventory.json) and their
 # licence records are copied from the base, so a changed asset would ship without its licence check.
-SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
-    ("/src/mainframe_rag/webui/static/vendor/*", "vendored third-party asset: its licence record and notices are copied from the base"),
-)
+# No vendored asset ships under /src today.
+SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = ()
 
 # Explicit exclusions inside /scripts/** that MUST be refused:
 # each feeds an earlier Containerfile step or a copied bundle member.
@@ -120,7 +121,6 @@ REFUSED_TOP_LEVEL: dict[str, str] = {
     "/charts": "vendored charts outside charts/mainframe-rag/ (e.g. charts/qdrant-*.tgz) are bound in MANIFEST and SBOM",
     "/images": "Containerfiles and derived image build inputs",
     "/images.txt": "pins base, third-party and derived images copied from the base bundle",
-    "/integrations": "Open WebUI integration inputs not shown safe for gap releases",
     "/licenses": "feeds copied THIRD-PARTY-NOTICES.txt and license inventory",
     "/locks": "input of the image wheelhouse install step",
     "/observability": "not shown safe for gap releases; no gap use known",

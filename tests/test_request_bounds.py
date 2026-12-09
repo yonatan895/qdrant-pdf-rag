@@ -11,7 +11,6 @@ import contextlib
 import itertools
 import json
 import re
-import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -47,7 +46,6 @@ class _Call:
         body: dict,
         query: str = "",
         method: str = "POST",
-        form: bool = False,
         framing: str | None = None,
         chunks: list[bytes | None] | None = None,
         declared: int | None = None,
@@ -63,10 +61,8 @@ class _Call:
         self.method = method
         self.path = path
         self.query = query.encode()
-        self.content_type = b"application/x-www-form-urlencoded" if form else b"application/json"
-        self.payload = (
-            urllib.parse.urlencode(body).encode() if form else json.dumps(body).encode()
-        )
+        self.content_type = b"application/json"
+        self.payload = json.dumps(body).encode()
         self._chunks: list[bytes | None] = list(chunks) if chunks is not None else [self.payload]
         self.status: int | None = None
         self.headers: dict[str, str] = {}
@@ -205,8 +201,6 @@ SEARCH = ("/v1/search", {"query": "IEA500I"})
 
 def _stream_call(endpoint):
     """(path, JSON body) of one endpoint's streaming surface."""
-    if endpoint == "console":
-        return "/ui/chat/stream", {"messages": [{"role": "user", "content": "IEA500I"}]}
     if endpoint == "answer":
         return "/v1/answer", {"query": "IEA500I", "stream": True}
     return "/v1/chat", {
@@ -594,74 +588,6 @@ def test_default_embed_bound_is_off_and_long_queries_pass_unchanged(env):
     _run(main)
 
 
-# -------------------------------------------------------------------- console
-
-
-def test_console_shares_the_admission_slot_and_deadline(env):
-    env.setenv("UI_ENABLED", "true")
-    env.setenv("REQUEST_MAX_CONCURRENT", "1")
-
-    async def main():
-        search = BlockingSearch()
-        async with _serving(env, search):
-            holder = _Call(*SEARCH).start()
-            await _until(lambda: search.calls == 1, "API request holds the slot")
-
-            stream = await _Call(
-                "/ui/chat/stream", {"messages": [{"role": "user", "content": "IEA500I"}]}
-            ).start().done()
-            assert (stream.status, stream.json()) == (503, OVERLOADED)
-
-            form = await _Call(
-                "/ui/chat", {"message": "IEA500I", "messages": ""}, form=True
-            ).start().done()
-            assert form.status == 502  # fixed console banner, not a stack or upstream text
-            assert b"overloaded" not in form.body and b"capacity" not in form.body
-            assert search.calls == 1, "console refusals start no work either"
-            search.gate.set()
-            await holder.done()
-            assert app_mod.admission.active == 0
-
-    _run(main)
-
-
-def test_console_stream_deadline_is_a_terminal_error_frame(env):
-    env.setenv("UI_ENABLED", "true")
-    env.setenv("REQUEST_MAX_CONCURRENT", "1")
-    env.setenv("REQUEST_DEADLINE_S", "0.3")
-
-    async def main():
-        llm = ParkedStreamLLM()
-        async with _serving(env, InstantSearch(), llm):
-            call = await _Call(
-                "/ui/chat/stream", {"messages": [{"role": "user", "content": "IEA500I"}]}
-            ).start().done()
-            text = call.body.decode()
-            assert call.status == 200
-            assert "event: error" in text and "event: final" not in text
-            await asyncio.wait_for(llm.closed.wait(), 5)
-            assert app_mod.admission.active == 0
-
-    _run(main)
-
-
-def test_console_non_stream_deadline_renders_the_fixed_banner_and_frees_the_slot(env):
-    env.setenv("UI_ENABLED", "true")
-    env.setenv("REQUEST_MAX_CONCURRENT", "1")
-    env.setenv("REQUEST_DEADLINE_S", "0.2")
-
-    async def main():
-        search = BlockingSearch()
-        async with _serving(env, search):
-            form = await _Call(
-                "/ui/chat", {"message": "IEA500I", "messages": ""}, form=True
-            ).start().done()
-            assert form.status == 502 and b"could not complete" in form.body
-            assert search.cancelled == 1 and app_mod.admission.active == 0
-
-    _run(main)
-
-
 # -------------------------------------------------------------------- metrics
 
 
@@ -763,12 +689,11 @@ def test_exact_storage_read_shares_admission_and_releases_for_next_request(env, 
     _run(main)
 
 
-@pytest.mark.parametrize("endpoint", ["answer", "chat", "console"])
+@pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_stream_deadline_closes_stalled_asgi_send_and_admits_next_queued_request(env, endpoint):
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_QUEUE_MAX", "1")
     env.setenv("REQUEST_DEADLINE_S", "0.4")
-    env.setenv("UI_ENABLED", "true")
 
     async def main():
         llm = ParkedStreamLLM()
@@ -814,11 +739,10 @@ def test_stream_deadline_closes_stalled_asgi_send_and_admits_next_queued_request
     _run(main)
 
 
-@pytest.mark.parametrize("endpoint", ["answer", "console"])
+@pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_producer_deadline_terminal_frames_share_one_absolute_delivery_grace(env, endpoint):
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_DEADLINE_S", "0.2")
-    env.setenv("UI_ENABLED", "true")
 
     async def main():
         llm = ParkedStreamLLM()
@@ -852,12 +776,11 @@ def test_producer_deadline_terminal_frames_share_one_absolute_delivery_grace(env
     _run(main)
 
 
-@pytest.mark.parametrize("endpoint", ["chat", "console"])
+@pytest.mark.parametrize("endpoint", ["chat"])
 def test_deadline_and_admission_include_the_closing_asgi_body_send(env, endpoint):
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_QUEUE_MAX", "1")
     env.setenv("REQUEST_DEADLINE_S", "0.4")
-    env.setenv("UI_ENABLED", "true")
 
     async def main():
         async with _serving(env, InstantSearch()):
@@ -963,7 +886,7 @@ def _body_env(env, *, budget=MIB, wait="0.2"):
     env.setenv("REQUEST_QUEUE_WAIT_S", wait)
 
 
-@pytest.mark.parametrize("path", ["/v1/search", "/v1/answer", "/v1/chat", "/ui/chat"])
+@pytest.mark.parametrize("path", ["/v1/search", "/v1/answer", "/v1/chat"])
 def test_declared_over_cap_body_is_refused_before_anything_reads_it(env, path):
     _body_env(env)
 
@@ -1584,14 +1507,13 @@ def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_
 
 
 @pytest.mark.parametrize("surface, enabled", [
-    ("answer", "true"), ("console", "true"),
+    ("answer", "true"),
 ])
 def test_streams_outside_the_opted_in_operation_get_no_new_frames(research_env, surface, enabled):
-    """Pin: through the same 10-minute silence, the streams that are not chat turns (/v1/answer
-    and the console), with the switch on, carry no comment and no progress frame."""
+    """Pin: through the same 10-minute silence, the stream that is not a chat turn (/v1/answer),
+    with the switch on, carries no comment and no progress frame."""
     env = research_env
     env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
-    env.setenv("UI_ENABLED", "true")
 
     async def main():
         async with _serving(env, InstantSearch(), ThinkingStreamLLM(THINK_S)):
@@ -1722,7 +1644,7 @@ def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_complet
 def test_keepalive_interval_is_below_every_hop_idle_limit():
     """The comment must reach each hop before its idle limit: the smallest default a hop falls
     back to is the OpenShift router's 30 s (scripts/openwebui/checks.py)."""
-    from integrations.openwebui import docs_pipe
+    from tests.helpers_openwebui import docs_pipe
 
     hop_limits = [30.0, docs_pipe.Pipe.Valves().TIMEOUT_S, 300.0, 600.0]
     assert sse_mod.KEEPALIVE_INTERVAL_S == KEEPALIVE_INTERVAL_S < min(hop_limits)

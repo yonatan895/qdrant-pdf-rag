@@ -1,0 +1,164 @@
+{
+ "doc": "doc06",
+ "language": "en",
+ "title": "Clearing the Transaction Log Archive",
+ "title_source": "core_property",
+ "pending_tracked_changes": true,
+ "has_comments": true,
+ "procedures": [
+  {
+   "name": "Clear the archive area",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "you need the DBA-OPER role and an open change record"
+   ],
+   "warnings": [
+    {
+     "text": "released to the scratch pool cannot be recalled",
+     "scope": "step",
+     "step_index": 4
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Confirm that the nightly copy job LOGCOPY7 has ended",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Compress the archive members older than fourteen days",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Record the free space figure in the shift log",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "If the free space is still below 20 percent, go",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "Release the archive members of retention class B",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "6",
+     "text": "Wait for message ARC204 on the console",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "7",
+     "text": "Open a capacity ticket for the storage team",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "8",
+     "text": "Close the change record",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Check the result",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Display the archive area usage",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2",
+     "text": "newest archive member with the copy catalogue",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "3",
+     "text": "File the usage figure in the capacity sheet",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "steps",
+   "rows": 4,
+   "cols": 3,
+   "header": [
+    "Step",
+    "Check",
+    "Expected"
+   ],
+   "row_samples": [
+    [
+     "1",
+     "Display the archive area usage",
+     "Usage is below 60 percent"
+    ],
+    [
+     "2",
+     "newest archive member with the copy catalogue",
+     "Both show the same sequence number"
+    ],
+    [
+     "3",
+     "File the usage figure in the capacity sheet",
+     "Sheet shows the date of the run"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "nightly copy job LOGCOPY7 has ended",
+  "Compress the archive members",
+  "older than fourteen days",
+  "Wait for message ARC204 on the console",
+  "Sheet shows the date of the run",
+  "archive area of database OPSDB passes 80 percent",
+  "Record the free space figure in the shift log"
+ ],
+ "must_not_appear": [
+  "older than thirty days",
+  "Notify the tape librarian by telephone",
+  "Is fourteen days agreed with audit",
+  "The ticket form changed in January",
+  "Print the usage report",
+  "Report is on printer P4"
+ ],
+ "decoys_not_headings": [],
+ "notes": "Expectations describe the document after accepting every pending change (the schema asks for final text). Pending changes: inserted runs (LOGCOPY7, \"and an open change record\"), replaced words (Delete -> Compress, \"older than thirty days\" -> \"older than fourteen days\"), one step moved up (w:moveFrom/w:moveTo with range markers, \"Record the free space figure in the shift log\" must come out exactly once, at position 3, not also after step 5; the moved-from copy is stored in w:t, not w:delText), one whole step deleted (deleted runs plus a deleted paragraph mark), one whole step inserted (ARC204), an inserted unnumbered Warning paragraph that follows step 5, a tracked formatting change (italic \"still\", w:rPrChange) that splits step 4 into three runs, and in the table one deleted row (w:trPr/w:del), one inserted row (w:trPr/w:ins) and a typed step number changed from 3 to 2. Step labels of the first procedure come from automatic numbering computed over the accepted paragraphs (1-8); a reader that still counts the deleted and moved-from paragraphs gets 1-10, which is what Word shows in All Markup view, and the cross reference \"go to step 7\" is only right in the accepted numbering. Table rows are counted after accepting (header + 3). Two comments exist in comments.xml (their text must not leak into the body); the comment authors are role names, not people. Step 5 carries a footnote reference in the middle of the sentence (\"retention class B\" + reference + \" to the scratch pool\"); the footnote text \"Retention classes are listed in the storage standards register.\" may be emitted as a footnote or omitted, either is acceptable, but it is not a step. The Title-style paragraph repeats the correct docProps title. \"Purpose\" is a Heading 1 section, not a procedure."
+}

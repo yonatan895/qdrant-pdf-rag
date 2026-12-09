@@ -71,10 +71,13 @@ MAXIMAL_INPUT = {
     "INTERNAL_REGISTRY": "registry.example.invalid", "NAMESPACE": "surface", "QDRANT_RELEASE": "qdrant",
     "IMAGE_SHA": "0" * 40, "EMBED_BASE_URL": "http://embed.example.invalid/v1", "EMBED_MODEL": "embed",
     "EMBED_MODEL_REVISION": "rev", "DENSE_DIM": "8", "STORAGE_CLASS": "block", "PULL_SECRET": "pull",
-    "AGENT_ROUTE": "true", "UI_ENABLED": "true", "METRICS_ENABLED": "true", "SERVICEMONITOR_ENABLED": "true",
+    "METRICS_ENABLED": "true", "SERVICEMONITOR_ENABLED": "true",
     "OTEL_DEPLOYMENT_ENVIRONMENT": "env", "OTEL_SERVICE_NAME": "svc", "OPENOBSERVE_RUN_AS_ID": "1000",
     "AGENT_NETWORK_POLICY": "true", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "monitoring",
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback",
+    "SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "01:30", "SITE_EVAL_WINDOW_MINUTES": "240",
+    "SITE_EVAL_MAX_CALLS": "600", "SITE_EVAL_PAUSE_S": "2", "SITE_EVAL_ROWS": "200",
+    "SITE_EVAL_CONCURRENCY": "1", "SITE_EVAL_STOP_AFTER_FAILURES": "3",
     "OPENWEBUI_ENABLED": "true", "OPENWEBUI_SECRET": "owui", "OPENWEBUI_HOST": "docs.example.invalid",
     "OPENWEBUI_OIDC_PROVIDER_URL": "https://idp.example.invalid/.well-known/openid-configuration",
     "OPENWEBUI_OIDC_CLIENT_ID": "client", "OPENWEBUI_OIDC_ALLOWED_ROLES": "users",
@@ -115,14 +118,14 @@ MAXIMAL_INPUT = {
     **{f"{prefix}_{res}_{kind}": ("1" if res == "CPU" else "1Gi")
        for prefix in ("QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
     **{f"IMAGE_DIGEST_{role}": _DIGEST
-       for role in ("AGENT", "INGEST", "OAUTH_PROXY", "OPENWEBUI", "OPENWEBUI_PROXY")},
+       for role in ("AGENT", "INGEST", "OPENWEBUI", "OPENWEBUI_PROXY")},
 }
 
 
-# z/OS reads (ADR-0012) refuse AGENT_ROUTE=true and extra agent namespaces, so a second
-# input turns those off and selects every z/OS block.
+# z/OS reads (ADR-0012) refuse extra agent namespaces, so a second input turns them off
+# and selects every z/OS block.
 ZOS_INPUT = {
-    "AGENT_ROUTE": "false", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "",
+    "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "",
     "ZOS_READ_ENABLED": "true", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos",
     "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_PIPE_SECRET": "zos-pipe",
     "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_AUDIT_SECRET_KEY": "audit-key",

@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Shared answer pipeline for single-turn answer, OpenAI-compatible chat and
-the operator console (/ui): one budget, prompt, retrieval and inference logic.
+"""Shared answer pipeline for single-turn answer and OpenAI-compatible chat:
+one budget, prompt, retrieval and inference logic.
 """
 
 from __future__ import annotations

@@ -480,3 +480,81 @@ key. The ordinary Docs read is unchanged and still needs
 turn reads no dataset, also with z/OS reads on. This rule is the build's, pending the maintainer's approval (ADR-0017 D4).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-09 The docs Pipe and the rating Action have one copy, in the chart
+
+`integrations/openwebui/docs_pipe.py` and `integrations/openwebui/rating_action.py`
+are gone; `integrations/` no longer exists. Their byte-identical copies
+`charts/mainframe-rag/files/openwebui/docs_pipe.py` and `rating_action.py` are
+now the only ones, and every reader uses them: the chart, the Open WebUI dev and
+acceptance lanes, the two-turn evaluator (it refuses with
+`FAIL: Open WebUI Pipe not loadable (charts/mainframe-rag/files/openwebui/docs_pipe.py in the evaluator checkout)`
+when the file is missing) and the tests. No byte of either file and no rendered
+object changes; the deployed Function and its sha256 are the same.
+
+**Gap maintainer.** A gap patch or merge request that edits
+`integrations/openwebui/` must move its edit to the chart path. The release
+allow-list now refuses the two chart files by name, with the reason the
+`integrations/` directory had, so a gap release still cannot change the Pipe
+or the Action ([gap release runbook](runbooks/gap-release.md)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-09 ADR-0018 Agent Route and OAuth sidecar retired
+
+No Route reaches the agent any more (ADR-0018).
+The chart no longer renders the `rag-agent` Route, its ServiceAccount, the
+oauth-proxy sidecar, Service port 8443 or the router's NetworkPolicy rule, and
+the bundle no longer carries the sidecar image. Open WebUI and `/ui` inside
+the cluster are unchanged. Before upgrading:
+
+1. Check for an agent Route: `oc -n <namespace> get route rag-agent`. If it
+   exists, deploy deletes the chart-owned Route before the release; a Route of
+   that name the release does not own is refused.
+2. Remove `AGENT_ROUTE` from `airgap.env`. Any value, `false` included,
+   now stops validate and deploy before any cluster call.
+3. Run `airgap:deploy`. After the rollout it deletes the service-CA Secret
+   `rag-agent-tls`. If the old release mounted `rag-agent-oauth-cookie`,
+   deploy keeps it, because a rollback to the previous bundle needs it, and
+   prints its delete command.
+4. Once this release is accepted, delete the cookie Secret
+   (`oc -n <namespace> delete secret rag-agent-oauth-cookie`). The next
+   validate or deploy refuses while it exists and no release mounts it. The
+   registry copy of `openshift4/ose-oauth-proxy` is yours to prune.
+
+- removed `airgap_env_keys:AGENT_ROUTE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:route.enabled`; retired by ADR-0018
+- removed `chart_values:mainframe-rag:images.oauthProxy.digest`; retired by ADR-0018
+- removed `chart_values:mainframe-rag:images.oauthProxy.pullPolicy`; retired by ADR-0018
+- removed `chart_values:mainframe-rag:images.oauthProxy.repository`; retired by ADR-0018
+- removed `chart_values:mainframe-rag:images.oauthProxy.tag`; retired by ADR-0018
+- removed `bundle_layout:member oauth-proxy-image.tar`; retired by ADR-0018
+- removed `bundle_layout:manifest oauth_proxy`; retired by ADR-0018
+- removed `bundle_layout:manifest oauth_proxy_digest`; retired by ADR-0018
+- removed `bundle_layout:manifest oauth_proxy_config_digest`; retired by ADR-0018
+
+## 2026-12-09 ADR-0018 The operator console is removed
+
+The agent no longer serves the operator console: `/ui` and every path under
+it answer the standard 404 envelope, and the chart value `ui.enabled` and the
+agent's `UI_ENABLED` setting are gone. Open WebUI is the only front end;
+`/v1/answer`, `/v1/chat`, `/v1/chat/completions`, `/v1/search` and
+`/v1/feedback` are unchanged. Feedback records the console wrote stay
+readable, reportable and exportable until retention drops them. The RED
+metrics no longer carry `endpoint="console"`; a dashboard that filters on it
+shows an empty series.
+
+The operator's one edit: remove `UI_ENABLED` from `airgap.env`. Any
+non-empty value, `false` included, now stops validate, deploy and prove
+before any cluster call with the retired-key message:
+
+```text
+retired airgap.env keys are set and no longer read; apply the migration or empty/remove each key before any cluster change:
+  UI_ENABLED (retired in 8a5e606): remove it; the operator console was removed and Open WebUI is the only front end
+```
+
+Release values that still set `ui.enabled` are refused by the values mapper
+and by the chart schema.
+
+- removed `airgap_env_keys:UI_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:ui.enabled`; retired by ADR-0018

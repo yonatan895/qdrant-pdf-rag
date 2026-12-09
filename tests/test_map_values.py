@@ -48,11 +48,14 @@ ZOS_KEYS = (
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY")
+SITE_EVAL_KEYS = ("SITE_EVAL_ENABLED", "SITE_EVAL_START", "SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS",
+                  "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS")
 MAPPER_KEYS = [
     *OPENWEBUI_KEYS,
     *TEAM_TOOLS_KEYS,
     *ZOS_KEYS,
     *TOOL_RESEARCH_KEYS,
+    *SITE_EVAL_KEYS,
     "INTERNAL_REGISTRY", "REGISTRY_INTERNAL", "NAMESPACE", "OPENSHIFT_NAMESPACE",
     "QDRANT_RELEASE", "IMAGE_SHA", "EMBED_BASE_URL", "VLLM_BASE_URL",
     "EMBED_MODEL", "DENSE_DIM", "EMBED_MODEL_REVISION",
@@ -73,7 +76,7 @@ MAPPER_KEYS = [
     "METRICS_ENABLED", "SERVICEMONITOR_ENABLED", "AGENT_ROUTE", "ROUTE_DESTINATION_CA_FILE",
     "UI_ENABLED", "AGENT_NETWORK_POLICY", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES",
     "FEEDBACK_ENABLED", "FEEDBACK_SECRET", "FEEDBACK_STORAGE_SIZE", "FEEDBACK_RETENTION_DAYS",
-    "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
+    "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
     "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS", "EMBED_MAX_INPUT_CHARS",
     "EMBED_TIMEOUT_S", "QDRANT_INGEST_TIMEOUT_S",
@@ -144,7 +147,7 @@ def test_full_mapping_table(mapper_env):
     }
     assert v["images"]["ingest"]["tag"] == IMAGE_SHA
     assert "jaeger" not in v["images"]
-    assert v["images"]["oauthProxy"]["tag"] == "v4.14"
+    assert "oauthProxy" not in v["images"]  # the retired console sidecar (ADR-0018)
     assert v["qdrantRelease"] == "qdrant"
     assert v["models"]["embedding"] == {
         "baseUrl": "http://vllm:8000/v1", "model": "embed-model",
@@ -155,7 +158,7 @@ def test_full_mapping_table(mapper_env):
     assert v["models"]["rerank"]["endpointOrder"] == "score_first"
     assert v['tracing'] == {'enabled': True, 'endpoint': '', 'deploymentEnvironment': '', 'serviceName': ''}
     assert v["metrics"] == {"enabled": False, "serviceMonitor": {"enabled": False}}
-    assert v["route"] == {"enabled": False, "timeoutSeconds": 300, "destinationCA": ""}
+    assert v["route"] == {"timeoutSeconds": 300, "destinationCA": ""}
     assert v["storage"] == {"className": "standard"}
     assert v["ingest"]["enabled"] is False  # no CORPUS_PVC
     assert v["pullSecret"] == {"name": ""}
@@ -288,25 +291,12 @@ def test_retired_in_place_switch(monkeypatch, mapper_env, raw, accepted):
 
 
 @pytest.mark.parametrize("raw,expected", [
-    ("", True), ("true", True), ("1", True), ("yes", True),
-    ("false", False), ("0", False), ("no", False),
-])
-def test_ui_enabled_selection(monkeypatch, mapper_env, raw, expected):
-    # Unset keeps the chart default (true); false must survive truthiness/defaulting.
-    monkeypatch.setenv("UI_ENABLED", raw)
-    r, out = mapper_env()
-    assert r.returncode == 0, r.stderr
-    assert load_values(out)["ui"] == {"enabled": expected}
-
-
-
-
-
-@pytest.mark.parametrize("raw,expected", [
     ("", True), ("true", True), ("1", True), ("YES", True),
     ("false", False), ("0", False), ("no", False),
 ])
 def test_agent_network_policy_selection_defaults_on(monkeypatch, mapper_env, raw, expected):
+    """Unset keeps the default true; an explicit false survives the mapping instead of
+    becoming the default true."""
     monkeypatch.setenv("AGENT_NETWORK_POLICY", raw)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -315,7 +305,6 @@ def test_agent_network_policy_selection_defaults_on(monkeypatch, mapper_env, raw
 
 @pytest.mark.parametrize(("env", "message", "echoed"), [
     ({"INGEST_REINGEST": "maybe", "CORPUS_PVC": "corpus-pvc"}, "INGEST_REINGEST", ()),
-    ({"UI_ENABLED": "maybe"}, "UI_ENABLED must be true/false", ()),
     ({"AGENT_NETWORK_POLICY": "maybe"}, "AGENT_NETWORK_POLICY must be true/false", ()),
     # This leg's shared parser names the rejected value; the others do not.
     ({"SERVICEMONITOR_ENABLED": "maybe"}, "SERVICEMONITOR_ENABLED", ("maybe",)),
@@ -324,7 +313,7 @@ def test_agent_network_policy_selection_defaults_on(monkeypatch, mapper_env, raw
     ({"CORPUS_PVC": "corpus-pvc", "GATEWAY_API_KEY_SECRET": "gw-keys",
       "INGEST_RETIRE_DOCS": "SA22-0000-00", "INGEST_AUTHORIZE_FROM_CATALOG": "yes please"},
      "INGEST_AUTHORIZE_FROM_CATALOG", ()),
-], ids=["ingest-reingest", "ui-enabled", "agent-network-policy", "servicemonitor",
+], ids=["ingest-reingest", "agent-network-policy", "servicemonitor",
         "contextual-embed", "authorize-from-catalog"])
 def test_strict_boolean_garbage_is_refused(monkeypatch, mapper_env, env, message, echoed):
     for key, value in env.items():
@@ -590,19 +579,50 @@ def test_authorize_from_catalog_maps_only_with_retire_docs(monkeypatch, mapper_e
         assert "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS" in r.stderr
 
 
-def test_route_needs_ca_file(monkeypatch, mapper_env, tmp_path):
-    monkeypatch.setenv("AGENT_ROUTE", "true")
-    r, _ = mapper_env()
+@pytest.mark.parametrize("retired", [
+    {"route": {"timeoutSeconds": 300, "enabled": False}},
+    {"images": {"oauthProxy": {"repository": "r"}}},
+    {"images": {"oauthProxy": {"tag": "t"}}},
+    {"images": {"oauthProxy": {"pullPolicy": "IfNotPresent"}}},
+    {"images": {"oauthProxy": {"digest": "sha256:" + "0" * 64}}},
+], ids=["route.enabled", "images.oauthProxy.repository", "images.oauthProxy.tag",
+        "images.oauthProxy.pullPolicy", "images.oauthProxy.digest"])
+def test_mapper_refuses_release_values_that_set_a_retired_console_value(monkeypatch, mapper_env, retired):
+    """ADR-0018: a patched mapper (or values overlay merged into its output) that sets the
+    retired console Route or sidecar values is refused with one fixed message."""
+    from scripts.airgap import map_values
+
+    original = map_values.build_values
+
+    def patched(**kwargs):
+        values = original(**kwargs)
+        for key, block in retired.items():
+            values[key] = {**values.get(key, {}), **block}
+        return values
+
+    monkeypatch.setattr(map_values, "build_values", patched)
+    out = Path(tempfile.mkdtemp()) / "values.yaml"
+    with pytest.raises(SystemExit) as caught:
+        map_values.main(["--out", str(out)])
+    assert caught.value.code == 1
+    assert not out.exists()
+    monkeypatch.setattr(map_values, "build_values", original)
+    assert map_values.main(["--out", str(out)]) == 0
+    assert "oauthProxy" not in out.read_text() and "enabled" not in load_values(out)["route"]
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_retired_agent_route_is_refused_by_the_mapper_without_echoing_it(monkeypatch, mapper_env, value):
+    """ADR-0018: no value selects a console Route any more; the mapper refuses before rendering."""
+    monkeypatch.setenv("AGENT_ROUTE", value)
+    r, out = mapper_env()
     assert r.returncode != 0
-    assert "ROUTE_DESTINATION_CA_FILE" in r.stderr
-    ca = tmp_path / "ca.crt"
-    ca.write_text("-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n")
-    monkeypatch.setenv("ROUTE_DESTINATION_CA_FILE", str(ca))
+    assert "AGENT_ROUTE (retired in " in r.stderr and ": remove it" in r.stderr
+    assert not out.exists() or not out.read_text()
+    monkeypatch.setenv("AGENT_ROUTE", "")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    route = load_values(out)["route"]
-    assert route["enabled"] is True and route["timeoutSeconds"] == 300
-    assert "FAKE" in route["destinationCA"]
+    assert load_values(out)["route"] == {"timeoutSeconds": 300, "destinationCA": ""}
 
 
 @pytest.mark.parametrize("key,val", [
@@ -921,7 +941,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
         "LLM_REASONING_EFFORT_SIMPLE": "low",
         "LLM_REASONING_EFFORT_COMPLEX": complex_effort,
         "LLM_REASONING_EFFORTS": efforts,
-        "LLM_STREAM": stream, "UI_ENABLED": "true",
+        "LLM_STREAM": stream,
         "CHAT_CONDENSE_ENABLED": "true", "RERANK_ENABLED": "false",
     }
     for name, value in selected.items():
@@ -1289,16 +1309,13 @@ def test_mapper_to_helm_round_trip_decoupled(mapper_env, tmp_path):
 
 def test_image_digest_env_renders_digest_per_image(monkeypatch, mapper_env):
     monkeypatch.setenv("IMAGE_DIGEST_AGENT", "sha256:" + "a" * 64)
-    monkeypatch.setenv("IMAGE_DIGEST_OAUTH_PROXY", "sha256:" + "b" * 64)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     images = load_values(out)["images"]
     assert images["agent"]["digest"] == "sha256:" + "a" * 64
-    assert images["oauthProxy"]["digest"] == "sha256:" + "b" * 64
     assert "digest" not in images["ingest"]
     assert images["agent"]["tag"] == IMAGE_SHA  # the tag stays informational
     monkeypatch.delenv("IMAGE_DIGEST_AGENT")
-    monkeypatch.delenv("IMAGE_DIGEST_OAUTH_PROXY")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     assert all("digest" not in image for image in load_values(out)["images"].values())
@@ -1404,6 +1421,94 @@ def test_feedback_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     assert ("ServiceMonitor", "rag-feedback") in docs and ("NetworkPolicy", "rag-feedback-ingress") in docs
 
 
+# ------------------------------------------- scheduled site evaluation
+
+
+def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper_env):
+    """Unset renders nothing (no siteEval block, the chart default applies); each set key maps
+    to its own chart value and nothing else, whatever the switch says."""
+    default = mapped(mapper_env)
+    assert "siteEval" not in default and "site_eval" not in json.dumps(default).lower()
+    monkeypatch.setenv("SITE_EVAL_START", "08:09")
+    assert mapped(mapper_env)["siteEval"] == {"start": "08:09"}
+    for key, value in {"SITE_EVAL_ENABLED": "TRUE", "SITE_EVAL_WINDOW_MINUTES": "30", "SITE_EVAL_MAX_CALLS": "102",
+                       "SITE_EVAL_PAUSE_S": "0.5", "SITE_EVAL_ROWS": "400", "SITE_EVAL_CONCURRENCY": "2",
+                       "SITE_EVAL_STOP_AFTER_FAILURES": "5"}.items():
+        monkeypatch.setenv(key, value)
+    values = mapped(mapper_env)
+    assert values["siteEval"] == {"enabled": True, "start": "08:09", "windowMinutes": 30, "maxCalls": 102,
+                                  "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5}
+    assert {k: v for k, v in values.items() if k != "siteEval"} == default
+    monkeypatch.setenv("SITE_EVAL_ENABLED", "no")
+    monkeypatch.setenv("SITE_EVAL_PAUSE_S", "60")
+    assert mapped(mapper_env)["siteEval"]["enabled"] is False
+    assert mapped(mapper_env)["siteEval"]["pauseSeconds"] == 60
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"SITE_EVAL_ENABLED": "maybe"}, "SITE_EVAL_ENABLED must be true/false"),
+    ({"SITE_EVAL_START": "25:00"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+    ({"SITE_EVAL_START": "1:30"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+    ({"SITE_EVAL_START": "12:60"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+    ({"SITE_EVAL_START": "01:30 "}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+    ({"SITE_EVAL_WINDOW_MINUTES": "5"}, "SITE_EVAL_WINDOW_MINUTES must be an integer from 30 to 720"),
+    ({"SITE_EVAL_WINDOW_MINUTES": "721"}, "SITE_EVAL_WINDOW_MINUTES must be an integer from 30 to 720"),
+    ({"SITE_EVAL_WINDOW_MINUTES": "240.0"}, "SITE_EVAL_WINDOW_MINUTES must be an integer from 30 to 720"),
+    ({"SITE_EVAL_MAX_CALLS": "20001"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+    ({"SITE_EVAL_MAX_CALLS": "-1"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+    # Below the rehearsal's upper bound: no night could ever make progress.
+    ({"SITE_EVAL_MAX_CALLS": "101"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+    ({"SITE_EVAL_PAUSE_S": "61"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
+    ({"SITE_EVAL_PAUSE_S": "60.001"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
+    ({"SITE_EVAL_PAUSE_S": "1e1"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
+    ({"SITE_EVAL_ROWS": "47"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
+    ({"SITE_EVAL_ROWS": "401"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
+    ({"SITE_EVAL_CONCURRENCY": "5"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
+    ({"SITE_EVAL_CONCURRENCY": "2.5"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
+    ({"SITE_EVAL_STOP_AFTER_FAILURES": "11"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
+    ({"SITE_EVAL_STOP_AFTER_FAILURES": "-3"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
+    # More answers at once than the night's own agent admits: refused before any night.
+    ({"SITE_EVAL_CONCURRENCY": "4", "REQUEST_MAX_CONCURRENT": "3"},
+     "SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set"),
+    # Checked while the switch is on and while it is off: a typo fails today.
+    ({"SITE_EVAL_ENABLED": "true", "SITE_EVAL_ROWS": "1000000"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
+])
+def test_site_eval_selection_is_strict_and_writes_nothing(monkeypatch, mapper_env, env, message):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode != 0 and message in r.stderr
+    assert not out.exists()
+    for value in env.values():
+        if value not in ("true",):
+            assert f"{value}" not in r.stderr.replace(message, ""), value  # the value is never echoed
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_site_eval_mapper_to_helm_round_trip(monkeypatch, mapper_env):
+    """The schedule and the four numbers the operator set reach the CronJob; the smallest
+    ceiling and a zero pause render as set, not as the default."""
+    for key, value in {"SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "08:09", "SITE_EVAL_WINDOW_MINUTES": "60",
+                       "SITE_EVAL_MAX_CALLS": "102", "SITE_EVAL_PAUSE_S": "0", "SITE_EVAL_ROWS": "48",
+                       "SITE_EVAL_CONCURRENCY": "4", "SITE_EVAL_STOP_AFTER_FAILURES": "10"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    cron = docs["CronJob", "rag-site-eval"]
+    assert cron["spec"]["schedule"] == "9 8 * * *"
+    job = cron["spec"]["jobTemplate"]["spec"]
+    assert job["activeDeadlineSeconds"] == 60 * 60 + 1200
+    env = {e["name"]: e.get("value") for e in job["template"]["spec"]["containers"][0]["env"]}
+    assert [env[k] for k in ("SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS", "SITE_EVAL_PAUSE_S",
+                             "SITE_EVAL_ROWS", "SITE_EVAL_CONCURRENCY", "SITE_EVAL_STOP_AFTER_FAILURES")] == [
+        "60", "102", "0", "48", "4", "10"]
+    assert docs["PersistentVolumeClaim", "rag-site-eval"]["spec"]["storageClassName"] == "standard"
+
+
 # ------------------------------------------- Open WebUI front end
 
 OWUI_ON = {
@@ -1459,8 +1564,8 @@ def test_openwebui_selection_round_trips_with_the_decided_defaults(monkeypatch, 
     assert values["images"]["openwebui"] == {
         "repository": "reg.internal/qdrant-pdf-rag-openwebui", "tag": "v0.13.4-slim",
         "pullPolicy": "IfNotPresent"}
-    # The namespace service CA is the destination CA while the console Route is off.
-    assert values["route"] == {"enabled": False, "timeoutSeconds": 300, "destinationCA": OWUI_CA}
+    # The namespace service CA is the Open WebUI Route's destination CA.
+    assert values["route"] == {"timeoutSeconds": 300, "destinationCA": OWUI_CA}
     digest = "sha256:" + "d" * 64
     monkeypatch.setenv("IMAGE_DIGEST_OPENWEBUI", digest)
     monkeypatch.setenv("OPENWEBUI_RETENTION_DAYS", "7")
@@ -1978,6 +2083,53 @@ def test_mapper_refuses_a_retired_key_before_rendering(monkeypatch, mapper_env):
     assert mapper_env()[0].returncode == 0
 
 
+@pytest.mark.parametrize("raw", ["true", "false"])
+def test_mapper_refuses_the_retired_console_switch_whatever_its_value(monkeypatch, mapper_env, raw):
+    """ADR-0018 D4: UI_ENABLED is a retired key. Any non-empty value, false included, is
+    refused with the fixed migration line, no values file is written and the value is not
+    echoed; empty is unset."""
+    monkeypatch.setenv("UI_ENABLED", raw)
+    r, out = mapper_env()
+    assert r.returncode != 0
+    assert not out.exists()
+    assert re.findall(r"(?m)^  ([A-Z_]+) \(retired in ", r.stderr) == ["UI_ENABLED"]
+    assert ("  UI_ENABLED (retired in 8a5e606): remove it; the operator console was removed "
+            "and Open WebUI is the only front end") in r.stderr
+    assert re.search(rf"\b{raw}\b", r.stdout + r.stderr) is None
+    monkeypatch.setenv("UI_ENABLED", "")
+    assert mapper_env()[0].returncode == 0
+
+
+def test_mapper_refuses_release_values_that_set_the_retired_ui_value(mapper_env):
+    """ADR-0018: the chart value ui.enabled is retired. The mapper's last guard refuses any
+    release values that still carry it with one fixed message, and an ordinary mapping (every
+    other default) never emits it."""
+    from scripts.airgap import map_values
+
+    for values in ({"ui": {"enabled": True}}, {"ui": {"enabled": False}}, {"ui": {}}):
+        with pytest.raises(SystemExit) as caught:
+            map_values.refuse_retired_ui_value({"replicaCount": 3, **values})
+        assert caught.value.code == 1
+    map_values.refuse_retired_ui_value({"replicaCount": 3, "openwebui": {"enabled": False}})
+    # The real mapper entry point with a build step that still emits the value.
+    script = (
+        "import sys\nfrom scripts.airgap import map_values\n"
+        "real = map_values.build_values\n"
+        "map_values.build_values = lambda **kw: {**real(**kw), 'ui': {'enabled': True}}\n"
+        "raise SystemExit(map_values.main(['--out', sys.argv[1]]))\n"
+    )
+    out = Path(tempfile.mkdtemp()) / "release-values.yaml"
+    r = subprocess.run([sys.executable, "-c", script, str(out)],
+                       capture_output=True, text=True, cwd=REPO, check=False)
+    assert r.returncode == 1
+    assert r.stderr == ("FAIL: the release values set the retired chart value ui.enabled; the operator "
+                        "console was removed (ADR-0018): remove it\n")
+    assert not out.exists()
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert "ui" not in load_values(out)
+
+
 def test_current_airgap_env_example_is_not_refused():
     """Live and commented assignments in the shipped example name no retired key."""
     from scripts.airgap.model_config import RETIRED_KEYS, require_no_retired_keys
@@ -1996,7 +2148,7 @@ def test_retired_key_table_entries_are_complete_and_fixed():
 
     assert [entry[0] for entry in RETIRED_KEYS] == [
         "REGISTRY_INTERNAL", "OPENSHIFT_NAMESPACE", "VLLM_BASE_URL",
-        "JAEGER_ENABLED", "JAEGER_QUERY_URL",
+        "JAEGER_ENABLED", "JAEGER_QUERY_URL", "AGENT_ROUTE", "UI_ENABLED",
     ]
     for _key, ref, message in RETIRED_KEYS:
         assert re.fullmatch(r"[0-9a-f]{7}", ref) and message
@@ -3054,7 +3206,9 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]}, _ZOS_ROLES),
     ({"OPENWEBUI_OIDC_ALLOWED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"] + ",zq-contractors"}, _ZOS_ROLES),
     ({"OPENWEBUI_OIDC_ADMIN_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"] + ",zq-site-admins"}, _ZOS_ROLES),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    # ADR-0018: the retired-key refusal replaces the console Route guard, any value.
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
+    ({"AGENT_ROUTE": "false"}, "AGENT_ROUTE (retired in "),
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
@@ -3518,7 +3672,7 @@ _TOOLS_REFUSALS = [
      "TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')"),
     # The z/OS read's own guards, from their one owner (ADR-0017 D4): roles and caller paths.
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),

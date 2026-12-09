@@ -3,15 +3,15 @@
 Owner of the supported way to run the main docs platform (Open WebUI over the
 agent, ADR-0007) on Kind, and of the
 suite that proves its conditions by execution. The chart (`charts/mainframe-rag`,
-Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../integrations/openwebui/docs_pipe.py)
+Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../charts/mainframe-rag/files/openwebui/docs_pipe.py)
 owns the answer path, [deploy.md](deploy.md) owns the site procedure. This file
 owns only the Kind tooling around them. Scripts: `scripts/openwebui/`.
 Design records (dated, unchanged): [kind trial](records/2026-10-24-openwebui-kind-trial.md),
 [hands-on setup](records/2026-10-24-openwebui-hands-on.md).
 
 Both entry points render the chart and the Pipe from the **working tree**, never
-from a git ref: `helm template` runs on a copy of `charts/mainframe-rag`, and
-`integrations/openwebui/docs_pipe.py` replaces the chart's copy in that render
+from a git ref: `helm template` runs on a copy of `charts/mainframe-rag`, whose
+`files/openwebui/docs_pipe.py` is the Pipe's only copy
 (its sha256 is checked against the rendered ConfigMap). The values file
 (`scripts/openwebui/values.yaml`) supplies every site input the chart needs
 (Secret name, host, OIDC provider and roles, IdP egress CIDR, Route destination
@@ -78,7 +78,7 @@ Every rule in `checks.py` has a counterexample in
 | retention purge (S2) | an aged chat and an orphan upload are removed by the chart's own `purge_chats.py`, the canary is gone from every file on the claim, a fresh chat survives, and the next ordinary chat answers |
 | log canary (S4) | no question canary, password or key occurs in the Open WebUI, agent, router or Dex logs |
 | blocked paths | the allow-list paths answer the proxy's 403 `denied`; an allowed path still answers 200 |
-| console alongside | `/ui` and `/healthz` of the agent answer before and after the Open WebUI restart |
+| API alongside | inside the agent pod, `/healthz` answers 200 and a direct `/v1/chat` turn finishes `stop` with content and non-inferred citations, before and after the Open WebUI restart |
 
 <a id="team-tools-lane"></a>
 **Team tools** (ADR-0010 T4, same lane, after the checks above:
@@ -158,7 +158,7 @@ proxy images come from the bundle through `airgap:load`. It follows the
   checks as the lane above, run against the objects the operator deploy created.
 - **Rollback K1:** `operator record` stores the chats and the claim uid. `OPENWEBUI_ENABLED=false`
   plus `airgap:deploy` is followed by `operator off`: no Open WebUI object or pod remains, the
-  claim is the same object, and the console answers. Then `OPENWEBUI_ENABLED=true` plus
+  claim is the same object, and the agent API answers (the API-alongside check). Then `OPENWEBUI_ENABLED=true` plus
   `airgap:deploy` (the Pipe is reinstalled from the kept key) is followed by `operator on`: the
   same claim, every recorded chat, the grant, the repository Pipe, and an answered next chat.
 - **Copy-out and restore** (after K1): `operator record`, then `operator copy-out` runs

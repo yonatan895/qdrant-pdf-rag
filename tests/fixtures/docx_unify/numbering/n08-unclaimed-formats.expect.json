@@ -1,0 +1,83 @@
+{
+ "case": "n08-unclaimed-formats",
+ "construct": "four single-level lists in formats outside the claimed table: ordinal, cardinalText, decimalEnclosedCircle, chineseCounting (two items each, start 1, w:lang en-GB)",
+ "spec": [
+  "17.18.59 ST_NumberFormat ordinal: \"Specifies that the sequence shall consist of ordinals of the run language.\" (only a French example; no English strings)",
+  "17.18.59 ST_NumberFormat cardinalText: \"Specifies that the sequence shall consist of cardinal text of the run language.\" (only a Spanish example; no English strings)",
+  "17.18.59 ST_NumberFormat decimalEnclosedCircle: \"The set of characters used by this numbering format for values 1-20 is U+2460-U+2473, respectively.\"",
+  "17.18.59 ST_NumberFormat chineseCounting: \"The set of characters used by this numbering format for values 0-10 is U+25CB, U+4E00, U+4E8C, ...\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\""
+ ],
+ "carried_in_order": [
+  "Spare parts shelf counts in unclaimed formats",
+  "Count fan modules in bin OR-1",
+  "Count fan modules in bin OR-2",
+  "Count power cords in bin CT-1",
+  "Count power cords in bin CT-2",
+  "Count rail kits in bin EC-1",
+  "Count rail kits in bin EC-2",
+  "Count blank panels in bin CC-1",
+  "Count blank panels in bin CC-2"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Count fan modules in bin OR-1",
+   "format": "ordinal",
+   "word_label": null,
+   "expect": "flag"
+  },
+  {
+   "text": "Count fan modules in bin OR-2",
+   "format": "ordinal",
+   "word_label": null,
+   "expect": "flag"
+  },
+  {
+   "text": "Count power cords in bin CT-1",
+   "format": "cardinalText",
+   "word_label": null,
+   "expect": "flag"
+  },
+  {
+   "text": "Count power cords in bin CT-2",
+   "format": "cardinalText",
+   "word_label": null,
+   "expect": "flag"
+  },
+  {
+   "text": "Count rail kits in bin EC-1",
+   "format": "decimalEnclosedCircle",
+   "word_label": "①.",
+   "expect": "flag"
+  },
+  {
+   "text": "Count rail kits in bin EC-2",
+   "format": "decimalEnclosedCircle",
+   "word_label": "②.",
+   "expect": "flag"
+  },
+  {
+   "text": "Count blank panels in bin CC-1",
+   "format": "chineseCounting",
+   "word_label": "一.",
+   "expect": "flag"
+  },
+  {
+   "text": "Count blank panels in bin CC-2",
+   "format": "chineseCounting",
+   "word_label": "二.",
+   "expect": "flag"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 9
+ }
+}

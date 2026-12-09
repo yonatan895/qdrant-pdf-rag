@@ -139,12 +139,13 @@ MODEL_CONFIG_KEYS = (
 # Operator booleans that fail closed on any non-boolean spelling. One parser
 # for preflight and the values mapper (map_values.strict_bool wraps it).
 OPERATOR_BOOL_KEYS = (
-    "UI_ENABLED", "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
+    "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
     "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
+    "SITE_EVAL_ENABLED",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -188,6 +189,17 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "JAEGER_QUERY_URL",
         "d7765dc",
         "remove it; airgap:smoke reads TRACE_QUERY_URL, TRACE_QUERY_USER and TRACE_QUERY_PASSWORD",
+    ),
+    (
+        "AGENT_ROUTE",
+        "013b33b",
+        ("remove it; no Route reaches the agent any more (ADR-0018). Check for one first "
+         "(oc get route rag-agent): deploy deletes it before the release"),
+    ),
+    (
+        "UI_ENABLED",
+        "8a5e606",
+        "remove it; the operator console was removed and Open WebUI is the only front end",
     ),
 )
 
@@ -302,6 +314,53 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "expose it on a bearer token alone"
         )
     return {"enabled": True, "secretName": secret, "storageSize": size, "retentionDays": days}
+
+
+# Scheduled site evaluation, default off: the chart's siteEval values (one CronJob and one
+# claim, both rag-site-eval). Unset keeps the chart default; the load defaults are the
+# maintainer's (2026-12-08), the bounds as built and awaiting his decision. Bounds match
+# values.schema.json (operator_keys.py --check compares them).
+SITE_EVAL_INTEGER_FIELDS = {
+    "SITE_EVAL_WINDOW_MINUTES": ("windowMinutes", 30, 720),
+    "SITE_EVAL_MAX_CALLS": ("maxCalls", 102, 20000),
+    "SITE_EVAL_ROWS": ("rows", 48, 400),
+    "SITE_EVAL_CONCURRENCY": ("concurrency", 1, 4),
+    "SITE_EVAL_STOP_AFTER_FAILURES": ("stopAfterFailures", 1, 10),
+}
+SITE_EVAL_SECONDS_FIELDS = {
+    "SITE_EVAL_PAUSE_S": ("pauseSeconds", 0, 60),
+}
+_HH_MM = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's siteEval values: only the keys the operator set, or None while none is
+    set, so an unset key renders nothing. Every set key is checked whatever the switch says.
+    Diagnostics name the key and its range, never the value."""
+    result: dict[str, object] = {}
+    if values.get("SITE_EVAL_ENABLED", "") != "":
+        result["enabled"] = parse_strict_bool("SITE_EVAL_ENABLED", values["SITE_EVAL_ENABLED"], False)
+    start = values.get("SITE_EVAL_START", "")
+    if start != "":
+        if _HH_MM.fullmatch(start) is None:
+            raise ValueError("SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59")
+        result["start"] = start
+    result.update(_bounded_integers(values, SITE_EVAL_INTEGER_FIELDS))
+    for name, (field, minimum, maximum) in SITE_EVAL_SECONDS_FIELDS.items():
+        raw = values.get(name, "")
+        if raw == "":
+            continue
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw) or not minimum <= float(raw) <= maximum:
+            raise ValueError(f"{name} must be a number from {minimum} to {maximum}")
+        result[field] = float(raw) if "." in raw else int(raw)
+    # The night's own agent process admits REQUEST_MAX_CONCURRENT requests (0: any number);
+    # wider batches would be refused, each refusal a failed call. Known here only when both
+    # keys are set; the night refuses the same plan with a record.
+    admitted = values.get("REQUEST_MAX_CONCURRENT", "")
+    width = result.get("concurrency")
+    if isinstance(width, int) and re.fullmatch(r"[0-9]{1,6}", admitted) and 0 < int(admitted) < width:
+        raise ValueError("SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set")
+    return result or None
 
 
 # Optional Open WebUI docs front end (ADR-0007). Default retention 30 days; the
@@ -888,9 +947,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     resources = _chart_resources(values, "ZOS_BRIDGE")
     if not enabled:
         return None
-    # ADR-0012 D3 guard (c): no reader outside signed-in team members.
-    if parse_strict_bool("AGENT_ROUTE", values.get("AGENT_ROUTE", ""), False):
-        raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: {_ZOS_GUARD_C}")
+    # ADR-0012 D3 guard (c): no reader outside signed-in team members. No Route reaches
+    # the agent (ADR-0018: the chart renders none and deploy refuses any other).
     policy_enabled, policy_namespaces = network_policy(values)
     if not policy_enabled:
         raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: {_ZOS_GUARD_C}")
@@ -1371,7 +1429,7 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
             raise ValueError(f"{name} must be low/medium/high/xhigh")
         result[field] = raw
     # The served template's effort domain; both efforts, explicit or default,
-    # must be members so the console and complex path never send another.
+    # must be members so neither the default nor the complex path sends another.
     raw = values.get("LLM_REASONING_EFFORTS", "")
     parts = [part.strip() for part in (raw or REASONING_EFFORT_DEFAULTS["LLM_REASONING_EFFORTS"]).split(",")]
     if any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):
@@ -1518,8 +1576,8 @@ def ingest_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
 
 
 def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """The chart's `resources.agent` (agent container only, never the oauth-proxy
-    sidecar) with the selected sizes applied over the defaults."""
+    """The chart's `resources.agent` (the agent container) with the selected sizes
+    applied over the defaults."""
     return _chart_resources(values, "AGENT")
 
 
@@ -1565,6 +1623,7 @@ def main(argv: list[str] | None = None) -> int:
         team_tools_config(os.environ)
         zos_read_config(os.environ)
         tool_research_config(os.environ)
+        site_eval_config(os.environ)
         # Site tunables (tunables.py): each set key against its own range.
         tunables.overrides(os.environ)
         validate_model_config(os.environ)

@@ -238,7 +238,7 @@ LOCAL_STACK_DRYRUN=1 sh scripts/tools/run-task.sh local:stack            # order
 
 Tracing is part of the stack, not a flag: the agent and (when `CORPUS_DIR` is set) the ingest run export OTLP to OpenObserve, and a `v1.search` span must land before the stack reports up. OpenObserve reuses an instance already answering on its port (an operator-managed one is left alone) or starts the digest-pinned owner (`scripts/run_local_openobserve.sh`); the real local LiteLLM gateway also exports its spans there so the gateway hop appears in the waterfall. Gateway spans leave the gateway only through an attribute allowlist (`scripts/gateway/trace_privacy.py`): operation, model, token usage, HTTP/DB status and error type are kept; request/response content, API-key-derived metadata, `hidden_params`, key-management records, exception text, events and status descriptions are dropped, and `turn_off_message_logging` / `redact_user_api_key_info` are set for every logging callback. An owned OpenObserve runs in a container capped at `O2_MEMORY` (default `1g`, no swap) with its data in the named volume `O2_VOLUME`; a reused one keeps whatever bounds it was started with. The OpenObserve **browser UI** is at `http://127.0.0.1:5080`.
 
-The operator console (ADR-0004) is part of the stack by default: the agent starts with `UI_ENABLED=true`, the up sequence smoke-checks `GET /ui` (HTTP 200), and the banner prints the console URL (`http://127.0.0.1:8080/ui`). Set `UI_ENABLED=false` to exercise the fail-closed 404 route set; `sh scripts/tools/run-task.sh local:agent` alone honors `UI_ENABLED` without a default.
+The up sequence smoke-checks `POST /v1/search` and `POST /v1/chat` (HTTP 200).
 
 On exit (Ctrl-C) the agent, the gateway, and an owned OpenObserve stop; Qdrant stays for `sh scripts/tools/run-task.sh local:qdrant:down`. Ports: agent 8080 (`LOCAL_AGENT_PORT`), gateway 4000 (`GATEWAY_PORT`), OpenObserve UI and OTLP 5080 (`O2_PORT`), Qdrant `QDRANT_URL` (default `http://127.0.0.1:6333`). Ephemeral keys are written mode 600 to a temp env file (`GATEWAY_ENV_FILE`, default `/tmp/local-stack-gateway-<port>.env`) — never inside the repo, never committed.
 
@@ -286,9 +286,9 @@ semantic answer quality on the configured live GPU stack, run
 #### Streaming Reasoning on the Local Stack
 
 `local:agent` starts the agent with `LLM_STREAM=true` for TTFT measurement
-(production default `false`); it honors `UI_ENABLED` and serves `/ui` when true.
+(production default `false`).
 The frame contract (`token*` → exactly one `final`; `error` ends without
-`final`), the console/chat contracts and a streamed probe are owned by
+`final`), the chat contracts and a streamed probe are owned by
 [agent.md](agent.md) §1/§3 and [§5.2](#52-agent-endpoints).
 
 ### 3.9 Exporting Standalone Model Weights for Offline Bastions
@@ -455,13 +455,12 @@ operators. Back up the private key securely. A throwaway key tests signing
 mechanics only and does not authorize release transfer. Without a configured
 secret CI may label a package `signed: ephemeral`; reject it for promotion.
 
-`REDHAT_REGISTRY_USER` / `REDHAT_REGISTRY_PASSWORD` are the approved Red Hat
-registry service-account credentials. Do not paste them into issue/PR text.
+Packaging needs no Red Hat registry login since the agent sidecar was
+retired (ADR-0018); the `REDHAT_REGISTRY_*` secrets can be removed.
 
 This generates `dist/qdrant-pdf-rag-<sha>.tar` and its digest
 `dist/qdrant-pdf-rag-<sha>.tar.sha256`. The bundle holds the git bundle, the app
-images, the vendored Qdrant/OpenObserve/otelcol images (and the oauth-proxy
-sidecar when its pin is recorded), the Helm chart, `bootstrap.sh`, the signed
+images, the vendored Qdrant/OpenObserve/otelcol images, the Helm chart, `bootstrap.sh`, the signed
 manifests/SBOM/notices, the pinned host runner and the offline reference docs.
 Pack reuses the installer's `.tools/cache`, or an explicit
 `AIRGAP_TASK_ARCHIVE=<absolute path>`, for that runner archive. The reference
@@ -570,7 +569,7 @@ default per-leg keys.
 
 | Role | URL key | Model key | Notes |
 |---|---|---|---|
-| Reasoning (answer, chat and console) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
+| Reasoning (answer and chat) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
 | Embed (`/v1/search`, ingest) | `EMBED_BASE_URL` (defaults to `GATEWAY_BASE_URL`) | `EMBED_MODEL` + `DENSE_DIM` + `EMBED_MODEL_REVISION` | `DENSE_DIM` is required and fail-closed: it must equal the served native dim (4096 for Qwen3-Embedding-8B). Collections are created at that width; a mismatch against an existing collection refuses with `DimMismatchError`. `EMBED_MODEL_REVISION` is the operator-declared immutable model/config revision (a gateway alias is mutable and a dimension is not an identity): blank/whitespace-only values fail pre-flight and refuse agent/ingest startup, and a revision change requires a deliberate `--reingest` migration. Auth: `embed-api-key` from the same Secret; the ingest Job reads it too. |
 | Rerank (optional, default off) | `RERANK_BASE_URL` (defaults to `GATEWAY_BASE_URL`, no embed fallback) | `RERANK_MODEL` | Served via a vLLM pooling server (`--runner pooling`, `/v1/score`; TEI `/v1/rerank` fallback). Use the platform gateway rerank leg and its model ID; do not configure a direct-backend consumer shortcut. Lifespan logs a loud warning (never a refusal) when the endpoint is unreachable at startup. Auth: `rerank-api-key` from the same Secret. Leg order: run `probe_gateway.py` below to decide — `score_first` whenever the score leg answers (even on a gateway exposing both legs), `rerank_first` only when the score leg is unavailable. |
 
@@ -634,8 +633,8 @@ oc -n "$NAMESPACE" create secret generic internal-registry-pull-secret \
   --from-file=.dockerconfigjson="$REGISTRY_AUTH_FILE"
 ```
 
-Set `INSECURE_REGISTRY=false`. Provision the operator-supplied corpus PVC and
-OAuth cookie Secret before deployment. Use production storage and sizing;
+Set `INSECURE_REGISTRY=false`. Provision the operator-supplied corpus PVC
+before deployment. Use production storage and sizing;
 `QDRANT_EXTRA_VALUES`, `INGEST_EXTRA_PATCH` and the tiny rehearsal claims are local
 rehearsal overrides. [The release guide](release-verification.md#deploy-candidate) owns those values.
 
@@ -657,8 +656,8 @@ The pipeline probes configured legs before ingest, but its built-in probe does
 not request the stricter streaming check. For first production acceptance use
 the modular sequence below so `--require-reasoning --stream` passes before ingest.
 Later repeat the full pipeline with identical configuration. Require a nonempty
-search, explicit cited answer, contextual follow-up and every streaming interface
-(including browser busy-state recovery), verified OAuth/Route certificates and
+search, explicit cited answer, contextual follow-up and every streaming interface,
+verified Route certificates and
 persisted traces before declaring the installation operational. Preserve the
 site's SCC, identity, storage, registry and network acceptance evidence
 ([site OpenShift acceptance](#site-openshift-acceptance)); a local Kind pass does
@@ -750,7 +749,7 @@ their monitoring.
 
 The sneakernet bundle always carries the OpenObserve and otelcol images (`images.txt` is a
 pack-wide contract — every pin with a recorded digest is mirrored on every
-pack; the oauth-proxy pin is skipped while `sha256:PENDING`), so the
+pack; the optional Open WebUI pins are skipped while `sha256:PENDING`), so the
 default-on path works in a disconnected install. The endpoint may be given
 with or without the `/v1/traces` path — the agent accepts both.
 `sh scripts/tools/run-task.sh airgap:smoke` proves a `v1.search` span landed before reporting
@@ -788,60 +787,37 @@ oc -n mainframe-rag port-forward svc/openobserve 5080:5080
 Backend posture (single-replica debug-grade, sample-all retention math,
 exemplar deferral) is recorded in `docs/adr/0002-otel-backend-posture.md`.
 
-### 4.4.2 Operator Console Route (optional, ADR-0004)
+### 4.4.2 Upgrading from a release with the agent Route
 
-The agent serves the operator console at `/ui`, and the production chart sets
-`UI_ENABLED=true` — so the console is reachable in-cluster at
-`http://rag-agent:8080/ui` even without a Route. Only the **external** Route is
-OAuth-protected; enable it with `AGENT_ROUTE=true`:
+No Route reaches the agent (ADR-0018). The agent port 8080 stays ClusterIP-only,
+reachable to in-cluster tools of the release namespace and of
+`AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`; other namespaces are denied by the
+default-on `rag-agent-ingress` NetworkPolicy (set `AGENT_NETWORK_POLICY=false`
+to opt out; [rules](deploy.md#agent-networkpolicy)). Users reach the product
+through the Open WebUI Route.
 
-1. Authenticate the connected packer to Red Hat's registry. The image digest
-   is already recorded in `images.txt`; inspect that exact digest when checking
-   access. Future pin updates require a dedicated pin PR and a new main bundle:
-   ```bash
-   skopeo login registry.redhat.io
-   OAUTH_IMAGE="$(awk '$1 ~ /^registry.redhat.io\/openshift4\/ose-oauth-proxy:/ {print $1 "@" $2}' images.txt)"
-   skopeo inspect --no-tags "docker://$OAUTH_IMAGE" | jq -r .Digest
-   # Package only a green published-main SHA, following section 4.1.
-   ```
-   While the pin is `sha256:PENDING`, `pack.sh` skips the sidecar and
-   `AGENT_ROUTE=true` deploy fails closed.
-   The GitHub pack job requires repository secrets `REDHAT_REGISTRY_USER` and
-   `REDHAT_REGISTRY_PASSWORD` for a registry service account authorized to pull
-   this image. Provision those before merging a recorded-pin change; the job
-   fails closed when credentials are absent or rejected. Keep personal
-   pull secrets on the workstation. The OCI archive omits unsupported
-   upstream signature attachments; image digests and the offline bundle
-   signature remain enforced.
-2. Create the cookie-encryption Secret (operator-owned; deploy fails closed
-   without it):
-   ```bash
-   # First provisioning only; reuse the same protected file on restart.
-   umask 077
-   openssl rand -base64 24 | tr -d '\n' > /secure/oauth-cookie-secret
-   oc -n "$NAMESPACE" create secret generic rag-agent-oauth-cookie \
-     --from-file=cookie-secret=/secure/oauth-cookie-secret
-   ```
-3. Set `AGENT_ROUTE=true` in `airgap.env` and deploy. `deploy.sh` renders
-   the chart OAuth resources and reconciles the `reencrypt` Route, including
-   an existing Route's CA and timeout, using
-   the namespace `openshift-service-ca.crt` bundle as the
-   `destinationCACertificate`.
-4. Reach it: `oc -n mainframe-rag get route rag-agent` → unauthenticated
-   browser requests may show a provider chooser (403); `/oauth/start` redirects
-   to OpenShift OAuth; `/healthz` bypasses OAuth for
-   probes. In-cluster tools of the release namespace (and of
-   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`) keep using the ClusterIP 8080 port
-   (unauthenticated by design, no Route); other namespaces are denied by the
-   default-on `rag-agent-ingress` NetworkPolicy (set `AGENT_NETWORK_POLICY=false`
-   to opt out; [rules](deploy.md#agent-networkpolicy)).
+A site that ran the OAuth console Route upgrades in four steps:
 
-`sh scripts/tools/run-task.sh airgap:validate` with `AGENT_ROUTE=true` checks the
-recorded and chart/bundle-consistent oauth-proxy pin (static, also in dry-run),
-the cookie Secret key, the namespace service CA and that no other Route exposes
-the agent or Qdrant Services (live). `deploy.sh` repeats these checks, verifies
-the live Route after the release and deletes it if it is not the OAuth reencrypt
-contract (details: `docs/deploy.md`).
+1. Check for the Route first: `oc -n "$NAMESPACE" get route rag-agent`.
+2. Remove `AGENT_ROUTE` from `airgap.env`. It is a retired key: any
+   non-empty value, `true` or `false`, makes validate and deploy refuse
+   before any cluster call.
+3. Deploy. Before the release, deploy deletes the chart-owned Route
+   `rag-agent`; a Route of that name the release does not own is refused, as
+   is any other Route reaching the agent, Qdrant or feedback Services. The
+   ServiceAccount `rag-agent` goes with the disabled-object cleanup. After a
+   successful rollout deploy deletes the service-CA serving Secret
+   `rag-agent-tls` when the service CA issued it for `rag-agent` and the
+   Service no longer requests it; otherwise it stays with a notice, or deploy
+   fails naming the command.
+4. Deploy never deletes the cookie Secret `rag-agent-oauth-cookie`. On the
+   first upgrade the running release still mounts it: validate and deploy
+   pass, and after the rollout deploy prints the delete command. A rollback
+   to the previous bundle needs that Secret, so delete it only once the new
+   release is accepted:
+   `oc -n "$NAMESPACE" delete secret rag-agent-oauth-cookie`. Once no release
+   mounts it, the next validate or deploy refuses until it is deleted; a
+   Secret check that cannot be read refuses too.
 
 > **Connected-host follow-up before an air-gap cut:** a `requirements.lock.txt`
 > bump (e.g. the `jinja2` + `python-multipart` pins the console needs) requires
@@ -850,7 +826,8 @@ contract (details: `docs/deploy.md`).
 
 ### 4.4.3 Answer-feedback service (optional, default off, ADR-0005)
 
-The console can rate answers and keep them as quality records. The records hold
+With it on, the agent keeps every finalized answer as a quality record, and
+Open WebUI's rating Action rates answers through `/v1/feedback`. The records hold
 question and answer text, so they live only in the feedback service's own claim.
 Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
 
@@ -869,8 +846,8 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    before anything changes. The deploy waits for `statefulset/rag-feedback`.
 3. Check: `oc -n "$NAMESPACE" get statefulset,pvc,networkpolicy rag-feedback
    rag-feedback-data rag-feedback-ingress`; the pod is Ready; rate an answer in
-   the console and confirm the next ordinary answer is recorded (the rating
-   control works for it). With `METRICS_ENABLED=true` the service's
+   Open WebUI and confirm the next ordinary answer is recorded (rating it
+   succeeds). With `METRICS_ENABLED=true` the service's
    `rag_feedback_purge_total{outcome="truncated"}` rises after the first purge
    (about 30 s after the pod starts); `deferred` or `error` series that keep
    growing mean expired text may still be on the volume.
@@ -939,7 +916,7 @@ holds the docs Pipe's secret, which validate and deploy require whenever reads a
 makes the ordinary Docs read only for requests that carry it (a read made in tool-directed
 research is admitted by that mode's own secret, §4.4.5). Validate and deploy
 refuse unless every Open WebUI sign-in and admin role is in
-`ZOS_READ_APPROVED_ROLES`. They also refuse with `AGENT_ROUTE=true`,
+`ZOS_READ_APPROVED_ROLES`. They also refuse with
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
 not pinned; with Open WebUI off they accept only a dry run, and with it on
 they need a release whose docs Pipe carries the audit tag. The procedure, the probes, the refusals and the rollback
@@ -1016,6 +993,7 @@ outside ingest, so the extraction rules and their version stay unchanged:
 | Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
+| Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter | `--doc-id` | the TITLE line | H2, H2 > H3 |
 
 Rules for all three:
 
@@ -1152,6 +1130,433 @@ are reported as notices: missing bookmarks, headings that ingest skips by
 name, and headings with a page mark or form number, which the citation drops.
 Commas and typographic characters in headings are fine.
 
+**Word procedure documents, migrated once** (`docx_unify`; standard library
+only, local files only, no Word, no network, no model). The unified Markdown
+becomes the source people edit in the site GitLab; Word stops being the source.
+Per document:
+
+```bash
+D=/work/migrate/batch1   # one folder per batch: near-duplicates are looked for across it
+python3 -m mainframe_rag.tools.docx_unify extract /work/word/backup.docx --out $D/backup.lines.json
+python3 -m mainframe_rag.tools.docx_unify propose $D/backup.lines.json --out $D/backup.roles.txt
+# fill or correct backup.roles.txt (the gap's coding agent or a person), then:
+python3 -m mainframe_rag.tools.docx_unify render $D/backup.lines.json --roles $D/backup.roles.txt \
+  --doc-id SITE-PROC-BACKUP-2026 --out-dir $D --owner "Operations team" --status current
+python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
+  --lines $D/backup.lines.json --roles $D/backup.roles.txt
+```
+
+1. **extract** reads every text-bearing part into numbered lines with the
+   author's signals: body, lists with the labels Word prints, tables, text
+   boxes, content controls, footnotes and endnotes, running heads and feet,
+   document properties. Pending tracked changes are carried as accepted and
+   counted. Its **census** is the tool's own invariant: every text element
+   and every picture of every XML part of the package (`docProps/` and
+   `customXml/` aside) is either carried into the lines or counted under one
+   named reason, and the two sums equal the package's total. A difference is
+   a failed check that names element kinds and counts, never text.
+   - *Carried:* paragraphs and runs, hyperlinks, field results, tracked
+     insertions; the words before and after a field mark in the same
+     paragraph (no paragraph is dropped whole for a mark: a heading that
+     starts with a table of contents' end mark keeps its words); what a
+     button field shows (`MACROBUTTON`, `GOTOBUTTON`: the instruction after
+     its first argument); the result of an `ADDIN` field (where reference
+     managers keep citations and bibliographies: Word shows it); a form
+     field's shown value (a text field's result, or its default text when the
+     result is empty, a drop-down list's chosen entry, a check box as
+     `[check box: checked]` or `[check box: not checked]`); tables with rows and cells inside content controls or custom
+     XML at any level; content controls and custom XML at block, row, cell
+     and run level; every text box of a drawing or group (DrawingML or VML)
+     in the order the file holds them, after the paragraph that anchors them;
+     the chosen branch of alternate content; footnotes and endnotes after the
+     line that refers to them; running heads and feet (the parts the document
+     references); every picture, as one image marker (a group of a picture and
+     a callout gives one marker and the callout's text).
+   - *Counted, not carried:* deleted and moved-from tracked text, field codes
+     (and anything inside another field's instruction), a table of contents'
+     cached lines, the result of a field Word does not show (`XE`, `TC`,
+     `SET` and the others in the table), a text form field's default when
+     it has a result, the list entries not chosen, a content control's list items, date and check
+     box state (its content is what it shows), the fallback copy of alternate content,
+     hidden text (direct, or from a character, paragraph or table style through
+     its basedOn chain; `w:vanish` toggles across style levels as ECMA-376
+     17.7.3 says), comments, content-control placeholder text, page-number and
+     repeated running-head fields, unreferenced notes, the glossary (building
+     blocks), the SmartArt drawing copy and definitions, a leftover Title
+     property.
+   - *Counted and flagged for a person* (`needs_person`, reason
+     `text_not_carried`): SmartArt text, imported chunks (`altChunk`), chart
+     text, equations, WordArt, an element the reader does not know, a part
+     nothing references, the instruction of a field that never ends (such
+     a field is no field, ECMA-376 17.16.18, so what follows it is carried as
+     text), a field kind not in the table (`unknown_field_text`; `DATA`, which
+     17.16.5 does not define, is one), and what a
+     field shows that the file does not hold or the tool cannot place
+     (`field_shown_not_carried`: `AUTONUM`, `LISTNUM`, `EQ`, `SYMBOL` and
+     the others the table names computed; a button whose instruction holds a
+     quote, a backslash or a nested field, spans paragraphs or has a result; a
+     drop-down list whose index names no entry).
+   The census reason of any text inside a field comes from one table of field
+   kinds (`FIELD_KINDS` in `extract.py`): result shown, table of contents,
+   instruction shown, form, computed by Word, not shown; the census also
+   counts values held in attributes (a simple field's instruction, form field
+   defaults, entries and check boxes, content-control list items, dates and
+   check boxes). Their order in the body is not well defined, so the tool does not
+     place them; a person who adds their words by hand after the check sees
+     them as extra words, reviewed in the merge request.
+   **Numbers.** A list label is printed only when the tool can prove from
+   ECMA-376 (17.9, 17.18.59) and Microsoft's implementation notes what Word
+   prints. The numbering definition is resolved through list styles
+   (`numStyleLink`, `styleLink`), level overrides and start overrides; an
+   omitted format is decimal and an omitted start is 0; every numbered
+   paragraph Word numbers advances the count, an empty one too (counted as
+   `empty_numbered_items` and flagged, because the Markdown skips its number).
+   Counts belong to the abstract definition, shared by every list instance
+   that uses it. A start override, on any level, restarts that level and the
+   deeper ones at the instance's first paragraph and is the level's start
+   when it first starts for that instance. A whole level override replaces
+   the level's format, text and `isLgl`; Word ignores its start and restart
+   rule (MS-OI29500 2.1.292 b, 2.1.282 b), so a different value there, or a
+   count mixing it with another instance, is flagged. A level restarts when
+   any higher level is used, or as `lvlRestart` names (17.9.10 with MS-OI29500
+   2.1.282 c, d; 0 never); a rule naming a level not higher is flagged.
+   Two readings are conservative, awaiting a check in Word, and flag rather
+   than print:
+   - *A restart under a start override*
+     (`restart_under_start_override`): when a level restarts for an instance
+     after that instance first started it, the first edition (2.9.28)
+     restarts at the override and the fifth (17.9.26 with 17.9.10 and
+     17.9.25) at the level's own start. Where the two values differ, the
+     restarted items and every item that prints that level's number after
+     them are flagged, until the level starts again where they agree.
+   - *A list in more than one story* (`list_in_several_stories`): 17.9
+     does not say how one count runs across the main text, a header or
+     footer part, the footnotes, the endnotes, the comments and each text
+     box. Every item of a numbering definition used in more than one of
+     them is flagged and prints no number (a bullet stays a bullet).
+
+   | Format | Printed for | Example |
+   |---|---|---|
+   | `decimal` | 0 and up | 0, 1, 12 |
+   | `decimalZero` | 1 and up | 01, 09, 10 |
+   | `lowerLetter`, `upperLetter` | 1 to 780 | a, z, aa, zz, aaa |
+   | `lowerRoman`, `upperRoman` | 1 to 3999 | iv, xl, mcmxciv |
+   | `hebrew1` | 1 to 11, 15, 16, the round tens, the round hundreds to 400, and 123 | א, יא, טו, טז, כ, ק, קכג |
+   | `hebrew2` | 1 to 22, and 123 | U+200F then one letter (Word adds the mark) |
+   | `bullet` | always | `-` |
+   | `none` | always | nothing (not a list item) |
+   | a level with `isLgl` | every number of its text in decimal | 1.1 |
+
+   Any other format or value (the other `hebrew1` values, which combine
+   letters in an order the standard does not settle: its fifth-edition
+   enumeration example writes 17-19 and 21 with the ones letter first,
+   against its steps, ECMA-376 17.18.59; 11 is printed because the first
+   edition's example writes it, 123 because the field-switch example of
+   17.16.4.3 does; the other `hebrew2` values;
+   an unsettled override or restart rule as above; the two conservative
+   readings above; a level or definition that does not resolve)
+   is carried as a `-` list item with no number of the tool's own and counted
+   in `unrendered_numbering` by format name or reason; the document needs a
+   person.
+
+2. **propose** writes the roles file, one line per source line:
+   `number key ROLE explicit|inferred rule | preview`. Roles: `TITLE SECTION
+   PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, and for tables `T_STEPS
+   T_LAYOUT T_DATA T_BOX`. Header, footer, property and note lines take
+   `TEXT` or `TITLE`.
+3. **Fill or correct the roles.** The roles file is the only input that
+   carries judgement. Change a ROLE and write the rule that justifies it
+   (`person`, `model`). A role outside the list, a table role on a paragraph,
+   a line or key that does not exist, a line without a role or a rule, and
+   titles with different text are refused. `propose --keep OLD.roles.txt`
+   carries corrected roles to a new extraction by line key, so an unchanged
+   line keeps its role when lines around it move. Lines with identical text
+   share a key; their roles are carried only when the number of copies is
+   unchanged and every copy had the same role, otherwise propose refuses and
+   names the lines, so a correction never moves to another copy. A key reads
+   every run of blanks and line ends as one blank, so a role a person set is
+   carried across a change of blanks alone. A lines file of an earlier format
+   is refused: extract the `.docx` again with this version, then propose with
+   `--keep` and the earlier roles file. A roles file of the previous format
+   (`docx-unify-lines/3`) is matched by the key that format gave, where the
+   line's text then can be told from its text now (its blanks at the start and
+   next to a line break dropped, a cell's paragraphs joined by one blank). A
+   role a person set (rule `person`, `model` or one a person typed) that is
+   not carried, because its line is gone or that format joined its words (at a
+   page or column break, or across a symbol, an inline picture or a note
+   reference), is named in the receipt (`person_roles_not_kept_at_lines`, the
+   earlier roles file's line numbers) and propose exits 1, with the roles file
+   written: set those roles again.
+4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
+   unless its own word and label checks pass. With an unbalanced census it
+   writes both for the person and exits 1. It overwrites a different file
+   only with `--replace`.
+5. **check** compares the document's words with the extraction (below).
+6. **Review the structure report**: counts, rule names and line numbers only.
+   It lists the title source, headings explicit and inferred, roles and the
+   rules that gave them, images with and without text, image-only lines,
+   tracked changes, comments, dropped text by reason, unknown elements,
+   right-to-left lines, near-duplicates among the other `*.lines.json` in the
+   folder (word 3-gram similarity), the census, unrendered numbering, and
+   `needs_person` with its reasons, and `changed_blanks` (below). Names in it
+   are closed lists: reasons; element kinds as `prefix:name` for an element
+   the reader names, `prefix:other` for any other element of a known
+   namespace, `other` otherwise; format names from ST_NumberFormat or
+   `other`; and each role's rule as `explicit|inferred: <code>`, where the
+   code is one of the rules propose writes (a rule naming a Word style is
+   reported by its kind alone: `style map`, `heading_style`,
+   `based_on_style`, `title_style`, `font size`), `person`, `model`, or
+   `other` for any rule a person typed. A refusal names a package part only
+   when Word writes that name (`word/document.xml`, `word/header2.xml`),
+   otherwise "a part with a name of the package's own". The owner approves
+   the outline and the flags, not the full text.
+7. **Convert or wait.** A document in printable Latin-1 goes through the
+   Markdown converter above. A document with Hebrew or other text outside
+   Latin-1 is not converted to PDF: it waits for the text entry into ingest.
+   The converter is not this tool's reader: it reads the escapes below as
+   text and keeps every escape backslash (`\#`, `\\`, `\|`, a heading's
+   `\#`) in the PDF's text and bookmarks, and joins a prose line's blank runs,
+   the header block's three-blank separators and a JCL card's columns
+   among them. It also joins the lines of a Markdown paragraph into one line,
+   so on that route the cards of a sample typed in one Word paragraph, and a
+   card written directly under the line before it to keep its indent, run
+   into their neighbours; a card that is a paragraph of its own stays a line of
+   its own, its blank runs joined. It refuses a line of dashes or equals signs
+   under a prose line (an underlined heading), a heading whose blank runs a
+   citation would collapse, and a title with a comma. On that route a leading
+   mark the author typed reads with its backslash.
+
+The unified form:
+
+```text
+# <title>
+Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
+Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
+Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+English title: <one line>
+English summary: <one line>
+Property <name>: <value>
+Header: <running head line>
+Footer: <running foot line>
+
+<the body: the source's words, in order, and closed scaffolding only>
+```
+
+The fields come from `--kind`, `--area`, `--audience`, `--owner`,
+`--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
+`--english-summary`, or the settings' `header_defaults`; otherwise they read
+`not stated`. Nothing in the document is inferred into them, and no output
+carries a clock value. The body adds only: `##`/`###` for sections and
+procedures, `####` for labels, the list label Word prints, `-` for a bullet,
+table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
+marks, and two image markers, `[image without text: the instruction in this
+image is not available as text]` and `[image, alternative text: ...]`.
+
+**The header block** is a contract with ingest, which stores the values of
+its three field lines and its two English lines as fields; Property, Header
+and Footer lines are stored as text only. Its exact form:
+
+- It stands right after the title line (line 1, `# <title>`) and ends at the
+  first empty line; the body follows.
+- Lines 2 to 6 are always written, in this order:
+  - `Document: <doc id>   Kind: <kind>   Area: <area>`
+  - `Audience: <who>   Owner: <owner>   Status: <status>`
+  - `Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>`
+  - `English title: <value>`
+  - `English summary: <value>`
+- Then optional lines, in the document's order: one `Property <name>: <value>`
+  per document property with text (the core `title`, `subject`,
+  `description`, `keywords`, `category`, then custom properties by
+  their names), one `Header: <field>` per running-head field, then one
+  `Footer: <field>` per running-foot field (a field is the text between
+  tabs, line ends and the paragraphs of a table cell; a field that repeats one
+  already written is dropped and counted, `header_footer_repeats`).
+- A field is its label, a colon, one blank and the value. Fields on one line
+  are joined by exactly three blanks (U+0020). The Source value is read from
+  the right: `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`;
+  the file name is what is left (it may hold a comma).
+- No value is escaped, trimmed or otherwise changed: a value that cannot be
+  written as it is, is refused. A field value (from the options or the
+  settings) must be one line of printable characters (a no-break space is
+  not; the direction marks LRM, RLM and ALM, U+200E, U+200F and U+061C, which
+  the reader keeps, are allowed, but not alone: a value of marks only is
+  empty to ingest), with no blank at either end, no run of three blanks and at most 200
+  characters. `Kind` and `Status` are closed lists: `procedure`, `runbook`,
+  `reference`, `form`; `current`, `superseded`, `unknown` (or `not stated`);
+  adding a value is a change to the tool and to ingest. The source file name
+  takes the same check and must not hold `, sha256 ` or `, migrated `. A
+  property name must be printable and must not hold a colon followed by a
+  blank or end in a colon.
+- An empty value is written `not stated`. A date (`Reviewed`, `Review by`,
+  `migrated`) is `YYYY-MM-DD`, a real calendar date, or `not stated`.
+- Property, header and footer values are the document's text with every run
+  of blanks written as one blank and the blanks at either end dropped
+  (counted, `header_value_edge_blanks_dropped`). When collapsing changes a
+  value inside it (`header_block_value_changed`), the report's
+  `needs_person` names it.
+- Ingest reads the block as follows (docs/ingest.md, "Header block
+  fields"): the three field lines, their fields joined by exactly three
+  blanks, each value with no blank at either end, not empty (a value of
+  blanks, no-break spaces or direction marks only is empty), at most 512
+  characters, and none but Source holding a run of three blanks; otherwise it
+  stores no field for the block. The tool writes at most 200 characters a
+  value. Source is also stored in its three parts, read from the right as
+  above. Then, up to the first empty line, an optional `English title:`
+  line and an optional `English summary:` line, once each and in that order
+  (one over its bound, 512 or 2,048 characters, loses only its own field),
+  and any number of lines starting `Property ` and a character that is not
+  white space, `Header:` or `Footer:` (with or without a blank after the
+  colon; the tool writes one), stored as text only (the tool writes property
+  names with their blanks collapsed). Any other
+  line there: no field for the block.
+- The word check reads the block with patterns that are the exact inverse of
+  this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
+  fails the check. The block has no other line type: a new one needs a
+  reader change first.
+
+Refused, naming file and line only: a `.doc` or encrypted file (save it as
+`.docx` first); a file that is not a `.docx` package, a macro document or a
+template; a file over 256 MiB, an XML part over 16 MiB, XML parts over 48 MiB
+together, more than 1,000,000 XML elements, nesting deeper than 200
+elements, a document type declaration anywhere in a part (pictures are never
+read, so they do not count); a literal credential
+(the converter's pattern; review and pass `--allow-secret-like`); a doc id
+outside the file-name rule above; a title a citation would change (a comma
+with a blank before it, two commas with only blanks between, or one at either
+end; a page mark, a form number, ` > `, a control or format character other
+than LRM, RLM and ALM, no letter or digit, over 200 characters). The title is
+one line: a line end in it is one blank (`line_ends_as_blank`, flagged
+`lines_joined`), a character the reader removes is dropped
+(`title_removed_characters`) and blank runs are written as one blank
+(`title_blanks_collapsed`), each counted. A comma the citation keeps is
+carried (a JCL job card as a title keeps `(ACCT),'TK',CLASS=A`); the
+direction marks are stored in the title and a citation does not show them.
+The Markdown converter still refuses a comma in a title (step 7).
+
+Settings (`--settings site.json`; an unknown key is refused): `style_roles`
+(Word style name to role, one entry per document family),
+`infer_headings_from_bold`, `infer_headings_from_size`,
+`infer_headings_from_caps`, `heading_size_ratio`, `heading_max_chars`,
+`warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
+`typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
+`junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
+`refuse`), `near_duplicate_threshold` and `header_defaults`. Not settings:
+the role list, the word check and the image markers (both define the corpus
+text), and the doc id rule (ingest and citations own it).
+
+**Site check (read-only).** On a rendered document and the files it came
+from, before its first edit:
+
+```bash
+python3 -m mainframe_rag.tools.docx_unify check /work/migrate/batch1/SITE-PROC-BACKUP-2026.md \
+  --lines /work/migrate/batch1/backup.lines.json --roles /work/migrate/batch1/backup.roles.txt
+```
+
+It writes nothing and prints one receipt: `result`, `source_words`,
+`document_words`, `missing`, `extra`, `lines_wrong`, the source line numbers
+of missing words and of words on a wrong line and the Markdown line numbers of
+extra words (the first 50 of each),
+header-block lines out of form, the census (`balanced` or `unbalanced`, with
+what was unaccounted or counted twice by element kind) and the label check
+(`labels_checked`, `labels_mismatched`). Counts and line numbers only, never
+text. Words are compared as written, whitespace-separated with their
+punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
+`RC=0`) is a changed word; a run of punctuation alone is not compared, except
+as the whole of a line (a JCL `/*` or `//` card), which is compared by all its
+chunks. Lines are compared too: each word aligned with its source must stand on
+the Markdown line render puts its source line on (one line per line of a lines
+kind or an unwrapped cell, one per heading, label or wrapped row), so a line
+removed, joined, split or moved fails the check (`lines_wrong`). The check reads the escapes below
+back as the ingest text reader does. The
+label check reads each list label of a paragraph or a top-level table cell as
+the Markdown prints it (the words the word check aligns with the source's
+label; a label inside a nested table or on the title line is not read back) back against its level text, with
+a decoder that shares nothing with the formatter, and compares it with the
+number the extraction counted. It does not recount: a count that is wrong
+the same way in the lines file and the document is not caught by the check;
+the numbering rules above are tested against expectations written from the
+standard. Exit 0 pass, 1 fail, 2 refused, 3 an internal
+error (a fixed message, no traceback). It proves the migration lost and added
+no word; later edits show as extra or missing words, and their review is the
+merge request.
+
+**Lines and the ingest text reader.** Every line render writes reads back through the ingest text reader
+(docs/ingest.md, section 2, "Text documents", as the text entry into
+ingest adds it) as the author's text, and no line reads as
+structure the author did not write. The reader first removes U+0000-0008,
+U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
+U+FEFF and a terminal escape sequence as a whole, and ends a line at U+000A,
+U+000D, U+0085, U+2028 and U+2029. The tool restates both lists
+(`READER_REMOVED`, `READER_LINE_ENDS` in `unified.py`, pinned by a test to
+the documented ones) and decides every escape on the line as the reader sees
+it, without the characters it removes, so a removed character before a mark
+never hides the mark. The stored text is the author's text less those
+characters.
+
+| Line kind | Written as | Reader rule | Stored |
+|---|---|---|---|
+| Title | `# ` and the title on one line (line ends one blank, removed characters dropped, blanks collapsed, each counted); one `\` before a final blank-then-`\`s-then-`#`s run | heading-end escape: drops that `\` | the title |
+| Section, procedure | `## ` or `### ` and the words on one line (a line end is one blank, counted), the same final-run escape; no letter or digit: refused | the same | the words |
+| Label (`PRE_LABEL`, `STEP_LABEL`) | `#### ` and the words on one line (the same) | level 4 is text | the line as written |
+| Body, step, precondition, warning, a layout or box cell, a note's later line | one Markdown line per line the author wrote, each with one `\` before the first kept character when, after at most three blanks, it is `#`, three backticks, `~~~`, `>`, `\|`, or a `\` before one of those or before another `\` | drops that one `\` | each line |
+| Sub-step | three blanks before its first line, then the same escape, decided on the whole line; later lines as a body line | the same | each line |
+| A note's first line | `[^n]: ` and the first line; later lines as a body line | text | each line |
+| Table row (steps or data table) | `\| cell \| cell \|`, a `\|` in a cell as `\\|`; a cell's lines and paragraphs joined by one blank (`cell_lines_joined`) | on a row, every `\\|` is `\|` | the row |
+| Header block | `Label: value`, never escaped (refused instead) | text, stored as fields | the line |
+
+**Line ends.** A line break, a carriage return, a page or column break (also
+counted in `read.page_and_column_breaks`), U+0085, U+2028 or U+2029 inside a
+paragraph ends a line, and so does each paragraph of a table cell and each
+line of each cell of a table nested in a cell (cell by cell, in reading order;
+no ` ; ` or ` / ` is written between them). In a body,
+step, precondition, warning, sub-step or note paragraph and in a layout or box
+cell each line is its own Markdown line, with the same escape decision as any
+other line, so a JCL sample keeps one card per line with its columns however
+it was typed: one paragraph per card, one paragraph with line breaks, a table
+cell, a text box, tabs, a monospaced style, or an indented in-stream card. A
+kind whose form is one line (the title, a section, a procedure, a label, a row
+of a steps or data table) writes each line end as one blank, counted
+(`line_ends_as_blank`, `cell_lines_joined`), and `needs_person` names
+`lines_joined`. Empty lines at either end of a paragraph (a page break before
+a heading) are dropped and counted (`edge_line_breaks_dropped`).
+
+**Blanks.** Every line keeps the blanks, tabs and no-break spaces inside it
+and at its start (a card's columns and indent); blanks at the end of a line are
+dropped and counted (`trailing_blanks_dropped`). The reader's chunker drops
+the blanks a paragraph (the lines between empty lines) starts with, so a block
+whose first line starts with blanks is written directly under the body, step,
+precondition, warning, sub-step or cell lines before it, where the reader keeps
+them. Where the form cannot keep them (the first line after a heading, a table
+row, a note's opening line or an empty line, and the start of a heading, whose
+words the reader starts at the first visible one) they are counted
+(`leading_blanks_dropped`) and `needs_person` names it. An indent set in
+Word's paragraph format, not typed as blanks, is formatting and is not
+carried. The title, running heads and feet and properties collapse runs to one
+blank (`title_blanks_collapsed`, `running_head_blanks_collapsed`,
+`property_blanks_collapsed`).
+
+**Between two words.** Something Word shows between two words that the lines
+do not carry as text (a symbol-font character, an inline picture, a note
+reference, an equation, a page number or date glyph, a placeholder, a field the
+tool does not place) is written as one blank when it stands between two
+characters that are not blanks (letters, digits, punctuation, Hebrew points, a
+geresh: `object_between_words_as_blank`) and as nothing next to a blank, so two
+words are never joined (a note reference before a full stop is written
+`word .`). A floating drawing or text box (anchored, or a VML shape positioned
+absolutely) stands beside the text: nothing is written for it there. A soft hyphen shows only
+where Word breaks the line, so the words on either side stay one word; a
+no-break hyphen is `-`; a tab is a tab. Word's accepted state of a deleted
+paragraph mark joins two paragraphs; it is a pending tracked change, counted
+and named in `needs_person`.
+
+The tool's tests hold, besides the generated documents, two sets written apart
+from the tool: hand-written procedure packages (12) and construct packages for
+the census and numbering, whose expectations were written from the file format
+before the tool ran on them. The hand-written set's figures (29 of 32
+procedures, 118 of 130 steps, 11 of 12 titles) are a regression floor on
+documents the prototype's rules were tuned on, not a measure on unseen
+documents.
+
 **3. Place and ingest.** Copy the PDFs into their layout folders on the corpus
 volume, the same way as manuals, then run the ordinary ingest
 (`sh scripts/tools/run-task.sh airgap:ingest`, above). Only new or changed
@@ -1222,14 +1627,14 @@ beyond the namespace record the platform team's evidence and owner instead.
 
 | Check | Required evidence |
 |---|---|
-| SCC and identities | Every product pod, completed ingest Job and console OAuth container has `openshift.io/scc` exactly `restricted-v2`; namespace UID/group ranges, admitted security contexts and actual process IDs match; no `anyuid` grant. A denied pod or unwritable volume blocks go-live. |
-| Images | Each running container's `imageID`, including OAuth, matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). `prove.sh` checks a and b are that evidence for every enabled role, and its receipt lists the digests ([prove](deploy.md#prove)). |
-| OAuth Route | A fresh unauthenticated `GET /ui` may show the provider chooser (403); `/oauth/start` redirects to OpenShift OAuth; login returns to `/ui`; a fresh session still requires authentication. No direct public API, Jaeger or Qdrant Route. |
-| Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The Route is `reencrypt`, targets OAuth 8443 and trusts the Service CA; the serving Secret matches its service identity. |
-| Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; the Route login still works (router to 8443) and a UWM scrape of `/metrics` succeeds when metrics are on. Record that the router and monitoring namespaces carry the `network.openshift.io/policy-group` labels (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
+| SCC and identities | Every product pod and completed ingest Job has `openshift.io/scc` exactly `restricted-v2`; namespace UID/group ranges, admitted security contexts and actual process IDs match; no `anyuid` grant. A denied pod or unwritable volume blocks go-live. |
+| Images | Each running container's `imageID` matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). `prove.sh` checks a and b are that evidence for every enabled role, and its receipt lists the digests ([prove](deploy.md#prove)). |
+| Route exposure | No Route reaches the agent (`oc -n "$NAMESPACE" get route rag-agent` finds none, ADR-0018). No direct public API, Jaeger or Qdrant Route. |
+| Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The `rag-openwebui` Route is `reencrypt`, targets the proxy's `https` port (8443) and trusts the Service CA; the serving Secret matches its service identity. |
+| Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; a UWM scrape of `/metrics` succeeds when metrics are on. Record that the monitoring namespaces carry the `network.openshift.io/policy-group` label (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
 | z/OS bridge (only with `ZOS_READ_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-mcp-ftp` exists and no `Route` names `rag-mcp-ftp`. From an agent pod, `rag-mcp-ftp:8081/healthz` answers and an `/mcp` request without the bearer is 401. From a debug pod in the namespace, `rag-mcp-ftp:8081` fails. The bridge pod runs the agent digest. Record the cluster-admin `EgressIP` (its `podSelector` is `app: rag-mcp-ftp` only) and the D8 probe receipts with ids, codes and counts only ([deploy](deploy.md#zos-read-deploy)). Repository tests prove the rendered rules, not their enforcement. |
 | Feedback ingress (only with `FEEDBACK_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-feedback-ingress` exists. From an agent pod, `rag-feedback:8080/healthz` answers; from the ingest Job pod, a debug pod and a pod in another namespace, `rag-feedback:8080` and the pod IP fail; an unauthenticated request to an agent-reachable data route is 401. The claim `rag-feedback-data` is Bound on the intended block class and the pod writes it under `restricted-v2`. Record that no site allow-all policy selects the feedback pod (policies are additive) and, for a default-deny egress site, that agent to feedback is allowed. Repository tests prove the rendered rules only, not enforcement. |
-| Egress | Prove a public TCP destination is reachable from each application policy context first; after the namespace default-deny egress policy with narrow DNS, Qdrant, OpenObserve, OAuth/API and gateway allows, a bounded direct-IP connection to that address fails while DNS and gateway calls succeed. Repeat ingest, gateway streaming probe, retrieval, tracing, OAuth login, cited answers and stream endings under the policy. An unresolved name or invalid certificate is not evidence of blocking. |
+| Egress | Prove a public TCP destination is reachable from each application policy context first; after the namespace default-deny egress policy with narrow DNS, Qdrant, OpenObserve, IdP and gateway allows, a bounded direct-IP connection to that address fails while DNS and gateway calls succeed. Repeat ingest, gateway streaming probe, retrieval, tracing, Open WebUI sign-in, cited answers and stream endings under the policy. An unresolved name or invalid certificate is not evidence of blocking. |
 | Node pulls | An uncached public image pull fails and an uncached internal-registry pull succeeds, recorded with digests and events. A cached image proves neither; NetworkPolicy success does not imply node isolation. |
 
 ```sh
@@ -1260,7 +1665,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | AD FS sign-in, user and admin (R3) | A test account in the allowed-role group signs in and appears in the admin user list with role `user` (not `pending`). A test account in the admin group signs in and has role `admin`. A test account in no role group is refused (a redirect to `/auth?error=...`, no session). With the [LDAP-attribute-only rule form](deploy.md#adfs-ldap-only-rule-form) the role lists are domain-qualified group names, single-quoted in `airgap.env`. Record the claims check in role-list mode before the deploy: exit 0 for a docs-group account, and exit 0 with `--expect-refused` for an account in neither docs group. Record the ID token size of the test account with the most groups. Above 8000 bytes, show that sign-out of that account returns to the IdP without an error. |
 | Role revocation (R3) | Two tests. **User:** remove a test user from the role group and sign in again: expect a refusal (`/auth?error=...`, no session) when no role group is left, or demotion to `user` for an admin who stays in the user group. **Admin holding a Functions-API key:** (1) the test admin holds a key allowed on `/api/v1/functions`; show it works (for example a listing of Functions answers 200). (2) Remove that admin from the admins group and every role group. (3) Sign in again: expect a refusal (`/auth?error=...`, no session), while the stored role stays admin. (4) Show the key still works. This is the documented residual: the IdP change applies only at the next successful sign-in, and the chart restricts keys to admins and to `/api/v1/functions`, so a removed admin keeps Functions-API admin until demoted. (5) Demote or delete the account in the Open WebUI admin UI. (6) Show the key is now refused. (7) If that admin owned the installer's `admin-api-key`, rotate it (deploy.md, "Admin API key (installer)"). Record ids and status codes only. |
 | Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the docs Pipe's answer-depth entries. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
-| Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The console `/ui` still works afterwards. |
+| Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The agent's `/healthz` and a direct `/v1/chat` turn still answer afterwards. |
 | Egress probe from the pod (R2) | From inside the pod, bounded direct-IP TCP attempts, with the tool the image provides as under the Egress row above. Reachable: the agent Service, cluster DNS and the IdP addresses. Blocked: a public address, the API server, Qdrant, the gateway and a pod in another namespace. Record that no policy grants this pod egress beyond the chart's allow-list (agent, DNS, IdP): list the policies that select the pod (`oc -n "$NAMESPACE" get networkpolicy -o yaml`, names and egress rules only); a namespace default-deny that also selects it is expected and adds nothing. Namespace-admin can run the pod-side attempts and read the namespace policies. The API-server and other-namespace targets, and node-level flows, need platform evidence from the network team. |
 | Blocked endpoints at the router (E1) | With `$C` a signed-in user's session cookie and `$H` the Route host, run the POST loop from the "Allow-list proxy" paragraph of [deploy.md](deploy.md#docs-front-end) through the real router and Route (the paragraph's "Site acceptance" block, not a port-forward). Every path must return `403` (`400` for the null byte), and nothing may be stored. An ordinary chat must still answer through the Docs model. |
 | Storage class (S1) | `oc -n "$NAMESPACE" get pvc rag-openwebui-data -o jsonpath='{.status.phase} {.spec.accessModes} {.spec.storageClassName}{"\n"}'` shows `Bound`, `ReadWriteOnce` and the intended class. The class is block storage, never NFS: `oc get storageclass` and its provisioner need cluster-read, otherwise platform evidence from the storage team. |
@@ -1268,8 +1673,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | Session lifetime (R3) | After sign-in, the session token expires in about 8 hours (`JWT_EXPIRES_IN`): decode the session token's `exp` against `iat` (claims only, never the token itself), or confirm the setting in the pod's rendered environment (`oc -n "$NAMESPACE" get deploy rag-openwebui -o yaml`, name and value of `JWT_EXPIRES_IN` only). |
 | No vector store or uploads (V1) | After the answer above, the data directory on the claim has no vector store directory, no vector tables and no `uploads/` content. List names and counts only. |
 | Retention purge scheduled (S2) | The chat-purge sidecar is running and its state file on the claim reports `consecutive_failures` 0 and a recent `last_success`. `OPENWEBUI_RETENTION_DAYS` matches the site decision (default 30). |
-| Console fallback (ADR-0008 item 5) | The OAuth console Route and `/ui` still work with Open WebUI up. |
-| Rollback leaves the PVC (K1) | Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. The Deployment, Service, Route, NetworkPolicy and ConfigMap are gone, `rag-openwebui-data` is still Bound, and the agent and console are unaffected. Then set it back to `true` and re-deploy; the next ordinary chat succeeds. |
+| Rollback leaves the PVC (K1) | Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. The Deployment, Service, Route, NetworkPolicy and ConfigMap are gone, `rag-openwebui-data` is still Bound, and the agent is unaffected. Then set it back to `true` and re-deploy; the next ordinary chat succeeds. |
 
 Record the platform team's evidence and owner for any step that needs cluster-scoped
 access.
@@ -1298,7 +1702,7 @@ checkpoint, start with [the fresh Kind guide](local-kind.md).
 To test the deployment scripts and Kubernetes manifests locally without access to an OpenShift cluster, the project standardizes on **Kind** (Kubernetes-in-Docker) paired with a local registry container on port 5000.
 
 Kind is also the release rehearsal: production release transfer requires
-[the release gate](release-verification.md). OpenShift SCC, OAuth, Route, Service
+[the release gate](release-verification.md). OpenShift SCC, Route, Service
 CA and isolation checks are not exercised in Kind; they run on the site under
 [site OpenShift acceptance](#site-openshift-acceptance).
 
@@ -1341,7 +1745,7 @@ The current recipe differs from older HTTP/direct-mock examples:
    Set `GATEWAY_API_KEY_SECRET=test-gateway-keys` and
    `GATEWAY_CA_CONFIGMAP=test-gateway-ca`.
 4. Use the production deployment pipeline with small test resource overrides,
-   `AGENT_ROUTE=false`, and the loaded candidate ingest image to generate the
+   and the loaded candidate ingest image to generate the
    corpus. Kind needs its own volume-group override because it has no SCC.
    Never copy that fixed group into the OpenShift production values.
 5. `application_contracts.py` checks real application responses and stream
@@ -1355,7 +1759,7 @@ The release rehearsal uses [the release guide's generator](release-verification.
 No mock or test gateway belongs in production manifests or application images.
 
 Access Kind privately with `kubectl -n "$NAMESPACE" port-forward svc/rag-agent
-8080:8080` and open `http://localhost:8080/ui`. Kind supplies no OpenShift OAuth,
+8080:8080` and check `http://localhost:8080/healthz`. Kind supplies no OpenShift
 Route, Service CA or SCC evidence. Only remove the newly created disposable
 cluster after retaining diagnostics and synthetic recovery evidence.
 
@@ -1466,12 +1870,6 @@ curl -X POST http://rag-agent:8080/v1/chat \
   -d '{"messages": [{"role": "user", "content": "How do I resolve IEA500I command rejected?"}]}'
 ```
 
-#### Operator console (`GET /ui`)
-Server-rendered console (ADR-0004: Jinja2 + HTMX + SSE, browser-only session
-state). `UI_ENABLED` unset/false returns the stable 404 envelope; the
-production chart sets it true, and external access is the OAuth-proxied
-Route from §4.4.2.
-
 #### Streaming (`?stream=true`)
 Both the query parameter and the body field (`"stream": true`) enable
 server-sent events; the query parameter wins when both are set. Frame
@@ -1520,7 +1918,7 @@ Without an installed console script use `python -m mainframe_rag.ops ...`
 | **Stale airgap.env IMAGE_SHA** | `airgap:pack` / `airgap:load` fail with `IMAGE_SHA=<sha> is not the checked-out commit` right after checking out a new SHA | `airgap.env` is gitignored local state from a previous rehearsal — its `IMAGE_SHA` no longer matches HEAD. Explicit env beats the file (`IMAGE_SHA=$(git rev-parse HEAD) sh scripts/tools/run-task.sh airgap:pack`), or update the file. |
 | **Stale dist/ tarballs fill disk** | `pack`/`load` fail with no-space errors after several rehearsals | Every pack leaves a ~1.5 GB `qdrant-pdf-rag-<sha>.tar` in gitignored `dist/`; only the MANIFEST-pinned one is live. Delete superseded tarballs (keep the `.tar.sha256` of the live one) — pack never prunes. |
 | **Kind ErrImagePull on localhost:5000** | mock/corpus-gen pods fail with `dial tcp [::1]:5000: connect: connection refused` | The Kind `containerdConfigPatches` in §4.7 must mirror **both** `localhost:5000` and `airgap-registry:5000` to the registry container — one key per naming family used by the manifests. Recreate the cluster with the documented config (containerd mirrors are set at creation). |
-| **Console Route deploy fail-close** | `sh scripts/tools/run-task.sh airgap:deploy` dies on the oauth-proxy `sha256:PENDING` pin or a missing `rag-agent-oauth-cookie` Secret | Record the digest in `images.txt` + repack and create the cookie Secret (§4.4.2); or deploy with `AGENT_ROUTE=false` (ClusterIP-only, `/ui` still served in-cluster). |
+| **Retired console Route leftovers** | `airgap:validate` / `airgap:deploy` refuse on any `AGENT_ROUTE` value (retired key), a Route `rag-agent` the release does not own, or an unused `rag-agent-oauth-cookie` Secret | Follow §4.4.2: remove the key, remove or retarget the foreign Route, and delete the cookie Secret once the release is accepted (the refusal names the command). |
 
 <a id="54-qdrant-632-topology-operations-issue-360"></a>
 ### 5.4 Qdrant 6/3/2 topology operations
@@ -2052,4 +2450,3 @@ Site qualification (peer→pod→worker layout, failure domains, storage
 headroom, measured failover/resync/restore) is recorded in the approved
 venue with private details kept out of git; three loopback containers
 prove distributed software behavior only.
-| **`/ui` returns 404** | Console request returns the stable `404 not_found` envelope | `UI_ENABLED` is unset/false for the agent process. The production chart sets it true; for local runs use `UI_ENABLED=true sh scripts/tools/run-task.sh local:agent` or `sh scripts/tools/run-task.sh local:stack`. |

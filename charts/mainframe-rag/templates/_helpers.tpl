@@ -496,9 +496,6 @@ never values. Admin roles are checked too: an admin role alone signs a user in.
 {{- $z := .Values.zosRead | default dict -}}
 {{- if $z.enabled -}}
 {{- $guard := "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
-{{- if .Values.route.enabled -}}
-{{- fail (printf "zosRead.enabled=true refused with route.enabled=true (AGENT_ROUTE): %s" $guard) -}}
-{{- end -}}
 {{- if not .Values.networkPolicy.enabled -}}
 {{- fail (printf "zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $guard) -}}
 {{- end -}}

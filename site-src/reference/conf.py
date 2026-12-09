@@ -7,6 +7,8 @@ nothing but Sphinx and cannot reach Qdrant, models or secrets.
 """
 
 import logging
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,6 +46,8 @@ autodoc_default_options = {
     "show-inheritance": True,
 }
 autodoc_member_order = "bysource"
+# viewcode would list mocked third-party modules and link to pages it never writes.
+viewcode_follow_imported_members = False
 
 # Third-party runtime dependencies: mocked, never imported.
 autodoc_mock_imports = [
@@ -67,6 +71,54 @@ exclude_patterns = ["_build"]
 html_theme = "furo"
 html_title = "mainframe_rag API reference"
 html_show_sourcelink = False
+
+
+def _build_commit():
+    """The commit this reference is built from: set by scripts/build_reference.sh,
+    else read from git. A build that cannot name its commit fails."""
+    commit = os.environ.get("SITE_COMMIT", "")
+    if not commit:
+        commit = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+    return commit
+
+
+_COMMIT = _build_commit()
+rst_epilog = f"""
+.. |build_commit| replace:: ``{_COMMIT[:12]}``
+.. _build_commit: https://github.com/yonatan895/qdrant-pdf-rag/tree/{_COMMIT}
+"""
+
+# The project site's look, within Furo's own options: system font stacks, the
+# site's one accent colour and surfaces, in both themes. Furo stores the reader's
+# theme choice under the same key as the site's switch.
+_FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Liberation Sans", Arial, sans-serif'
+_MONO = 'ui-monospace, "SFMono-Regular", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "Liberation Mono", monospace'
+# The sidebar's brand links back to the project site (_templates/sidebar/brand.html).
+templates_path = ["_templates"]
+html_static_path = ["_static"]
+html_css_files = ["site-overrides.css"]
+html_theme_options = {
+    "light_css_variables": {
+        "font-stack": _FONT,
+        "font-stack--monospace": _MONO,
+        "color-brand-primary": "#0a58a8",
+        "color-brand-content": "#0a58a8",
+        "color-background-primary": "#ffffff",
+        "color-background-secondary": "#f5f7fa",
+        "color-foreground-primary": "#16191d",
+        "color-foreground-secondary": "#4b5563",
+    },
+    "dark_css_variables": {
+        "color-brand-primary": "#7ab4ff",
+        "color-brand-content": "#7ab4ff",
+        "color-background-primary": "#0f1216",
+        "color-background-secondary": "#161a20",
+        "color-foreground-primary": "#e5e8ec",
+        "color-foreground-secondary": "#a3acb9",
+    },
+}
 
 # Docstrings in this package are plain prose, not reStructuredText, so docutils
 # reports markup findings on text that is correct as written. Source files are
@@ -122,6 +174,17 @@ def _install_filter(app):
         handler.filters.insert(0, handler.filters.pop())
 
 
+def _unlink_problematic(app, doctree, docname):
+    """Docstring markup docutils cannot read (a bare ``*`` in prose) becomes a
+    problematic node linking to its system message. Those messages are
+    suppressed above, so the link would dangle: keep the text, drop the link."""
+    from docutils import nodes
+
+    for node in list(doctree.findall(nodes.problematic)):
+        node.replace_self(nodes.inline(node.rawsource, node.astext(), ids=list(node["ids"])))
+
+
 def setup(app):
     app.connect("autodoc-skip-member", _skip_mock_artifacts)
     app.connect("builder-inited", _install_filter)
+    app.connect("doctree-resolved", _unlink_problematic)

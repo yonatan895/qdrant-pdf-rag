@@ -2150,8 +2150,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             pipe_mod, pipe_sha256 = load_pipe()
         except PipeUnavailable as exc:
-            print(f"FAIL: {exc} (integrations/openwebui/docs_pipe.py in the evaluator "
-                  "checkout)", file=sys.stderr)
+            print(f"FAIL: {exc} (charts/mainframe-rag/files/openwebui/docs_pipe.py in the "
+                  "evaluator checkout)", file=sys.stderr)
             return 2
 
     sessions_identity: dict[str, Any] | None = None

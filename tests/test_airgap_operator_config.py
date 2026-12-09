@@ -512,8 +512,9 @@ def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
 def test_registry_chart_env_declarations_exist_in_chart_templates():
     from scripts.airgap.operator_keys import OPERATOR_KEYS
 
+    templates = REPO / "charts" / "mainframe-rag" / "templates"
     templates_text = "\n".join(
-        p.read_text(encoding="utf-8") for p in sorted((REPO / "charts" / "mainframe-rag" / "templates").glob("*.yaml"))
+        p.read_text(encoding="utf-8") for p in sorted([*templates.glob("*.yaml"), *templates.glob("*.tpl")])
     )
     for entry in OPERATOR_KEYS:
         if "chart_env" not in entry.surfaces:
@@ -540,18 +541,17 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     assert check_sync(tmp_path) == []
 
     common = tmp_path / "scripts/airgap/common.sh"
-    common.write_text(common.read_text(encoding="utf-8").replace(" UI_ENABLED", ""), encoding="utf-8")
+    before = common.read_text(encoding="utf-8")
+    assert before.count(" TRACE_TIMEOUT ") == 1  # only in OPERATOR_ENV_KEYS
+    common.write_text(before.replace(" TRACE_TIMEOUT ", " "), encoding="utf-8")
     findings = check_sync(tmp_path)
-    assert any("OPERATOR_ENV_KEYS" in f and "UI_ENABLED" in f for f in findings)
+    assert any("OPERATOR_ENV_KEYS" in f and "TRACE_TIMEOUT" in f for f in findings)
 
     # Drop a key from _RETIRED_ENV_KEYS in common.sh: the exported retired-key
     # guard must match model_config.RETIRED_KEYS, not a hand-kept copy.
-    common.write_text(
-        common.read_text(encoding="utf-8").replace(
-            ' REGISTRY_INTERNAL VLLM_BASE_URL"', ' REGISTRY_INTERNAL"'
-        ),
-        encoding="utf-8",
-    )
+    before = common.read_text(encoding="utf-8")
+    assert before.count(' UI_ENABLED VLLM_BASE_URL"') == 1
+    common.write_text(before.replace(' UI_ENABLED VLLM_BASE_URL"', ' UI_ENABLED"'), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
 
@@ -822,7 +822,6 @@ def test_config_check_mirrors_the_zos_read_refusals():
     assert zos_errors(enabled) == []
     for chosen, rule in (
         ({"OPENWEBUI_OIDC_ADMIN_ROLES": "zq-site-admins"}, "must be listed in ZOS_READ_APPROVED_ROLES"),
-        ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
         ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
         ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"}, "refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"),
         ({"ZOS_FTP_TRANSPORT_MODE": "zq-auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
@@ -836,6 +835,42 @@ def test_config_check_mirrors_the_zos_read_refusals():
         errors = zos_errors({**enabled, **chosen})
         assert any(rule in e for e in errors), (chosen, errors)
         assert not any(v in e for e in errors for v in chosen.values() if v not in ("", "true", "false")), errors
+
+
+def test_config_check_mirrors_the_site_eval_refusals():
+    """Same fixed texts as map_values.py (one owner, site_eval_config), each key against its
+    range whatever the switch says, no value echoed; unset and the documented bounds pass."""
+    from scripts.airgap.config_tool import check_config
+
+    def site_errors(values):
+        errors, _ = check_config(values)
+        return [e for e in errors if "SITE_EVAL" in e]
+
+    assert site_errors({}) == []
+    assert site_errors({"SITE_EVAL_ENABLED": "true", "SITE_EVAL_START": "00:00", "SITE_EVAL_WINDOW_MINUTES": "720",
+                        "SITE_EVAL_MAX_CALLS": "102", "SITE_EVAL_PAUSE_S": "0.25", "SITE_EVAL_ROWS": "48",
+                        "SITE_EVAL_CONCURRENCY": "4", "SITE_EVAL_STOP_AFTER_FAILURES": "1"}) == []
+    for chosen, rule in (
+        ({"SITE_EVAL_ENABLED": "on"}, "SITE_EVAL_ENABLED must be true/false"),
+        ({"SITE_EVAL_START": "24:00"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+        ({"SITE_EVAL_START": "7:15"}, "SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59"),
+        ({"SITE_EVAL_WINDOW_MINUTES": "29"}, "SITE_EVAL_WINDOW_MINUTES must be an integer from 30 to 720"),
+        ({"SITE_EVAL_MAX_CALLS": "20001"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+        ({"SITE_EVAL_MAX_CALLS": "101"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+        ({"SITE_EVAL_MAX_CALLS": "0"}, "SITE_EVAL_MAX_CALLS must be an integer from 102 to 20000"),
+        ({"SITE_EVAL_PAUSE_S": "90"}, "SITE_EVAL_PAUSE_S must be a number from 0 to 60"),
+        ({"SITE_EVAL_ROWS": "401"}, "SITE_EVAL_ROWS must be an integer from 48 to 400"),
+        ({"SITE_EVAL_CONCURRENCY": "0"}, "SITE_EVAL_CONCURRENCY must be an integer from 1 to 4"),
+        ({"SITE_EVAL_STOP_AFTER_FAILURES": "11"}, "SITE_EVAL_STOP_AFTER_FAILURES must be an integer from 1 to 10"),
+        ({"SITE_EVAL_CONCURRENCY": "4", "REQUEST_MAX_CONCURRENT": "3"},
+         "SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set"),
+    ):
+        errors = site_errors({"SITE_EVAL_ENABLED": "false", **chosen})
+        assert errors == [rule], (chosen, errors)
+    # The agent's limit unset (0 admits any number) or at least the night's width: accepted.
+    for admitted in ("0", "2", "4"):
+        assert site_errors({"SITE_EVAL_CONCURRENCY": "2", "REQUEST_MAX_CONCURRENT": admitted}) == [], admitted
+    assert site_errors({"REQUEST_MAX_CONCURRENT": "1"}) == []      # the night's default is one
 
 
 def test_config_sh_help_and_argument_errors(tmp_path):

@@ -8,7 +8,6 @@
       "AGENT_MEMORY_REQUEST",
       "AGENT_NETWORK_POLICY",
       "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES",
-      "AGENT_ROUTE",
       "ANSWER_CODING_MODE_ENABLED",
       "ANSWER_EXPAND_ENABLED",
       "ANSWER_HIT_LIMIT",
@@ -150,6 +149,14 @@
       "RESEARCH_STAGE_BUDGET_S",
       "RETRIEVE_MAX_CHUNKS_PER_DOC",
       "SERVICEMONITOR_ENABLED",
+      "SITE_EVAL_CONCURRENCY",
+      "SITE_EVAL_ENABLED",
+      "SITE_EVAL_MAX_CALLS",
+      "SITE_EVAL_PAUSE_S",
+      "SITE_EVAL_ROWS",
+      "SITE_EVAL_START",
+      "SITE_EVAL_STOP_AFTER_FAILURES",
+      "SITE_EVAL_WINDOW_MINUTES",
       "SKOPEO_ARGS",
       "SNAPSHOT_STORAGE_CLASS",
       "SNEAKERNET_GAP_TRUSTED_PUB",
@@ -184,7 +191,6 @@
       "TOOL_RESEARCH_PLAN_MAX_TOKENS",
       "TOOL_RESEARCH_STAGE_BUDGET_S",
       "TOOL_RESEARCH_TOOLS",
-      "UI_ENABLED",
       "ZOS_BRIDGE_CPU_LIMIT",
       "ZOS_BRIDGE_CPU_REQUEST",
       "ZOS_BRIDGE_MEMORY_LIMIT",
@@ -212,10 +218,12 @@
       "ZOWE_MCP_TIMEOUT_S"
     ],
     "retired_env_keys": [
+      "AGENT_ROUTE",
       "JAEGER_ENABLED",
       "JAEGER_QUERY_URL",
       "OPENSHIFT_NAMESPACE",
       "REGISTRY_INTERNAL",
+      "UI_ENABLED",
       "VLLM_BASE_URL"
     ],
     "task_names": [
@@ -333,10 +341,6 @@
       "mainframe-rag:images.ingest.pullPolicy",
       "mainframe-rag:images.ingest.repository",
       "mainframe-rag:images.ingest.tag",
-      "mainframe-rag:images.oauthProxy.digest",
-      "mainframe-rag:images.oauthProxy.pullPolicy",
-      "mainframe-rag:images.oauthProxy.repository",
-      "mainframe-rag:images.oauthProxy.tag",
       "mainframe-rag:images.openobserve.pullPolicy",
       "mainframe-rag:images.openobserve.repository",
       "mainframe-rag:images.openobserve.tag",
@@ -452,8 +456,15 @@
       "mainframe-rag:resources.feedback.requests.cpu",
       "mainframe-rag:resources.feedback.requests.memory",
       "mainframe-rag:route.destinationCA",
-      "mainframe-rag:route.enabled",
       "mainframe-rag:route.timeoutSeconds",
+      "mainframe-rag:siteEval.concurrency",
+      "mainframe-rag:siteEval.enabled",
+      "mainframe-rag:siteEval.maxCalls",
+      "mainframe-rag:siteEval.pauseSeconds",
+      "mainframe-rag:siteEval.rows",
+      "mainframe-rag:siteEval.start",
+      "mainframe-rag:siteEval.stopAfterFailures",
+      "mainframe-rag:siteEval.windowMinutes",
       "mainframe-rag:storage.className",
       "mainframe-rag:teamTools.gitlab.approvedRoles",
       "mainframe-rag:teamTools.gitlab.authMode",
@@ -495,7 +506,6 @@
       "mainframe-rag:tracing.enabled",
       "mainframe-rag:tracing.endpoint",
       "mainframe-rag:tracing.serviceName",
-      "mainframe-rag:ui.enabled",
       "mainframe-rag:zosRead.approvedRoles",
       "mainframe-rag:zosRead.auditKey.key",
       "mainframe-rag:zosRead.auditKey.secretName",
@@ -583,9 +593,6 @@
       "manifest ingest",
       "manifest ingest_config_digest",
       "manifest ingest_digest",
-      "manifest oauth_proxy",
-      "manifest oauth_proxy_config_digest",
-      "manifest oauth_proxy_digest",
       "manifest openobserve",
       "manifest openobserve_config_digest",
       "manifest openobserve_digest",
@@ -621,7 +628,6 @@
       "member app-agent-{IMAGE_SHA}.tar",
       "member app-ingest-{IMAGE_SHA}.tar",
       "member bootstrap.sh",
-      "member oauth-proxy-image.tar",
       "member openobserve-image.tar",
       "member openwebui-image.tar",
       "member openwebui-proxy-image.tar",
@@ -639,7 +645,9 @@
     ]
   },
   "removed": {
-    "airgap_env_keys": [],
+    "airgap_env_keys": [
+      "AGENT_ROUTE"
+    ],
     "retired_env_keys": [],
     "task_names": [
       "local:colab:initialize-fresh",
@@ -647,9 +655,20 @@
       "local:colab:run",
       "local:colab:stop"
     ],
-    "chart_values": [],
+    "chart_values": [
+      "mainframe-rag:images.oauthProxy.digest",
+      "mainframe-rag:images.oauthProxy.pullPolicy",
+      "mainframe-rag:images.oauthProxy.repository",
+      "mainframe-rag:images.oauthProxy.tag",
+      "mainframe-rag:route.enabled"
+    ],
     "script_flags": [],
     "gap_paths": [],
-    "bundle_layout": []
+    "bundle_layout": [
+      "manifest oauth_proxy",
+      "manifest oauth_proxy_config_digest",
+      "manifest oauth_proxy_digest",
+      "member oauth-proxy-image.tar"
+    ]
   }
 }

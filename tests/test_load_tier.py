@@ -681,7 +681,6 @@ def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory
     from prometheus_client.parser import text_string_to_metric_families
 
     monkeypatch.setenv("METRICS_ENABLED", "true")
-    monkeypatch.setenv("UI_ENABLED", "true")
     mock, stop_mock = _start_mock("outcomes", {"MOCK_TOKEN_INTERVAL_MS": "100"})
     proc = None
     try:
@@ -712,8 +711,7 @@ def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory
         assert refusal.status_code == 200
         assert refusal.json()["citations"] == []
         assert refusal.json()["verification_state"] == "insufficient_evidence"
-        for endpoint, path in [("answer", "/v1/answer"), ("chat", "/v1/chat"),
-                               ("console", "/ui/chat/stream")]:
+        for endpoint, path in [("answer", "/v1/answer"), ("chat", "/v1/chat")]:
             payload = ({"query": QUERIES[0], "stream": True} if endpoint == "answer" else
                        {"messages": [{"role": "user", "content": QUERIES[0]}]})
             if endpoint == "chat":

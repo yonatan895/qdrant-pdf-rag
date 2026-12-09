@@ -1,0 +1,194 @@
+{
+ "case": "n05-hebrew2-values",
+ "construct": "hebrew2 level \"%1.\" with values 1..24; right-to-left paragraphs",
+ "spec": [
+  "17.18.59 ST_NumberFormat hebrew2: \"The set of characters used by this numbering format for values 1-22 is U+05D0-U+05D9, U+05DB, U+05DC, U+05DE, U+05E0-U+05E2, U+05E4, and U+05E6- U+05EA, respectively.\"",
+  "17.18.59 ST_NumberFormat hebrew2: \"1. Repeatedly subtract the size of the set (22) from the value until the result is equal to or less than the size of the set. 2. Write the symbol represented by the result value. 3. Then the [tav] symbol is repeated (to the right of the first symbol) for each time the size of the set was subtracted from the original value.\"; example (informative) printed with the tav to the LEFT of alef/bet",
+  "MS-OI29500 2.1.548 (17.18.59) y: \"The standard specifies the set of characters used by hebrew2 numbering format for values 1-22. Word adds the RTL character U+200F before every sequence number used by this numbering format.\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\""
+ ],
+ "carried_in_order": [
+  "תוויות מדפים באולם D",
+  "סמן את מדף D-01 בתווית חדשה",
+  "סמן את מדף D-02 בתווית חדשה",
+  "סמן את מדף D-03 בתווית חדשה",
+  "סמן את מדף D-04 בתווית חדשה",
+  "סמן את מדף D-05 בתווית חדשה",
+  "סמן את מדף D-06 בתווית חדשה",
+  "סמן את מדף D-07 בתווית חדשה",
+  "סמן את מדף D-08 בתווית חדשה",
+  "סמן את מדף D-09 בתווית חדשה",
+  "סמן את מדף D-10 בתווית חדשה",
+  "סמן את מדף D-11 בתווית חדשה",
+  "סמן את מדף D-12 בתווית חדשה",
+  "סמן את מדף D-13 בתווית חדשה",
+  "סמן את מדף D-14 בתווית חדשה",
+  "סמן את מדף D-15 בתווית חדשה",
+  "סמן את מדף D-16 בתווית חדשה",
+  "סמן את מדף D-17 בתווית חדשה",
+  "סמן את מדף D-18 בתווית חדשה",
+  "סמן את מדף D-19 בתווית חדשה",
+  "סמן את מדף D-20 בתווית חדשה",
+  "סמן את מדף D-21 בתווית חדשה",
+  "סמן את מדף D-22 בתווית חדשה",
+  "סמן את מדף D-23 בתווית חדשה",
+  "סמן את מדף D-24 בתווית חדשה"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "סמן את מדף D-01 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fא.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-02 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fב.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-03 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fג.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-04 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fד.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-05 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fה.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-06 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fו.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-07 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fז.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-08 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fח.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-09 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fט.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-10 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fי.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-11 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fכ.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-12 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fל.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-13 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fמ.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-14 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fנ.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-15 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fס.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-16 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fע.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-17 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fפ.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-18 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fצ.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-19 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fק.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-20 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fר.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-21 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fש.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-22 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fת.",
+   "expect": "label"
+  },
+  {
+   "text": "סמן את מדף D-23 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fאת.",
+   "expect": "flag"
+  },
+  {
+   "text": "סמן את מדף D-24 בתווית חדשה",
+   "format": "hebrew2",
+   "word_label": "\u200fבת.",
+   "expect": "flag"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 25
+ }
+}

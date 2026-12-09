@@ -3,61 +3,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mainframe RAG</title>
-<meta name="description" content="Citation-first answers over mainframe manuals on an air-gapped OpenShift cluster.">
+<title>Overview - Mainframe RAG</title>
+<meta name="description" content="Answers for mainframe operators from their manuals, with citations, inside an air-gapped OpenShift cluster.">
 <meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="css/site.css">
-<script src="js/site.js" defer></script>
+<script src="js/site.js"></script>
 </head>
-<body>
+<body data-page="home">
 <a class="skip" href="#main">Skip to content</a>
-<header class="site"><div class="wrap">
-<a class="brand" href="index.html">Mainframe RAG</a>
-<nav aria-label="Primary"><ul><li><a href="index.html" aria-current="page">Home</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="evaluation.html">Evaluation</a></li><li><a href="engineering.html">Engineering</a></li><li><a href="reference/">Reference</a></li></ul></nav>
+<!-- header:start -->
+<header class="site"><div class="wrap bar">
+<a class="brand" href="index.html"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="11" height="4" rx="1"/></svg><span>Mainframe RAG</span></a>
+<nav class="primary" aria-label="Primary"><ul><li><a href="index.html" aria-current="page">Overview</a></li><li><a href="architecture.html">How it works</a></li><li><a href="deploy.html">Deploy and operate</a></li><li><a href="evaluation.html">Evaluation</a></li><li><a href="engineering.html">Engineering</a></li><li><a href="reference.html">Reference</a></li></ul></nav>
+<button class="theme" type="button" hidden aria-live="polite">Theme: system</button>
 </div></header>
-<main id="main"><div class="wrap">
+<!-- header:end -->
+<main id="main" class="wrap">
+<h1>Answers from mainframe manuals, with citations, inside an air gap</h1>
+<p class="lede">Mainframe RAG answers questions from mainframe operators and system programmers, using the manuals their site already holds. An answer cites the document, the section and the page it relies on. It runs on an OpenShift cluster with no connection to the internet.</p>
 
-<h1>Cited answers over mainframe manuals, inside an air-gapped cluster</h1>
-<p class="lede">Mainframe RAG is a citation-first question-answering service for a large private corpus of mainframe manuals. It runs on air-gapped OpenShift with no runtime downloads and no cloud inference, and every answer carries exact citations: document number, title, heading path and printed page label.</p>
+<h2>What it is for</h2>
+<p>Operators ask about messages, abend codes, commands, JCL and how a product is meant to behave. The answers are in a large private collection of vendor manuals: mostly IBM, plus other mainframe vendors. Searching those manuals by hand is slow.</p>
+<p>The service finds the passages that answer a question. A reasoning model is then asked to write the answer from those passages only. If the passages do not answer the question, the reply says so instead of guessing.</p>
 
-<ul class="stats" aria-label="Headline measurements">
-<li class="stat" data-result="dev-recall-at-5"><span class="num">&hellip;</span><span class="lbl">Dev retrieval recall@5</span><span class="meta"><a href="data/results.json">data/results.json</a></span></li>
-<li class="stat" data-result="dev-mrr"><span class="num">&hellip;</span><span class="lbl">Dev retrieval MRR</span><span class="meta"><a href="data/results.json">data/results.json</a></span></li>
-<li class="stat" data-result="ann-overlap-shipped"><span class="num">&hellip;</span><span class="lbl">Dense ANN overlap@8 with exact search</span><span class="meta"><a href="data/results.json">data/results.json</a></span></li>
-<li class="stat" data-result="corpus-points"><span class="num">&hellip;</span><span class="lbl">Indexed points in the corpus</span><span class="meta"><a href="data/results.json">data/results.json</a></span></li>
+<h2>What a reader gets</h2>
+<ul>
+<li><strong>An answer</strong> written from the passages that were found.</li>
+<li><strong>Citations</strong>: document number, title, heading path and the printed page label, or the PDF page where the manual has no label. Each one is checked against the text the model was given. A reply that declines carries none, and a reply with no citation that passes the check is labelled <code>unverified_draft</code>.</li>
+<li><strong>A verification state</strong>: <code>accepted</code>, <code>insufficient_evidence</code>, <code>unverified_draft</code> or <code>generation_incomplete</code>.</li>
+<li><strong>The exact evidence</strong> behind a citation, which can be read back without any model call.</li>
+<li><strong>Draft scripts</strong> (JCL, REXX, operator steps) when asked, always marked for human review.</li>
 </ul>
-<p class="nojs">Numbers on this page are rendered from JSON; if they do not appear, read them directly in <a href="data/results.json">data/results.json</a>.</p>
-<p class="callout"><strong>Read these as development-set numbers.</strong> They come from the dev golden set, which informed tuning decisions, on one embedding profile and one date. They are not an independent quality estimate. <a href="evaluation.html">Method, exposure and the full dated table</a>.</p>
 
-<figure id="demo" hidden>
-<video controls preload="metadata" poster="media/poster.jpg" width="1280" height="720">
-<source src="media/demo.mp4" type="video/mp4">
-<source src="media/demo.webm" type="video/webm">
-</video>
-<figcaption>Scripted demo on an invented &ldquo;Synthetic Corp&rdquo; corpus: the operator console against a local stack with real embeddings (Qwen3-Embedding-0.6B) and a small local reasoning model (Gemma-4 E4B) on one 8&nbsp;GB GPU. Waiting time is sped up about 2&times;; answer quality here says nothing about the production profile.</figcaption>
-</figure>
+<h2>What it does not do</h2>
+<ul>
+<li>Search never calls a language model; it calls the embedding model to embed the query and, when reranking is on, the reranker model. The answer step calls the language model.</li>
+<li>It changes nothing on the mainframe. Its optional z/OS reads are read-only and off by default.</li>
+<li>Manuals stay inside the enterprise. None are in the source repository, and none are on this site.</li>
+<li>It hosts no models. The platform team serves them; this product calls them over HTTP.</li>
+</ul>
 
-<h2>What it does</h2>
-<div class="cards four">
-<div class="card"><h3>Hybrid retrieval</h3><p>Dense embeddings and BM25 sparse vectors in Qdrant, fused with weighted reciprocal rank fusion. Search itself never calls a language model.</p></div>
-<div class="card"><h3>Evidence-first answers</h3><p>A reasoning model drafts the answer from supplied evidence. The service labels the outcome and declines with an explicit state when the evidence is insufficient.</p></div>
-<div class="card"><h3>Air-gap native</h3><p>Pinned images, wheels and BM25 weights, delivered as a signed bundle. Models are consumed over HTTP through the platform team&rsquo;s gateway.</p></div>
-<div class="card"><h3>Measured, not asserted</h3><p>A dev golden set, a frozen holdout, pre-registered adoption rules and paired statistics decide what ships.</p></div>
+<h2>Read on</h2>
+<div class="cards">
+<div class="card"><h3><a href="architecture.html">How it works</a></h3><p>Ingest, hybrid search, the answer path and how citations are checked.</p></div>
+<div class="card"><h3><a href="deploy.html">Deploy and operate</a></h3><p>What runs in the cluster, what is off by default, and how a signed release reaches the air gap and is proved.</p></div>
+<div class="card"><h3><a href="evaluation.html">Evaluation</a></h3><p>How quality is measured, and the dated results with their records.</p></div>
+<div class="card"><h3><a href="engineering.html">Engineering</a></h3><p>The working agreement, reviews, verification tiers and the development kit for the air gap.</p></div>
+<div class="card"><h3><a href="reference.html">Reference</a></h3><p>Decisions, operator settings, the HTTP API, release notes and the Python API, built from the code.</p></div>
 </div>
 
-<h2>Where to go next</h2>
-<ul>
-<li><a href="architecture.html">Architecture</a>: the system diagram and the design decisions behind it.</li>
-<li><a href="evaluation.html">Evaluation</a>: how quality is measured and what has been measured.</li>
-<li><a href="engineering.html">Engineering</a>: testing, supply chain and air-gap delivery.</li>
-<li><a href="reference/">API reference</a>: generated from the source with Sphinx.</li>
-</ul>
-
-</div></main>
+<p class="muted">This site describes the main branch at the commit named in the footer. Where a feature is off by default, the page says so.</p>
+</main>
+<!-- footer:start -->
 <footer class="site"><div class="wrap">
+<p class="stamp">Built from the repository&rsquo;s main branch.</p>
 <p><a href="https://github.com/yonatan895/qdrant-pdf-rag">Source repository</a> &middot; <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">Licensing</a> &middot; <a href="data/results.json">Results data (JSON)</a></p>
-<p>Repository code is licensed under Apache-2.0 (see <code>LICENSE</code>), although GitHub lists the repository license as &ldquo;Other&rdquo;. The third-party licensing review (<a href="https://github.com/yonatan895/qdrant-pdf-rag/issues/376">#376</a>) is still open and no owner disposition is recorded; see <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">docs/licensing.md</a> for what is and is not established.</p>
-<p>No vendor manual text, documents or real-corpus answers appear on this site. Product names appear nominatively. No cookies, no analytics, no third-party scripts.</p>
+<p>Repository code is licensed under Apache-2.0. No vendor manual text, documents or answers from real manuals appear on this site; product names appear nominatively. No cookies, no analytics, nothing loaded from another site. These pages store only your theme choice; the Python reference&rsquo;s search also keeps your last search terms in the browser until the next page, to highlight them there.</p>
 </div></footer>
+<!-- footer:end -->
 </body>
 </html>

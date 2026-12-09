@@ -16,9 +16,9 @@ from typing import Any
 
 import httpx
 import pytest
-from integrations.openwebui import docs_pipe, rating_action
 
 from mainframe_rag.feedback.store import COMMENT_MAX_CHARS, Rating
+from tests.helpers_openwebui import docs_pipe, rating_action
 
 ROOT = Path(__file__).resolve().parents[1]
 RID = "0123456789ab"
@@ -252,11 +252,6 @@ def test_open_webui_pin_and_install_header():
         assert item["icon_url"].startswith("data:image/svg+xml;base64,")
 
 
-def test_chart_ships_the_repository_action_unchanged():
-    chart = ROOT / "charts" / "mainframe-rag" / "files" / "openwebui" / "rating_action.py"
-    assert chart.read_bytes() == Path(rating_action.__file__).read_bytes()
-
-
 def test_no_reason_or_answer_text_is_logged(caplog):
     caplog.set_level("DEBUG")
     run_action(FakeAgent(), "down", reply="SYNTHETIC REASON")
@@ -269,8 +264,7 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         monkeypatch, synthetic_pdf, servable_representation_gate):
     """The rating names exactly the request id of the answer record the agent stored."""
     from mainframe_rag.agent import app as app_mod
-    from tests.test_feedback_agent import RecordingFeedback
-    from tests.test_webui import _client
+    from tests.test_feedback_agent import RecordingFeedback, _client
 
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")
     monkeypatch.setenv("FEEDBACK_URL", "http://feedback.internal")
@@ -278,7 +272,7 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     RecordingFeedback.instances = []
     monkeypatch.setattr(app_mod, "FeedbackClient", RecordingFeedback)
-    for client in _client(monkeypatch, ui_enabled=False, synthetic_pdf=synthetic_pdf):
+    for client in _client(monkeypatch):
         def forward(request: httpx.Request, client: Any = client) -> httpx.Response:
             resp = client.post(request.url.path, content=request.content,
                                headers={"content-type": "application/json"})
@@ -289,7 +283,7 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         pipe = docs_pipe.Pipe()
         pipe._transport = transport
 
-        async def answer(pipe: docs_pipe.Pipe = pipe) -> str:
+        async def answer(pipe: Any = pipe) -> str:
             result = await pipe.pipe({"model": "docs", "stream": False, "messages": [
                 {"role": "user", "content": "IEA500I"}]}, __event_emitter__=None)
             assert isinstance(result, str)

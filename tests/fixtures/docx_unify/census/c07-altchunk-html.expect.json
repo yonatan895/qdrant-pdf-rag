@@ -1,0 +1,27 @@
+{
+ "case": "c07-altchunk-html",
+ "construct": "w:altChunk between two paragraphs, pointing (relationship type aFChunk) at an HTML part word/afchunk.htm (content type text/html).",
+ "spec": [
+  "ECMA-376-1:2016 17.17.2.1 altChunk: \"This element specifies a location within a document for the insertion of the contents of a specified file containing external content to be imported into the main WordprocessingML document.\"",
+  "ECMA-376-1:2016 11.3.1 Alternative Format Import Part: \"Content Type: Any text-based content, support for which is application-defined.\"",
+  "MS-OI29500 2.1.527 (17.17.2.1) a: \"Word uses the relationship type defined in Alternative Format Import Part ...: http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk.\" b: Word supports ... \"text/html\""
+ ],
+ "carried_in_order": [
+  "Import census opens before the chunk.",
+  "Import census closes after the chunk."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Imported chunk words about the diesel tank",
+  "Second imported line on fuel delivery"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [
+  "imported_chunks"
+ ],
+ "needs_person": true,
+ "census": {
+  "word/document.xml": 3
+ }
+}

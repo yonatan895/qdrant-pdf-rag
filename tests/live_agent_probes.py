@@ -216,7 +216,7 @@ def model_server():
 def live_agent(qdrant_url, ingested, model_server, o2_backend, tmp_path_factory):
     with pytest.MonkeyPatch.context() as environment:
         for key, value in {
-            "UI_ENABLED": "true", "OTEL_EXPORTER_OTLP_ENDPOINT": o2_backend[1],
+            "OTEL_EXPORTER_OTLP_ENDPOINT": o2_backend[1],
             "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Basic%20" + base64.b64encode(
                 ":".join(o2_backend[2]).encode()).decode(),
             "METRICS_ENABLED": "true",
@@ -239,7 +239,7 @@ def test_live_agent_contract_and_fresh_trace(live_agent, o2_backend):
                        trace_auth=o2_backend[2])
     assert report["passed"], json.dumps(report, sort_keys=True)
     assert set(report["checks"]) == {
-        "health", "live", "console", "search", "answer", "console_followup",
+        "health", "live", "search", "answer", "chat_followup",
         "long_input", "trap", "fresh_search_trace",
     }
 
@@ -318,7 +318,6 @@ def test_live_citation_only_generation_is_not_accepted(
     [
         ("answer", "/v1/answer", "v1.answer"),
         ("chat", "/v1/chat", "v1.chat"),
-        ("console", "/ui/chat/stream", "ui.chat"),
     ],
 )
 def test_live_agent_disconnect_closes_upstream_then_next_request(
@@ -338,8 +337,6 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
         if endpoint == "answer"
         else {"messages": [{"role": "user", "content": CANCEL_QUERY}], "stream": True}
     )
-    if endpoint == "console":
-        payload.pop("stream")
     model_server[1].clear()
     model_server[2].clear()
     with httpx2.Client(base_url=live_agent[0], timeout=10) as client:
@@ -419,8 +416,6 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
             if endpoint == "answer"
             else {"messages": [{"role": "user", "content": QUERY}], "stream": True}
         )
-        if endpoint == "console":
-            next_payload.pop("stream")
         response = (post_chat_stream(client.stream, path, json=next_payload) if endpoint == "chat"
                     else client.post(path, json=next_payload))
         assert response.status_code == 200

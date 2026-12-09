@@ -1,0 +1,26 @@
+{
+ "case": "c04-group-two-text-boxes",
+ "construct": "Anchored DrawingML group (wpg:wgp) holding two wps text boxes, inside mc:AlternateContent whose mc:Fallback is a VML v:group copying both texts.",
+ "spec": [
+  "ECMA-376-1:2016 20.4.2.39 wgp (WordprocessingML Shape Group): \"This element specifies a shape group in WordprocessingML.\"",
+  "ECMA-376-1:2016 20.4.2.38 txbxContent: \"this content is the rich contents of a drawing object defined using DrawingML syntax.\"",
+  "ECMA-376-3:2015 9.3 Step 2: \"A Fallback element shall be marked as selected if the following conditions are satisfied: 1) No preceding sibling Choice element is marked as selected\"",
+  "ECMA-376-4:2016 19.1.2.22 textbox (Text Box): \"This element is used to define text that appears inside the shape.\""
+ ],
+ "carried_in_order": [
+  "Group census opens before the sketch.",
+  "The loop sketch names both pumps.",
+  "Pump north feeds loop one",
+  "Pump south feeds loop two",
+  "Group census closes after the sketch."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 7
+ }
+}

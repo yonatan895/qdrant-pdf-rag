@@ -26,6 +26,14 @@
   rules; observation-bearing turns are suppressed from answer-record writes
   and omit the answer reference, so the feedback store never holds them while
   manual-only turns keep recording normally.)*
+  *(Amendment, [ADR-0020](0020-scheduled-site-evaluation.md), proposed; as
+  built, awaiting the maintainer's decision: the scheduled site evaluation
+  keeps generated evaluation questions on its own claim. The reasoning model
+  writes them from stored manual passages; none is taken from a user, a chat
+  or this store, so they are not feedback content and the rule against
+  append-only files for feedback content is unchanged. That claim holds no
+  answer and no excerpt text, and the evaluation's records are text-free.
+  Feedback content stays out of evaluation.)*
 - **Consequences / rules:**
   - No observability backend choice (the SigNoz/ClickHouse or OpenObserve
     qualification) may ingest question, answer, excerpt or

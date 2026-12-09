@@ -95,12 +95,12 @@ complete its answer-context integration; see the workload status table below.
 | `ingest` | One-Shot Job | 1 | High CPU, worker pool, RWO scratch |
 | `zowe-mcp` | Proposed sidecar (ADR-0003); absent from the current Helm chart | Not deployed | Bridge, client and Docs-route wiring exist; the read-only FTP bridge renders as its own Deployment `rag-mcp-ftp` under `zosRead` (ADR-0012). Default-off; enabling requires the ADR-0003 reactivation gate, separate site credentials and written site acceptance |
 | `openobserve` | Deployment (default on; `off` sentinel disables; disabling only the backend needs an explicit collector endpoint or `off`) | 1 | OpenObserve, local mode, RWO block PVC, tracing backend |
-| `feedback` | Single-replica StatefulSet `rag-feedback` (ADR-0005), rendered only with `FEEDBACK_ENABLED` (default off; [deploy.md](deploy.md#feedback-service)) | Deployed when enabled | Single SQLite writer for answer-quality records on its own kept RWO block PVC `rag-feedback-data` (never NFS); bearer token from an operator-created Secret; ClusterIP only, ingress limited to agent pods by `rag-feedback-ingress`; purges its own retention window in-process and exports purge outcomes on a bearer-protected `/metrics`; agents send to it best-effort when `FEEDBACK_ENABLED` (default off). Not console session state, which stays in browser `localStorage` (ADR-0004) |
-| `open-webui` | Accepted (ADR-0007); absent from the current Helm chart | Not deployed | Optional docs front end behind a default-off flag: one replica, OIDC login, chats in SQLite on a kept RWO block PVC (never NFS) with a 30-day retention purge. It reaches the corpus only through a repository-owned Pipe over the agent's `/v1/chat`, with no model connection or gateway key. Its built-in RAG and vector store are off and proven empty, and egress is limited to the agent, DNS and the IdP. The console stays the fallback and HA path |
+| `feedback` | Single-replica StatefulSet `rag-feedback` (ADR-0005), rendered only with `FEEDBACK_ENABLED` (default off; [deploy.md](deploy.md#feedback-service)) | Deployed when enabled | Single SQLite writer for answer-quality records on its own kept RWO block PVC `rag-feedback-data` (never NFS); bearer token from an operator-created Secret; ClusterIP only, ingress limited to agent pods by `rag-feedback-ingress`; purges its own retention window in-process and exports purge outcomes on a bearer-protected `/metrics`; agents send to it best-effort when `FEEDBACK_ENABLED` (default off) |
+| `open-webui` | Accepted (ADR-0007); absent from the current Helm chart | Not deployed | Optional docs front end behind a default-off flag: one replica, OIDC login, chats in SQLite on a kept RWO block PVC (never NFS) with a 30-day retention purge. It reaches the corpus only through a repository-owned Pipe over the agent's `/v1/chat`, with no model connection or gateway key. Its built-in RAG and vector store are off and proven empty, and egress is limited to the agent, DNS and the IdP. There is no UI fallback (ADR-0018) |
 | `bm25-weights` | Baked in images | — | FastEmbed `Qdrant/bm25`; no runtime download |
 
 - **Storage Constraint:** Qdrant persistent data volume **must** be RWO Block storage (NFS and object storage are refused). Ingest work volume is also RWO Block. The corpus volume may be mounted as read-only NFS or PVC.
-- **Networking:** ClusterIP services only. No public Route to Qdrant. The agent console Route is optional (`AGENT_ROUTE=true`): when enabled, a Red Hat `oauth-proxy` sidecar terminates external ingress on 8443 (Service CA serving cert, `reencrypt` Route, `/healthz` probe bypass) while the ClusterIP 8080 API port stays available for in-cluster tools. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces, and 8443 to the router ([deploy.md](deploy.md#agent-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
+- **Networking:** ClusterIP services only. No public Route to Qdrant. No Route reaches the agent (ADR-0018): its ClusterIP 8080 API port serves in-cluster tools, and users reach the product through the Open WebUI Route. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces ([deploy.md](deploy.md#agent-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
 
 ### 3.2 Canonical Deployment Standard Across Environments
 
@@ -108,7 +108,7 @@ The 5-stage pipeline (`airgap:pack` -> `airgap:load` -> `airgap:deploy` -> `airg
 1. **Production (Air-Gapped OpenShift):** Full 3-replica Qdrant cluster, internal enterprise registry, `restricted-v2` SCC, cluster vLLM endpoints, sneakernet tarball verification.
 2. **Local Cluster Testing (Kind + Local Registry):** Local single-node Kind cluster using a local container registry (`localhost:5000` / `airgap-registry:5000`) and 1-replica overrides (`QDRANT_EXTRA_VALUES`). Runs the exact same packaging scripts, image archives, Helm charts, with explicit local sizing and identity overrides. Kind does not implement OpenShift SCC admission.
 3. **Continuous Integration (CI):** `sh scripts/tools/run-task.sh airgap:dryrun` validates applicable deployment changes without a cluster; product workflow path filters exclude markdown-only changes. The context workflow checks relevant docs separately. Published-bundle rehearsal runs on `main`/dispatch; enforced jobs and policy obligations are distinguished in [deploy](deploy.md#ci-policy).
-4. **Release verification (Kind with both real models):** Published-main bundles must pass [the manual release gate](release-verification.md) before production transfer: a disposable Kind cluster runs the production Helm charts against both real models behind the authenticated TLS gateway, alongside the required CI jobs on the same signed bundle. Transfer the identical tested bundle. SCC admission, OAuth/Route, Service CA and runtime isolation are first verified on the site ([site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance)); production version, identity, storage, and multi-node acceptance remain separate.
+4. **Release verification (Kind with both real models):** Published-main bundles must pass [the manual release gate](release-verification.md) before production transfer: a disposable Kind cluster runs the production Helm charts against both real models behind the authenticated TLS gateway, alongside the required CI jobs on the same signed bundle. Transfer the identical tested bundle. SCC admission, Routes, Service CA and runtime isolation are first verified on the site ([site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance)); production version, identity, storage, and multi-node acceptance remain separate.
 
 Application and Qdrant resources use the same release charts. Local/CI platform stand-ins, synthetic corpus generators and sizing overrides remain separate test fixtures; their success does not establish production platform acceptance.
 
@@ -127,9 +127,9 @@ consumers. A filename list cannot establish that a change is isolated.
 | Discovery, generic parser, chrome, chunk, classify | Parsed metadata, sanitized text, chunk IDs and fixed vocabulary | Embed-text construction, inventory, Qdrant payload/filter/citation readers | [Ingest](ingest.md) |
 | Source/representation identity | Revision keys, representation manifest and generation fingerprints | Completion/skip/refresh, publication, serving/cache, eval | [Identity](ingest.md#identity-contract) |
 | Ingest orchestration/admin writer | Data points, completion store, pending/committed manifest, inventory, alias | Active readers, readiness, recovery, rollback and GC | [Publication](ingest.md#publication-contract), [metadata](ingest.md#metadata-contract) |
-| Serving generation gate | Validated physical target, process-local TTL cache | Search, answer, both chat aliases, console and unchanged query entry points | [Reader lifetime](agent.md#serving-contract) |
+| Serving generation gate | Validated physical target, process-local TTL cache | Search, answer, both chat aliases and unchanged query entry points | [Reader lifetime](agent.md#serving-contract) |
 | Dense/BM25 query, filters, screen, fusion, optional rerank | Ranked candidates and timings | Prompt packing, returned hits, eval/capture/replay | [Retrieval](retrieval.md) |
-| Prompt packing and reasoning | Supplied-evidence manifest, provisional tokens, parsed citations | API JSON/SSE, chat, browser render/export, answer eval/L2 | [Answer states](agent.md#answer-contract) |
+| Prompt packing and reasoning | Supplied-evidence manifest, provisional tokens, parsed citations | API JSON/SSE, chat, the Open WebUI docs Pipe, answer eval/L2 | [Answer states](agent.md#answer-contract) |
 | Operator settings and packaging | Example/override → preflight → rendered agent and ingest env → Settings | Gateway auth/TLS, both model consumers, health/readiness and migration | [Configuration](deploy.md#configuration-contract) |
 | Lifespan, logs and tracing | Pools, structured logs, bounded export queues | Health, request paths, shutdown, collector and run manifests | [HTTP/lifecycle](agent.md#http-model-contract), agent log/trace contract |
 
@@ -146,7 +146,7 @@ from later implementation and platform acceptance.
 The answer core keeps narrow boundaries: transports call shared use cases;
 core consumes typed retrieval/model ports; adapters own concrete storage and
 sync/async compatibility. Serving read capabilities remain separate from
-publication/admin writes. Core cannot depend on `agent.app`, console routes,
+publication/admin writes. Core cannot depend on `agent.app`,
 deployment or MCP transport modules. Dependency checks must exercise actual
 imports and the operations available to a consumer, not infer read-only authority
 from a protocol annotation alone. Runtime credentials remain independently
@@ -211,7 +211,7 @@ changes require the applicable evaluation and A/B evidence.
 
 [Agent](agent.md#answer-contract) owns prompt packing, final supplied evidence,
 citation eligibility, abstention, provisional/completed output and limitations.
-Answer/chat/console share `answer_core`. Search never invokes an LLM. Answering
+Answer and chat share `answer_core`. Search never invokes an LLM. Answering
 uses the configured reasoning model; citation eligibility alone is not semantic
 support or script validation. ADR-0003 live-state routing/fetch helpers exist
 behind a default-off flag, but endpoint prompt wiring is still required
@@ -222,11 +222,12 @@ Splunk remains caller-supplied context.
 
 [Agent HTTP/model](agent.md#http-model-contract) owns per-operation retries and
 fallbacks, Settings-bounded pools/timeouts, stable error bodies, endpoint-specific
-SSE completion and shutdown. [ADR-0004](adr/0004-operator-console-htmx.md) owns
-browser-only console state, strict CSP, local assets and external OAuth ingress;
+SSE completion and shutdown. [ADR-0018](adr/0018-retire-operator-console.md)
+owns the rules carried forward from ADR-0004 (local assets only, no agent
+login, no secondary UI process); no Route reaches the agent.
 [ADR-0007](adr/0007-open-webui-docs-front-end.md) and
-[ADR-0008](adr/0008-open-webui-main-docs-platform.md) amend it only for the
-Open WebUI docs platform (default on; the console stays the fallback).
+[ADR-0008](adr/0008-open-webui-main-docs-platform.md) own the Open WebUI docs
+platform, the only front end (default on).
 `tracing.py` owns bounded fail-open OTel export for agent and ingest, with no
 manual text/secrets; bounded query span text is the explicit exception to the
 JSON-log prohibition. A collector outage is not required-metadata permission.
@@ -304,11 +305,7 @@ src/mainframe_rag/
     service.py        # Single-writer HTTP service over the store (bearer token, fixed error codes)
     exchange.py       # Operator CLI: canonical JSONL export (read-only snapshot) and import
     report.py         # Offline report from an export file: counts and bounded labels, no text
-    client.py         # Agent-side best-effort client: bounded queue, counted drops, console ratings
-  webui/
-    routes.py         # Operator console routes (/ui): fail-closed gate, HTMX form/SSE, CSP
-    templates/        # Jinja2 shell + message pair (server-rendered, no external assets)
-    static/           # Local CSS/JS + vendored htmx/sse with SHA256SUMS pin
+    client.py         # Agent-side best-effort client: bounded queue, counted drops, rating forward
   serve/              # Local vLLM VRAM budget profiles (LOCAL_RT_8GB) + resolve CLI
   eval/               # Evaluation measurement core: datasets, retrieval scoring, answers/answer-tier, judging, chat A/B, performance/quality gates, promotion verdicts, reports, statistics, load
   mcp/

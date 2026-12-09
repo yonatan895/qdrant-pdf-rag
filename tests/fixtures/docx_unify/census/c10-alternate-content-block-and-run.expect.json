@@ -1,0 +1,27 @@
+{
+ "case": "c10-alternate-content-block-and-run",
+ "construct": "mc:AlternateContent as a block-level child of w:body (a paragraph in mc:Choice Requires=\"w14\" and a different paragraph in mc:Fallback) and as a run-level child of w:p (different runs in Choice and Fallback).",
+ "spec": [
+  "ECMA-376-3:2015 9.3 Step 2: \"A Choice element shall be marked as selected if the following conditions are satisfied: 1) Each of the namespaces specified by the Requires attribute of this element is included in the given application configuration; 2) No preceding sibling Choice element is marked as selected\"",
+  "ECMA-376-3:2015 9.3 Step 2: \"A Fallback element shall be marked as selected if the following conditions are satisfied: 1) No preceding sibling Choice element is marked as selected\"",
+  "ECMA-376-3:2015 7.6 Choice Element: \"The value of the Requires attribute shall be a whitespace-delimited list of one or more namespace prefixes\""
+ ],
+ "carried_in_order": [
+  "Alternate content census opens here.",
+  "Choice paragraph for newer readers",
+  "Run level choice: cold aisle reading ends the line.",
+  "Alternate content census closes here."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Fallback paragraph for older readers",
+  "warm aisle guess"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 8
+ }
+}

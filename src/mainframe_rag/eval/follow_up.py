@@ -38,8 +38,9 @@ CITATION_LIST_STATES = frozenset({"absent", "kept", "partial", "cut"})
 GOLD_POSITIONS: tuple[str, ...] = ("before_cut", "after_cut", "not_in_history")
 _CITATIONS_MARK = "**Citations:**"
 
-# The evaluator's checkout root (src/mainframe_rag/eval/ -> repo root).
-PIPE_PATH = Path(__file__).resolve().parents[3] / "integrations" / "openwebui" / "docs_pipe.py"
+# The evaluator's checkout root (src/mainframe_rag/eval/ -> repo root); the chart holds the one copy.
+PIPE_PATH = (Path(__file__).resolve().parents[3] / "charts" / "mainframe-rag" / "files" / "openwebui"
+             / "docs_pipe.py")
 
 
 class PipeUnavailable(RuntimeError):

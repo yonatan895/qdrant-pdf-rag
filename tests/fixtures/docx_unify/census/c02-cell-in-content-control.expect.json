@@ -1,0 +1,26 @@
+{
+ "case": "c02-cell-in-content-control",
+ "construct": "Table whose second-row second cell sits inside a cell-level content control (w:sdt around one w:tc).",
+ "spec": [
+  "ECMA-376-1:2016 17.5.2.32 sdt (Cell-Level Structured Document Tag): \"This element specifies the presence of a structured document tag around a single table cell.\""
+ ],
+ "carried_in_order": [
+  "Probe readings are copied into the table below.",
+  "Sensor name",
+  "Last reading",
+  "Inlet probe north",
+  "21.5 degrees at the inlet",
+  "Outlet probe south",
+  "29 degrees at the outlet",
+  "Readings above twenty-eight degrees go to the duty engineer."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 8
+ }
+}

@@ -604,6 +604,17 @@ def foreign_job():
     uids['generations'] = 'ffffffff-0000-4000-8000-000000000001'
 if 'pvc' in a:
     print('persistentvolumeclaim/ingest-work')
+elif 'cronjob' in a or 'app=rag-site-eval' in a:
+    # The scheduled site evaluation: its CronJob, Jobs (name|conditions) and pods (phase).
+    if env('SITE_EVAL_READ_FAILS') == ('cronjob' if 'cronjob' in a else a[3]):
+        sys.exit(1)
+    ev = s.get('site_eval', {})
+    if 'cronjob' in a:
+        print('cronjob.batch/rag-site-eval' if ev.get('cronjob') else '', end='')
+    elif 'jobs' in a:
+        print(''.join(f'{n}|{c}\n' for n, c in ev.get('jobs', {}).items()), end='')
+    else:
+        print(''.join(f'{p}\n' for p in ev.get('pods', [])), end='')
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployment' in a and 'rag-agent' in a:
     if env('AGENT_READ_FAILS') == 'true':
         sys.exit(1)
@@ -682,6 +693,8 @@ elif 'wait' in a and '--for=delete' in a and 'pod' in a:
         elif env('AFTER_STOP') == 'template':  # the template is edited during the drain
             dep['image'] = OTHER
             dep['rv'] += 1
+        elif env('AFTER_STOP') == 'site-eval':  # a deploy turns the site evaluation on during the drain
+            s['site_eval'] = {'cronjob': True}
         save()
     sys.exit(0 if dep['pods'] == 0 else 1)
 elif 'rollout' in a and 'status' in a:
@@ -1703,3 +1716,100 @@ def test_a_template_edit_during_the_drain_refuses_before_the_create(site):
     state["deployment"]["image"] = agent
     _set_state(tree, state)
     _next_ordinary_disposal_restores(tree, 2)
+
+
+# --- the scheduled site evaluation: a reader the agent stop does not reach ----
+
+SITE_EVAL_REFUSAL = ("FAIL: the scheduled site evaluation is on or still running in namespace test-ns "
+                     "(cronjob/rag-site-eval exists, or a Job or pod labelled app=rag-site-eval has not ended)")
+NIGHT = "rag-site-eval-29946330"
+
+
+def _site_eval(tree, **evaluation):
+    state = _state(tree)
+    state["site_eval"] = evaluation
+    _set_state(tree, state)
+
+
+def _untouched(tree):
+    ops = _operations(tree)
+    assert "patch" not in ops and "create" not in ops and "delete" not in ops
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+
+
+@pytest.mark.parametrize("evaluation", [
+    pytest.param({"cronjob": True}, id="cronjob"),
+    pytest.param({"pods": ["Running"]}, id="pod-running"),
+    pytest.param({"pods": ["Pending"]}, id="pod-pending"),
+    pytest.param({"pods": ["Succeeded", "Unknown"]}, id="pod-unknown"),
+    pytest.param({"jobs": {NIGHT: ""}}, id="job-without-a-pod"),
+])
+def test_disposal_refuses_while_the_site_evaluation_may_read_and_the_next_one_completes_after_it(site, evaluation):
+    tree, _, _ = site
+    _site_eval(tree, **evaluation)
+    result = _dispose(tree)
+    assert result.returncode == 1, result.stdout
+    assert SITE_EVAL_REFUSAL in result.stderr
+    assert "wait until kubectl -n test-ns get cronjobs,jobs,pods -l app=rag-site-eval shows nothing running" \
+        in result.stderr
+    _untouched(tree)
+    # Turned off and ended (finished Jobs and ended pods are kept by the cluster):
+    # the next ordinary disposal stops the agent, runs and restores it.
+    _site_eval(tree, jobs={NIGHT: "Complete=True,", "rag-site-eval-rehearse-20261208101500": "FailureTarget=True,Failed=True,"},
+               pods=["Succeeded", "Failed"])
+    (tree / "operations").unlink()
+    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n")
+    assert result.returncode == 0, result.stderr
+    assert "DONE build aaaaaaaa is retired" in result.stdout
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (2, {})
+    ops = _operations(tree).splitlines()
+    # Read before the first change and again at the held-at-0 recheck, before the create.
+    reads = [i for i, op in enumerate(ops) if "get cronjob rag-site-eval" in op]
+    assert len(reads) == 2
+    assert reads[0] < _index(ops, "patch deployment")
+    assert _index(ops, "--for=delete pod") < reads[1] < _index(ops, "create -f")
+
+
+def test_disposal_proceeds_with_no_site_evaluation_present(site):
+    tree, _, _ = site
+    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n")
+    assert result.returncode == 0, result.stderr
+    ops = _operations(tree)
+    assert "get cronjob rag-site-eval --ignore-not-found" in ops
+    assert "get jobs -l app=rag-site-eval" in ops and "get pods -l app=rag-site-eval" in ops
+
+
+def test_a_site_evaluation_turned_on_during_the_drain_refuses_before_the_create_and_restores_the_agent(site):
+    tree, _, _ = site
+    result = _dispose(tree, AFTER_STOP="site-eval")
+    assert result.returncode == 1, result.stdout
+    assert SITE_EVAL_REFUSAL in result.stderr
+    ops = _operations(tree)
+    assert "create -f" not in ops
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (2, {})
+
+
+@pytest.mark.parametrize("unreadable", ["cronjob", "jobs", "pods"])
+def test_an_unreadable_site_evaluation_refuses_the_disposal(site, unreadable):
+    tree, _, _ = site
+    result = _dispose(tree, SITE_EVAL_READ_FAILS=unreadable)
+    assert result.returncode == 1, result.stdout
+    assert "FAIL: cannot read the scheduled site evaluation" in result.stderr
+    _untouched(tree)
+
+
+def test_the_dry_run_names_the_site_evaluation_refusal_and_calls_no_client(gen_tree):
+    result = _run(gen_tree, *_EXECUTE)
+    assert result.returncode == 0, result.stderr
+    assert "refuse while cronjob/rag-site-eval exists or a Job or pod labelled app=rag-site-eval has not ended" \
+        in result.stdout
+    assert _cluster_calls(gen_tree) == ""
+
+
+def test_the_listing_does_not_read_the_site_evaluation(gen_tree):
+    result = _live(gen_tree)
+    assert result.returncode == 0, result.stderr
+    assert "rag-site-eval" not in _operations(gen_tree)

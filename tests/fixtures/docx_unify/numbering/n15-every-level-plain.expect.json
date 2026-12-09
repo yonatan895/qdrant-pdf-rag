@@ -1,0 +1,263 @@
+{
+ "case": "n15-every-level-plain",
+ "construct": "One abstractNum with all nine levels (mixed formats, some level texts showing several levels), one w:num, no override. Walk: every level k gets two items going down (start, continue), then on the way up item k (continue after the deeper level) and item k+1 (restart after the higher level). Level 0 has no higher level and level 8 no deeper level, so those two steps do not exist.",
+ "spec": [
+  "17.9.10 lvlRestart: \"A numbering level restarts when an instance of the specified numbering level, which shall be higher (earlier than this level) or any earlier level is used in the given document's contents. [Example: If this value is 2, then both level two and level one reset this value. end example] If this element is omitted, the numbering level shall restart each time the previous numbering level or any earlier level is used. If the specified level is higher than the current level, then this element shall be ignored. As well, a value of 0 shall specify that this level shall never restart.\"",
+  "MS-OI29500 2.1.282 (17.9.10) a: \"Word only allows values between 0 and 7 for lvlRestart.\" c: \"Word restarts a numbering level when an instance of the specified numbering level or any higher level is used.\" d: \"If this element is omitted, Word restarts the numbering level each time the previous numbering level or any higher level is used.\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document, as well as whenever it is restarted via the properties set in the lvlRestart element (17.9.10).\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\"",
+  "17.18.59 ST_NumberFormat: lowerLetter/upperLetter, lowerRoman/upperRoman, decimalZero and decimal as in the existing numbering cases (n07)"
+ ],
+ "carried_in_order": [
+  "Plain sweep across nine list levels",
+  "Plain sweep step 01 at level 0: check the rack doors",
+  "Plain sweep step 02 at level 0: read the inlet sensor",
+  "Plain sweep step 03 at level 1: log the fan speed",
+  "Plain sweep step 04 at level 1: test the smoke detector",
+  "Plain sweep step 05 at level 2: inspect the floor tiles",
+  "Plain sweep step 06 at level 2: clean the air filter",
+  "Plain sweep step 07 at level 3: verify the cable labels",
+  "Plain sweep step 08 at level 3: count the spare drives",
+  "Plain sweep step 09 at level 4: trace the patch cord",
+  "Plain sweep step 10 at level 4: note the humidity value",
+  "Plain sweep step 11 at level 5: reseat the power cord",
+  "Plain sweep step 12 at level 5: photograph the busbar",
+  "Plain sweep step 13 at level 6: check the rack doors",
+  "Plain sweep step 14 at level 6: read the inlet sensor",
+  "Plain sweep step 15 at level 7: log the fan speed",
+  "Plain sweep step 16 at level 7: test the smoke detector",
+  "Plain sweep step 17 at level 8: inspect the floor tiles",
+  "Plain sweep step 18 at level 8: clean the air filter",
+  "Plain sweep step 19 at level 7: verify the cable labels",
+  "Plain sweep step 20 at level 8: count the spare drives",
+  "Plain sweep step 21 at level 6: trace the patch cord",
+  "Plain sweep step 22 at level 7: note the humidity value",
+  "Plain sweep step 23 at level 5: reseat the power cord",
+  "Plain sweep step 24 at level 6: photograph the busbar",
+  "Plain sweep step 25 at level 4: check the rack doors",
+  "Plain sweep step 26 at level 5: read the inlet sensor",
+  "Plain sweep step 27 at level 3: log the fan speed",
+  "Plain sweep step 28 at level 4: test the smoke detector",
+  "Plain sweep step 29 at level 2: inspect the floor tiles",
+  "Plain sweep step 30 at level 3: clean the air filter",
+  "Plain sweep step 31 at level 1: verify the cable labels",
+  "Plain sweep step 32 at level 2: count the spare drives",
+  "Plain sweep step 33 at level 0: trace the patch cord",
+  "Plain sweep step 34 at level 1: note the humidity value"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Plain sweep step 01 at level 0: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 02 at level 0: read the inlet sensor",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 03 at level 1: log the fan speed",
+   "format": "lowerLetter",
+   "word_label": "a)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 04 at level 1: test the smoke detector",
+   "format": "lowerLetter",
+   "word_label": "b)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 05 at level 2: inspect the floor tiles",
+   "format": "lowerRoman",
+   "word_label": "2.b.i",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 06 at level 2: clean the air filter",
+   "format": "lowerRoman",
+   "word_label": "2.b.ii",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 07 at level 3: verify the cable labels",
+   "format": "upperLetter",
+   "word_label": "A.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 08 at level 3: count the spare drives",
+   "format": "upperLetter",
+   "word_label": "B.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 09 at level 4: trace the patch cord",
+   "format": "decimal",
+   "word_label": "ii-1",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 10 at level 4: note the humidity value",
+   "format": "decimal",
+   "word_label": "ii-2",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 11 at level 5: reseat the power cord",
+   "format": "upperRoman",
+   "word_label": "I)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 12 at level 5: photograph the busbar",
+   "format": "upperRoman",
+   "word_label": "II)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 13 at level 6: check the rack doors",
+   "format": "decimalZero",
+   "word_label": "2.01",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 14 at level 6: read the inlet sensor",
+   "format": "decimalZero",
+   "word_label": "2.02",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 15 at level 7: log the fan speed",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 16 at level 7: test the smoke detector",
+   "format": "lowerLetter",
+   "word_label": "(b)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 17 at level 8: inspect the floor tiles",
+   "format": "decimal",
+   "word_label": "02.b.1",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 18 at level 8: clean the air filter",
+   "format": "decimal",
+   "word_label": "02.b.2",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 19 at level 7: verify the cable labels",
+   "format": "lowerLetter",
+   "word_label": "(c)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 20 at level 8: count the spare drives",
+   "format": "decimal",
+   "word_label": "02.c.1",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 21 at level 6: trace the patch cord",
+   "format": "decimalZero",
+   "word_label": "2.03",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 22 at level 7: note the humidity value",
+   "format": "lowerLetter",
+   "word_label": "(a)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 23 at level 5: reseat the power cord",
+   "format": "upperRoman",
+   "word_label": "III)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 24 at level 6: photograph the busbar",
+   "format": "decimalZero",
+   "word_label": "2.01",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 25 at level 4: check the rack doors",
+   "format": "decimal",
+   "word_label": "ii-3",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 26 at level 5: read the inlet sensor",
+   "format": "upperRoman",
+   "word_label": "I)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 27 at level 3: log the fan speed",
+   "format": "upperLetter",
+   "word_label": "C.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 28 at level 4: test the smoke detector",
+   "format": "decimal",
+   "word_label": "ii-1",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 29 at level 2: inspect the floor tiles",
+   "format": "lowerRoman",
+   "word_label": "2.b.iii",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 30 at level 3: clean the air filter",
+   "format": "upperLetter",
+   "word_label": "A.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 31 at level 1: verify the cable labels",
+   "format": "lowerLetter",
+   "word_label": "c)",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 32 at level 2: count the spare drives",
+   "format": "lowerRoman",
+   "word_label": "2.c.i",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 33 at level 0: trace the patch cord",
+   "format": "decimal",
+   "word_label": "3.",
+   "expect": "label"
+  },
+  {
+   "text": "Plain sweep step 34 at level 1: note the humidity value",
+   "format": "lowerLetter",
+   "word_label": "a)",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 35
+ },
+ "census_values": {}
+}

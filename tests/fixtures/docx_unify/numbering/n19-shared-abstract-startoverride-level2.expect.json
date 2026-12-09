@@ -1,0 +1,159 @@
+{
+ "case": "n19-shared-abstract-startoverride-level2",
+ "construct": "Two w:num instances of one abstractNum: numId 11 plain, numId 12 with a startOverride 5 on level 2. Level 3 never restarts (lvlRestart 0). The first paragraph of numId 12 is on level 3: it restarts level 2 and every deeper level. Afterwards each start or restart of level 2 by a numId 12 paragraph begins at 5, by a numId 11 paragraph at 1, and a continuation counts on across both instances.",
+ "spec": [
+  "17.9.26 startOverride: \"This element specifies the number that the specified level override shall begin with. This value is used to reset the numbering in a given level.\" Example: \"the numbering of the fourth paragraph becomes \"2\", because it is incremented based on the new reset value\" (the fourth paragraph is back on the first numId: one count shared through the abstract numbering definition)",
+  "17.9.25 start: \"This value is used when this level initially starts in a document, as well as whenever it is restarted via the properties set in the lvlRestart element (17.9.10).\"",
+  "17.9.10 lvlRestart: \"A numbering level restarts when an instance of the specified numbering level, which shall be higher (earlier than this level) or any earlier level is used in the given document's contents. [Example: If this value is 2, then both level two and level one reset this value. end example] If this element is omitted, the numbering level shall restart each time the previous numbering level or any earlier level is used. If the specified level is higher than the current level, then this element shall be ignored. As well, a value of 0 shall specify that this level shall never restart.\"",
+  "MS-OI29500 2.1.282 (17.9.10) a: \"Word only allows values between 0 and 7 for lvlRestart.\" c: \"Word restarts a numbering level when an instance of the specified numbering level or any higher level is used.\" d: \"If this element is omitted, Word restarts the numbering level each time the previous numbering level or any higher level is used.\""
+ ],
+ "carried_in_order": [
+  "Shared count across two list instances",
+  "Shared count step 01 at level 0: check the rack doors",
+  "Shared count step 02 at level 1: read the inlet sensor",
+  "Shared count step 03 at level 2: log the fan speed",
+  "Shared count step 04 at level 3: test the smoke detector",
+  "Shared count step 05 at level 2: inspect the floor tiles",
+  "Shared count step 06 at level 3: clean the air filter",
+  "Shared count step 07 at level 3: verify the cable labels",
+  "Shared count step 08 at level 2: count the spare drives",
+  "Shared count step 09 at level 3: trace the patch cord",
+  "Shared count step 10 at level 2: note the humidity value",
+  "Shared count step 11 at level 1: reseat the power cord",
+  "Shared count step 12 at level 2: photograph the busbar",
+  "Shared count step 13 at level 2: check the rack doors",
+  "Shared count step 14 at level 1: read the inlet sensor",
+  "Shared count step 15 at level 2: log the fan speed",
+  "Shared count step 16 at level 2: test the smoke detector",
+  "Shared count step 17 at level 0: inspect the floor tiles",
+  "Shared count step 18 at level 1: clean the air filter",
+  "Shared count step 19 at level 2: verify the cable labels"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Shared count step 01 at level 0: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 02 at level 1: read the inlet sensor",
+   "format": "lowerLetter",
+   "word_label": "1.a",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 03 at level 2: log the fan speed",
+   "format": "decimal",
+   "word_label": "1.a.1",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 04 at level 3: test the smoke detector",
+   "format": "lowerRoman",
+   "word_label": "i)",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 05 at level 2: inspect the floor tiles",
+   "format": "decimal",
+   "word_label": "1.a.2",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 06 at level 3: clean the air filter",
+   "format": "lowerRoman",
+   "word_label": "ii)",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 07 at level 3: verify the cable labels",
+   "format": "lowerRoman",
+   "word_label": "i)",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 08 at level 2: count the spare drives",
+   "format": "decimal",
+   "word_label": "1.a.5",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 09 at level 3: trace the patch cord",
+   "format": "lowerRoman",
+   "word_label": "ii)",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 10 at level 2: note the humidity value",
+   "format": "decimal",
+   "word_label": "1.a.6",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 11 at level 1: reseat the power cord",
+   "format": "lowerLetter",
+   "word_label": "1.b",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 12 at level 2: photograph the busbar",
+   "format": "decimal",
+   "word_label": "1.b.5",
+   "expect": "flag"
+  },
+  {
+   "text": "Shared count step 13 at level 2: check the rack doors",
+   "format": "decimal",
+   "word_label": "1.b.6",
+   "expect": "flag"
+  },
+  {
+   "text": "Shared count step 14 at level 1: read the inlet sensor",
+   "format": "lowerLetter",
+   "word_label": "1.c",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 15 at level 2: log the fan speed",
+   "format": "decimal",
+   "word_label": "1.c.1",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 16 at level 2: test the smoke detector",
+   "format": "decimal",
+   "word_label": "1.c.2",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 17 at level 0: inspect the floor tiles",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 18 at level 1: clean the air filter",
+   "format": "lowerLetter",
+   "word_label": "2.a",
+   "expect": "label"
+  },
+  {
+   "text": "Shared count step 19 at level 2: verify the cable labels",
+   "format": "decimal",
+   "word_label": "2.a.5",
+   "expect": "flag"
+  }
+ ],
+ "flags": [
+  "unrendered_number_format"
+ ],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 20
+ },
+ "census_values": {}
+}

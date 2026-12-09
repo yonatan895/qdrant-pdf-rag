@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference - Mainframe RAG</title>
+<meta name="description" content="Reference pages built from the code at build time.">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="css/site.css">
+<script src="js/site.js"></script>
+</head>
+<body data-page="reference">
+<a class="skip" href="#main">Skip to content</a>
+<!-- header:start -->
+<header class="site"><div class="wrap bar">
+<a class="brand" href="index.html"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="11" height="4" rx="1"/></svg><span>Mainframe RAG</span></a>
+<nav class="primary" aria-label="Primary"><ul><li><a href="index.html">Overview</a></li><li><a href="architecture.html">How it works</a></li><li><a href="deploy.html">Deploy and operate</a></li><li><a href="evaluation.html">Evaluation</a></li><li><a href="engineering.html">Engineering</a></li><li><a href="reference.html" aria-current="page">Reference</a></li></ul></nav>
+<button class="theme" type="button" hidden aria-live="polite">Theme: system</button>
+</div>
+<nav class="subnav wrap" aria-label="Reference"><ul><li><a href="decisions.html">Decisions</a></li><li><a href="settings.html">Operator settings</a></li><li><a href="api.html">HTTP API</a></li><li><a href="releases.html">Release notes</a></li><li><a href="reference/index.html">Python API</a></li></ul></nav></header>
+<!-- header:end -->
+<main id="main" class="wrap">
+<h1>Reference</h1>
+<p class="lede">These pages are built from the repository&rsquo;s own files each time the site is built, so they match the commit named at the bottom of each page. None of them is edited by hand.</p>
+<div class="cards">
+<div class="card"><h2><a href="decisions.html">Decisions</a></h2><p>Every architecture decision record: its status and what it decided. From <code>docs/adr/</code>.</p></div>
+<div class="card"><h2><a href="settings.html">Operator settings</a></h2><p>Every key an operator may set, with its default, range and purpose. From the operator key registry.</p></div>
+<div class="card"><h2><a href="api.html">HTTP API</a></h2><p>The agent&rsquo;s routes and JSON bodies. From the application source.</p></div>
+<div class="card"><h2><a href="releases.html">Release notes</a></h2><p>Changes an operator acts on, newest first. From <code>docs/release-notes.md</code>.</p></div>
+<div class="card"><h2><a href="reference/index.html">Python API</a></h2><p>Modules, classes and functions of the <code>mainframe_rag</code> package. Built by Sphinx from the docstrings.</p></div>
+</div>
+<p>The behaviour contracts themselves are the Markdown documents under <a href="https://github.com/yonatan895/qdrant-pdf-rag/tree/main/docs"><code>docs/</code></a> in the repository; <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent-workflow.md#context-map">the context map</a> says which document owns which contract.</p>
+</main>
+<!-- footer:start -->
+<footer class="site"><div class="wrap">
+<p class="stamp">Built from the repository&rsquo;s main branch.</p>
+<p><a href="https://github.com/yonatan895/qdrant-pdf-rag">Source repository</a> &middot; <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">Licensing</a> &middot; <a href="data/results.json">Results data (JSON)</a></p>
+<p>Repository code is licensed under Apache-2.0. No vendor manual text, documents or answers from real manuals appear on this site; product names appear nominatively. No cookies, no analytics, nothing loaded from another site. These pages store only your theme choice; the Python reference&rsquo;s search also keeps your last search terms in the browser until the next page, to highlight them there.</p>
+</div></footer>
+<!-- footer:end -->
+</body>
+</html>

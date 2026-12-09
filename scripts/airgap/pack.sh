@@ -32,6 +32,11 @@ for _c in charts/qdrant-*.tgz; do
 done
 [ "$_chart_count" -eq 1 ] || die "exactly one vendored Qdrant chart is required (charts/qdrant-*.tgz); found $_chart_count"
 
+# The console sidecar is retired (ADR-0018): a re-added pin is refused, never bundled.
+if awk '$1 !~ /^#/ && $1 ~ /ose-oauth-proxy/ { found = 1 } END { exit !found }' images.txt; then
+    die "images.txt pins the retired console sidecar: bundles no longer carry oauth-proxy-image.tar or the MANIFEST fields oauth_proxy, oauth_proxy_digest and oauth_proxy_config_digest (ADR-0018); remove the pin"
+fi
+
 # Third-party license record (docs/licensing.md): fail closed on an unrecorded or changed
 # dependency, image pin, vendored asset or notice file, before any image is pulled.
 # Unresolved owner decisions are reported, not hidden; they do not block packing.
@@ -75,19 +80,9 @@ QDRANT_REF=$(pin_from_images_txt qdrant)
 OPENOBSERVE_REF=$(pin_from_images_txt openobserve)
 OTELCOL_REF=$(pin_from_images_txt opentelemetry-collector-contrib)
 
-# Optional images (the console's oauth-proxy, ADR-0004; Open WebUI, ADR-0007)
-# are bundled only once images.txt records a real digest: sha256:PENDING is
-# skipped (oauth-proxy: the CI pack job has no Red Hat registry credentials), and deploying
-# with the feature on fails closed until the digest is recorded and packed.
-OAUTH_PROXY_REF=""
-OAUTH_TAR=""
-if pin_recorded oauth-proxy; then
-    OAUTH_PROXY_REF=$(pin_from_images_txt oauth-proxy)
-    OAUTH_TAR="oauth-proxy-image.tar"
-else
-    echo "==> oauth-proxy pin is sha256:PENDING: not bundled (agent console Route stays unavailable until recorded)"
-fi
-
+# The optional Open WebUI images (ADR-0007) are bundled only once images.txt records
+# a real digest: sha256:PENDING is skipped, and deploying with the front end on fails
+# closed until the digest is recorded and packed.
 OPENWEBUI_REF=""
 OPENWEBUI_TAR=""
 if pin_recorded qdrant-pdf-rag-openwebui; then
@@ -129,9 +124,8 @@ cp "$TASK_TMP/LICENSE" "$DIST/task-LICENSE"
 rm -f "$DIST"/repo.bundle "$DIST"/reference-docs.tar.gz "$DIST"/qdrant-image.tar \
       "$DIST"/openobserve-image.tar "$DIST"/otelcol-image.tar "$DIST"/app-*.tar \
       "$DIST"/MANIFEST.txt "$DIST"/THIRD-PARTY-NOTICES.txt "$DIST"/SHA256SUMS "$OUT_TARBALL" "$OUT_TARBALL.sha256"
-# shellcheck disable=SC2086
-rm -f $OAUTH_TAR
-rm -f "$DIST/openwebui-image.tar" "$DIST/openwebui-proxy-image.tar"
+# An earlier pack's console sidecar archive (retired, ADR-0018) must not ride along.
+rm -f "$DIST/oauth-proxy-image.tar" "$DIST/openwebui-image.tar" "$DIST/openwebui-proxy-image.tar"
 
 echo "==> Git bundle of the checked-out commit"
 # HEAD must be an explicit ref: without it, `git clone repo.bundle` on the
@@ -173,13 +167,6 @@ skopeo copy $extra_args --preserve-digests "docker://$OTELCOL_REF" "oci-archive:
 skopeo copy $extra_args --preserve-digests "docker://$INGEST_IMAGE" "oci-archive:$DIST/app-ingest-$IMAGE_SHA.tar"
 # shellcheck disable=SC2086
 skopeo copy $extra_args --preserve-digests "docker://$AGENT_IMAGE" "oci-archive:$DIST/app-agent-$IMAGE_SHA.tar"
-if [ -n "$OAUTH_TAR" ]; then
-    # Red Hat images carry signature attachments that an OCI archive cannot
-    # store. Omit those attachments, retaining the digest-pinned source and
-    # our archive-digest + signed-SHA256SUMS handoff contract below.
-    # shellcheck disable=SC2086
-    skopeo copy $extra_args --remove-signatures --preserve-digests "docker://$OAUTH_PROXY_REF" "oci-archive:$DIST/$OAUTH_TAR"
-fi
 if [ -n "$OPENWEBUI_TAR" ]; then
     # shellcheck disable=SC2086
     skopeo copy $extra_args --preserve-digests "docker://$OPENWEBUI_REF" "oci-archive:$DIST/$OPENWEBUI_TAR"
@@ -200,10 +187,6 @@ AGENT_DIGEST=$(archive_manifest "$DIST/app-agent-$IMAGE_SHA.tar" "$IMAGE_MANIFES
 QDRANT_DIGEST=$(archive_manifest "$DIST/qdrant-image.tar" "$IMAGE_MANIFESTS/qdrant")
 OPENOBSERVE_DIGEST=$(archive_manifest "$DIST/openobserve-image.tar" "$IMAGE_MANIFESTS/openobserve")
 OTELCOL_DIGEST=$(archive_manifest "$DIST/otelcol-image.tar" "$IMAGE_MANIFESTS/otelcol")
-OAUTH_DIGEST=""
-if [ -n "$OAUTH_TAR" ]; then
-    OAUTH_DIGEST=$(archive_manifest "$DIST/$OAUTH_TAR" "$IMAGE_MANIFESTS/oauth_proxy")
-fi
 OPENWEBUI_DIGEST=""
 if [ -n "$OPENWEBUI_TAR" ]; then
     OPENWEBUI_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_TAR" "$IMAGE_MANIFESTS/openwebui")
@@ -224,10 +207,6 @@ fi
 OPENWEBUI_PROXY_CONFIG_DIGEST=""
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     OPENWEBUI_PROXY_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/openwebui_proxy")
-fi
-OAUTH_CONFIG_DIGEST=""
-if [ -n "$OAUTH_TAR" ]; then
-    OAUTH_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/oauth_proxy")
 fi
 UBI_REF=$(pin_from_images_txt python-314-minimal)
 UBI_DIGEST=${UBI_REF##*@}
@@ -257,11 +236,6 @@ CHART_SHA256=$(sha256sum charts/qdrant-*.tgz | awk '{print $1}')
     echo "otelcol: $OTELCOL_REF"
     echo "otelcol_digest: $OTELCOL_DIGEST"
     echo "otelcol_config_digest: $OTELCOL_CONFIG_DIGEST"
-    if [ -n "$OAUTH_TAR" ]; then
-        echo "oauth_proxy: $OAUTH_PROXY_REF"
-        echo "oauth_proxy_digest: $OAUTH_DIGEST"
-        echo "oauth_proxy_config_digest: $OAUTH_CONFIG_DIGEST"
-    fi
     if [ -n "$OPENWEBUI_TAR" ]; then
         echo "openwebui: $OPENWEBUI_REF"
         echo "openwebui_digest: $OPENWEBUI_DIGEST"
@@ -303,7 +277,7 @@ SBOM_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 export SBOM_DATE IMAGE_SHA QDRANT_REF QDRANT_DIGEST
 export OPENOBSERVE_REF OPENOBSERVE_DIGEST OTELCOL_REF OTELCOL_DIGEST
 export INGEST_IMAGE INGEST_DIGEST AGENT_IMAGE AGENT_DIGEST UBI_REF UBI_DIGEST
-export OAUTH_PROXY_REF OAUTH_DIGEST CHART_VERSION CHART_SHA256 DIST REPO_ROOT
+export CHART_VERSION CHART_SHA256 DIST REPO_ROOT
 export OPENWEBUI_REF OPENWEBUI_DIGEST OPENWEBUI_PROXY_REF OPENWEBUI_PROXY_DIGEST
 export TASK_VERSION TASK_ASSET TASK_SHA256 TASK_BINARY_SHA256 TASK_LICENSE_SHA256 TASK_ORIGIN REFDOCS_SHA256
 python3 -I - <<'PYEOF'
@@ -354,14 +328,6 @@ sbom = {
     "installed_python": installed,
     "inventory_scope": "Locked Python distributions and explicit inherited pip; base OS, chart, JS and knowledge-asset rights/inventories have separate owners. Not a vulnerability or license approval.",
 }
-if os.environ.get("OAUTH_PROXY_REF"):
-    sbom["images"].append(
-        {
-            "name": "oauth-proxy",
-            "ref": os.environ["OAUTH_PROXY_REF"],
-            "digest": os.environ["OAUTH_DIGEST"],
-        }
-    )
 if os.environ.get("OPENWEBUI_REF"):
     sbom["images"].append(
         {
@@ -410,9 +376,6 @@ chmod +x "$DIST/bootstrap.sh"
     echo "  - Qdrant Image:        $QDRANT_REF"
     echo "  - OpenObserve Image:   $OPENOBSERVE_REF"
     echo "  - otelcol-contrib:     $OTELCOL_REF"
-    if [ -n "$OAUTH_TAR" ]; then
-        echo "  - oauth-proxy Image:   $OAUTH_PROXY_REF"
-    fi
     if [ -n "$OPENWEBUI_TAR" ]; then
         echo "  - Open WebUI Image:    $OPENWEBUI_REF"
         echo "  - Open WebUI proxy:    $OPENWEBUI_PROXY_REF"
@@ -446,7 +409,7 @@ openssl pkey -in "$SNEAKERNET_SIGNING_KEY" -pubout -out "$DIST/sneakernet-signin
     cd "$DIST"
     # shellcheck disable=SC2086
     sha256sum bootstrap.sh repo.bundle reference-docs.tar.gz "$TASK_ASSET" task-pin.txt task-LICENSE qdrant-image.tar \
-              openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OAUTH_TAR $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR \
+              openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR \
               MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub > SHA256SUMS
 )
 
@@ -459,7 +422,7 @@ openssl dgst -sha256 -sign "$SNEAKERNET_SIGNING_KEY" \
 echo "==> Tarball + tarball digest"
 # shellcheck disable=SC2086
 tar -C "$DIST" -cf "$OUT_TARBALL" bootstrap.sh repo.bundle reference-docs.tar.gz "$TASK_ASSET" task-pin.txt task-LICENSE qdrant-image.tar \
-    openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OAUTH_TAR $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub SHA256SUMS SHA256SUMS.sig
+    openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub SHA256SUMS SHA256SUMS.sig
 # shellcheck disable=SC2016
 ( cd "$DIST" && sha256sum "$(basename "$OUT_TARBALL")" ) > "$OUT_TARBALL.sha256"
 

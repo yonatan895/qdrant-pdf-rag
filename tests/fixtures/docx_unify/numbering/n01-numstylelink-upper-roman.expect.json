@@ -1,0 +1,45 @@
+{
+ "case": "n01-numstylelink-upper-roman",
+ "construct": "abstractNum with w:numStyleLink -> numbering style OpsOutline -> its numPr numId 1 -> abstractNum with matching w:styleLink (upperRoman \"%1.\")",
+ "spec": [
+  "17.9.21 numStyleLink: \"This element specifies an abstract numbering that does not contain the actual numbering properties for its numbering type, but rather serves as a reference to a numbering style stored in the document, which shall be applied when this abstract numbering definition is referenced, and itself points at the actual underlying abstract numbering definition to be used.\"",
+  "17.9.27 styleLink: \"This element specifies that the parent abstract numbering definition is the base numbering definition for the specified numbering style referenced in its val attribute.\"; example: numbering style ExampleNumberingStyle carries <w:numPr><w:numId w:val=\"6\" /></w:numPr>",
+  "17.18.59 ST_NumberFormat upperRoman: \"Create as many groups as possible ... (CM), five-hundred (D), ... five (V), four (IV) and finally one (I)\"; example \"I, II, III, IV, ...\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\""
+ ],
+ "carried_in_order": [
+  "Generator transfer drill for annex B",
+  "Notify the shift lead on channel four",
+  "Open the cover of breaker panel GX-7",
+  "Log the transfer start time in the drill sheet"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Notify the shift lead on channel four",
+   "format": "upperRoman",
+   "word_label": "I.",
+   "expect": "label"
+  },
+  {
+   "text": "Open the cover of breaker panel GX-7",
+   "format": "upperRoman",
+   "word_label": "II.",
+   "expect": "label"
+  },
+  {
+   "text": "Log the transfer start time in the drill sheet",
+   "format": "upperRoman",
+   "word_label": "III.",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 4
+ }
+}

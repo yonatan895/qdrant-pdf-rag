@@ -30,7 +30,6 @@ check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
 check_secret_name "${PULL_SECRET:-}" PULL_SECRET
 check_secret_name "${GATEWAY_CA_CONFIGMAP:-}" GATEWAY_CA_CONFIGMAP
 resolve_observability
-resolve_agent_route
 resolve_network_policy
 resolve_feedback
 resolve_openwebui
@@ -74,11 +73,6 @@ fi
 if [ -n "${GATEWAY_API_KEY_SECRET:-}" ]; then
     echo "    GATEWAY_API_KEY_SECRET: $GATEWAY_API_KEY_SECRET"
 fi
-if [ "$AGENT_ROUTE" = "true" ]; then
-    echo "    Console Route:     OAuth reencrypt (AGENT_ROUTE=true)"
-else
-    echo "    Console Route:     off (ClusterIP only)"
-fi
 echo "    NetworkPolicy:     $(describe_network_policy)"
 echo "    Feedback service:  $(describe_feedback)"
 echo "    Splunk gateway:    $(describe_splunk_gateway)"
@@ -110,13 +104,7 @@ else
 fi
 check_checkout_sha
 
-# Image pin checks (oauth-proxy for the console Route; Open WebUI, ADR-0007)
-# are static, so they run in dry-run too.
-if [ "$AGENT_ROUTE" = "true" ]; then
-    require_oauth_pin
-    echo "    oauth-proxy pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
-    echo "    Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); the cohort restriction is a site decision (issue #373)"
-fi
+# Image pin checks (Open WebUI, ADR-0007) are static, so they run in dry-run too.
 if [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
     require_openwebui_pin
     echo "    Open WebUI pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
@@ -129,7 +117,8 @@ resolve_qdrant_release_inputs
 
 # Serving is read-only, ingest owns mutation. Source-level gate (no cluster);
 # deploy.sh/ingest.sh re-check the rendered manifests.
-AGENT_TEMPLATE=charts/mainframe-rag/templates/agent-deployment.yaml
+# The agent container's env list (the Deployment and the site-evaluation CronJob include it).
+AGENT_TEMPLATE=charts/mainframe-rag/templates/_agent-env.tpl
 _agent_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$AGENT_TEMPLATE" || true)
 printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$' || \
     die "prod agent template must wire QDRANT_API_KEY to read-only-api-key (issue #366)"
@@ -156,11 +145,11 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 run_deploy_preflight() {
     preflight_cluster_inputs "$PREFLIGHT_DIR"
-    # Dry-run reads no cluster: the Route render (console Route or Open WebUI)
-    # uses the caller's ROUTE_DESTINATION_CA_FILE, else the repository's
-    # dry-run stand-in. The live run always reads the namespace service CA.
+    # Dry-run reads no cluster: the Open WebUI Route render uses the caller's
+    # ROUTE_DESTINATION_CA_FILE, else the repository's dry-run stand-in. The live
+    # run always reads the namespace service CA.
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -z "${ROUTE_DESTINATION_CA_FILE:-}" ] &&
-        { [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; }; then
+        [ "$OPENWEBUI_ENABLED" = "true" ]; then
         ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem
         echo "    [dryrun] Route rendering uses the stand-in CA $ROUTE_DESTINATION_CA_FILE; the live run reads the namespace service CA"
     fi
@@ -345,24 +334,20 @@ if [ "$TOOL_RESEARCH_ENABLED" = "true" ] && [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}
     esac
 fi
 
-echo "==> 4b. Console Route prerequisites"
-if [ "$AGENT_ROUTE" = "true" ]; then
-    probe $KC -n "$NAMESPACE" get secret rag-agent-oauth-cookie
-    case "$PROBE" in
-        ok) require_oauth_cookie_secret
-            echo "    Cookie Secret 'rag-agent-oauth-cookie' has a nonempty cookie-secret key" ;;
-        notfound) die "Secret 'rag-agent-oauth-cookie' not found in namespace '$NAMESPACE' — create it before AGENT_ROUTE=true (docs/install_and_ops.md 4.4.2)" ;;
-        forbidden) die "this identity may not read Secret 'rag-agent-oauth-cookie' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
-        *) die "cannot read Secret 'rag-agent-oauth-cookie' in namespace '$NAMESPACE' (unexpected client error)" ;;
-    esac
+echo "==> 4b. Retired console Route leftovers (ADR-0018)"
+check_retired_console_cookie
+if [ "$RETIRED_COOKIE_IN_USE" = "1" ]; then
+    echo "    Secret 'rag-agent-oauth-cookie' is still mounted by the running release: deploy keeps it (a rollback needs it) and prints its delete command after the rollout"
+else
+    echo "    No unused cookie Secret 'rag-agent-oauth-cookie'"
 fi
 
 echo "==> 4c. airgap:deploy read-only preflight (issue #1301)"
 run_deploy_preflight
-if [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; then
+if [ "$OPENWEBUI_ENABLED" = "true" ]; then
     echo "    Namespace service CA readable (PEM bundle)"
 fi
-echo "    No Route other than the OAuth-protected rag-agent Route reaches the agent or Qdrant Services"
+echo "    No Route reaches the agent, Qdrant or feedback Services (a chart-owned rag-agent Route is deleted before the release)"
 echo "    airgap:deploy's preflight passes (read-only; nothing was changed)"
 
 echo "==> 5. Checking OpenShift Security Context Constraints (SCC)"

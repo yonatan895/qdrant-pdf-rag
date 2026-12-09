@@ -1,0 +1,45 @@
+{
+ "case": "n10-numfmt-omitted",
+ "construct": "level 0 has w:start 1 and lvlText \"%1.\" but no w:numFmt; the default format is decimal",
+ "spec": [
+  "17.9.17 numFmt: \"If this element is omitted, the level shall be assumed to be of level type decimal.\"",
+  "MS-OI29500 2.1.286 (17.9.17): notes a and b only (bullet with lvlText; format attribute) - nothing on an omitted numFmt",
+  "17.18.59 ST_NumberFormat decimal: \"The set of characters used by this numbering format for values 0-9 is U+0030-U+0039, respectively.\"",
+  "17.9.11 lvlText: \"All text in this element's val attribute shall be taken as literal text to be repeated in each instance of this numbering level, except for any use of the percent symbol (%) followed by a number, which shall be used to indicate the one-based index of the number to be used at this level\"",
+  "17.9.25 start: \"This value is used when this level initially starts in a document\"; \"If this element is omitted, then the starting value shall be zero (0).\""
+ ],
+ "carried_in_order": [
+  "Badge reader battery swap",
+  "Remove the badge reader faceplate",
+  "Swap the backup cell in the reader",
+  "Refit the faceplate and test one badge"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Remove the badge reader faceplate",
+   "format": "decimal",
+   "word_label": "1.",
+   "expect": "label"
+  },
+  {
+   "text": "Swap the backup cell in the reader",
+   "format": "decimal",
+   "word_label": "2.",
+   "expect": "label"
+  },
+  {
+   "text": "Refit the faceplate and test one badge",
+   "format": "decimal",
+   "word_label": "3.",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 4
+ }
+}

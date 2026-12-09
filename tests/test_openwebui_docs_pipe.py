@@ -22,10 +22,10 @@ from typing import Any
 
 import httpx
 import pytest
-from integrations.openwebui import docs_pipe
 
 from mainframe_rag.agent.answer import SuppliedExcerpt
 from mainframe_rag.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
+from tests.helpers_openwebui import docs_pipe
 
 QUESTION = "How do I recover from IEA500I?"
 CITE_A = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
@@ -154,7 +154,7 @@ async def owui_stream(result: Any, events: list[dict[str, Any]]) -> str:
 def run_pipe(fake: FakeAgent | None, *, messages: list[dict[str, Any]] | None = None,
              user: dict[str, Any] | None = None, task: str | None = None,
              metadata: dict[str, Any] | None = None, body_extra: dict[str, Any] | None = None,
-             pipe: docs_pipe.Pipe | None = None,
+             pipe: Any = None,
              transport: httpx.AsyncBaseTransport | None = None, stream: bool = True,
              ) -> tuple[str, list[dict[str, Any]]]:
     """Drive the Pipe as Open WebUI does; return (content, emitted events)."""
@@ -2052,7 +2052,7 @@ def _reads_frames(reads: object = None, *deltas: str, **meta: Any) -> list[str]:
 @pytest.mark.parametrize("stream", [True, False])
 def test_image_reads_are_a_collapsed_block_before_the_reference_line(images_on, references_on,
                                                                      stream):
-    from integrations.openwebui import rating_action
+    from tests.helpers_openwebui import rating_action
 
     reads = [{"index": 1, "text": "SCREEN TEXT:\nIEA500I"},
              {"index": 2, "text": "use `D A,L` then ```x```"}]

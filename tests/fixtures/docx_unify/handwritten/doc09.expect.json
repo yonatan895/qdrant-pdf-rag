@@ -1,0 +1,110 @@
+{
+ "doc": "doc09",
+ "language": "en",
+ "title": "DR Switch-over Procedure – Part 2 of 3",
+ "title_source": "header",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Network and storage switch-over",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "signed off and the bridge call is open"
+   ],
+   "warnings": [
+    {
+     "text": "do not mount replica volumes while the primary site",
+     "scope": "step",
+     "step_index": 5
+    }
+   ],
+   "steps": [
+    {
+     "label": "9",
+     "text": "Confirm with the incident manager that the freeze",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "10",
+     "text": "Withdraw the primary site routes on both border routers",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "11",
+     "text": "If the link test to the recovery site fails, go",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "12",
+     "text": "Announce the recovery site prefixes and wait for convergence",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "13",
+     "text": "Call the carrier desk and ask for the standby circuit",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "14",
+     "text": "Mount the replica volumes on the recovery hosts",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "15",
+     "text": "Start the storage consistency check with drstor verify --all",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "16",
+     "text": "Record the check result in the incident log",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "Continued from Part 1 (steps 1 to 8",
+  "Continue with Part 3, step 17",
+  "DR Switch-over Procedure – Part 2 of 3",
+  "Review date: 30 Sep 2025",
+  "Owner: Continuity Office",
+  "(the link test is step 11)",
+  "Last saved: 2025-09-30"
+ ],
+ "must_not_appear": [
+  " SEQ ",
+  "drstep",
+  "LISTNUM",
+  "_Ref20114477",
+  "SAVEDATE",
+  "MERGEFORMAT",
+  " FILENAME "
+ ],
+ "decoys_not_headings": [
+  "Caution: do not mount replica volumes"
+ ],
+ "notes": "This file is part 2 of 3 of one procedure. The title exists only in the header (docProps title is empty); the body opens with an italic \"Continued from Part 1\" line and closes with \"Continue with Part 3, step 17\". There is a single procedure and its first step is 9, not 1: steps 9-13 are an automatic decimal list whose level definition has w:start=9; steps 14-16 are plain paragraphs whose number is the cached result of a SEQ complex field (the first one restarts the sequence with \\r 14) followed by a typed full stop and a tab. A reader that drops field results loses the numbers 14-16; a reader that emits field codes fails must_not_appear. The procedure is interrupted twice without ending: an empty paragraph after step 11 carries a w:sectPr (section break; the second section is landscape) and step 13 is followed by a paragraph holding only a manual page break; steps continue after both. Step 13 contains a REF cross-reference field whose cached result is \"11\" (kept as text). The bold \"Caution:\" paragraph stands at the top of the new page, before step 14, and applies to the next step (step index 5, label 14). The line \"Before leaving this part check:\" contains two LISTNUM fields, which have no cached result in the file (Word prints \"1)\" and \"2)\" there); the surrounding words are present but the two markers cannot be recovered, so no phrase crosses them. \"Last saved:\" is followed by a w:fldSimple SAVEDATE whose cached value is kept; the footer has a FILENAME simple field (cached \"DR-switchover-part2.docx\") and Page X of Y complex fields. The conditional step 11 points forward to step 13."
+}

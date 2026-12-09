@@ -43,6 +43,7 @@ from mainframe_rag.retrieve.query import (
     _cite_part,
     clean_cite_field,
 )
+from mainframe_rag.tools.credential_lines import secret_lines as _secret_lines
 
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 MAX_LIBRARY_BYTES = 256 * 1024 * 1024
@@ -91,15 +92,6 @@ MARKDOWN_PUNCTUATION = str.maketrans({
     "\u2013": "-", "\u2014": "--", "\u2026": "...", "\u2022": "-",
     "\u2192": "->", "\u2190": "<-", "\u00a0": " ",
 })
-
-# Literal credentials on keyword operands (PASSWORD=..., API_KEY: ...); a
-# value naming a variable (&PW, $PW, %PW%, <pw>) is not a literal.
-_SECRET_RE = re.compile(
-    r"\b(?:PASSWORD|PASSWD|PASSWRD|PASSPHRASE|NEWPASS|PWD|PASS|API_?KEY|SECRET|TOKEN)"
-    r"\s*[=:]\s*['\"]?(?P<value>[^\s,;)'\"]{3,})",
-    re.IGNORECASE,
-)
-_NOT_LITERAL = ("&", "$", "%", "<", "{", "*", "(")
 
 _HEADING_RE = re.compile(r"(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _FENCE_RE = re.compile(r"(`{3,}|~{3,})")
@@ -196,16 +188,6 @@ def check_stem(stem: str) -> None:
 
 def skipped_by_outline_rules(title: str) -> bool:
     return bool(SKIP_ALWAYS_RE.search(title) or FRONT_MATTER_RE.search(title))
-
-
-def _secret_lines(lines: Sequence[str]) -> list[int]:
-    found = []
-    for number, line in enumerate(lines, 1):
-        for match in _SECRET_RE.finditer(line):
-            if not match.group("value").startswith(_NOT_LITERAL):
-                found.append(number)
-                break
-    return found
 
 
 def _refuse_secrets(places: list[str]) -> None:

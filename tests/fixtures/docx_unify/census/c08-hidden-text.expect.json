@@ -1,0 +1,39 @@
+{
+ "case": "c08-hidden-text",
+ "construct": "Hidden text resolved through direct w:vanish, a character style, a paragraph style reached through a two-step basedOn chain, a table style rPr, direct w:vanish w:val=\"0\" over a hidden character style and over a hidden table style, and the toggle case (paragraph style and character style both set w:vanish).",
+ "spec": [
+  "ECMA-376-1:2016 17.3.2.41 vanish (Hidden Text): \"This element specifies whether the contents of this run shall be hidden from display at display time in a document.\" ... \"This formatting property is a toggle property (§17.7.3).\"",
+  "ECMA-376-1:2016 17.7.3 Toggle Properties: \"If a toggle property is explicitly set in direct formatting applied to a given piece of content, then its value in the direct formatting shall be used.\"",
+  "ECMA-376-1:2016 17.7.3: \"If multiple instances of the toggle property appear at the same level of the style hierarchy, then the first value encountered by the following algorithm shall be used ... If it does not exist and the style has a basedOn element with a non-empty value, repeat step 1 using the style specified by the basedOn element.\"",
+  "ECMA-376-1:2016 17.7.3: \"Otherwise, the values are combined by a Boolean XOR as follows:\" (table XOR paragraph XOR character) \"i.e., the effective value to be applied to the content shall be true if its effective value is true for an odd number of levels of the style hierarchy.\"",
+  "ECMA-376-1:2016 17.4.62 tblStyle: \"This element specifies the style ID of the table style which shall be used to format the contents of this table. This formatting is applied at the following location in the style hierarchy:\" (the list that follows puts Table styles after Document defaults and before Numbering, Paragraph and Character styles and Direct Formatting)",
+  "MS-OI29500 2.1.258 (17.7.8 Paragraph Styles): \"Word resets the value of the toggle property to the value specified by the paragraph style if a value is present\" (same result here: no table style on that paragraph, so reset and XOR agree)",
+  "MS-OI29500 2.1.246 (17.7.6 Table Styles) b: \"Word resets the value of the toggle property to the value specified by the table style if a value is present\"; 2.1.230 c: \"Versions of Microsoft Word prior to Microsoft Word 2016 do not correctly display toggle properties for a table style unless the property is specified directly in the referenced table style.\" (vanish is set directly in the referenced table style)"
+ ],
+ "carried_in_order": [
+  "Hidden text census opens with this visible line.",
+  "Visible start of the direct case",
+  "visible end of the direct case",
+  "Character style case begins here",
+  "Direct off overrides the hidden character style",
+  "Toggle pair cancels and this run shows",
+  "שורה גלויה בעברית לפני הטבלה",
+  "Direct off shows this cell despite the table style",
+  "Hidden text census closes with this visible line."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "spare fan tray behind door two",
+  "character style hides this tray label",
+  "Paragraph style chain hides this whole line",
+  "plain run in the toggle paragraph stays hidden",
+  "Table style hides this cell text"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 14
+ }
+}

@@ -204,7 +204,6 @@ CITATION_SCOPE = ("src/", "scripts/", "tests/", "charts/", "docs/", "AGENTS.md",
 # Dated records and vendored or generated data keep the references they were written with.
 CITATION_EXCLUDED = (
     "docs/records/*", "docs/release-notes.md", "tests/fixtures/*", "*.json",
-    "src/mainframe_rag/webui/static/vendor/*",
 )
 # Byte-pinned or byte-digested files: an edit changes a recorded identity.
 CITATION_PINNED = {
@@ -264,8 +263,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'rendered $2 manifest wires QDRANT_API_KEY to the full-access key (issue #366: serving must use read-only-api-key)'): 1,
     ('scripts/airgap/common.sh',
      'rendered $2 manifest wires a read-only Qdrant key into the ingest path (issue #366: ingest must keep api-key)'): 1,
-    ('scripts/airgap/deploy.sh',
-     "==> Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); restrict the cohort with the site's approved mechanism (issue #373)"): 1,
     ('scripts/airgap/model_config.py',
      'in-place ingest was retired (#360): alias publication is the only '): 1,
     ('scripts/airgap/model_config.py',
@@ -274,8 +271,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'in-place ingest was retired (#360); alias publication is always on — remove INGEST_ALIAS_PUBLISH'): 1,
     ('scripts/airgap/pack.sh',
      '==> Reference docs (pinned upstream doc sets + project docs; GH#1174)'): 1,
-    ('scripts/airgap/validate.sh',
-     '    Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); the cohort restriction is a site decision (issue #373)'): 1,
     ('scripts/airgap/validate.sh',
      '==> 4c. airgap:deploy read-only preflight (issue #1301)'): 1,
     ('scripts/airgap/validate.sh',

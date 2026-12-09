@@ -36,6 +36,7 @@ try:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        site_eval_config,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -66,6 +67,7 @@ except ModuleNotFoundError:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        site_eval_config,
         team_tools_config,
         tool_research_config,
         validate_model_config,
@@ -156,6 +158,23 @@ def split_retire(raw: str) -> list[str]:
     return entries
 
 
+def refuse_retired_values(values: dict) -> None:
+    """ADR-0018: no release value may select the retired console Route or its sidecar
+    (a patched mapper or a values overlay merged into this output). One fixed message."""
+    if "enabled" in (values.get("route") or {}) or "oauthProxy" in (values.get("images") or {}):
+        die("the release values set a retired chart value (route.enabled, images.oauthProxy.repository, "
+            "images.oauthProxy.tag, images.oauthProxy.pullPolicy or images.oauthProxy.digest); no Route "
+            "reaches the agent (ADR-0018): remove it")
+
+
+def refuse_retired_ui_value(values: dict) -> None:
+    """ADR-0018: no release value may select the removed operator console (a patched mapper
+    or a values overlay merged into this output). One fixed message."""
+    if "ui" in values:
+        die("the release values set the retired chart value ui.enabled; the operator console was "
+            "removed (ADR-0018): remove it")
+
+
 def image_digest(role: str) -> dict:
     """Verified manifest digest exported as IMAGE_DIGEST_<ROLE> by the deploy/ingest
     identity check. Unset keeps the tag-only reference; a malformed value fails
@@ -242,8 +261,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     rerank_enabled = lenient_bool(env("RERANK_ENABLED"))
     metrics_enabled = env("METRICS_ENABLED") == "true"
-    # Independent of AGENT_ROUTE: disabling the UI never touches Route/OAuth/TLS wiring.
-    ui_enabled = strict_bool("UI_ENABLED", env("UI_ENABLED"), True)
 
     try:
         policy_enabled, policy_namespaces = network_policy(os.environ)
@@ -295,6 +312,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     except ValueError as exc:
         die(str(exc))
 
+    # Scheduled site evaluation, default off: only the keys the operator set, so an unset
+    # key renders nothing; a refused value stops here, before any change.
+    try:
+        site_eval = site_eval_config(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
     # Site tunables (tunables.py): per pod, only the keys the operator set. A refused value
     # stops here in every mode; the generations Job reads none of them, so its values carry none.
     try:
@@ -311,16 +335,15 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     except ValueError as exc:
         die(str(exc))
 
-    agent_route = env("AGENT_ROUTE") == "true"
     route_ca = ""
-    # The namespace service CA is the destination CA of both reencrypt Routes.
-    if agent_route or openwebui:
+    # The namespace service CA is the destination CA of the Open WebUI reencrypt Route.
+    if openwebui:
         ca_file = env("ROUTE_DESTINATION_CA_FILE")
         if not ca_file:
             die(
-                "AGENT_ROUTE=true or Open WebUI (on by default; opt out with OPENWEBUI_ENABLED=false) needs ROUTE_DESTINATION_CA_FILE "
+                "Open WebUI (on by default; opt out with OPENWEBUI_ENABLED=false) needs ROUTE_DESTINATION_CA_FILE "
                 "pointing at the namespace service-CA bundle (Route rendering; "
-                "route-off dry-run needs no CA)"
+                "a dry-run without Open WebUI needs no CA)"
             )
         try:
             route_ca = Path(ca_file).read_text(encoding="utf-8")
@@ -421,8 +444,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""
 
     try:
-        # Unset AGENT_* keys keep the chart default; the oauth-proxy sidecar
-        # keeps its fixed template resources.
+        # Site sizing keys AGENT_*: unset keeps the chart default.
         agent_sizing = agent_resources({name: env(name) for name in SIZING_ENV_KEYS})
     except ValueError as exc:
         die(str(exc))
@@ -497,12 +519,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 "pullPolicy": "IfNotPresent",
                 **image_digest("INGEST"),
             },
-            "oauthProxy": {
-                "repository": f"{internal_registry}/openshift4/ose-oauth-proxy",
-                "tag": "v4.14",
-                "pullPolicy": "IfNotPresent",
-                **image_digest("OAUTH_PROXY"),
-            },
         },
         "qdrantRelease": qdrant_release,
         **request_overrides(model_config),
@@ -541,7 +557,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             "enabled": metrics_enabled,
             "serviceMonitor": {"enabled": monitor_deploy},
         },
-        "ui": {"enabled": ui_enabled},
         "networkPolicy": {"enabled": policy_enabled, "allowedNamespaces": policy_namespaces},
         **({"feedback": feedback} if feedback else {}),
         # Default on in the chart: an explicit opt-out must reach the render.
@@ -549,9 +564,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
         **({"toolResearch": tool_research} if tool_research else {}),
+        **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
         "route": {
-            "enabled": agent_route,
             "timeoutSeconds": 300,
             "destinationCA": route_ca,
         },
@@ -614,6 +629,8 @@ def main(argv: list[str]) -> int:
         print("FAIL: the generations Job runs only list, dispose-snapshots or dispose", file=sys.stderr)
         return 1
     values = build_values(deploy_only=deploy_only, generations_args=generations_args or None)
+    refuse_retired_values(values)
+    refuse_retired_ui_value(values)
     namespace = values.pop("_meta")["namespace"]
     header = (
         "# Generated release values. Deployment input/evidence, "

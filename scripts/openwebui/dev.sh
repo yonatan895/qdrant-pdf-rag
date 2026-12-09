@@ -512,7 +512,7 @@ ready() {
     ( umask 077; {
         echo "# Open WebUI dev environment: ready report"
         echo
-        echo "Written $(date '+%Y-%m-%d %H:%M %Z') by \`dev.sh ready\` (working tree $(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet HEAD -- charts integrations 2>/dev/null || echo " + uncommitted chart or Pipe edits"); Pipe sha256 $(cut -c1-16 "$STATE/render/pipe.sha256" 2>/dev/null))."
+        echo "Written $(date '+%Y-%m-%d %H:%M %Z') by \`dev.sh ready\` (working tree $(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet HEAD -- charts 2>/dev/null || echo " + uncommitted chart or Pipe edits"); Pipe sha256 $(cut -c1-16 "$STATE/render/pipe.sha256" 2>/dev/null))."
         echo
         echo "## URLs and sign-in"
         echo
@@ -584,10 +584,10 @@ preflight() {
         || die "pins not found in $HERE/pins.txt"
     [ -f "$REPO/charts/mainframe-rag/files/openwebui/proxy.nginx.conf" ] \
         || die "$REPO lacks the chart's Open WebUI files"
-    [ -f "$REPO/integrations/openwebui/docs_pipe.py" ] || die "$REPO lacks integrations/openwebui/docs_pipe.py"
+    [ -f "$REPO/charts/mainframe-rag/files/openwebui/docs_pipe.py" ] || die "$REPO lacks charts/mainframe-rag/files/openwebui/docs_pipe.py"
     [ -n "$(nginx_pin)" ] || die "no nginx-unprivileged pin in $REPO/images.txt"
     say "tools: $("$KIND_BIN" version | cut -d' ' -f1-2), helm $("$HELM" version --short), kubectl $("$KUBECTL" version --client -o json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["clientVersion"]["gitVersion"])')"
-    say "sources: chart $REPO/charts/mainframe-rag and Pipe $REPO/integrations/openwebui/docs_pipe.py (working tree, $(git -C "$REPO" rev-parse --short HEAD))"
+    say "sources: chart $REPO/charts/mainframe-rag and Pipe $REPO/charts/mainframe-rag/files/openwebui/docs_pipe.py (working tree, $(git -C "$REPO" rev-parse --short HEAD))"
     say "pins: node ${NODE_IMAGE#*@}, Open WebUI image $(owui_pinned 2>/dev/null | sed "s/.*@//"), Dex $(pin DEX_PIN | sed 's/.*@//'), nginx $(nginx_pin)"
     if [ "$DRYRUN" = 1 ]; then
         if flock -n -o "$LOCK" true 2>/dev/null; then plan "heavy lock $LOCK: free now"

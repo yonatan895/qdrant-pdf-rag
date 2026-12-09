@@ -1294,7 +1294,9 @@ thread pool.
   `--readers-stopped`; the operator gives the build, `--plan-digest` and
   `--recovery-ref`. The agent is held at 0 for the run and restored
   afterwards: schedule it as a short serving outage
-  ([expected outage](deploy.md#data-disposal-launcher)). The module CLI on
+  ([expected outage](deploy.md#data-disposal-launcher)). It refuses while the
+  scheduled site evaluation can read the corpus
+  ([deploy](deploy.md#site-eval-disposal)). The module CLI on
   a host that mounts the same volume remains the development path.
   **Reader awareness and deploy order:** the agent refuses a build with a
   `retiring` or `retired` tombstone (exact reads and source-listing cursors

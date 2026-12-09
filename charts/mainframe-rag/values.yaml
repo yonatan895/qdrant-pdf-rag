@@ -47,12 +47,6 @@ images:
     repository: otel/opentelemetry-collector-contrib
     tag: 0.160.0
     pullPolicy: IfNotPresent
-  # Console OAuth sidecar (ADR-0004); load.sh pushes it as
-  # <registry>/openshift4/ose-oauth-proxy:v4.14.
-  oauthProxy:
-    repository: openshift4/ose-oauth-proxy
-    tag: v4.14
-    pullPolicy: IfNotPresent
   # Hardened derivative of the upstream Open WebUI slim release (ADR-0007).
   openwebui:
     repository: qdrant-pdf-rag-openwebui
@@ -135,22 +129,15 @@ metrics:
     # Null follows metrics.enabled; true with metrics off is rejected. Booleans only.
     enabled: null
 
-# Console /ui (UI_ENABLED). Independent of route.enabled: turning the UI off
-# never removes OAuth/TLS/access controls.
-ui:
-  enabled: true
-
-# Optional console Route via the oauth-proxy sidecar (ADR-0004); reencrypt with
-# the namespace service CA. The cookie Secret rag-agent-oauth-cookie is
-# operator-created and checked by deploy.sh, never a chart value.
+# Reencrypt settings of the Open WebUI Route (the namespace service CA). No Route
+# reaches the agent (ADR-0018); route.enabled is refused.
 route:
-  enabled: false
   timeoutSeconds: 300
   destinationCA: ""
 
 # Agent ingress NetworkPolicy, default on: the unauthenticated 8080 is reachable
 # only from this namespace, monitoring (when metrics.enabled and zosRead is off) and
-# allowedNamespaces (DNS-1123 names); 8443 (route.enabled) also from the router. Policies are additive, so site
+# allowedNamespaces (DNS-1123 names). Policies are additive, so site
 # policies may widen it. Ingress only, agent pods only. enabled=false requires an
 # empty allowedNamespaces.
 networkPolicy:
@@ -165,6 +152,35 @@ feedback:
   secretName: ""
   storageSize: 10Gi
   retentionDays: 180
+
+# Scheduled site evaluation, off by default: on, the chart adds the CronJob and
+# the 1Gi claim rag-site-eval (docs/deploy.md). Each night the job runs the agent
+# image under the agent's own environment and measures it at the site; it never
+# calls the serving agent. Turning it off removes the CronJob and KEEPS the claim.
+# The load defaults below (start, window, calls, pause, concurrency, the stop
+# after failed calls) are the maintainer's (2026-12-08); their bounds, the 102
+# floor of maxCalls and the row count are as built and await his decision.
+siteEval:
+  enabled: false
+  # Daily start, HH:MM on the cluster's CronJob clock (UTC unless the cluster says otherwise).
+  start: "01:30"
+  # No generator call or answer starts after start + windowMinutes, however late
+  # its pod started, and the night's agent process is killed there.
+  windowMinutes: 240
+  # Model calls one night may make, summed over every pod of that night (102..20000).
+  # Exact when prompts fit: a prompt the agent must trim adds one uncounted 1-token
+  # count request per trim round, up to the agent's own round limit.
+  maxCalls: 600
+  # Seconds a call slot waits after each generator call and each answer.
+  pauseSeconds: 2
+  # Generated questions per comparison.
+  rows: 200
+  # Answers in flight at once (1..4), never more than stopAfterFailures allows;
+  # question generation stays one call at a time.
+  concurrency: 1
+  # Failed calls in a row (a generator call or an answer, each one) that end the
+  # night (1..10); no more are started.
+  stopAfterFailures: 3
 
 # Open WebUI docs front end (ADR-0007), on by default (ADR-0008). Missing site
 # inputs fail the render closed; --set openwebui.enabled=false renders nothing
@@ -301,7 +317,7 @@ teamTools:
 # (Read-only z/OS dataset reads). Off: nothing renders. One bridge replica: its
 # logon breaker is per process and cluster-admin binds one EgressIP to
 # app: rag-mcp-ftp (the chart never renders one). Refused at render: an
-# Open WebUI role not in approvedRoles, route.enabled, networkPolicy off,
+# Open WebUI role not in approvedRoles, networkPolicy off,
 # allowedNamespaces; Open WebUI off without dryRun, or on without the Pipe's
 # audit tag.
 zosRead:

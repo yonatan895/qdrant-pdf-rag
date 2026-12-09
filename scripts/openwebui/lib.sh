@@ -156,8 +156,7 @@ render_chart() {  # render_chart OUTDIR VALUES_TEMPLATE
     mkdir -p "$src" "$out/kustomize"
     cp -R "$REPO/charts/mainframe-rag" "$src/mainframe-rag"
     chart="$src/mainframe-rag"
-    # The Pipe is the working tree's source file, whatever the chart's copy holds.
-    cp "$REPO/integrations/openwebui/docs_pipe.py" "$chart/files/openwebui/docs_pipe.py"
+    # The Pipe is the working tree's chart file (its one copy); check_render binds the ConfigMap to this hash.
     sha256sum "$chart/files/openwebui/docs_pipe.py" | cut -d' ' -f1 > "$out/pipe.sha256"
     render_values "$out/values.yaml"
     set --

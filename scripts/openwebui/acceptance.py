@@ -30,6 +30,7 @@ KIND_NAME = os.environ["KIND_NAME"]
 NS = os.environ["APP_NS"]
 DATA = "/app/backend/data"
 QUESTION = "Explain the IEA500I operator message."  # the lane's corpus answers this (application_contracts.py)
+AGENT_URL = "http://localhost:8080"  # the agent's own port, from inside its pod
 RETENTION_DAYS = 30  # values.yaml openwebui.retentionDays
 IMAGE_UID = 1000  # the derived image's USER; the pod must not run as it
 EDIT_KEY = "JWT_EXPIRES_IN"
@@ -304,22 +305,33 @@ class Acceptance:
     def data_dir_after_use(self) -> None:
         self.add(checks.check_data_dir(self.inspect()))
 
-    def console(self, label: str) -> checks.Verdict:
-        code = ("import urllib.request as u\n"
-                "r = u.urlopen('http://localhost:8080/ui', timeout=15)\n"
-                "h = u.urlopen('http://localhost:8080/healthz', timeout=15)\n"
-                "import json\n"
-                "print(json.dumps([r.status, r.headers.get('content-type', ''), h.status]))\n")
+    def api_alongside(self, label: str) -> checks.Verdict:
+        """/healthz and one direct /v1/chat turn from inside the agent pod; prints statuses and counts only.
+        The chat timeout stays under kc's 300 s so a slow turn fails here, not as a killed exec."""
+        body = json.dumps({"messages": [{"role": "user", "content": QUESTION}]})
+        code = ("import json, urllib.request as u\n"
+                f"base = {AGENT_URL!r}\n"
+                "h = u.urlopen(base + '/healthz', timeout=15)\n"
+                f"q = u.Request(base + '/v1/chat', data={body!r}.encode(), "
+                "headers={'Content-Type': 'application/json'}, method='POST')\n"
+                "r = u.urlopen(q, timeout=240)\n"
+                "b = json.load(r)\n"
+                "c = (b.get('choices') or [{}])[0]\n"
+                "print(json.dumps({'healthz': h.status, 'chat': r.status,\n"
+                "    'finish_reason_stop': c.get('finish_reason') == 'stop',\n"
+                "    'content_chars': len((c.get('message') or {}).get('content') or ''),\n"
+                "    'citations': len(b.get('citations') or []),\n"
+                "    'citations_inferred': b.get('citations_inferred')}))\n")
         proc = agent_exec(code)
         try:
-            parts = json.loads(proc.stdout.decode())
+            probe = json.loads(proc.stdout.decode())
         except ValueError:
-            parts = []
-        if proc.returncode != 0 or len(parts) != 3:
-            verdict = checks.Verdict(f"console-alongside:{label}", False, {"reason": "console request failed"})
+            probe = None
+        if proc.returncode != 0 or not isinstance(probe, dict):
+            verdict = checks.Verdict(f"api-alongside:{label}", False, {"reason": "agent API request failed"})
         else:
-            verdict = checks.check_console(int(parts[0]), str(parts[1]), int(parts[2]))
-            verdict.name = f"console-alongside:{label}"
+            verdict = checks.check_api_alongside(probe)
+            verdict.name = f"api-alongside:{label}"
         self.add(verdict)
         return verdict
 
@@ -442,14 +454,14 @@ class Acceptance:
         self.add(self.legacy_chat())
         self.blocked_paths()
         self.data_dir_after_use()
-        self.console("before-restart")
+        self.api_alongside("before-restart")
         self.c1_and_restart()
         self.retention_purge()
         self.collect_dns(pod_info()["ip"])  # the replacement pod, after all use
         resolv = owui_exec("openwebui", ["cat", "/etc/resolv.conf"]).stdout.decode("utf-8", "replace")
         self.add(checks.check_dns(self.dns_names, self.dns_queries, checks.parse_search_domains(resolv)))
         self.log_scan()
-        self.console("after-restart")
+        self.api_alongside("after-restart")
         self.network_policies()
         self.egress_probes()
         return checks.overall(self.verdicts)
@@ -740,8 +752,8 @@ class Acceptance:
             proc = kc("get", obj, "--ignore-not-found", "-o", "name")
             if proc.returncode != 0 or proc.stdout.strip():
                 remaining.append(obj)  # an unreadable object counts as present (fail closed)
-        console = self.console("rollback-off")
-        self.add(checks.check_rollback_off(remaining, before["claim_uid"], claim_uid(), len(pods), console.ok))
+        api = self.api_alongside("rollback-off")
+        self.add(checks.check_rollback_off(remaining, before["claim_uid"], claim_uid(), len(pods), api.ok))
         return checks.overall(self.verdicts)
 
     def rollback_on(self) -> bool:

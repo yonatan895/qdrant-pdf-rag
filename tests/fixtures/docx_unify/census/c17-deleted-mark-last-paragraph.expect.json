@@ -1,0 +1,25 @@
+{
+ "case": "c17-deleted-mark-last-paragraph",
+ "construct": "A tracked paragraph-mark deletion (w:pPr/w:rPr/w:del) on the last paragraph of a table cell and on the last body paragraph before w:sectPr.",
+ "spec": [
+  "ECMA-376-1:2016 17.13.5.15 del (Deleted Paragraph): \"This element specifies that the paragraph mark delimiting the end of a paragraph within a WordprocessingML document shall be treated as deleted (i.e. the contents of this paragraph are no longer delimited by this paragraph mark, and are combined with the following paragraph - but those contents shall not automatically be marked as deleted)\"",
+  "not defined: no following paragraph exists inside the cell or before w:sectPr, so the spec does not say where the combined text ends up; only presence and order are asserted"
+ ],
+ "carried_in_order": [
+  "Before the table the pending deletions are listed.",
+  "Cell first paragraph names the breaker.",
+  "Cell last paragraph carries a deleted mark.",
+  "Neighbour cell stays plain.",
+  "Between the table and the last paragraph.",
+  "Last body paragraph keeps its words."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 6
+ }
+}

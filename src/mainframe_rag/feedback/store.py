@@ -21,8 +21,9 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 SCHEMA_VERSION = 1
 _BUSY_TIMEOUT_MS = 5000  # sqlite3.connect's default; restored after the purge checkpoint
 
-# The one owner of the feedback vocabularies: metrics labels, the
-# console route and console.js derive from these (a test pins console.js).
+# The one owner of the feedback vocabularies: metrics labels and the rating
+# request derive from these. "console" stays an endpoint value: records written
+# by the retired operator console (ADR-0018) stay readable until retention drops them.
 RatingValue = Literal["good", "neutral", "bad"]
 Reason = Literal["wrong", "incomplete", "missing_or_wrong_citation", "should_have_declined",
                  "wrongly_declined", "too_slow", "other"]
@@ -43,7 +44,7 @@ def _distinct(reasons: list[str]) -> list[str]:
     return reasons
 
 
-# Distinct reason codes; the console request and the stored rating share it,
+# Distinct reason codes; the rating request and the stored rating share it,
 # so one cannot accept what the other refuses.
 Reasons = Annotated[list[Reason], AfterValidator(_distinct), Field(max_length=len(REASONS))]
 

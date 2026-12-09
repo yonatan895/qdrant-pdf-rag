@@ -28,6 +28,12 @@
 # restore_agent list every case. The record is honoured only while the agent is
 # held at 0; a rerun restores after a killed run. The launcher must
 # come from the release the deployed agent runs.
+#
+# The scheduled site evaluation reads the corpus from its own pods
+# (app=rag-site-eval), which the agent stop does not reach: dispose --execute
+# refuses while cronjob/rag-site-eval exists or a Job or pod labelled
+# app=rag-site-eval has not ended, before the first change and again at the
+# held-at-0 recheck (refuse_while_site_eval).
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
@@ -46,6 +52,7 @@ AGENT_READY_TIMEOUT=600
 # anything else since, a status write included) reads and decides again, at
 # most this many times in all.
 AGENT_PATCH_ATTEMPTS=3
+SITE_EVAL_APP=rag-site-eval
 
 # --- arguments (validated before anything else; values are data) ----------
 [ $# -ge 1 ] || die "$GENERATIONS_USAGE"
@@ -477,7 +484,7 @@ render_generations_job() {
     done
     shift "$_gen_count"
     unset _arg _gen_count
-    AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false \
+    OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false \
         map_app_values --out dist/mainframe-rag-generations-values.yaml "$@"
     helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-generations-values.yaml \
         --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/generations-rendered.yaml
@@ -499,6 +506,28 @@ require_gateway_secret_keys embed-api-key context-llm-api-key
 require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
 
 # --- cluster preconditions -------------------------------------------------
+# The scheduled site evaluation is a reader the agent stop does not see: its
+# CronJob can start a pod at any time, a Job that has not finished can still
+# start one, and a pod that has not ended (phase other than Succeeded or
+# Failed) may be reading. Unreadable refuses too.
+refuse_while_site_eval() {
+    _se_unreadable="cannot read the scheduled site evaluation (cronjob/$SITE_EVAL_APP and the Jobs and pods labelled app=$SITE_EVAL_APP) in namespace $NAMESPACE, so a reader the agent stop does not reach cannot be ruled out; nothing deleted"
+    _se_cronjob=$($KC -n "$NAMESPACE" get cronjob "$SITE_EVAL_APP" --ignore-not-found --request-timeout=30s -o name 2>/dev/null) ||
+        die "$_se_unreadable"
+    _se_jobs=$($KC -n "$NAMESPACE" get jobs -l "app=$SITE_EVAL_APP" --request-timeout=30s \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}{"\n"}{end}' 2>/dev/null) ||
+        die "$_se_unreadable"
+    _se_pods=$($KC -n "$NAMESPACE" get pods -l "app=$SITE_EVAL_APP" --request-timeout=30s \
+        -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null) ||
+        die "$_se_unreadable"
+    if [ -n "$_se_cronjob" ] ||
+        printf '%s\n' "$_se_jobs" | grep -v -e '^$' -e 'Complete=True' -e 'Failed=True' | grep -q . ||
+        printf '%s\n' "$_se_pods" | grep -v -e '^$' -e '^Succeeded$' -e '^Failed$' | grep -q .; then
+        die "the scheduled site evaluation is on or still running in namespace $NAMESPACE (cronjob/$SITE_EVAL_APP exists, or a Job or pod labelled app=$SITE_EVAL_APP has not ended): its pod reads the corpus and the agent stop does not reach it. Deploy with SITE_EVAL_ENABLED unset or false, wait until $KC -n $NAMESPACE get cronjobs,jobs,pods -l app=$SITE_EVAL_APP shows nothing running, then rerun; nothing deleted"
+    fi
+    unset _se_unreadable _se_cronjob _se_jobs _se_pods
+}
+
 # Leaves JS_UID set to the Job judged (empty when there is none).
 job_unfinished() {
     job_state "$1"
@@ -512,6 +541,7 @@ job_unfinished() {
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] refuse while job/ingest or job/generations is unfinished; require pvc/ingest-work"
     if [ "$DISPOSE_EXECUTE" = true ]; then
+        echo "[dryrun] refuse while cronjob/$SITE_EVAL_APP exists or a Job or pod labelled app=$SITE_EVAL_APP has not ended (here and again at the held-at-0 recheck)"
         echo "[dryrun] refuse unless deployment/$AGENT_DEPLOYMENT's agent container is this release's verified agent image (repository@digest read back from the registry) and every running replica runs it"
         echo "[dryrun] record the replica count on deployment/$AGENT_DEPLOYMENT ($PRIOR_KEY, $IMAGE_KEY) and scale it to 0 in one patch; wait up to ${AGENT_STOP_TIMEOUT}s until no $AGENT_SELECTOR pod is left"
         echo "[dryrun] render again with --readers-stopped <UTC time at which no agent pod was left>"
@@ -545,6 +575,7 @@ if job_unfinished generations; then
     die "an earlier job/generations in namespace $NAMESPACE has not finished; wait for it or reconcile it explicitly"
 fi
 _earlier_job=$JS_UID
+[ "$DISPOSE_EXECUTE" = false ] || refuse_while_site_eval
 
 if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_state && [ -n "$AGENT_PRIOR" ] &&
     [ "$AGENT_REPLICAS" = 0 ]; then
@@ -641,6 +672,7 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
         die "deployment/$AGENT_DEPLOYMENT is no longer held at 0 on the proven image (something scaled or changed it); nothing deleted"
     _pods=$(agent_pods) || die "cannot list the agent pods"
     [ -z "$_pods" ] || die "an agent pod appeared after the stop; nothing deleted"
+    refuse_while_site_eval
 fi
 # Create-only: refused while any job/generations exists (another run's
 # included), so a run never adopts, replaces or later deletes a Job it did

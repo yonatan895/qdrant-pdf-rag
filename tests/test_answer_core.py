@@ -3035,7 +3035,6 @@ def test_selection_order_rule_is_pinned_then_model_order_then_retrieval_fill():
 # Every launch target the repository names is classified as serving entry or PDF scope.
 SERVING_ENTRY_MODULES = (
     "mainframe_rag.agent.app",
-    "mainframe_rag.webui.routes",
     "mainframe_rag.feedback.service",
     "mainframe_rag.feedback.exchange",
     "mainframe_rag.feedback.report",
@@ -3065,6 +3064,11 @@ PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.eval.reports",
     "mainframe_rag.eval.spot_check",
 )
+# Offline and batch tools that read no PDF: classified so a launcher naming them is covered, and
+# probed like serving entries so the PDF library never becomes a dependency of theirs. The
+# scheduled evaluation runs in the agent image; it is not a serving entry for the static walk
+# because it loads the docs Pipe by file path, which that walk cannot follow.
+NO_PDF_OFFLINE_ENTRY_MODULES = ("mainframe_rag.tools.docx_unify.__main__", "mainframe_rag.eval.site_night")
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -3120,8 +3124,9 @@ def test_every_launch_target_is_classified_as_serving_or_pdf_scope():
     assert {"mainframe_rag.agent.app", "mainframe_rag.feedback.service", "mainframe_rag.gateways.splunk",
             "mainframe_rag.ops.cli", "mainframe_rag.ingest.run_ingest",
             "mainframe_rag.ingest.generations"} <= targets  # each launcher source is read
-    assert targets - set(SERVING_ENTRY_MODULES) - set(PDF_SCOPE_ENTRY_MODULES) == set()
-    assert not set(SERVING_ENTRY_MODULES) & set(PDF_SCOPE_ENTRY_MODULES)
+    classified = (set(SERVING_ENTRY_MODULES), set(PDF_SCOPE_ENTRY_MODULES), set(NO_PDF_OFFLINE_ENTRY_MODULES))
+    assert targets - set().union(*classified) == set()
+    assert all(not a & b for i, a in enumerate(classified) for b in classified[i + 1:])
 
 
 def _pdf_libraries_after_fresh_import(module):
@@ -3139,7 +3144,7 @@ def _pdf_libraries_after_fresh_import(module):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("module", SERVING_ENTRY_MODULES)
+@pytest.mark.parametrize("module", SERVING_ENTRY_MODULES + NO_PDF_OFFLINE_ENTRY_MODULES)
 def test_serving_entry_module_never_loads_pymupdf(module):
     assert _pdf_libraries_after_fresh_import(module) == []
 
@@ -3225,12 +3230,24 @@ def _loads_pdf_at_import(module, memo):
     return memo[module]
 
 
-def _serving_closure():
+def _callables_reaching_the_deferred_pdf_imports(seen):
+    """(definitions in `seen` that can run a pinned deferred PDF import, module-level uses of them)."""
+    refs = [(module, outer, name) for module in seen for outer, name in _module_facts(module)["refs"]]
+    reaching = {scope.split(".")[0] for _, scope, _ in SERVING_REACHABLE_DEFERRED_PDF_IMPORTS}
+    while True:
+        grown = reaching | {outer for _, outer, name in refs if name in reaching and outer}
+        if grown == reaching:
+            break
+        reaching = grown
+    return reaching, [(m, n) for m, outer, n in refs if outer is None and n in reaching]
+
+
+def _serving_closure(entries=SERVING_ENTRY_MODULES):
     """Walk every import (module level and deferred) from the serving entries.
     Returns (closure modules, import-time PDF edges, deferred PDF edges)."""
     memo = {}
     at_import, deferred = set(), set()
-    pending, seen = list(SERVING_ENTRY_MODULES), set()
+    pending, seen = list(entries), set()
     while pending:
         module = pending.pop()
         if module in seen:
@@ -3243,6 +3260,26 @@ def _serving_closure():
                 elif dep.startswith("mainframe_rag."):
                     pending.append(dep)
     return seen, at_import, deferred
+
+
+def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entry_does():
+    """The night runs in the agent image and imports its project modules inside functions, so
+    the fresh-import probe says little for it; this walk follows those imports. Its one import
+    by file path loads the docs Pipe, which names no PDF library."""
+    seen, at_import, deferred = _serving_closure(("mainframe_rag.eval.site_night",))
+    assert at_import == set()
+    assert deferred <= SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
+    assert "mainframe_rag.eval.answers" in seen and "mainframe_rag.eval.gold_candidates" in seen
+    dynamic = {(module, site) for module in seen for site in _module_facts(module)["dynamic"]}
+    assert dynamic == {("mainframe_rag.eval.follow_up",
+                        ("load_pipe", "importlib.util.spec_from_file_location('mfr_eval_docs_pipe', path)"))}
+    pipe = (SRC.parent / "charts/mainframe-rag/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
+    assert not any(library in pipe.lower() for library in PDF_LIBRARIES)
+    # The edges above exist for serving too; what keeps them unrun is that only the ingest
+    # writer's functions reach them. The same must hold over everything the night imports.
+    reaching, at_module_level = _callables_reaching_the_deferred_pdf_imports(seen)
+    assert reaching <= INGEST_ONLY_CALLABLES
+    assert at_module_level == []
 
 
 def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_deferred_imports():
@@ -3260,12 +3297,6 @@ def test_only_ingest_only_callables_reach_the_deferred_pymupdf_imports():
     """A serving caller of upsert_chunks would load PyMuPDF at request time with both import
     checks green: only the pinned ingest-only callables may reach the deferred imports."""
     seen, _, _ = _serving_closure()
-    refs = [(module, outer, name) for module in seen for outer, name in _module_facts(module)["refs"]]
-    reaching = {scope.split(".")[0] for _, scope, _ in SERVING_REACHABLE_DEFERRED_PDF_IMPORTS}
-    while True:
-        grown = reaching | {outer for _, outer, name in refs if name in reaching and outer}
-        if grown == reaching:
-            break
-        reaching = grown
+    reaching, at_module_level = _callables_reaching_the_deferred_pdf_imports(seen)
     assert reaching == INGEST_ONLY_CALLABLES
-    assert [(m, n) for m, outer, n in refs if outer is None and n in reaching] == []
+    assert at_module_level == []

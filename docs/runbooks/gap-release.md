@@ -19,17 +19,16 @@ The record each release fills in is the
 - A change under `src/`, or under `scripts/` where `.dockerignore` lets it
   into the images, replaces the app images' `COPY src/` or `COPY scripts/`
   layer ([layer replacement](#layer-replacement)). Refused inside them:
-  `scripts/dependency_lock.py`, the `scripts/tools/*-pin.txt` pins, the
-  reference-docs definitions, and the licence-tracked vendored assets under
-  `src/mainframe_rag/webui/static/vendor/` (their licence record and
-  notices are copied from the base, so a changed asset would ship
-  unchecked). Without such a change, each app archive is the base
+  `scripts/dependency_lock.py`, the `scripts/tools/*-pin.txt` pins and the
+  reference-docs definitions. Without such a change, each app archive is the base
   release's bytes under the new commit's member name. A change to a lock,
   pin, Containerfile, licence input or any other refused path is never
   released from the gap: report it upstream (D2). Inside
   `charts/mainframe-rag/`, a nested `charts/` subtree (vendored subchart)
   and any `Chart.lock` are refused too: third-party chart code would reach
-  the deployment with no licence or provenance record. The allow-list sees
+  the deployment with no licence or provenance record. So are the docs Pipe
+  and the rating Action (`files/openwebui/docs_pipe.py`, `rating_action.py`):
+  Open WebUI integration inputs not shown safe for gap releases. The allow-list sees
   paths only, so it cannot see a `dependencies:` edit in `Chart.yaml`.
 - `release.sh classify` lists every changed path with its verdict.
 

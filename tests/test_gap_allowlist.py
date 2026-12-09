@@ -163,7 +163,8 @@ def test_layer_replacement_paths(path):
     "LICENSE",
     "LICENSE.qdrant-skills",
     "NOTICE.qdrant-skills",
-    "integrations/openwebui/docs_pipe.py",
+    "charts/mainframe-rag/files/openwebui/docs_pipe.py",
+    "charts/mainframe-rag/files/openwebui/rating_action.py",
     "observability/otelcol.yaml",
     "pyproject.toml",
     ".dockerignore",
@@ -238,10 +239,19 @@ def test_licence_tracked_paths_in_the_replaced_layers_are_refused():
     copied from the base, so every such path is refused."""
     inventory = json.loads((ROOT / "licenses/inventory.json").read_text(encoding="utf-8"))
     tracked = sorted({p for p in _inventory_paths(inventory) if p.startswith(("src/", "scripts/"))})
-    assert any(p.startswith("src/mainframe_rag/webui/static/vendor/") for p in tracked)
     assert {p: allowlist.classify_path(p).verdict for p in tracked} == {p: "refused" for p in tracked}
-    assert allowlist.classify_path("src/mainframe_rag/webui/static/vendor/new-asset.js").verdict == "refused"
-    assert allowlist.classify_path("src/mainframe_rag/webui/static/app.css").verdict == "requires-layer-replacement"
+    # Any other src/ path enters the replaced COPY src/ layer.
+    assert allowlist.classify_path("src/mainframe_rag/agent/app.py").verdict == "requires-layer-replacement"
+    assert allowlist.classify_path("src/mainframe_rag/static/app.css").verdict == "requires-layer-replacement"
+
+
+def test_a_src_exclusion_refuses_the_paths_it_matches(monkeypatch):
+    """The src/ exclusion mechanism stays live while no vendored asset ships under src/: an
+    entry refuses the paths it matches with its reason and leaves its siblings to the layer."""
+    monkeypatch.setattr(allowlist, "SRC_EXCLUSIONS", (("/src/pkg/static/vendor/*", "vendored third-party asset"),))
+    refused = allowlist.classify_path("src/pkg/static/vendor/lib.js")
+    assert refused.verdict == "refused" and "vendored third-party asset" in refused.reason
+    assert allowlist.classify_path("src/pkg/static/app.js").verdict == "requires-layer-replacement"
 
 
 def test_dockerignored_scripts_lists_match_the_real_dockerignore():

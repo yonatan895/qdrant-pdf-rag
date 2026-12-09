@@ -10,7 +10,6 @@ owns context, conflicts, task/review and handoff formats.
 | Actual change | Required merge evidence | Resource boundary |
 |---|---|---|
 | **prose-only** (prose/navigation only) | `sh scripts/tools/run-task.sh qa:context`, cited-path and semantic review of claims; generated config or executable examples select their affected row too | Strictly offline/CPU: NO GPU, NO Qdrant, NO model gateway (LiteLLM/vLLM), NO OpenObserve, and NO live source |
-| **console JS/template/CSS** (`webui/static`, `webui/templates`) | `pytest -m browser tests/console_browser_contracts.py` in an environment with an offline Chrome for Testing + chromedriver (a skip is not a pass; see [console contract](agent.md#console-browser-contract-retention-and-accessibility)), plus `tests/test_webui.py` | one headless Chrome (~500 MB); run under the memory guard |
 | **Open WebUI chart helpers** (`charts/mainframe-rag/files/openwebui/`) | `tests/test_openwebui_frontend_scripts.py`, plus `tests/openwebui_image_contracts.py` with Docker and the `images.txt` upstream Open WebUI digest present (not a unit test; a skip is not a pass); for `proxy.nginx.conf`, `-m integration tests/test_openwebui_proxy_nginx.py` with the `images.txt` nginx digest prepared (CI `sim` lane) | the image is about 1 GB; run under the heavy lock |
 | **test/tool-only** (test/tool/workflow only) | Relevant tool checks, lint/types for affected Python, focused test/selector checks (`pytest tests/test_agent_context.py tests/test_agent_doctor.py`, plus `tests/test_taskfile_contracts.py` where the agent-context lane runs it), CI workflow YAML validation; changes to a shared fixture select dependent suites | Hermetic local/CI: pure checks by default; forbid heavy services (GPU, Qdrant, LiteLLM/vLLM gateways, OpenObserve) unless the specific integration tier is under test |
 | **publication/retirement lifecycle** (publication, retirement, completion, locks, restore ordering) | [Common checks](#common-checks) including `test_ingest_publish` / `test_ingest_completion`; focused transition/fault tests; real non-dry control path against faithful fakes; read-only residue audit; retirement inventory validation; writer concurrency/locking (`publish-<alias>.lock`) and recheck verification; disposable Qdrant boundary exercise; existing inexpensive L1 plumbing gate (`sh scripts/tools/run-task.sh eval:gate-l1`) while applicable | Real storage/protocol semantics and deterministic embeddings; CPU / disposable Qdrant simulation or faithful fakes; NO GPU; NO live platform model pool; generic search success is not publication acceptance |
@@ -18,6 +17,7 @@ owns context, conflicts, task/review and handoff formats.
 | **extraction/ranking** (extraction, chunking, identifiers, filters, ranking, embedding representation) | [Common checks](#common-checks); source-fidelity/retrieval tests; private stored-content census on real manuals (duplicate-text rate, page-label coverage, chunk type/length distribution, top hits for fixed real queries; counts and outcomes only); relevant L1 (`sh scripts/tools/run-task.sh eval:gate-l1`) / fresh-corpus regression (`sh scripts/tools/run-task.sh eval:paraphrase`); intended-mode semantic evaluation (`sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm`) and before/after per-class attribution where retrieval behavior changes (full ladder rungs 1–7); chat/condensation requires `sh scripts/tools/run-task.sh eval:chat` | Real model/corpus evidence where semantics are claimed; synthetic/hash runs are not semantic acceptance; disposable simulation / mock vLLM for plumbing, GPU or live gateway for semantic evaluation |
 | **HTTP/lifecycle** (HTTP/MCP/browser lifecycle) | [Common checks](#common-checks); Rung 6 live agent probes: actual relevant client/transport behavior, `/healthz`/`/livez`, trap refusal (0 citations), legit query grounded (≥1 citation), overlong 422 fixed envelope, SSE chunk token/final integrity, cancellation and finalization; browser execution only for browser behavior | Controllable test server/source; running agent + disposable Qdrant + mock/real gateway + local OpenObserve; no live z/OS/Splunk by default |
 | **packaging/deploy** (packaging/deployment/defaults/identity) | Applicable union plus existing artifact/render/bootstrap/migration checks (`sh scripts/tools/run-task.sh qa:check` including `tests/test_airgap_*.py`, `sh scripts/tools/run-task.sh airgap:dryrun` with zero leftover placeholders, string quoting checks, storage class checks refusing NFS for block data, gateway Secret references) and explicit compatibility decision; operational changes select relevant topology acceptance | Preserve air-gap and authorized site boundaries; hermetic shell stubs, local Kind cluster, or ephemeral lab namespace |
+| **scheduled evaluation** (`eval/site_night.py`, its chart objects, keys and `scripts/airgap/site_eval.sh`) | [Common checks](#common-checks) plus the **packaging/deploy** and **HTTP/lifecycle** rows; the night's unit suite (every finished night run twice with identical ledger bytes, a kill at each write followed by the same night, each closed reason followed by an ordinary night, the lock refusing a second process, the allow-list canaries, the load envelope through the real generator, the wait and its probe); one test with the real agent app as the child (start-up read-back, streamed final frame, gold-cited join); chart render: off byte-identical for the release, ingest and generations renders, on adds one CronJob and one claim, whose Secret references are exactly the allowed set and whose environment runs a night with every serving integration on; the status and rehearse commands against a stub client; disposal refusing with an evaluation pod present | Hermetic: fakes at the identity, generator and agent-process seams, shell stubs, chart renders; no cluster, no GPU, no live model. No quality number comes from this row; a cluster run and anything about the site model are site evidence |
 | **release promotion** (release promotion) | Exact bundle/image, configuration, corpus/model and supported topology acceptance from release runbooks (`docs/release-verification.md`, then site OpenShift acceptance in `docs/install_and_ops.md`); `probe_gateway.py --stream` from pod; frozen holdout evaluation under `VENUE=rc` (`sh scripts/tools/run-task.sh eval:holdout`); layered harness L1–L4 where applicable | Operator-authorized site and the release gate's Kind lane, platform model pool, real corpus; separate from ordinary PR merge; no substitution with a mock or skipped release lane |
 
 <a id="common-checks"></a>
@@ -218,8 +218,8 @@ which is RAM-backed tmpfs on the reference WSL host. LiteLLM
 `--detailed_debug` logs full request bodies (prompts with manual excerpts,
 embedding inputs), so it is off unless `GATEWAY_DEBUG=1`/`true` is set
 explicitly. Use it only for short local diagnosis; any other value fails
-before a container starts. `/ui` is enabled and smoke-checked unless `UI_ENABLED=false`.
-`sh scripts/tools/run-task.sh local:agent` honors UI_ENABLED without a default. Detailed installation and
+before a container starts. The smoke posts to `/v1/search` and `/v1/chat`.
+Detailed installation and
 component-debug procedures remain in [install and operations](install_and_ops.md).
 
 <a id="local-environment"></a>
@@ -274,7 +274,7 @@ with the failure and next action when validation is blocked.
 3. Fresh-ingest `sh scripts/tools/run-task.sh eval:paraphrase` — re-ingest the paraphrase corpus into a scratch collection, then evaluate. Green: exit 0 with no regressions vs the mode-keyed paraphrase baseline tolerances (same ratios as the main set — not byte-exact).
 4. `sh scripts/tools/run-task.sh qa:sim` — integration tier. Green: all pass, **0 skipped** (a skip fails the job; a skip on missing local weights means symlink or rebuild them, never ignore it). The three-peer placement/fault lane rides separately: `sh scripts/tools/run-task.sh qa:ha` (also 0 skips; missing docker or the pinned image fails, never skips).
 5. `sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm` (with the §2 block exported) — Green: 0 query failures; numbers at or above the mode-keyed baseline.
-6. Live agent probes — `sh scripts/tools/run-task.sh local:agent` (or equivalent uvicorn) against the real stack, then the copy-paste probes below (agent on `:8087` in these examples; `Q` is the query). Green: trap refuses with zero validated citations, legit answers grounded with ≥1 citation, overlong 422s with the fixed envelope. `sh scripts/tools/run-task.sh local:stack` enables the operator console by default (`UI_ENABLED=true`, console at `/ui`, smoke-checked in the up sequence; the banner prints the URL, and `UI_ENABLED=false sh scripts/tools/run-task.sh local:stack` exercises the fail-closed route set); `sh scripts/tools/run-task.sh local:agent` honors `UI_ENABLED` (`UI_ENABLED=true sh scripts/tools/run-task.sh local:agent`; unset keeps the app fail-closed).
+6. Live agent probes — `sh scripts/tools/run-task.sh local:agent` (or equivalent uvicorn) against the real stack, then the copy-paste probes below (agent on `:8087` in these examples; `Q` is the query). Green: trap refuses with zero validated citations, legit answers grounded with ≥1 citation, overlong 422s with the fixed envelope.
 7. Feature A/B numbers in the PR body — any retrieval/ranking change ships measured deltas (2×2 where applicable: off/on × base/context), per-query attribution for every moved query, must_not hard-zero.
 
 Kind lanes run the site-matched Kubernetes version: the site is Kubernetes 1.33 on
@@ -345,12 +345,13 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8087/v1/search \
   -H 'Content-Type: application/json' -d '{"query":"   "}'
 # expect: the same 422 (whitespace-only or NUL/C0 control query), no retrieval
 
-# e. multi-turn chat + console (when UI_ENABLED / the console is in scope)
+# e. chat, then the same turn streamed
 curl -s -X POST http://127.0.0.1:8087/v1/chat -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What should the LFAREA parameter be set to in IEASYSxx?"}]}'
 # expect: choices[0].message with an answer and ≥1 top-level citation
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8087/ui
-# expect: 200 with UI_ENABLED=true; the 404 envelope when disabled
+curl -sN -X POST http://127.0.0.1:8087/v1/chat -H 'Content-Type: application/json' \
+  -d '{"stream":true,"messages":[{"role":"user","content":"What should the LFAREA parameter be set to in IEASYSxx?"}]}'
+# expect: one finish_reason "stop" chunk with citations, then one data: [DONE]
 ```
 
 ## 4. Qdrant persistence (read before rebooting or juggling GPUs)
@@ -501,29 +502,8 @@ the platform-owned production gateway needs equivalent failure behavior.
 
 The [real-corpus runbook](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
 uses `local:check` against existing agent/OpenObserve listeners (`--trace-url`, credentials in `TRACE_QUERY_USER`/`TRACE_QUERY_PASSWORD`). A grounded first
-answer, grounded console follow-up, one terminal final without errors and a
+answer, grounded `/v1/chat` follow-up, one terminal finish without errors and a
 fresh matching search trace are required; HTTP success, a refusal or historical
 traces do not pass. Preserve the failing original question on recheck. Record
 the exact source/chart/image/configuration identity separately, particularly
 when testing a host gateway fix with an older published agent image.
-
-## 9. Scripted demo recording
-
-Regenerates the project-site demo (`site/media/demo.mp4`, `demo.webm`,
-`poster.jpg`, at most 3 MB together) on the Synthetic Corp corpus. Local tooling
-only: never CI, never the air gap, never a real corpus. Run it under the
-heavy-job guard.
-
-1. Generate the corpus outside git:
-   `python3 scripts/make_synthetic_pdf.py --synthetic-corp --out "$SCRATCH_DIR/corp"`.
-2. Serve the 8 GB pair (`LOCAL_RT_8GB`: embedding first, then reasoning; the
-   embedding server may need the documented per-run `HOST_MEM_MB=4096`), then
-   `RERANK_ENABLED=false QDRANT_COLLECTION=<scratch> CORPUS_DIR="$SCRATCH_DIR/corp" sh scripts/tools/run-task.sh local:stack`
-   against a disposable Qdrant and a scratch collection. Real embeddings; hash
-   mode is not acceptable for a published demo.
-3. `CONSOLE_BROWSER_CHROME=<pinned Chrome for Testing> python3 scripts/record_demo.py run --base-url http://127.0.0.1:<agent port> --frames "$SCRATCH_DIR/demo-frames" --media-dir site/media`
-   (needs `ffmpeg` and `ffprobe` on PATH; standard library otherwise). It prints
-   sizes, length and the speed-up applied to waiting time.
-4. Read every frame before committing the media (no vendor text, real-corpus
-   answers, keys or private paths); the console has no search screen, so the
-   search scene shows the retrieved excerpts panel.

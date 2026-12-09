@@ -1,0 +1,51 @@
+{
+ "case": "n14-bullet-and-none",
+ "construct": "claimed non-numbers: a bullet level (lvlText U+2022) and a none level (lvlText \"%1\")",
+ "spec": [
+  "17.18.59 ST_NumberFormat bullet: \"Specifies that the sequence shall consist of the bullet character defined by the lvlText element (17.9.11).\"",
+  "MS-OI29500 2.1.286 (17.9.17) a: \"If the numFmt is bullet, Word will use the literal text in lvlText, ignoring %x syntax in lvlText.\"",
+  "17.18.59 ST_NumberFormat none: \"Specifies that the sequence shall not display any numbering.\"",
+  "17.9.17 numFmt: \"This information is used to replace the level text string %x ... with the appropriate value unless the numFmt value is bullet, in which case the literal text of the level text string is used.\""
+ ],
+ "carried_in_order": [
+  "Visitor escort notes",
+  "Escort visitors at all times inside the halls",
+  "Collect visitor badges at the exit",
+  "The visitor log is kept at the front desk",
+  "The escort rota is posted every Monday"
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [
+  {
+   "text": "Escort visitors at all times inside the halls",
+   "format": "bullet",
+   "word_label": null,
+   "expect": "label"
+  },
+  {
+   "text": "Collect visitor badges at the exit",
+   "format": "bullet",
+   "word_label": null,
+   "expect": "label"
+  },
+  {
+   "text": "The visitor log is kept at the front desk",
+   "format": "none",
+   "word_label": "",
+   "expect": "label"
+  },
+  {
+   "text": "The escort rota is posted every Monday",
+   "format": "none",
+   "word_label": "",
+   "expect": "label"
+  }
+ ],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 5
+ }
+}

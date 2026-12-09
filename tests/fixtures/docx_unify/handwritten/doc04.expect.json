@@ -1,0 +1,260 @@
+{
+ "doc": "doc04",
+ "language": "en",
+ "title": "Firewall Change Request Handling",
+ "title_source": "first_heading",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Register the request",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "request number starts with FWR and has six digits",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2",
+     "text": "Copy source, destination and port into the change register",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "3",
+     "text": "Assign the request to the staging queue",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    }
+   ]
+  },
+  {
+   "name": "Apply the rule on staging",
+   "heading_signal": "heading_style",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "Never apply a rule on the production pair",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Open the staging rule editor",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "2",
+     "text": "Enter the values below",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "3",
+     "text": "Push the draft to both staging nodes",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    },
+    {
+     "label": "4",
+     "text": "Run the test flow from the probe host",
+     "image_only": false,
+     "has_image": false,
+     "in_table": true
+    }
+   ]
+  },
+  {
+   "name": "Roll back a rule",
+   "heading_signal": "heading_style",
+   "preconditions": [
+    "rule identifier from the change register is at hand"
+   ],
+   "warnings": [],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Disable the rule in the staging rule editor",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Wait one minute and read the rule counter",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "If the rule counter still increments, go to step 5",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "4",
+     "text": "Delete the disabled rule and push the rule set",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "Escalate to the network lead and leave the rule disabled",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "kind": "layout",
+   "rows": 2,
+   "cols": 2,
+   "header": null,
+   "row_samples": [
+    [
+     "Requester:",
+     "fills in form FW-12 and attaches the network diagram"
+    ],
+    [
+     "",
+     "request number in the top right corner"
+    ]
+   ]
+  },
+  {
+   "kind": "steps",
+   "rows": 3,
+   "cols": 2,
+   "header": null,
+   "row_samples": [
+    [
+     "1.",
+     "starts with FWR and has six digits"
+    ],
+    [
+     "3.",
+     "Assign the request to the staging queue"
+    ]
+   ]
+  },
+  {
+   "kind": "warning_box",
+   "rows": 1,
+   "cols": 1,
+   "header": null,
+   "row_samples": [
+    [
+     "Never apply a rule on the production pair"
+    ]
+   ]
+  },
+  {
+   "kind": "steps",
+   "rows": 5,
+   "cols": 3,
+   "header": [
+    "Step",
+    "Action",
+    "Expected"
+   ],
+   "row_samples": [
+    [
+     "Open the staging rule editor",
+     "Editor shows the current rule set version"
+    ],
+    [
+     "Run the test flow from the probe host",
+     "Rule counter increments by one"
+    ]
+   ]
+  },
+  {
+   "kind": "data",
+   "rows": 3,
+   "cols": 2,
+   "header": [
+    "Field",
+    "Value"
+   ],
+   "row_samples": [
+    [
+     "Source zone",
+     "DMZ-B"
+    ],
+    [
+     "Port",
+     "8443"
+    ]
+   ]
+  },
+  {
+   "kind": "data",
+   "rows": 5,
+   "cols": 4,
+   "header": null,
+   "row_samples": [
+    [
+     "Allowed flows on the staging pair"
+    ],
+    [
+     "Source zone",
+     "Destination zone",
+     "Ports",
+     "Second approver"
+    ],
+    [
+     "DMZ-B",
+     "Application tier",
+     "8443",
+     "Network lead"
+    ],
+    [
+     "Database tier",
+     "5432, 6432",
+     "Network lead and DBA lead"
+    ],
+    [
+     "Office LAN",
+     "not allowed"
+    ]
+   ]
+  }
+ ],
+ "images": {
+  "total": 1,
+  "with_alt_text": 0,
+  "without_any_text": 1
+ },
+ "must_appear": [
+  "fills in form FW-12 and attaches the network diagram",
+  "Draft rule appears at the bottom of the list",
+  "Both nodes report SYNC OK",
+  "Network lead and DBA lead",
+  "for the network duty engineer"
+ ],
+ "must_not_appear": [],
+ "decoys_not_headings": [
+  "Allowed flows on the staging pair",
+  "Second approver"
+ ],
+ "notes": "Written with a German Word: every style id is localized (berschrift1, berschrift2, Listenabsatz, Tabellenraster, Standard) while w:name stays \"heading 1\", \"heading 2\", \"List Paragraph\"; headings must be recognised through the name or outline level, not the id. docProps title is empty and there is no header: the title is the first heading (heading 1). Tables are listed in document order, a nested table right after its parent; rows counts w:tr, cols counts w:gridCol. Table 1 is a borderless two-column layout table (label beside text, picture beside text); the picture has no alt text and sits alone in its cell. Table 2 is a steps table without a header row whose first column holds typed numbers \"1.\" to \"3.\". Table 3 is a one-cell shaded warning box with two paragraphs (\"WARNING\" centred bold, then the sentence); it applies to the whole procedure that follows its heading. Table 4 is the real steps table: its Step column has no typed text, the numbers come from automatic numbering (numPr in the cell paragraphs, lvlText \"%1\" without a dot), so a reader that ignores numbering sees an empty first column; the Action cell of step 2 holds nested table 5 (Field/Value). Table 6 is reference data: row 1 is one cell spanning four columns (gridSpan=4), row 2 holds the real column headers, DMZ-B is vertically merged over rows 3-4 (vMerge restart/continue, the continuation cell is empty), and row 5 has a gridSpan=2 cell; header is given as null because the first row is a caption, not column headers. \"Reference: allowed flows\" is a real heading 2 but it introduces a reference table, not a procedure; it is a section heading, not a procedure name. In \"Roll back a rule\" step 3 is conditional and jumps over step 4. Steps of the first two procedures are marked in_table because they live in table rows."
+}

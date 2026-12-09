@@ -1,4 +1,4 @@
-"""SSE event builders for answer, chat and console streams: pure constructors, no spans,
+"""SSE event builders for answer and chat streams: pure constructors, no spans,
 logs or state.
 
 Both `final` call sites build here, so the schema matches on normal and empty-hits paths.
@@ -182,8 +182,8 @@ def format_openai_error(code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MES
 def output_final_payload(
     request_id: str, output: AnswerCoreOutput, query_kind: str
 ) -> dict[str, Any]:
-    """Terminal `final` for a core output: the one mapping shared by the /v1/answer
-    and console streams, so a new core field reaches both."""
+    """Terminal `final` for a core output: the one mapping of the /v1/answer stream,
+    so a new core field reaches it."""
     return final_payload(
         request_id,
         output.answer,

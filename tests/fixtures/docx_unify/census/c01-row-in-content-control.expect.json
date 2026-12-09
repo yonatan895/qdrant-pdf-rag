@@ -1,0 +1,30 @@
+{
+ "case": "c01-row-in-content-control",
+ "construct": "Table whose second and third rows sit inside a repeating-section content control (row-level w:sdt with w15:repeatingSection holding two row-level w:sdt items with w15:repeatingSectionItem, each around one w:tr).",
+ "spec": [
+  "ECMA-376-1:2016 17.5.2.30 sdt (Row-Level Structured Document Tag): \"This element specifies the presence of a structured document tag around a single table row.\"",
+  "MS-DOCX 2.5.1.11 repeatingSectionItem: \"The parent structured document tag MUST be contained within a repeatingSection (section 2.5.1.10) structured document tag and MUST be either Block-Level ..., Row-Level (as specified in [ISO/IEC29500-1:2016] section 17.5.2.30), or Cell-Level\"",
+  "ECMA-376-1:2016 17.5.2.30 (example): \"the sdtContent element contains a single table row (it is a row-level structured document tag)\""
+ ],
+ "carried_in_order": [
+  "Before the rack table the operator signs the hall log.",
+  "Rack id",
+  "Duty check",
+  "Rack A3",
+  "Fan tray swap",
+  "Rack A4",
+  "בדיקת משאבות הקירור",
+  "Rack A5",
+  "Door seal check",
+  "After the rack table the shift lead closes the log."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 10
+ }
+}

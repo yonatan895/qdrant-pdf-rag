@@ -1,0 +1,39 @@
+{
+ "case": "c30-content-control-values",
+ "construct": "Inline content controls with value units in w:sdtPr: drop-down list, combo box with typed text, date picker, w14 check box, and a drop-down list showing its placeholder.",
+ "spec": [
+  "ECMA-376-1:2016 17.5.2.15 dropDownList: \"This element specifies that the nearest ancestor structured document tag shall be a drop-down list when displayed in the document.\"",
+  "ECMA-376-1:2016 17.5.2.5 comboBox: \"This element specifies that the nearest ancestor structured document tag shall be a combo box when displayed in the document.\" \"The child elements of this element specify choices which shall be presented to the user\"",
+  "ECMA-376-1:2016 17.5.2.21 listItem (Combo Box List Item): \"This element specifies a single list item within the parent combo box structured document tag. Each list item shall be displayed in the list displayed for the nearest ancestor structured document tag (if a user interface is present).\"",
+  "ECMA-376-1:2016 17.5.2.7 date: \"This element specifies that the nearest ancestor structured document tag shall be a date picker when displayed in the document.\"",
+  "ECMA-376-1:2016 17.5.2.39 showingPlcHdr: \"This element specifies whether the content of the sdtContent element ... for the nearest ancestor structured document tag shall be interpreted to contain placeholder text for this structured document tag (as opposed to regular text contents within the structured document tag).\""
+ ],
+ "carried_in_order": [
+  "Assigned hall: Hall B east wing",
+  "Aisle layout: Mixed aisle after rebuild",
+  "Next drill date: 14 March 2026",
+  "Battery alarm tested ☒ by the day crew.",
+  "Generator under test:",
+  "Control values end here."
+ ],
+ "carried_header_footer": [],
+ "must_not_appear": [
+  "Hall A west wing",
+  "Hall C north wing",
+  "Cold aisle containment",
+  "Hot aisle containment",
+  "Choose a generator",
+  "Generator one",
+  "Generator two"
+ ],
+ "image_markers": 0,
+ "labels": [],
+ "flags": [],
+ "needs_person": false,
+ "census": {
+  "word/document.xml": 12
+ },
+ "census_values": {
+  "word/document.xml": 9
+ }
+}

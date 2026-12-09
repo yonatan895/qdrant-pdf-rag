@@ -1,0 +1,195 @@
+{
+ "doc": "doc02",
+ "language": "en",
+ "title": "Output Queue Maintenance Runbook",
+ "title_source": "header",
+ "pending_tracked_changes": false,
+ "has_comments": false,
+ "procedures": [
+  {
+   "name": "Drain the print queue",
+   "heading_signal": "based_on_style",
+   "preconditions": [
+    "confirm that printer group PRT-EAST shows no paper jam"
+   ],
+   "warnings": [
+    {
+     "text": "jobs that are already printing finish normally",
+     "scope": "step",
+     "step_index": 1
+    },
+    {
+     "text": "The next step discards every job",
+     "scope": "step",
+     "step_index": 3
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Open the queue panel with oqm panel PRT-EAST",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Set the queue to state DRAINING",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Check the two attention indicators",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false,
+     "substeps": [
+      {
+       "label": "a",
+       "text": "paper-out lamp on the printer console is dark",
+       "image_only": false,
+       "has_image": false,
+       "in_table": false
+      },
+      {
+       "label": "b",
+       "text": "the forms-mismatch counter reads zero",
+       "image_only": false,
+       "has_image": false,
+       "in_table": false
+      }
+     ]
+    },
+    {
+     "label": "4",
+     "text": "Enter oqm flush PRT-EAST --waiting",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "5",
+     "text": "Set the queue back to state READY",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Purge held output",
+   "heading_signal": "based_on_style",
+   "preconditions": [
+    "output retention report for the week has been signed"
+   ],
+   "warnings": [
+    {
+     "text": "purged output cannot be restored from the spool",
+     "scope": "step",
+     "step_index": 1
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "List the held output with oqm list",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Delete the listed items with oqm purge",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "3",
+     "text": "Attach the purge report to the weekly housekeeping ticket",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  },
+  {
+   "name": "Restart the output writer",
+   "heading_signal": "based_on_style",
+   "preconditions": [],
+   "warnings": [
+    {
+     "text": "restarting the writer reprints the page",
+     "scope": "procedure",
+     "step_index": null
+    }
+   ],
+   "steps": [
+    {
+     "label": "1",
+     "text": "Cancel the writer task from the operator console",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    },
+    {
+     "label": "2",
+     "text": "Clear the two work files",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false,
+     "substeps": [
+      {
+       "label": "2.1",
+       "text": "delete the checkpoint file OWTR.CKPT",
+       "image_only": false,
+       "has_image": false,
+       "in_table": false
+      },
+      {
+       "label": "2.2",
+       "text": "delete the lock file OWTR.LOCK",
+       "image_only": false,
+       "has_image": false,
+       "in_table": false
+      }
+     ]
+    },
+    {
+     "label": "3",
+     "text": "Start the writer with oqm writer start",
+     "image_only": false,
+     "has_image": false,
+     "in_table": false
+    }
+   ]
+  }
+ ],
+ "tables": [],
+ "images": {
+  "total": 0,
+  "with_alt_text": 0,
+  "without_any_text": 0
+ },
+ "must_appear": [
+  "Output Queue Maintenance Runbook",
+  "Review date: 12 Jan 2026",
+  "checklist kept at the print room door",
+  "covers the output queues of printer group PRT-EAST"
+ ],
+ "must_not_appear": [
+  "Purge retained output",
+  "PAGEREF",
+  " TOC ",
+  "Proc Title,2",
+  "MERGEFORMAT"
+ ],
+ "decoys_not_headings": [
+  "Contents",
+  "Before you start: confirm that printer group",
+  "WARNING: The next step discards"
+ ],
+ "notes": "docProps title is an empty element; the title exists only in the page header. The table of contents is a TOC complex field inside a block-level content control; its cached result lists five entries, one of them stale (\"Purge retained output\" is the old name of \"Purge held output\", the field was never refreshed). TOC entries must not become headings or procedures and each real heading must come out exactly once. \"Contents\" uses style TOC Heading, which is basedOn Heading 1 but carries outlineLvl 9: it is not a heading. Procedure headings use custom styles: Proc Title basedOn Heading 2, and Proc Title Urgent basedOn Proc Title (two-link chain). Heading 1 \"Scope\" and \"Procedures\" are sections, not procedures. In \"Drain the print queue\" the step numbers come only from paragraph style Proc Step (the style carries numPr; paragraphs have none); the Note paragraph interrupts the list between steps 2 and 3 and numbering continues; sub-steps a) and b) are level 1 of the same list. \"Purge held output\" restarts at 1 through a second w:num with lvlOverride/startOverride on the same abstractNum. The WARNING paragraph before step 4 says \"The next step\" (applies to step index 3). The Caution after step 2 of the purge procedure refers back to step 2 (step index 1). In \"Restart the output writer\" the list is multi-level: the sub-steps print as 2.1 and 2.2. Labels are the printed marker without trailing punctuation. Only the labels \"Before you start:\" and \"WARNING:\" are bold; the decoy phrases include following words to stay unique. The line starting \"Important:\" is read as a procedure-level warning; a reader could also call it a note."
+}

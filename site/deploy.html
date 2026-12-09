@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploy and operate - Mainframe RAG</title>
+<meta name="description" content="What runs in the cluster, how a signed release reaches the air gap, and how it is proved.">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="css/site.css">
+<script src="js/site.js"></script>
+</head>
+<body data-page="deploy">
+<a class="skip" href="#main">Skip to content</a>
+<!-- header:start -->
+<header class="site"><div class="wrap bar">
+<a class="brand" href="index.html"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="11" height="4" rx="1"/></svg><span>Mainframe RAG</span></a>
+<nav class="primary" aria-label="Primary"><ul><li><a href="index.html">Overview</a></li><li><a href="architecture.html">How it works</a></li><li><a href="deploy.html" aria-current="page">Deploy and operate</a></li><li><a href="evaluation.html">Evaluation</a></li><li><a href="engineering.html">Engineering</a></li><li><a href="reference.html">Reference</a></li></ul></nav>
+<button class="theme" type="button" hidden aria-live="polite">Theme: system</button>
+</div></header>
+<!-- header:end -->
+<main id="main" class="wrap">
+<h1>Deploy and operate</h1>
+<p class="lede">Two Helm releases install the product into one OpenShift namespace: Qdrant from a vendored chart, and the agent with its companions from the repository&rsquo;s own chart. Models are not part of it: the platform team serves them behind its gateway, and the product calls them over HTTP.</p>
+
+<figure>
+<svg class="diagram" viewBox="0 0 900 470" role="img" aria-labelledby="dp-t dp-d" xmlns="http://www.w3.org/2000/svg">
+<title id="dp-t">What a deployment looks like</title>
+<desc id="dp-d">Inside one OpenShift namespace: users sign in to Open WebUI through its Route. Open WebUI reaches the agent through the repository's docs Pipe over the chat endpoint, and, when answer feedback is on, through its rating action. The agent reads Qdrant with a read-only key and calls the platform team's gateway for models over HTTPS with per-leg keys. The ingest job, run on demand, reads the corpus volume and writes Qdrant with a writer key. The agent sends traces to OpenObserve. Off by default and drawn dashed: the Splunk and GitLab team gateways, which Open WebUI reaches over MCP and which read the site's Splunk MCP Server and GitLab, and the read-only z/OS bridge, which the agent calls and which reads z/OS over FTP. The models and the gateway belong to the platform team, outside this product.</desc>
+<defs><marker id="dp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrow" d="M0 0L10 5L0 10z"/></marker></defs>
+
+<rect class="zone" x="10" y="30" width="630" height="430" rx="10"/>
+<text class="zone-label" x="626" y="50" text-anchor="end">OpenShift namespace (this product)</text>
+<rect class="zone" x="660" y="30" width="230" height="190" rx="10"/>
+<text class="zone-label" x="672" y="50">Platform team</text>
+<rect class="zone" x="660" y="250" width="230" height="210" rx="10"/>
+<text class="zone-label" x="672" y="270">Site systems</text>
+<rect class="core" x="30" y="60" width="160" height="70" rx="6"/>
+<text x="110" y="92" text-anchor="middle">Open WebUI</text><text class="sub" x="110" y="109" text-anchor="middle">1 replica, OIDC sign-in</text>
+<rect class="core" x="250" y="60" width="160" height="70" rx="6"/>
+<text x="330" y="92" text-anchor="middle">Agent</text><text class="sub" x="330" y="109" text-anchor="middle">3 replicas</text>
+<rect class="off" x="30" y="190" width="160" height="70" rx="6"/>
+<text x="110" y="222" text-anchor="middle">Team gateways</text><text class="sub" x="110" y="239" text-anchor="middle">Splunk, GitLab: off</text>
+<rect class="core" x="250" y="190" width="160" height="70" rx="6"/>
+<text x="330" y="222" text-anchor="middle">Qdrant</text><text class="sub" x="330" y="239" text-anchor="middle">3 replicas, ClusterIP</text>
+<rect class="off" x="470" y="190" width="160" height="70" rx="6"/>
+<text x="550" y="222" text-anchor="middle">z/OS read bridge</text><text class="sub" x="550" y="239" text-anchor="middle">read-only: off</text>
+<rect class="node" x="30" y="320" width="160" height="70" rx="6"/>
+<text x="110" y="352" text-anchor="middle">Corpus volume</text><text class="sub" x="110" y="369" text-anchor="middle">read-only NFS allowed</text>
+<rect class="node" x="250" y="320" width="160" height="70" rx="6"/>
+<text x="330" y="352" text-anchor="middle">Ingest job</text><text class="sub" x="330" y="369" text-anchor="middle">run on demand</text>
+<rect class="node" x="470" y="320" width="160" height="70" rx="6"/>
+<text x="550" y="352" text-anchor="middle">OpenObserve</text><text class="sub" x="550" y="369" text-anchor="middle">traces</text>
+<rect class="node" x="675" y="70" width="200" height="50" rx="6"/>
+<text x="775" y="100" text-anchor="middle">LiteLLM gateway</text>
+<rect class="node" x="675" y="150" width="200" height="56" rx="6"/>
+<text x="775" y="175" text-anchor="middle">Models</text><text class="sub" x="775" y="192" text-anchor="middle">reasoning, embedding, rerank</text>
+<rect class="off" x="675" y="292" width="200" height="50" rx="6"/>
+<text x="775" y="314" text-anchor="middle">z/OS</text><text class="sub" x="775" y="331" text-anchor="middle">read over FTP</text>
+<rect class="off" x="675" y="372" width="200" height="56" rx="6"/>
+<text x="775" y="397" text-anchor="middle">Splunk MCP Server</text><text class="sub" x="775" y="414" text-anchor="middle">and GitLab</text>
+<text class="sub" x="110" y="18" text-anchor="middle">users, through the Route</text>
+<path class="edge" d="M110 22 V58" marker-end="url(#dp-arrow)"/>
+<path class="edge" d="M190 95 H248" marker-end="url(#dp-arrow)"/>
+<text class="sub" x="196" y="88" text-anchor="start">Pipe</text>
+<path class="edge" d="M410 95 H673" marker-end="url(#dp-arrow)"/>
+<text class="sub" x="420" y="88" text-anchor="start">models over HTTPS, per-leg keys</text>
+<path class="edge" d="M330 130 V188" marker-end="url(#dp-arrow)"/>
+<text class="sub" x="338" y="166" text-anchor="start">read-only key</text>
+<path class="edge off" d="M110 130 V188" marker-end="url(#dp-arrow)"/>
+<text class="sub" x="118" y="166" text-anchor="start">MCP</text>
+<path class="edge off" d="M400 130 V140 H550 V188" marker-end="url(#dp-arrow)"/>
+<path class="edge" d="M190 355 H248" marker-end="url(#dp-arrow)"/>
+<path class="edge" d="M330 320 V262" marker-end="url(#dp-arrow)"/>
+<text class="sub" x="338" y="298" text-anchor="start">writer key</text>
+<path class="edge" d="M380 130 V150 H440 V355 H468" marker-end="url(#dp-arrow)"/>
+<path class="edge off" d="M630 225 H650 V317 H673" marker-end="url(#dp-arrow)"/>
+<path class="edge off" d="M30 225 H20 V445 H655 V400 H673" marker-end="url(#dp-arrow)"/>
+<path class="edge" d="M775 120 V148" marker-end="url(#dp-arrow)"/>
+</svg>
+<figcaption>A deployment with its defaults. Dashed parts are off by default. Ingest also calls the embedding model through the gateway; the feedback service and metrics, both off by default, are left out. Drawn for this page from the chart&rsquo;s values and templates.</figcaption>
+</figure>
+
+<h2 id="what-runs">What runs</h2>
+<div class="tablewrap"><table class="stack defaults">
+<thead><tr><th scope="col">Part</th><th scope="col">Default</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><th scope="row">Agent</th><td>on, 3 replicas</td><td>The API: search, answer, chat, evidence and sources. No GPU.</td></tr>
+<tr><th scope="row">Qdrant</th><td>on, 3 replicas</td><td>The index. Unprivileged, on block storage, reachable only inside the cluster.</td></tr>
+<tr><th scope="row">Open WebUI</th><td>on, 1 replica</td><td>The front end people use (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0008-open-webui-main-docs-platform.md">ADR-0008</a>). Users sign in with OIDC. It reaches the manuals only through the repository&rsquo;s docs Pipe over the agent&rsquo;s chat route; its own retrieval features are off, and its outbound traffic is limited to the agent, DNS and the identity provider, and, when team tools are on, to the team gateways and the model gateway. Rendering fails if a required site input is missing.</td></tr>
+<tr><th scope="row">Ingest job</th><td>run on demand</td><td>Builds and publishes a new index from the corpus volume.</td></tr>
+<tr><th scope="row">OpenObserve</th><td>on</td><td>Trace backend for the product&rsquo;s own components (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0006-openobserve-traces-metrics-backend.md">ADR-0006</a>).</td></tr>
+<tr><th scope="row">Agent NetworkPolicy</th><td>on</td><td>Limits who can reach the agent.</td></tr>
+<tr><th scope="row">Splunk gateway</th><td>off</td><td>Team tool: runs approved search templates through the site&rsquo;s Splunk MCP Server, never free-form searches (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0015-splunk-gateway-over-splunk-mcp.md">ADR-0015</a>).</td></tr>
+<tr><th scope="row">GitLab gateway</th><td>off</td><td>Team tool: read-only access to allowlisted projects with one team token (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0014-gitlab-team-token-gateway.md">ADR-0014</a>).</td></tr>
+<tr><th scope="row">z/OS data set reads</th><td>off</td><td>A read-only bridge that reads named data sets over FTP for the docs chat. A pilot whose record is still proposed (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0012-zos-dataset-read-pilot.md">ADR-0012</a>).</td></tr>
+<tr><th scope="row">Research mode, tool-directed research</th><td>off</td><td>Optional answer modes (<a href="architecture.html#modes">How it works</a>).</td></tr>
+<tr><th scope="row">Answer feedback service</th><td>off</td><td>Stores ratings with question and answer text in its own store, never in telemetry (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0005-answer-feedback-data-boundary.md">ADR-0005</a>).</td></tr>
+<tr><th scope="row">Metrics</th><td>off</td><td>A Prometheus endpoint and collector.</td></tr>
+</tbody></table></div>
+<p>Team tools are offered in Open WebUI through separate &ldquo;Team&rdquo; models; the docs model stays tool-free (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0010-team-tools-on-open-webui.md">ADR-0010</a>). The older operator console is retired and removed (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0018-retire-operator-console.md">ADR-0018</a>).</p>
+
+<h2 id="boundaries">Boundaries</h2>
+<ul>
+<li><strong>Storage.</strong> Qdrant data and snapshots, ingest scratch space, Open WebUI and the feedback store use single-writer volumes on the configured storage classes, meant to be block storage. Validation refuses a data or snapshot storage class whose name contains &ldquo;nfs&rdquo;; that is a name check, so the platform owner confirms block storage at the site. The corpus may be read-only NFS.</li>
+<li><strong>Network.</strong> Qdrant has no Route, only a cluster-internal Service. By default the only Route is Open WebUI&rsquo;s.</li>
+<li><strong>Security context.</strong> Qdrant runs unprivileged under OpenShift&rsquo;s <code>restricted-v2</code> constraints, with no <code>anyuid</code> workaround. The agent&rsquo;s pods must run as a non-root user.</li>
+<li><strong>Credentials.</strong> Model keys, one per leg, live in a Secret the operator creates and the chart references by name. Validation refuses a key written in plain text in the settings file.</li>
+</ul>
+
+<h2 id="configure">Configure</h2>
+<p>An operator writes one settings file, <code>airgap.env</code>. Every key it may hold, with its default and allowed range, is on the <a href="settings.html">operator settings</a> page, generated from the registry the scripts read. Pre-flight validation refuses a value out of range before anything reaches the cluster. Bounded &ldquo;site tunables&rdquo; let a site adjust selected application settings without a new release.</p>
+
+<h2 id="deliver">Deliver into the air gap</h2>
+<figure>
+<svg class="diagram" viewBox="0 0 900 320" role="img" aria-labelledby="dl-t dl-d" xmlns="http://www.w3.org/2000/svg">
+<title id="dl-t">How a release reaches the air gap</title>
+<desc id="dl-d">On the connected side, a commit on main is packed into a signed bundle: images, chart, code and a checksum list with an offline signature. The same bundle passes the release gate on Kind before transfer. In the air gap, bootstrap verifies the checksums, the commit and the signature, against the out-of-band key when it is set (required for a gap bundle); the later live steps require that key; validate runs read-only pre-flight checks; load verifies image digests and pushes the images to the internal registry; deploy installs the Helm releases and probes the model gateway; ingest runs when a corpus volume is named; smoke runs a search once something is ingested; prove checks, read-only, that what is serving is exactly the signed release and ends with PROVED or NOT PROVED.</desc>
+<defs><marker id="dl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrow" d="M0 0L10 5L0 10z"/></marker></defs>
+
+<rect class="zone" x="10" y="20" width="270" height="290" rx="10"/>
+<text class="zone-label" x="24" y="40">Connected side</text>
+<rect class="zone" x="300" y="20" width="590" height="290" rx="10"/>
+<text class="zone-label" x="314" y="40">Air gap</text>
+<rect class="node" x="30" y="60" width="100" height="64" rx="6"/>
+<text x="80" y="89" text-anchor="middle">main</text><text class="sub" x="80" y="106" text-anchor="middle">one commit</text>
+<rect class="node" x="160" y="60" width="100" height="64" rx="6"/>
+<text x="210" y="89" text-anchor="middle">pack</text><text class="sub" x="210" y="106" text-anchor="middle">build, sign</text>
+<rect class="core" x="30" y="170" width="230" height="64" rx="6"/>
+<text x="145" y="191" text-anchor="middle">Signed bundle</text><text class="sub" x="145" y="208" text-anchor="middle">images, chart, code,</text><text class="sub" x="145" y="223" text-anchor="middle">checksums + signature</text>
+<rect class="off" x="30" y="252" width="230" height="46" rx="6"/>
+<text x="145" y="272" text-anchor="middle">Release gate</text><text class="sub" x="145" y="289" text-anchor="middle">same bundle on Kind</text>
+<rect class="core" x="320" y="60" width="120" height="64" rx="6"/>
+<text x="380" y="81" text-anchor="middle">bootstrap</text><text class="sub" x="380" y="98" text-anchor="middle">verify signature,</text><text class="sub" x="380" y="113" text-anchor="middle">checksums, commit</text>
+<rect class="node" x="462" y="60" width="120" height="64" rx="6"/>
+<text x="522" y="81" text-anchor="middle">validate</text><text class="sub" x="522" y="98" text-anchor="middle">read-only</text><text class="sub" x="522" y="113" text-anchor="middle">pre-flight</text>
+<rect class="node" x="604" y="60" width="120" height="64" rx="6"/>
+<text x="664" y="81" text-anchor="middle">load</text><text class="sub" x="664" y="98" text-anchor="middle">image digests,</text><text class="sub" x="664" y="113" text-anchor="middle">push</text>
+<rect class="node" x="746" y="60" width="124" height="64" rx="6"/>
+<text x="808" y="81" text-anchor="middle">deploy</text><text class="sub" x="808" y="98" text-anchor="middle">Helm releases,</text><text class="sub" x="808" y="113" text-anchor="middle">gateway probe</text>
+<rect class="node" x="746" y="170" width="124" height="64" rx="6"/>
+<text x="808" y="191" text-anchor="middle">ingest</text><text class="sub" x="808" y="208" text-anchor="middle">when a corpus</text><text class="sub" x="808" y="223" text-anchor="middle">is named</text>
+<rect class="node" x="604" y="170" width="120" height="64" rx="6"/>
+<text x="664" y="199" text-anchor="middle">smoke</text><text class="sub" x="664" y="216" text-anchor="middle">a search</text>
+<rect class="core" x="462" y="170" width="120" height="64" rx="6"/>
+<text x="522" y="191" text-anchor="middle">prove</text><text class="sub" x="522" y="208" text-anchor="middle">PROVED or</text><text class="sub" x="522" y="223" text-anchor="middle">NOT PROVED</text>
+<path class="edge" d="M130 92 H158" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M210 124 V168" marker-end="url(#dl-arrow)"/>
+<path class="edge off" d="M145 234 V250" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M260 202 H290 V92 H318" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M440 92 H460" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M582 92 H602" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M724 92 H744" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M808 124 V168" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M746 202 H726" marker-end="url(#dl-arrow)"/>
+<path class="edge" d="M604 202 H584" marker-end="url(#dl-arrow)"/>
+</svg>
+<figcaption>The delivery path. Drawn for this page from the air-gap scripts and the deployment contract; the steps below say what each one checks.</figcaption>
+</figure>
+<ol class="steps">
+<li><strong>Pack</strong> on the connected side: build the images from one commit on main, and write the bundle with its checksum list and an offline signature. Images are built on the connected side, not in the air gap.</li>
+<li><strong>Bootstrap</strong> after transfer: check the checksums, that the code is exactly the signed commit, and the signature. The signature is checked against the public key obtained out of band when that key is set; for an upstream bundle it is optional at this step, and a gap bundle is refused without its key. Load, deploy, ingest and validate then refuse to run without the key for the bundle&rsquo;s origin.</li>
+<li><strong>Validate</strong>: read-only pre-flight of the settings, tools, storage, cluster access and security context.</li>
+<li><strong>Load</strong>: check every image archive against the signed digests, push to the internal registry and read the tags back.</li>
+<li><strong>Deploy</strong>: install the two Helm releases, then probe the model legs through the gateway from inside the agent pod.</li>
+<li><strong>Ingest</strong>, when a corpus volume is named.</li>
+<li><strong>Smoke</strong>: a search through the deployed agent. Before the first ingest there is nothing to search, and the smoke skips its search.</li>
+<li><strong>Prove</strong>, read-only, once something is ingested (a smoke that skipped its search fails it): the registry images carry the signed digests, the running pods use them, the code inside them is exactly the signed commit, the gateway answers and the smoke test passes. Its last line is <code>PROVED</code> or <code>NOT PROVED</code>.</li>
+</ol>
+<p>In the air gap, outside dry runs, the live steps run only from a checkout that bootstrap made from a verified signed bundle. Connected CI rehearsals have an explicit opt-out that is refused unless the rehearsal flag is also set.</p>
+
+<h3 id="rehearsal">Rehearsal and the release gate</h3>
+<p>Before a bundle is carried across, the same signed bundle passes two rehearsals: CI lanes on Kind with the real containers and gateway but stand-in models, which prove wiring and timing only, and a disposable local Kind cluster with both real models. A dry run renders everything with no cluster at all. Kind enforces NetworkPolicy: one CI lane applies a default-deny egress policy, and the workspace-isolation lane checks the chart&rsquo;s agent ingress policy and the development environment&rsquo;s policies against live probes. What is checked on the site after transfer is OpenShift&rsquo;s own behaviour: its security constraints, the service CA, OAuth, Routes, node image pulls and egress, and OVN-Kubernetes policy semantics.</p>
+
+<h3 id="fork">Changes made inside the air gap</h3>
+<p>The air-gapped GitLab is a downstream fork of this repository (<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/adr/0009-gap-fork.md">ADR-0009</a>). Site work lives in a reserved site layer, so each upstream release merges cleanly. Code made in the gap reaches production only as a signed gap release: no image is rebuilt, only the code layers are replaced, and a separate key signs it. A separately signed development kit carries one pinned workspace image for development and CI in the gap.</p>
+
+<h2 id="operate">Operate</h2>
+<ul>
+<li><code>/healthz</code> is readiness: it answers HTTP 503 when Qdrant, the embedding leg, the reranker (when on) or the served index is not usable. <code>/livez</code> only says the process is serving.</li>
+<li>Logs are one JSON object per line, with no secrets or manual text. Traces go to OpenObserve.</li>
+<li>After the first ingest, prove can be run again whenever needed to show that what is serving is the signed release.</li>
+</ul>
+<p>Step-by-step runbooks: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/install_and_ops.md">install and operations guide</a>. Packaging, pins, sizing and security: <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/deploy.md">deployment contract</a>. Changes an operator acts on: <a href="releases.html">release notes</a>.</p>
+</main>
+<!-- footer:start -->
+<footer class="site"><div class="wrap">
+<p class="stamp">Built from the repository&rsquo;s main branch.</p>
+<p><a href="https://github.com/yonatan895/qdrant-pdf-rag">Source repository</a> &middot; <a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/licensing.md">Licensing</a> &middot; <a href="data/results.json">Results data (JSON)</a></p>
+<p>Repository code is licensed under Apache-2.0. No vendor manual text, documents or answers from real manuals appear on this site; product names appear nominatively. No cookies, no analytics, nothing loaded from another site. These pages store only your theme choice; the Python reference&rsquo;s search also keeps your last search terms in the browser until the next page, to highlight them there.</p>
+</div></footer>
+<!-- footer:end -->
+</body>
+</html>
