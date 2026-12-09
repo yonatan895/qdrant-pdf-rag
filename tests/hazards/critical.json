@@ -93,19 +93,19 @@
       "before": "    active = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].role == \"user\"), None)",
       "after": "    active = len(messages) - 1 if messages else None",
       "occurrences": 1,
-      "test": "tests/test_webui.py::test_ui_stream_retrieval_and_prompt_use_same_active_user[assistant-False]",
-      "assertion": "assert [c[\"query\"] for c in ui_client.mock_search.calls] == [\"What does IEA500I mean?\"]",
+      "test": "tests/test_chat_api.py::test_chat_active_user_agrees_across_retrieval_and_prompt[/v1/chat-False-assistant-False]",
+      "assertion": "assert [c[\"query\"] for c in chat_client.mock_search.calls] == [active]",
       "target_role": "production"
     },
     {
       "id": "dropped-operator-value",
       "contract": "Explicit false survives operator mapping instead of becoming the default true.",
       "target": "scripts/airgap/map_values.py",
-      "before": "    ui_enabled = strict_bool(\"UI_ENABLED\", env(\"UI_ENABLED\"), True)",
-      "after": "    ui_enabled = True",
+      "before": "        \"networkPolicy\": {\"enabled\": policy_enabled, \"allowedNamespaces\": policy_namespaces},",
+      "after": "        \"networkPolicy\": {\"enabled\": True, \"allowedNamespaces\": policy_namespaces},",
       "occurrences": 1,
-      "test": "tests/test_map_values.py::test_ui_enabled_selection[false-False]",
-      "assertion": "assert load_values(out)[\"ui\"] == {\"enabled\": expected}",
+      "test": "tests/test_map_values.py::test_agent_network_policy_selection_defaults_on[false-False]",
+      "assertion": "assert load_values(out)[\"networkPolicy\"] == {\"enabled\": expected, \"allowedNamespaces\": []}",
       "target_role": "production"
     },
     {
