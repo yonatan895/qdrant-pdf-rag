@@ -19,9 +19,10 @@ subreaper for the test's duration and reaps each zombie it adopts, by pid.
 Projection, from /proc and the test's files only: the supervisor running, killed, or
 exited 124, 125 or another code; the worker running (and its parent) or ended; whether the
 worker noted a signal; mfr-test, its pytest and the server each not started, running or a
-zombie with its parent (S, W, T, P or R), or reaped; the disk-low file. A kill of the
-supervisor is a real SIGKILL while it waits for the test's answer; a kill of mfr-test a
-real SIGKILL. Ghost time (the model's `clock` steps) is not projected.
+zombie with its parent (S, W, T, P or R), or reaped; the disk-low file. A process is a zombie
+once its whole thread group has exited (only then are its children re-parented), not when its
+leader alone shows Z. A kill of the supervisor is a real SIGKILL while it waits for the test's
+answer; a kill of mfr-test a real SIGKILL. Ghost time (the model's `clock` steps) is not projected.
 
 Every process the test starts is SIGKILLed and reaped at teardown, whatever the outcome.
 """
@@ -207,9 +208,14 @@ def _prctl(value: int) -> None:
 
 
 def _stat(pid: int) -> tuple[str, int, int] | None:
-    """(state, parent pid, session id) of a process, None once it is reaped."""
+    """(state, parent pid, session id) of a process, None once it is reaped. The state is Z only
+    once the whole thread group has exited: a killed leader shows Z in its own stat while another
+    thread (mfr-test's output copier) is still exiting, and the kernel re-parents the process's
+    children only when that last thread is gone; until then the process reads as running."""
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] == "Z" and len(os.listdir(f"/proc/{pid}/task")) > 1:
+            fields[0] = "R"
     except (FileNotFoundError, ProcessLookupError):
         return None
     return fields[0], int(fields[1]), int(fields[3])
