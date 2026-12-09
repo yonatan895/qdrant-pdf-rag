@@ -88,7 +88,6 @@ def test_dryrun_plan_reflects_operator_overrides(tmp_path):
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
     probe = _plan_step(r.stdout, "probe")
-    agent = _plan_step(r.stdout, "agent")
     assert "--max-tokens 512" in probe
     ingest = _plan_step(r.stdout, "ingest")
     assert str(tmp_path) in ingest and "skipped" not in ingest
