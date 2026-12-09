@@ -995,8 +995,9 @@ def test_networkpolicy_allowed_namespaces_reach_the_rendered_manifest(tree):
 
 
 @pytest.mark.parametrize("env", [
-    (("AGENT_NETWORK_POLICY", "maybe"),),                      # refused by the shell's switch check
-    (("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "Bad_Name"),),  # refused by the mapper, before mutation
+    (("AGENT_NETWORK_POLICY", "maybe"),),
+    (("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "Bad_Name"),),
+    (("AGENT_NETWORK_POLICY", "false"), ("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "mcp")),
 ])
 def test_invalid_networkpolicy_selection_fails_before_any_mutation(tree, env):
     r = _run(tree, *env)
