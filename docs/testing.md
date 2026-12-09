@@ -4,7 +4,8 @@ Normative test-design rules. [Live-stack](live-stack.md#verification-minimums)
 owns required verification; [agent workflow](agent-workflow.md#conflicts) owns
 conflict handling. Distinguish policy, implementation, acceptance and history.
 
-Jump list: [hermetic](#unit-tests-are-hermetic) ·
+Jump list: [effective](#writing-effective-tests) ·
+[hermetic](#unit-tests-are-hermetic) ·
 [claimed-path](#tests-must-lock-the-claimed-path) ·
 [shared-doubles](#shared-doubles-share-builders-pin-behavior) ·
 [airgap-tier](#airgap-tier) ·
@@ -25,6 +26,30 @@ Cover IBM-shaped synthetics (form number, message id, outline) **and**
 generic PDFs (no outline, no form number, unknown vendor).
 `test_strip_chrome_keeps_entry_lines_and_strips_only_chrome` must keep a **long** page list (≥8 pages; it uses 12). Chrome is
 disabled on short docs on purpose.
+
+<a id="writing-effective-tests"></a>
+## Writing effective tests
+
+- One parametrized case per distinct outcome or boundary, never looped: two
+  cases are the same when every mutation that fails one fails the other.
+- No cross products: when grid cells take the same branch, keep one cell per
+  branch.
+- Never wait on a clock the test can replace (inject the time, deadline or
+  event); a wait that must stay says why in one line.
+- A fake server or worker stops at once (a short `poll_interval` or an event),
+  never on a default tick.
+- Shared test settings disable retries toward hosts that do not exist.
+- Pin what code does, not how it is written: no source-text or line-order
+  assertions, no list to edit per added file, no time budget on a
+  deliberately broken model.
+- A reviewer's probe joins the owning suite, never a file named after an agent
+  or round, only when it found a defect.
+- A test over 5 s in the run's durations says why in its docstring.
+- Security, data-loss, stored-identity and refusal-before-change families stay
+  whole.
+- Remove a behavior case only after breaking the code the way it detects and
+  seeing a retained test fail; the pull request, not this contract, records
+  the mapping.
 
 ## Unit tests are hermetic
 
@@ -91,13 +116,9 @@ with a comment saying why. A shared-helper change must never silently
 flip a fallback pin into a success pin.
 
 Double fidelity includes client-side defaults the production call relies
-on: a Qdrant `retrieve` double returns vectors only when `with_vectors=True`
-(a double that always returned them hid a missing vector
-projection against every real server, and only the disposable-Qdrant lane
-caught it). A double for a store that upserts must overwrite same-id points
-(a duplicated manifest point reads back as the stale first,
-so a pending contract looked committed in unit tests but not against a
-server). Alias resolution is part of that fidelity:
+on: a Qdrant `retrieve` double returns vectors only when `with_vectors=True`,
+and a double for a store that upserts overwrites same-id points. Alias
+resolution is part of that fidelity:
 `AliasQdrant` scripts `get_aliases` plus per-physical
 `<physical>__completions` payloads so the gate's resolution and its metadata
 read are pinned to the same generation, and `servable_representation_gate`
@@ -237,13 +258,7 @@ full unit selection on one `ubuntu-latest` runner, 37 minutes, subprocesses
 traced. **Overall: 4168 of 4844 branches, 86.0%** (statements 93.0%) over the
 90 files of `src/mainframe_rag`. Three timing-sensitive tests failed under
 tracing and passed in the unit lane, so `serve/colab_*` and `ops` figures are
-slightly understated:
-`tests/test_colab.py::test_fresh_http_progress_cannot_extend_absolute_deadline[slow-chunk]`,
-`::test_slow_stop_upload_still_exports_artifacts_and_issues_cpu_receipt_then_next_run_works[COLAB_CPU_TRANSPORT]`
-and `::test_probe_ownership_survives_timeout_or_interrupt_before_transport_ok[timeout]`.
-That run also counted 53 temporary copies of `snapshot_probe.py` made by Colab
-tests (0 branches); the table excludes them and `[tool.coverage.report] include`
-now does too.
+slightly understated.
 
 | Package | Files | Branches covered | Branch % | Statement % |
 |---|---|---|---|---|
@@ -274,9 +289,6 @@ mock or an entry point, not a defect:
 | 8 | `eval/statistics.py` | 9 / 12 | 75.0% | 3 |
 | 9 | `mcp/knowledge.py` | 77 / 100 | 77.0% | 23 |
 | 10 | `serve/colab_production.py` | 202 / 260 | 77.7% | 58 |
-
-A per-package ratchet or delta check is deliberately not part of this baseline;
-it follows the maintainer's review of these numbers.
 
 <a id="reference-build"></a>
 ### Reference build (`sh scripts/build_reference.sh <site-root>/reference`, `.github/workflows/pages.yml` job `reference-build`)
@@ -335,7 +347,7 @@ local run, first use `sh scripts/tools/run-task.sh artifacts:qdrant` during
 preparation. Benchmark verification consumes that prepared digest and never
 pulls an image implicitly; failed preparation prevents measurement.
 
-Bench baselines must be captured in the gate's own environment (CI runners) via the `update_baseline` dispatch with repeats ≥3 (noise floor: `--repeats N` aggregates min latency/footprint, max errors/throughput) — never a dev machine: a 24-core-local baseline gating 4-vCPU CI runs at ×3 left near-zero p95 headroom and failed on runner contention (2026-09-02). `scripts/qdrant_sim.py` and `scripts/qdrant_pin.py` have exactly one owner each — do not fork them; `sh scripts/tools/run-task.sh local:qdrant:up` is a fixed-port wrapper.
+Bench baselines must be captured in the gate's own environment (CI runners) via the `update_baseline` dispatch with repeats ≥3 (noise floor: `--repeats N` aggregates min latency/footprint, max errors/throughput) — never a dev machine. `scripts/qdrant_sim.py` and `scripts/qdrant_pin.py` have exactly one owner each — do not fork them; `sh scripts/tools/run-task.sh local:qdrant:up` is a fixed-port wrapper.
 
 ### Harness invariants (all harness tiers L1/L2/L3/L4)
 
@@ -349,7 +361,7 @@ Bench baselines must be captured in the gate's own environment (CI runners) via 
 
 ### Layered harness (`sh scripts/tools/run-task.sh eval:harness:gate` / `eval:harness:baseline`; RC-only, GPU stack; never a PR gate, never GitLab)
 
-L1 retrieval per class — recall@1/@5/@8 (recall@1 enters the per-class regression check only where the baseline records it; a baseline without the key reads as missing, never 0, and recall@1 is not a paired-CI primary metric), MRR@8, doc-level nDCG@8 (per-doc deduped, gains: doc +1/heading +1/page +1; never aggregate-only), trap precision absolute (one must_not violation fails; sibling allowance shared with the retrieval eval via `must_not_violations`). Gate verdict: zero P0 trap failures AND no per-class recall@1/recall@5/MRR regression beyond the baseline's `class_regression_floor` (0.05 default) AND ≥1 primary metric (recall@5, MRR) improving with a paired-bootstrap 95% CI excluding zero. Determinism is pinned: mode-keyed baselines store PER-QUERY values (retrieval is deterministic against the snapshot-pinned index — proven byte-stable), bootstrap is seeded (stdlib `random.Random`), Qdrant pin = exactly one snapshot whose server-assigned name + points count live in the baseline `_meta` (recover ≈30s per 840k points; drift-only restore by default, always by the RECORDED name; gate runs fail closed when the baseline or pin is missing — never pin live state; a drifted record run creates a NEW snapshot of the current state and prunes the old pin (re-adoption happens only under the skip path's exact fingerprint match). L2 (`sh scripts/tools/run-task.sh eval:harness:l2`; answer tier, live GPU stack, same venue rules): reuses the answer-tier eval's runner (one judging path) and adds citation precision/recall vs `expected_doc_ids` (doc-level, citations mapped to hits by exact cite-string match — the sibling `/v1/search` pool asks for the answer's `answer_hit_limit` hits (recorded as `pool_depth`), so no regex guessing; L2 must run on the L1-pinned collection — unenforced in code, operator discipline, and any citation that does not map back to the fetched pool FAILS the row — P/R over a silently-wrong join is worse than no measurement; precision averages rows with ≥1 citation while recall includes zero-cite rows at 0), a temp-0 NLI faithfulness judge over the cited excerpts (unparseable judge output is a structural FAIL; label distribution is trend data; the judge never sees citation markers), truncation rate joined from the app's `answer_alert` log lines by request_id (a missing request_id fails the row — a silent false would undercount), and `syntax_pattern` gold (authored per syntax entry in `build_golden_corpus.py`; keyword-presence by design — echo-able, so a pass means the construct was NAMED, not that valid syntax was produced; a miss is a structural FAIL). Structural fails gate the exit code; all rates are trend data (sampling is not run-deterministic). The L2 gate is standing red on known product debt (4096-window truncation, the MQ trap) until those are fixed — an RC debt signal, not a broken target; the suffix-less doc-number filter gap closed at retrieval (L2 re-run pending). L3 (`sh scripts/tools/run-task.sh eval:harness:l3` / `eval:harness:l3-baseline`; performance & latency tier, live GPU stack, same venue rules): per-stage p50/p95 latency (`embed_ms`, `qdrant_ms`, `llm_ms`, `ttft_ms`) captured from `Server-Timing` headers, Time To First Token (TTFT) via reasoning-model SSE chunk streaming on first content token (agent server must be started with `LLM_STREAM=true`, e.g. via `sh scripts/tools/run-task.sh local:agent`; default production `llm_stream=False`), and VRAM footprint via `nvidia-smi` under concurrent load (`loadtest.py`) reported as trend data. Uses dedicated mode-keyed baselines (`benchmarks/harness-l3-vllm.json` / `benchmarks/harness-l3.json`), NEVER the CI bench file `benchmarks/baseline.json`. `benchmarks/harness-l3-vllm.json` was recorded 2026-09-11 on the RC stand-in host (RTX 5060 Laptop, 24 vCPU, 8 GB); `_meta.env` pins the exact tier. The hash file `benchmarks/harness-l3.json` was recorded 2026-09-12 against `real_manuals_hash` (see `docs/eval.md`); recording a replacement is a dedicated baseline PR, never a drive-by in a random PR. Gating fails closed on env mismatch (`cpu_count`, `embed_mode`, `qdrant_image`, `gpu_name`, `concurrency`), requires 0 request errors, 0 missing `Server-Timing` headers, all baseline stages present, and p95 stage latencies within baseline limit (×3). `CONCURRENCY`/`DURATION`/`REQUEST_TIMEOUT` are Task inputs (recorded in `_meta.env`; concurrency is gated) — a slow reasoning model under load needs `REQUEST_TIMEOUT` above the 30s client default. Baselines refuse to record from broken runs (errors > 0 or missing_timings > 0).
+L1 retrieval per class — recall@1/@5/@8 (recall@1 enters the per-class regression check only where the baseline records it; a baseline without the key reads as missing, never 0, and recall@1 is not a paired-CI primary metric), MRR@8, doc-level nDCG@8 (per-doc deduped, gains: doc +1/heading +1/page +1; never aggregate-only), trap precision absolute (one must_not violation fails; sibling allowance shared with the retrieval eval via `must_not_violations`). Gate verdict: zero P0 trap failures AND no per-class recall@1/recall@5/MRR regression beyond the baseline's `class_regression_floor` (0.05 default) AND ≥1 primary metric (recall@5, MRR) improving with a paired-bootstrap 95% CI excluding zero. Determinism is pinned: mode-keyed baselines store PER-QUERY values (retrieval is deterministic against the snapshot-pinned index — proven byte-stable), bootstrap is seeded (stdlib `random.Random`), Qdrant pin = exactly one snapshot whose server-assigned name + points count live in the baseline `_meta` (recover ≈30s per 840k points; drift-only restore by default, always by the RECORDED name; gate runs fail closed when the baseline or pin is missing — never pin live state; a drifted record run creates a NEW snapshot of the current state and prunes the old pin (re-adoption happens only under the skip path's exact fingerprint match). L2 (`sh scripts/tools/run-task.sh eval:harness:l2`; answer tier, live GPU stack, same venue rules): reuses the answer-tier eval's runner (one judging path) and adds citation precision/recall vs `expected_doc_ids` (doc-level, citations mapped to hits by exact cite-string match — the sibling `/v1/search` pool asks for the answer's `answer_hit_limit` hits (recorded as `pool_depth`), so no regex guessing; L2 must run on the L1-pinned collection — unenforced in code, operator discipline, and any citation that does not map back to the fetched pool FAILS the row — P/R over a silently-wrong join is worse than no measurement; precision averages rows with ≥1 citation while recall includes zero-cite rows at 0), a temp-0 NLI faithfulness judge over the cited excerpts (unparseable judge output is a structural FAIL; label distribution is trend data; the judge never sees citation markers), truncation rate joined from the app's `answer_alert` log lines by request_id (a missing request_id fails the row — a silent false would undercount), and `syntax_pattern` gold (authored per syntax entry in `build_golden_corpus.py`; keyword-presence by design — echo-able, so a pass means the construct was NAMED, not that valid syntax was produced; a miss is a structural FAIL). Structural fails gate the exit code; all rates are trend data (sampling is not run-deterministic). The L2 gate is standing red on known product debt (4096-window truncation, the MQ trap) until those are fixed — an RC debt signal, not a broken target; the suffix-less doc-number filter gap closed at retrieval (L2 re-run pending). L3 (`sh scripts/tools/run-task.sh eval:harness:l3` / `eval:harness:l3-baseline`; performance & latency tier, live GPU stack, same venue rules): per-stage p50/p95 latency (`embed_ms`, `qdrant_ms`, `llm_ms`, `ttft_ms`) captured from `Server-Timing` headers, Time To First Token (TTFT) via reasoning-model SSE chunk streaming on first content token (agent server must be started with `LLM_STREAM=true`, e.g. via `sh scripts/tools/run-task.sh local:agent`; default production `llm_stream=False`), and VRAM footprint via `nvidia-smi` under concurrent load (`loadtest.py`) reported as trend data. Uses dedicated mode-keyed baselines (`benchmarks/harness-l3-vllm.json` / `benchmarks/harness-l3.json`), NEVER the CI bench file `benchmarks/baseline.json`. Each `_meta` records its date and `_meta.env` pins the exact tier; the hash file was recorded against `real_manuals_hash` (see `docs/eval.md`). Recording a replacement is a dedicated baseline PR. Gating fails closed on env mismatch (`cpu_count`, `embed_mode`, `qdrant_image`, `gpu_name`, `concurrency`), requires 0 request errors, 0 missing `Server-Timing` headers, all baseline stages present, and p95 stage latencies within baseline limit (×3). `CONCURRENCY`/`DURATION`/`REQUEST_TIMEOUT` are Task inputs (recorded in `_meta.env`; concurrency is gated) — a slow reasoning model under load needs `REQUEST_TIMEOUT` above the 30s client default. Baselines refuse to record from broken runs (errors > 0 or missing_timings > 0).
 
 L4 (`sh scripts/tools/run-task.sh eval:harness:l4`; same venue rules, `VENUE=rc` for the holdout/corpus)
 repeats the L2 sample K times and adds the answer-relevance judge.
@@ -371,9 +383,6 @@ gate-l1/L1 checks stay the PR gate.
 <a id="evidence-design"></a>
 ## Counterexamples, evidence and consolidation
 
-**Policy authority:** required commands and merge evidence are in
-[live-stack](live-stack.md#verification-minimums).
-
 **CI claims discipline:** A documented merge obligation is not automatically
 enforced CI: do not claim checks are automated in CI unless implemented.
 PR CI enforces deterministic lint and type checking (`ci.yml` `lint` job running
@@ -383,8 +392,7 @@ machine-readable result with `scripts/review_tooling.py validate-review --requir
 --check-git`: a missing, malformed, or mis-attributed payload fails the job, while a valid
 `changes_required` verdict remains a successful review execution. Candidate acceptance summaries
 (`scripts/review_tooling.py summarize-acceptance`) are implemented and unit-tested but are not yet
-wired as a required check or an always-scheduled PR workflow; that gating must not be claimed
-as enforcement until the maintainer configures the check.
+wired as a required check or an always-scheduled PR workflow.
 
 **Review profile selection:** `scripts/review_tooling.py profile` is the executable projection of
 [verification minimums](live-stack.md#verification-minimums), not a second policy language. It maps
@@ -437,7 +445,7 @@ publish -> force repair -> successful swap -> sidecar cleanup
         -> ordinary identical run -> another identical run
 ```
 
-Assert stable logical identity, exact retained membership, and the absence of unnecessary mutations/embedding/allocation. Do not turn this into a timing benchmark when counters/read-only assertions answer the question. A crash-before-cleanup test is separate evidence, not a substitute. Preserve meaningful existing crash/retry/rollback tests without multiplying them across unrelated transports/models.
+Assert stable logical identity, exact retained membership, and the absence of unnecessary mutations/embedding/allocation. Do not turn this into a timing benchmark when counters/read-only assertions answer the question. A crash-before-cleanup test is separate evidence, not a substitute. Preserve meaningful existing crash/retry/rollback tests.
 
 The bounded publication traces in `test_ingest_publish.py` use a small,
 independent document-content model shared with representative real-server
@@ -513,27 +521,22 @@ A test earns its place:
 
 1. **Owner first.** Extend the test that owns the guarantee (owner contract;
    the live contract-to-owner index is the [context map](agent-workflow.md#context-map)
-   plus the owner docs). The
-   [2026-10-16 ledger](records/2026-10-16-test-justification-ledger.md) is a
-   historical snapshot recoverable from git, not an index of the current suite.
-   Add a test or file only when none exists, and say so. Exploratory and
-   review-round cases keep only distinct behavior, in the owning suite, never
-   in files named after an agent or round.
+   plus the owner docs; the [2026-10-16 ledger](records/2026-10-16-test-justification-ledger.md)
+   is a dated snapshot, not an index). Add a test or file only when none
+   exists, and say so.
 2. **Prove it.** Name the line it protects and show it fails when that line is
    mutated; a test that survives, or names no line, protects nothing. Note
    equivalent mutants.
 3. **Contract at the public boundary.** Derive cases from the owner section;
    assert what callers see (stable codes, not message text; exit codes; stored
-   content). One parametrized case per equivalence class plus real boundaries,
-   never looped; every new handler, branch and error shape gets a
-   reachable case. Parser inputs cover empty, multi-digit, wrapped (quotes,
-   blockquotes, backticks, parentheses, bold, links, angle brackets), inline,
+   content). Every new handler, branch and error shape gets a reachable case.
+   Parser inputs cover empty, multi-digit, wrapped (quotes, blockquotes,
+   backticks, parentheses, bold, links, angle brackets), inline,
    top-placed, missing-blank-line and case-folded forms where meaningful.
-4. **Deletion is a coverage event.** Map `old case → retained behavior and
-   owner` or justify retiring an implementation-only pin, and re-cover or
-   justify each newly uncovered line (advisory). Never delete or weaken a
-   failing product test to get green; removing a forbidden-behavior pin needs contract
-   authority.
+4. **Deletion is a coverage event.** Removal follows
+   [the rules](#writing-effective-tests); re-cover or justify each newly
+   uncovered line (advisory). Never delete or weaken a failing product test to
+   get green; removing a forbidden-behavior pin needs contract authority.
 5. **No suites for test tools.** Mocks and simulators are proven by the lanes
    using them; check one directly only when a gate verdict depends on it
    unnoticed. Fakes keep real projection, capability, overwrite, filtering and
