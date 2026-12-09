@@ -657,7 +657,7 @@ def settings_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
         note = f'<p class="callout">{esc(RETIRING[section])}</p>' if section in RETIRING else ""
         parts.append(
             f'<section id="{sid}" aria-labelledby="{sid}-h"><h2 id="{sid}-h">{esc(section)}</h2>{note}'
-            '<div class="tablewrap"><table class="keys"><thead><tr><th scope="col">Key</th><th scope="col">Type</th>'
+            '<div class="tablewrap"><table class="keys stack"><thead><tr><th scope="col">Key</th><th scope="col">Type</th>'
             '<th scope="col">Default</th><th scope="col">Range or choices</th>'
             "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div></section>"
         )
