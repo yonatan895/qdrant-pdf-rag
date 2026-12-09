@@ -2496,8 +2496,8 @@ def _run_publish_locked(
     if res.forced_published:
         # The re-embed --reingest asked for already serves; the only build left to start here
         # is the dense quantization key's, which is unforced: clone and carry, nothing embedded.
-        log.info(json.dumps({"action": "reingest_already_published", "alias": settings.qdrant_collection,
-                             "physical": res.live, "build": res.staging}))
+        log.info(json.dumps({"action": "reingest_spent", "alias": settings.qdrant_collection,
+                             "live": res.live, "build": res.staging}))
         force_reingest = False
     return _build_and_cut_over(
         res,

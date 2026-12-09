@@ -6046,7 +6046,7 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
     nothing parsed and the alias where it was; --reingest then builds ONE generation, in the
     key's form, re-embedding every document and carrying nothing from the other rules'
     generation; the runs after it build nothing."""
-    refusals = []
+    refusals, left = [], []
     for name, selected in (("unset", None), ("key", key)):
         fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path / name, monkeypatch)
         if selected is None:
@@ -6063,10 +6063,14 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
         del refused
         gc.collect()
         assert parsed == [] and fake.aliases[ALIAS] == gen_a
+        # The rules path clones the live generation before its gate refuses, key or no key:
+        # the same collections are left behind either way.
+        left.append(sorted(("live" if n.startswith(gen_a) else "staging")
+                           + ("__completions" if n.endswith("__completions") else "") for n in fake.collections))
         assert _quantization_lines(capsys) == [{
             "action": "dense_quantization", "alias": ALIAS, "live": gen_a, "live_form": "scalar_int8",
             "selected": selected or "scalar_int8"}]
-    assert refusals[0] == refusals[1]
+    assert refusals[0] == refusals[1] and left[0] == left[1]
 
     builds = _counting_builds(monkeypatch)
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
@@ -6120,7 +6124,7 @@ def test_an_upgrade_with_the_key_set_builds_one_generation_in_the_keys_form(tmp_
 
 
 @pytest.mark.parametrize("killed", [None, "at_the_swap", "before_the_record", "before_the_sidecar_cleanup"])
-def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(tmp_path, monkeypatch, killed):
+def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(tmp_path, monkeypatch, capsys, killed):
     """INGEST_REINGEST still set after its re-embed published, and the key changed: the record
     does not hide the key change, and the key change is not read as a request to re-embed. The
     run builds the key's form by clone and carry, embedding nothing, and the record moves with
@@ -6154,9 +6158,13 @@ def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(t
         monkeypatch.setattr(run_ingest, target, killed_once)
         with pytest.raises(RuntimeError, match="injected kill"):
             _run_main(monkeypatch, corpus, progress, "--reingest")
+    capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     keyed = fake.aliases[ALIAS]
     assert keyed != forced and fake.quantization[keyed] == _BITS4
+    actions = [json.loads(line).get("action") for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    if killed in (None, "at_the_swap"):
+        assert "reingest_spent" in actions and "reingest_already_published" not in actions
     assert parsed == [], "a key change is not a request to re-embed"
     for doc in (DOC_A, DOC_B):
         _assert_carried(fake, keyed, doc, forced)

@@ -2411,7 +2411,10 @@ Both forms:
   `action: dense_quantization` with `candidate` and its form). A key changed between the
   build and the short step does not stop the switch: the short step switches to the held
   candidate in its own form and logs both forms first, and the next ingest builds the
-  key's form by clone and carry (a third generation, nothing embedded). After a re-point
+  key's form by clone and carry (a third generation, nothing embedded). That third
+  generation is one more full copy on claims sized for two, and A is then no longer the
+  newest superseded build, so the keep rule stops protecting it: to avoid both, set the
+  key back to the candidate's form before the next ingest. After a re-point
   (going back, or the forward retry below) to a generation whose form is not the key's,
   set `DENSE_QUANTIZATION` to that generation's form before the next ingest of this
   release, or that run builds and publishes the key's form again; an earlier release

@@ -1679,8 +1679,9 @@ thread pool.
      generation by clone and carry; otherwise live is re-certified read-only.
 
   A key build started while `--reingest` is spent is unforced (clone and carry, nothing
-  embedded when carry applies) and moves the record to the generation it publishes, so the
-  flag's next rerun builds nothing; a change of key is never a request to re-embed. A
+  embedded when carry applies; the run logs `reingest_spent` with the `build`) and moves the
+  record to the generation it publishes, so the flag's next rerun builds nothing; a change of
+  key is never a request to re-embed. A
   candidate the key no longer asks for (held, or recorded before the key changed) switches
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
