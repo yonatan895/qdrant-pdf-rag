@@ -4035,7 +4035,8 @@ by default; reads on need at least one.
 In `airgap.env`, write each of the two lists and the two JES prefix lists
 once, on one line (optionally `export` and leading blanks), as one literal:
 unquoted text without blanks, one single-quoted string or one double-quoted
-string, followed by the line end or by blanks and a `#` comment.
+string, followed by the line end or by blanks and an optional `#` comment
+(a `#` right after a closing quote is not a comment, so that line is refused).
 Single-quote a value that holds `$`, for example
 `ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`. The file is sourced by `sh`,
 which would turn `$#` or `$$`, a backslash or a continued line into another
