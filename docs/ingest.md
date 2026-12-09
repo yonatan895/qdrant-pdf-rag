@@ -785,15 +785,22 @@ for citations and filters.
   library's chunk carries its member's name, and a message entry's later
   chunks, which do not repeat the id, carry the entry's id. A leaf naming two
   or more identifiers (a range such as `IEE messages (IEE400I - IEE699I)`, a
-  pair, a cross-reference) heads many entries and adds none. Only that leaf
-  counts, as its owner stored it: a parent heading, the document title (a
-  document without an outline, the pages before its first kept entry, a
-  plain-text file), and a page's lead line that stands in for a heading in a
-  PDF without an outline add nothing, and neither does a title cut at the
+  pair, a cross-reference) heads many entries and adds none. A chunk with no
+  outline leaf of its own in a text document (a plain-text file, or a Markdown
+  file's text before its first heading or without headings) takes the title
+  instead when the title is the file name (`ParsedDoc.title_from_name`, set
+  by `text_doc.py`: no leading level-1 heading) and names exactly one
+  identifier, so a member stored as its own text file
+  (`SITE-PARMLIB-IEASYS03.txt`) carries its name. When both exist, the chunk's
+  own outline leaf applies, else the file-name title. A file name is never cut
+  (a longer one is refused). Nothing else counts, as its owner stored it: a
+  parent heading, a PDF's title, a Markdown title taken from its first
+  heading, and a page's lead line that stands in for a heading in a PDF
+  without an outline add nothing, and neither does a title cut at the
   200-character title bound (`ParsedDoc.toc_cut`, set where the title is
   bounded), so a cut never stores half a range or a truncated identifier. Every
   identifier a chunk stores is therefore in its text or is the one identifier
-  its own outline leaf names. The patterns are the shared ones
+  its own outline leaf, or else its text document's file name, names. The patterns are the shared ones
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
   ASCII word boundaries, so an identifier written straight after a Hebrew
   letter (`בIEASYS00`) is read. Text, chunk ids, ordinals and `chunk_type` do

@@ -75,6 +75,10 @@ class ParsedDoc:
     # the title is bounded). The chunker takes identifiers from an outline leaf only when its
     # title is whole, so a cut never stores a truncated identifier or half a range.
     toc_cut: frozenset[int] = frozenset()
+    # The title is the text document's file name (text_doc: a plain-text file, or a Markdown file
+    # without a leading level-1 heading), never cut (a longer name is refused). For the chunker it
+    # is the heading of every chunk without an outline leaf of its own. False for every PDF.
+    title_from_name: bool = False
     # A text document's header-block fields as (payload key, value) pairs
     # (text_doc.header_fields); empty for a PDF.
     header_fields: tuple[tuple[str, str], ...] = ()

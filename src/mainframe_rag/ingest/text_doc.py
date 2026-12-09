@@ -418,6 +418,7 @@ def text_document(
         sha256=sha256 or hashlib.sha256(raw).hexdigest(),
         doc_id=doc_id,
         title=title or doc_id,
+        title_from_name=title is None,
         product=product or (layout_product if layout_product != "unknown" else None),
         version=version or layout_version or None,
         vendor=vendor or detect_vendor(path, corpus_root) or "unknown",

@@ -1386,7 +1386,10 @@ def test_a_chunk_also_carries_the_one_identifier_its_own_outline_leaf_names(gene
         ("manual", "Messages > ZZA501E", 2): ["ZZA501E"],
         **{("ranges", "Other messages > XYZ700I", n): ["XYZ700I"] for n in range(1, 6)},
         ("markdown", "עדכון IEASYS02", 1): ["IEASYS02"],
+        # A text document's file-name title heads every chunk without an outline leaf.
+        **{("member", "SITE-PARMLIB-IEASYS03", c.ordinal): ["IEASYS03"] for c in generated["member"][1]},
     }
+    assert len(generated["member"][1]) > 1
 
 
 def test_no_chunk_stores_an_identifier_that_is_not_its_own_entry_and_not_in_its_text(generated):
@@ -1415,6 +1418,63 @@ def test_no_chunk_stores_an_identifier_that_is_not_its_own_entry_and_not_in_its_
     assert not [c for c, i in stored if i == "IGD17"]
     assert ranges.toc_cut == {[title for _, title, _ in ranges.toc].index(CUT_LEAF[:200].rsplit(" ", 1)[0])}
     assert all(i in c.text for c, i in stored if i in ("XYZ699I", "XYZ899I", "XYZ519I", "XYZ521I", "XYZ539I"))
+
+
+def test_every_stored_identifier_is_in_the_text_or_names_the_chunks_own_entry(generated):
+    """Over every generated document: what a chunk stores beyond its text is the one identifier
+    of its own outline leaf, or, with no leaf, of a text document's file name, as written by the
+    generator."""
+    from mainframe_rag.regexes import find_members, find_message_ids
+    from tests.helpers_generated_documents import HEBREW_HEADED, LIBRARY_MEMBERS, SINGLE_ENTRY
+
+    own_entry = {**{name: name for name in LIBRARY_MEMBERS}, "Messages > ZZA500I": "ZZA500I",
+                 "Messages > ZZA501E": "ZZA501E", f"Other messages > {SINGLE_ENTRY}": SINGLE_ENTRY,
+                 f"עדכון {HEBREW_HEADED}": HEBREW_HEADED, "SITE-PARMLIB-IEASYS03": "IEASYS03"}
+    for parsed, chunks in generated.values():
+        for chunk in chunks:
+            beyond = {*chunk.message_ids, *chunk.members} - {*find_message_ids(chunk.text), *find_members(chunk.text)}
+            assert beyond <= {own_entry.get(chunk.heading_path)}, (parsed.doc_id, chunk.heading_path)
+
+
+def test_a_text_file_name_adds_its_identifier_only_when_it_is_the_title_and_names_one(tmp_path):
+    """A name holding two identifiers adds none; a Markdown title from its first heading is not
+    the file name and adds none; a file-name title adds its one identifier."""
+    from mainframe_rag.ingest.text_doc import read_text_document
+    from mainframe_rag.regexes import find_members
+
+    body = "\n\n".join(["The invented valve stays shut until the operator opens it."] * 90) + "\n"
+    cases = {
+        "SITE-IEASYS04-IEASYS05.txt": (body, []),
+        "SITE-NOTE-20261209.md": ("# IEASYS06 settings\n\n" + body, []),
+        "SITE-PARMLIB-IEASYS07.md": ("Text before any heading.\n\n" + body, ["IEASYS07"]),
+    }
+    for name, (source, expected) in cases.items():
+        path = tmp_path / name
+        path.write_text(source, encoding="utf-8")
+        text = read_text_document(path)
+        chunks = make_chunks(text.parsed, list(text.page_texts), None)
+        assert len(chunks) > 1
+        for chunk in chunks:
+            assert set(chunk.members) == {*expected, *find_members(chunk.text)}, name
+            assert chunk.message_ids == []
+        assert not expected or any(expected[0] not in c.text for c in chunks)
+
+
+def test_the_build_path_reads_a_pdf_outline_as_parse_pdf_does(generated):
+    """Ingest's open-document parse carries the same outline and cut marks as parse_pdf, so a
+    cut title adds no identifier on the path that stores chunks either."""
+    import pymupdf
+
+    from mainframe_rag.ingest.ibm_pdf import parse_pdf
+    from mainframe_rag.ingest.run_ingest import _parse_open_pdf
+
+    pdfs = [parsed.path for parsed, _ in generated.values() if parsed.path.suffix == ".pdf"]
+    assert len(pdfs) == 4
+    for path in pdfs:
+        with pymupdf.open(path) as doc:
+            built = _parse_open_pdf(doc, path)
+        assert built == parse_pdf(path), path.name
+    assert any(parse_pdf(path).toc_cut for path in pdfs)
 
 
 def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
@@ -1457,8 +1517,10 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
     assert returned(True, "IEASYS00") == [procedure, (MANUAL_ID, "Parameters > Choosing a parameter list")]
     assert returned(False, "IEASYS00") == [
         procedure, (LIBRARY_STEM, "IEASYS00"), (MANUAL_ID, "Parameters > Choosing a parameter list")]
-    # A plain-text member's heading is its title (its file name), not an outline leaf: no gain.
-    assert returned(True, "IEASYS03") == returned(False, "IEASYS03") == []
+    # A plain-text member is found by its own file name: all of its chunks, none before.
+    member = [("SITE-PARMLIB-IEASYS03", "SITE-PARMLIB-IEASYS03")] * len(generated["member"][1])
+    assert returned(True, "IEASYS03") == []
+    assert returned(False, "IEASYS03") == member
 
 
 def test_the_readers_see_a_gained_identifier_only_on_its_own_entry(generated):

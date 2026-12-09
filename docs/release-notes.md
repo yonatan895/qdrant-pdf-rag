@@ -541,10 +541,13 @@ What an operator does:
   `chunk_type` changes.
 - **What changes.** A chunk's `message_ids` and `members` also hold the
   identifier its own outline leaf (a bookmark or a Markdown heading) names,
-  when the leaf names exactly one. A converted member library's chunks carry
-  the member's name, and a message entry's later chunks the entry's id. A
-  range heading (`ID - ID`), the document title, a cut title and the lead
-  lines of a PDF without an outline add nothing. A question naming a member
+  when the leaf names exactly one; a chunk of a text document with no outline
+  leaf of its own takes the document's file name instead, under the same
+  rule. A converted member library's chunks carry the member's name, a member
+  stored as its own text file (`SITE-PARMLIB-IEASYS03.txt`) carries its
+  name, and a message entry's later chunks the entry's id. A range heading
+  (`ID - ID`), a PDF's title, a cut title and the lead lines of a PDF without
+  an outline add nothing. A question naming a member
   now finds the member through the identifier filter also when a manual chunk
   names it; before, the member's own chunks were filtered out. On the local
   manuals 172 of 235,086 chunks gain an identifier

@@ -172,7 +172,8 @@ def outline_less_manual(directory: Path) -> Path:
 
 
 TEXT_MEMBER_STEM = "SITE-PARMLIB-IEASYS03"
-TEXT_MEMBER = "CLOCK=00,\nMAXUSER=250\n"
+# Longer than a chunk, so the member's later chunks hold none of its own name either.
+TEXT_MEMBER = "\n\n".join(["CLOCK=00,\nCMD=(01,02),\nLNK=(00,L),\nMAXUSER=250"] * 100) + "\n"
 
 
 def _pdf_chunks(path: Path, corpus_root: Path | None = None) -> tuple[ParsedDoc, list[Chunk]]:
