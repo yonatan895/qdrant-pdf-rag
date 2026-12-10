@@ -58,6 +58,12 @@ SEQUENCE = ("baseline", "mutant", "mutant", "baseline")
 RUN_BASIS = "4 runs: " + ", ".join(SEQUENCE)
 UNNAMED = "(any assert in the test function; no assertion named)"
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+LIMIT = ("killed means: both unchanged runs passed and both edited runs failed on the assertion, in "
+         "the fixed order baseline, mutant, mutant, baseline. A test that fails at random, "
+         "independently of the edit, reads killed by chance at most 1 time in 16 (it must pass twice "
+         "and fail twice in that order). A test whose failures come in runs of two or more consecutive "
+         "executions can read killed every time. So killed is evidence only for a stable test; the "
+         "flake census is where stability is established.")
 
 
 class CannotRun(RuntimeError):
@@ -177,13 +183,15 @@ def pytest_command(copy: Path, node: str, xml: Path, runner: str) -> list[str]:
     return [sys.executable, "-m", "pytest", *selection]
 
 
-def run_one(copy: Path, node: str, stem: Path, runner: str, timeout: float, bytecode: Path) -> dict:
-    """Run one node id in one copy, in its own session; return exit code, timing, drift.
+def run_one(run: Path, node: str, runner: str, timeout: float) -> dict:
+    """Run one node id in run/tree, in its own session; return exit code, timing, drift.
 
-    Temporary and cache directories are new for each run. Bytecode is kept per side (baseline
-    or mutant): both sides run at one path, so a shared prefix could serve one side's bytecode
-    to the other, while within a side the sources at that path never change.
+    Every path and variable the test can see is the same for all four runs: run/tree, run/tmp
+    (TMPDIR and pytest's base temp), run/cache, run/bytecode, run/result.xml and run/output.log.
+    The tool moves each side's copy and bytecode in before a run and moves them, the log and the
+    result out afterwards, so which side ran is recorded only in report.json.
     """
+    copy = run / "tree"
     env = dict(os.environ)
     for name in ("PYTEST_ADDOPTS", "ALLOW_HASH_MODE"):
         env.pop(name, None)
@@ -191,20 +199,15 @@ def run_one(copy: Path, node: str, stem: Path, runner: str, timeout: float, byte
     if runner == "plain":
         env["PYTHONPATH"] = str(copy / "src")
         env["PATH"] = str(copy / ".tools/bin") + os.pathsep + env.get("PATH", "")
-    private = stem.with_name(stem.name + "-env")
-    for key, directory in (("TMPDIR", "tmp"), ("XDG_CACHE_HOME", "cache")):
-        (private / directory).mkdir(parents=True)
-        env[key] = str(private / directory)
-    bytecode.mkdir(exist_ok=True)
-    env["PYTHONPYCACHEPREFIX"] = str(bytecode)
-    env["PYTEST_DEBUG_TEMPROOT"] = env["TMPDIR"]
-    xml = stem.with_suffix(".xml")
+    env.update(TMPDIR=str(run / "tmp"), XDG_CACHE_HOME=str(run / "cache"),
+               PYTHONPYCACHEPREFIX=str(run / "bytecode"), PYTEST_DEBUG_TEMPROOT=str(run / "tmp"))
+    xml = run / "result.xml"
     before = source_state(copy)
     start = time.monotonic()
     timed_out = False
     previous = subreaper(1)
     try:
-        with stem.with_suffix(".log").open("w") as log:
+        with (run / "output.log").open("w") as log:
             process = subprocess.Popen(pytest_command(copy, node, xml, runner), cwd=copy, env=env,
                                        stdin=subprocess.DEVNULL, stdout=log,
                                        stderr=subprocess.STDOUT, start_new_session=True)
@@ -218,22 +221,36 @@ def run_one(copy: Path, node: str, stem: Path, runner: str, timeout: float, byte
         subreaper(previous)
     if not drained:
         raise CannotRun("an owned test process group could not be drained; copies kept")
-    shutil.rmtree(private)
     return {"exit_code": process.returncode, "seconds": round(time.monotonic() - start, 3),
             "timed_out": timed_out, "left_processes": leaked,
-            "source_drift": changed_sources(copy, before), "xml": xml,
-            "log": stem.with_suffix(".log")}
+            "source_drift": changed_sources(copy, before)}
 
 
-def run_at_one_path(place: Path, side: str, node: str, stem: Path, runner: str,
-                    timeout: float) -> dict:
-    """Move one copy (never edited after it was made) into the shared run path, run, move back."""
-    tree = place / "tree"
-    (place / side).rename(tree)
+def run_in_turn(place: Path, side: str, node: str, name: str, runner: str, timeout: float) -> dict:
+    """Move one side's copy (never edited after it was made) and its bytecode into place/run,
+    run once, then move them back and file the log and result under store/logs/<name>.
+
+    Bytecode stays per side because both sides run at one path: a shared directory could serve
+    one side's bytecode to the other, while within a side the sources there never change.
+    """
+    run, store = place / "run", place / "store"
+    moved: list[tuple[Path, Path]] = []
     try:
-        return run_one(tree, node, stem, runner, timeout, place / f"bytecode-{side}")
+        for source, target in ((store / side, run / "tree"), (store / f"bytecode-{side}", run / "bytecode")):
+            source.rename(target)
+            moved.append((source, target))
+        for fresh in ("tmp", "cache"):
+            (run / fresh).mkdir()
+        result = run_one(run, node, runner, timeout)
     finally:
-        tree.rename(place / side)
+        for source, target in reversed(moved):
+            target.rename(source)
+        for fresh in ("tmp", "cache"):
+            shutil.rmtree(run / fresh, ignore_errors=True)
+        for produced, suffix in (("output.log", ".log"), ("result.xml", ".xml")):
+            if (run / produced).exists():
+                (run / produced).rename(store / "logs" / (name + suffix))
+    return {**result, "xml": store / "logs" / (name + ".xml"), "log": store / "logs" / (name + ".log")}
 
 
 def _log_text(run: dict) -> str:
@@ -331,17 +348,21 @@ def check_mutation(mutation: dict, archive: Path, out: Path, tools: Path | None,
               "before_sha256": _digest(mutation["before"]), "after_sha256": _digest(mutation["after"]),
               "assertion_named": mutation["assertion"] is not None, "run_basis": RUN_BASIS,
               "tests": []}
-    missing = make_copy(archive, place / "baseline", tools)
-    make_copy(archive, place / "mutant", tools)
+    store = place / "store"
+    missing = make_copy(archive, store / "baseline", tools)
+    make_copy(archive, store / "mutant", tools)
+    for directory in ("bytecode-baseline", "bytecode-mutant", "logs"):
+        (store / directory).mkdir()
+    (place / "run").mkdir()
     result["tools_missing"] = missing
     try:
         problems = [problem for node in mutation["tests"]
-                    if (problem := node_problem(place / "baseline", node, mutation["assertion"]))]
+                    if (problem := node_problem(store / "baseline", node, mutation["assertion"]))]
         if problems:
             result.update(verdict="refused", reason=problems[0])
             return result
         try:
-            apply_mutation(place / "mutant", mutation)
+            apply_mutation(store / "mutant", mutation)
         except HazardError as exc:
             result.update(verdict="not a kill", reason=f"did not apply ({exc})")
             return result
@@ -355,7 +376,7 @@ def check_mutation(mutation: dict, archive: Path, out: Path, tools: Path | None,
             spec = {"test": node, "assertion": mutation["assertion"] or _AnyAssertion("")}
             runs: list[dict] = []
             for step, side in enumerate(SEQUENCE, 1):
-                run = run_at_one_path(place, side, node, place / f"{index}-{step}-{side}", runner, timeout)
+                run = run_in_turn(place, side, node, f"{index}-{step}-{side}", runner, timeout)
                 runs.append({"side": side, **_summarise_run(run, out),
                              **judge(run, spec, baseline=side == "baseline", missing_tools=missing)})
                 if runs[0]["status"] != "pass" or runs[-1].get("reason") == "timeout":
@@ -379,10 +400,9 @@ def check_mutation(mutation: dict, archive: Path, out: Path, tools: Path | None,
     finally:
         result["seconds"] = round(time.monotonic() - started, 3)
         if not keep:
-            for side in ("baseline", "mutant", "tree", "bytecode-baseline", "bytecode-mutant"):
-                shutil.rmtree(place / side, ignore_errors=True)
-            for private in place.glob("*-env"):  # left by a run that was interrupted
-                shutil.rmtree(private, ignore_errors=True)
+            shutil.rmtree(place / "run", ignore_errors=True)
+            for directory in ("baseline", "mutant", "bytecode-baseline", "bytecode-mutant"):
+                shutil.rmtree(store / directory, ignore_errors=True)
 
 
 def load_hazards(repo: Path, selected: list[str] | None) -> tuple[list[dict], str]:
@@ -415,7 +435,7 @@ def _line(result: dict) -> str:
 
 def parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m tests.devtools.mutate",
-                                     description=__doc__.split("\n\n")[0])
+                                     description=__doc__.split("\n\n")[0], epilog=LIMIT)
     parser.add_argument("--repo", type=Path, default=REPO, help="the checkout to copy (default: this one)")
     parser.add_argument("--out", type=Path, required=True, help="a new directory outside the repository")
     parser.add_argument("--target")

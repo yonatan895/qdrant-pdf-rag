@@ -28,8 +28,14 @@ def test_zero():
     assert double(0) == 0
 
 
-def test_path():
-    assert "mutant" not in str(Path(__file__))
+def test_dump(tmp_path):
+    import json
+    import sys
+    dumps = Path(os.environ["PROBE_DUMPS"])
+    dumps.mkdir(exist_ok=True)
+    seen = {"argv": sys.argv, "environ": dict(os.environ), "tmp_path": str(tmp_path),
+            "cwd": os.getcwd(), "file": __file__}
+    (dumps / str(len(list(dumps.iterdir())) + 1)).write_text(json.dumps(seen, sort_keys=True))
 
 
 def test_alternating():
@@ -72,6 +78,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("PROBE_COUNTER", str(tmp_path / "counter"))
     monkeypatch.setenv("PROBE_PID", str(tmp_path / "pid"))
+    monkeypatch.setenv("PROBE_DUMPS", str(tmp_path / "dumps"))
     root = tmp_path / "repo"
     for name, text in FILES.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -109,11 +116,14 @@ def test_a_breaking_edit_is_killed_on_both_mutant_runs_between_two_green_baselin
     assert "killed on the named assertion" in capsys.readouterr().out
 
 
-def test_a_comment_edit_kills_neither_a_path_dependent_nor_an_alternating_test(repo, tmp_path):
-    code, result = check(repo, tmp_path, "# the doubling rule", "# the rule", "test_path", "test_alternating")
-    path, alternating = result["tests"]
-    assert (code, path["verdict"], alternating["verdict"]) == (1, "survived", "not a kill")
+def test_a_comment_edit_kills_neither_an_alternating_test_nor_one_that_reads_its_surroundings(repo, tmp_path):
+    code, result = check(repo, tmp_path, "# the doubling rule", "# the rule", "test_dump", "test_alternating")
+    dump, alternating = result["tests"]
+    assert (code, dump["verdict"], alternating["verdict"]) == (1, "survived", "not a kill")
     assert alternating["reason"] == "unstable (baseline pass, mutant killed, mutant survived, baseline not a kill)"
+    # Argument vector, environment, tmp_path, working directory and file path: the same in all four runs.
+    seen = [(tmp_path / "dumps" / str(step)).read_text() for step in (1, 2, 3, 4)]
+    assert len(set(seen)) == 1
 
 
 def test_a_named_test_that_does_not_notice_keeps_the_exit_red(repo, tmp_path, capsys):
@@ -144,7 +154,7 @@ def test_a_class_method_or_an_ambiguous_assertion_is_refused_before_any_run(repo
 
 def test_worktree_copies_tracked_files_as_they_are_and_never_untracked_ones(repo, tmp_path):
     check(repo, tmp_path, "value * 5", "value * 3", "test_double", extra=("--worktree", "--keep"))
-    copy = tmp_path / "out/adhoc/baseline"
+    copy = tmp_path / "out/adhoc/store/baseline"
     assert (copy / "src/pkg/core.py").read_text().endswith("# local edit\n")
     assert not (copy / "secrets.json").exists()
     assert not any(path.name == "secrets.json" for path in (tmp_path / "out").rglob("*"))
@@ -168,5 +178,5 @@ def test_sigterm_ends_the_test_removes_the_copies_and_reports_interrupted(repo, 
         os.kill(int(pid_file.read_text()), 0)
     assert json.loads((out / "report.json").read_text())["interrupted"] == "SIGTERM"
     assert not (out / "source.tar").exists()
-    left = {path.name for path in (out / "adhoc").iterdir()}
-    assert not {"baseline", "mutant", "tree", "bytecode-baseline", "0-1-baseline-env"} & left
+    assert sorted(path.name for path in (out / "adhoc").iterdir()) == ["store"]
+    assert sorted(path.name for path in (out / "adhoc/store").iterdir()) == ["logs"]
