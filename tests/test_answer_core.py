@@ -3056,6 +3056,7 @@ PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.ingest.generations",
     "mainframe_rag.tools.text_to_pdf",
     "mainframe_rag.tools.text_check",
+    "mainframe_rag.tools.book_check",
     "mainframe_rag.serve.__main__",
     "mainframe_rag.eval.acceptance",
     "mainframe_rag.eval.answers",
