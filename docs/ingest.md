@@ -982,9 +982,11 @@ encode documents; retrieval encodes queries only with `dense_query` and
   optional context, and body, joined by newlines with falsy parts dropped.
   The contextual prefix sits between heading and body so chunk terms keep
   the tail position.
-- **Asymmetry contract:** `embed_batch` feeds contexts to the **dense** leg
-  only; sparse embeds the raw header/title/heading/body — BM25 must match
-  the terms operators type, never LLM prose.
+- **Asymmetry contract:** the **dense** leg takes the context
+  (`embed_text.dense_embed_input`); sparse embeds the raw header/title/heading/body
+  (`embed_text.sparse_embed_input`) — BM25 must match the terms operators type, never
+  LLM prose. `embed_batch` sends exactly these strings, and the leg rule is under the
+  rules version (§9).
 - Hash leg (CI/dev): `[A-Za-z0-9]{2,}` tokens lowercased (1-char tokens
   dropped); `blake2b` buckets with `dense`/`spars` domain separators; dense
   `1.0+log(count)` L2-normalized, sparse raw counts with sorted indices and
@@ -1084,9 +1086,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   never to `m=0` (which drops existing HNSW). Default **off**, load-bearing
   on single-node: a measured 371-doc/246k-point bulk load ran 3× slower
   with unindexed segments. Do not enable for initial loads on small nodes.
-- Point payload (17 fields + optional `context`): `vendor, product, version,
+- Point payload (18 fields + optional `context`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
-  chunk_type, message_ids, members, system_codes, sha256, rules_v, text` (points written
+  chunk_type, message_ids, members, system_codes, sha256, rules_v, text,
+  dense_input_sha256` (points written
   without `page_end` read as single-page); `context` only when present — never
   indexed, observability only. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
@@ -1110,6 +1113,21 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client
   timeouts bound the calls.
+- <a id="dense-input-digest"></a>`dense_input_sha256`: the SHA-256 (64 lower-case
+  hex) of the UTF-8 bytes of the string the dense leg embedded for that point
+  (`embed_text.dense_embed_input`: header, title, heading path, the contextual prefix
+  when one was used, body; §7). `embed_text` owns the string and the digest;
+  `embed_batch` sends the same string and `payload.point_payload` stores its digest,
+  for every point, in every embed mode. It is a record of what was embedded, nothing
+  more: never indexed, filtered, ranked on, embedded or logged, and no skip, carry,
+  completion marker, manifest, generation fingerprint or serving check reads it. A
+  carried point keeps the value its build wrote; the content seal covers it as part
+  of the payload. It binds only the string handed to the embedder: anything the
+  embedding server does after it (an instruction prefix, truncation, pooling, the
+  weights behind the model name) is not bound. A point written before the field has
+  none; such a generation is of an earlier rules version (§9), so ordinary ingest
+  refuses it and `--reingest` rebuilds it whole. Nothing reuses a stored vector by
+  this digest: a rules change still re-embeds every chunk.
 - Pair-length contract: `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
 - Bulk point copies (`clone_collection`: the staging data clone and the
@@ -1227,8 +1245,8 @@ thread pool.
   (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
   stored field mapping), `ingest/text_doc.py` (the text-document reader) and
   `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
-  optional context, body)). Which leg takes the contextual prefix (`embed.embed_batch`,
-  dense only) is outside the set. The set is
+  optional context, body; which leg takes the context; the stored digest of the
+  dense string)). The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes

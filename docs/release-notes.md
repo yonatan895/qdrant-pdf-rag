@@ -834,3 +834,21 @@ showed "a z/OS observation" and now show the count. A turn whose calls brought
 no text adds nothing ([agent](agent.md#openwebui-docs-pipe)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-10 Every stored point records the digest of what it embedded
+
+Each chunk point stores one new payload field, `dense_input_sha256`: the
+SHA-256 of the exact string the dense embedder was sent for it, contextual
+prefix included when one was used
+([ingest](ingest.md#dense-input-digest)). It is a record only: nothing
+filters, ranks or decides on it, it is never logged, and no vector, point id,
+chunk key, `chunk_type` or default changes. The rule saying which leg takes the
+contextual prefix moves into the rules module that builds the embedded string.
+The extraction rules version changes, because the stored payload and that
+module change. This rides the one re-embed the text-document change already
+needs ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)); a
+generation built before it is refused by an ordinary ingest and rebuilt by
+`--reingest`, as for any rules change. Stored vectors are not reused across
+rules versions: every rules change still re-embeds every chunk.
+
+Nothing is removed from the extension surface.

@@ -1602,7 +1602,8 @@ def test_a_running_line_with_or_without_its_blank_stores_the_same_payload(tmp_pa
     """Header: and Footer: lines are read with or without the blank after the colon, as the
     English lines are: across every tail the block can have, every mix of the two forms stores
     the same fields, and every other stored key is the same but the file's own digest and the
-    chunk text, which keeps each line as written (with the offsets of its units)."""
+    chunk text, which keeps each line as written (with the offsets of its units and the digest of
+    the embedded string that holds it)."""
     english_keys = dict(zip(HDR_BODY[:2], HDR_ENGLISH, strict=True))
     pairs = 0
     for english, kinds, values in _tails():
@@ -1618,7 +1619,8 @@ def test_a_running_line_with_or_without_its_blank_stores_the_same_payload(tmp_pa
             text = "\n".join([f"# {HDR_TITLE}", *_LINES, *english, *lines, "", "## Steps", "", "Body."]) + "\n"
             payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
             assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
-            shape = [({k: v for k, v in p.items() if k not in ("sha256", "source_rev", "text", "units")},
+            shape = [({k: v for k, v in p.items()
+                       if k not in ("sha256", "source_rev", "text", "units", "dense_input_sha256")},
                       _as_written_by_the_tool(p["text"]), [unit[2] for unit in p.get("units") or ()])
                      for p in payloads]
             if seen is None:

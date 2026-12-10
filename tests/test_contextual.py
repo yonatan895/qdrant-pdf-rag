@@ -664,6 +664,70 @@ def test_model_swap_embeds_new_prefix_and_leaves_sparse_unchanged(
     assert [v[0] for v in vec_b] != [v[0] for v in vec_off]
 
 
+class _EmbeddingsHttp:
+    """httpx2.Client double for POST /embeddings: records every input string it is sent."""
+
+    def __init__(self, dim: int = 4):
+        self.inputs: list[str] = []
+        self._dim = dim
+
+    def post(self, url, json=None, headers=None):
+        from types import SimpleNamespace
+
+        assert url.endswith("/embeddings")
+        self.inputs.extend(json["input"])
+        data = [{"index": i, "embedding": [0.5] * self._dim} for i in range(len(json["input"]))]
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
+
+
+@pytest.mark.parametrize("contextual", [False, True])
+def test_the_stored_input_digest_is_the_sha256_of_each_posted_dense_input(
+    contextual, synthetic_pdf, tmp_path, monkeypatch
+):
+    """Through the worker and the upsert, with the real vLLM embedder: each stored point's
+    dense_input_sha256 is the SHA-256 of the string POSTed for it, prefix included when on."""
+    import hashlib
+
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.embed import VllmEmbedder, hash_sparse_embed
+    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+
+    settings = Settings(
+        _env_file=None, embed_mode="vllm", embed_base_url="http://embed.internal/v1",
+        embed_model="embed-model", dense_dim=4, contextual_embed_enabled=contextual,
+        context_llm_base_url="http://context.internal/v1", context_llm_model="test-gist-model",
+    )
+    http = _EmbeddingsHttp()
+    embedder = VllmEmbedder(settings, client=http)
+    monkeypatch.setattr(embedder, "sparse", hash_sparse_embed)  # no BM25 weights needed here
+    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
+    monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: embedder)
+    gists = FakeHttpClient([FakeResp("Generated gist.")] * 100)
+    monkeypatch.setattr(run_ingest, "_get_context_client", lambda s: ctx_mod.ContextLLMClient(s, client=gists))
+    monkeypatch.setattr(run_ingest, "_get_context_cache", lambda p: {})
+    task = (
+        str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
+        sha256_file(synthetic_pdf), True, str(tmp_path / "ctx.jsonl"),
+    )
+    record, parsed, chunks, vectors, contexts = run_ingest._parse_one(task)
+    assert record.status != "error" and len(http.inputs) == len(chunks) > 0
+
+    class Recording:
+        def __init__(self):
+            self.points: list = []
+
+        def upsert(self, collection_name, *, points, wait=True):
+            self.points.extend(points)
+            return True
+
+    store = Recording()
+    upsert_chunks(store, settings, parsed, chunks, vectors, contexts)
+    assert [p.payload["dense_input_sha256"] for p in store.points] == [
+        hashlib.sha256(text.encode("utf-8")).hexdigest() for text in http.inputs
+    ]
+    assert all(("Generated gist." in text) is contextual for text in http.inputs)
+
+
 def test_interrupted_worker_persists_nothing_and_restart_regenerates(
     synthetic_pdf, tmp_path, monkeypatch
 ):
