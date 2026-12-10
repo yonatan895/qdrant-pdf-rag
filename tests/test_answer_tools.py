@@ -699,6 +699,28 @@ def test_no_source_text_opens_or_closes_any_frame_of_a_planning_prompt_without_t
         assert _frames(build(_forged(kind))) == _frames(ordinary), kind
 
 
+@pytest.mark.parametrize(("field", "kind"), [
+    ("text", "excerpts"), ("cite", "zos"), ("heading", "splunk"), ("query", "excerpt"),
+    ("followup", "excerpts"),
+])
+def test_no_excerpt_text_opens_or_closes_any_frame_of_the_research_planning_prompt(field: str, kind: str):
+    """Research mode's planning prompt (ADR-0013) holds its excerpt heads in the same frame."""
+    settings = Settings(_env_file=None)
+    text = _forged(kind)
+
+    def build(text: str) -> list[ChatMessage]:
+        hit = _hit("h1", f"LFAREA sets it. {text if field == 'text' else ''}").model_copy(update={
+            "cite": f"SA23-1380-00 p. 1 {text if field == 'cite' else ''}",
+            "heading": f"LFAREA {text if field == 'heading' else ''}"})
+        return answer_research.build_plan_messages(
+            query=f"What is LFAREA? {text if field == 'query' else ''}", anchor=None,
+            prior_followups=[f"IEA400I {text}"] if field == "followup" else [], hits=[hit],
+            settings=settings)
+
+    assert _frames(build("")) == ["excerpts"]
+    assert _frames(build(text)) == ["excerpts"]
+
+
 # --- the ledger and the answer prompt -------------------------------------------------------
 
 
