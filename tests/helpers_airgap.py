@@ -851,3 +851,98 @@ def record_gap_promotion(tree: Path, identity: str, namespace: str, registry: st
         probe.unlink()
     assert r.returncode == 0, r.stdout + r.stderr
     assert (tree / "dist" / "gap-promotion.txt").is_file()
+
+
+# A stop that reaches a just-started child before it has run any of its own code:
+# the child still has its parent's caught TERM handler then, and dash drops a
+# signal taken there when it resets that handler. This preload holds one shell
+# child inside fork() until a signal has arrived (at most 5 s) and half a second
+# more, so the stop lands in that window. Which child: with HOLD_AFTER_TRAP set,
+# each shell's first child after each TERM trap; with HOLD_ARM naming a file, the
+# next child of the shell that finds the file (and removes it). HOLD_STARTED is
+# touched when a hold begins, HOLD_PROOF when a signal ended one.
+HOLD_NEW_CHILD_C = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char *program_invocation_short_name;
+static int armed;
+
+static int is_shell(void) {
+    const char *name = program_invocation_short_name;
+    return !strcmp(name, "sh") || !strcmp(name, "dash") || !strcmp(name, "bash");
+}
+
+static void touch(const char *variable) {
+    const char *path = getenv(variable);
+    if (path)
+        close(open(path, O_WRONLY | O_CREAT | O_APPEND, 0600));
+}
+
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
+    int (*real)(int, const struct sigaction *, struct sigaction *) =
+        (int (*)(int, const struct sigaction *, struct sigaction *))dlsym(RTLD_NEXT, "sigaction");
+    if (sig == SIGTERM && act && act->sa_handler != SIG_DFL && act->sa_handler != SIG_IGN
+            && is_shell() && getenv("HOLD_AFTER_TRAP"))
+        armed = 1;
+    return real(sig, act, old);
+}
+
+pid_t fork(void) {
+    pid_t (*real)(void) = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
+    const char *arm = getenv("HOLD_ARM");
+    int hold = armed;
+    armed = 0;
+    if (arm && is_shell() && unlink(arm) == 0)
+        hold = 1;
+    pid_t pid = real();
+    if (pid == 0 && hold) {
+        struct timespec first = {5, 0}, more = {0, 500000000};
+        touch("HOLD_STARTED");
+        if (nanosleep(&first, NULL) == -1 && errno == EINTR) {
+            touch("HOLD_PROOF");
+            while (nanosleep(&more, &more) == -1 && errno == EINTR)
+                ;
+        }
+    }
+    return pid;
+}
+"""
+
+
+def hold_preload(directory: Path) -> Path | None:
+    """Builds HOLD_NEW_CHILD_C into `directory`; None when there is no C compiler or
+    `sh` is not dash (the only shell the hold places the window for)."""
+    cc = shutil.which("cc")
+    sh = shutil.which("sh", path=system_path())
+    if cc is None or sh is None or not os.path.realpath(sh).endswith("/dash"):
+        return None
+    source = directory / "hold-new-child.c"
+    source.write_text(HOLD_NEW_CHILD_C)
+    library = directory / "hold-new-child.so"
+    subprocess.run([cc, "-shared", "-fPIC", "-o", str(library), str(source), "-ldl"],
+                   check=True, capture_output=True)
+    return library
+
+
+def session_processes(sid: int) -> list[int]:
+    """Pids still in session `sid` (not zombies), from /proc."""
+    alive = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat") as stat:
+                fields = stat.read().rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        if int(fields[3]) == sid and fields[0] != "Z":
+            alive.append(int(entry))
+    return alive

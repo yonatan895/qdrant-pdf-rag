@@ -8,6 +8,12 @@
 #   created (from its create call); without it the uid is read by name. Returns 0 on
 #   completion, exits non-zero otherwise. Cleanup never touches the cluster Job, except a
 #   refused one, and that only by a delete conditional on its uid.
+#
+# Stops are recorded before they are signalled (one_shot_stop_requested below). Known
+# limit: a TERM sent to the whole process group reaches an observer's own just-started
+# client at the same moment as the observer; that client can drop it before any record
+# exists, and the observer's stop of it can be dropped too, so the launcher then waits
+# for that client to end by itself.
 
 # The API path of job/$1 in NAMESPACE, for a delete with DeleteOptions.
 job_api_path() {
@@ -103,6 +109,14 @@ one_shot_stop_requested() {
     [ -e "$STOP_MARKER" ]
 }
 
+# one_shot_stop_init JOB: names this launcher's stop record for job/JOB and clears it.
+# A launcher that runs the watch in a child calls it before the fork, so a stop it
+# records while the child starts is never cleared by the child.
+one_shot_stop_init() {
+    STOP_MARKER=dist/$1-stopping.$$
+    rm -f "$STOP_MARKER"
+}
+
 watch_one_shot_job() {
     _osj_job=$1
     _osj_timeout=$2
@@ -119,8 +133,8 @@ watch_one_shot_job() {
     # their Job); off when the UID or events cannot be read (the wait alone decides).
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
-    STOP_MARKER=dist/$_osj_job-stopping.$$
-    rm -f "$QUOTA_MARKER" "$FAILED_MARKER" "$STOP_MARKER"
+    rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
+    [ -n "${STOP_MARKER:-}" ] || one_shot_stop_init "$_osj_job"
     OSJ_JOB_UID=${5:-}
     if [ -z "$OSJ_JOB_UID" ]; then
         OSJ_JOB_UID=$($KC -n "$NAMESPACE" get job "$_osj_job" -o jsonpath='{.metadata.uid}' 2>/dev/null) || OSJ_JOB_UID=""
@@ -145,6 +159,10 @@ watch_one_shot_job() {
         rm -f "$STOP_MARKER"
     }
     exit_if_cancelled() {
+        # A stop recorded by the launcher that runs this watch in a child is its TERM.
+        if [ "$cancelled" -eq 0 ] && one_shot_stop_requested; then
+            cancelled=143
+        fi
         [ "$cancelled" -ne 0 ] || return 0
         echo "::warning::observer cancelled; job/$_osj_job in namespace $NAMESPACE may still be running. Reconcile it explicitly before replacing the writer." >&2
         exit "$cancelled"
@@ -163,6 +181,7 @@ watch_one_shot_job() {
     trap 'cancelled=143; interrupt_job_observers' TERM
     trap 'cancelled=130; interrupt_job_observers' INT
     trap stop_job_observers 0
+    exit_if_cancelled
     # Follow each pod once, including a replacement after a Job retry. The
     # Job wait remains authoritative; this is only a log overlay. A short
     # Job (mode collect) is not followed: its log is printed once at the end.
@@ -352,6 +371,7 @@ watch_one_shot_job() {
         trap 'interrupt_refused_job_delete 130' INT
         delete_result=1
         if _osj_opts=$(job_delete_options "$_osj_job" "$OSJ_JOB_UID"); then
+            # A stop this client drops is harmless: --request-timeout bounds it.
             $KC delete --raw "$(job_api_path "$_osj_job")" -f "$_osj_opts" --request-timeout=30s >/dev/null 2>&1 &
             DELETE_PID=$!
             delete_result=0
@@ -359,6 +379,7 @@ watch_one_shot_job() {
             DELETE_PID=""
         fi
         if [ "$delete_result" -eq 0 ]; then
+            # A stop this client drops is harmless: --timeout and --request-timeout bound it.
             $KC -n "$NAMESPACE" wait --for=delete "job/$_osj_job" --timeout=300s --request-timeout=30s >/dev/null 2>&1 &
             DELETE_PID=$!
             wait "$DELETE_PID" || delete_result=$?

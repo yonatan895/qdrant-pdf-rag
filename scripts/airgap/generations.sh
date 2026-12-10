@@ -207,6 +207,8 @@ OWN_JOB_UID=""
 OWN_JOB_STARTED=false
 START_UNKNOWN=false
 WATCH_PID=""
+# The watcher's stop record (one_shot_job.sh), named and cleared before any watcher starts.
+one_shot_stop_init generations
 DISPOSE_FINISHED=false
 
 # One read of job/$1: JR_UID (empty when there is no Job of that name),
@@ -407,7 +409,10 @@ dispose_finish() {
     trap '' INT TERM HUP PIPE
     set +e
     if [ -n "$WATCH_PID" ]; then
+        # Recorded first: a watcher still taking over its handlers drops the TERM.
+        : > "$STOP_MARKER"
         reap_owned_child "$WATCH_PID"
+        rm -f "$STOP_MARKER"
         WATCH_PID=""
     fi
     if [ "$START_UNKNOWN" = true ]; then

@@ -22,10 +22,12 @@ import pytest
 from tests.helpers_airgap import (
     STUB_TOOL,
     connected_checkout,
+    hold_preload,
     install_rendering_helm,
     make_bin_tree,
     rendered_container,
     rendered_env,
+    session_processes,
     system_path,
     write_git_identity_stub,
     write_signed_manifest,
@@ -1091,6 +1093,54 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
             os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate(timeout=5)
 
+
+def test_a_stop_that_reaches_the_watcher_before_its_own_code_still_ends_the_launcher(site):
+    """The launcher is stopped while its Job watcher still has the launcher's handler (see
+    helpers_airgap.HOLD_NEW_CHILD_C): the watcher ends on the recorded stop, so the launcher
+    deletes its Job, restores the agent and exits 143 within seconds, leaving no process."""
+    tree, _, _ = site
+    preload = hold_preload(tree)
+    if preload is None:
+        pytest.skip("the fork-window preload needs a C compiler and sh being dash")
+    arm, held, proof = tree / "hold-arm", tree / "hold-started", tree / "hold-proof"
+    # The launcher's first fork after the start patch is the watcher: arm the hold there.
+    (tree / "bin" / "kubectl").rename(tree / "bin" / "kubectl-fake")
+    write_stub(tree / "bin" / "kubectl", f"""#!/bin/sh
+"{tree / 'bin' / 'kubectl-fake'}" "$@" || exit
+case "$*" in *"patch job generations"*) : > "{arm}" ;; esac
+""")
+
+    def start(script, env, cwd, args):
+        env = {**env, "LD_PRELOAD": str(preload), "HOLD_ARM": str(arm), "HOLD_STARTED": str(held),
+               "HOLD_PROOF": str(proof)}
+        return subprocess.Popen(["sh", str(script), *args], env=env, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    proc = _dispose(tree, runner=start, JOB_OUTCOME="hang")
+    try:
+        deadline = time.monotonic() + 30
+        while not held.exists():
+            if proc.poll() is not None:
+                pytest.fail(f"launcher exited before its watcher started: {proc.communicate()}")
+            assert time.monotonic() < deadline, "the watcher was not held"
+            time.sleep(.02)
+        time.sleep(.3)  # the launcher is in its wait for the watcher
+        proc.send_signal(signal.SIGTERM)
+        try:
+            stdout, stderr = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"launcher still running 15 s after its stop: {session_processes(proc.pid)}")
+        assert proc.returncode == 143, stdout + stderr
+        assert session_processes(proc.pid) == [], "a child outlived the launcher"
+        state = _state(tree)
+        assert "generations" not in state["jobs"]
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+        if not proof.exists():
+            pytest.skip("no stop reached the held watcher: the window was not placed")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
 
 def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     """SIGKILL runs no trap. A rerun refuses while the Job is unfinished, then restores the
