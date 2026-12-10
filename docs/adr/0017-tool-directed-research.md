@@ -584,6 +584,15 @@
      live observations, in every state. An answer that rests on observations
      with no eligible manual citation stays `unverified_draft` and shows a
      fixed part saying it uses live observations only (point 6, decided 2026-12-03).
+     *As built (2026-12-10):* the docs Pipe's final status counts every
+     entry of the response's `observations` whose outcome is `complete` or
+     `truncated`, per source label, and adds one part, for example
+     `Includes a z/OS observation and a Splunk observation — live text, not
+     manual citations`; a single `zos_observation` with such an outcome
+     counts as one z/OS read when the list holds none, and a source the Pipe
+     has no label for counts under `live`. One z/OS read keeps its earlier
+     text; the other strings are proposed text, pending the maintainer. The
+     fixed part for an answer that rests on observations only is not built.
    *Alternatives considered:* a fifth state for observation-grounded
    answers (the state is a wire, Pipe and metric contract owned by
    [agent.md](../agent.md#answer-contract), so a new value is its own

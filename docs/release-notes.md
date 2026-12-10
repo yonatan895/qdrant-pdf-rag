@@ -804,3 +804,33 @@ inline code span, before the citations ([deploy](deploy.md#currency-line)).
 Unset, nothing changes.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-10 Tables stored as tables; the Job watcher ends when stopped; the status names live sources
+
+Ingest types a run of table rows as `table` and splits it between rows. Each
+further chunk of a table opens with the table's first row; a table written one
+row per paragraph carries none. A blank line ends a table. A row of at most
+3,500 characters is never split, and a longer row is cut by size
+([ingest](ingest.md)). A document without table rows is stored as before.
+The extraction rules version changes. This rides the one re-embed the
+text-document change already needs
+([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+Known limit: bar-delimited text that is not a table (long ASCII boxes,
+in-stream records delimited by bars, shell pipelines with a bar at both line
+ends) is typed `table` too; no text is lost.
+
+The watcher of a one-shot Job (`airgap:ingest`, a generation build) no longer
+hangs when a stop, or the Job's end, arrives while one of its helper processes
+is starting. Exit codes and operator messages are unchanged. At a stop the
+launcher writes a small record, `dist/<job>-stopping.<launcher pid>`, and
+removes it when it ends; a launcher killed outright can leave one behind, and
+a record whose launcher is no longer running can be deleted.
+
+The Docs chat's final status states every live source whose text reached the
+prompt, per source, with a count from two: "Includes a Splunk observation —
+live text, not a manual citation", "Includes 2 z/OS observations — live text,
+not manual citations". A single z/OS read reads as before; two z/OS reads
+showed "a z/OS observation" and now show the count. A turn whose calls brought
+no text adds nothing ([agent](agent.md#openwebui-docs-pipe)).
+
+Nothing is removed from the extension surface.
