@@ -268,14 +268,14 @@ def test_oversize_atomic_regions_split_between_whole_units():
 
     # Overlap backoff, constructed arithmetic: 2000-char prose + six 300-char
     # units. The 400-char tail starts inside item 3, so the next block opens
-    # with all of item 3 — never a fragment.
+    # with all of item 3 — never a fragment — after the table's heading row.
     code_units = [f"//S{i:02d}  " + "X" * (300 - 7) for i in range(1, 7)]
     row_units = [(f"PARM{i:02d}      ") + "X" * 288 for i in range(1, 7)]
     assert all(len(unit) == 300 for unit in [*code_units, *row_units])
     for units, lead in [(code_units, ""), (row_units, "Parameter   Meaning\n")]:
         first, second = _chunked_pages("y" * 2000, lead + "\n".join(units))
         assert first.text.endswith(units[3])
-        assert second.text.startswith(units[3] + "\n" + units[4])
+        assert second.text.startswith(lead + units[3] + "\n" + units[4])
         for unit in units:
             assert unit in first.text or unit in second.text
 
@@ -773,10 +773,156 @@ def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
         assert name in text and meaning in text
     lines = text.splitlines()
     for name, default, meaning in _TABLE_ROWS:
-        assert f"{name} {default} {meaning}" in lines
-    assert "Parameter Default Meaning" in lines
-    order = [lines.index(f"{n} {d} {m}") for n, d, m in _TABLE_ROWS]
+        assert f"{name}  {default}  {meaning}" in lines
+    assert "Parameter  Default  Meaning" in lines
+    order = [lines.index(f"{n}  {d}  {m}") for n, d, m in _TABLE_ROWS]
     assert order == sorted(order)
+
+
+def _split_table_pdf(path, rows):
+    """One column-major table, drawn column by column on a tall page, long enough to split."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(height=60 + 14 * (len(rows) + 6))
+    page.insert_text((72, 60), "Chapter 1 Limits", fontsize=12)
+    for c in range(len(rows[0])):
+        for r, row in enumerate(rows):
+            page.insert_text((72 + 140 * c, 100 + 14 * r), row[c], fontsize=10)
+    doc.set_toc([[1, "Chapter 1 Limits", 1]])
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_rebuilt_table_rows_are_typed_table_stored_whole_and_carry_their_header(tmp_path):
+    rows = [("Parameter", "Default", "Meaning")]
+    rows += [(f"PARM{i:03d}", str(10 * i), f"Meaning of value {i}") for i in range(160)]
+    chunks = _pipeline_chunks(_split_table_pdf(tmp_path / "WX10-0020-00_split.pdf", rows))
+    want = {" ".join(row) for row in rows}
+    holding = [c for c in chunks if any(ln.startswith("PARM") for ln in c.text.splitlines())]
+    assert len(holding) > 1, "the table must need several chunks or the test is vacuous"
+    assert {c.chunk_type for c in holding} == {"table"}
+    stored = {" ".join(ln.split()) for c in holding for ln in c.text.splitlines() if ln.startswith("PARM")}
+    assert stored == want - {" ".join(rows[0])}, "a row was cut or changed"
+    assert {" ".join(c.text.splitlines()[0].split()) for c in holding[1:]} == {" ".join(rows[0])}
+
+
+def test_a_split_column_table_opens_each_continuation_chunk_with_its_heading_row():
+    table = _table_para(200)
+    chunks = _chunked_pages(table)
+    assert len(chunks) > 2
+    assert all(c.text.startswith(table.splitlines()[0] + "\n") for c in chunks)
+    # A first row that names no table heading is a data row: nothing is carried.
+    first, *rest = table.splitlines()[1:]
+    later = _chunked_pages("\n".join([first, *rest]))[1:]
+    assert later and not any(c.text.startswith(first + "\n") for c in later)
+
+
+def test_a_bar_row_holding_a_code_mark_stays_a_row_of_its_table():
+    """A cell may hold a JCL comment card or a semicolon: no code rule cuts a row, in either of
+    the Word tool's forms (one paragraph of rows, with its header carried; one row per paragraph,
+    each row standing alone, where only the prose overlap opening a chunk is a part of a row)."""
+    header = "| Card | Meaning |"
+    rows = [f"| //S{i:03d} EXEC | step {i}; data follows and /* ends it |" for i in range(90)]
+    for page, carried in (("\n".join([header, *rows]), True), ("\n\n".join([header, *rows]), False)):
+        chunks = _chunked_pages(page)
+        assert len(chunks) > 1
+        if carried:
+            assert all(c.text.startswith(header + "\n") for c in chunks)
+        else:
+            assert not any(c.text.startswith(header + "\n") for c in chunks[1:])
+        lines = [line for n, c in enumerate(chunks) for line in c.text.splitlines()[1 if n and not carried else 0 :] if line]
+        assert set(lines) == {header, *rows}
+
+
+def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_answer():
+    """No table rule makes a chunk too big to pack: a row within the limit is whole; a longer row
+    is cut into SECTION_MAX_CHARS pieces in order, each piece opening a chunk that carries its
+    table's header. Rows of 3,000, 3,600, 4,100 and 9,000 characters in a headed bar table, a
+    step table (one row per paragraph, a code mark in a cell) and a headed column table (the form
+    the PDF extractor rebuilds). Every piece must be inside what answer packing takes."""
+    from mainframe_rag.agent.answer import _select_range
+    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, units_for_text
+
+    def filler(n: int, key: str) -> str:
+        words = (f"{key} keeps the archive pool count and the restart window. " * (n // 40 + 2))
+        return words[:n]
+
+    sizes = (3000, 3600, 4100, 9000)
+    bar_head = "| Name | Purpose |"
+    bar = [f"| B{n} | {filler(n - 8 - len(str(n)), f'b{n}')} |" for n in sizes]
+    step = [f"| S{n} | {filler(n - 22 - len(str(n)), f's{n}')}; then /* ends |" for n in sizes]
+    col_head = "Parameter  Default  Meaning"
+    col = [f"C{n}  {n}  {filler(n - 5 - 2 * len(str(n)), f'c{n}')}" for n in sizes]
+    assert [len(r) for r in (*bar, *step, *col)] == [*sizes] * 3
+    page = "\n\n".join(["\n".join([bar_head, *bar]), bar_head, *step, "\n".join([col_head, *col])])
+    chunks = _chunked_pages(page)
+    bound = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+    assert max(len(c.text) for c in chunks) <= bound
+    taken = []
+    for c in chunks:
+        text = c.text.strip()
+        spans = tuple(c.units) if c.units is not None else units_for_text(text)
+        selected = _select_range(text, spans, 4000, None)
+        assert selected is not None, f"chunk {c.ordinal} cannot be packed"
+        taken.append(text[selected[0] : selected[1]])
+    for head, rows in ((bar_head, bar), (None, step), (col_head, col)):
+        for row in rows:
+            pieces = [row] if len(row) <= SECTION_MAX_CHARS else [
+                row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)
+            ]
+            for piece in pieces:
+                holder = [t for t in taken if piece.strip() in t]  # packing reads stripped text
+                assert holder, f"a piece of {row[:8]!r} is not packable"
+                if head is not None and len(row) > SECTION_MAX_CHARS:
+                    assert any(t.startswith(head + "\n") for t in holder), f"{row[:8]!r} piece lacks its header"
+
+
+def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
+    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS
+
+    head = "| Name | " + "the purpose of this column, written out at length " * 10 + "|"
+    row = "| R1 | " + "keeps the archive pool count and the restart window " * 170 + "|"
+    assert len(head) > SPLIT_OVERLAP_CHARS and len(row) > 2 * SECTION_MAX_CHARS
+    chunks = _chunked_pages(f"{head}\n| R0 | short |\n{row}")
+    pieces = [row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)]
+    for piece in pieces:
+        holder = next(c for c in chunks if piece.strip() in c.text)
+        carried = holder.text.startswith(head + "\n")
+        assert carried is (len(head) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS)
+        assert len(holder.text) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+
+
+def test_an_overlap_never_opens_a_chunk_with_rows_of_a_table_that_has_ended():
+    """A table, a short note, then a long paragraph: the chunk the paragraph opens does not
+    begin with the table's last rows standing without their header."""
+    header = "| Volume | Pool |"
+    rows = [f"| VOL{i:03d} | pool {i} holds the nightly archive copies of the batch window jobs |" for i in range(38)]
+    note = "Short note."
+    prose = "The archive pools rotate weekly. " * 40
+    chunks = _chunked_pages("\n".join([header, *rows]) + "\n\n" + note + "\n\n" + prose)
+    assert len(chunks) == 2 and prose.strip() in chunks[1].text
+    assert [line for line in chunks[1].text.splitlines() if line in rows] == []
+
+
+def test_an_overlap_starting_on_a_row_boundary_never_opens_a_chunk_without_its_heading_row():
+    """Two pieces of a column table, each under its heading row; the sizes put the start of the
+    400-character overlap exactly on a row of the first piece. Every row a chunk holds stands
+    under a heading row in that chunk."""
+    head = "Parameter  Default  Meaning"
+    first = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" + "x" * (i * 2 % 5) for i in range(85)]
+    second = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" for i in range(85, 145)]
+    from mainframe_rag.ingest.chunk import SPLIT_OVERLAP_CHARS
+
+    chunks = _chunked_pages("\n".join([head, *first]) + "\n\n" + "\n".join([head, *second]))
+    assert len(chunks) > 1
+    tail = chunks[0].text[-SPLIT_OVERLAP_CHARS:]
+    assert tail.startswith(("PRM", "\n")), "the sizes no longer put the overlap's start on a row boundary"
+    for chunk in chunks:
+        lines = chunk.text.split("\n")
+        rows = [n for n, line in enumerate(lines) if line.startswith("PRM")]
+        assert rows and head in lines[: rows[0]], f"chunk {chunk.ordinal} opens on rows without the heading row"
 
 
 def _change_bar_pdf(path):
@@ -904,12 +1050,12 @@ def test_column_major_wrapped_rows_and_repeated_headers(tmp_path):
     )
     (chunk,) = _pipeline_chunks(path)
     lines = chunk.text.splitlines()
-    for row in ("ALPHA 11 first note", "BETA 22 second note", "GAMMA 33 third note",
-                "DELTA 44 fourth note"):
+    for row in ("ALPHA  11  first note", "BETA  22  second note", "GAMMA  33  third note",
+                "DELTA  44  fourth note"):
         assert row in lines, row
-    assert lines.count("Name Value Note") == 2  # header + repeat, both whole rows
+    assert lines.count("Name  Value  Note") == 2  # header + repeat, both whole rows
     assert "continues here" in lines  # wrapped tail kept, directly after its row
-    assert lines.index("continues here") == lines.index("BETA 22 second note") + 1
+    assert lines.index("continues here") == lines.index("BETA  22  second note") + 1
     # The row rebuild only reorders words: none added or lost.
     import collections
 
@@ -937,9 +1083,9 @@ def test_prose_beside_table_is_not_merged_into_rows(tmp_path):
 
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0014-00_side.pdf", draw))
     lines = chunk.text.splitlines()
-    for row in ("K1 7", "K2 8", "K3 9"):
+    for row in ("K1  7", "K2  8", "K3  9"):
         assert row in lines
-    prose = " ".join(ln for ln in lines if ln not in {"Key Val", "K1 7", "K2 8", "K3 9"})
+    prose = " ".join(ln for ln in lines if ln not in {"Key  Val", "K1  7", "K2  8", "K3  9"})
     assert "This sidebar paragraph explains in ordinary running prose how the" in prose
 
 
@@ -991,7 +1137,7 @@ def test_row_major_drawn_table_cells_share_a_line(tmp_path):
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0016-00_rowmajor.pdf", draw))
     lines = chunk.text.splitlines()
     for r in rows:
-        assert " ".join(r) in lines
+        assert "  ".join(r) in lines
 
 
 def test_lone_header_pair_on_one_baseline_is_not_merged(tmp_path):
@@ -1038,9 +1184,9 @@ def test_short_prose_beside_captioned_table_keeps_associations(tmp_path):
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "caption-sidebar.pdf", draw))
     lines = chunk.text.splitlines()
     assert "Table 1. Approved limits" in lines
-    assert all(row in lines for row in ("Key Value", "K1 7", "K2 8", "K3 9"))
+    assert all(row in lines for row in ("Key  Value", "K1  7", "K2  8", "K3  9"))
     assert "\n".join(sidebar) in chunk.text
-    assert lines.index("Table 1. Approved limits") < lines.index("Key Value")
+    assert lines.index("Table 1. Approved limits") < lines.index("Key  Value")
 
 
 def test_centered_multiword_headings_keep_wrapped_row_associations(tmp_path):
@@ -1063,10 +1209,10 @@ def test_centered_multiword_headings_keep_wrapped_row_associations(tmp_path):
 
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "centered-heading-table.pdf", draw))
     lines = chunk.text.splitlines()
-    for expected in ["MAXJOBS 200 Maximum queued jobs.", "RESVBUF 64 Reserved buffers", "DYNALLOC 32 Allocation slots."]:
+    for expected in ["MAXJOBS  200  Maximum queued jobs.", "RESVBUF  64  Reserved buffers", "DYNALLOC  32  Allocation slots."]:
         assert expected in lines
-    assert lines.index("continues here.") == lines.index("RESVBUF 64 Reserved buffers") + 1
-    assert chunk.text.index("Table 1. Original example") < chunk.text.index("MAXJOBS 200")
+    assert lines.index("continues here.") == lines.index("RESVBUF  64  Reserved buffers") + 1
+    assert chunk.text.index("Table 1. Original example") < chunk.text.index("MAXJOBS  200")
     assert "Keep this note.\nRead before use.\nThen proceed." in chunk.text
 
 
@@ -1129,9 +1275,9 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
         assert stored.id == hit.id == chunks[0].chunk_id
         assert stored.payload == hit.payload
         lines = hit.payload["text"].splitlines()
-        assert "Parameter Default Meaning" in lines
+        assert "Parameter  Default  Meaning" in lines
         for name, default, meaning in _TABLE_ROWS:
-            assert f"{name} {default} {meaning}" in lines
+            assert f"{name}  {default}  {meaning}" in lines
         assert hit.payload["page_start"] == hit.payload["page_end"] == 0
 
 
