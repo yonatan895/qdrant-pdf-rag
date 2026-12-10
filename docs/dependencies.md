@@ -133,7 +133,7 @@ not installed in runtime images. The final process still runs unprivileged.
 running either: names, types, modes, owners, link targets, extended attributes
 and bytes, whatever the layer count. It exits 1 on any difference other than a
 bytecode file's recorded source time, which differs between any two builds, and
-the day field of `/etc/shadow`, which differs when either image was built before
+the day field of `/etc/shadow`, which can differ when either image was built before
 the user step wrote a fixed day there.
 
 `pack.sh` reads each actual shipped OCI archive through
