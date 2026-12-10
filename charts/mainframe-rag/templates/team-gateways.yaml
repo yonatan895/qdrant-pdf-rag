@@ -6,10 +6,20 @@ The backend check precedes the listener, so a refused check (exit 2
 configuration, 3 backend) restarts the pod and it never becomes Ready. The
 NetworkPolicy renders regardless of networkPolicy.enabled and admits ingress
 only from Open WebUI pods (ADR-0014 D4 guard (a)); needs an enforcing CNI.
+While tool research lists splunk_search, the Splunk gateway also takes the agent
+as its second caller (ADR-0017 D4): the agent's own bearer Secret, the SMF site
+names file, and agent pods in its ingress. Otherwise nothing here changes.
 */ -}}
 {{- range $g := (include "mainframe-rag.teamGateways" $ | fromJsonArray) }}
 {{- $name := printf "rag-%s-gateway" $g.name }}
 {{- $oidc := eq $g.authMode "oidc" }}
+{{- $agent := and (eq $g.name "splunk") (include "mainframe-rag.toolResearchSplunk" $) }}
+{{- $smf := "" }}
+{{- $checksum := printf "%s%s" $g.config $g.caBundle }}
+{{- if $agent }}
+{{- $smf = toJson $.Values.toolResearch.splunk.smf }}
+{{- $checksum = printf "%s%s" $checksum $smf }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -21,6 +31,9 @@ metadata:
 data:
   config.json: {{ $g.config | quote }}
   ca-bundle.crt: {{ $g.caBundle | quote }}
+  {{- if $agent }}
+  smf.json: {{ $smf | quote }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -42,7 +55,7 @@ spec:
         app: {{ $name }}
       annotations:
         # The gateway reads its configuration and CA only at start: a change rolls the pod.
-        checksum/config: {{ printf "%s%s" $g.config $g.caBundle | sha256sum | quote }}
+        checksum/config: {{ $checksum | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -94,6 +107,16 @@ spec:
                 secretKeyRef:
                   name: {{ $g.secretName }}
                   key: bearer-secret
+            {{- end }}
+            {{- if $agent }}
+            # The agent's own bearer (ADR-0017 D4), checked beside the caller mode.
+            - name: SPLUNK_GATEWAY_AGENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.toolResearch.splunk.secretName }}
+                  key: agent-secret
+            - name: SPLUNK_SMF_NAMES_FILE
+              value: {{ printf "%s/smf.json" $g.configPath | quote }}
             {{- end }}
           readinessProbe:
             httpGet:
@@ -169,6 +192,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- if $agent }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: rag-agent
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
   egress:
     - to:
         - namespaceSelector:

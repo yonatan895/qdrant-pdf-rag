@@ -181,6 +181,10 @@ siteEval:
   # Failed calls in a row (a generator call or an answer, each one) that end the
   # night (1..10); no more are started.
   stopAfterFailures: 3
+  # Arms compared with the serving configuration, one per comparison ("KEY:value+KEY:value"
+  # per arm, "," between arms; "default" for the release list; "none" for no arm). Empty
+  # renders no variable: the night runs no arm.
+  arms: ""
 
 # Open WebUI docs front end (ADR-0007), on by default (ADR-0008). Missing site
 # inputs fail the render closed; --set openwebui.enabled=false renders nothing
@@ -386,10 +390,15 @@ zosRead:
 # pipeSecret, dataset_read without zosRead.enabled (its approved-roles and
 # caller-path guards are the z/OS read's, and they and this list are all a read
 # in the mode needs: the mode's secret admits the request), and a tool with
-# Open WebUI on, zosRead off and no auditKey.
+# Open WebUI on, zosRead off and no auditKey. splunk_search is refused without
+# teamTools.splunk.enabled, without splunk.secretName (or naming another
+# Secret of the gateway, the mode or zosRead), without an smf block, and unless
+# every Open WebUI sign-in and admin role is in teamTools.splunk.approvedRoles
+# (either auth mode).
 toolResearch:
   enabled: false
-  # One name per tool switched on. Catalogue: dataset_read, manuals_search.
+  # One name per tool switched on. Catalogue: dataset_read, manuals_search,
+  # splunk_search.
   tools: []
   pipeSecret:
     # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
@@ -403,6 +412,25 @@ toolResearch:
   auditKey:
     secretName: ""
     key: audit-key
+  # splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D4).
+  # Rendered only while splunk_search is listed.
+  splunk:
+    # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
+    # A-Za-z0-9_-); both rag-agent and rag-splunk-gateway reference it. Never
+    # teamTools.splunk.secretName (Open WebUI's), pipeSecret, auditKey or a
+    # zosRead Secret. Rotation: change it, then restart both pods.
+    secretName: ""
+    # Site names of the gateway's fixed SMF templates, no default: smf30,
+    # smf14_15 and smf62_64, each with exactly its names (index, sourcetype,
+    # retention_days, job, and for smf30 step, procstep, program, completion,
+    # abend, subtype; else dataset, record_type). A source left out offers none
+    # of its templates; at least one is required.
+    smf: {}
+    # ADR-0017 D6: the operator's record that the paced check passed at this site.
+    # splunk_search is refused unless it is true and the operation deadline
+    # exceeds the 300 s route timeout, which no operator key can set yet; here only
+    # requestDeadlineSeconds (301 to 3600) can, and it raises the deadline of every request.
+    pacedCheck: false
 
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.

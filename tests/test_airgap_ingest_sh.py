@@ -1280,3 +1280,13 @@ def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
     assert "zosRead" not in (dist / "mainframe-rag-ingest-values.yaml").read_text()
     assert "rag-mcp-ftp" not in (dist / "ingest-rendered.yaml").read_text()
 
+def test_ingest_render_opts_out_of_tool_research(ingest_tree):
+    """Tool research is an answer-path mode: with dataset_read listed, the Job render that
+    switches z/OS reads off must switch the mode off too, not refuse."""
+    env_file = ingest_tree[0] / "site.env"
+    env_file.write_text("ZOS_READ_ENABLED=true\nTOOL_RESEARCH_ENABLED=true\n"
+                        "TOOL_RESEARCH_TOOLS=dataset_read,manuals_search\n"
+                        "TOOL_RESEARCH_PIPE_SECRET=tool-research-pipe\n", encoding="utf-8")
+    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))
+    assert r.returncode == 0, r.stderr
+    assert "toolResearch" not in (ingest_tree[0] / "dist" / "mainframe-rag-ingest-values.yaml").read_text()

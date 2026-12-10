@@ -48,8 +48,17 @@ CHOICE = tunables.Tunable("SAMPLE_CHOICE", "enum", "first", ("agent",), "operati
                           choices=("first", "second"))
 
 
+# Texts one list of names refuses beyond what every list refuses, written out per entry.
+MORE_REFUSED = {"QUERY_HEBREW_PREFIXES": ["true", "1", "\u05d4\u05d4\u05d4", "\u05d4a"]}
+
+
 def is_number(entry: tunables.Tunable) -> bool:
     return entry.kind in ("int", "float")
+
+
+def supplied(entry: tunables.Tunable) -> str:
+    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it."""
+    return SUPPLIED.replace("-", " ") if entry.kind == "str" else SUPPLIED
 
 
 def ends(entry: tunables.Tunable) -> tuple[tunables.Value, tunables.Value]:
@@ -59,7 +68,7 @@ def ends(entry: tunables.Tunable) -> tuple[tunables.Value, tunables.Value]:
     if entry.kind == "enum":
         return entry.choices[0], entry.choices[-1]
     if entry.kind == "str":
-        return entry.default.split(",")[0], entry.default  # type: ignore[union-attr]
+        return entry.example, ",".join([entry.example] * entry.most)
     return entry.minimum, entry.maximum  # type: ignore[return-value]
 
 
@@ -82,8 +91,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
     if entry.kind == "enum":
         return {choice: choice for choice in entry.choices}, [*words, "true", "1"]
     if entry.kind == "str":
-        return {low: low, high: high}, [*words, "true", "1", f"{high},", f",{low}", f"{low} ", f" {low}",
-                                        f"{low}\n", low * 3, ",".join([low] * 41)]  # type: ignore[operator]
+        longest = ["A" * entry.id_chars] if entry.id_chars else []
+        return {low: low, high: high, **{text: text for text in longest}}, [  # type: ignore[dict-item]
+            supplied(entry), " ", f"{low},", f",{low}", f"{low},,{low}", f"{low}, {low}", f"{low};{low}",
+            f" {low}", f"{low} ", f"{low}\n", ",".join([str(low)] * (entry.most + 1)),
+            *[f"{text}A" for text in longest], *MORE_REFUSED.get(entry.name, [])]
     accepted: dict[str, tunables.Value] = {}
     refused = [*words, "true", "first", "1_0", "1e1", "0x10", ".5", "٣", "NaN", "inf", "--1", "9" * 19,
                tunables.shown(low - 1), tunables.shown(high + 1)]  # type: ignore[operator]
@@ -339,7 +351,9 @@ def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(
 def test_a_refused_value_stops_validate_and_the_mapper_before_any_values_file(entry, tmp_path):
     low, high = ends(entry)
     out = tmp_path / "values.yaml"
-    for text in [SUPPLIED, *([tunables.shown(high + 1), tunables.shown(low - 1)] if is_number(entry) else ["1"])]:
+    others = [tunables.shown(high + 1), tunables.shown(low - 1)] if is_number(entry) else [
+        "," if entry.kind == "str" else "1"]
+    for text in [supplied(entry), *others]:
         for done in (run_tool("model_config.py", env={entry.name: text}),
                      run_tool("map_values.py", "--out", str(out), env={entry.name: text})):
             assert done.returncode == 1 and done.stderr == f"FAIL: {entry.message()}\n", (text, done.stderr)
@@ -357,7 +371,7 @@ def test_the_chart_refuses_what_the_mapper_would_never_write(entry, tmp_path):
     pod = entry.pods[0]
     # --set-json takes JSON: a choice is a quoted string.
     good = json.dumps(sample(entry)) if entry.kind in ("enum", "str") else tunables.shown(sample(entry))
-    wrong = [f'tunables.{pod}.{entry.name}="{SUPPLIED}"', f"tunables.{pod}.NOT_A_TUNABLE=1",
+    wrong = [f'tunables.{pod}.{entry.name}="{supplied(entry)}"', f"tunables.{pod}.NOT_A_TUNABLE=1",
              f"tunables.not-a-pod.{entry.name}={good}"]
     if is_number(entry):
         wrong += [f"tunables.{pod}.{entry.name}={tunables.shown(entry.maximum + 1)}",
@@ -383,7 +397,7 @@ def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path
     assert not [error for error in errors if any(name in error for name in NAMES)]
     # One message per refused key, the registry's own, with the looser spellings of the
     # older keys ("1" for a boolean) refused too.
-    refused = {entry.name: "1" if entry.kind == "bool" else SUPPLIED for entry in tunables.TUNABLES}
+    refused = {entry.name: "1" if entry.kind == "bool" else supplied(entry) for entry in tunables.TUNABLES}
     errors, _ = config_tool.check_config({**BASE, **refused})
     assert [error for error in errors if any(name in error for name in NAMES)] == [
 entry.message() for entry in tunables.TUNABLES]
@@ -573,7 +587,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
         "qdrant_url", "qdrant_snapshots_dir", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
-        "zowe_mcp_dry_run", "context_cache_path",
+        "zowe_mcp_dry_run", "context_cache_path", "tool_research_splunk_url",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",

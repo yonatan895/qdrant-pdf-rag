@@ -36,6 +36,14 @@ from mainframe_rag.agent.live_state import (
     exact_dataset_name,
     neutralize_observation_markers,
 )
+from mainframe_rag.agent.splunk_tool import (
+    SmfOffer,
+    SplunkObservation,
+    neutralize_markers,
+    tool_line,
+)
+from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
+from mainframe_rag.agent.splunk_tool import validated_target as splunk_target
 from mainframe_rag.config import Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage
@@ -53,18 +61,20 @@ log = logging.getLogger(__name__)
 
 # Ceilings (ADR-0017 D2 as amended 2026-12-09); the Settings default below each. A refused or
 # failed call counts; step 0 is a z/OS call and not a planning call. The ordinary read path
-# keeps its own 2 (live_state.MAX_TOOL_CALLS).
+# keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6 and Splunk searches at most 2, together at most 6 source calls per request, step 0 included, so the Splunk tool widens no approved total.
 MAX_PLANNING_CALLS: Final = 12
 MAX_SOURCE_CALLS: Final = 6
-SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6})
+SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 2})
 # Model-written manuals searches, counted apart from source calls. The hits they add are
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 4
 # The closed table of tools and the source each belongs to (ADR-0017 D3).
 SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals"}
+    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk"}
 )
+# A site-source read of one request: a z/OS read or a Splunk search.
+type Observation = ZosObservation | SplunkObservation
 
 # Fixed lengths of what a planning prompt shows (ADR-0017 D2).
 PLAN_MAX_EXCERPTS: Final = 8
@@ -199,10 +209,10 @@ class ManualsSearch:
 
 
 def _in_call_order(
-    observations: Sequence[ZosObservation], searches: Sequence[ManualsSearch]
-) -> list[ZosObservation | ManualsSearch]:
+    observations: Sequence[Observation], searches: Sequence[ManualsSearch]
+) -> list[Observation | ManualsSearch]:
     """The calls of one request in the order they were made."""
-    ordered: list[ZosObservation | ManualsSearch] = []
+    ordered: list[Observation | ManualsSearch] = []
     for index in range(len(observations) + 1):
         ordered.extend(made for made in searches if min(made.after, len(observations)) == index)
         ordered.extend(observations[index : index + 1])
@@ -215,7 +225,7 @@ class ToolLedger:
     the ordinary retrieval hits the searches brought, which join the turn's evidence, each
     search's new hits in the order the searches were made."""
 
-    observations: tuple[ZosObservation, ...]
+    observations: tuple[Observation, ...]
     stop_reason: ToolStopReason
     steps: int
     searches: tuple[ManualsSearch, ...] = ()
@@ -262,7 +272,7 @@ class ToolLedger:
         """The response's `observations`: ids, times and counts only."""
         cuts = iter(omitted)
         return [
-            {"source": "zos", "tool": "dataset_read",
+            {"source": obs.source, "tool": obs.tool,
              **obs.fields(next(cuts, 0) if obs.has_content else 0)}
             for obs in self.observations
         ]
@@ -295,10 +305,14 @@ def time_before_reserve(
     return left - settings.tool_research_answer_reserve_s - RESERVE_GUARD_S
 
 
-def read_bound(settings: Settings, deadline_left: Callable[[], float | None]) -> float:
-    """How long one source read may be awaited: its own timeout, or less when the answer
-    reserve comes first (never negative)."""
-    own = float(settings.zowe_mcp_timeout_s)
+def read_bound(
+    settings: Settings, deadline_left: Callable[[], float | None], source: str = "zos"
+) -> float:
+    """How long one source read may be awaited: its source's own timeout, or less when the
+    answer reserve comes first (never negative)."""
+    own = float(
+        settings.tool_research_splunk_timeout_s if source == "splunk" else settings.zowe_mcp_timeout_s
+    )
     before_reserve = time_before_reserve(settings, deadline_left)
     return own if before_reserve is None else max(0.0, min(own, before_reserve))
 
@@ -333,7 +347,7 @@ def parse_action(content: str) -> Action:
 
 
 def validated_target(
-    action: Action, catalogue: Sequence[str]
+    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SmfOffer] = ()
 ) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments"]:
     """(tool, its one argument) of a tool action that may be called, else the fixed refusal.
     The tool must be in this request's catalogue and in the source table; the arguments must
@@ -343,6 +357,11 @@ def validated_target(
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
+    if SOURCE_TOOLS[tool] == "splunk":
+        # A template the deployment offers and its parameters by closed grammars, in the
+        # canonical form the reader and the repeated-action check use (splunk_tool).
+        canonical = splunk_target(args, splunk_offers)
+        return "invalid_arguments" if canonical is None else (tool, canonical)
     search = SOURCE_TOOLS[tool] == "manuals"
     if set(args.keys()) != {"query" if search else "dataset"}:
         return "invalid_arguments"
@@ -352,19 +371,27 @@ def validated_target(
     return tool, target
 
 
-def start_catalogue(settings: Settings, registered: Sequence[str] | None) -> tuple[str, ...]:
+def start_catalogue(
+    settings: Settings,
+    registered: Sequence[str] | None,
+    splunk_offers: Sequence[SmfOffer] | None = None,
+) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
-    name on it is in the source table and every z/OS tool on it is registered by the bridge,
-    else empty (fail closed). `registered` is the bridge's own tools/list, None when it could
-    not be read. The manuals search is the agent's own retrieval: it needs the operator's
-    listing and no registration, and a server that registers its name does not offer it."""
+    name on it is in the source table, every z/OS tool on it is registered by the bridge and,
+    for the Splunk tool, the gateway lists at least one template for the agent; else empty
+    (fail closed). `registered` is the bridge's own tools/list and `splunk_offers` the templates
+    the gateway lists, each None when it could not be read. The manuals search is the agent's
+    own retrieval: it needs the operator's listing and no registration, and a server that
+    registers its name does not offer it."""
     if not settings.tool_research_enabled:
         return ()
     listed = settings.tool_research_tool_names()
     if any(name not in SOURCE_TOOLS for name in listed):
         return ()
-    bridged = [name for name in listed if SOURCE_TOOLS[name] != "manuals"]
+    bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
     if bridged and (registered is None or any(name not in registered for name in bridged)):
+        return ()
+    if "splunk_search" in listed and not splunk_offers:
         return ()
     return listed
 
@@ -374,8 +401,10 @@ def _neutralize(text: str) -> str:
     return neutralize_observation_markers(_PLAN_DELIMITER_RE.sub("[neutralized-delimiter]", text))
 
 
-def _clip(text: str, limit: int) -> str:
-    return _neutralize(" ".join(text.split())[:limit])
+def _neutralize_splunk(text: str) -> str:
+    """The same, also for a Splunk frame: used only while the request offers the Splunk tool,
+    so every other planning prompt keeps its bytes."""
+    return neutralize_markers(_neutralize(text))
 
 
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
@@ -386,32 +415,42 @@ def build_plan_messages(
     *,
     searched: Sequence[str],
     catalogue: Sequence[str],
-    observations: Sequence[ZosObservation],
+    observations: Sequence[Observation],
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
+    splunk_offers: Sequence[SmfOffer] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
     observation text sits inside delimiters it cannot close or reopen. A search is listed
     among the calls made with its counts only, never its query. `catalogue` is what this
     step offers: the loop passes the request's catalogue less every tool that can no longer
-    be called, whose earlier calls stay among the calls made."""
-    sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
-    sections.append("Tools:\n" + "\n".join(_TOOL_LINES[name] for name in catalogue))
+    be called, whose earlier calls stay among the calls made. `splunk_offers` are the
+    templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
+    line lists them, and every untrusted text is also kept from opening a Splunk frame."""
+    neutralize = _neutralize_splunk if splunk_offers else _neutralize
+    sections: list[str] = [f"Searched query: {neutralize(text)}" for text in searched]
+    sections.append("Tools:\n" + "\n".join(
+        tool_line(splunk_offers) if name == "splunk_search" else _TOOL_LINES[name]
+        for name in catalogue
+    ))
     if observations or searches:
         made = "\n".join(
-            f"{index}. {_neutralize(call.ledger_line())}"
+            f"{index}. {neutralize(call.ledger_line())}"
             for index, call in enumerate(_in_call_order(observations, searches), start=1)
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
+    def clip(text: str, limit: int) -> str:
+        return neutralize(" ".join(text.split())[:limit])
+
     excerpt_blocks = "\n\n".join(
-        f"[{index}] {_clip(hit.cite, PLAN_LABEL_CHARS)} | {_clip(hit.heading, PLAN_LABEL_CHARS)}\n"
-        f"{_clip(hit.text, PLAN_EXCERPT_CHARS)}"
+        f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
+        f"{clip(hit.text, PLAN_EXCERPT_CHARS)}"
         for index, hit in enumerate(_usable_hits(hits)[:PLAN_MAX_EXCERPTS], start=1)
     )
     sections.append(f"<<<EXCERPTS_DATA>>>\n{excerpt_blocks}\n<<<END_EXCERPTS_DATA>>>")
     sections.extend(
-        obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
+        obs.head_block(PLAN_OBSERVATION_CHARS, neutralize)
         for obs in observations
         if obs.has_content
     )
@@ -428,7 +467,7 @@ async def run_tool_research(
     hits: Sequence[SearchHit],
     step0: ZosObservation | None,
     catalogue: Sequence[str],
-    read: Callable[[str, str, int, float], Awaitable[ZosObservation]],
+    read: Callable[[str, str, int, float], Awaitable[Observation]],
     search: Callable[[str, int], Awaitable[RetrievalResult]],
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
@@ -436,6 +475,7 @@ async def run_tool_research(
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
     on_step: Callable[[str, str], None] | None = None,
+    splunk_offers: Sequence[SmfOffer] = (),
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -456,11 +496,12 @@ async def run_tool_research(
     Cancelling the stage cancels the call in flight and starts no further step.
     `on_step(kind, state)` is told each planning call, read and search as it starts and, when
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
-    name, a query, an argument or an outcome."""
+    name, a query, an argument or an outcome. `splunk_offers` are the SMF templates the
+    gateway lists for the agent; a Splunk action is validated against them."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
-    observations: list[ZosObservation] = [] if step0 is None else [step0]
+    observations: list[Observation] = [] if step0 is None else [step0]
     searches: list[ManualsSearch] = []
     held = list(hits)
     added: list[SearchHit] = []
@@ -489,6 +530,7 @@ async def run_tool_research(
     ceilings = {
         **SOURCE_CALL_CEILINGS,
         "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
+        "splunk": min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
     }
     max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
@@ -501,7 +543,8 @@ async def run_tool_research(
     def _room() -> int:
         return packed_room(settings.research_max_packed_excerpts, retrieved, len(added))
 
-    calls: dict[str, int] = {"zos": len(observations)}
+    calls: dict[str, int] = {source: 0 for source in SOURCE_TOOLS.values() if source != "manuals"}
+    calls["zos"] = len(observations)
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
@@ -548,6 +591,7 @@ async def run_tool_research(
         messages = build_plan_messages(
             searched=searched, catalogue=offered, observations=observations, hits=held,
             searches=searches,
+            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
         )
         try:
             async with asyncio.timeout(remaining):
@@ -600,7 +644,7 @@ async def run_tool_research(
                 return _finish("malformed_reply")
             if action.kind == "done":
                 return _finish("model_done")
-            checked = validated_target(action, catalogue)
+            checked = validated_target(action, catalogue, splunk_offers)
             if isinstance(checked, str):
                 step_span.set_attribute("rag.tool_step_action", "refused")
                 return _finish(checked)
@@ -673,13 +717,14 @@ async def run_tool_research(
             # own timeout, its result is kept, and the next check ends the loop. The answer
             # reserve does cut the wait: the ledger then records the call as `unavailable`
             # (its worker thread may still finish and write its own audit line).
-            bound = read_bound(settings, deadline_left)
+            bound = read_bound(settings, deadline_left, source)
             notes.started("read")
+            observation: Observation
             try:
                 async with asyncio.timeout(bound):
                     observation = await read(tool, target, step, bound)
             except TimeoutError:
-                observation = cut_short_read(target)
+                observation = splunk_cut_short(target) if source == "splunk" else cut_short_read(target)
             notes.ended()
             observations.append(observation)
             step_span.set_attributes(

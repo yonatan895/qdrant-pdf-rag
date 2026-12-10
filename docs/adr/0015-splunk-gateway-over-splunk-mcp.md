@@ -21,6 +21,24 @@
   Status note 2026-12-08: D7 gains its closing sentences on guard (b), marked
   "Amended 2026-12-08", decided 2026-12-08 by the coordinator under the
   maintainer's delegation, on design advice.
+  Status note 2026-12-10: the amendments
+  [ADR-0017](0017-tool-directed-research.md) assigns to the change that builds
+  its Splunk tool (C22a, C23) are made there, default-off. The agent is a
+  second caller service, `service:rag-agent`, with its own secret
+  (`SPLUNK_GATEWAY_AGENT_SECRET`, never B2's), checked beside the caller mode
+  in either mode and only while that Secret and the site's SMF names are
+  configured; it is never accepted as a user token, nor a user token as it.
+  It is served only the four fixed SMF templates (D2, D3 unchanged: the
+  gateway composes the SPL; parameters are typed and rejected, never escaped),
+  each with the user's audit tag, which must be one 64-hex value on a tool
+  call. D6: the attribution hash of its searches is taken from that tag, so
+  each search is attributable per person; Team-model calls are unchanged.
+  D7: B2's secret is still held only by Open WebUI; the agent's ingress rule
+  is a second, rendered only while the tool is on. D10: the gateway-wide caps
+  and the Splunk user's search quota now cover both callers (ADR-0017 G8);
+  the agent's own per-caller limits are 3 in flight and 60 a minute. With
+  the agent's Secret unset the gateway is unchanged. The other decisions
+  stand.
 - **Context:**
   - The original build plan was a gateway that calls Splunk REST (`/services/search/jobs`)
     with a read-only service token and no Splunk-side install.

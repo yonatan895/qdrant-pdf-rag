@@ -39,6 +39,27 @@
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
   sentences around it, in D4, D10, G2 and C17 and in ADR-0012, are marked
   pending the maintainer's approval where they stand.
+  Status note 2026-12-10: D10 step 5, the Splunk tool, is built default-off
+  (`splunk_search`: four fixed SMF templates through the Splunk gateway, D2's
+  Splunk ceiling of 2, the agent as the gateway's second caller, D4's
+  guards (b) and (c) refused at render and deploy), with the
+  ADR-0001 and ADR-0015 amendments (C4, C22a, C23) and the
+  `docs/architecture.md` update. D6's precondition, the paced check and an
+  approved operation deadline before a Splunk tool is offered, is enforced in
+  code: the agent's start-up, the chart and validate/deploy refuse
+  `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK` is true (D8 names
+  a receipt recorded with the qualification run but no form code can read, so
+  the operator's key records it) and the operation deadline exceeds 300 s.
+  Under D6's interim rule validate and deploy keep a tool-research turn's
+  operation deadline below 300 s whatever `ROUTE_TIMEOUT_S` is
+  (`TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a
+  `REQUEST_DEADLINE_S` of 300 s or more is refused with the mode on), so
+  the tool cannot be listed through the operator path until that rule is
+  lifted, an approved change of its own. The chart and the agent accept a request deadline of 301 to
+  3600 s, so a helm-direct or environment-only install can list the tool
+  today, with both conditions still enforced; the only setting that gets past
+  300 s there is the global request deadline, which raises it for every
+  request, not only tool-research turns. No decision of this record changes.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -198,6 +219,10 @@
      another tool. The cap's and the no-new-hit stops carry ADR-0013's
      labels. While one source is the only one built, its ceiling (6) equals
      the source-call total, so the total is reached only with that ceiling.
+     With the Splunk tool built (the build's arithmetic, no new ruling):
+     z/OS reads at most 6 and Splunk searches at most 2, together at most 6
+     source calls per request, step 0 included, so the Splunk tool widens no
+     approved total; two searches leave room for four reads.
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -224,6 +249,27 @@
    2, so the shared Splunk quota (G8) is untouched. The stage budget and the
    answer reserve still bind first: at the default 20 s budget 10 steps fit
    only if a step takes under 2 s.
+   *With the Splunk tool listed (built default-off after this amendment; the
+   build's arithmetic, no new ruling):* the worst case above changes only in
+   its source calls: up to 2 Splunk gateway calls (one `tools/call` each,
+   under the agent's caller identity, counted by the gateway-wide caps beside
+   Open WebUI's calls, ADR-0015 D10) and then 4 bridge reads instead of 6; the
+   10 reachable planning calls, the 5 retrieval calls, the answer call and the
+   calls before the stage are unchanged. Each search waits at most
+   `tool_research_splunk_timeout_s` (60 s by default, 120 s at most), so two
+   wait up to 120 s at the default and 240 s at the ceiling, each cut at its
+   own timeout or at the answer reserve, whichever comes first (the stage
+   budget is checked only before a search starts); a cut search's
+   Splunk job runs on. Under D6 the tool needs an operation deadline above
+   300 s: at 301 s with the default 232 s reserve the stage has at most 68 s
+   from handler entry, the first retrieval and step 0 included, so one search
+   at the default timeout can finish only if the steps before it take under
+   8 s, and a second, if the stage budget lets it start, is cut. Both
+   searches reach their 120 s timeouts only with a stage budget above 120 s
+   plus the two planning calls that start them (the second must start before
+   the budget ends) and an operation deadline above 473 s (the 232 s reserve,
+   its 1 s guard and 240 s), plus the time of the planning calls and reads
+   between them.
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
@@ -745,8 +791,9 @@ and C17, and in ADR-0012), each marked where it stands.
 
 ## Consequences
 
-- An opted-in answer costs up to 6 planning calls, 4 source calls and 2
-  follow-up searches, and takes longer; it holds an admission slot for that time. An ordinary
+- An opted-in answer costs up to 12 planning calls (10 reachable), 6 source
+  calls (at most 2 of them Splunk searches) and 4 follow-up searches (D2 as
+  amended 2026-12-09), and takes longer; it holds an admission slot for that time. An ordinary
   request is byte-identical to today, except for D6's rule for every
   streaming chat turn.
 - **Residual risk, stated plainly:** text in a member, an event or a file

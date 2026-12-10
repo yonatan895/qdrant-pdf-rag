@@ -21,8 +21,9 @@ either read from it at run time or written by `operator_keys.py --write`:
 
 One parsing rule for every tunable. An integer is decimal digits with an optional leading
 minus; a number is a plain decimal (digits, optionally a point and digits); a boolean is
-exactly true or false; a choice is one of the listed words; a text is one the entry's pattern
-takes whole. No sign prefix "+", exponent, underscore or surrounding blank. An empty value is unset. Whatever these accept the agent
+exactly true or false; a choice is one of the listed words; a text matches its pattern as a
+whole (a list of names, written so the chart schema reads it alike). No sign prefix "+", exponent,
+underscore or surrounding blank. An empty value is unset. Whatever these accept the agent
 reads as the same value, and whatever the agent would refuse for a key alone they refuse
 first (tests/test_tunables_registry.py holds both over every entry). The agent's start-up
 rules that compare a tunable with other keys (research mode's and tool research's) are
@@ -85,9 +86,21 @@ class Tunable:
     # Set when the Setting's default lies outside the operator range (a 0 that means
     # "none"): what leaving the key unset does. The default is then reachable only by unset.
     unset_means: str = ""
-    # A text tunable: the pattern its value matches whole, and how the refusal names it.
+    # A text ("str"): one to `most` comma-separated names, each matching `pattern` (written so
+    # Python and the chart schema read it alike); `shape` says it in words, `example` is one.
+    # `id_chars` (0: none) bounds each name's part before any "(", checked here and by the
+    # agent's Settings only: the chart's pattern engine refuses nested repeats whose maximum
+    # counts multiply past 1000, so `pattern`'s own bounds times `most` must stay at or below it.
     pattern: str = ""
+    most: int = 0
+    id_chars: int = 0
     shape: str = ""
+    example: str = ""
+
+    @property
+    def names_pattern(self) -> str:
+        """The whole value's pattern: one to `most` names joined by commas."""
+        return f"(?:{self.pattern})(?:,(?:{self.pattern})){{0,{self.most - 1}}}"
 
     @property
     def setting(self) -> str:
@@ -105,7 +118,8 @@ class Tunable:
 
     def message(self) -> str:
         """The one refusal of this key: its name and range, never the supplied text."""
-        noun = {"int": "an integer from ", "float": "a number from ", "bool": "", "enum": "one of ", "str": ""}[self.kind]
+        noun = {"int": "an integer from ", "float": "a number from ", "bool": "", "enum": "one of ",
+                "str": ""}[self.kind]
         return f"{self.name} must be {noun}{self.shown_range()}"
 
     def parse(self, raw: str) -> Value:
@@ -117,7 +131,8 @@ class Tunable:
             if raw in self.choices:
                 return raw
         elif self.kind == "str":
-            if re.fullmatch(self.pattern, raw):
+            if re.fullmatch(self.names_pattern, raw) and not (self.id_chars and any(
+                    len(name.partition("(")[0]) > self.id_chars for name in raw.split(","))):
                 return raw
         else:
             pattern, convert = (_INTEGER, int) if self.kind == "int" else (_NUMBER, float)
@@ -133,7 +148,7 @@ class Tunable:
         if self.kind == "enum":
             return {"type": "string", "enum": list(self.choices)}
         if self.kind == "str":
-            return {"type": "string", "pattern": self.pattern}
+            return {"type": "string", "pattern": f"^{self.names_pattern}$"}
         return {"type": "integer" if self.kind == "int" else "number",
                 "minimum": self.minimum, "maximum": self.maximum}
 
@@ -211,6 +226,51 @@ TUNABLES: tuple[Tunable, ...] = (
             "Retrieved excerpts a turn holds once identifier lookups have added theirs; the ordinary "
             "retrieval's are never dropped.",
             minimum=1, maximum=64),
+    # Read whole (docs/deploy.md#read-whole). The name patterns restate config.READ_WHOLE_NAME_RULES.
+    Tunable("READ_WHOLE_ENABLED", "bool", False, _AGENT, "measured",
+            "An answer packs the whole text document or listed library member each hit is from, by "
+            "rank, within READ_WHOLE_TOKEN_BUDGET, and opens with a line counting them "
+            "(docs/deploy.md#read-whole)."),
+    Tunable("READ_WHOLE_TOKEN_BUDGET", "int", 65536, _AGENT, "measured",
+            "Prompt tokens the documents read whole may take, by the packer's estimate; at most three "
+            "quarters of the largest model window, so the question, the other excerpts and the output "
+            "reserves keep room.",
+            minimum=1024, maximum=786432),
+    Tunable("READ_WHOLE_MAX_DOCUMENTS", "int", 4, _AGENT, "measured",
+            "Documents or members among an answer's hits it tries to read whole, companions apart; each "
+            "tried is counted, and fetched only when its count is within READ_WHOLE_MAX_CHUNKS, so this "
+            "and the companion list bound the Qdrant reads of a turn (docs/deploy.md#read-whole).",
+            minimum=1, maximum=16),
+    Tunable("READ_WHOLE_MAX_CHUNKS", "int", 256, _AGENT, "measured",
+            "Chunks of one document read whole; a longer one is packed as before. 1024 chunks fill the "
+            "largest window, and the order proof reads at most 1024 per section.",
+            minimum=1, maximum=1024),
+    Tunable("READ_WHOLE_PAGE_SIZE", "int", 64, _AGENT, "operational",
+            "Points one Qdrant read of the stage returns; larger pages mean fewer, bigger responses "
+            "(256 holds about 1 MB of text).",
+            minimum=8, maximum=256),
+    Tunable("READ_WHOLE_BUDGET_S", "float", 10.0, _AGENT, "operational",
+            "Seconds the stage may take before the answer starts, and never more than half of what "
+            "is left of REQUEST_DEADLINE_S (when that is unset, this alone); then the answer packs "
+            "as before.",
+            minimum=1, maximum=60),
+    Tunable("READ_WHOLE_LIBRARIES", "str", "", _AGENT, "measured",
+            "Document ids of converted member libraries (text_to_pdf library --name), comma-separated: "
+            "a hit in one is read whole as its member. A manual listed here is read by top-level "
+            "section, which the line still calls a document.",
+            unset_means="names no library",
+            pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*", most=64, id_chars=128,
+            shape="at most 64 document ids of at most 128 characters, comma-separated",
+            example="SITE-PROCLIB-SYSA"),
+    Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
+            "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
+            "documents when an answer read a library member whole, from the budget left, each once.",
+            unset_means="names none",
+            pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?", most=16,
+            id_chars=128,
+            shape="at most 16 text document ids or LIBRARY(MEMBER) names, ids of at most 128 "
+                  "characters, comma-separated",
+            example="SITE-PARMLIB-SYSA(IEASYM00)"),
     Tunable("CHAT_STREAM_PROGRESS_ENABLED", "bool", False, _AGENT, "operational",
             "Progress frames on streaming chat turns that are not tool research; the keepalive comment "
             "does not depend on it."),
@@ -243,6 +303,12 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
             "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2).",
             minimum=1, maximum=6),
+    Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
+            "Splunk searches of a tool-research turn; the key can only lower the ceiling.",
+            minimum=1, maximum=2),
+    Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
+            "Seconds the agent waits for one Splunk search of a tool-research turn.",
+            minimum=5, maximum=120),
     Tunable("TOOL_RESEARCH_MAX_SEARCHES", "int", 2, _AGENT, "measured",
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval "
             "(ADR-0017 D2).",
@@ -295,8 +361,9 @@ TUNABLES: tuple[Tunable, ...] = (
             _AGENT, "measured",
             "Attached Hebrew prefixes the variants strip and attach, comma-separated; read only while "
             "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED is true.",
-            pattern="^[\u05d0-\u05ea]{1,2}(?:,[\u05d0-\u05ea]{1,2}){0,39}$",
-            shape="one to 40 prefixes of one or two Hebrew letters, separated by commas"),
+            pattern="[\u05d0-\u05ea]{1,2}", most=40,
+            shape="one to 40 prefixes of one or two Hebrew letters, separated by commas",
+            example="\u05d4"),
     Tunable("QUERY_HEBREW_VARIANT_MAX_TERMS", "int", 1024, _AGENT, "measured",
             "Terms the Hebrew prefix variants add to one sparse query (every stripped form first, then "
             "the prefixed forms word by word); the rest are dropped and the question itself is always "

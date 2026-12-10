@@ -230,8 +230,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   on the agent pod, so every air-gap render carries it (the mapper emits no
   override). `Settings` keeps 0 for local/CI. 270 s is strictly below the route
   `timeoutSeconds`, client and `answer_timeout_s` (300 each); a test pins this. Probes are never admitted or limited.
-  Operator keys `REQUEST_DEADLINE_S` (0..3600; nonzero must be below the 300 s
-  route timeout), `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX` (0..1000) and
+  Operator keys `REQUEST_DEADLINE_S` (0..3600; nonzero must be below the route
+  timeout, 300 s unless `ROUTE_TIMEOUT_S` sets it), `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX` (0..1000) and
   `REQUEST_QUEUE_WAIT_S` (0..300) override or select the chart values
   `requestDeadlineSeconds`, `requestMaxConcurrent`, `requestQueueMax` and
   `requestQueueWaitSeconds` via `model_config.request_overrides` (preflight and
@@ -262,6 +262,34 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `REQUEST_DEADLINE_S=0` leaves stalled uploads unbounded: each holds its body
   bytes (and on `/v1/chat*` its admission slot) until the client disconnects,
   so a few stalled clients can refuse every other body with 503.
+- <a id="route-timeout"></a>Route timeout: `ROUTE_TIMEOUT_S` (1..3600, unset 300, the
+  chart's `route.timeoutSeconds`) is the HAProxy timeout annotation of the Open WebUI
+  Route, the outermost wait on an answer that this repository sets. Unset, every render is
+  byte-identical to a deployment without the key. Validate and the mapper keep every wait
+  inside it below it, each refusal a fixed message naming keys: a nonzero
+  `REQUEST_DEADLINE_S` at least 1 s below it; with `REQUEST_DEADLINE_S` unset, the
+  chart's 270 s below it (so the key is refused at 270 or less); `TOOL_RESEARCH_DEADLINE_S`
+  below it; `REQUEST_QUEUE_WAIT_S` (30 s unset) not above it, since a body waiting for
+  budget bytes outside `/v1/chat*` waits the whole queue wait, uncapped by the deadline,
+  before its 503; and each mode's start-up rule against the deadline it then allows. Above
+  600 s the allow-list proxy's read and send idle limits (600 s,
+  `files/openwebui/proxy.nginx.conf`) render at the same value, so the proxy never cuts a
+  wait the Route allows; at 600 s or less the proxy config is unchanged. The ceiling is the
+  request deadline's own (3600 s): a longer Route only holds a silent connection that no
+  agent deadline ends. A tool-research turn keeps its operation deadline below 300 s
+  whatever the Route allows (ADR-0017 D6's interim rule): with `TOOL_RESEARCH_DEADLINE_S`
+  unset, `TOOL_RESEARCH_ENABLED=true` is refused with a `REQUEST_DEADLINE_S` of 300 or
+  more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it beside a longer request
+  deadline. To raise the chain, set the keys together in one `airgap.env` change and one
+  deploy: `ROUTE_TIMEOUT_S` first, then `REQUEST_DEADLINE_S` below it, then the stage
+  budget below the deadline ([rounds that fit](agent.md#rounds-that-fit)). Before raising
+  it above 300 s, check what this repository cannot see, read-only: the ingress
+  controller's own timeouts, which a namespace admin may not be able to read
+  (`oc get ingresscontroller default -n openshift-ingress-operator -o jsonpath='{.spec.tuningOptions}'`;
+  otherwise ask the platform team), whether a load balancer in front of the router has an
+  idle timeout of its own (the platform team), and the annotations the Route carries
+  after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
+  The paced slow-model check over the whole path is what shows a long wait survives them.
 - Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
   it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
   `chat_template`, `none`) follow the same precedence/export path into
@@ -323,7 +351,9 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
   (`python3 -I scripts/airgap/operator_keys.py --check` and
-  `tests/test_airgap_operator_config.py`). `common.sh`'s `export_operator_env`
+  `tests/test_airgap_operator_config.py`). The extension-surface check builds its chart values
+  from the mapper's output, so a value removed from `values.yaml` alone is caught by the chart
+  contract test that pins the defaults (`tests/test_helm_chart_contracts.py`), not by that check. `common.sh`'s `export_operator_env`
   exports every non-empty `OPERATOR_ENV_KEYS` entry before invoking
   `model_config.py` or `map_values.py`, so file-only `airgap.env` assignments
   cannot be dropped by a hand-maintained export list.
@@ -2824,8 +2854,10 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
   30 s Qdrant timeouts, and its 5 s rerank timeout with `RERANK_ENABLED` on; none has a key
   for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
-  `REQUEST_DEADLINE_S` above 120 (125 with rerank), the highest budget (120 s) one above 210
-  (215 with rerank), and every budget starts at the chart's 270 s.
+  `REQUEST_DEADLINE_S` above 120 (125 with rerank), and the 900 s ceiling one above 990
+  (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
+  deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s
+  with rerank), and every budget below 180 s (175 s with rerank) starts at the chart's 270 s.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
@@ -2959,6 +2991,96 @@ line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="read-whole"></a>
+**Read whole.** Off by default. Eight optional `airgap.env` keys, all [site
+tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
+release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** With `READ_WHOLE_ENABLED=true`, an answer whose hits come from a text
+  document (a migrated Markdown or plain-text procedure) or from a member of a converted
+  library packs every chunk of that document or member, in document order, instead of the
+  hit and its near neighbours, and opens with a line such as `Documents read whole: 1 of 3;
+  too long: 1; not read in time: 0; not found or incomplete: 1.`
+  ([agent contract](agent.md#read-whole)). A document counts as read whole only when the
+  store's count of its chunks equals what was fetched and every section's chunk numbers run
+  unbroken (each occurrence of a repeated heading starts again at 0, as ingest writes it). A
+  Markdown file whose title is followed directly by a heading with no text and then by one of
+  the same or a higher level is not read whole: the agent contract says why. Manual sections are not read whole. Nothing changes at ingest; the stage needs no
+  re-embed, but text documents are recognised only in a generation built by a release with
+  text-document ingest (an older one offers library members only).
+- **The keys, with their ranges and why the ceilings are there.**
+  - `READ_WHOLE_TOKEN_BUDGET` (1024 to 786432, default 65536): prompt tokens all documents read
+    whole may take, by the packer's estimate. The ceiling is three quarters of the largest
+    window the answer path accepts (1,048,576), so the question, the other excerpts, the
+    history and the output reserves keep room; set it below the site's own
+    `LLM_MAX_MODEL_LEN` less those reserves, or the prompt's trim cuts the documents again
+    (the line then counts them as too long).
+  - `READ_WHOLE_MAX_DOCUMENTS` (1 to 16, default 4): documents among an answer's hits it tries,
+    companions apart; the rest count as too long and are never read (their length is not
+    measured). Each tried document is
+    counted and then fetched only when its count is within `READ_WHOLE_MAX_CHUNKS`, so this
+    bounds the store's load per answer; 16 documents at the chunk ceiling would be far past
+    any window.
+  - `READ_WHOLE_MAX_CHUNKS` (1 to 1024, default 256): chunks of one document; a longer one is
+    packed as before. 1024 chunks of about 1,000 tokens fill the largest window, and the
+    order proof reads at most 1,024 chunks per section.
+  - `READ_WHOLE_PAGE_SIZE` (8 to 256, default 64): points per Qdrant read. 256 points of
+    stored text are about 1 MB in one response; smaller pages mean more round trips.
+  - `READ_WHOLE_BUDGET_S` (1 to 60, default 10): seconds the stage may take before the
+    answer starts (latency the user waits through); see the arithmetic below.
+  - `READ_WHOLE_LIBRARIES` (up to 64 document ids, comma-separated): the `--name` values of
+    libraries converted with `text_to_pdf library` (each id at most 128 characters).
+    Nothing stored marks a converted library, so a library not listed is read as a manual (not
+    whole); a manual listed here is read by top-level section.
+  - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
+    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols):
+    read after the hits' own documents when an answer read a member whole, from the budget left,
+    each once; one already read with a hit is not read or counted again. Unset: none.
+- **Store requests per answer, worst case.** One identity read, then for each document tried
+  (at most `READ_WHOLE_MAX_DOCUMENTS` among the hits plus one per companion) one count and at
+  most `ceil((READ_WHOLE_MAX_CHUNKS + 1) / READ_WHOLE_PAGE_SIZE)` scrolls: `1 + (D + C) x (1 +
+  ceil((K + 1) / P))`. At the defaults with no companions that is 1 + 4 x (1 + 5) = 25; at
+  every ceiling (16 documents, 16 companions, 1024 chunks, pages of 8) 1 + 32 x 130 = 4161, and
+  `READ_WHOLE_BUDGET_S` ends the stage first. Each fetched document holds at most
+  `READ_WHOLE_MAX_CHUNKS + 1` payloads.
+- **Time, against the request deadline.** The stage starts after retrieval, selection,
+  identifier lookups and expansion, at `t` seconds into the request, and ends by
+  `t + min(READ_WHOLE_BUDGET_S, (REQUEST_DEADLINE_S - t) / 2)`: the prompt build and the model
+  keep at least half of what was left, and at least `REQUEST_DEADLINE_S - t - 60` s at the
+  ceiling. At the chart's 270 s (under the 300 s route), with the default 10 s and a `t` of a
+  few seconds, the answer keeps about 250 s, and the stage can never run past the deadline.
+  With no request deadline set (`REQUEST_DEADLINE_S` unset or 0), `READ_WHOLE_BUDGET_S` alone
+  bounds the stage. The order proof is linear in a document's chunks (about 4 ms for 1,024 on
+  the build host), so the bound holds. What the stage cannot shorten is the model's own
+  reading of a longer prompt, which the probe below measures. A slow model still ends in
+  `deadline_exceeded` as before.
+- **What this host could not show.** Answer quality, and the time to the first token, with a
+  prompt of several hundred thousand tokens on the site model; and Qdrant's own speed on the
+  unindexed `heading_path` filter inside one `source_rev` (the local store has no index
+  behaviour to measure). The tests prove the packing, the order, the bounds and the line on
+  generated documents with a scripted model.
+- **The site probe (one document, read-only).** In the agent pod:
+  `python -m mainframe_rag.eval.read_whole_probe --document <doc id> [--member <MEMBER>]`;
+  from the operator host, `DOCUMENT=<doc id> [MEMBER=<MEMBER>] sh scripts/airgap/read_whole_probe.sh`
+  runs that once through `exec` (a Task entry is pending). It reads the serving generation with the pod's read-only key,
+  reads that one document (or member) whole with the pod's other `READ_WHOLE_*` values, asks
+  one fixed question and prints one JSON line: `chunks_stored` (the store's count),
+  `chunks_packed` and `read_whole` (of the named document or member alone),
+  `companions_read` and `companion_chunks` (what the pod's `READ_WHOLE_COMPANIONS` brought,
+  reported apart), `prompt_tokens`, `stage_ms`, `first_token_ms`, `total_ms`, `finish`, and
+  12-hex digests of the document name, the release (`IMAGE_SHA`) and the model id; then a
+  summary line. No question, answer or document text. Exit 0 when read whole and finished
+  `stop`, 1 otherwise, 2 for a refused name, 3 for a probe error.
+- **Trying it at a site.** The probe reads the pod's own `READ_WHOLE_*` values (only the
+  switch is forced on), and with the switch off no answer reads them. So first set the
+  budget, chunk ceiling and library list with `READ_WHOLE_ENABLED` unset, run
+  `airgap:validate` (it names them as measured keys away from their default) and
+  `airgap:deploy`: answers do not change. Then probe one long procedure, and only then set
+  `READ_WHOLE_ENABLED=true`, deploy again and ask questions whose answer sits far apart in
+  one procedure. Turning it on by default is a later decision, made
+  on site measurements of the probe and of answers.
+- **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
+  excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
@@ -3001,6 +3123,56 @@ release value or script output changes, whatever the keys below hold.
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
   `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
   header.
+- **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
+  second caller, `service:rag-agent`, and runs only the gateway's four fixed SMF templates
+  ([team tools](team-tools.md#splunk-agent-caller)). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
+  `toolResearch.splunk.secretName`) names an operator-created Secret with data key
+  `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the agent's own bearer at the gateway, read
+  by the agent and the gateway pods; it is never `SPLUNK_GATEWAY_SECRET`, the mode's or a z/OS
+  read's Secret. `TOOL_RESEARCH_SPLUNK_SMF30`, `TOOL_RESEARCH_SPLUNK_SMF14_15` and
+  `TOOL_RESEARCH_SPLUNK_SMF62_64` (chart `toolResearch.splunk.smf.*`) are the site's names for
+  each SMF source, comma-separated `name=value`: `index` (one of the gateway's
+  `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job`, and for SMF 30
+  `step`, `procstep`, `program`, `completion`, `abend`, `subtype`, for the others `dataset`
+  and `record_type`. There is no default: a source left unset offers none of its templates, and
+  at least one is required. While `splunk_search` is listed (and only then) the chart renders
+  the agent's `TOOL_RESEARCH_SPLUNK_URL` and secret, the gateway's `SPLUNK_GATEWAY_AGENT_SECRET`,
+  its `smf.json` names file, and an ingress rule for agent pods on the gateway's
+  NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
+  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
+  or values fall outside those rules or an index the gateway may not search, or unless every
+  Open WebUI sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES` (either gateway mode:
+  the agent sees no group on the Docs path), or with `AGENT_NETWORK_POLICY=false` or
+  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
+  are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
+  deployed and no monitoring namespace reaches the agent port (metrics stay on in-namespace).
+  Whenever `TOOL_RESEARCH_SPLUNK_SECRET` is set, listed or not, validate and deploy
+  also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
+  mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
+  site name is shown. The call ceiling and timeout are site tunables
+  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
+  count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
+  check and an approved operation deadline, and validate, deploy, the chart and the agent's
+  start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
+  `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
+  and an operation deadline above 300 s. Validate and deploy keep a tool-research turn's
+  operation deadline below 300 s whatever `ROUTE_TIMEOUT_S` is (ADR-0017 D6's interim rule:
+  `TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a `REQUEST_DEADLINE_S` of 300 s
+  or more is refused with the mode on), so **`splunk_search` cannot be listed through validate
+  and deploy yet**: the keys above can be set and are written, and render nothing, until that rule
+  is lifted. The chart and the agent accept a request
+  deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or
+  environment-only install can list the tool today, with both conditions still enforced; the
+  mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that
+  gets past 300 s is the global request deadline, which raises it for every request, not only
+  tool-research turns. Field names in the SMF keys follow the gateway's one rule
+  (`site_field_names` in `src/mainframe_rag/gateways/smf_templates.json`): validate and deploy
+  refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
+  templates' own names except a field's own output name); the chart checks the shape only, so on a
+  helm-direct install a refused name renders and the gateway then refuses to start. The agent reads the
+  gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
+  the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
+  the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;
@@ -4213,7 +4385,8 @@ addresses and paths are never shown):
 
 Shapes are checked even while the switch is off, so a typo does not wait for
 the day reads are enabled. The ingest and generations renders force
-`ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway.
+`ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway,
+and turn tool research off with its tool list cleared.
 
 **Site procedure** (ADR-0012 D8). Steps 1 to 3 do not contact z/OS. Step 4's
 probes do: `--probe` connects without a logon, `--site-probe` logs on once.
@@ -4575,10 +4748,12 @@ each a site key in the table: one call at a time, a 2-second pause, 600 model ca
 a 4-hour window from 01:30, stop after three failed calls in a row. Each limit holds at
 whatever value its key is set to. Everything else in this section (the bounds, the row
 count, the ceiling's floor of 102, the pod, the commands, the records, the gate's rules
-below) is as built and awaits his decision. Eight operator keys on the classic registry
+below) is as built and awaits his decision; the evidence a recommendation needs and the
+release list of arms are built with the design study's values and are proposed, pending
+the maintainer ([eval](eval.md#scheduled-evaluation-at-a-site)). Nine operator keys on the classic registry
 path (`scripts/airgap/operator_keys.py`); an unset key renders nothing, and validate refuses
 a value outside its range with a fixed message that does not show the value. Chart values:
-`siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows,concurrency,stopAfterFailures}`.
+`siteEval.{enabled,start,windowMinutes,maxCalls,pauseSeconds,rows,concurrency,stopAfterFailures,arms}`.
 
 | Key | Type, range | Default | Meaning |
 |---|---|---|---|
@@ -4590,6 +4765,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/mainframe_rag/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/mainframe_rag/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode limit while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
@@ -4637,7 +4813,17 @@ request to the night's own agent process, charged at the calls it can make when 
 fits (the selection call when selection is on, one prompt count when the agent can count
 through a completion, the streamed answer and its one permitted recovery request: 4, or 5
 with `LLM_STREAM`); the pause follows each generator call and each answer, not each
-request inside an answer. The agent counts through a completion under
+request inside an answer. Each run of an arm's comparison is charged at what its own
+process can send, and each process start at its own count: with s = 2 under `LLM_STREAM`
+(else 1) and c = 1 when the agent can count through a completion (else 0), an answer is
+2 + c, plus s when selection is on (an arm that turns selection off is charged 2 + c); a
+research turn (a research-mode arm's run whose process has the mode on, asked over
+`/v1/chat`) runs no selection and is 2 + c + `RESEARCH_MAX_ROUNDS` × (c + s), one prompt
+count and one planning call per round. An arm of depth, chunks per manual, expansion,
+effort or thinking reserve sends the same requests as the serving configuration (a deeper
+pack makes trim rounds likelier, which stay uncounted, below). With `LLM_STREAM`,
+selection and counts through completions on: 5 per answer, 3 with selection off, 9 with
+research mode at 2 rounds, 6 at 1. The agent counts through a completion under
 `LLM_TOKEN_COUNT_SOURCE=completion_usage`, and under `auto` once `/tokenize` is found not
 served; the night cannot know which beforehand, so under `auto` it charges the count even
 where the gateway serves `/tokenize`. Under `auto` each agent process start is charged one

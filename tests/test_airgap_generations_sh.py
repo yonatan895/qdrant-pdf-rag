@@ -188,6 +188,18 @@ def test_dryrun_renders_the_generations_job_from_the_ingest_template(gen_tree):
     assert "create -f" not in _cluster_calls(gen_tree) and "delete" not in _cluster_calls(gen_tree)
 
 
+def test_ingest_and_generations_run_with_an_arms_value_preflight_would_refuse(gen_tree):
+    """The arms reach only the CronJob, which neither render holds: a value the arms check and
+    the chart schema both refuse stops neither step, and neither values file carries it."""
+    site = (("CORPUS_PVC", "my-manuals-pvc"), ("SITE_EVAL_ARMS", "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true"))
+    listed = _run(gen_tree, "list", extra=site)
+    ingest = _run_with_args(gen_tree / "scripts" / "airgap" / "ingest.sh", _env(gen_tree, site), gen_tree, ())
+    for result in (listed, ingest):
+        assert result.returncode == 0, result.stderr
+    for name in ("generations", "ingest"):
+        assert "arms" not in (gen_tree / "dist" / f"mainframe-rag-{name}-values.yaml").read_text()
+
+
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
     """An enabled z/OS deployment still runs it: no z/OS input or CA file is read, no bridge rendered."""
     result = _run(gen_tree, "list", "--format", "json", extra=(
@@ -196,6 +208,14 @@ def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
     assert result.returncode == 0, result.stderr
     assert "zosRead" not in (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").read_text()
     assert "rag-mcp-ftp" not in _rendered(gen_tree)
+
+def test_the_generations_render_opts_out_of_tool_research(gen_tree):
+    """Likewise for tool research listing dataset_read: the Job render switches the mode off."""
+    result = _run(gen_tree, "list", "--format", "json", extra=(
+        ("CORPUS_PVC", "my-manuals-pvc"), ("ZOS_READ_ENABLED", "true"), ("TOOL_RESEARCH_ENABLED", "true"),
+        ("TOOL_RESEARCH_TOOLS", "dataset_read,manuals_search"), ("TOOL_RESEARCH_PIPE_SECRET", "tool-research-pipe")))
+    assert result.returncode == 0, result.stderr
+    assert "toolResearch" not in (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").read_text()
 
 
 def _job(rendered):

@@ -16,6 +16,7 @@ from mainframe_rag.retrieve.query import SearchHit
 if TYPE_CHECKING:
     from qdrant_client import models
 
+    from mainframe_rag.agent.answer_whole import WholeOutcome
     from mainframe_rag.agent.identifier_lookups import LookupOutcome
 
 
@@ -28,6 +29,8 @@ class RetrievalResult:
     research_searches: int | None = None
     # The identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
     identifier_lookups: LookupOutcome | None = None
+    # The read-whole stage (READ_WHOLE_ENABLED); None when it did not run or had no hits.
+    read_whole: WholeOutcome | None = None
 
 
 class Retriever(Protocol):
