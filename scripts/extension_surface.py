@@ -43,7 +43,9 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           Path("taskfiles"), ADR_DIR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, GITLAB_CONFIG,
           RELEASE_NOTES, SNAPSHOT,
           # validate's allow-list of keys a site evaluation arm may set, shared with the night.
-          Path("src/mainframe_rag/eval/site_arms.py"))
+          Path("src/mainframe_rag/eval/site_arms.py"),
+          # The deploy mapper reads the Splunk gateway's site field-name rule from this data file.
+          Path("src/mainframe_rag/gateways/smf_templates.json"))
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")
 REFRESH = ".venv/bin/python scripts/extension_surface.py --write"
@@ -139,6 +141,14 @@ ZOS_INPUT = {
     "ZOS_FTP_ENCODING": "latin-1",
     "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
     "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
+    # splunk_search's keys, written whenever set (the tool itself is not listed: the mapper refuses
+    # it until ADR-0017 D6's deadline can be set): the agent's own gateway Secret, the paced-check
+    # record and every SMF source's site names.
+    "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true",
+    "TOOL_RESEARCH_SPLUNK_SMF30": ("index=main,sourcetype=s,retention_days=1,job=a,step=b,procstep=c,program=d,"
+                                   "completion=e,abend=f,subtype=g"),
+    "TOOL_RESEARCH_SPLUNK_SMF14_15": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
+    "TOOL_RESEARCH_SPLUNK_SMF62_64": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
     # With z/OS reads on the entry's audit-tag key is the read's, named again.
     "TOOL_RESEARCH_AUDIT_SECRET": "zos-audit", "TOOL_RESEARCH_AUDIT_SECRET_KEY": "audit-key",
     # The mode's start-up bound: the mapper refuses the maximal input's 200 s with the mode on.
