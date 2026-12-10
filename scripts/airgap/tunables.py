@@ -31,7 +31,10 @@ restated in model_config.py, which refuses those combinations first too.
 Rules an entry keeps (the same test file holds each for every entry):
 - the operator range lies inside the Setting's Field range, and holds the default unless
   `unset_means` says what the default does;
-- no value in the range means "no limit" or switches a guard off;
+- no value in the range means "no limit" or switches a guard off; one exception, by the
+  maintainer's decision of 2026-12-10: STATE_OF_PLAY_ZOS_STRIP_ENABLED, which lets a chat holding
+  a z/OS reading be written up with each reading replaced, while every reader of the site
+  repository may read the allowlisted libraries (docs/deploy.md#state-of-play);
 - unset renders nothing, so a deployment without the key is unchanged byte for byte;
 - a refusal names the key and its range, never the supplied text.
 """
@@ -201,6 +204,19 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("CHAT_STREAM_PROGRESS_ENABLED", "bool", False, _AGENT, "operational",
             "Progress frames on streaming chat turns that are not tool research; the keepalive comment "
             "does not depend on it."),
+    # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
+    # from the switch.
+    Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",
+            "The docs Pipe lists the State of play entry, and the agent writes an unverified draft "
+            "of where the incident in one chat stands from that chat alone (one model call, no search)."),
+    Tunable("STATE_OF_PLAY_MAX_TOKENS", "int", 900, _AGENT, "measured",
+            "Output tokens of a state of play beyond the thinking reserve; it stops a runaway draft "
+            "and does not make it shorter.",
+            minimum=200, maximum=4000),
+    Tunable("STATE_OF_PLAY_ZOS_STRIP_ENABLED", "bool", False, _AGENT, "measured",
+            "A chat that read from z/OS gets a state of play: each answer that read is replaced by a "
+            "line naming what was read and when, and what later answers quoted stays. Premise: every "
+            "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play)."),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",
             "Seconds a tool-research turn may spend planning and reading before its one answer call.",

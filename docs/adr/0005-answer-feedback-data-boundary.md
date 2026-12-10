@@ -26,6 +26,9 @@
   rules; observation-bearing turns are suppressed from answer-record writes
   and omit the answer reference, so the feedback store never holds them while
   manual-only turns keep recording normally.)*
+  *(Amendment, [ADR-0012](0012-zos-dataset-read-pilot.md), maintainer decision
+  2026-12-10: a person may carry a state-of-play draft from a chat to the site
+  repository; the product writes nothing there.)*
   *(Amendment, [ADR-0020](0020-scheduled-site-evaluation.md), proposed; as
   built, awaiting the maintainer's decision: the scheduled site evaluation
   keeps generated evaluation questions on its own claim. The reasoning model
