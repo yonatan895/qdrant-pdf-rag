@@ -1462,6 +1462,7 @@ readers:
 | `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
 | `embed_timeout_s` | 60.0 | both HTTP pools; operator key `EMBED_TIMEOUT_S` (10..600) reaches the ingest Job only, the agent's is not keyed |
 | `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST: inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
+| `embed_request_streams` | 1 (1..16) | dense embed POSTs one `dense` call keeps in flight; at 1 they are sent one at a time as before; vectors are returned in input order and the first failed request in input order fails the call; operator key `EMBED_REQUEST_STREAMS`, a [site tunable](deploy.md#site-tunables) of the ingest Job |
 | `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 (1000..2000000 each) | `build_messages` by complexity (no-tokenizer fallback) |
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 (500..10000) / 4000 (300..5000) | per-type packing caps |

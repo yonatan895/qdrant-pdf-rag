@@ -1009,6 +1009,20 @@ encode documents; retrieval encodes queries only with `dense_query` and
   `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
   of `embed_timeout_s` logs `slow`; a call split into several requests logs
   one INFO `embed_requests` summary (`requests`, `max_request_ms`).
+- **Request streams:** `embed_request_streams` (1, operator key
+  `EMBED_REQUEST_STREAMS`, 1..16, a site tunable of the ingest Job) is how
+  many of one call's requests are in flight at once; at 1 they are sent one
+  at a time, as before. Above 1 a thread pool owned by the call sends them
+  over the worker's one HTTP client, and the vectors are put back in input
+  order whatever order the responses arrive in. A failed request fails the
+  call as before: no request starts after it, the requests in flight end,
+  and the error of the first failed request in input order is raised, with
+  no partial result; each request keeps its own diagnostics, and the
+  summary gains `streams` (absent at 1; `elapsed_ms` is wall time). The
+  endpoint sees up to `INGEST_WORKERS` times this many requests, and fewer
+  when a call has fewer requests: one upsert batch (`batch_size`, 128) at
+  the default bounds is about eight. The request bounds, the vectors,
+  chunk identity and `rules_version` are unchanged.
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
 - **Input bound:** `embed_max_input_chars` (default 0 =

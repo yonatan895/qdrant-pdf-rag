@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     # gateway's 95 s cut while 16 took ~5 s. An oversize input goes alone, never truncated.
     embed_request_max_chars: int = Field(default=48_000, ge=1_000, le=1_000_000)
     embed_request_max_inputs: int = Field(default=16, ge=1, le=256)
+    # Dense embed requests one call keeps in flight; 1 sends them one at a time. An ingest
+    # worker's endpoint load is this many requests (docs/ingest.md "Request bound").
+    embed_request_streams: int = Field(default=1, ge=1, le=16)
     # Operator-attested immutable model revision (the gateway shows only aliases); empty is
     # unattested and refused by vllm-mode ingest and serving. Never logged.
     embed_model_revision: str = ""
