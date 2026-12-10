@@ -184,8 +184,9 @@ def _process_reason(run: dict) -> str | None:
         return "the test left descendant processes"
     if run["source_drift"]:
         return "the test changed the copy's source"
-    # A node id whose module fails to import ends with exit 4 ("found no collectors"), not 2.
-    if code in (2, 4) and "ERROR collecting" in _log_text(run):
+    # A node id whose module, or a conftest, fails to import ends with exit 4, not 2.
+    if code in (2, 4) and any(sign in _log_text(run) for sign in
+                              ("ERROR collecting", "ImportError while loading conftest")):
         return "collection error"
     if code == 2:
         return "collection error"
@@ -256,12 +257,14 @@ def check_mutation(mutation: dict, archive: Path, out: Path, tools: Path | None,
         try:
             apply_mutation(mutant_copy, mutation)
         except HazardError as exc:
-            return {**result, "verdict": "not a kill", "reason": f"did not apply ({exc})"}
+            result.update(verdict="not a kill", reason=f"did not apply ({exc})")
+            return result
         except SyntaxError:
-            return {**result, "verdict": "not a kill",
-                    "reason": "collection error (the edit does not compile)"}
+            result.update(verdict="not a kill", reason="collection error (the edit does not compile)")
+            return result
         except OSError as exc:
-            return {**result, "verdict": "not a kill", "reason": f"did not apply ({type(exc).__name__})"}
+            result.update(verdict="not a kill", reason=f"did not apply ({type(exc).__name__})")
+            return result
         for index, node in enumerate(mutation["tests"]):
             spec = {"test": node, "assertion": mutation["assertion"] or _AnyAssertion("")}
             entry: dict = {"test": node}
@@ -311,8 +314,11 @@ def _line(result: dict) -> str:
     seconds = f"{result.get('seconds', 0):.1f} s"
     if result["verdict"] == "killed":
         killers = [e["test"] for e in result["tests"] if e["verdict"] == "killed"]
+        others = [f"{e['test']}: {e['verdict']}" + (f" ({e['reason']})" if e["reason"] else "")
+                  for e in result["tests"] if e["verdict"] != "killed"]
         detail = "on the named assertion" if result["assertion_named"] else "on an assertion"
-        return f"{result['id']}: killed {detail} by {', '.join(killers)} ({seconds})"
+        also = f"; not killed by {'; '.join(others)}" if others else ""
+        return f"{result['id']}: killed {detail} by {', '.join(killers)}{also} ({seconds})"
     if result["verdict"] == "survived":
         return f"{result['id']}: survived ({seconds})"
     return f"{result['id']}: not a kill: {result['reason']} ({seconds})"
