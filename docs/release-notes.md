@@ -698,3 +698,109 @@ What an operator may notice:
 - With the key unset, a publish run reads the collection configuration up to three
   more times than before (once on a recheck, twice on a fresh publish, three times on
   a publish that clones): reads only.
+
+## 2026-12-09 ADR-0021 The flat-collection migration stages are retired
+
+`airgap:retire-legacy` (`scripts/airgap/retire_legacy.sh`) keeps only going
+back across an extraction-rules change: `--rollback --confirm mainframe_manuals
+--to <generation>`, unchanged. The stages that migrated release d53595e's plain
+collection, and `--rollback` without `--to`, refuse before any cluster call
+with `E_LEGACY_RETIRED`. The preflight's `E_LEGACY_COLLECTION` and
+`E_ROLLED_BACK` keep their codes and opening sentences; their remedy now names
+5bdf0ece as the last release with the migration. A direct upgrade is supported
+from release 2cd8f67d or later. Nothing to do on an install that serves a
+generation.
+
+- removed `script_flags:retire_legacy.sh --stage`; retired by ADR-0021
+- removed `script_flags:retire_legacy.sh --space-verified`; retired by ADR-0021
+- removed `script_flags:retire_legacy.sh --no-keep-ok`; retired by ADR-0021
+
+## 2026-12-09 Identifier lookups of a long pasted message, off by default
+
+Five new [site tunables](deploy.md#site-tunables) of the agent,
+`IDENTIFIER_LOOKUPS_ENABLED`, `IDENTIFIER_LOOKUPS_MAX`, `IDENTIFIER_LOOKUPS_CONCURRENCY`,
+`IDENTIFIER_LOOKUPS_BUDGET_S` and `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS`, switch on and bound
+one exact lookup per identifier of a long pasted message and the line that opens such an
+answer: `No supplied excerpt has an entry for: <identifiers>.` and
+`Not checked (too many identifiers or out of time): <count>.`, each only when it applies
+([identifier lookups](deploy.md#identifier-lookups)). Unset, no
+values file, manifest, answer or output of validate and deploy differs.
+
+What an operator may notice:
+
+- A value already present for one of these names in `airgap.env` or the environment now
+  applies; remove any that is not meant before the first deploy of this release.
+- `airgap:config -- show` lists five more rows under the site tunables section.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-09 ADR-0012 A library on the z/OS read allowlist admits each of its members by exact name
+
+ADR-0012 is accepted, and its D2 is amended: beside the exact list, a new
+optional `airgap.env` key `ZOS_READ_LIBRARY_ALLOWLIST` (chart value
+`zosRead.libraryAllowlist`, bridge variable `MCP_LIBRARY_ALLOWLIST`) names
+whole libraries, such as a PROCLIB or a PARMLIB, by exact partitioned dataset
+name. A request for one named member of a listed library, `LIB(MEMBER)`, is
+read; the bare library, a listing, a wildcard, a prefix match and any other
+name are still refused, and each read is still one `RETR`. An entry that names
+a member, a wildcard, a quote or a relative generation is refused at validate
+and render. With z/OS reads on, at least one of the two lists is required; with both
+empty the refusal message is unchanged. Unset, nothing changes: the key is
+empty by default, the bridge Deployment renders as before, and the existing
+exact list works as it did. Every member of a listed library, including one
+added later, is readable by every sign-in holder: list a library only after
+the premise review ([what the bridge may read](deploy.md#zos-read-deploy)).
+
+Validate and deploy now refuse an `airgap.env` whose
+`ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
+`ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value,
+after sourcing, differs from the one literal written on its one assignment
+line, with reads on or off: `sh` changed such a value while sourcing the file
+(`TEAM.A$#B.LIB` became `TEAM.A0B.LIB`), so the bridge got a name the
+operator never wrote. Before the next run, write each of these values once,
+on one line, single-quoted when it holds `$`; forms that worked before are now
+refused: a list spread over several lines (even single-quoted), a
+`readonly` assignment, a trailing `;`, two assignments on one line, a
+self-default such as `KEY="${KEY:-...}"`, and a `#` glued to the closing
+quote (which `sh` folded into the name). Values from the process
+environment alone are not checked.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-10 The site book: Word properties into the header, a Version field, the book check and the currency line
+
+The Word tool (`docx_unify`) fills Owner and the new Version line from the
+Word document's properties: the settings key `header_properties` lists, per
+field, the property names to try in order (custom properties by name; `core:`
+for the core creator, lastModifiedBy, revision and version). The defaults are
+`Owner`, `Document owner` and two Hebrew names for Owner, and `Version`,
+`Document version`, two Hebrew spellings and `core:version` for Version. A
+render option still wins; a property wins over `header_defaults`. The report's
+`header_from` says where each value came from. The lines file keeps only the
+core properties the mapping names (by default the version, never who made or
+last saved the file unless mapped). Extract each document again, with the
+settings file the render uses: a lines file from an earlier release carries
+no core property values.
+
+The unified form gains a `Version:` line after the three field lines, and
+ingest stores it as `header_version` on every chunk. The extraction rules
+version changes: the next release re-embeds every corpus, as the upgrade
+across a rules change describes ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+A block without the Version line keeps its other fields. Render with this
+release's tool only for this release's ingest: an earlier ingest reads a block
+holding the Version line as out of form and stores none of its fields.
+
+`python -m mainframe_rag.tools.book_check FOLDER --listing FILE` reads a
+folder of unified documents before ingest and prints counts of owned,
+versioned and stated-status documents, of procedures present twice (equal
+titles; the highest version current, the others superseded) and of documents
+that only share a Source file name (possibly one procedure, never ordered).
+The listing names what links each pair. Read-only and never an ingest gate.
+
+Site tunable `ANSWER_CURRENCY_LINE_ENABLED` (off by default): a chat answer
+citing a document with a stored header ends with one code-written line per
+such document, its version, owner and status, each shown as stored in an
+inline code span, before the citations ([deploy](deploy.md#currency-line)).
+Unset, nothing changes.
+
+Nothing is removed from the extension surface.

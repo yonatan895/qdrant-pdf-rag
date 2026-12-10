@@ -454,6 +454,38 @@ async def test_research_multi_round_appends_deduped_hits_and_grounds_citations(t
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("searches_cap", "stop", "plans", "searched"), [
+    (7, "round_limit", 6, 7),
+    (6, "search_limit", 5, 6),
+])
+async def test_research_stops_at_the_raised_round_and_search_ceilings(
+    trace_capture, searches_cap, stop, plans, searched,
+):
+    """ADR-0013 D4 as amended 2026-12-09: 6 rounds and 7 searches, the same stop reasons."""
+    tracer, exporter = trace_capture
+    hits = [_hit(f"c{n}", f"Excerpt {n}.", page_label=str(n)) for n in range(1, 8)]
+    plan = [f'{{"query": "IEE{n:03d}I message explanation"}}' for n in range(1, 7)]
+    llm = FakeLLM([*plan[:plans], f"Answer. [1]\n\nCitations:\n- {hits[0].cite}"])
+    ret = FakeRetriever([RetrievalResult([hit], "nl", {}) for hit in hits[:searched]])
+    deps = AnswerCoreDeps(
+        settings=_research_settings(research_max_rounds=6, research_max_searches=searches_cap,
+                                    research_max_packed_excerpts=16),
+        llm=llm, retrieve=ret, tokenizer=FallbackTokenizer(),
+    )
+    with tracer.start_as_current_span("v1.chat") as root:
+        out = await execute_answer_core(
+            AnswerCoreInput(query="Question", messages=[ChatMessage(role="user", content="Question")],
+                            is_chat=True, research_mode=True),
+            deps, parent_span=root,
+        )
+    assert [h.chunk_id for h in out.hits] == [h.chunk_id for h in hits[:searched]]
+    assert (len(llm.calls), len(ret.calls)) == (plans + 1, searched)
+    root_span = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat")
+    assert root_span.attributes["rag.research_stop_reason"] == stop
+    assert root_span.attributes["rag.research_searches"] == searched
+
+
+@pytest.mark.anyio
 async def test_research_stops_on_model_done_and_search_limit_and_no_new_hits(trace_capture):
     tracer, exporter = trace_capture
     h1, h2 = _hit("c1", "First excerpt."), _hit("c2", "Second excerpt.")

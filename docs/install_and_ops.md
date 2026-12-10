@@ -1341,6 +1341,7 @@ The unified form:
 Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
 Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
 Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+Version: <the document's version>
 English title: <one line>
 English summary: <one line>
 Property <name>: <value>
@@ -1353,23 +1354,54 @@ Footer: <running foot line>
 The fields come from `--kind`, `--area`, `--audience`, `--owner`,
 `--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
 `--english-summary`, or the settings' `header_defaults`; otherwise they read
-`not stated`. Nothing in the document is inferred into them, and no output
-carries a clock value. The body adds only: `##`/`###` for sections and
+`not stated`. Owner and Version may also come from the Word document's properties
+(`header_properties`, below). Precedence, highest first: the field's option on
+the render command (the one statement made for this document alone), the first
+mapped document property, `header_defaults` (a family-wide fallback), `not
+stated`. A property never overrides the option; it does override
+`header_defaults`. Nothing in the document's body is inferred into a field,
+and no output carries a clock value.
+
+**Document properties into the header** (`header_properties` in the
+settings): per field, a list of property names, tried in order; the first
+property the document holds with a value the field check accepts wins. A
+name is a custom property's name (compared in any case, blanks collapsed; a
+carried core property such as `subject` matches by its name too) or
+`core:` and one of `creator`, `lastModifiedBy`, `revision`, `version`
+(read from the core properties, never carried as lines). A value the field
+check refuses (over 200 characters, not printable) is passed over and counted.
+The default lists are `"owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"]`
+and `"version": ["Version", "Document version", "גרסה", "גירסה", "core:version"]`;
+a field the site file names replaces that field's list, and an empty list
+turns it off. `core:creator` and `core:lastModifiedBy` name whoever made or
+last saved the file and `core:revision` is Word's save counter, so none is in
+the default list. The report's `header_from` says per field where its value
+came from (`flag`, `property`, `settings` or `none`), with the
+property's list `position`, its `kind` (`core` or `custom`) and how many
+mapped properties held a value that was passed over (`unusable`); never a
+name or a value. The render receipt repeats `from` per field. The lines file
+holds under `core_properties`, apart from the lines, only the core values
+that `header_properties` names (with the default lists, `version` alone);
+`creator` and `lastModifiedBy` are people's names and are kept only when
+mapped. Give extract and render the same settings file: a core property
+mapped only at render is not in the lines file and reads as absent. A lines
+file written by an earlier version has none, so extract again. The body adds only: `##`/`###` for sections and
 procedures, `####` for labels, the list label Word prints, `-` for a bullet,
 table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
 marks, and two image markers, `[image without text: the instruction in this
 image is not available as text]` and `[image, alternative text: ...]`.
 
 **The header block** is a contract with ingest, which stores the values of
-its three field lines and its two English lines as fields; Property, Header
+its three field lines, its Version line and its two English lines as fields; Property, Header
 and Footer lines are stored as text only. Its exact form:
 
 - It stands right after the title line (line 1, `# <title>`) and ends at the
   first empty line; the body follows.
-- Lines 2 to 6 are always written, in this order:
+- Lines 2 to 7 are always written, in this order:
   - `Document: <doc id>   Kind: <kind>   Area: <area>`
   - `Audience: <who>   Owner: <owner>   Status: <status>`
   - `Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>`
+  - `Version: <value>`
   - `English title: <value>`
   - `English summary: <value>`
 - Then optional lines, in the document's order: one `Property <name>: <value>`
@@ -1409,9 +1441,11 @@ and Footer lines are stored as text only. Its exact form:
   characters, and none but Source holding a run of three blanks; otherwise it
   stores no field for the block. The tool writes at most 200 characters a
   value. Source is also stored in its three parts, read from the right as
-  above. Then, up to the first empty line, an optional `English title:`
-  line and an optional `English summary:` line, once each and in that order
-  (one over its bound, 512 or 2,048 characters, loses only its own field),
+  above. Then, up to the first empty line, an optional `Version:` line, an
+  optional `English title:` line and an optional `English summary:` line,
+  once each and in that order (one over its bound, 512, 512 or 2,048
+  characters, loses only its own field; a block without the Version line, as
+  an earlier tool wrote it, keeps its other fields),
   and any number of lines starting `Property ` and a character that is not
   white space, `Header:` or `Footer:` (with or without a blank after the
   colon; the tool writes one), stored as text only (the tool writes property
@@ -1448,7 +1482,8 @@ Settings (`--settings site.json`; an unknown key is refused): `style_roles`
 `warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
 `typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
 `junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
-`refuse`), `near_duplicate_threshold` and `header_defaults`. Not settings:
+`refuse`), `near_duplicate_threshold`, `header_defaults` and
+`header_properties`. Not settings:
 the role list, the word check and the image markers (both define the corpus
 text), and the doc id rule (ingest and citations own it).
 
@@ -1665,7 +1700,11 @@ find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
 ```
 
 The suffix is matched in any letter case (`-iname`), as the walk matches it:
-a `NOTES.MD` is a document too.
+a `NOTES.MD` is a document too. Run the plan, and the book check, from the
+release that will ingest the files: each reads the header block as that
+release's ingest does. An earlier release reads a block holding the
+`Version:` line as `not_recognised` with `header_fields` 0, and its plan
+still prints `result` `ok`.
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. `header_block` says whether a
@@ -1676,8 +1715,8 @@ whether its Source is stored split into its three parts (`split`), only
 whole because its migration date or another part is not as the tool writes
 it (`whole`), or not at all (`none`), and `header_fields` how many
 `header_` keys each chunk would carry: 0, or the eight fields, plus the three
-parts of Source when it splits and one for each English line with a value
-(13 for a block in the tool's full form). A migrated document that reads
+parts of Source when it splits and one for the Version line and each English
+line with a value (14 for a block in the tool's full form). A migrated document that reads
 `near_form` has a stray blank in its block, and one that reads
 `not_recognised` a block out of the tool's form (or none): correct it before
 placing the file, or it is stored without fields. Exit 0 only when every file is
@@ -1688,6 +1727,66 @@ corpus fails the whole run and nothing is published; after removing or renaming 
 no longer match, so remove that build's `publish-<alias>.json` as
 [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
 run again.
+
+<a id="site-book-check"></a>
+**The site book check (read-only, before ingest).** Over a folder of unified
+documents it says which are owned, versioned and current, and whether one
+procedure is present twice. It reads the files with ingest's own reader and
+needs no service; it is never an ingest gate:
+
+```bash
+python3 -m mainframe_rag.tools.book_check /work/corpus/site/procedures \
+  --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
+```
+
+It prints one receipt of counts, never a title, name or value:
+`documents`; `form` (`in_form`, `near_form`, `not_recognised`,
+`plain_text`, `not_utf8`, as `text_check plan` reads the header block)
+and `not_in_form`; `status` (`current`, `superseded`, `unknown`, `not
+stated`, `other`); `owned` and `versioned`; `owner_from` and
+`version_from`: `property` (the Word tool's report beside the document,
+`DOC-ID.report.json`, says the value came from a document property),
+`header` (the header states it, with no such report) or `missing`;
+`in_property_line_only` (the header says `not stated` but a carried
+`Property` line named in the tool's `header_properties` holds a value:
+render again); `same_procedure_groups`, `documents_in_groups`,
+`superseded_by_version`, `same_version`, `groups_not_ordered` and
+`stated_current_but_superseded`; `possibly_same_procedure` (documents)
+and `possible_links` (pairs). The listing (JSON lines, one per document:
+path, doc id, title, owner, version, status, Source file, where each value
+came from, its group, `same_procedure_as` and `possibly_same_procedure_as`
+with what links each pair, and its `currency`) holds names and values: it
+stays on the operator's machine and must be written outside the folder
+checked.
+
+Two documents are one procedure when their titles are equal (in any case,
+blanks collapsed; a title taken from the file name counts as none). Each pair
+in a group is linked by `title`, or by `title_and_source_file` when their
+Source file names are equal too, which adds nothing to the order; equal titles
+need no chain. Only such a group is ordered: the highest version is
+`highest_version` and the others `superseded` (with `superseded_by`); two
+holding the highest are `same_version`. A version is ordered only when it
+reads as ASCII digits joined by dots (an optional leading `v`; `1.10` is
+after `1.9`, `2` equals `2.0`); any other version, or none, leaves the
+group `not_compared`. Two documents with equal Source file names and
+different titles (or one without a title) are only possibly one procedure,
+linked by `source_file` under `possibly_same_procedure_as`: a Word file
+name such as `Document1.docx` is shared by unrelated files, so such a pair
+is never ordered or superseded. Two procedures that share a title are put in
+one group, and a procedure retitled between versions is not. Every group and
+every possible pair is a finding to look at before ingest: read both
+documents and decide whether one replaces the other; the check never decides
+that for you. Exit 0 when every document is in the form, no title is present
+twice and no two documents share a Source file name, 1 on any finding, 2 on a
+refusal, 3 on an internal error (its class name only).
+
+**The site book by hand.** When the site keeps its unified documents in a
+repository: pull it into its corpus folder (or copy a clean export there),
+run the book check on that folder and fix its findings, then run the
+ordinary ingest (3. below). A new version written under the same document id
+replaces the old file, and the next ingest stores the new revision; a new
+version under a new document id leaves the old one in the corpus until it
+is removed and retired (4. below).
 
 **After ingest: is the document's text what is stored?** A read-only check,
 run in the agent pod (it has the serving Qdrant address and the read-only
@@ -2296,9 +2395,7 @@ the off-cluster copy and its checksums, restore on a different cluster or Qdrant
 peer, distributed multi-peer restore and peer replacement, the filesystem
 behavior of the real snapshot storage class, and the application serving the
 restored pair (the lane exercises the live pair, not the scratch copy).
-A source collection is never deleted or reset to "reingest" (the one exception
-is the operator-confirmed retire step for the d53595e flat layout below, after
-a verified copy): completion markers,
+A source collection is never deleted or reset to "reingest": completion markers,
 representation and inventory move with publication (`ingest.md`), so recovery is
 by alias re-pointing or by the publication contract, not by deleting live data.
 
@@ -2679,8 +2776,7 @@ approved venue (site) before the corresponding operation is enabled.
 Release d53595e stored the corpus as a plain collection `mainframe_manuals`
 (plus `mainframe_manuals__completions`) with no alias. This release serves and
 ingests only an alias-published, build-bound corpus, so that layout cannot be
-upgraded in place (the upgrade takes a maintenance window with a full
-re-embed). Rule (`scripts/airgap/legacy_layout.py check`, aliases read first;
+upgraded in place, and this release cannot migrate it (below). Rule (`scripts/airgap/legacy_layout.py check`, aliases read first;
 Qdrant 1.19 reports an alias name as an existing collection):
 
 | Stored state | Preflight |
@@ -2689,9 +2785,9 @@ Qdrant 1.19 reports an alias name as an existing collection):
 | A Qdrant Helm release record without its StatefulSet | refuse `E_LAYOUT_UNVERIFIED` |
 | No alias and no collection `mainframe_manuals` | pass (`empty`) |
 | Alias `mainframe_manuals` -> T, and `T__completions` holds a build-bound publication record | pass (`ok`) |
-| No alias, but a collection `mainframe_manuals` | refuse `E_LEGACY_COLLECTION` |
+| No alias, but a collection `mainframe_manuals` | refuse `E_LEGACY_COLLECTION`, naming the last release with the migration |
 | Alias -> T without a build-bound publication record | refuse `E_UNBOUND_PUBLICATION` |
-| Alias -> `mainframe_manuals_d53595e_keep` (after a rollback) | refuse `E_ROLLED_BACK` |
+| Alias -> `mainframe_manuals_d53595e_keep` (after a rollback) | refuse `E_ROLLED_BACK`, naming the last release with the migration |
 | Alias -> T bound, but `T__completions` holds no readable representation manifest | refuse `E_NO_CONTRACT` |
 | Alias -> T bound, built under other extraction rules than this release's (`rules_changed`) | validate names it and passes; deploy refuses `E_RULES_CHANGED`; the pipeline builds first, except after going back, where both name the forward re-point to this release's kept generation and build nothing ([upgrade across a rules change](#upgrade-across-a-rules-change)) |
 | StatefulSet present but no running `rag-agent` pod can read the store, or any read fails | refuse `E_LAYOUT_UNVERIFIED` |
@@ -2703,124 +2799,23 @@ agent pod (the Qdrant image has no shell client or Python) with that pod's
 read-only key, and prints only the state code (for `rules_changed` also the live
 generation's name and rules version).
 
-**Two stages, never one command.** `retire_legacy.sh` refuses without
-`--stage copy` or `--stage retire`, so nothing is deleted by accident.
-`sh scripts/tools/run-task.sh airgap:retire-legacy -- <flags>` runs the same script.
-It uses the Qdrant writer key, so outside dry-run it runs only from the
-verified signed release, like deploy
-([deploy §4](deploy.md#4-signing-and-provenance)).
-
-| Stage | When | What it changes | Search |
-|---|---|---|---|
-| `--stage copy` | before the window | creates `mainframe_manuals_d53595e_keep(__completions)`: points-API copies, exact id sets verified, the d53595e manifest re-keyed so the d53595e agent serves the copy | keeps working (d53595e still serves `mainframe_manuals`) |
-| `--stage retire` | starts the window | takes **this run's** snapshot of both collections on every peer, binds each to the collection's point count and id digest (read before and after the snapshot), records the names in `mainframe_manuals_d53595e_retire_record`, then deletes both collections | down from the delete until go-live |
-
-A snapshot already listed for the collection (an older backup, or a file left
-by an earlier collection of the same name, which Qdrant lists again) is never
-used. A re-run reuses only a snapshot the record names whose binding and
-listed checksum and size still match. Limit: the binding proves which id set
-was in the collection while its snapshot was taken, not the snapshot's bytes;
-restoring into a scratch Qdrant (recovery step 2 above) is the content proof.
-The kept copy, which is verified point by point, is the rollback data. The
-snapshots are secondary.
-
-**Outage.** Search is down from the delete in `--stage retire` until
-go-live. With `N` documents, `G` the site gateway embedding speed relative to
-our local GPU endpoint (measure a 20-document slice first) and 2 ingest workers:
-
-```text
-outage ≈ retire stage (snapshots: minutes) + 0.5 h (deploy, smoke, checks)
-         + 19 s × N × 1.5 × G (full ingest)
-         e.g. N = 452: ≈ 0.5 h + 3.6 h × G;  N = 1,000: ≈ 0.5 h + 8 h × G
-copy stage (before the window, not part of the outage): P = 520 × N points;
-         locally ~1.2k points/s at 1024 dims on one node; measure on site
-```
-
-Plan a one-day window (`INGEST_TIMEOUT=86400`); the estimates and the
-per-pod disk/RAM arithmetic (two generations at most) are in the site
-re-ingest plan.
-
-**Procedure** (single operator; ingest frozen from step 3 on; run from the
-new bundle's workspace; d53595e stays deployed until step 6):
-
-1. **Announce** the window and the expected outage above.
-2. **Preflight:** `sh scripts/tools/run-task.sh airgap:validate`. It must stop
-   with `E_LEGACY_COLLECTION`; any other refusal is fixed first.
-3. **Copy (before the window, search keeps working):**
-   `sh scripts/airgap/retire_legacy.sh --stage copy --confirm mainframe_manuals`.
-   It checks each Qdrant peer's volumes first (`df` in the pod: data volume
-   free ≥ its used size). If the usage cannot be read it refuses with
-   `E_RETIRE_SPACE_UNKNOWN`: check the claims yourself and add
-   `--space-verified`. Record the `KEPT` lines. Re-run after any failure; it
-   resumes. The preflight still reports `E_LEGACY_COLLECTION`.
-4. **Retire (the window starts):**
-   `sh scripts/airgap/retire_legacy.sh --stage retire --confirm mainframe_manuals`.
-   Space gate: data free ≥ used and snapshot free ≥ half the used size, since
-   the copy is now counted in used. It refuses without the verified copy
-   (`E_RETIRE_NOT_COPIED`) and never deletes an alias name. Snapshots go to
-   `QDRANT_PEER_URLS`, else the StatefulSet's headless names. Re-run the same
-   command after any failure or crash. When everything is in place it prints
-   `STATE retired` and the `RECORDED snapshot` lines, and changes nothing.
-   With nothing to retire and no kept copy it refuses with
-   `E_RETIRE_NOTHING_KEPT`; `--no-keep-ok` accepts that no rollback data
-   exists. The writer key travels on stdin only and is never printed.
-5. **Deploy:** `sh scripts/tools/run-task.sh airgap:deploy` (the preflight now
-   reports `empty`).
-6. **Full ingest** under the current rules: `sh scripts/tools/run-task.sh
-   airgap:ingest` with the site values (section 4.5). It builds a new
-   generation and publishes it by the alias `mainframe_manuals`. If the wait
-   times out, the Job keeps running: watch it, do not start another.
-7. **Verify:** the Job log shows `files_failed 0` and the publish line; then
-   the placement verifier (section 5.4), `airgap:smoke`, the site's
-   cited-answer questions, and `/healthz` `representation` ready. The
-   preflight now reports `ok`.
-8. **Go-live:** announce the end of the window. Keep the kept copy, the run
-   record and the snapshots until the go-live checks pass and at least one
-   working week of use. Then remove them with the writer key.
-
-**Rollback to d53595e** (before the kept copy is removed). It does not
-depend on any agent: the new one may be crashlooping, and the d53595e agent
-crashloops on the new generation (`reembed_required`) until the alias moves.
-`<qdrant>` is the chart's resource name: the release name when it contains
-`qdrant` (the default `qdrant`), else `<release>-qdrant`.
-
-1. Scale the new agent down, or keep it down:
-   `$KC -n "$NS" scale deploy/rag-agent --replicas=0`.
-2. Port-forward the Qdrant Service in a second terminal:
-   `$KC -n "$NS" port-forward svc/<qdrant> 16333:6333`.
-3. Repoint the alias:
-   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --qdrant-url http://127.0.0.1:16333`.
-   This is one atomic alias call, `mainframe_manuals ->
-   mainframe_manuals_d53595e_keep`. The new generation stays. Only a loopback
-   URL is accepted, and the writer key goes on stdin. Re-running it is a
-   no-op. Without `--qdrant-url` it runs through a running agent pod.
-4. Redeploy d53595e from its own workspace and bundle (`airgap:deploy`);
-   never mix it with this checkout. **Unqualified: d53595e's chart pins
-   Qdrant 1.19.0, and this release ran 1.19.2 on the same volumes. That is a
-   server downgrade on data a newer version wrote, and the release rehearsal
-   must test it before the site relies on it.** Freeze ingest: d53595e
-   ingest on an alias-published layout is unverified.
-5. Verify: d53595e `airgap:smoke` and check-live, and the point count of
-   `mainframe_manuals_d53595e_keep` equal to the recorded `KEPT` line.
-6. Secondary path (node-local, not qualified for 6/3/2): delete the alias
-   `mainframe_manuals`. Then, on the peer the run record names,
-   `PUT /collections/mainframe_manuals/snapshots/recover` with
-   `{"location": "file:///qdrant/snapshots/mainframe_manuals/<RECORDED SNAPSHOT>", "priority": "snapshot"}`
-   and the writer key. Do the same for `__completions`, then verify the counts.
-7. To upgrade again later, start at step 2 of the procedure. The preflight
-   refuses with `E_ROLLED_BACK`, and `--stage retire` removes the alias
-   (the kept copy stays) before the deploy.
-
-Hermetic proof is in `tests/test_airgap_retire_legacy_sh.py`:
-- both stages and a crash at each point;
-- stale, unlisted, unbound and recorded snapshots;
-- rollback through a port-forward with no agent pod;
-- no key in any output.
+**The migration is retired.** The stages that moved this layout to an
+alias-published generation (`retire_legacy.sh --stage copy`, `--stage retire`,
+`--space-verified`, `--no-keep-ok`, and `--rollback` without `--to`, which
+pointed the alias at the kept copy `mainframe_manuals_d53595e_keep`) are
+retired by [ADR-0021](adr/0021-retire-flat-collection-migration.md). Each
+refuses before any cluster call, and the preflight refuses the plain
+collection and the rolled-back state, with one fixed remedy: the last release
+with the flat-collection migration is 5bdf0ece; run it from that release's
+workspace by its runbook, then upgrade from there. A direct upgrade is
+supported from release 2cd8f67d or later, whose stored corpus is an
+alias-published generation. Going back across a rules change,
+`retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>`,
+stays ([upgrade across a rules change](#upgrade-across-a-rules-change)).
 
 The preflight cases are in `tests/test_airgap_deploy_sh.py`,
-`tests/test_airgap_validate_sh.py` and `tests/test_airgap_pipeline_sh.py`.
-Both stages, the rollback and the snapshot recovery ran against a throwaway
-single-node Qdrant. No OpenShift or multi-peer run exists.
+`tests/test_airgap_validate_sh.py` and `tests/test_airgap_pipeline_sh.py`;
+the refusals and the re-point are in `tests/test_airgap_retire_legacy_sh.py`.
 
 #### Ownership and linkage
 

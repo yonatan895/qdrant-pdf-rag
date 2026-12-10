@@ -32,6 +32,7 @@ from tests.fakes import HttpxStreamFake, make_evidence
 from tests.helpers_agent_local import (
     agent_client,
     agent_hit,
+    answer_frames,
     set_agent_env,
 )
 from tests.helpers_agent_local import (
@@ -1328,22 +1329,25 @@ def _strict(text: str):
     return json.loads(text, parse_constant=reject)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf")], ids=["nan", "inf"])
-@pytest.mark.parametrize(
-    ("path", "body"),
-    [
-        ("/v1/search", {"query": "IEA500I"}),
-        ("/v1/answer", {"query": "IEA500I"}),
-        ("/v1/answer", {"query": "IEA500I", "stream": True}),
-        ("/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}]}),
-        ("/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}], "stream": True}),
-        ("/v1/chat/completions", {"messages": [{"role": "user", "content": "IEA500I"}]}),
-        (
-            "/v1/chat/completions",
-            {"messages": [{"role": "user", "content": "IEA500I"}], "stream": True},
-        ),
-    ],
-)
+_NF_ASK = {"query": "IEA500I"}
+_NF_TURN = {"messages": [{"role": "user", "content": "IEA500I"}]}
+# NaN on every surface. Infinity once, on the buffered chat: it is the one surface with its own
+# isfinite check (a NaN-only check there passes every NaN case); the others encode with
+# allow_nan=False, which refuses both alike.
+_NON_FINITE_CELLS = [
+    pytest.param("/v1/search", _NF_ASK, float("nan"), id="/v1/search-body0-nan"),
+    pytest.param("/v1/answer", _NF_ASK, float("nan"), id="/v1/answer-body1-nan"),
+    pytest.param("/v1/answer", {**_NF_ASK, "stream": True}, float("nan"), id="/v1/answer-body2-nan"),
+    pytest.param("/v1/chat", _NF_TURN, float("nan"), id="/v1/chat-body3-nan"),
+    pytest.param("/v1/chat", {**_NF_TURN, "stream": True}, float("nan"), id="/v1/chat-body4-nan"),
+    pytest.param("/v1/chat/completions", _NF_TURN, float("nan"), id="/v1/chat/completions-body5-nan"),
+    pytest.param("/v1/chat/completions", {**_NF_TURN, "stream": True}, float("nan"),
+                 id="/v1/chat/completions-body6-nan"),
+    pytest.param("/v1/chat", _NF_TURN, float("inf"), id="/v1/chat-body3-inf"),
+]
+
+
+@pytest.mark.parametrize(("path", "body", "bad"), _NON_FINITE_CELLS)
 def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path, body, bad):
     hit = _hit().model_copy(update={"score": bad})
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([hit], "identifier", {}))
@@ -2075,12 +2079,16 @@ _COMPLEX_TURN = {"messages": [{"role": "user", "content": (
 
 # (efforts, simple default, complex default, quick, thorough): quick/thorough are the
 # lowest/highest offered in the order low < medium < high < xhigh, whatever the list order.
+# Every depth and turn resolves to a different effort.
+_ALL_FOUR_UNORDERED = ("xhigh,high,low,medium", "high", "medium", "low", "xhigh")
+# Quick and thorough resolve to efforts other than the literal low and xhigh they name.
+_TWO_EFFORTS = ("medium,high", "high", "medium", "medium", "high")
 _DEPTH_MATRIX = [
     pytest.param("low,medium,high", "medium", "high", "low", "high", id="site-low-medium-high"),
     pytest.param("low,medium,xhigh", "medium", "low", "low", "xhigh", id="low-medium-xhigh"),
-    pytest.param("xhigh,high,low,medium", "high", "medium", "low", "xhigh", id="all-four-unordered"),
+    pytest.param(*_ALL_FOUR_UNORDERED, id="all-four-unordered"),
     pytest.param("high", "high", "high", "high", "high", id="single-effort"),
-    pytest.param("medium,high", "high", "medium", "medium", "high", id="two-efforts"),
+    pytest.param(*_TWO_EFFORTS, id="two-efforts"),
 ]
 
 
@@ -2093,10 +2101,33 @@ def test_settings_resolve_each_depth_from_the_offered_efforts(efforts, simple, c
     assert s.reasoning_depth_effort("standard") is None
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("turn", [_CHAT_TURN, _COMPLEX_TURN], ids=["simple", "complex"])
-@pytest.mark.parametrize("depth", ["quick", "standard", "thorough"])
-@pytest.mark.parametrize("efforts,simple,complex_,quick,thorough", _DEPTH_MATRIX)
+# The app resolves a depth through Settings (whose resolution over every effort list is
+# test_settings_resolve_each_depth_from_the_offered_efforts): the all-four row on every depth,
+# turn and transport, and the two-efforts row where a resolution hardcoded to the depth's own
+# name (quick=low, thorough=xhigh) gives a different effort.
+_DEPTH_EFFORT_CELLS = [
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _CHAT_TURN, False, id="all-four-unordered-quick-simple-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _CHAT_TURN, True, id="all-four-unordered-quick-simple-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _COMPLEX_TURN, False, id="all-four-unordered-quick-complex-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "quick", _COMPLEX_TURN, True, id="all-four-unordered-quick-complex-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _CHAT_TURN, False,
+                 id="all-four-unordered-standard-simple-False"),  # the simple turn's default
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _CHAT_TURN, True, id="all-four-unordered-standard-simple-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _COMPLEX_TURN, False,
+                 id="all-four-unordered-standard-complex-False"),  # the complex turn's default
+    pytest.param(*_ALL_FOUR_UNORDERED, "standard", _COMPLEX_TURN, True,
+                 id="all-four-unordered-standard-complex-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _CHAT_TURN, False, id="all-four-unordered-thorough-simple-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _CHAT_TURN, True, id="all-four-unordered-thorough-simple-True"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _COMPLEX_TURN, False,
+                 id="all-four-unordered-thorough-complex-False"),
+    pytest.param(*_ALL_FOUR_UNORDERED, "thorough", _COMPLEX_TURN, True, id="all-four-unordered-thorough-complex-True"),
+    pytest.param(*_TWO_EFFORTS, "quick", _CHAT_TURN, False, id="two-efforts-quick-simple-False"),  # medium, not low
+    pytest.param(*_TWO_EFFORTS, "thorough", _CHAT_TURN, False, id="two-efforts-thorough-simple-False"),  # high, not xhigh
+]
+
+
+@pytest.mark.parametrize("efforts,simple,complex_,quick,thorough,depth,turn,stream", _DEPTH_EFFORT_CELLS)
 def test_chat_depth_reaches_the_model_as_the_resolved_effort(
         effort_client, monkeypatch, stream, turn, depth, efforts, simple, complex_, quick, thorough):
     client, fake, _search = effort_client
@@ -2110,14 +2141,29 @@ def test_chat_depth_reaches_the_model_as_the_resolved_effort(
     assert fake.last_reasoning_effort == expected
 
 
-@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("turn", [_CHAT_TURN, _COMPLEX_TURN], ids=["simple", "complex"])
-@pytest.mark.parametrize("depth,literal", [
-    ("standard", {}),
-    ("quick", {"reasoning_effort": "low"}),
-    ("thorough", {"reasoning_effort": "xhigh"}),
-])
+# Both paths are one handler, and the effort is resolved before the stream starts: every depth
+# and turn on one transport, every depth once on the other.
+_DEPTH_LITERAL_CELLS = [
+    pytest.param("standard", {}, _CHAT_TURN, False, "/v1/chat", id="standard-literal0-simple-False-/v1/chat"),
+    pytest.param("standard", {}, _COMPLEX_TURN, False, "/v1/chat", id="standard-literal0-complex-False-/v1/chat"),
+    pytest.param("quick", {"reasoning_effort": "low"}, _CHAT_TURN, False, "/v1/chat",
+                 id="quick-literal1-simple-False-/v1/chat"),
+    pytest.param("quick", {"reasoning_effort": "low"}, _COMPLEX_TURN, False, "/v1/chat",
+                 id="quick-literal1-complex-False-/v1/chat"),
+    pytest.param("thorough", {"reasoning_effort": "xhigh"}, _CHAT_TURN, False, "/v1/chat",
+                 id="thorough-literal2-simple-False-/v1/chat"),
+    pytest.param("thorough", {"reasoning_effort": "xhigh"}, _COMPLEX_TURN, False, "/v1/chat",
+                 id="thorough-literal2-complex-False-/v1/chat"),
+    pytest.param("standard", {}, _COMPLEX_TURN, True, "/v1/chat/completions",
+                 id="standard-literal0-complex-True-/v1/chat/completions"),
+    pytest.param("quick", {"reasoning_effort": "low"}, _COMPLEX_TURN, True, "/v1/chat/completions",
+                 id="quick-literal1-complex-True-/v1/chat/completions"),
+    pytest.param("thorough", {"reasoning_effort": "xhigh"}, _COMPLEX_TURN, True, "/v1/chat/completions",
+                 id="thorough-literal2-complex-True-/v1/chat/completions"),
+]
+
+
+@pytest.mark.parametrize("depth,literal,turn,stream,path", _DEPTH_LITERAL_CELLS)
 def test_chat_depth_sends_the_model_what_the_equivalent_literal_request_sends(
         effort_client, monkeypatch, path, stream, turn, depth, literal):
     client, _fake, _search = effort_client
@@ -2145,8 +2191,18 @@ def test_chat_depth_with_a_literal_effort_is_refused_before_retrieval(effort_cli
     assert (fake.calls, search.calls) == (0, [])
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("depth", ["deep", "Quick", "", "low", 1])
+# Validation runs before the stream starts: every value buffered, one streamed.
+_UNKNOWN_DEPTHS = [
+    pytest.param("deep", False, id="deep-False"),  # not a depth
+    pytest.param("Quick", False, id="Quick-False"),  # a depth in the wrong case
+    pytest.param("", False, id="-False"),  # empty
+    pytest.param("low", False, id="low-False"),  # an effort, not a depth
+    pytest.param(1, False, id="1-False"),  # not a string
+    pytest.param("deep", True, id="deep-True"),  # the same refusal on a stream request
+]
+
+
+@pytest.mark.parametrize("depth, stream", _UNKNOWN_DEPTHS)
 def test_chat_unknown_depth_is_the_fixed_invalid_request(effort_client, stream, depth):
     client, fake, search = effort_client
     resp = client.post("/v1/chat", json={**_CHAT_TURN, "stream": stream, "reasoning_depth": depth})
@@ -3163,6 +3219,120 @@ def test_long_pasted_answer_query_is_answered_from_a_derived_query(client, monke
     assert "long_message" in caplog.text
 
 
+# Synthetic job log: invented ZQX ids, more than the derived query carries.
+_LOG_IDS = [f"ZQX{100 + i}E" for i in range(16)]
+_JOB_LOG = "\n".join([
+    "Our nightly batch job ended badly, what do these messages mean?",
+    *(f"12.01.{i:02d} JOB04711 {mid} SYNTHETIC CONDITION ON UNIT, RC=08" for i, mid in enumerate(_LOG_IDS)),
+    *(f"{0x3000 + 16 * i:08X}  FFFF{i:03X}A EEEE{i:03X}B 0000{i:04X} 1234ABCD" for i in range(40)),
+])
+_LOOKUP_LINE = "No supplied excerpt has an entry for: ZQX103E."
+
+
+def _lookup_seam(monkeypatch, *, fail: bool = False):
+    from mainframe_rag.agent import resources as resources_mod
+
+    calls: list[str] = []
+
+    async def lookup(_client, _embedder, _collection, identifiers, text, *, product, version):
+        calls.append(text)
+        if fail:
+            raise RuntimeError("canary-upstream-QX9 connection reset by peer")
+        if text == "ZQX103E":
+            return []
+        return [agent_hit(text=f"{text}\nExplanation: synthetic entry.", chunk_id=f"c-{text}",
+                          heading=text)]
+
+    monkeypatch.setattr(resources_mod, "identifier_lookup", lookup)
+    return calls
+
+
+def _post_log(client, path, stream):
+    if path == "/v1/answer":
+        return client.post(path, json={"query": _JOB_LOG, "stream": stream})
+    return client.post(path, json={"messages": [{"role": "user", "content": _JOB_LOG}], "stream": stream})
+
+
+def _answer_text(resp, path, stream) -> tuple[str, str]:
+    """(the answer text, the first streamed text) of a successful response."""
+    if path == "/v1/answer" and stream:
+        events = _parse_sse_events(resp.text)
+        tokens = [e[1]["delta"] for e in events if e[0] == "token"]
+        return next(e[1] for e in events if e[0] == "final")["answer"], tokens[0]
+    if path == "/v1/answer":
+        return resp.json()["answer"], ""
+    if stream:
+        deltas = [f["choices"][0]["delta"].get("content") for f in answer_frames(resp.text)
+                  if f.get("choices")]
+        deltas = [d for d in deltas if d]
+        return "".join(deltas), deltas[0]
+    return resp.json()["choices"][0]["message"]["content"], ""
+
+
+def _lookups_on(monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "identifier_lookups_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "answer_select_enabled", False)
+    monkeypatch.setattr(app_mod.settings, "answer_expand_enabled", False)
+
+
+def test_long_job_log_gets_identifier_lookups_and_the_fixed_line_first(client, monkeypatch, caplog):
+    _lookups_on(monkeypatch)
+    calls = _lookup_seam(monkeypatch)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    assert len(_JOB_LOG) > app_mod.settings.query_max_chars
+    with caplog.at_level("DEBUG"):
+        resp = _post_log(client, "/v1/chat", True)
+    assert resp.status_code == 200
+    assert calls == _LOG_IDS  # one exact lookup per identifier, in paste order
+    answer, first = _answer_text(resp, "/v1/chat", True)
+    assert answer.startswith(f"{_LOOKUP_LINE}\n\n")
+    assert first == f"{_LOOKUP_LINE}\n\n"  # stated before the model's first token
+    assert "ZQX1" not in caplog.text and "SYNTHETIC" not in caplog.text
+
+
+def test_identifier_lookups_at_the_default_selection_and_expansion_settings(client, monkeypatch, caplog):
+    monkeypatch.setattr(app_mod.settings, "identifier_lookups_enabled", True)
+    assert app_mod.settings.answer_select_enabled and app_mod.settings.answer_expand_enabled
+    calls = _lookup_seam(monkeypatch)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    with caplog.at_level("INFO"):
+        resp = _post_log(client, "/v1/answer", False)
+    assert resp.status_code == 200 and calls == _LOG_IDS
+    answer, _ = _answer_text(resp, "/v1/answer", False)
+    assert answer.startswith(f"{_LOOKUP_LINE}\n\n")
+    # The ordinary hit plus the 15 entries found, after selection and expansion.
+    assert '"hits": 16' in caplog.text
+
+
+def test_failed_identifier_lookups_leave_the_ordinary_answer(client, monkeypatch, caplog):
+    _lookups_on(monkeypatch)
+    _lookup_seam(monkeypatch, fail=True)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    with caplog.at_level("DEBUG"):
+        resp = _post_log(client, "/v1/answer", True)
+    assert resp.status_code == 200
+    answer, first = _answer_text(resp, "/v1/answer", True)
+    line = f"Not checked (too many identifiers or out of time): {len(_LOG_IDS)}.\n\n"
+    assert first == line and answer.startswith(line + "Reissue the command")
+    assert "canary" not in resp.text and "canary" not in caplog.text
+
+
+@pytest.mark.parametrize(("path", "stream"), [("/v1/answer", True), ("/v1/chat", False)])
+def test_identifier_lookups_off_by_default_leave_the_response_unchanged(client, monkeypatch, caplog, path, stream):
+    assert app_mod.settings.identifier_lookups_enabled is False
+    calls = _lookup_seam(monkeypatch)
+    monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
+    with caplog.at_level("DEBUG"):
+        resp = _post_log(client, path, stream)
+    assert resp.status_code == 200 and calls == []
+    answer, first = _answer_text(resp, path, stream)
+    assert "No supplied excerpt has an entry" not in resp.text and "Not checked (" not in resp.text
+    assert answer.startswith("Reissue the command")
+    if stream:
+        assert first == "Reissue the command "
+    assert "identifier_lookup" not in caplog.text
+
+
 @pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_shortened_message_is_reported_as_a_count_on_every_response(client, monkeypatch, path, stream):
@@ -4040,8 +4210,19 @@ def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
     assert is_abstention(f"{DECLINE_PREFIX} IEA500I.\nSet RETRY=5 in IEASYSxx [1]. Then restart the task [2].") is False
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("content, finish, state, cites", [
+# Each content is a classification edge, so all are kept buffered; the stream reads the same
+# verification_state_for, so it is checked once per state.
+_REFUSAL_STATE_STREAMED = [
+    pytest.param(f"Run CHECK first.\n{_MIXED_CAVEAT}\n\nCitations:\n{_ACCEPTED_CITE}", "stop", "accepted",
+                 [_ACCEPTED_CITE], True, id="accepted-streamed"),
+    pytest.param(f"The excerpts do not contain the retry limit.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
+                 "insufficient_evidence", [], True, id="insufficient_evidence-streamed"),
+    pytest.param("The excerpts do not contain", "length", "generation_incomplete", [], True,
+                 id="generation_incomplete-streamed"),
+]
+
+
+_REFUSAL_STATE_CONTENTS = [
     (f"Run CHECK first.\n{_MIXED_CAVEAT}\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
      "accepted", [_ACCEPTED_CITE]),
     (f"The excerpts do not contain the retry limit.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
@@ -4060,6 +4241,12 @@ def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
      "insufficient_evidence", []),
     (f'"{DECLINE_PREFIX} IEA500I."\n\nCitations:\n{_ACCEPTED_CITE}', "stop",
      "insufficient_evidence", []),
+]
+
+
+@pytest.mark.parametrize("content, finish, state, cites, stream", [
+    *(pytest.param(*row, False) for row in _REFUSAL_STATE_CONTENTS),
+    *_REFUSAL_STATE_STREAMED,
 ])
 def test_answer_partial_and_interrupted_refusal_state_json_and_sse(
     client, monkeypatch, stream, content, finish, state, cites
@@ -4626,3 +4813,85 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
     assert with_fields == without
     assert marker not in repr(with_fields)
     assert marker not in caplog.text
+
+
+def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_stored_header(
+    monkeypatch, servable_representation_gate
+):
+    """With ANSWER_CURRENCY_LINE_ENABLED the retrieval asks for the three header fields, and a chat
+    answer (buffered and streamed) gets one code-written line per cited document with a stored
+    header, just before the citations; a cited PDF gets none."""
+    from qdrant_client import models
+
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve import query as query_mod
+    from tests.fakes import EmbedderFake, QdrantFake
+
+    site = {"doc_id": "SITE-PROC-A", "title": "נוהל גיבוי", "heading_path": "Restart", "page_start": 0,
+            "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "IEA500I restart the widget",
+            "product": "site", "version": "", "message_ids": ["IEA500I"], "header_version": "3.2",
+            "header_owner": "צוות <אחסון>", "header_status": "current"}
+    pdf = {**{k: v for k, v in site.items() if not k.startswith("header_")}, "doc_id": "SA22-0000-00",
+           "title": "Synthetic Reference", "page_label": "1-6"}
+    points = [models.ScoredPoint(id=f"00000000-0000-0000-0000-00000000000{n}", version=1, score=1.0, payload=p)
+              for n, p in enumerate((site, pdf), 1)]
+    cites = [query_mod.hit_from_payload(str(p.id), p.payload, 1.0).cite for p in points]
+    listed = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in cites)
+    retrieval = QdrantFake(points, points)
+
+    async def search(_qdrant, _embedder, collection, query, **kwargs):
+        return await query_mod.async_search(
+            AsyncReaderAdapter(retrieval), EmbedderFake(), collection, query, **{**kwargs, "reranker": None})
+
+    line = "Document SITE-PROC-A: version `3.2`, owner `צוות <אחסון>`, status `current`."
+    llm = ChatStub("Restart the widget.\n\nCitations:\n" + "\n".join(f"- {c}" for c in cites))
+    chat = {"messages": [{"role": "user", "content": "IEA500I restart the widget service"}]}
+    with agent_client(monkeypatch, llm=llm, search=search,
+                      env={"ANSWER_CURRENCY_LINE_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        content = c.post("/v1/chat", json=chat).json()["choices"][0]["message"]["content"]
+        stream = c.post("/v1/chat", json={**chat, "stream": True}).text
+    assert set(query_mod.CURRENCY_PAYLOAD_FIELDS) <= set(retrieval.batch_requests[0].with_payload)
+    assert content.endswith(f"\n\n{line}{listed}")
+    assert content.count("Document ") == 1
+    frames = [json.loads(x[len("data: "):]) for x in stream.splitlines() if x.startswith("data: {")]
+    texts = [f["choices"][0]["delta"].get("content") for f in frames if f.get("choices")]
+    assert [t for t in texts if t][-2:] == [f"\n\n{line}", listed]
+
+
+def _currency_line_of(**header: str) -> str:
+    from mainframe_rag.agent.currency import currency_lines
+    from mainframe_rag.retrieve.query import hit_from_payload
+
+    payload = {"doc_id": "SITE-PROC-A", "title": "Tk backup", "heading_path": "Restart", "page_start": 0,
+               "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "Tk", "product": "site",
+               "version": "", "header_status": "current", **header}
+    hit = hit_from_payload("00000000-0000-0000-0000-000000000001", payload, 1.0)
+    (line,) = currency_lines([hit.cite], [hit])
+    return line
+
+
+def test_a_currency_value_that_looks_like_a_page_or_a_form_number_is_shown_as_stored():
+    assert _currency_line_of(header_version="p. 12", header_owner="GC28-1234 team") == (
+        "Document SITE-PROC-A: version `p. 12`, owner `GC28-1234 team`, status `current`.")
+
+
+def test_a_currency_value_is_one_code_span_and_never_markdown_math_or_a_second_line():
+    """A Word property can hold parentheses, brackets, $x$, backtick runs, a link, an image, an
+    entity, a line break or Hebrew with Latin in parentheses: each value is one inline code span
+    (its delimiter one backtick longer than its longest run, padded when it starts or ends with a
+    backtick), so nothing in it renders; outside the spans the line holds no math delimiter."""
+    cases = {
+        "Ops (night shift)": "`Ops (night shift)`",
+        "Team [A]": "`Team [A]`",
+        "cost $x$ only": "`cost $x$ only`",
+        "a ``b`` c": "```a ``b`` c```",
+        "`lead and trail`": "`` `lead and trail` ``",
+        "[x](http://h) ![i](h.png) &amp;": "`[x](http://h) ![i](h.png) &amp;`",
+        "two\nlines": "`two lines`",
+        "צוות אחסון (Night ops)": "`צוות אחסון (Night ops)`",
+    }
+    for owner, span in cases.items():
+        line = _currency_line_of(header_version="2", header_owner=owner)
+        assert line == f"Document SITE-PROC-A: version `2`, owner {span}, status `current`.", owner
+        outside = line.replace(span, "").replace("`2`", "").replace("`current`", "")
+        assert outside == "Document SITE-PROC-A: version , owner , status ."

@@ -22,7 +22,8 @@ from mainframe_rag.ports import (
     Tokenizer,
     maybe_await,
 )
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.filters import QueryIdentifiers
+from mainframe_rag.retrieve.query import SearchHit, identifier_lookup, retrieve_payload_fields
 
 type SearchOutcome = tuple[list[SearchHit], str, dict[str, int]]
 # Sync doubles resolve inline; the pooled production retriever is awaited.
@@ -53,6 +54,22 @@ class AgentResources:
         ))
         return RetrievalResult(hits, kind, timings)
 
+    async def lookup(
+        self, identifiers: QueryIdentifiers, text: str, *, product: str | None,
+        version: str | None, settings: Settings,
+    ) -> list[SearchHit]:
+        """One exact identifier lookup in the validated physical collection (`settings`)."""
+        # The currency fields are asked for only with the currency line on: off, the call is as before.
+        if settings.answer_currency_line_enabled:
+            return await identifier_lookup(
+                self.qdrant, self.embedder, settings.qdrant_collection, identifiers, text,
+                product=product, version=version, payload_fields=retrieve_payload_fields(settings),
+            )
+        return await identifier_lookup(
+            self.qdrant, self.embedder, settings.qdrant_collection, identifiers, text,
+            product=product, version=version,
+        )
+
     def core_deps(self, settings: Settings | None = None) -> AnswerCoreDeps:
         """Answer-use-case dependencies over THIS view; the model adapter
         borrows `llm` and never closes it."""
@@ -62,4 +79,5 @@ class AgentResources:
             retrieve=self.retrieve,
             tokenizer=self.tokenizer,
             neighbours=self.qdrant,
+            lookup=self.lookup,
         )

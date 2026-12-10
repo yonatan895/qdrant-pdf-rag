@@ -1,10 +1,13 @@
 # ADR-0012: Read-only z/OS dataset reads (and opt-in JES reads) over FTP for the Docs chat (pilot)
 
-- **Status:** proposed; baseline decisions accepted by the maintainer
-  2026-11-18 and all open points plus the stable-egress topology locked by the
-  maintainer 2026-11-21 (each folded into its decision below and summarised
-  under "Decided open points"); record pending merge. Enables
-  nothing. This record **amends** [ADR-0003](0003-zowe-mcp-read.md) (decisions 2, 3, 6
+- **Status:** accepted by the maintainer on 2026-12-09 (in session, relayed
+  by the coordinating session: "1. Yes", answering "Accept ADR-0012 and build
+  whole-library allowlist entries? I recommend yes"), with D2 and G1 amended
+  that day for whole-library entries; record pending merge. Baseline
+  decisions were accepted by the maintainer 2026-11-18 and all open points
+  plus the stable-egress topology locked by the maintainer 2026-11-21 (each
+  folded into its decision below and summarised under "Decided open
+  points"). Enables nothing. This record **amends** [ADR-0003](0003-zowe-mcp-read.md) (decisions 2, 3, 6
   and 8, the audit-record clause, its "Required of the answer-path wiring" list, the registry pin
   and the reactivation gate's wording), the z/OS row of
   [ADR-0011](0011-gateway-caller-classes.md)'s policy matrix and its
@@ -13,8 +16,13 @@
   observation-turn suppression), and
   [ADR-0007](0007-open-webui-docs-front-end.md) (V2 Pipe parameter and
   answer-reference rules, and R3), as "Amendments and unchanged clauses" lists.
-  Accepting it turns nothing on: the bridge is not deployed, `fetch_live` has
-  no caller, and the pilot still needs the reactivation gate (D8).
+  Accepting it turns nothing on: the bridge (`templates/zos-bridge.yaml`)
+  and the agent's read path are built and off by default
+  (`zosRead.enabled: false`): `app._attach_zos_observation` calls
+  `live_state.observe_docs_question` on the Docs routes, and the
+  tool-research stage (`app._attach_tool_research`) calls
+  `read_named_dataset`, each through `fetch_live`. The pilot still needs
+  the reactivation gate (D8).
   Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
   2026-12-03, enables nothing): in its stage only, the model may name a
   target, which must still pass D2 (D1); the Pipe-held secret gates every
@@ -33,6 +41,11 @@
   read: that stage is entered with a Pipe-held secret of its own, in the
   same header pair, which also admits a dataset read made in the stage; the
   ordinary read keeps D3(e)'s secret (D3(e)).
+  *Amended by the maintainer's decision of 2026-12-10 (the build's wording,
+  pending the maintainer's approval):* D6's "Where content may live" binds
+  what product code writes; a person may carry a state-of-play
+  draft to the site repository (the note under D6 states the strip key and its
+  premise).
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of
@@ -78,11 +91,18 @@
    (ADR-0010 TD1).
 2. **D2, target scope: operator allowlists, exact targets and DD scoping.**
    - **`dataset_read` (default):** the operator maintains an allowlist of exact
-     dataset or PDS-member names (setting named by the build). Anything not on it
+     dataset or PDS-member names (`ZOS_READ_DATASET_ALLOWLIST`) and, beside
+     it, a library list of exact partitioned dataset names
+     (`ZOS_READ_LIBRARY_ALLOWLIST`). A library entry admits a request for any
+     one exact member of that library, `DSN(MEMBER)`; it is a whole name with
+     no member, never a wildcard, pattern or qualifier prefix, and it admits
+     neither the bare library nor any other dataset. Anything on neither list
      is `denied` with no FTP command sent. Each qualifier and the member are
      validated before any FTP command: wildcards, relative GDG references,
-     quotes and names outside the list are refused, including by case, quoting
-     or member tricks.
+     quotes and names outside the lists are refused, including by case, quoting
+     or member tricks. Each read stays one `RETR` of one named dataset or
+     member. *(Amended 2026-12-09 by the maintainer: the library list; before,
+     every member had to be listed by exact name.)*
    - **PDS member listing excluded (decided 2026-11-21, point 3):** a PDS name
      without an explicit member is refused (no `NLST` fallback); revisit after
      the dry run.
@@ -106,8 +126,8 @@
    their own ID. So the pilot returns nothing a caller could not read directly,
    which is ADR-0011 D1's rule. Guards:
    - (a) **Premise review:** the premise is re-checked, and recorded at the
-     site, whenever the sign-in groups, the dataset or JES prefix allowlists,
-     or team membership change (a departing person is also demoted or deleted
+     site, whenever the sign-in groups, the dataset allowlist or library list
+     (D2), the JES prefix allowlists, or team membership change (a departing person is also demoted or deleted
      in Open WebUI, see G2).
    - (b) **Role guard:** render and deploy refuse enabling reads unless every
      value in `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`
@@ -315,6 +335,20 @@
      reasoning model; at rest, only the user's Open WebUI chat history, as user
      session state under ADR-0007 S1 to S4 (30-day purge). Never Qdrant, logs,
      telemetry, traces or the feedback store.
+     *Amendment (maintainer decision 2026-12-10, that a write-up may be made from a chat
+     that used a live z/OS read; the wording of this note and the strip key are the
+     build's, pending the maintainer's approval):* this rule binds what product
+     code writes. A person may carry a state-of-play draft from a chat to the
+     site repository, and a draft may hold text that an earlier answer quoted
+     from a reading; product code writes read content to no repository, file or
+     store. The draft is the agent's state-of-play mode
+     ([agent contract](../agent.md#state-of-play)): with its strip key
+     `STATE_OF_PLAY_ZOS_STRIP_ENABLED` off (the default) a chat that holds an
+     observation is refused; with it on, code replaces each answer that read
+     from z/OS by a line naming what was read and when before the model call,
+     and what later answers quoted is not taken out. The key's premise, which the
+     operator must hold before turning it on: every reader of the site
+     repository may read the allowlisted libraries.
    - **Feedback and export boundary (Option 7A):** `FEEDBACK_ENABLED=true`
      stays enabled and working for all normal manual-only Docs turns; render
      and deploy do **not** refuse `FEEDBACK_ENABLED=true`. Instead,
@@ -427,10 +461,10 @@
 
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
-| G1. Only allowlisted exact targets (and allowed JES prefixes/DDs) are read | The operator dataset allowlist and exact-name validation (no PDS-without-member `NLST`), plus for opt-in JES tools the jobname/owner prefix allowlist verified via `LIST` and `JESMSGLG`/`JESYSMSG` DD filter before `RETR` (D2) | The operator, through a deployed release | Until an allowlist changes | **Required of the build:** bypass tests (case, quotes, PDS-without-member, GDG, wildcard, `PAY*` prefix, `JESJCL`/`SYSPRINT`/`SYSOUT` DD rejection) against a fake FTP proving no forbidden command or `RETR` was sent |
+| G1. Only allowlisted exact targets (exact names, or exact members of listed libraries, and allowed JES prefixes/DDs) are read | The operator dataset allowlist, the library list (one named member of an exactly named library; amended 2026-12-09) and exact-name validation (no PDS-without-member `NLST`), plus for opt-in JES tools the jobname/owner prefix allowlist verified via `LIST` and `JESMSGLG`/`JESYSMSG` DD filter before `RETR` (D2) | The operator, through a deployed release; for a listed library, also whoever can add, rename or alias members in it on z/OS | Until an allowlist changes, or for a listed library until its member set changes | **Required of the build:** bypass tests (case, quotes, PDS-without-member, GDG, wildcard, `PAY*` prefix, `JESJCL`/`SYSPRINT`/`SYSOUT` DD rejection, and for the library list: a library that is a prefix of another name, a name one qualifier longer or shorter, a member of a dataset listed only by exact name, a library entry naming a member or a wildcard) against a fake FTP proving no forbidden command or `RETR` was sent |
 | G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording, pending the maintainer's approval (2026-12-08):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and site RACF scope + `EgressIP` terminal-alias binding (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (RACF scope, terminal binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and RACF binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
 | G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked via RACF `JESJOBS`/`FTCHKCMD` before JES opt-in); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's RACF/`FTCHKCMD` verification record. The verb pin alone is not the control |
-| G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of the build:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
+| G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports, as far as product code writes them (amended 2026-12-10, D6: a person may commit a draft that quotes an earlier answer) | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of the build:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
 | G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; RACF terminal-alias binding (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, RACF binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of Rosetta alias binding |
 
 ## Amendments and unchanged clauses
@@ -457,8 +491,8 @@
 
 All 7 open points from the initial draft plus the stable egress IP requirement
 were decided by the maintainer on 2026-11-21. Each is folded into its decision
-above with no open point remaining. This record stays proposed until the
-maintainer merges it.
+above with no open point remaining. The maintainer accepted this record on
+2026-12-09 (see Status).
 
 | Point | Decision (2026-11-21, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|

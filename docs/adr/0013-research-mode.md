@@ -13,6 +13,13 @@
   **Amended 2026-12-08 (maintainer):** on a streaming chat request a failed
   follow-up search and an expired request deadline are the stream's error
   frame, with the code and message of the HTTP error (D6).
+  **Amended 2026-12-09 (maintainer):** "Yes, build the wider ceilings with defaults unchanged". D4's ceilings in code become 6
+  follow-up rounds and 7 searches per request, and the ceilings of the packed
+  cap, the planning excerpt count and the planning reply cap become 256, 64 and
+  32,768 tokens. No default changes; a default change is a separate decision on
+  measurements. Marked "Amended 2026-12-09" in D4.
+  **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": the stage
+  budget's ceiling becomes 900 s. Marked "Decided 2026-12-10" in D4.
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
@@ -129,6 +136,27 @@ one answer call. Each decision names the alternative considered.
    packed cap and the planning prompt's excerpt count, excerpt length and reply
    cap are set from the stand-in measurement, not guessed here. *Alternative
    considered:* fixing those values in this record before the measurement.
+   **Amended 2026-12-09 (maintainer):** "Yes, build the wider ceilings with defaults unchanged", answering
+   "shall I build item 1 [raise the ceilings now, defaults unchanged; the
+   research and tool ceilings are fixed by ADR-0013 and ADR-0017, so raising
+   them amends both], with the two ADR amendments, for the next train?". The
+   ceilings in code become at most 6 follow-up
+   rounds and at most 7 searches per request (a round makes at most one
+   search, so the search ceiling is the round ceiling plus one). The Settings'
+   other ceilings become: packed cap 256 (was 64), planning excerpt count 64
+   (was 32), planning reply cap 32,768 tokens (was 16,384); the excerpt length
+   stays at 4,000 characters, a whole chunk. **Decided 2026-12-10
+   (maintainer):** the stage budget's ceiling becomes 900 s (was 120), so that
+   the raised rounds are not cut off by the clock. The defaults stay 2 rounds, 3 searches, 30 s, 24, 16, 2,000 and
+   8,192. Worst case per request at the ceilings: 6 planning calls, each with
+   one prompt count; 7 searches, each one retrieval call (per path one embed
+   and the dense and sparse Qdrant legs, at most two paths, C24, and one
+   rerank with rerank on); the one answer call with its counts; and the calls
+   any chat turn may make before the stage, one condense call on a follow-up
+   with condensation on and one image read on a turn with a pasted image. Before,
+   2 planning calls and 3 searches. The stage budget still binds first: at the
+   default 30 s, 6 rounds fit only if a round takes under 5 s, and the request
+   deadline still bounds the request (below).
    - *No first-round evidence:* if the first retrieval returns no hits, the
      mode makes no planning call and no follow-up search, and the existing
      empty-hits short-circuit runs unchanged, before any model call (C23). If
@@ -416,7 +444,7 @@ remains.
 |---|---|---|
 | 1 | The corrective-retrieval gate is treated as covering the mode; the re-measurement change is merged or declined first and this record is accepted only after that; the gate is not waived here | Status; D10; C20 |
 | 2 | A fixed search-only stage is not an "orchestration layer" in ADR-0010's sense; the reading is not stretched to tools | D1; C2, C7 |
-| 3 | At most 2 follow-up rounds and 3 searches per request, ceilings in code; the other values come from the stand-in measurement | D4 |
+| 3 | At most 2 follow-up rounds and 3 searches per request, ceilings in code; the other values come from the stand-in measurement. Amended 2026-12-09 (maintainer): ceilings 6 rounds and 7 searches, defaults unchanged | D4 |
 | 4 | Research and candidate selection are exclusive per request in the first release; combined only after both have results | D1; C11 |
 | 5 | A failed follow-up search stays the existing `502 upstream_error` (since 2026-12-08, on a streaming chat request, the same code in the stream's error frame: D6) | D6; C22 |
 | 6 | Chat routes and the docs Pipe only; no field on `/v1/answer` or the console in the first release | D5 |

@@ -340,8 +340,12 @@ zosRead:
     key: audit-key
   # Every Open WebUI sign-in and admin role, exact names.
   approvedRoles: []
-  # Exact dataset or PDS(MEMBER) names, upper case; nothing else is read.
+  # Exact dataset or PDS(MEMBER) names, upper case. With libraryAllowlist, nothing
+  # else is read; one of the two is required.
   datasetAllowlist: []
+  # Exact library (partitioned dataset) names, upper case, no member: each admits a
+  # read of any one named member, never the bare library, a listing or a wildcard.
+  libraryAllowlist: []
   # Subset of dataset_read, job_status, jes_spool_read; JES tools need prefixes
   # and the site's JESSPOOL/JESJOBS verification.
   enabledTools: [dataset_read]

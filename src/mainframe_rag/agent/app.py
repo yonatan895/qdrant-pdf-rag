@@ -51,7 +51,9 @@ from pydantic import (
 )
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
+from starlette.routing import BaseRoute
 
+from mainframe_rag.agent import state_of_play, where_used
 from mainframe_rag.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -60,6 +62,7 @@ from mainframe_rag.agent.admission import (
     BodyLease,
 )
 from mainframe_rag.agent.answer import (
+    REASON_MISSING_FINISH,
     HttpxLLMClient,
     PromptBudgetExceeded,
     SuppliedExcerpt,
@@ -99,7 +102,8 @@ from mainframe_rag.agent.chat_turn import (
     prepare_chat_turn,
     too_large_message,
 )
-from mainframe_rag.agent.core_ports import RetrievalResult
+from mainframe_rag.agent.core_ports import ModelDone, RetrievalResult
+from mainframe_rag.agent.currency import currency_lines, currency_text
 from mainframe_rag.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -169,6 +173,7 @@ from mainframe_rag.agent.sse import (
 )
 from mainframe_rag.agent.tokenizer import build_tokenizer
 from mainframe_rag.agent.user_message import derive_retrieval_query
+from mainframe_rag.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from mainframe_rag.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
 from mainframe_rag.config import (
     QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
@@ -198,6 +203,8 @@ from mainframe_rag.ports import (
     ZoweMCP,
     maybe_await,
 )
+from mainframe_rag.retrieve.name_sweep import scope_filter as sweep_scope
+from mainframe_rag.retrieve.name_sweep import sweep as name_sweep
 from mainframe_rag.retrieve.query import SearchHit, embedded_texts
 from mainframe_rag.retrieve.query import async_search as retrieve_search
 from mainframe_rag.retrieve.rerank import build_reranker, probe_reranker
@@ -1392,6 +1399,10 @@ async def lifespan(_app: FastAPI):
             # LIFO: unpublish first, so no late submit lands in a closing queue.
             owned.callback(_unpublish_feedback)
             feedback = feedback_client
+        # POST /v1/where-used exists only while NAME_SWEEP_ENABLED is on (agent/where_used.py):
+        # unset, every route and response is that of a deployment without it.
+        if settings.name_sweep_enabled:
+            owned.callback(_remove_route, _add_where_used_route())
         yield
 
 
@@ -1558,8 +1569,19 @@ class ChatRequest(BoundedRequestText):
     # boolean is the same fixed 422 while the mode is off or the request lacks the docs
     # Pipe's secret and audit tag.
     tool_research: StrictBool | None = None
+    # State of play opt-in (docs/agent.md#state-of-play, streaming /v1/chat* only); absent is
+    # an ordinary turn, an explicit null the fixed 422 a body without the field had for it, and
+    # any boolean while STATE_OF_PLAY_ENABLED is off a 422 before any model call.
+    state_of_play: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
+
+    @field_validator("state_of_play", mode="before")
+    @classmethod
+    def _state_of_play_not_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("state_of_play must be a boolean")
+        return value
 
     @model_validator(mode="wrap")
     @classmethod
@@ -2186,6 +2208,75 @@ async def _search_response(req, response, owner):
     )
 
 
+async def v1_where_used(request: Request, req: WhereUsedRequest) -> WhereUsedResponse:
+    """Every stored chunk that holds one exact name, grouped, with the coverage line
+    (agent/where_used.py): no model, embed or rerank call. Added by the lifespan only while
+    NAME_SWEEP_ENABLED is on; logs and spans carry counts, never the name or text."""
+    request_id = request.state.request_id
+    started = time.monotonic()
+    root_span = start_span(
+        tracer,
+        "v1.where_used",
+        context=parent_context(request.headers),
+        kind=SpanKind.SERVER,
+        attributes={"http.request_id": request_id},
+    )
+    with _request_span(request, root_span, "where_used", started) as owner:
+        await _admit(owner)
+        return await _within_deadline(owner, _where_used_response(owner, req))
+
+
+async def _where_used_response(owner, req):
+    request_id, started = owner.request.state.request_id, owner.started
+    physical = bound_settings(await serving_generation()).qdrant_collection
+    index = await where_used.phrase_index_state(qdrant, physical)
+    if index == "unreadable":
+        log.warning(json_log(request_id, "where_used", outcome="index_unreadable"))
+        raise AppError(503, where_used.UNREADABLE_INDEX_CODE, where_used.UNREADABLE_INDEX_MESSAGE)
+    if index != "present":
+        log.warning(json_log(request_id, "where_used", outcome="no_phrase_index", index=index))
+        raise AppError(422, where_used.NO_INDEX_CODE, where_used.NO_INDEX_MESSAGE)
+    try:
+        result = await name_sweep(
+            qdrant, physical, req.name, where_used.sweep_limits(settings),
+            scope=sweep_scope(req.product, req.version, req.doc_id),
+            prefixes=where_used.sweep_prefixes(settings),
+        )
+    except Exception as exc:
+        _span_error(owner.span, exc)
+        log.error(json_log(request_id, "where_used", error=error_type(exc)))
+        raise AppError(502, "upstream_error", "retrieval failed") from exc
+    owner.span.set_attributes({"rag.where_used.chunks": result.chunks, "rag.where_used.cut": result.cut})
+    log.info(
+        json_log(
+            request_id,
+            "where_used",
+            outcome="ok",
+            chunks=result.chunks,
+            groups=len(result.groups),
+            documents=result.documents,
+            candidates=result.candidates,
+            pages=result.pages,
+            cut=result.cut,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+    )
+    return where_used.response(request_id, result)
+
+
+def _add_where_used_route() -> BaseRoute:
+    app.router.add_api_route(
+        where_used.PATH, v1_where_used, methods=["POST"], response_model=WhereUsedResponse,
+        include_in_schema=False,
+    )
+    return app.router.routes[-1]
+
+
+def _remove_route(route: BaseRoute) -> None:
+    with contextlib.suppress(ValueError):
+        app.router.routes.remove(route)
+
+
 def evidence_service() -> EvidenceService:
     """The exact-evidence service, built at call time so seams swap as for core_deps()."""
     return EvidenceService(qdrant, settings, evidence_access)
@@ -2737,6 +2828,7 @@ async def _answer_response(req, response, is_stream, owner):
         hits=hits,
         query_kind=kind,
         timings=timings,
+        identifier_lookups=found.identifier_lookups,
     )
     await _attach_zos_observation(owner, core_input, req.query)
 
@@ -2977,6 +3069,10 @@ def _chat_final_frames(
         return
 
     if output.citations:
+        if settings.answer_currency_line_enabled and (
+                lines := currency_lines(output.citations, output.hits)):
+            # its own delta before the list, so a client still reads the last delta as that list
+            yield format_openai_chunk(chat_id, llm_model, delta_content=currency_text(lines))
         cites_delta = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
 
@@ -3117,6 +3213,7 @@ async def _prepare_chat_remote(
     core_input.query_kind = found.kind
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
+    core_input.identifier_lookups = found.identifier_lookups
     if found.research_searches is not None:
         owner.request.state.research_searches = found.research_searches
     if tool_research:
@@ -3373,6 +3470,8 @@ async def _chat_response(req, response, owner):
     effort = (req.reasoning_effort if req.reasoning_depth is None
               else settings.reasoning_depth_effort(req.reasoning_depth))
     require_offered_effort(effort)
+    if require_state_of_play(req):
+        return _state_of_play_response(req, owner, effort)
     require_research_mode(req.research_mode)
     tool_research = require_tool_research(owner.request, req)
     if tool_research and settings.tool_research_deadline_s > 0:
@@ -3442,6 +3541,8 @@ async def _chat_response(req, response, owner):
     if output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
     if output.citations:
+        if settings.answer_currency_line_enabled:
+            content += currency_text(currency_lines(output.citations, output.hits))
         content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
 
     with use_span(root_span, end_on_exit=False):
@@ -3468,3 +3569,109 @@ async def _chat_response(req, response, owner):
     ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
 
+def require_state_of_play(req: ChatRequest) -> bool:
+    """Whether this turn writes a state of play (docs/agent.md#state-of-play), decided before any
+    model, search or z/OS call. Each refusal is a fixed 422; the mode reads chat text only, so
+    research, tool research, images and a Splunk context are refused with it."""
+    if req.state_of_play is None:
+        return False
+    if not settings.state_of_play_enabled:
+        raise AppError(422, *state_of_play.DISABLED)
+    if not req.state_of_play:
+        return False
+    if not req.stream:
+        raise AppError(422, *state_of_play.STREAM_ONLY)
+    if req.research_mode or req.tool_research or req.images or req.splunk_context is not None:
+        raise AppError(422, "invalid_request", "request body failed validation")
+    return True
+
+
+def _state_of_play_response(req: ChatRequest, owner: _RequestSpan, effort):
+    """A state of play: the chat is checked, framed and cut to the window before the headers,
+    then one streamed model call. No serving gate, retrieval, embedding, history packing, z/OS
+    read or feedback record; the request-size guard applied at validation."""
+    request = owner.request
+    request_id = request.state.request_id
+    try:
+        prepare_chat_turn(req.messages)
+    except InvalidChatTurn as exc:
+        log.warning(json_log(request_id, "invalid_chat_turn", reason=error_type(exc)))
+        raise AppError(422, "invalid_request", "request body failed validation") from exc
+    _require_reasoning_model(request_id, owner.endpoint)
+    llm_model = settings.require_reasoning_model()
+    cap = settings.state_of_play_max_tokens + settings.llm_thinking_reserve_tokens_simple
+    try:
+        draft = state_of_play.plan(
+            req.messages, strip_zos=settings.state_of_play_zos_strip_enabled,
+            room_tokens=settings.llm_max_model_len - cap - settings.llm_token_safety_margin,
+        )
+    except state_of_play.ObservationChat:
+        raise AppError(422, *state_of_play.OBSERVATION_CHAT) from None
+    except state_of_play.TooLargeForWindow:
+        log.warning(json_log(request_id, "state_of_play", error="PromptBudgetExceeded"))
+        raise AppError(
+            422, "prompt_budget_exceeded", "prompt exceeds the model token budget"
+        ) from None
+    request.state.feedback_suppressed = True
+    temperature = req.temperature if req.temperature is not None else settings.llm_temperature
+    owner.before_answer = True
+    return owner.stream(
+        _state_of_play_stream(
+            owner, draft, effort or settings.llm_reasoning_effort_simple, temperature, cap,
+            llm_model,
+        ),
+        keepalive=True,
+        media_type="text/event-stream",
+    )
+
+
+async def _state_of_play_stream(
+    owner: _RequestSpan, draft: state_of_play.Draft, effort: str, temperature: float, cap: int,
+    llm_model: str,
+) -> AsyncIterator[str]:
+    """The label first; the model's text whole once it has ended (a citations section of its own
+    is removed, which needs all of it), then the coverage line and the carried-over citations;
+    the final frame of an unverified draft. The keepalive holds the wait. A failure after the
+    label is the stream's error frame (stream first)."""
+    request_id = owner.request.state.request_id
+    chat_id = f"chatcmpl-{request_id}"
+    yield format_openai_chunk(chat_id, llm_model, delta_content=f"{state_of_play.LABEL}\n\n")
+    owner.answer_begins()
+    parts: list[str] = []
+    finish: str | None = None
+    ttft_ms: int | None = None
+    events = core_deps().llm.stream(draft.messages, effort, temperature, cap)
+    bounded = _deadline_iter(owner, events)
+    try:
+        async for item in bounded:
+            if isinstance(item, ModelDone):
+                finish, ttft_ms = item.finish_reason, item.ttft_ms
+            else:
+                parts.append(item.delta)
+        if finish is None:
+            raise TruncatedStreamError(len(parts), REASON_MISSING_FINISH)
+    except Exception as exc:  # noqa: BLE001 - the stream's fixed-text boundary
+        owner.stream_terminal = True
+        _record_stream_failure(owner, "chat", "state_of_play", "unknown", 0, exc)
+        yield format_openai_error(*stream_error_fields(exc))
+        yield format_openai_done()
+        return
+    finally:
+        await bounded.aclose()
+        await events.aclose()
+    owner.stream_terminal = True
+    body = state_of_play.draft_body("".join(parts))
+    # A draft the model did not finish, or left empty, is marked as an ordinary answer cut the
+    # same way is; an empty one gets no coverage or citations, so it never reads as a draft.
+    state = ("unverified_draft" if finish == "stop" and body.strip()
+             else "generation_incomplete")
+    if body.strip():
+        yield format_openai_chunk(chat_id, llm_model, delta_content=draft.closing(body))
+    _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0, ttft_ms=ttft_ms,
+                     llm_model=llm_model, verification_state=state)
+    log.info(json_log(request_id, "chat", mode="state_of_play", stream=True,
+                      finish_reason=finish, verification_state=state, **draft.log_fields()))
+    yield format_openai_chunk(
+        chat_id, llm_model, finish_reason=finish, extra=state_of_play.final_fields(state)
+    )
+    yield format_openai_done()

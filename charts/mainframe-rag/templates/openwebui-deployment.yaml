@@ -291,6 +291,12 @@ spec:
             - name: RAG_RESEARCH_MODE
               value: "true"
             {{- end }}
+            {{- if eq (toString (dig "agent" "STATE_OF_PLAY_ENABLED" false (.Values.tunables | default dict))) "true" }}
+            # State of play (docs/agent.md#state-of-play): the docs Pipe lists its entry. The
+            # agent's STATE_OF_PLAY_ENABLED is the same site tunable.
+            - name: RAG_STATE_OF_PLAY
+              value: "true"
+            {{- end }}
             {{- if include "mainframe-rag.toolResearchEntry" . }}
             # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
             # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same

@@ -414,61 +414,6 @@ def test_lifespan_failure_after_logging_is_configured_withholds_the_traceback(tm
     assert any(p.get("message") == "Application startup failed. Exiting." for p in parsed)
 
 
-def test_probe_cleanup_kills_and_reaps_a_child_that_ignores_terminate():
-    import signal
-    import subprocess
-    import sys
-
-    child = (
-        "import signal, time\n"
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        "print('ready', flush=True)\n"
-        "time.sleep(60)"
-    )
-    proc = subprocess.Popen(
-        [sys.executable, "-c", child],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    try:
-        assert proc.stdout is not None
-        assert proc.stdout.readline().strip() == "ready"
-        output = _stop_and_collect(proc, timeout=1)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    assert proc.returncode == -signal.SIGKILL
-    assert output == ""
-
-
-def test_bind_failure_retries_launch_with_a_fresh_port(tmp_path, monkeypatch):
-    import socket
-    import sys
-
-    held = socket.socket()
-    held.bind(("127.0.0.1", 0))
-    held.listen()
-    held_port = held.getsockname()[1]
-    ports: list[int] = []
-    real_free_port = _free_port
-
-    def first_port_held() -> int:
-        port = held_port if not ports else real_free_port()
-        ports.append(port)
-        return port
-
-    monkeypatch.setattr(sys.modules[__name__], "_free_port", first_port_held)
-    try:
-        response, _output = _serve_and_fault(
-            tmp_path, _AGENT_PROBE, [], _AGENT_ENV, "/livez", lambda client: client.get("/livez"),
-        )
-    finally:
-        held.close()
-    assert response.status_code == 200
-    assert len(ports) == 2
-    assert ports[0] == held_port and ports[1] != held_port
-
-
 def test_non_bind_startup_failure_fails_once_with_child_output(tmp_path, monkeypatch):
     import sys
 

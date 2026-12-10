@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -3048,12 +3049,15 @@ SERVING_ENTRY_MODULES = (
     "mainframe_rag.mcp.site_probe",
     "mainframe_rag.ops.__main__",
     "mainframe_rag.ops.cli",
+    "mainframe_rag.eval.tool_qualification",
+    "mainframe_rag.tools.name_sweep_count",
 )
 PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.ingest.run_ingest",
     "mainframe_rag.ingest.generations",
     "mainframe_rag.tools.text_to_pdf",
     "mainframe_rag.tools.text_check",
+    "mainframe_rag.tools.book_check",
     "mainframe_rag.serve.__main__",
     "mainframe_rag.eval.acceptance",
     "mainframe_rag.eval.answers",
@@ -3301,3 +3305,411 @@ def test_only_ingest_only_callables_reach_the_deferred_pymupdf_imports():
     reaching, at_module_level = _callables_reaching_the_deferred_pdf_imports(seen)
     assert reaching == INGEST_ONLY_CALLABLES
     assert at_module_level == []
+
+
+# --- Exact identifier lookups of a long pasted message (docs/agent.md#long-messages) ------
+# Synthetic original logs: invented ZQX message ids, members and form numbers.
+
+_LOG_QUESTION = "Our nightly batch job ended badly, what do these messages mean?"
+_LOG_DUMP = [f"{0x3000 + 16 * i:08X}  FFFF{i:03X}A EEEE{i:03X}B 0000{i:04X} 1234ABCD" for i in range(40)]
+
+
+def _log_ids(count: int) -> list[str]:
+    return [f"ZQX{100 + i}E" for i in range(count)]
+
+
+def _job_log(ids: list[str], *, repeat: int = 1) -> str:
+    lines = [f"12.01.{i:02d} JOB04711 {mid} SYNTHETIC CONDITION ON UNIT, RC=08"
+             for _ in range(repeat) for i, mid in enumerate(ids)]
+    return "\n".join([_LOG_QUESTION, *lines, *_LOG_DUMP, "Please explain each message."])
+
+
+def _entry(mid: str, chunk_id: str | None = None) -> SearchHit:
+    return SearchHit(
+        chunk_id=chunk_id or f"c-{mid}", score=0.5, cite=f"SA22-0000-00 Synthetic Reference, {mid}, p. 1",
+        heading=mid, text=f"{mid}\nExplanation: original synthetic entry text.", doc_id="SA22-0000-00",
+        title="Synthetic Reference", page_label="1", chunk_type="message", message_ids=(mid,),
+    )
+
+
+class _Lookups:
+    """Exact-lookup double: one entry per known identifier value; records every call."""
+
+    def __init__(self, known: dict[str, SearchHit], *, fail_on: str | None = None,
+                 hang_on: tuple[str, ...] = ()):
+        self.known, self.fail_on, self.hang_on = known, fail_on, hang_on
+        self.calls: list[tuple[object, str]] = []
+
+    async def __call__(self, identifiers, text, *, product, version, settings):
+        import asyncio
+
+        self.calls.append((identifiers, text))
+        if text in self.hang_on:
+            await asyncio.Event().wait()
+        if text == self.fail_on:
+            raise RuntimeError("canary-upstream-QX9 connection reset by peer")
+        hit = self.known.get(text)
+        return [hit] if hit is not None else []
+
+
+def _lookup_settings(**overrides) -> Settings:
+    return _settings(identifier_lookups_enabled=True, answer_select_enabled=False,
+                     answer_expand_enabled=False, **overrides)
+
+
+def _ordinary(*mids: str):
+    def retrieve(_qdrant, _embedder, _collection, query, **_kwargs):
+        return [_entry(m) for m in mids], "identifier", {}
+    return retrieve
+
+
+async def _answer(settings, lookups, message, *, stream=False, retrieve=None, llm=None):
+    llm = llm or CoreFakeLLM()
+    deps = replace(_deps(settings, llm, retrieve or _ordinary("ZQX100E", "ZQX101E")), lookup=lookups)
+    source = AnswerCoreInput(query=message)
+    if stream:
+        events = [item async for item in execute_answer_core_stream(source, deps)]
+        output = events[-1]["output"]
+        first = events[0]["delta"] if events[0]["type"] == "token" else None
+        return output, llm, first
+    return await execute_answer_core(source, deps), llm, None
+
+
+def _line(unheaded: list[str], not_looked_up: int = 0) -> str:
+    """The fixed line, written out independently of IDENTIFIER_LOOKUP_LINE."""
+    parts = []
+    if unheaded:
+        parts.append(f"No supplied excerpt has an entry for: {', '.join(unheaded)}.")
+    if not_looked_up:
+        parts.append(f"Not checked (too many identifiers or out of time): {not_looked_up}.")
+    return " ".join(parts)
+
+
+_LINE_STARTS = ("No supplied excerpt has an entry for:", "Not checked (too many identifiers")
+
+
+def _begins_a_line(texts, identifier: str) -> bool:
+    return any(re.search(rf"^[^\w\n]*{re.escape(identifier)}(?!\w)", t, re.IGNORECASE | re.MULTILINE)
+               for t in texts)
+
+
+@pytest.mark.anyio
+async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order():
+    from mainframe_rag.retrieve.filters import QueryIdentifiers
+
+    ids = _log_ids(30)
+    message = _job_log(ids, repeat=2)  # every line twice: one lookup per distinct id
+    absent = {"ZQX105E", "ZQX117E"}
+    lookups = _Lookups({m: _entry(m) for m in ids if m not in absent})
+    settings = _lookup_settings()
+    assert len(message) > settings.query_max_chars
+    output, llm, _ = await _answer(settings, lookups, message)
+
+    looked = ids[:24]  # IDENTIFIER_LOOKUPS_MAX defaults to 24
+    assert [text for _, text in lookups.calls] == looked
+    assert [f for f, _ in lookups.calls] == [QueryIdentifiers(message_ids=[m]) for m in looked]
+    # Ordinary hits first, then one entry per found identifier in paste order, none twice;
+    # dump words shaped like ids (FFFF001A) are never looked up.
+    assert [h.chunk_id for h in output.hits] == [
+        "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in looked[2:] if m not in absent)]
+    assert output.answer.startswith(f"{_line(['ZQX105E', 'ZQX117E'], 6)}\n\n")
+    prompt = llm.calls[0]["messages"][-1].content
+    assert not any(s in prompt for s in _LINE_STARTS)  # the line is the reader's, not the model's
+    assert f"Question: {message}\n" in prompt
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("at_bound", [True, False])
+async def test_lookups_at_exactly_the_bound_and_one_over_it(at_bound):
+    ids = _log_ids(14)
+    lookups = _Lookups({m: _entry(m) for m in ids})
+    settings = _lookup_settings(identifier_lookups_max=14 if at_bound else 13)
+    output, _, _ = await _answer(settings, lookups, _job_log(ids))
+    assert len(lookups.calls) == (14 if at_bound else 13)
+    if at_bound:
+        assert not output.answer.startswith(_LINE_STARTS)
+    else:
+        assert output.answer.startswith(_line([], 1) + "\n\n")
+        assert "c-ZQX113E" not in [h.chunk_id for h in output.hits]
+
+
+@pytest.mark.anyio
+async def test_an_entry_found_but_dropped_by_the_packed_cap_is_named():
+    ids = _log_ids(14)
+    lookups = _Lookups({m: _entry(m) for m in ids})
+    # Two ordinary hits under a cap of five leave three appended entries; the line is read
+    # from the evidence, so the entries found but not appended are named.
+    settings = _lookup_settings(identifier_lookups_packed_excerpts=5)
+    output, _, _ = await _answer(settings, lookups, _job_log(ids))
+    assert [h.chunk_id for h in output.hits] == [
+        "c-ZQX100E", "c-ZQX101E", "c-ZQX102E", "c-ZQX103E", "c-ZQX104E"]
+    assert output.answer.startswith(_line(ids[5:]) + "\n\n")
+
+
+@pytest.mark.anyio
+async def test_the_line_is_true_when_the_collection_holds_the_family_form():
+    """An entry stored as IEASYSxx or DFS058 is not one for IEASYS00 or DFS058I: the line says
+    no excerpt begins with them, which holds, and claims nothing about the collection."""
+    fillers = _log_ids(12)
+    message = "\n".join([_LOG_QUESTION, *fillers, "IEASYS00 SELECTED", "DFS058I ZQX COMMAND DONE",
+                         *_LOG_DUMP])
+    family = [_entry("IEASYSxx"), _entry("DFS058")]
+    lookups = _Lookups({m: _entry(m) for m in fillers})
+    output, _, _ = await _answer(_lookup_settings(), lookups, message,
+                                 retrieve=lambda *_a, **_k: (family, "identifier", {}))
+    assert [text for _, text in lookups.calls][12:] == ["IEASYS00", "DFS058I"]
+    line = output.answer.split("\n\n", 1)[0]
+    assert line == _line(["IEASYS00", "DFS058I"])
+    assert {"c-IEASYSxx", "c-DFS058"} <= {h.chunk_id for h in output.hits}
+    texts = [h.text for h in output.hits]
+    assert not any(_begins_a_line(texts, m) for m in ("IEASYS00", "DFS058I"))
+    assert "collection" not in line
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["budget", "error"])
+async def test_a_lookup_cut_by_the_budget_or_failing_is_not_looked_up(failure):
+    """Either way the answer returns with what it has, streamed with the line first, and no
+    error text reaches it."""
+    ids = _log_ids(14)
+    cut = ("ZQX106E", "ZQX107E") if failure == "budget" else ("ZQX106E",)
+    lookups = _Lookups({m: _entry(m) for m in ids}, hang_on=cut if failure == "budget" else (),
+                       fail_on=cut[0] if failure == "error" else None)
+    settings = _lookup_settings(identifier_lookups_budget_s=0.2)
+    output, llm, first = await _answer(settings, lookups, _job_log(ids), stream=True)
+    assert output.finish_reason == "stop" and len(llm.calls) == 1
+    assert [h.chunk_id for h in output.hits] == [
+        "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in ids[2:] if m not in cut)]
+    assert first == _line([], len(cut)) + "\n\n"
+    assert output.answer.startswith(first)
+    assert "canary" not in output.answer and "canary" not in llm.calls[0]["messages"][-1].content
+
+
+@pytest.mark.anyio
+async def test_no_lookup_within_the_query_length_or_when_the_query_carries_every_identifier():
+    lookups = _Lookups({})
+    settings = _lookup_settings()
+    short = "What do ZQX100E and ZQX101E mean?"
+    carried = "\n".join([_LOG_QUESTION, "ZQX100E SYNTHETIC CONDITION", *_LOG_DUMP * 2])
+    assert len(carried) > settings.query_max_chars
+    for message in (short, carried):
+        output, _, _ = await _answer(settings, lookups, message)
+        assert not output.answer.startswith(_LINE_STARTS)
+    assert lookups.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_lookups_off_keeps_the_turn_byte_identical(stream):
+    """The default: no lookup, no line; prompt, hits and every output field as without the
+    lookup seam at all."""
+    ids = _log_ids(30)
+    message = _job_log(ids)
+    settings = _settings(answer_select_enabled=False, answer_expand_enabled=False)
+    assert settings.identifier_lookups_enabled is False
+    spy = _Lookups({m: _entry(m) for m in ids})
+    wired, wired_llm, wired_first = await _answer(settings, spy, message, stream=stream)
+    bare, bare_llm, bare_first = await _answer(settings, None, message, stream=stream)
+    assert spy.calls == []
+    assert wired == bare and wired_first == bare_first
+    assert wired_llm.calls == bare_llm.calls
+    assert not any(s in wired.answer for s in _LINE_STARTS)
+    assert [h.chunk_id for h in wired.hits] == ["c-ZQX100E", "c-ZQX101E"]
+
+
+@pytest.mark.anyio
+async def test_identifiers_round_trip_exactly_from_the_paste_to_the_filter_and_the_line():
+    from mainframe_rag.retrieve.filters import QueryIdentifiers
+
+    fillers = _log_ids(12)
+    odd = ["  SYS1.PARMLIB(ZQXLNK00)  ", "ZQX200W.   ", "see (GC99-1234-01).\t", "ABEND S0C4 in ZSTEP1  "]
+    message = "\n".join([_LOG_QUESTION, *fillers, *odd, *_LOG_DUMP])
+    lookups = _Lookups({m: _entry(m) for m in fillers})
+    output, _, _ = await _answer(_lookup_settings(), lookups, message)
+    tail = lookups.calls[12:]
+    assert tail == [
+        (QueryIdentifiers(members=["ZQXLNK00"]), "ZQXLNK00"),
+        (QueryIdentifiers(message_ids=["ZQX200W"]), "ZQX200W"),
+        (QueryIdentifiers(doc_ids=["GC99-1234-01"]), "GC99-1234-01"),
+        (QueryIdentifiers(system_codes=["0C4"]), "0C4"),
+    ]
+    assert output.answer.startswith(_line(["ZQXLNK00", "ZQX200W", "GC99-1234-01", "0C4"]) + "\n\n")
+
+
+def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
+    from mainframe_rag.agent.identifier_lookups import LINE_MAX_IDS, LookupOutcome
+    from mainframe_rag.agent.user_message import PastedIdentifier
+
+    def mid(value):
+        return PastedIdentifier("message_id", value)
+
+    many = [mid(f"ZQX{300 + i}E") for i in range(LINE_MAX_IDS + 3)]
+    looked_up = (mid("ZQX100E"), mid("ZQX101E"), PastedIdentifier("doc_number", "GC99-1234-01"),
+                 PastedIdentifier("doc_number", "GC99-5678"), *many)
+    outcome = LookupOutcome(identifiers=len(looked_up) + 5, looked_up=looked_up,
+                            absent=1, failed=2, added=2)
+    supplied = [
+        ("ZQX100E\nExplanation: synthetic.", "SA22-0000-00"),
+        # ZQX300E heads a line; ZQX301E is only mentioned; the excerpt is from GC99-1234-01.
+        ("  ZQX300E\nExplanation: see also ZQX301E.", "GC99-1234-01"),
+        # A retained range is all that counts: a heading cut from the excerpt is not read.
+        ("Explanation: ZQX101E text whose heading line was not retained.", "SA22-0000-00"),
+    ]
+    named = ["ZQX101E", "GC99-5678", *(i.value for i in many[1:])]
+    shown = ", ".join(named[:LINE_MAX_IDS]) + f", +{len(named) - LINE_MAX_IDS} more"
+    assert outcome.line(supplied) == (
+        f"No supplied excerpt has an entry for: {shown}. "
+        "Not checked (too many identifiers or out of time): 5.")
+    assert LookupOutcome(identifiers=1, looked_up=(mid("ZQX100E"),), absent=0, failed=0,
+                         added=0).line(supplied) is None
+    # Completion codes as the paste side canonicalised them: an entry headed S0C4 is one for
+    # 0C4 and SB37 for B37; a row opening with a bare 064 is not one for wait state W064.
+    codes = tuple(PastedIdentifier("system_code", c) for c in ("0C4", "W064", "B37"))
+    assert LookupOutcome(identifiers=3, looked_up=codes, absent=0, failed=0, added=0).line(
+        [("S0C4\nExplanation: synthetic.", "D"), ("SB37\nExplanation: synthetic.", "D"),
+         ("064   Synthetic return-code table row.", "D")]
+    ) == "No supplied excerpt has an entry for: W064."
+    assert outcome.span_attributes() == {
+        "rag.identifier_lookup_identifiers": len(looked_up) + 5,
+        "rag.identifier_lookup_searches": len(looked_up),
+        "rag.identifier_lookup_absent": 1,
+        "rag.identifier_lookup_failed": 2,
+        "rag.identifier_lookup_added": 2,
+    }
+
+
+def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_lines():
+    from mainframe_rag.agent.user_message import PastedIdentifier, pasted_identifiers
+
+    lines = [
+        "Why did the nightly job end this way?",
+        "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
+        "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4",
+        "00001000  FFFF001A EEEE002B 0000ABCD 12345678",
+        "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
+        # Arabic-Indic digits and a ligature that upper-casing folds: never an identifier.
+        "ZQX\u0661\u0662\u0663I and zq\ufb01123e",
+        "see GC99-1234-01 and U4038",
+    ]
+    message = "\n".join(lines)
+    assert pasted_identifiers(message) == [
+        PastedIdentifier("message_id", "ZQX104E"),
+        # Within a line: message ids, completion codes, members, document numbers.
+        PastedIdentifier("message_id", "ZQX377I"),
+        PastedIdentifier("system_code", "0C4"),
+        PastedIdentifier("member", "ZQXPRM07"),
+        PastedIdentifier("system_code", "U4038"),
+        PastedIdentifier("doc_number", "GC99-1234-01"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_lookups_run_at_the_default_selection_and_expansion_settings():
+    from mainframe_rag.retrieve.query import NeighbourHit
+
+    ids = _log_ids(14)
+    lookups = _Lookups({m: _entry(m) for m in ids if m != "ZQX105E"})
+    settings = _settings(identifier_lookups_enabled=True)
+    assert settings.answer_select_enabled and settings.answer_expand_enabled
+    output, _, _ = await _answer(settings, lookups, _job_log(ids))
+    assert output.answer.startswith(_line(["ZQX105E"]) + "\n\n")
+    retrieved = [h.chunk_id for h in output.hits if not isinstance(h, NeighbourHit)]
+    assert retrieved == ["c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in ids[2:] if m != "ZQX105E")]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_line_opens_a_turn_with_no_hits(stream):
+    ids = _log_ids(14)
+    llm = CoreFakeLLM()
+    output, _, first = await _answer(_lookup_settings(), _Lookups({}), _job_log(ids),
+                                     stream=stream, retrieve=_ordinary(), llm=llm)
+    assert output.hits == [] and llm.calls == []
+    line, rest = output.answer.split("\n\n", 1)
+    assert line == _line(ids)
+    assert rest.startswith("No manual excerpts carry ZQX100E, ZQX101E")
+    assert first is None  # a stream with no excerpts yields only its final record
+
+
+@pytest.mark.anyio
+async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time():
+    """Thousands of distinct identifiers at the chat body limit: the lookups stop at the bound,
+    the rest is a count, and the line reads the 48 excerpts once, not once per identifier. The
+    one time-based assertion here: switching the lookups on adds well under a second."""
+    import time
+
+    def settings(on):
+        return _settings(identifier_lookups_enabled=on, answer_select_enabled=False,
+                         answer_expand_enabled=False)
+
+    limit = settings(True).chat_max_body_chars
+    lines = [_LOG_QUESTION]
+    size = len(_LOG_QUESTION)
+    for i in range(20000):
+        line = f"ZQX{i:05d}E RC=08"
+        if size + 1 + len(line) > limit:
+            break
+        lines.append(line)
+        size += 1 + len(line)
+    message = "\n".join(lines)
+    distinct = len(lines) - 1
+    assert distinct > 5000 and len(message) <= limit
+    filler = "\n".join(f"Synthetic explanation line {k} of a long filler excerpt." for k in range(80))
+    hits = [_entry(f"ZQY{i:03d}E", f"c-{i}").model_copy(update={"text": filler}) for i in range(48)]
+
+    async def timed(on):
+        lookups = _Lookups({})
+        start = time.perf_counter()
+        output, _, _ = await _answer(settings(on), lookups, message,
+                                     retrieve=lambda *_a, **_k: (hits, "identifier", {}))
+        return time.perf_counter() - start, output, lookups
+
+    off_s, off, _ = await timed(False)
+    on_s, on, lookups = await timed(True)
+    looked = [f"ZQX{i:05d}E" for i in range(24)]  # IDENTIFIER_LOOKUPS_MAX defaults to 24
+    assert [text for _, text in lookups.calls] == looked
+    assert on.answer == f"{_line(looked, distinct - 24)}\n\n{off.answer}"
+    assert on_s - off_s < 1.0
+
+
+class _ConfirmedCount:
+    """A server-confirmed count that always fits, so the answer request carries its cap."""
+
+    remote_confirmed = True
+
+    def count_messages(self, messages, *, reasoning_effort=None):
+        return 1000
+
+
+@pytest.mark.anyio
+async def test_at_the_defaults_an_answer_and_a_chat_follow_up_ask_what_they_asked_before_the_ceilings_rose():
+    """The ceilings were raised with every default kept (2026-12-09): an ordinary answer and a
+    chat follow-up still retrieve at the same limits, pack the same number of excerpts and send
+    the same number of model requests with the same output cap."""
+    settings = _settings()
+    limits: list[int] = []
+    pool = [agent_hit().model_copy(update={"chunk_id": f"c{n}", "page_start": n, "page_label": str(n),
+                                           "doc_id": f"SA22-{n:04d}-00"}) for n in range(1, 61)]
+
+    def retrieve(*_a, limit=8, **_k):
+        limits.append(limit)
+        return pool[:limit], "nl", {}
+
+    seen = []
+    for core_input in (
+        AnswerCoreInput(query="How is the lookaside area sized?"),
+        AnswerCoreInput(query="How do I resolve it?", is_chat=True, messages=[
+            ChatMessage(role="user", content="What does IEA500I mean?"),
+            ChatMessage(role="assistant", content="It reports a restart."),
+            ChatMessage(role="user", content="How do I resolve it?"),
+        ]),
+    ):
+        transport = _answer_transport()
+        deps = _deps(settings, HttpxLLMClient(settings, client=transport), retrieve)
+        deps.tokenizer = _ConfirmedCount()
+        limits.clear()
+        output = await execute_answer_core(core_input, deps)
+        seen.append((list(limits), len(output.hits), [b.get("max_tokens") for b in transport.stream_bodies]))
+    # Selection's 40 candidates (one leg; an anchored follow-up's two), 16 packed, and two model
+    # requests: the selection call with no cap, the answer call with 2,560 + 8,192 tokens.
+    assert seen == [([40], 16, [None, 10752]), ([40, 40], 16, [None, 10752])]

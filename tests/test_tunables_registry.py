@@ -58,6 +58,8 @@ def ends(entry: tunables.Tunable) -> tuple[tunables.Value, tunables.Value]:
         return False, True
     if entry.kind == "enum":
         return entry.choices[0], entry.choices[-1]
+    if entry.kind == "str":
+        return entry.default.split(",")[0], entry.default  # type: ignore[union-attr]
     return entry.minimum, entry.maximum  # type: ignore[return-value]
 
 
@@ -79,6 +81,9 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
         return {"true": True, "false": False}, [*words, "1", "0", "first"]
     if entry.kind == "enum":
         return {choice: choice for choice in entry.choices}, [*words, "true", "1"]
+    if entry.kind == "str":
+        return {low: low, high: high}, [*words, "true", "1", f"{high},", f",{low}", f"{low} ", f" {low}",
+                                        f"{low}\n", low * 3, ",".join([low] * 41)]  # type: ignore[operator]
     accepted: dict[str, tunables.Value] = {}
     refused = [*words, "true", "first", "1_0", "1e1", "0x10", ".5", "٣", "NaN", "inf", "--1", "9" * 19,
                tunables.shown(low - 1), tunables.shown(high + 1)]  # type: ignore[operator]
@@ -172,6 +177,7 @@ def test_the_registry_is_well_formed():
         assert entry.pods and set(entry.pods) <= set(tunables.PODS) and len(set(entry.pods)) == len(entry.pods)
         assert entry.description.strip() and "\n" not in entry.description, entry.name
         assert (entry.kind == "enum") == bool(entry.choices), entry.name
+        assert (entry.kind == "str") == bool(entry.pattern and entry.shape), entry.name
         assert is_number(entry) == (entry.minimum is not None and entry.maximum is not None), entry.name
         if is_number(entry):
             assert entry.minimum <= entry.maximum, entry.name
@@ -225,7 +231,7 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
         assert str(caught.value) == entry.message(), text
     low, high = ends(entry)
     family = {"int": f"an integer from {low} to {high}", "bool": "true/false",
-              "enum": "one of " + ", ".join(entry.choices),
+              "enum": "one of " + ", ".join(entry.choices), "str": entry.shape,
               "float": f"a number from {tunables.shown(low)} to {tunables.shown(high)}"}
     assert entry.message() == f"{entry.name} must be {family[entry.kind]}"
     assert SUPPLIED not in entry.message()
@@ -350,7 +356,7 @@ def test_the_chart_refuses_what_the_mapper_would_never_write(entry, tmp_path):
     assert run_tool("map_values.py", "--out", str(out), env={}).returncode == 0
     pod = entry.pods[0]
     # --set-json takes JSON: a choice is a quoted string.
-    good = json.dumps(sample(entry)) if entry.kind == "enum" else tunables.shown(sample(entry))
+    good = json.dumps(sample(entry)) if entry.kind in ("enum", "str") else tunables.shown(sample(entry))
     wrong = [f'tunables.{pod}.{entry.name}="{SUPPLIED}"', f"tunables.{pod}.NOT_A_TUNABLE=1",
              f"tunables.not-a-pod.{entry.name}={good}"]
     if is_number(entry):
@@ -561,6 +567,7 @@ def test_the_zos_read_timeout_never_goes_below_the_bridges_copy():
 # new row); a Setting that gets a key or an entry loses its name here.
 #   wiring      set by the chart or a Secret reference, never typed by an operator as a value
 #   not viable  a key would change stored data, hold unbounded text or switch a guard off
+#               (one exception, tunables.py: STATE_OF_PLAY_ZOS_STRIP_ENABLED)
 #   pending     viable and not keyed yet; the row says its class
 UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
@@ -603,8 +610,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "dense_hnsw_ef", "dense_quant_rescore", "dense_quant_oversampling", "rrf_weight_dense_nl",
         "rrf_weight_sparse_nl", "rrf_weight_dense_identifier", "rrf_weight_sparse_identifier",
         "rrf_sparse_boost_syntax", "rrf_sparse_boost_table", "retrieve_max_chunks_per_page",
-        "answer_select_candidates", "answer_expand_budget", "answer_expand_per_hit", "llm_temperature",
-        "llm_max_chunk_tokens_narrative", "rerank_candidates", "rerank_fusion_alpha",
+        "llm_temperature", "llm_max_chunk_tokens_narrative", "rerank_candidates", "rerank_fusion_alpha",
     ),
 }
 

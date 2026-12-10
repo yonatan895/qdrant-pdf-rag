@@ -1385,13 +1385,13 @@ class TaskContractsTests(unittest.TestCase):
         self.make_airgap_fixtures({})
         self.make_script_recorder("airgap/retire_legacy.sh")
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
-        proc = self.run_task("airgap:retire-legacy", "--", "--stage", "copy",
-                             "--confirm", "mainframe_manuals", "--space-verified",
+        proc = self.run_task("airgap:retire-legacy", "--", "--rollback", "--confirm",
+                             "mainframe_manuals", "--to", "mainframe_manuals__genA",
                              extra_env=self.tool_env())
         self.assertEqual(proc.returncode, 0, proc.stdout)
         calls = self.script_calls("airgap/retire_legacy.sh")
         self.assertEqual([c["argv"] for c in calls],
-                         [["--stage", "copy", "--confirm", "mainframe_manuals", "--space-verified"]])
+                         [["--rollback", "--confirm", "mainframe_manuals", "--to", "mainframe_manuals__genA"]])
         self.assertEqual(calls[0]["cwd"], str(self.root))
 
     def test_bridge_set_matches_operator_keys(self):

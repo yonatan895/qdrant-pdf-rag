@@ -169,7 +169,7 @@ class FakeRegistry:
         self.registry = ThreadingHTTPServer(("127.0.0.1", 0), registry)
         self.storage = ThreadingHTTPServer(("127.0.0.1", 0), storage)
         for server in (self.registry, self.storage):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.registry.server_port}"
         self.storage_url = f"http://127.0.0.1:{self.storage.server_port}"
 

@@ -162,7 +162,7 @@ class FakeAgent:
             self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
         self.scheme = "https" if tls is not None else "http"
         self.url = f"{self.scheme}://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def on(self, method: str, path: str, *replies: Reply) -> None:
         self.routes[(method, path)] = list(replies)

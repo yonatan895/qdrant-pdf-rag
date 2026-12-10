@@ -415,14 +415,14 @@ def test_chart_preserves_positive_operator_dimension_and_worker_range():
 
 @pytest.mark.parametrize("field,value,environment", [
     ("maxModelLen", 131072, "LLM_MAX_MODEL_LEN"),
-    ("maxModelLen", 262144, "LLM_MAX_MODEL_LEN"),  # the ceiling
+    ("maxModelLen", 1048576, "LLM_MAX_MODEL_LEN"),  # the ceiling
     ("thinkingReserveTokensSimple", 0, "LLM_THINKING_RESERVE_TOKENS_SIMPLE"),
     ("reasoningEfforts", "low,medium,xhigh", "LLM_REASONING_EFFORTS"),
     ("stream", False, "LLM_STREAM"),
     ("effortTransport", "chat_template", "LLM_EFFORT_TRANSPORT"),
     ("effortTransport", "none", "LLM_EFFORT_TRANSPORT"),
     ("chatMaxPriorTurnChars", 4000, "CHAT_MAX_PRIOR_TURN_CHARS"),
-    ("chatMaxTurns", 50, "CHAT_MAX_TURNS"),
+    ("chatMaxTurns", 200, "CHAT_MAX_TURNS"),
     ("followupAnchorEnabled", True, "CHAT_FOLLOWUP_ANCHOR_ENABLED"),
     ("followupAnchorEnabled", False, "CHAT_FOLLOWUP_ANCHOR_ENABLED"),
     ("answerHitLimit", 16, "ANSWER_HIT_LIMIT"),
@@ -547,19 +547,19 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
 
 
 def test_window_bounds_are_the_settings_bounds_everywhere():
-    """The window default and ceiling are 262144 (it assumes a served window at least
-    that large); the chart schema and the air-gap mapper accept exactly the Settings range."""
+    """The window default is 262144 (it assumes a served window at least that large) and its
+    ceiling 1048576; the chart schema and the air-gap mapper accept exactly the Settings range."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
 
     field = Settings.model_fields["llm_max_model_len"]
     bounds = {type(m).__name__: m for m in field.metadata}
-    assert field.default == 262144 == bounds["Le"].le and bounds["Ge"].ge == 512
+    assert (field.default, bounds["Ge"].ge, bounds["Le"].le) == (262144, 512, 1048576)
     schema = json.loads((CHART / "values.schema.json").read_text())
     window = schema["properties"]["models"]["properties"]["reasoning"]["properties"]["maxModelLen"]
-    assert (window["minimum"], window["maximum"]) == (512, 262144)
-    assert model_config.REASONING_INTEGER_FIELDS["LLM_MAX_MODEL_LEN"] == ("maxModelLen", 512, 262144)
+    assert (window["minimum"], window["maximum"]) == (512, 1048576)
+    assert model_config.REASONING_INTEGER_FIELDS["LLM_MAX_MODEL_LEN"] == ("maxModelLen", 512, 1048576)
     # Unset renders no variable: the pod keeps the Settings default.
     assert "LLM_MAX_MODEL_LEN" not in env_map(run_new_template({})["Deployment", "rag-agent"])
 
@@ -671,18 +671,18 @@ def test_token_count_source_reaches_the_pod_as_settings_accept_it():
 
 @pytest.mark.parametrize("path,bad", [
     ("models.reasoning.maxModelLen", 511), ("models.reasoning.maxModelLen", "16384"),
-    ("models.reasoning.maxModelLen", 262145),
+    ("models.reasoning.maxModelLen", 1048577),
     ("models.reasoning.reservedOutputTokens", 127),
-    ("models.reasoning.thinkingReserveTokensComplex", 16385),
+    ("models.reasoning.thinkingReserveTokensComplex", 65537),
     ("models.reasoning.reasoningEffortSimple", "unsupported"),
     ("models.reasoning.reasoningEfforts", "low,maximal"),
     ("models.reasoning.reasoningEfforts", "low, medium"),
     ("models.reasoning.reasoningEfforts", ""),
     ("models.reasoning.stream", "true"),
-    ("models.reasoning.chatMaxPriorTurnChars", 199), ("models.reasoning.chatMaxPriorTurnChars", 5001),
+    ("models.reasoning.chatMaxPriorTurnChars", 199), ("models.reasoning.chatMaxPriorTurnChars", 200001),
     ("models.reasoning.chatMaxPriorTurnChars", "4000"),
-    ("models.reasoning.chatMaxTurns", 0), ("models.reasoning.chatMaxTurns", 51),
-    ("models.reasoning.answerHitLimit", 0), ("models.reasoning.answerHitLimit", 33),
+    ("models.reasoning.chatMaxTurns", 0), ("models.reasoning.chatMaxTurns", 201),
+    ("models.reasoning.answerHitLimit", 0), ("models.reasoning.answerHitLimit", 101),
     ("models.reasoning.answerHitLimit", "16"),
     ("models.reasoning.retrieveMaxChunksPerDoc", 0), ("models.reasoning.retrieveMaxChunksPerDoc", 11),
     ("models.reasoning.imageTokenReserve", 255), ("models.reasoning.imageTokenReserve", 65537),
@@ -2253,6 +2253,21 @@ def test_openwebui_research_switch_follows_the_agents_switch(owui_chart):
     assert on["RAG_RESEARCH_MODE"]["value"] == "true"
     assert on["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.standard"
     assert env_map(docs["Deployment", "rag-agent"])["RESEARCH_MODE_ENABLED"]["value"] == "true"
+
+
+def test_openwebui_state_of_play_entry_follows_the_agents_tunable(owui_chart):
+    """One site tunable sets the agent's STATE_OF_PLAY_ENABLED and the Pipe's
+    RAG_STATE_OF_PLAY; unset or false, the Open WebUI objects render exactly as before."""
+    default = _owui(owui_chart)
+    plain = env_map(default["Deployment", "rag-openwebui"], "openwebui")
+    assert "RAG_STATE_OF_PLAY" not in plain
+    off = _owui(owui_chart, {"tunables": {"agent": {"STATE_OF_PLAY_ENABLED": False}}})
+    assert off["Deployment", "rag-openwebui"] == default["Deployment", "rag-openwebui"]
+    on = _owui(owui_chart, {"tunables": {"agent": {"STATE_OF_PLAY_ENABLED": True}}})
+    shown = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    assert set(shown) == set(plain) | {"RAG_STATE_OF_PLAY"}
+    assert shown["RAG_STATE_OF_PLAY"]["value"] == "true"
+    assert env_map(on["Deployment", "rag-agent"])["STATE_OF_PLAY_ENABLED"]["value"] == "true"
 
 
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):
@@ -4126,6 +4141,23 @@ def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansi
     assert parse_dataset_allowlist(_expand_k8s_env(raw, earlier)) == tuple(tricky)
 
 
+def test_zos_library_list_renders_only_when_set_and_reaches_the_bridge_parser(zos_chart):
+    """The member list alone renders no MCP_LIBRARY_ALLOWLIST (an existing site's bridge is
+    unchanged); a library list alone satisfies the required input and reaches the parser exactly."""
+    from mainframe_rag.mcp.bridge import parse_library_allowlist
+
+    assert "MCP_LIBRARY_ALLOWLIST" not in env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
+    libraries = ["SYS1.PROCLIB", "TEAM.A$$B.LIB", "#A.@B$"]
+    docs = _zos(zos_chart, {"datasetAllowlist": [], "libraryAllowlist": libraries})
+    container = container_map(docs["Deployment", "rag-mcp-ftp"])["bridge"]
+    earlier = {e["name"]: e.get("value", "secret") for e in container["env"]}
+    env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_DATASET_ALLOWLIST"]["value"] == ""
+    raw = env["MCP_LIBRARY_ALLOWLIST"]["value"]
+    assert raw == "SYS1.PROCLIB,TEAM.A$$$$B.LIB,#A.@B$$"
+    assert parse_library_allowlist(_expand_k8s_env(raw, earlier)) == tuple(libraries)
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])
@@ -4469,6 +4501,8 @@ def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp,
     ("zosRead.datasetAllowlist", ["SYS1.GDG(-1)"]),
     ("zosRead.datasetAllowlist", ["'SYS1.PARMLIB'"]),
     ("zosRead.datasetAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
+    ("zosRead.libraryAllowlist", ["SYS1.PARMLIB(IEASYS00)"]),  # a member: the one pattern difference
+    ("zosRead.libraryAllowlist", "SYS1.PARMLIB"),  # not a list
     ("zosRead.enabledTools", ["write_dataset"]),
     ("zosRead.jesJobnamePrefixes", ["PAY*"]),
     ("zosRead.ftp.hostIp", "192.0.2.0/24"),

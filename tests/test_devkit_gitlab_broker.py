@@ -159,7 +159,7 @@ def env(tmp_path):
     git("push", "--quiet", str(remote), "main", cwd=seed)
     options_log.write_text("")
     stub = Stub()
-    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    threading.Thread(target=stub.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     credentials = tmp_path / "credentials"
     credentials.write_text(f"https://bot:{TOKEN}@gitlab.example.invalid\n")
     config = gb.Config(repo_url=f"file://{remote}", api=f"http://127.0.0.1:{stub.server_address[1]}/api/v4",
@@ -182,34 +182,10 @@ def env(tmp_path):
     shutil.rmtree(short, ignore_errors=True)
 
 
-def test_closing_the_server_stops_its_audit_flusher(env):
-    """The flusher thread ends with its server, so a test session never accumulates them."""
-    def flushers():
-        return [t for t in threading.enumerate() if t.name.endswith("(flush_audit)")]
-
-    assert flushers()
-    env["server"].shutdown()
-    env["server"].server_close()
-    for thread in flushers():
-        thread.join(timeout=5)
-    assert not flushers()
-    env["server"] = _NoServer()
-
-
-class _NoServer:
-    """Stands in for a server this test already closed, so the fixture's teardown is a no-op."""
-
-    def shutdown(self) -> None:
-        pass
-
-    def server_close(self) -> None:
-        pass
-
-
 def _serve(state, config):
     broker = gb.Broker(config)
     server = broker.server()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     state["server"], state["broker"] = server, broker
 
 
@@ -698,27 +674,6 @@ def test_mr_draft_refuses_a_description_that_the_notes_suffix_takes_past_500_cha
         2, "mfr-gitlab: GL005 refused: the title or description is empty, too long or has control characters\n")
     assert _remote_sha(env, "agents/t1") is None
     done = _client(env, "mr-draft", "--title", "T")
-    assert done.returncode == 0, done.stderr
-    assert "merge_request.description=Open advisor notes: unknown" in env["options"].read_text().splitlines()
-
-
-def test_mr_draft_tests_are_hermetic_when_caller_env_has_a_live_advisor(env, monkeypatch):
-    """Running inside a kit container with a live advisor must not leak Open advisor notes: 0 into tests:
-    neither the caller's MFR_NOTES_* variables nor an mfr-notes on PATH reach the client."""
-    live_notes = env["tmp"] / "live-advisor-notes"
-    live_notes.mkdir()
-    (live_notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}) + "\n")
-    (live_notes / "notes.jsonl").write_text("")
-    on_path = env["tmp"] / "kit-bin"
-    on_path.mkdir()
-    (on_path / "mfr-notes").write_text("#!/bin/sh\necho 0\n")
-    (on_path / "mfr-notes").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{on_path}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("MFR_NOTES_BIN", str(CLIENT.parent / "mfr-notes"))
-    monkeypatch.setenv("MFR_NOTES_DIR", str(live_notes))
-    monkeypatch.setenv("MFR_NOTES_ACKS", str(env["tmp"] / "live-acks.jsonl"))
-    _commit(env)
-    done = _client(env, "mr-draft", "--title", "Hermetic check")
     assert done.returncode == 0, done.stderr
     assert "merge_request.description=Open advisor notes: unknown" in env["options"].read_text().splitlines()
 

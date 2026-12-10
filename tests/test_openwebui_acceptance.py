@@ -849,7 +849,7 @@ def _mock(tag, env):
             if saved[k] is not None:
                 os.environ[k] = saved[k]
     server = ThreadingHTTPServer(("127.0.0.1", 0), module.Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
@@ -971,7 +971,7 @@ def _timed_client(tmp_path, monkeypatch, handler_body):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     monkeypatch.setattr(client, "OWUI_URL", f"http://127.0.0.1:{server.server_address[1]}")
     session = object.__new__(client.Session)
     session.state, session.ctx = str(tmp_path), None
@@ -2371,7 +2371,7 @@ def _slow_agent(script):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Agent)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server, seen
 
 

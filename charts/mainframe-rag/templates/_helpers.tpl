@@ -553,7 +553,8 @@ code; without it reads would be unattributed. */ -}}
 {{- end -}}
 {{- $missing := list -}}
 {{- if not $z.secretName }}{{ $missing = append $missing "zosRead.secretName" }}{{ end -}}
-{{- if not $z.datasetAllowlist }}{{ $missing = append $missing "zosRead.datasetAllowlist" }}{{ end -}}
+{{- /* Either list admits reads; with both empty the message names the member list. */ -}}
+{{- if and (not $z.datasetAllowlist) (not $z.libraryAllowlist) }}{{ $missing = append $missing "zosRead.datasetAllowlist" }}{{ end -}}
 {{- if not $f.host }}{{ $missing = append $missing "zosRead.ftp.host" }}{{ end -}}
 {{- if not $f.hostIp }}{{ $missing = append $missing "zosRead.ftp.hostIp" }}{{ end -}}
 {{- if or (not $pp.first) (not $pp.last) }}{{ $missing = append $missing "zosRead.ftp.passivePorts" }}{{ end -}}

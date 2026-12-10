@@ -21,11 +21,14 @@
   *(Amendment, [ADR-0010](0010-team-tools-on-open-webui.md), accepted
   2026-11-02: that chat history may also hold tool output returned in
   Team-model chats, under the same rules.)*
-  *(Amendment, [ADR-0012](0012-zos-dataset-read-pilot.md), proposed: it may
+  *(Amendment, [ADR-0012](0012-zos-dataset-read-pilot.md), accepted 2026-12-09: it may
   also hold z/OS pilot observations from Docs-model chats, under the same
   rules; observation-bearing turns are suppressed from answer-record writes
   and omit the answer reference, so the feedback store never holds them while
   manual-only turns keep recording normally.)*
+  *(Amendment, [ADR-0012](0012-zos-dataset-read-pilot.md), maintainer decision
+  2026-12-10: a person may carry a state-of-play draft from a chat to the site
+  repository; the product writes nothing there.)*
   *(Amendment, [ADR-0020](0020-scheduled-site-evaluation.md), proposed; as
   built, awaiting the maintainer's decision: the scheduled site evaluation
   keeps generated evaluation questions on its own claim. The reasoning model

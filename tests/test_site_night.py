@@ -2031,9 +2031,17 @@ GRID_PATTERNS: dict[str, Any] = {
 }
 
 
+# Each value of each key once, not every pairing, with the width below, at and above the stop.
+_LOAD_LIMIT_KEYS = [
+    pytest.param(1, 1, id="1-1"),  # the smallest width and stop: one call at a time, stop after one
+    pytest.param(2, 3, id="2-3"),  # a width below the stop
+    pytest.param(4, 10, id="4-10"),  # the largest width and stop
+    pytest.param(4, 3, id="4-3"),  # a width above the stop: the stop caps the calls in flight
+]
+
+
 @pytest.mark.parametrize("pattern", list(GRID_PATTERNS))
-@pytest.mark.parametrize("stop", [1, 3, 10])
-@pytest.mark.parametrize("width", [1, 2, 4])
+@pytest.mark.parametrize("width, stop", _LOAD_LIMIT_KEYS)
 def test_every_load_limit_holds_at_every_value_of_its_key(
         tmp_path: Path, width: int, stop: int, pattern: str) -> None:
     """The arrival-recording endpoint and the real generator: three nights with the pattern on
@@ -2261,7 +2269,9 @@ class PassageModel:
 SIM_CORPORA = 120
 
 
-@pytest.mark.parametrize("rate", [0.10, 0.25, 0.50])
+# One rate: 0.10 is where the replaced rule leaves the most corpora stuck; higher rates repeat
+# the same property with fewer misses.
+@pytest.mark.parametrize("rate", [0.10])
 def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_path: Path, rate: float) -> None:
     """120 generated corpora (64 passages, 32 texts) per usable-question rate, the real
     sampler, prompts and filters, a model whose verdict is fixed per passage: every corpus with

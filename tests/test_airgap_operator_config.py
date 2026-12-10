@@ -1026,6 +1026,7 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         # Comma-separated strings in airgap.env, lists or a FIRST-LAST object in values.yaml.
         "ZOS_READ_APPROVED_ROLES",
         "ZOS_READ_DATASET_ALLOWLIST",
+        "ZOS_READ_LIBRARY_ALLOWLIST",
         "ZOS_READ_ENABLED_TOOLS",
         "ZOS_READ_JES_JOBNAME_PREFIXES",
         "ZOS_READ_JES_OWNER_PREFIXES",
