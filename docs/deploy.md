@@ -2931,7 +2931,9 @@ release values, the output of validate and deploy, and every answer are unchange
   too long: 1; not read in time: 0; not found or incomplete: 1.`
   ([agent contract](agent.md#read-whole)). A document counts as read whole only when the
   store's count of its chunks equals what was fetched and every section's chunk numbers run
-  unbroken (each occurrence of a repeated heading starts again at 0, as ingest writes it). Manual sections are not read whole. Nothing changes at ingest; the stage needs no
+  unbroken (each occurrence of a repeated heading starts again at 0, as ingest writes it). A
+  Markdown file whose title is followed directly by a heading with no text and then by one of
+  the same or a higher level is not read whole: the agent contract says why. Manual sections are not read whole. Nothing changes at ingest; the stage needs no
   re-embed, but text documents are recognised only in a generation built by a release with
   text-document ingest (an older one offers library members only).
 - **The keys, with their ranges and why the ceilings are there.**
