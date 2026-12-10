@@ -4385,6 +4385,20 @@ def _sum_fits_no_deadline(needed, stage, reserve) -> str:
             "TOOL_RESEARCH_ENABLED=false")
 
 
+def test_with_the_paced_check_a_sum_no_deadline_clears_is_named_at_the_route():
+    """With the paced-check record the highest deadline either key takes is the second below
+    ROUTE_TIMEOUT_S, not 299, and the refusal of a sum that reaches it says so."""
+    from scripts.airgap import model_config
+
+    with pytest.raises(ValueError) as refused:
+        model_config.tool_research_config({
+            "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "OPENWEBUI_ENABLED": "false",
+            "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+            "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "ROUTE_TIMEOUT_S": "600",
+            "TOOL_RESEARCH_STAGE_BUDGET_S": "900"})
+    assert str(refused.value) == _sum_fits_no_deadline(1132, 900, 232).replace("299", "599")
+
+
 def test_no_deadline_key_takes_more_than_the_second_below_the_route_timeout():
     """The refusal of a sum no deadline can clear rests on this: 299 is the highest value of
     either deadline key, the request deadline's by its check and the mode's by its range."""

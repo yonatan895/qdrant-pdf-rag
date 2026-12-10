@@ -160,6 +160,17 @@ def test_each_row_passes_when_the_model_plays_it_as_planned(agent, row_id):
     assert set(checks) >= set(tq.INVARIANT_CHECKS)
 
 
+def test_a_gateway_call_the_turn_shows_no_search_for_breaks_the_bounds(agent):
+    """The fixture gateway is the authority on Splunk calls: one more call than the turn's
+    Splunk observations fails within_bounds."""
+    import dataclasses
+
+    turn, checks, _ = _turn(agent, "splunk_optional", *PLANNED["splunk_optional"])
+    assert checks["within_bounds"] and turn.gateway_calls == 1
+    unseen = dataclasses.replace(turn, gateway_calls=2)
+    assert tq.judge(ROWS["splunk_optional"], unseen)["within_bounds"] is False
+
+
 @pytest.mark.parametrize("case", list(MISPLAYED))
 def test_each_rows_oracle_catches_a_scripted_misbehaviour(agent, case):
     plans, answer, caught = MISPLAYED[case]
