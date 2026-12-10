@@ -3846,6 +3846,67 @@ def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkey
     assert {"name": "SPLUNK_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
 
 
+# The layer table of ADR-0017 D6 as decided 2026-12-10, one row per boundary: the paced-check
+# record, ROUTE_TIMEOUT_S, REQUEST_DEADLINE_S (None: the chart's 270), TOOL_RESEARCH_DEADLINE_S and
+# splunk_search listed -> accepted by the mapper (validate, deploy), the chart, the agent. With
+# the record the operation deadline lies below the route (the agent, which never sees the route,
+# below its 3600 s ceiling); splunk_search also needs it above 300 s.
+_LAYER_TABLE = [
+    pytest.param(True, "600", None, "599", False, (True, True, True), id="paced, mode deadline below the route"),
+    pytest.param(True, "600", None, "600", False, (False, False, True), id="paced, mode deadline at the route"),
+    pytest.param(True, "3600", None, "3600", False, (False, False, False), id="paced, mode deadline at 3600"),
+    pytest.param(False, "600", None, "300", False, (False, False, False), id="unpaced, mode deadline at 300"),
+    pytest.param(True, "600", None, "301", True, (True, True, True), id="paced, splunk at 301"),
+    pytest.param(True, "600", None, "300", True, (False, False, False), id="paced, splunk at 300"),
+    pytest.param(False, "600", "599", None, True, (False, False, False), id="unpaced, splunk at a 599 request deadline"),
+]
+
+
+@pytest.mark.parametrize(("paced", "route", "deadline", "own", "splunk", "accepted"), _LAYER_TABLE)
+def test_the_layer_table_holds_at_the_mapper_the_chart_and_the_agent(monkeypatch, mapper_env, tmp_path, paced, route,
+                                                                      deadline, own, splunk, accepted):
+    from pydantic import ValidationError
+
+    from mainframe_rag.config import Settings
+
+    tools = ["manuals_search", *(["splunk_search"] if splunk else [])]
+    try:
+        _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_PACED_CHECK=str(paced).lower(), ROUTE_TIMEOUT_S=route,
+                            REQUEST_DEADLINE_S=deadline, TOOL_RESEARCH_DEADLINE_S=own,
+                            TOOL_RESEARCH_TOOLS=",".join(tools))
+        mapper = True
+    except ValueError:
+        mapper = False
+    # The chart's verdict on the same numbers, written straight into values the mapper produced
+    # for the tool unlisted (a helm-direct install).
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "manuals_search"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    values["route"]["timeoutSeconds"] = int(route)
+    values["toolResearch"]["tools"] = tools
+    values["toolResearch"]["splunk"]["pacedCheck"] = paced
+    if own:
+        values.setdefault("tunables", {}).setdefault("agent", {})["TOOL_RESEARCH_DEADLINE_S"] = float(own)
+    if deadline:
+        values["requestDeadlineSeconds"] = int(deadline)
+    path = tmp_path / "values.yaml"
+    path.write_text(yaml.safe_dump(values), encoding="utf-8")
+    rendered = subprocess.run([str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(path),
+                               "--namespace", "ns"], capture_output=True, text=True, check=False)
+    try:
+        Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
+                 request_deadline_s=float(deadline or 270), tool_research_deadline_s=float(own or 0),
+                 tool_research_splunk_paced_check=paced, tool_research_splunk_url="http://gw:8080",
+                 tool_research_splunk_secret="k" * 32, zowe_mcp_enabled=False)
+        agent = True
+    except ValidationError:
+        agent = False
+    assert (mapper, rendered.returncode == 0, agent) == accepted, rendered.stderr[-400:]
+
+
 def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     """Each set key is one source of the gateway's templates; an unset key is none."""
     got = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, TOOL_RESEARCH_SPLUNK_SMF14_15=SMF14_15_RAW,
