@@ -894,7 +894,7 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         ("CANARYKEY:1", {}, "SITE_EVAL_ARMS arm 1 sets a key that is not an operator key"),
         ("ANSWER_HIT_LIMIT:32,TOOL_RESEARCH_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 2: TOOL_RESEARCH_ENABLED is not a key an arm may set"),
-        ("ANSWER_HIT_LIMIT:99999", {}, "SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT must be an integer from 1 to 32"),
+        ("ANSWER_HIT_LIMIT:99999", {}, "SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT must be an integer from 1 to 100"),
         ("ANSWER_HIT_LIMIT:20", {"ANSWER_HIT_LIMIT": "20"},
          "SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT is set to the serving value; an arm must change what it names"),
         ("ANSWER_HIT_LIMIT:32,ANSWER_HIT_LIMIT:032", {}, "SITE_EVAL_ARMS arm 2 repeats an earlier arm"),
