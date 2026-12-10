@@ -992,7 +992,10 @@ async def _attach_zos_observation(
     if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     if core_input.hits and (timeout_s is None or timeout_s > 0):
-        say = on_step if docs_question_target(question, settings=settings) is not None else None
+        # The target runs the trap screen over the whole message (seconds at the body limit with
+        # the Hebrew shapes on): once per read, in a worker thread like the read itself.
+        target = await asyncio.to_thread(docs_question_target, question, settings=settings)
+        say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
         with use_span(owner.span, end_on_exit=False):
@@ -1005,7 +1008,6 @@ async def _attach_zos_observation(
             if timeout_s is None:
                 observation = await reading
             else:
-                target = docs_question_target(question, settings=settings)
                 try:
                     async with asyncio.timeout(timeout_s):
                         observation = await reading
@@ -1249,7 +1251,6 @@ async def lifespan(_app: FastAPI):
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
     configure_logging(settings.log_level)
-    # The trap screen's Hebrew shapes: one process-wide switch, set before any request.
     log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):
