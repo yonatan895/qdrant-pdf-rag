@@ -7,7 +7,7 @@
   gateway of [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) at question
   time. Its rows serve one answer and are never cached, indexed or stored, so
   Splunk stays the system of record and nothing is crawled.
-  `docs/architecture.md` is updated in the same change
+  `docs/architecture.md` is updated in the same change.
 - **Context:** First implementation; architecture.md §4 locks these.
 - **Decision:** Qdrant OSS (vendored Helm, `*-unprivileged` image) on RWO block
   storage; PyMuPDF parser; `.pdx`/`.idx` ignored; FastEmbed BM25 for sparse;
