@@ -12,6 +12,8 @@ from mainframe_rag.ports import ChatMessage
 JUDGE_MAX_EVIDENCE_CHARS = 6000
 
 CITE_PREFIX_RE = re.compile(r"^\s*\[\d+\]\s*")
+# Citation-index shape [n] / [n, m] (agent/answer.py rule); parentheses are manual noise.
+INLINE_CITE_RE = re.compile(r"\[\s*\d+(?:\s*,\s*\d+)*\s*\]")
 JUDGE_LABELS = ("entailed", "neutral", "contradiction")
 RELEVANCE_LABELS = ("relevant", "partial", "irrelevant")
 JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
