@@ -143,7 +143,8 @@ def new_http_client(timeout: float, connect_retries: int) -> httpx2.Client:
 # scripts/airgap/tunables.py. A document id is letters and digits joined by single - _ or .
 # (a text document's or converted library's file stem); a member is a PDS member name. A
 # library is named by its document id; a companion is a text document's id or LIBRARY(MEMBER).
-READ_WHOLE_DOC_ID = r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*"
+# A document id: letters and digits, single '-', '_' or '.' between them, at most 128 of them.
+READ_WHOLE_DOC_ID = r"[A-Za-z0-9](?:[-_.]?[A-Za-z0-9]){0,127}"
 READ_WHOLE_MEMBER = r"[A-Z@#$][A-Z0-9@#$]{0,7}"
 READ_WHOLE_MAX_LIBRARIES = 64
 READ_WHOLE_MAX_COMPANIONS = 16

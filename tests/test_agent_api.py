@@ -338,7 +338,8 @@ def test_read_whole_on_packs_the_whole_text_document_under_the_request_deadline(
         resp = c.post(path, json=payload)
     assert resp.status_code == 200 and len(left) == 1 and 200 < left[0] <= 270
     assert [item["text"] for item in final(resp)["supplied_evidence"]] == [f"A#{n}" for n in range(6)]
-    assert "Documents read whole: 1 of 1 found; 0 too long to read whole." in resp.text
+    assert ("Documents read whole: 1 of 1; too long: 0; not read in time: 0; "
+            "not found or incomplete: 0.") in resp.text
 
 
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):

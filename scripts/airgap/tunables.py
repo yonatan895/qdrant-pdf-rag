@@ -225,8 +225,9 @@ TUNABLES: tuple[Tunable, ...] = (
             "reserves keep room.",
             minimum=1024, maximum=786432),
     Tunable("READ_WHOLE_MAX_DOCUMENTS", "int", 4, _AGENT, "measured",
-            "Documents or members one answer reads whole, companions apart; each is fetched in full, "
-            "so this bounds the Qdrant reads of a turn.",
+            "Documents or members among an answer's hits it tries to read whole, companions apart; each "
+            "tried is counted, and fetched only when its count is within READ_WHOLE_MAX_CHUNKS, so this "
+            "and the companion list bound the Qdrant reads of a turn (docs/deploy.md#read-whole).",
             minimum=1, maximum=16),
     Tunable("READ_WHOLE_MAX_CHUNKS", "int", 256, _AGENT, "measured",
             "Chunks of one document read whole; a longer one is packed as before. 1024 chunks fill the "
@@ -238,19 +239,21 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=8, maximum=256),
     Tunable("READ_WHOLE_BUDGET_S", "float", 10.0, _AGENT, "operational",
             "Seconds the stage may take before the answer starts, and never more than half of what "
-            "is left of REQUEST_DEADLINE_S; then the answer packs as before.",
+            "is left of REQUEST_DEADLINE_S (when that is unset, this alone); then the answer packs "
+            "as before.",
             minimum=1, maximum=60),
     Tunable("READ_WHOLE_LIBRARIES", "str", "", _AGENT, "measured",
             "Document ids of converted member libraries (text_to_pdf library --name), comma-separated: "
-            "a hit in one is read whole as its member.",
+            "a hit in one is read whole as its member. A manual listed here is read by top-level "
+            "section, which the line still calls a document.",
             unset_means="names no library",
-            pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*", most=64,
+            pattern=r"[A-Za-z0-9](?:[-_.]?[A-Za-z0-9]){0,127}", most=64,
             shape="at most 64 document ids, comma-separated", example="SITE-PROCLIB-SYSA"),
     Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
-            "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the first "
-            "library member an answer reads whole, inside the same budget, each once.",
+            "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
+            "documents when an answer read a library member whole, from the budget left, each once.",
             unset_means="names none",
-            pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?", most=16,
+            pattern=r"[A-Za-z0-9](?:[-_.]?[A-Za-z0-9]){0,127}(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?", most=16,
             shape="at most 16 text document ids or LIBRARY(MEMBER) names, comma-separated",
             example="SITE-PARMLIB-SYSA(IEASYM00)"),
     Tunable("CHAT_STREAM_PROGRESS_ENABLED", "bool", False, _AGENT, "operational",

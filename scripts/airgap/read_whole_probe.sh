@@ -24,7 +24,7 @@ MEMBER=${MEMBER:-}
 
 # The probe checks the names again; here they are refused before any cluster call.
 case "$DOCUMENT" in
-    ''|*[!A-Za-z0-9._-]*|[._-]*|*[._-]) die "DOCUMENT must be a stored document id (letters, digits, '-', '_', '.'); nothing was run" ;;
+    ''|*[!A-Za-z0-9._-]*|[._-]*|*[._-]|*[._-][._-]*) die "DOCUMENT must be a stored document id (letters, digits, '-', '_', '.'); nothing was run" ;;
 esac
 case "$MEMBER" in
     '') ;;

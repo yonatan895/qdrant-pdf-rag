@@ -135,6 +135,12 @@ class _Window:
             self._sections.setdefault(heading, []).append(chunk)
         self.pages = sorted(self._pages)
 
+    def sections(self) -> list[str]:
+        return list(self._sections)
+
+    def prove_ordinals(self, heading: str, ordinals: dict[str, int]) -> None:
+        self._ordinals[heading] = ordinals
+
     def ordinals(self, heading: str) -> dict[str, int] | None:
         """Chunk id to ordinal for the section; None when a chunk has no ordinal or two share one."""
         if heading not in self._ordinals:
@@ -159,6 +165,23 @@ class _Window:
             if len(found) == len(wanted):
                 return found
         return None
+
+    def run_ordinals(self, heading: str) -> dict[str, int] | None:
+        """Chunk id to ordinal for a section known to be complete: its chunks, by start page,
+        must carry exactly the ordinals 0..n-1, each page the next unbroken run. One chunk id
+        per chunk (linear); None on any gap, repeat or chunk out of place."""
+        by_start: dict[int, set[str]] = {}
+        for chunk in self._sections[heading]:
+            by_start.setdefault(chunk.page_start, set()).add(chunk.chunk_id)
+        found: dict[str, int] = {}
+        for start in sorted(by_start):
+            ids = by_start[start]
+            for ordinal in range(len(found), len(found) + len(ids)):
+                chunk_id = make_chunk_id(self.source_rev, heading, start, ordinal)
+                if chunk_id not in ids:
+                    return None
+                found[chunk_id] = ordinal
+        return found
 
     def ordinal(self, chunk: _Stored) -> int | None:
         ordinals = self.ordinals(chunk.heading)
@@ -247,8 +270,9 @@ class _Window:
 
 def reading_order(source_rev: str, records: Sequence[models.Record]) -> list[models.Record] | None:
     """Every record of a complete stored set of one source revision (all of a document, or all
-    of one section) in the reading order the rules above prove, else None: a page they cannot
-    order, a record without the identity fields, or a record of another revision. With the
+    of one section) in the reading order the rules above prove, else None: a section whose
+    ordinals do not run unbroken from 0, a page they cannot order, a record without the
+    identity fields, or a record of another revision. With the
     whole set known, no later page holds more of a section, so its last page proves an ending
     as any other page does."""
     if not records:
@@ -261,6 +285,14 @@ def reading_order(source_rev: str, records: Sequence[models.Record]) -> list[mod
     window = _Window(source_rev, last + 1, records, truncated=False)
     if not window.whole:
         return None
+    # The set is the whole section or document, so every section's ordinals must run
+    # unbroken from 0: a missing first or middle chunk is refused here (a missing last chunk
+    # is not visible in ordinals). Proven once per section, linearly.
+    for heading in window.sections():
+        ordinals = window.run_ordinals(heading)
+        if ordinals is None:
+            return None
+        window.prove_ordinals(heading, ordinals)
     ordered: list[_Stored] = []
     for page in window.pages:
         order = window.page_order(page)

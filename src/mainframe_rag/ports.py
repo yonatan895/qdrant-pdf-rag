@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -278,6 +278,14 @@ class AsyncReaderAdapter:
             collection_name, scroll_filter=scroll_filter, limit=limit,
             with_payload=with_payload, offset=offset,
         )
+
+    async def count(
+        self, collection_name: str, *, count_filter: models.Filter | None = None, exact: bool = True,
+    ) -> models.CountResult:
+        """The exact point count read whole makes; the wrapped client's own `count`."""
+        counter = cast(Any, self._reader)
+        return cast("models.CountResult", counter.count(
+            collection_name, count_filter=count_filter, exact=exact))
 
     async def retrieve(
         self,

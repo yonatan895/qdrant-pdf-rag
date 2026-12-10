@@ -8,7 +8,8 @@ Qdrant key, the reasoning model and its gateway key. It reads the serving genera
 validates, takes one stored chunk of the named text document (or of MEMBER of the named
 library) as the only hit, runs the answer path's read-whole stage on it with READ_WHOLE_ENABLED
 on and every other key as the pod holds it, and streams one answer to a fixed question. No
-serving route is called and nothing is written. The receipt (probe_receipt) holds counts,
+serving route is called and nothing is written. Only the named document or member is judged;
+companions the pod's READ_WHOLE_COMPANIONS bring are counted apart. The receipt (probe_receipt) holds counts,
 milliseconds, a closed finish word and digests: never the question, the answer, a document's
 text or its name. Exit codes: 0 read whole and finished, 1 not, 2 refused input, 3 probe error.
 """
@@ -35,9 +36,6 @@ CHECK = "read_whole.one_document"
 QUESTION = "Summarise this document from its first step to its last, citing the excerpts."
 FINISHES = ("stop", "length", "content_filter", "tool_calls", "abort")
 # Points counted for chunks_stored, at most (a document past it is counted as this).
-COUNT_MAX = 20000
-
-
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
 
@@ -54,14 +52,8 @@ def _conditions(document: str, member: str | None) -> list[Any]:
 async def _stored(store: Any, collection: str, must: list[Any]) -> int:
     from qdrant_client import models
 
-    count, offset = 0, None
-    while count < COUNT_MAX:
-        page, offset = await store.scroll(collection, scroll_filter=models.Filter(must=must),
-                                          limit=256, with_payload=False, offset=offset)
-        count += len(page)
-        if offset is None:
-            break
-    return min(count, COUNT_MAX)
+    result = await store.count(collection, count_filter=models.Filter(must=must), exact=True)
+    return int(result.count)
 
 
 async def probe(
@@ -115,14 +107,20 @@ async def probe(
         elif event["type"] == "final":
             output = event["output"]
     total_ms = round((clock() - started) * 1000)
-    ids = {str(seed[0].id)} | {cid for unit_ids in (outcome.units if outcome else ()) for cid in unit_ids}
-    packed = sum(1 for e in output.evidence.entries
-                 if e.chunk_id in ids and e.start_char == 0 and e.included_chars == e.source_chars)
-    whole = outcome is not None and bool(outcome.units) and packed == stored
+    # Only the probed unit is judged; companions the pod's settings bring are reported apart.
+    seed_id = str(seed[0].id)
+    units = list(outcome.units) if outcome is not None else []
+    probed = next((unit for unit in units if seed_id in unit), (seed_id,))
+    entries = output.evidence.entries
+    untrimmed = {e.chunk_id for e in entries if e.start_char == 0 and e.included_chars == e.source_chars > 0}
+    packed = len(untrimmed.intersection(probed))
+    whole = probed in units and packed == stored
+    companions = [unit for unit in outcome.whole_units(entries) if unit != probed] if outcome else []
     finish = output.finish_reason if output.finish_reason in FINISHES else "other"
     receipt.add(
         CHECK, "pass" if whole and finish == "stop" else "fail",
         read_whole=whole, chunks_stored=stored, chunks_packed=packed,
+        companions_read=len(companions), companion_chunks=sum(len(unit) for unit in companions),
         prompt_tokens=output.usage.prompt_tokens or None, stage_ms=stage_ms,
         first_token_ms=None if first is None else round((first - started) * 1000),
         total_ms=total_ms, finish=finish, **identity)

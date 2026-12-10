@@ -69,7 +69,8 @@ def store():
         docs[parsed.doc_id] = chunks
 
     for name, raw in (("SITE-PROC-RESTART", _procedure()),
-                      ("SITE-PROC-OTHER", b"# Other\n\n## Only\n\nA distractor procedure.\n")):
+                      ("SITE-PROC-OTHER", b"# Other\n\n## Only\n\nA distractor procedure.\n"),
+                      ("SITE-PROC-PARTS", b"## PARTA\n\nFirst part text.\n\n## PARTB\n\nSecond part text.\n")):
         text = text_document(raw, Path(f"{name}.md"))
         put(text.parsed, text.page_texts)
     put(ParsedDoc(path=Path("widget-guide.pdf"), sha256="7" * 64, doc_id="widget-guide",
@@ -134,6 +135,27 @@ def _price(client, chunks) -> int:
     return sum(priced_excerpt_tokens(_hit(client, chunk)) for chunk in chunks)
 
 
+def _line(read, found, too_long=0, unread=0, missing=0) -> str:
+    return (f"Documents read whole: {read} of {found}; too long: {too_long}; "
+            f"not read in time: {unread}; not found or incomplete: {missing}.\n\n")
+
+
+class _Losing(AsyncReaderAdapter):
+    """The store loses one point: from the scroll only (`counted`), or from both reads."""
+
+    def __init__(self, client, lost: str, counted: bool) -> None:
+        super().__init__(client)
+        self.lost, self.counted = lost, counted
+
+    async def scroll(self, *args, **kwargs):
+        page, offset = await super().scroll(*args, **kwargs)
+        return [r for r in page if str(r.id) != self.lost], offset
+
+    async def count(self, *args, **kwargs):
+        result = await super().count(*args, **kwargs)
+        return result if self.counted else type(result)(count=result.count - 1)
+
+
 @pytest.mark.anyio
 async def test_a_text_document_is_packed_whole_in_document_order_at_its_best_hits_place(store):
     client, docs = store
@@ -144,14 +166,15 @@ async def test_a_text_document_is_packed_whole_in_document_order_at_its_best_hit
     assert _packed(out) == [manual.chunk_id, *_ids(procedure)]
     prompt = model.calls[-1][-1].content
     assert prompt.index(FIRST_FACT) < prompt.index(LAST_FACT)
-    assert out.answer.startswith("Documents read whole: 1 of 1 found; 0 too long to read whole.\n\n")
+    assert out.answer.startswith(
+        "Documents read whole: 1 of 1; too long: 0; not read in time: 0; not found or incomplete: 0.\n\n")
     assert attributes["rag.read_whole_chunks"] == len(procedure)
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("short,read,line", [
-    pytest.param(0, True, "Documents read whole: 1 of 1 found; 0 too long to read whole.", id="fits-exactly"),
-    pytest.param(1, False, "Documents read whole: 0 of 1 found; 1 too long to read whole.", id="one-token-short"),
+    pytest.param(0, True, _line(1, 1), id="fits-exactly"),
+    pytest.param(1, False, _line(0, 1, too_long=1), id="one-token-short"),
 ])
 async def test_the_budget_boundary_reads_a_document_that_fits_and_packs_one_that_does_not_as_before(
     store, short, read, line
@@ -164,7 +187,7 @@ async def test_the_budget_boundary_reads_a_document_that_fits_and_packs_one_that
     assert (_packed(out) == _ids(procedure)) is read
     if not read:
         assert _packed(out) == _packed(before) and procedure[-1].chunk_id not in _packed(out)
-    assert out.answer.startswith(line + "\n\n")
+    assert out.answer.startswith(line)
 
 
 @pytest.mark.anyio
@@ -176,7 +199,42 @@ async def test_a_member_read_whole_brings_each_named_companion_once_after_it(sto
         read_whole_enabled=True, read_whole_libraries="SITE-PROCLIB",
         read_whole_companions="SITE-PROCLIB(MEMB),SITE-PROCLIB(MEMB),SITE-PROC-OTHER")
     assert _packed(out) == [*_ids(mema), *_ids(memb), *_ids(docs["SITE-PROC-OTHER"])]
-    assert out.answer.startswith("Documents read whole: 3 of 3 found; 0 too long to read whole.\n\n")
+    assert out.answer.startswith(_line(3, 3))
+
+
+@pytest.mark.anyio
+async def test_a_companion_inside_a_document_already_read_is_packed_and_counted_once(store):
+    client, docs = store
+    mema = [c for c in docs["SITE-PROCLIB"] if c.heading_path == "MEMA"]
+    parts = docs["SITE-PROC-PARTS"]
+    out, _, _ = await _answer(
+        client, [_hit(client, mema[0]), _hit(client, parts[1])],
+        read_whole_enabled=True, read_whole_libraries="SITE-PROCLIB", answer_expand_enabled=False,
+        read_whole_companions="SITE-PROC-PARTS(PARTA)")
+    assert _packed(out) == [*_ids(mema), *_ids(parts)]
+    assert out.answer.startswith(_line(2, 2))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("unit,lost,counted", [
+    pytest.param("SITE-PROC-RESTART", 1, True, id="middle-lost-from-the-scroll"),
+    pytest.param("SITE-PROC-RESTART", -1, True, id="last-lost-from-the-scroll"),
+    pytest.param("MEMA", 1, False, id="middle-of-a-section-missing-from-the-store"),
+])
+async def test_a_document_missing_a_chunk_is_not_read_whole_and_packs_as_before(store, unit, lost, counted):
+    """The count catches a chunk the fetch lost; the unbroken ordinal run catches a section's
+    chunk the store itself lacks. A section's last chunk, or a whole section, the store lacks
+    is invisible to both (docs)."""
+    client, docs = store
+    chunks = docs.get(unit) or [c for c in docs["SITE-PROCLIB"] if c.heading_path == unit]
+    hits = [_hit(client, chunks[3])]
+    losing = _Losing(client, chunks[lost].chunk_id, counted)
+    out, _, attributes = await _answer(client, hits, losing, read_whole_enabled=True,
+                                       read_whole_libraries="SITE-PROCLIB")
+    before, _, _ = await _answer(client, hits, losing)
+    assert _packed(out) == _packed(before)
+    assert out.answer.startswith(_line(0, 1, missing=1))
+    assert attributes["rag.read_whole_incomplete" if counted else "rag.read_whole_unordered"] == 1
 
 
 @pytest.mark.anyio
@@ -188,44 +246,48 @@ async def test_a_failed_or_slow_read_packs_the_hits_as_found_and_says_none_was_r
     procedure = docs["SITE-PROC-RESTART"]
 
     class _Failing(AsyncReaderAdapter):
-        async def scroll(self, *args, **kwargs):
-            if kwargs.get("limit") == _settings().read_whole_page_size:
-                if reason == "timeout":
-                    await asyncio.Event().wait()  # never set: the stage's own bound ends it
-                raise ConnectionError("store-detail-canary")
-            return await super().scroll(*args, **kwargs)
+        async def count(self, *args, **kwargs):
+            if reason == "timeout":
+                await asyncio.Event().wait()  # never set: the stage's own bound ends it
+            raise ConnectionError("store-detail-canary")
 
     with caplog.at_level("DEBUG"):
         out, _, attributes = await _answer(client, [_hit(client, procedure[1])], _Failing(client),
                                            read_whole_enabled=True, read_whole_budget_s=0.05)
     before, _, _ = await _answer(client, [_hit(client, procedure[1])])
     assert _packed(out) == _packed(before)
-    assert out.answer.startswith("Documents read whole: 0 of 1 found; 0 too long to read whole.\n\n")
+    assert out.answer.startswith(_line(0, 1, unread=1))
     assert attributes["rag.read_whole_reason"] == reason
     assert "canary" not in caplog.text and "canary" not in out.answer
 
 
 @pytest.mark.anyio
-async def test_the_site_probe_reads_one_named_document_whole_and_prints_counts_and_digests_only(store):
+@pytest.mark.parametrize("companions", ["", "SITE-PROCLIB(MEMB)"])
+async def test_the_site_probe_judges_the_named_document_alone_and_prints_counts_and_digests_only(
+    store, companions
+):
     from mainframe_rag.eval import read_whole_probe
 
     client, docs = store
     model, ticks = _Model(), iter(range(0, 100, 1))
     model.usage = TokenUsage(prompt_tokens=1234)
     receipt = await read_whole_probe.probe(
-        _settings(), "SITE-PROC-RESTART", None, store=AsyncReaderAdapter(client), model=model,
+        _settings(read_whole_companions=companions), "SITE-PROCLIB", "MEMA",
+        store=AsyncReaderAdapter(client), model=model,
         tokenizer=FallbackTokenizer(), release="a" * 40, clock=lambda: next(ticks) / 10)
-    stored = len(docs["SITE-PROC-RESTART"])
+    stored = sum(1 for c in docs["SITE-PROCLIB"] if c.heading_path == "MEMA")
+    memb = sum(1 for c in docs["SITE-PROCLIB"] if c.heading_path == "MEMB") if companions else 0
     [record, summary] = [__import__("json").loads(line) for line in receipt.lines()]
     assert record == {
         "probe": "read_whole", "check": "read_whole.one_document", "status": "pass",
-        "read_whole": True, "chunks_stored": stored, "chunks_packed": stored, "prompt_tokens": 1234,
+        "read_whole": True, "chunks_stored": stored, "chunks_packed": stored,
+        "companions_read": int(bool(companions)), "companion_chunks": memb, "prompt_tokens": 1234,
         "stage_ms": 100, "first_token_ms": 100, "total_ms": 200, "finish": "stop",
-        "document": read_whole_probe.digest("SITE-PROC-RESTART"),
+        "document": read_whole_probe.digest("SITE-PROCLIB(MEMA)"),
         "release": read_whole_probe.digest("a" * 40), "model": read_whole_probe.digest("test-model")}
     assert summary["status"] == "pass" and receipt.exit_code() == 0
     text = "\n".join(receipt.lines())
-    assert not any(s in text for s in (read_whole_probe.QUESTION, FIRST_FACT, "SITE-PROC", "An answer"))
+    assert not any(s in text for s in (read_whole_probe.QUESTION, SYMBOLS, "SITE-PROC", "MEMA", "An answer"))
 
 
 @pytest.mark.anyio

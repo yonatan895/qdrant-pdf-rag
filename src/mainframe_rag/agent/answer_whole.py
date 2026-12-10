@@ -7,13 +7,17 @@ expansion: each retrieved hit's unit is identified from its stored payload (one 
 text). A text document (`text_kind` stored) is every chunk of its `source_rev`; a library
 member is every chunk of its `source_rev` under its own `heading_path` when its `doc_id`
 is listed in READ_WHOLE_LIBRARIES (a converted library has one top-level bookmark per member
-and nothing else); anything else, a manual among them, is left as packed today. Units go in
-the rank order of their best hit. A unit is fetched with the serving reader's scroll, ordered
-by the neighbour-expansion rules over the whole set (`answer_expand.reading_order`) and taken
-when its packer price fits what is left of READ_WHOLE_TOKEN_BUDGET; it then replaces that
-unit's hits and neighbours at its best hit's place, each chunk its own entry. A unit that does
-not fit, or has more than READ_WHOLE_MAX_CHUNKS chunks, stays as packed today. The first
-member read whole brings the READ_WHOLE_COMPANIONS after it, inside the same budget, each once.
+and nothing else); anything else, a manual among them, is left as packed today.
+
+Units are tried in the rank order of their best hit, at most READ_WHOLE_MAX_DOCUMENTS of them.
+A unit is counted first; one past READ_WHOLE_MAX_CHUNKS is too long and never fetched. It is
+then fetched with the serving reader's scroll and taken only when it is whole: as many chunks
+as the count, every section's ordinals unbroken from 0 (`answer_expand.reading_order`), and
+its packer price inside what is left of READ_WHOLE_TOKEN_BUDGET. Taken, its chunks replace the
+unit's hits and neighbours at its best hit's place, in document order, each its own entry.
+After every hit's unit, when a member was read whole, the READ_WHOLE_COMPANIONS are tried the
+same way from the budget left and placed after that member; a companion inside a unit already
+counted is not counted or packed again.
 
 Nothing here adds a point, changes ingest or ranking, or calls a model. The whole stage runs
 within READ_WHOLE_BUDGET_S and half of what is left of the request deadline; a timeout or a
@@ -26,7 +30,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from mainframe_rag.agent.answer import EvidenceEntry, priced_excerpt_tokens
 from mainframe_rag.agent.answer_expand import reading_order
@@ -42,15 +46,28 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # The one line the answer opens with when a turn found a text document or member (the
-# maintainer's to approve). read: units every chunk of which the final prompt carries whole;
-# found: units among the hits, and companions tried; too_long: units left out for their length
-# (over the chunk ceiling, over the budget left, or cut by the prompt's own trim).
-READ_WHOLE_LINE = "Documents read whole: {read} of {found} found; {too_long} too long to read whole."
+# maintainer's to approve). found = read + too_long + unread + missing, each unit once.
+# too_long: over the chunk ceiling, over the budget left, past the document cap, or cut by the
+# prompt's own trim; unread: not finished when the stage's time ran out, or a store error;
+# missing: a companion name matching no single stored document, or a stored set that is not
+# whole (fewer or more chunks than its count, or a broken ordinal run).
+READ_WHOLE_LINE = (
+    "Documents read whole: {read} of {found}; too long: {too_long}; "
+    "not read in time: {unread}; not found or incomplete: {missing}."
+)
 # The identity read carries no text.
 IDENTITY_FIELDS = ["source_rev", "doc_id", "heading_path", "text_kind"]
 
 WholeMode = Literal["read", "fallback"]
 WholeReason = Literal["no_reader", "no_time", "timeout", "lookup_error"]
+
+
+class CountingReader(Protocol):
+    """The exact point count read whole makes before it fetches (read-only)."""
+
+    async def count(
+        self, collection_name: str, *, count_filter: models.Filter | None = None, exact: bool = True,
+    ) -> models.CountResult: ...
 
 
 @dataclass(frozen=True)
@@ -64,32 +81,36 @@ class Unit:
 @dataclass(frozen=True)
 class WholeOutcome:
     """What the stage did on one turn: counts and the chunk ids of each unit it packed whole
-    (document order), never text. `found` counts every unit seen; the rest of `found` past
-    `packed` and `too_long` was not tried (the document cap), not orderable, or not resolved."""
+    (document order), never text. found = len(units) + too_long + unread + missing."""
 
     mode: WholeMode
     found: int = 0
     units: tuple[tuple[str, ...], ...] = ()
     too_long: int = 0
-    not_tried: int = 0
+    unread: int = 0
+    missing: int = 0
+    # Parts of the above, for spans: too_long past the document cap; missing by cause.
+    capped: int = 0
     unordered: int = 0
+    incomplete: int = 0
     unresolved: int = 0
     reason: WholeReason | None = None
 
-    def counts(self, entries: Sequence[EvidenceEntry]) -> tuple[int, int]:
-        """(read whole, too long) against the final prompt: a unit is read whole only when every
-        one of its chunks is an untrimmed entry; one the trim cut is too long."""
+    def whole_units(self, entries: Sequence[EvidenceEntry]) -> list[tuple[str, ...]]:
+        """The packed units every chunk of which the final prompt carries untrimmed."""
         whole = {e.chunk_id for e in entries
                  if e.start_char == 0 and e.included_chars == e.source_chars > 0}
-        read = sum(1 for unit in self.units if whole.issuperset(unit))
-        return read, self.too_long + len(self.units) - read
+        return [unit for unit in self.units if whole.issuperset(unit)]
 
     def line(self, entries: Sequence[EvidenceEntry]) -> str | None:
-        """The fixed line, or None when the turn found no text document or member."""
+        """The fixed line, or None when the turn found no text document or member. A unit the
+        prompt's trim cut counts as too long."""
         if self.found == 0:
             return None
-        read, too_long = self.counts(entries)
-        return READ_WHOLE_LINE.format(read=read, found=self.found, too_long=too_long)
+        read = len(self.whole_units(entries))
+        return READ_WHOLE_LINE.format(
+            read=read, found=self.found, too_long=self.too_long + len(self.units) - read,
+            unread=self.unread, missing=self.missing)
 
     def span_attributes(self) -> dict[str, str | int]:
         attributes: dict[str, str | int] = {
@@ -98,8 +119,11 @@ class WholeOutcome:
             "rag.read_whole_packed": len(self.units),
             "rag.read_whole_chunks": sum(len(unit) for unit in self.units),
             "rag.read_whole_too_long": self.too_long,
-            "rag.read_whole_not_tried": self.not_tried,
+            "rag.read_whole_unread": self.unread,
+            "rag.read_whole_missing": self.missing,
+            "rag.read_whole_not_tried": self.capped,
             "rag.read_whole_unordered": self.unordered,
+            "rag.read_whole_incomplete": self.incomplete,
             "rag.read_whole_unresolved": self.unresolved,
         }
         if self.reason is not None:
@@ -113,16 +137,13 @@ def read_whole_names(value: str) -> tuple[str, ...]:
 
 
 def companion_names(value: str) -> tuple[tuple[str, str | None], ...]:
-    """READ_WHOLE_COMPANIONS as (doc id, member or None), in order."""
+    """READ_WHOLE_COMPANIONS as (doc id, member or None): whole documents first, then members,
+    each group in the order written."""
     out: list[tuple[str, str | None]] = []
     for name in read_whole_names(value):
         doc_id, _, member = name.partition("(")
         out.append((doc_id, member[:-1] if member else None))
-    return tuple(out)
-
-
-class _TooLong(Exception):
-    """A unit with more chunks than the ceiling: stop fetching it."""
+    return tuple(sorted(out, key=lambda name: name[1] is not None))
 
 
 @dataclass
@@ -131,42 +152,55 @@ class _State:
 
     found: int = 0
     too_long: int = 0
-    not_tried: int = 0
+    missing: int = 0
+    capped: int = 0
     unordered: int = 0
+    incomplete: int = 0
     unresolved: int = 0
     seen: set[Unit] = field(default_factory=set)
+    # (doc id, member or None) of every hit's unit: a companion naming one is not tried.
+    seen_names: set[tuple[str, str | None]] = field(default_factory=set)
     # Tokens of READ_WHOLE_TOKEN_BUDGET not yet taken, by the packer's estimate.
     budget: int = 0
     # Packed units in packing order, each with its records in document order.
     packed: list[tuple[Unit, list[models.Record], str]] = field(default_factory=list)
+    packed_ids: set[str] = field(default_factory=set)
     # The member a packed companion follows.
     after: dict[Unit, Unit] = field(default_factory=dict)
 
 
 class _Reader:
-    def __init__(self, reader: StoredChunkReader, settings: Settings) -> None:
+    def __init__(self, reader: StoredChunkReader, counter: CountingReader, settings: Settings) -> None:
         self._reader = reader
+        self._counter = counter
         self._settings = settings
 
     async def identities(self, ids: list[str]) -> list[models.Record]:
         return await self._reader.retrieve(
             self._settings.qdrant_collection, ids, with_payload=IDENTITY_FIELDS)
 
-    async def fetch(self, must: list[Any]) -> list[models.Record]:
-        """Every point the conditions match, a page at a time; _TooLong past the chunk ceiling."""
+    async def count(self, must: list[Any]) -> int:
+        from qdrant_client import models
+
+        result = await self._counter.count(
+            self._settings.qdrant_collection, count_filter=models.Filter(must=must), exact=True)
+        return int(result.count)
+
+    async def fetch(self, must: list[Any], expected: int) -> list[models.Record]:
+        """The points the conditions match, a page at a time, stopping one past `expected`."""
         from qdrant_client import models
 
         found: list[models.Record] = []
         offset: Any = None
-        while True:
+        while len(found) <= expected:
             page, offset = await self._reader.scroll(
                 self._settings.qdrant_collection, scroll_filter=models.Filter(must=must),
-                limit=self._settings.read_whole_page_size, with_payload=True, offset=offset)
+                limit=min(self._settings.read_whole_page_size, expected + 1 - len(found)),
+                with_payload=True, offset=offset)
             found.extend(page)
-            if len(found) > self._settings.read_whole_max_chunks:
-                raise _TooLong
-            if offset is None:
-                return found
+            if offset is None or not page:
+                break
+        return found
 
 
 def _match(key: str, value: str) -> Any:
@@ -194,10 +228,32 @@ def _unit_of(payload: dict[str, Any], libraries: frozenset[str]) -> Unit | None:
     return None
 
 
+async def _fetch_whole(
+    reader: _Reader, settings: Settings, state: _State, must: list[Any],
+) -> list[models.Record] | None:
+    """Count, then fetch, a stored set; None (counted) when it is empty, too long or not the
+    counted size. An empty set counts as missing."""
+    expected = await reader.count(must)
+    if expected == 0:
+        state.missing += 1
+        state.unresolved += 1
+        return None
+    if expected > settings.read_whole_max_chunks:
+        state.too_long += 1
+        return None
+    records = await reader.fetch(must, expected)
+    if len(records) != expected or len({str(r.id) for r in records}) != expected:
+        state.missing += 1
+        state.incomplete += 1
+        return None
+    return records
+
+
 def _take(state: _State, unit: Unit, records: list[models.Record], best: str) -> bool:
-    """Order and price one fetched unit; pack it when it fits what is left of the budget."""
+    """Order and price one whole set; pack it when it fits what is left of the budget."""
     ordered = reading_order(unit.source_rev, records)
     if ordered is None:
+        state.missing += 1
         state.unordered += 1
         return False
     price = sum(priced_excerpt_tokens(hit_from_payload(str(r.id), r.payload or {}, 0.0))
@@ -207,6 +263,7 @@ def _take(state: _State, unit: Unit, records: list[models.Record], best: str) ->
         return False
     state.budget -= price
     state.packed.append((unit, ordered, best))
+    state.packed_ids.update(str(r.id) for r in ordered)
     return True
 
 
@@ -214,32 +271,38 @@ async def _companions(
     reader: _Reader, settings: Settings, state: _State, member: Unit, best: str,
     product: str | None, version: str | None,
 ) -> None:
-    """Each named companion once, after the first member read whole: one stored revision in
-    the request's scope, a text document when no member is named."""
+    """Each named companion once: one stored revision in the request's scope, a text document
+    when no member is named, a member only of a document that is not one. A companion inside a
+    unit already counted (a hit's unit, or an earlier companion) is skipped uncounted."""
     scope = build_scope_filter(product=product, version=version)
     scope_must = list(scope.must) if scope is not None and isinstance(scope.must, list) else []
     for doc_id, member_name in companion_names(settings.read_whole_companions):
+        if {(doc_id, None), (doc_id, member_name)} & state.seen_names:
+            continue
         must = [_match("doc_id", doc_id), *scope_must]
         if member_name is not None:
             must.append(_match("heading_path", member_name))
-        try:
-            records = await reader.fetch(must)
-        except _TooLong:
-            state.found += 1
-            state.too_long += 1
+        before = (state.missing, state.too_long)
+        records = await _fetch_whole(reader, settings, state, must)
+        if records is None:
+            if (state.missing, state.too_long) != before:
+                state.found += 1
             continue
         revisions = {(r.payload or {}).get("source_rev") for r in records}
         text = all(isinstance((r.payload or {}).get("text_kind"), str) for r in records)
-        if len(revisions) != 1 or not (member_name is not None or text):
-            state.found += 1
+        ids = {str(r.id) for r in records}
+        source_rev = str(next(iter(revisions))) if len(revisions) == 1 else None
+        unit = Unit(source_rev or "", member_name)
+        if source_rev is not None and (
+                unit in state.seen or Unit(source_rev) in state.seen or ids <= state.packed_ids):
+            continue
+        state.found += 1
+        if source_rev is None or text == (member_name is not None) or ids & state.packed_ids:
+            state.missing += 1
             state.unresolved += 1
             continue
-        [source_rev] = revisions
-        unit = Unit(str(source_rev), member_name)
-        if unit in state.seen:
-            continue
         state.seen.add(unit)
-        state.found += 1
+        state.seen_names.add((doc_id, member_name))
         if _take(state, unit, records, best):
             state.after[unit] = member
 
@@ -251,34 +314,32 @@ async def _read(
     retrieved = list(dict.fromkeys(h.chunk_id for h in hits if not isinstance(h, NeighbourHit)))
     records = await reader.identities(retrieved)
     libraries = frozenset(read_whole_names(settings.read_whole_libraries))
-    identity = {str(r.id): _unit_of(r.payload or {}, libraries) for r in records}
+    payloads = {str(r.id): r.payload or {} for r in records}
     units: dict[Unit, str] = {}
     for chunk_id in retrieved:
-        unit = identity.get(chunk_id)
+        payload = payloads.get(chunk_id)
+        if payload is None:
+            continue
+        unit = _unit_of(payload, libraries)
         if unit is not None and unit not in units:
             units[unit] = chunk_id
+            state.seen_names.add((str(payload.get("doc_id")), unit.heading))
+    state.found = len(units)
+    state.seen.update(units)
     state.budget = settings.read_whole_token_budget
-    read = 0
-    companions_done = False
+    tried = 0
     for unit, best in units.items():
-        if unit in state.seen:
-            continue
-        state.seen.add(unit)
-        state.found += 1
-        if read >= settings.read_whole_max_documents:
-            state.not_tried += 1
-            continue
-        try:
-            fetched = await reader.fetch(_unit_conditions(unit))
-        except _TooLong:
+        if tried >= settings.read_whole_max_documents:
             state.too_long += 1
+            state.capped += 1
             continue
-        if not _take(state, unit, fetched, best):
-            continue
-        read += 1
-        if unit.heading is not None and not companions_done:
-            companions_done = True
-            await _companions(reader, settings, state, unit, best, product, version)
+        tried += 1
+        fetched = await _fetch_whole(reader, settings, state, _unit_conditions(unit))
+        if fetched is not None:
+            _take(state, unit, fetched, best)
+    first = next(((unit, best) for unit, _, best in state.packed if unit.heading is not None), None)
+    if first is not None and settings.read_whole_companions:
+        await _companions(reader, settings, state, first[0], first[1], product, version)
 
 
 def _assemble(hits: Sequence[SearchHit], state: _State) -> list[SearchHit]:
@@ -328,11 +389,15 @@ def _as_hits(
 
 
 def _outcome(state: _State, mode: WholeMode, reason: WholeReason | None = None) -> WholeOutcome:
+    """Read: the packed units. Fallback: nothing packed; every unit without an outcome of its
+    own (packed ones included) was not read in time."""
     units = () if mode == "fallback" else tuple(
         tuple(str(r.id) for r in records) for _, records, _ in state.packed)
     return WholeOutcome(
-        mode, found=state.found, units=units, too_long=state.too_long, not_tried=state.not_tried,
-        unordered=state.unordered, unresolved=state.unresolved, reason=reason)
+        mode, found=state.found, units=units, too_long=state.too_long,
+        unread=state.found - len(units) - state.too_long - state.missing, missing=state.missing,
+        capped=state.capped, unordered=state.unordered, incomplete=state.incomplete,
+        unresolved=state.unresolved, reason=reason)
 
 
 async def read_whole(
@@ -343,11 +408,13 @@ async def read_whole(
     """The hits with each text document or member read whole; None when there were no hits.
 
     Bounded by `read_whole_budget_s` and half of `deadline_left()` at the start. A timeout or
-    any read error returns `hits` itself; cancellation propagates."""
+    any read error returns `hits` itself; cancellation propagates. A reader without `count`
+    reads nothing."""
     if not hits:
         return hits, None
-    if reader is None:
+    if reader is None or not callable(getattr(reader, "count", None)):
         return hits, WholeOutcome("fallback", reason="no_reader")
+    counter = cast(CountingReader, reader)
     bound = settings.read_whole_budget_s
     left = deadline_left() if deadline_left is not None else None
     if left is not None:
@@ -357,7 +424,7 @@ async def read_whole(
     state = _State()
     try:
         async with asyncio.timeout(bound):
-            await _read(_Reader(reader, settings), settings, hits, state, product, version)
+            await _read(_Reader(reader, counter, settings), settings, hits, state, product, version)
     except TimeoutError:
         log.warning("read whole timed out; packing the hits as found")
         return hits, _outcome(state, "fallback", "timeout")
