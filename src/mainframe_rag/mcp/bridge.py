@@ -828,11 +828,20 @@ def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
+def _neutralized_part(screened: str) -> str:
+    """A screened window part with window-marker and observation-delimiter lookalikes
+    neutralized, before it is measured or trimmed: a rewrite can lengthen a line, so the
+    part is sized as the frame will carry it."""
+    return neutralize_observation_lines(
+        _WINDOW_MARKER_RE.sub("[neutralized-window-marker]", screened)
+    )
+
+
 def _screen_part(raw: bytes, encoding: str, *, final: bool) -> str:
     """Decode one window part once (an incomplete trailing character is held
-    back unless `final`), screen it, and neutralize window-marker lookalikes."""
+    back unless `final`), screen it, and neutralize lookalikes (`_neutralized_part`)."""
     text = codecs.getincrementaldecoder(encoding)(errors="replace").decode(raw, final=final)
-    return _WINDOW_MARKER_RE.sub("[neutralized-window-marker]", screen_zos_text(text))
+    return _neutralized_part(screen_zos_text(text))
 
 
 def _keep_first_lines(text: str, budget: int) -> str:
@@ -921,8 +930,7 @@ def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None) -> str
         if keys.open:
             end = _PEM_END_RE.search(rest)
             lead, rest = "[REDACTED]", rest[end.end() :] if end else ""
-    screened = lead + _redact_zos_text(rest)
-    return _WINDOW_MARKER_RE.sub("[neutralized-window-marker]", screened)
+    return _neutralized_part(lead + _redact_zos_text(rest))
 
 
 def _join_window(head: str, marker: str, tail: str) -> str:
@@ -935,7 +943,8 @@ def _spool_window(
     capture: _SpoolCapture, encoding: str, max_bytes: int
 ) -> tuple[str, dict[str, Any], str | None]:
     """Assemble a spool read into (body, structured fields, header facts); with a gap, head
-    and tail are screened apart so no redaction crosses the cut, then trimmed to H and T."""
+    and tail are screened apart so no redaction crosses the cut; every part is neutralized
+    before it is measured, then trimmed to H and T."""
     body_budget, head_budget, tail_budget = _spool_budget(max_bytes)
     head_raw = bytes(capture.head)
     tail_raw = b"".join(capture.tail)

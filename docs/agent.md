@@ -2889,7 +2889,8 @@ trap queries stay on the manuals path.
   start and end of a job log instead: a file whose screened text fits the cap
   less 1 KiB returns whole, a longer one keeps its first quarter and last three
   quarters around an `[... z/OS bridge omitted about N bytes ...]` marker
-  (forged lookalikes in the data are neutralized), the framed result fits
+  (forged lookalikes in the data, the observation delimiters' included, are
+  neutralized in each part before it is measured and trimmed), the framed result fits
   `MCP_FTP_MAX_BYTES` (keep `ZOWE_MCP_MAX_BYTES` at least that large, or the
   agent's head-only cap drops the tail), and the BEGIN header and `structuredContent`
   (`truncated`, `window` `full|head_tail|head_only`, `total_bytes`,
