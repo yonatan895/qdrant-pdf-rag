@@ -404,3 +404,21 @@ tasks:
           eval "export ${_k}=\"\${TASK_${_k}:-}\"";
         done;
         sh scripts/airgap/config.sh {{.CLI_ARGS}}
+
+  qualify-tools:
+    desc: Qualify tool-directed research against this deployment's model, read-only
+    summary: |
+      `sh scripts/airgap/qualify_tools.sh [--tools dataset_read[,manuals_search]] [--repeats N] [--calibration]`.
+      Pass flags after `--`. Runs the scenario rows in one agent pod against fixture
+      sources the run starts itself (no z/OS, Splunk or GitLab; the agent's start-up makes
+      one read-only Qdrant version read), changes no cluster object, and prints a text-free
+      receipt; exit 0 when every row meets the thresholds, which are proposed, pending the
+      maintainer: necessary, not sufficient for a tool switch (docs/deploy.md#owui-tool-research).
+      docs/eval.md#tool-research-qualification
+    env: *operator_env
+    cmds:
+      - >-
+        for _k in $TASK_OP_KEYS; do
+          eval "export ${_k}=\"\${TASK_${_k}:-}\"";
+        done;
+        sh scripts/airgap/qualify_tools.sh {{.CLI_ARGS}}

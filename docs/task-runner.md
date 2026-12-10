@@ -355,7 +355,9 @@ Tasks added since the map are `airgap:retire-legacy`,
 they wrap `retire_legacy.sh`, `images/openwebui/Containerfile` and
 `scripts/openwebui/dev.sh`/`acceptance.sh`, and take script flags after `--`.
 `airgap:config` joins them: `show`/`check` over the operator-key
-registry's surfaces, wrapped by `scripts/airgap/config.sh`.
+registry's surfaces, wrapped by `scripts/airgap/config.sh`. `airgap:qualify-tools` wraps
+`scripts/airgap/qualify_tools.sh` (read-only; [tool-research qualification](eval.md#tool-research-qualification))
+and takes its flags after `--`.
 
 ### Retained local Helm acceptance and maintenance
 
