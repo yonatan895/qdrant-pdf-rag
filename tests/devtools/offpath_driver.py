@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import io
 import json
 import logging
 import os
@@ -71,6 +72,19 @@ MASKED_VALUE_PATTERNS = (
     ("request id", re.compile(r"chatcmpl-[0-9a-f]{8,}")),
     ("object address", re.compile(r" at 0x[0-9a-f]+")),
 )
+# The Prometheus exposition (GET /metrics with METRICS_ENABLED on): only what two runs of the
+# same tree were shown to vary. Per-process samples, measured durations, the per-process
+# instance id. Counts of requests and outcomes stay compared.
+METRICS_MASKS = (
+    ("per-process sample", re.compile(r"^((?:process|python_gc)_\S+ )\S+$", re.MULTILINE)),
+    ("durations", re.compile(r"^(\S+_seconds_(?:sum|bucket)(?:\{[^}]*\})? )\S+$", re.MULTILINE)),
+    ("process id", re.compile(r'(service_instance_id=")[^"]*(")')),
+)
+# Outbound request headers left out of the comparison, with the reason; none so far, since two
+# runs of the same tree send the same headers.
+OUTBOUND_HEADERS_EXCLUDED: dict[str, str] = {}
+_KEY_VALUE = re.compile(r'("(' + "|".join(map(re.escape, MASKED_KEYS)) + r')"\s*:\s*)'
+                        r'("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)')
 
 ANSWER_QUERY = "IEA500I restart the widget service"
 DOC_ID = "SYN-0001-00"
@@ -134,13 +148,34 @@ def mask(value: Any, counts: dict[str, int]) -> Any:
             except ValueError:
                 parsed = None
             if isinstance(parsed, (dict, list)):
-                return {"__json__": mask(canon(parsed), counts)}
-        for label, pattern in MASKED_VALUE_PATTERNS:
-            value, hits = pattern.subn(f"<{label}>", value)
-            if hits:
-                counts[label] = counts.get(label, 0) + hits
-        return value
+                # The parsed fields for a readable diff, and the exact text as emitted.
+                return {"__json__": mask(canon(parsed), {}), "__text__": mask_text(value, counts)}
+        return mask_text(value, counts)
     return value
+
+
+def mask_text(text: str, counts: dict[str, int]) -> str:
+    """The exact text with only the named volatile values replaced (JSON keys and shapes)."""
+    def by_key(m: re.Match) -> str:
+        label = MASKED_KEYS[m.group(2)]
+        counts[label] = counts.get(label, 0) + 1
+        return f'{m.group(1)}"<{label}>"'
+
+    text = _KEY_VALUE.sub(by_key, text)
+    for label, pattern in MASKED_VALUE_PATTERNS:
+        text, hits = pattern.subn(f"<{label}>", text)
+        if hits:
+            counts[label] = counts.get(label, 0) + hits
+    return text
+
+
+def mask_metrics(text: str, counts: dict[str, int]) -> str:
+    for label, pattern in METRICS_MASKS:
+        text, hits = pattern.subn(lambda m, lab=label: m.group(1) + f"<{lab}>" + (
+            m.group(2) if m.re.groups > 1 else ""), text)
+        if hits:
+            counts[label] = counts.get(label, 0) + hits
+    return text
 
 
 def mask_headers(headers: list[tuple[str, str]], counts: dict[str, int]) -> list[list[str]]:
@@ -166,6 +201,7 @@ class Capture:
         self.outbound: dict[str, list] = {}
         self.qdrant: dict[str, list] = {}
         self.logs: dict[str, list] = {}
+        self.stdio: dict[str, dict[str, list[str]]] = {}
 
     def add(self, surface: dict[str, list], item: Any) -> None:
         surface.setdefault(self.bucket, []).append(item)
@@ -191,9 +227,8 @@ class ModelResponder:
         url = str(request.url)
         path = request.url.path
         parsed = canon(body) if body else None
-        headers = [(k, v) for k, v in request.headers.items()
-                   if k.lower() not in ("content-length", "user-agent", "accept-encoding",
-                                        "connection", "host", "accept")]
+        headers = [[k, v] for k, v in request.headers.multi_items()
+                   if k.lower() not in OUTBOUND_HEADERS_EXCLUDED]
         CAP.add(CAP.outbound, {"method": request.method, "url": url, "headers": headers,
                                "body": parsed})
         data = parsed if isinstance(parsed, dict) else {}
@@ -291,6 +326,31 @@ class RecordingQdrant:
             raise RuntimeError(f"offpath Qdrant double has no {name}")
         result = target(*args, **kwargs)
         return await result if asyncio.iscoroutine(result) else result
+
+
+class _Tee(io.TextIOBase):
+    """sys.stdout or sys.stderr: every write is kept for the recipe in flight, then passed on."""
+
+    def __init__(self, name: str, stream) -> None:
+        self.name, self.stream = name, stream
+
+    def write(self, text: str) -> int:
+        CAP.stdio.setdefault(CAP.bucket, {}).setdefault(self.name, []).append(text)
+        return self.stream.write(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+    def fileno(self) -> int:
+        return self.stream.fileno()
+
+    def isatty(self) -> bool:
+        return False
+
+
+def install_stdio_capture() -> None:
+    sys.stdout = _Tee("stdout", sys.stdout)
+    sys.stderr = _Tee("stderr", sys.stderr)
 
 
 def install_log_capture(formatter_factory) -> None:
@@ -439,32 +499,23 @@ def _flatten(routes, prefix: str = ""):
             yield (f"<{type(route).__name__}>", None, None, None, type(route).__name__)
 
 
-def _response_item(resp, counts: dict[str, int]) -> dict:
+def _response_item(resp, counts: dict[str, int], *, metrics: bool = False) -> dict:
+    """Status, headers and the exact body text (named masks only). A stream is shown as its
+    events, split by the SSE rule (a blank line ends an event), so a boundary change differs;
+    a JSON body is also shown parsed, for a readable diff."""
     ctype = resp.headers.get("content-type", "")
     item: dict[str, Any] = {"status": resp.status_code,
-                            "headers": mask_headers(list(resp.headers.items()), counts)}
-    text = resp.text
+                            "headers": mask_headers(list(resp.headers.multi_items()), counts)}
+    text = mask_text(resp.content.decode("utf-8", errors="backslashreplace"), counts)
+    if metrics:
+        text = mask_metrics(text, counts)
     if "text/event-stream" in ctype:
-        frames = []
-        for line in text.split("\n"):
-            if not line.strip():
-                continue
-            if line.startswith("data:"):
-                raw = line[5:].strip()
-                try:
-                    frames.append({"data": mask(canon(json.loads(raw)), counts)})
-                except ValueError:
-                    frames.append({"data": raw})
-            else:
-                frames.append({"line": mask(line, counts)})
-        item["frames"] = frames
-    elif "json" in ctype:
-        try:
-            item["body"] = mask(canon(resp.json()), counts)
-        except ValueError:
-            item["body"] = mask(text, counts)
-    else:
-        item["body"] = mask(text, counts)
+        item["events"] = text.split("\n\n")
+        return item
+    if "json" in ctype:
+        with contextlib.suppress(ValueError):
+            item["body"] = mask(canon(resp.json()), {})
+    item["text"] = text
     return item
 
 
@@ -593,6 +644,7 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
               f"- {site_cite}\n")
     install_transport(ModelResponder(answer, int(HERMETIC_ENV["DENSE_DIM"])))
     install_log_capture(JsonFormatter)
+    install_stdio_capture()
     constructed: list = []
 
     def qdrant_factory(*args, **kwargs):
@@ -605,14 +657,14 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
     app_mod.serving_gate = ServingGate(10**9)
 
     app = app_mod.app
-    table = route_table(app)
     responses: dict[str, Any] = {}
-    counts: dict[str, dict[str, int]] = {"responses": {}, "logs": {}}
+    counts: dict[str, dict[str, int]] = {"responses": {}, "logs": {}, "stdio": {}}
     ctx: dict[str, Any] = {"cite": cite}
     exercised: list[str] = []
     with TestClient(app, raise_server_exceptions=False) as client:
         startup_settings = canon(app_mod.settings.away_from_default()) if hasattr(
             app_mod.settings, "away_from_default") else None
+        table = route_table(app)  # after start-up: a route added there is listed too
         plan = []
         for row in table:
             for name, spec in RECIPES.get((row["path"], row["method"]), []):
@@ -629,13 +681,17 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
                     ctx["search"] = resp.json()
                 except ValueError:
                     ctx["search"] = None
-            responses[key] = _response_item(resp, counts["responses"])
+            responses[key] = _response_item(resp, counts["responses"],
+                                            metrics=path == "/metrics")
             exercised.append(f"{method} {path}")
         for name, method, url, kw in EXTRA_RECIPES:
             key = f"{method} {url} {name}"
             CAP.bucket = key
             responses[key] = _response_item(client.request(method, url, **kw), counts["responses"])
         CAP.bucket = "lifespan:stop"
+    sys.stdout.flush()
+    sys.stderr.flush()
+    sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
     openapi = canon(app.openapi())
     foreign = foreign_modules(tree)
     if foreign:
@@ -665,6 +721,9 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
             "outbound": canon(CAP.outbound),
             "qdrant": {**canon(CAP.qdrant), "client construction": canon(constructed)},
             "logs": {k: mask(canon(v), counts["logs"]) for k, v in CAP.logs.items()},
+            "stdio": {k: {name: mask_text("".join(parts), counts["stdio"]).split("\n")
+                          for name, parts in sorted(streams.items())}
+                      for k, streams in CAP.stdio.items()},
             "openapi": openapi_items(openapi),
         },
     }

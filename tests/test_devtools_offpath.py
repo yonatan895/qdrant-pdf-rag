@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.devtools import offpath
-from tests.devtools.offpath_driver import mask, route_table
+from tests.devtools.offpath_driver import _response_item, mask, route_table
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -52,8 +52,22 @@ def test_a_masked_value_is_replaced_and_counted_never_dropped():
     counts: dict[str, int] = {}
     masked = mask({"request_id": "3f2a9c1b7d4e", "limit": 25, "note": '{"elapsed_ms": 14}'}, counts)
     assert masked == {"request_id": "<request id>", "limit": 25,
-                      "note": {"__json__": {"elapsed_ms": "<durations>"}}}
+                      "note": {"__json__": {"elapsed_ms": "<durations>"},
+                               "__text__": '{"elapsed_ms": "<durations>"}'}}
     assert counts == {"request id": 1, "durations": 1}
+
+
+def test_a_stream_event_boundary_change_differs():
+    import httpx2
+
+    def item(body: str) -> dict:
+        resp = httpx2.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+        return _response_item(resp, {})
+
+    two_events = item('data: {"a": 1}\n\ndata: {"a": 2}\n\n')
+    one_event = item('data: {"a": 1}\ndata: {"a": 2}\n\n')
+    assert two_events["events"] == ['data: {"a": 1}', 'data: {"a": 2}', ""]
+    assert one_event != two_events
 
 
 def test_a_route_on_an_included_router_is_in_the_route_table():

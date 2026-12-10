@@ -6,30 +6,38 @@
 Each side runs tests/devtools/offpath_driver.py (this tool's copy) in its own process with
 PYTHONPATH=<side>/src:<side> and cwd=<side>, against the side's own source and tests/fakes.py.
 A --base revision is extracted with git archive into the out directory; no working tree is
-switched. Surfaces, each a list of items with one digest:
+switched. Both --head and a directory --base must be git checkouts (commit and dirty state are
+read with git). Surfaces, each a list of items with one digest:
 
-  routes     the agent app's own route table, one item per path and method
-  responses  status, headers and body, or the stream frames in order, of every recipe
-  outbound   every HTTP request the app sends (prompts, token counts, embed, rerank, readiness)
+  routes     the agent app's route table after start-up, one item per path and method
+  responses  status, headers and the exact body text of every recipe; a stream as its events,
+             split by the SSE rule (a blank line ends an event), so a boundary change differs
+  outbound   every HTTP request the app sends (method, URL, every header, body)
   qdrant     every Qdrant client call (method and arguments) and the client's construction
-  logs       every log record (logger, level, message, extras, the tree's own JSON line)
+  logs       every emitted log record (logger, level, extras) and its message and JSON line as
+             exact text
+  stdio      every write to sys.stdout and sys.stderr (the emitted log lines among them), exact
   openapi    the OpenAPI document, one item per operation and component
-  chart      helm template of the side's chart, one item per rendered object, per profile
+  chart      helm template per profile, one item per rendered object, plus the template files
+             each profile rendered: the six profiles of the suites' chart differential
+             (default, openwebui, openwebui+feedback+metrics, zos, tool-research,
+             tool-research-alone) and each side's own ci/ values files
 
-Volatile values (request ids, timestamps, durations, ports, process and thread ids) are
-replaced by name, never dropped; the replacements are counted and the counts compared too.
-All inputs are synthetic. Exit 0 identical, 1 differs, 2 could not run or a surface was
-unavailable (a refused side, a missing Helm client, a seam an older tree lacks).
+Volatile values are replaced by name, never dropped (request ids, timestamps, durations, the
+/metrics per-process samples, measured durations and instance id); the replacements are counted
+and the counts compared too. All inputs are synthetic. Exit 0 identical, 1 differs, 2 could
+not run or a surface was unavailable (a refused side, a missing Helm client, a chart profile
+that renders on neither side, a seam an older tree lacks).
 
-Limits: this proves "identical through the fakes and the Helm render". It does not prove a
-real server's responses, a route without a recipe (listed under not_exercised), a route whose
-recipes reach only a refusal (listed under refusal_only), behaviour with a key on (unless --set
-turns it on for both sides), the ingest path, or the other FastAPI apps (the feedback service
-and the two MCP servers). Items are compared as parsed, key-sorted JSON: a change only in key
-order, whitespace or escaping of a body, frame or log line is not seen. The chart renders three
-profiles (the chart's defaults, each ci/ values file, the suites' operator values), not every
-feature combination. The serving gate runs for real but with a cache that never lapses mid-run.
-A fake that differs between the sides can cause or hide a difference; the report names it.
+Not compared (also printed above every result line): a real server's responses; a route
+without a recipe (not_exercised) or reached only as a refusal (refusal_only) beyond what that
+shows; behaviour with a key on unless --set turns it on for both sides; the ingest path; the
+feedback service and the two MCP server apps; log records below the configured LOG_LEVEL
+(INFO unless --set), which are not emitted; writes to file descriptors 1 and 2 that bypass
+sys.stdout and sys.stderr; chart templates no profile renders (listed per run); the bare chart
+defaults, which fail closed by design (Open WebUI needs site inputs). Outbound headers are all
+compared (none excluded). The serving gate runs for real with a cache that never lapses
+mid-run. A fake that differs between the sides can cause or hide a difference; it is named.
 """
 
 from __future__ import annotations
@@ -50,32 +58,40 @@ from typing import Any
 
 import yaml
 
-from tests.devtools.offpath_driver import MASKED_HEADERS, MASKED_KEYS, MASKED_VALUE_PATTERNS
+from tests.devtools.offpath_driver import (
+    MASKED_HEADERS,
+    MASKED_KEYS,
+    MASKED_VALUE_PATTERNS,
+    METRICS_MASKS,
+    OUTBOUND_HEADERS_EXCLUDED,
+)
 
 TOOL_DIR = Path(__file__).resolve().parent
 DRIVER = TOOL_DIR / "offpath_driver.py"
 CHART_REL = Path("charts/mainframe-rag")
 DRIVER_SURFACES = ("routes", "responses", "outbound", "qdrant", "logs", "openapi")
-SURFACES = (*DRIVER_SURFACES, "chart")
+SURFACES = (*DRIVER_SURFACES, "stdio", "chart")
 FAKE_FILES = ("tests/fakes.py", "tests/helpers_helm.py")
 EXIT_IDENTICAL, EXIT_DIFFERS, EXIT_UNAVAILABLE = 0, 1, 2
 MASKS = {"keys": MASKED_KEYS, "headers": MASKED_HEADERS,
-         "patterns": {label: p.pattern for label, p in MASKED_VALUE_PATTERNS}}
+         "patterns": {label: p.pattern for label, p in MASKED_VALUE_PATTERNS},
+         "metrics": {label: p.pattern for label, p in METRICS_MASKS}}
 KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 SHOWN_DIFFERENCES = 3
 SNIPPET = 60
-LIMITS = [
-    "identical through the fakes and the Helm render only; a real server's responses are not proved",
-    "a route without a recipe is listed under not_exercised and not compared beyond its route-table entry",
-    "a route whose recipes reach only a refusal is listed under refusal_only",
-    "behaviour with a key on is not proved unless --set turns it on for both sides",
-    "the ingest path is not exercised",
-    "the feedback service and the two MCP server apps are not exercised",
-    "items are compared as parsed, key-sorted JSON: key order, whitespace and escaping changes are not seen",
-    "the chart renders the defaults, each ci/ values file and the suites' operator values, not every combination",
-    "the serving gate runs for real, with a cache that does not lapse during the run",
-    "a fake that differs between the sides can cause or hide a difference (see fakes_differ)",
+NOT_COMPARED = [
+    "a real server's responses (everything runs through the fakes and the Helm render)",
+    "routes without a recipe (not_exercised) and routes reached only as a refusal (refusal_only), beyond that",
+    "behaviour with a key on, unless --set turns it on for both sides",
+    "the ingest path",
+    "the feedback service and the two MCP server apps",
+    "log records below the configured LOG_LEVEL (INFO unless --set): not emitted",
+    "writes to file descriptors 1 and 2 that bypass sys.stdout and sys.stderr",
+    "the bare chart defaults (they fail closed by design: Open WebUI needs site inputs)",
 ]
+LIMITS = [*NOT_COMPARED,
+          "the serving gate runs for real, with a cache that does not lapse during the run",
+          "a fake that differs between the sides can cause or hide a difference (see fakes_differ)"]
 
 
 class OffpathError(Exception):
@@ -338,52 +354,87 @@ def find_helm(trees: list[Path]) -> Path | None:
     return next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
 
 
-def chart_profiles(head: Path, base: Path, out: Path) -> tuple[dict[str, list[Path]], dict]:
-    """Values inputs, the same for both sides and taken from the head: the chart's defaults,
-    each ci/ values file over the defaults, and the suites' synthetic operator values."""
+# The six profiles of the chart differential the hand probes used, built from the head's own
+# suite values (tests/test_helm_chart_contracts.py over tests/helpers_helm.base_values), with
+# the suite's stand-in docs Pipe where the profile needs one.
+PROFILE_SCRIPT = """
+import json
+from tests.helpers_helm import base_values, merge_values
+import tests.test_helm_chart_contracts as t
+def cp(x):
+    return json.loads(json.dumps(x))
+profiles = {
+    "default": (None, {}),
+    "openwebui": (t.OWUI_PIPE, cp(t.OWUI_ON)),
+    "openwebui+feedback+metrics": (t.OWUI_PIPE, merge_values(cp(t.OWUI_ON),
+                                   {**t.FEEDBACK_ON, "metrics": {"enabled": True}})),
+    "zos": (t.ZOS_PIPE, t._zos_values()),
+    "tool-research": (t.ZOS_PIPE, t._tools_values()),
+    "tool-research-alone": (t.ZOS_PIPE, t._tools_alone_values()),
+}
+print(json.dumps({name: {"pipe": pipe, "values": merge_values(base_values(), cp(extra))}
+                  for name, (pipe, extra) in profiles.items()}))
+"""
+PIPE_REL = Path("files/openwebui/docs_pipe.py")
+
+
+def chart_profiles(head: Path, base: Path, out: Path) -> tuple[dict[str, dict], dict]:
+    """The hand probe's six profiles (inputs from the head, the same for both sides), and each
+    ci/ values file over the chart's defaults, read from each side's own chart."""
     prof_dir = out / "chart-inputs"
     prof_dir.mkdir(exist_ok=True)
-    profiles: dict[str, list[Path]] = {"values.yaml": []}
-    inputs: dict[str, Any] = {}
+    r = subprocess.run([sys.executable, "-P", "-c", PROFILE_SCRIPT], cwd=head, env=child_env(head),
+                       capture_output=True, text=True, check=False)
+    if r.returncode:
+        raise OffpathError("chart profiles could not be built from the head's suite values: "
+                           + " ".join(r.stderr.strip().splitlines()[-1:]))
+    profiles: dict[str, dict] = {}
+    for name, spec in json.loads(r.stdout).items():
+        values = prof_dir / f"{name}.yaml"
+        values.write_text(yaml.safe_dump(spec["values"]))
+        profiles[name] = {"values": values, "pipe": spec["pipe"]}
     names = sorted({p.name for t in (head, base) for p in (t / CHART_REL / "ci").glob("*.yaml")})
+    inputs: dict[str, Any] = {"profiles": sorted(profiles)}
     for name in names:
-        src = head / CHART_REL / "ci" / name
-        if not src.is_file():
-            src = base / CHART_REL / "ci" / name
-        profiles[f"ci/{name}"] = [src]
-        inputs[f"ci/{name}"] = {"from": "head" if src.is_relative_to(head) else "base",
-                                "differs_between_sides": (_file_digest(head / CHART_REL / "ci" / name)
+        profiles[f"ci/{name}"] = {"ci": name}
+        inputs[f"ci/{name}"] = {"differs_between_sides": (_file_digest(head / CHART_REL / "ci" / name)
                                                           != _file_digest(base / CHART_REL / "ci" / name))}
-    script = ("import json; from tests.helpers_helm import base_values; "
-              "print(json.dumps(base_values()))")
-    r = subprocess.run([sys.executable, "-P", "-c", script],
-                       cwd=head, env=child_env(head), capture_output=True, text=True, check=False)
-    if r.returncode == 0:
-        values = prof_dir / "operator-values.yaml"
-        values.write_text(yaml.safe_dump(json.loads(r.stdout)))
-        profiles["tests/helpers_helm base_values"] = [values]
-        inputs["tests/helpers_helm base_values"] = {"from": "head"}
-    else:
-        inputs["tests/helpers_helm base_values"] = {"error": r.stderr.strip().splitlines()[-1:]}
     return profiles, inputs
 
 
-def render_chart(helm: Path, tree: Path, profiles: dict[str, list[Path]],
-                 cache: dict[str, dict] | None) -> dict[str, Any]:
+def render_chart(helm: Path, tree: Path, profiles: dict[str, dict], cache: dict | None,
+                 scratch: Path) -> dict[str, Any]:
+    """One item per rendered object per profile, a failed render as its own item, and the list
+    of template files each profile rendered (so a newly rendered template shows too)."""
     chart = tree / CHART_REL
     key = _tree_digest(chart) if cache is not None else ""
     if cache is not None and key in cache:
         return cache[key]
     items: dict[str, Any] = {}
-    for name, files in profiles.items():
-        cmd = [str(helm), "template", "offpath", str(chart), "--namespace", "offpath"]
-        for f in files:
-            cmd += ["-f", str(f)]
+    for name, spec in profiles.items():
+        target = chart
+        cmd = [str(helm), "template", "offpath"]
+        if spec.get("pipe") is not None:
+            copy = scratch / f"chart-{len(list(scratch.glob('chart-*')))}" / "mainframe-rag"
+            shutil.copytree(chart, copy)
+            (copy / PIPE_REL).write_text(spec["pipe"], encoding="utf-8")
+            target = copy
+        cmd += [str(target), "--namespace", "offpath"]
+        if spec.get("values") is not None:
+            cmd += ["-f", str(spec["values"])]
+        if spec.get("ci") is not None:
+            ci_file = chart / "ci" / spec["ci"]
+            if not ci_file.is_file():
+                items[f"{name} :: input missing on this side"] = str(ci_file.relative_to(tree))
+                continue
+            cmd += ["-f", str(ci_file)]
         r = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if r.returncode:
             last = (r.stderr.strip().splitlines() or ["(no message)"])[0]
             items[f"{name} :: render failed"] = last[:300]
             continue
+        items[f"{name} :: rendered templates"] = sorted(set(re.findall(r"^# Source: (\S+)$", r.stdout,
+                                                                       flags=re.MULTILINE)))
         for doc in yaml.safe_load_all(r.stdout):
             if not doc:
                 continue
@@ -392,6 +443,13 @@ def render_chart(helm: Path, tree: Path, profiles: dict[str, list[Path]],
     if cache is not None:
         cache[key] = items
     return items
+
+
+def unrendered_templates(tree: Path, chart_items: dict[str, Any] | None) -> list[str]:
+    """Template files of the chart that no profile rendered (helpers and notes excluded)."""
+    rendered = {s.rsplit("/templates/", 1)[-1] for k, v in (chart_items or {}).items()
+                if k.endswith(":: rendered templates") for s in v}
+    return sorted(p.name for p in (tree / CHART_REL / "templates").glob("*.yaml") if p.name not in rendered)
 
 
 def _tree_digest(root: Path) -> str:
@@ -476,8 +534,18 @@ def summary(report: dict) -> str:
         lines.append(f"  head routes reached only as a refusal: {', '.join(refused)}")
     failed = report.get("chart_profiles_failing_on_both_sides") or []
     if failed:
-        lines.append(f"  chart profiles failing on both sides (not evidence): {', '.join(failed)}")
+        lines.append(f"  chart profiles rendering on neither side (could not run): {', '.join(failed)}")
+    ci_changed = [k for k, v in (report.get("chart_inputs") or {}).items()
+                  if isinstance(v, dict) and v.get("differs_between_sides")]
+    if ci_changed:
+        lines.append(f"  chart ci/ values files that differ between sides: {', '.join(ci_changed)}")
     lines.append(f"  fakes differing between sides: {', '.join(report['fakes_differ']) or 'none'}")
+    lines.append("  not compared: " + "; ".join(report.get("not_compared") or NOT_COMPARED))
+    unrendered = report.get("chart_templates_not_rendered") or []
+    lines.append(f"  not compared, chart templates no profile rendered: {', '.join(unrendered) or 'none'}")
+    excluded = report.get("outbound_headers_excluded") or {}
+    lines.append("  outbound headers excluded: "
+                 + (", ".join(f"{k} ({v})" for k, v in excluded.items()) or "none"))
     word = {0: "IDENTICAL", 1: "DIFFERS", 2: "COULD NOT RUN"}[report["exit"]]
     lines.append(f"result: {word} (exit {report['exit']})  report: {report.get('report_path', '')}")
     return "\n".join(lines)
@@ -487,7 +555,7 @@ def summary(report: dict) -> str:
 
 
 def compare_trees(base: Path, head: Path, out: Path, sets: dict[str, str], helm: Path | None,
-                  profiles: dict[str, list[Path]], chart_cache: dict | None, label: str) -> tuple[dict, dict]:
+                  profiles: dict[str, dict], chart_cache: dict | None, label: str) -> tuple[dict, dict]:
     """Capture both sides (in parallel) and compare; returns (captures, surface verdicts)."""
     work = out / label
     work.mkdir(parents=True, exist_ok=True)
@@ -496,13 +564,18 @@ def compare_trees(base: Path, head: Path, out: Path, sets: dict[str, str], helm:
              for side, tree in (("base", base), ("head", head))}
     charts = {}
     for side, tree in (("base", base), ("head", head)):
-        charts[side] = render_chart(helm, tree, profiles, chart_cache) if helm else None
+        charts[side] = render_chart(helm, tree, profiles, chart_cache, work) if helm else None
     captures = wait_captures(procs)
     for side in ("base", "head"):
         cap = captures[side]
         if "surfaces" in cap:
             cap["surfaces"]["chart"] = charts[side]
-    return captures, compare_captures(captures["base"], captures["head"])
+    surfaces = compare_captures(captures["base"], captures["head"])
+    both = failing_on_both(captures)
+    if both and surfaces["chart"]["status"] != "unavailable":
+        surfaces["chart"] = {"status": "unavailable", "reason": "profiles failed to render on both "
+                             "sides (could not run): " + ", ".join(both)}
+    return captures, surfaces
 
 
 def failing_on_both(captures: dict) -> list[str]:
@@ -575,6 +648,10 @@ def main(argv: list[str] | None = None) -> int:
                      "helm_version": helm_version},
             "chart_inputs": inputs,
             "chart_profiles_failing_on_both_sides": failing_on_both(captures),
+            "chart_templates_not_rendered": unrendered_templates(
+                head, (captures["head"].get("surfaces") or {}).get("chart")),
+            "outbound_headers_excluded": OUTBOUND_HEADERS_EXCLUDED,
+            "not_compared": NOT_COMPARED,
             "masks": MASKS,
             "inputs": "synthetic only (a generated three-chunk corpus and fixed questions)",
             "wall_s": round(time.monotonic() - started, 1),
@@ -607,10 +684,10 @@ PLANTS: list[dict[str, Any]] = [
      "pattern": r'^( +)(count = self\._remote_count\(f"\{self\._origin\}/tokenize", payload, '
                 r"_tokenize_count\))$",
      "repl": r'\1self._remote_count(f"{self._origin}/tokenize", payload, _tokenize_count)\n\1\2',
-     "expect": {"outbound", "logs"}},
+     "expect": {"outbound", "logs", "stdio"}},
     {"name": "one new log line on the chat path", "file": "src/mainframe_rag/agent/app.py",
      "pattern": r"^( +)(req = await _read_chat_request\(request, owner\))$",
-     "repl": r'\1\2\n\1log.info("offpath planted line")', "expect": {"logs"}},
+     "repl": r'\1\2\n\1log.info("offpath planted line")', "expect": {"logs", "stdio"}},
     {"name": "one changed error message", "file": "src/mainframe_rag/agent/app.py",
      "pattern": r'^(    return "invalid_request", )"request body failed validation"$',
      "repl": r'\1"request body failed validatioN"',
@@ -624,6 +701,25 @@ PLANTS: list[dict[str, Any]] = [
      "repl": '\n\n@app.get("/v1/offpath-planted")\nasync def offpath_planted() -> dict:\n    return {}\n',
      # GET /openapi.json serves the document, so its response changes with it.
      "expect": {"routes", "openapi", "responses"}, "not_exercised": "GET /v1/offpath-planted"},
+]
+PLANTS += [
+    {"name": "one stream event boundary (a chunk ends in one newline)", "file": "src/mainframe_rag/agent/sse.py",
+     "pattern": r'(def format_openai_chunk\((?:.*\n)*?    return f"data: \{json\.dumps\(payload, '
+                r'allow_nan=False\)\}\\n)\\n"',
+     "repl": r'\1"', "expect": {"responses"}},
+    {"name": "one extra SSE comment frame", "file": "src/mainframe_rag/agent/sse.py",
+     "pattern": r'^(    return )"data: \[DONE\]\\n\\n"$',
+     "repl": r'\1": offpath\\n\\ndata: [DONE]\\n\\n"', "expect": {"responses"}},
+    {"name": "one outbound request header", "file": "src/mainframe_rag/agent/answer.py",
+     "pattern": r"^( +)(transport=httpx2\.AsyncHTTPTransport\(retries=0\),)$",
+     "repl": r'\1\2\n\1headers={"Accept-Encoding": "identity"},', "expect": {"outbound"}},
+    {"name": "one template change rendered only with feedback on",
+     "file": "charts/mainframe-rag/templates/feedback-networkpolicy.yaml",
+     "pattern": r"^(  name: rag-feedback-ingress\n(?:.*\n)*?  labels:\n)",
+     "repl": r'\1    offpath: "1"\n', "expect": {"chart"}},
+    {"name": "one print to stdout", "file": "src/mainframe_rag/agent/app.py",
+     "pattern": r"^(    body, code = await evaluate_healthz\(\)\n)",
+     "repl": r'\1    print("offpath planted print")\n', "expect": {"stdio"}},
 ]
 IDENTICAL_RUNS = 3
 
@@ -672,10 +768,13 @@ def self_check(head: Path, out: Path, sets: dict[str, str]) -> int:
         rows.append({"check": name, "pass": ok, "detail": detail, "seconds": round(seconds, 1)})
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail} ({seconds:.1f} s)", flush=True)
 
-    for run in range(1, IDENTICAL_RUNS + 1):
+    # Three default runs, then one with /metrics served: the evidence for its named masks.
+    runs = [(str(n), sets) for n in range(1, IDENTICAL_RUNS + 1)]
+    runs.append(("4, METRICS_ENABLED=true", {**sets, "METRICS_ENABLED": "true"}))
+    for run, run_sets in runs:
         t = time.monotonic()
-        captures, surfaces = compare_trees(pristine, pristine, out, sets, helm, profiles, None,
-                                           f"identical-{run}")
+        captures, surfaces = compare_trees(pristine, pristine, out, run_sets, helm, profiles, None,
+                                           f"identical-{run.split(',')[0]}")
         bad = {k: v["status"] for k, v in surfaces.items() if v["status"] != "identical"}
         flapping = sorted({f"{k}: {i}" for k, v in surfaces.items()
                            for i in v.get("differing_items", [])})[:5]
