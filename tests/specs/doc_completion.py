@@ -9,7 +9,8 @@ Run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
           (``find_completion`` + ``verify_doc``/``verify_doc_points``) or the carry (``carry_marker``
           + ``verify_marker``, only while ``_carry_ancestor``'s seal guard holds)
   carry   ``_write_carries``: ``write_completion(carried_from=...)``, ``delete_superseded_completions``
-  work    worker phase; other documents written (only the carry-guard effect is kept)
+  work    worker phase; other documents written (only the carry-guard effect is kept); beside a
+          parsed tracked document they are written as results complete, up to ``end``
   parse   ``_parse_one``; a failure is an ``error`` record without ``source_rev``
   u0..u5  ``_upsert_one``: u0 ``is_doc_complete``/``empty`` + ``plan_refresh_deletes``; u1
           ``delete_completion`` + ``delete_revision_completions``; u2 ``delete_by_revision``; u3/u4
@@ -315,7 +316,11 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
                                   changed=False, run=None))
         else:
             yield Step("R: coverage refuses (incomplete or residue); unlock", s._replace(run=None))
-    if run.pc != "end" and cfg.other_failures and not run.other_failed:
+    # Other documents are written beside a parsed tracked document (the parent handles results as
+    # they complete), so one can fail after the tracked record too; after a skip or carry they were
+    # all written in the worker phase step.
+    beside = run.pc != "end" or run.outcome not in ("skip", "carry")
+    if beside and cfg.other_failures and not run.other_failed:
         yield Step("fault: another document fails", s._replace(run=run._replace(other_failed=True)), ENV)
     if cfg.crashes:
         yield Step(f"R: crash at {run.pc}", s._replace(run=None), CRASH)

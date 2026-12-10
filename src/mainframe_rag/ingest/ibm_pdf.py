@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
+from mainframe_rag.ingest.classify import TABLE_HEADINGS
 from mainframe_rag.ingest.walk import detect_vendor, infer_from_path
 from mainframe_rag.regexes import DOCNO_RE
 
@@ -271,12 +272,10 @@ _MIN_TABLE_ROWS = 3
 # many line heights of the set's vertical extent (MuPDF splits a column into
 # several blocks wherever a wrapped row opens a larger gap).
 _MAX_GAP_LINES = 1.5
-_TABLE_HEADINGS = frozenset({
-    "parameter", "operand", "default", "meaning", "description", "name", "value", "values",
-    "key", "val", "note", "notes", "code", "condition", "conditions", "type", "setting",
-    "mnemonic", "instruction", "format", "operation", "parameter name", "default value",
-    "return code", "reason code", "operand number",
-})
+# A rebuilt row's cells are parted by two blanks and its rows stand as a paragraph of their own,
+# so the chunker reads them as the column table they are (classify.is_table_block): typed
+# `table`, split only between rows, and its heading row carried onto continuation chunks.
+ROW_CELL_SEPARATOR = "  "
 _COMPACT_VALUE = re.compile(r"(?:[A-Z][A-Z0-9_./-]*|[+-]?\d+(?:\.\d+)?%?)\Z")
 _COLUMN_TOLERANCE = 3.0
 
@@ -387,11 +386,11 @@ def _table_rows(
             rows[-1].append(cell)
         else:
             rows.append([cell])
-    headers = [[c for c in r if c[4].casefold() in _TABLE_HEADINGS] for r in rows]
+    headers = [[c for c in r if c[4].casefold() in TABLE_HEADINGS] for r in rows]
     header = next((r for r in headers if len(r) >= 2), None)
     if header is None:
         return None
-    data = [c for c in cells if c[0] > header[0][0] and c[4].casefold() not in _TABLE_HEADINGS]
+    data = [c for c in cells if c[0] > header[0][0] and c[4].casefold() not in TABLE_HEADINGS]
     # PDF headings are often centered over left/right-aligned data. Infer the
     # repeated data start beneath each heading's horizontal span rather than
     # requiring the heading itself to have that start. A compact column still
@@ -426,7 +425,7 @@ def _table_rows(
     table = [r for r in table if r]
     if sum(len(r) >= 2 for r in table) < _MIN_TABLE_ROWS:
         return None
-    return [" ".join(c[4] for c in sorted(r, key=lambda c: c[2])) for r in table], selected
+    return [ROW_CELL_SEPARATOR.join(c[4] for c in sorted(r, key=lambda c: c[2])) for r in table], selected
 
 
 def extract_page_text(page: pymupdf.Page) -> str:
@@ -502,7 +501,8 @@ def extract_page_text(page: pymupdf.Page) -> str:
                 if e[0] not in selected:
                     out.append(e[2])
                 elif not emitted:
-                    out.append("\n".join(rows) + "\n")
+                    # Blank lines part the rows from the text around them (ROW_CELL_SEPARATOR).
+                    out.append(("\n" if out else "") + "\n".join(rows) + "\n\n")
                     emitted = True
         cursor = end
     out.extend(e[2] for e in entries[cursor:])

@@ -207,6 +207,8 @@ OWN_JOB_UID=""
 OWN_JOB_STARTED=false
 START_UNKNOWN=false
 WATCH_PID=""
+# The watcher's stop record (one_shot_job.sh), named and cleared before any watcher starts.
+one_shot_stop_init generations
 DISPOSE_FINISHED=false
 
 # One read of job/$1: JR_UID (empty when there is no Job of that name),
@@ -407,7 +409,10 @@ dispose_finish() {
     trap '' INT TERM HUP PIPE
     set +e
     if [ -n "$WATCH_PID" ]; then
+        # Recorded first: a watcher still taking over its handlers drops the TERM.
+        command : 2>/dev/null > "$OSJ_STOP_RECORD" || true
         reap_owned_child "$WATCH_PID"
+        rm -f "$OSJ_STOP_RECORD" 2>/dev/null || true
         WATCH_PID=""
     fi
     if [ "$START_UNKNOWN" = true ]; then
@@ -724,8 +729,18 @@ START_UNKNOWN=false
 unset _prior _kept _expected_agent _pods _create_refused _suspend
 # The watcher sets its own traps and exits on a failure or a stop, so it
 # runs in a child: this script's exit trap (the restore) stays in force.
+# Until the watcher's pid is stored the traps only note a stop: dispose_finish would
+# otherwise find WATCH_PID empty and neither stop nor wait for the watcher.
+_stopped=""
+trap '_stopped=130' INT
+trap '_stopped=143' TERM
+trap '_stopped=129' HUP
 ( watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect "$OWN_JOB_UID" ) &
 WATCH_PID=$!
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+[ -z "$_stopped" ] || exit "$_stopped"
 _watch_rc=0
 wait "$WATCH_PID" || _watch_rc=$?
 WATCH_PID=""

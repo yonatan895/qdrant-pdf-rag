@@ -22,15 +22,18 @@ import pytest
 from tests.helpers_airgap import (
     STUB_TOOL,
     connected_checkout,
+    hold_preload,
     install_rendering_helm,
     make_bin_tree,
     rendered_container,
     rendered_env,
+    session_processes,
     system_path,
     write_git_identity_stub,
     write_signed_manifest,
     write_stub,
 )
+from tests.helpers_posix_shells import fork_window_proof
 
 IMAGE_SHA = "d" * 40
 BUILD = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -850,6 +853,8 @@ elif 'delete' in a and 'job' in a:
     save()
 elif 'wait' in a and '--for=condition=complete' in a:
     pid('wait-pid')
+    if env('READ_ONLY_DIST'):
+        os.chmod('dist', 0o555)
     outcome = env('JOB_OUTCOME', 'complete')
     time.sleep(0.3)
     if outcome == 'complete':
@@ -1088,14 +1093,23 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
 
 
 @pytest.mark.parametrize("shell", [("sh",), ("bash", "--posix")], ids=["sh", "bash-posix"])
-@pytest.mark.parametrize(("cancel_signal", "code"), [("SIGINT", 130), ("SIGTERM", 143), ("SIGHUP", 129)])
-def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, cancel_signal, code):
+@pytest.mark.parametrize(("cancel_signal", "code", "read_only_dist"), [
+    ("SIGINT", 130, False), ("SIGTERM", 143, False), ("SIGHUP", 129, False),
+    # dist/ turns read-only under the run (a remount, a permission change): the stop still
+    # deletes the Job, restores the agent and ends the launcher and its watcher.
+    pytest.param("SIGTERM", 143, True, id="SIGTERM-143-dist-read-only"),
+])
+def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, cancel_signal, code, read_only_dist):
     tree, _, _ = site
-    proc = _dispose(tree, runner=_start(shell), JOB_OUTCOME="hang")
+    proc = _dispose(tree, runner=_start(shell), JOB_OUTCOME="hang", READ_ONLY_DIST="1" if read_only_dist else "")
     try:
         children = _await_watch(tree, proc)
         proc.send_signal(getattr(signal, cancel_signal))
-        stdout, stderr = proc.communicate(timeout=30)
+        proc.wait(timeout=30)
+        assert session_processes(proc.pid) == [], (
+            f"a watcher process outlived the launcher (exit {proc.returncode}, "
+            f"jobs {sorted(_state(tree)['jobs'])}, agent replicas {_state(tree)['deployment']['replicas']})")
+        stdout, stderr = proc.communicate(timeout=5)
         assert proc.returncode == code, stdout + stderr
         state = _state(tree)
         assert "generations" not in state["jobs"]
@@ -1106,6 +1120,64 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
             stat = Path(f"/proc/{child}/stat")
             state_char = stat.read_text().rsplit(")", 1)[-1].split()[0] if stat.exists() else "gone"
             assert state_char == "gone", f"observer {child} survived (state {state_char})"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+        if read_only_dist:
+            (tree / "dist").chmod(0o755)
+
+
+@fork_window_proof
+@pytest.mark.parametrize("held", ["watcher", "launcher"])
+def test_a_stop_while_the_watcher_starts_still_ends_the_launcher(site, held):
+    """The launcher is stopped while its Job watcher still has the launcher's handler, or
+    (launcher) before the launcher has stored the watcher's pid (see
+    helpers_airgap.HOLD_NEW_CHILD_C): the launcher still stops and waits for the watcher,
+    deletes its Job, restores the agent and exits 143 within seconds, leaving no process;
+    the next disposal runs as usual."""
+    tree, _, _ = site
+    preload = hold_preload(tree)
+    arm, started, proof = tree / "hold-arm", tree / "hold-started", tree / "hold-proof"
+    # The launcher's first fork after the start patch is the watcher: arm the hold there.
+    (tree / "bin" / "kubectl").rename(tree / "bin" / "kubectl-fake")
+    write_stub(tree / "bin" / "kubectl", f"""#!/bin/sh
+case "$*" in
+  *"patch job generations"*) "{tree / 'bin' / 'kubectl-fake'}" "$@" || exit; : > "{arm}" ;;
+  *) exec "{tree / 'bin' / 'kubectl-fake'}" "$@" ;;
+esac
+""")
+
+    def start(script, env, cwd, args):
+        env = {**env, "LD_PRELOAD": str(preload), "HOLD_ARM": str(arm), "HOLD_STARTED": str(started),
+               "HOLD_PROOF": str(proof), **({"HOLD_PARENT": "1"} if held == "launcher" else {})}
+        return subprocess.Popen(["sh", str(script), *args], env=env, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    proc = _dispose(tree, runner=start, JOB_OUTCOME="hang")
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            if proc.poll() is not None:
+                pytest.fail(f"launcher exited before its watcher started: {proc.communicate()}")
+            assert time.monotonic() < deadline, f"the {held} was not held"
+            time.sleep(.02)
+        time.sleep(.3)  # the launcher is in its wait for the watcher, or held itself
+        proc.send_signal(signal.SIGTERM)
+        try:
+            stdout, stderr = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"launcher still running 15 s after its stop: {session_processes(proc.pid)}")
+        assert proc.returncode == 143, stdout + stderr
+        assert session_processes(proc.pid) == [], "a child outlived the launcher"
+        state = _state(tree)
+        assert "generations" not in state["jobs"]
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+        assert proof.exists(), f"no stop reached the held {held}: the window was not placed"
+        assert not list((tree / "dist").glob("*-stopping.*")), "the stop record outlived the launcher"
+        (tree / "bin" / "kubectl-fake").replace(tree / "bin" / "kubectl")
+        again = _dispose(tree)
+        assert again.returncode == 0, again.stdout + again.stderr
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
