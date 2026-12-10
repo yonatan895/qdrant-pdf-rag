@@ -3909,6 +3909,78 @@ def test_the_layer_table_holds_at_the_mapper_the_chart_and_the_agent(monkeypatch
     assert (mapper, rendered.returncode == 0, agent) == accepted, rendered.stderr[-400:]
 
 
+# The layer table's cross product: every combination the mapper (validate, deploy) accepts the
+# agent starts with, and every one the mapper refuses the agent refuses too, but for the rules
+# named here, which only the mapper holds. (The chart is held
+# by the table above; a render per combination does not fit a unit suite.)
+_SWEEP_AXES = {
+    "ROUTE_TIMEOUT_S": [None, "300", "302", "600", "3600"],
+    "REQUEST_DEADLINE_S": [None, "0", "120", "299", "300", "301", "599", "3599"],
+    "TOOL_RESEARCH_DEADLINE_S": [None, "120", "299", "300", "301", "599", "600", "3599", "3600"],
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": [None, "false", "true"],
+    "TOOL_RESEARCH_TOOLS": ["manuals_search", "manuals_search,splunk_search"],
+}
+_HELD_BY_THE_MAPPER_ONLY = (
+    # The route bounds: the agent never sees the route timeout.
+    "TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S:",
+    "REQUEST_DEADLINE_S must be 0 or below the ",
+    # Without the paced check and with its own deadline unset, a mode turn runs under the request
+    # deadline, which the mapper holds below 300; the agent holds the interim bound on its own
+    # deadline only, as the request deadline is every request's (as on main).
+    "TOOL_RESEARCH_ENABLED=true needs an operation deadline below 300:",
+)
+
+
+def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_other(tmp_path):
+    import itertools
+
+    from pydantic import ValidationError
+    from scripts.airgap import model_config, tunables
+
+    from mainframe_rag.config import Settings
+
+    config = tmp_path / "splunk-gateway.json"
+    config.write_text(json.dumps(_smf_gateway_doc()))
+    base = {**OWUI_ON, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+            "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_APPROVED_ROLES": SPLUNK_TEAM_ROLES,
+            **_SPLUNK_TOOL}
+    one_sided = []
+    started_by = {}  # the agent never sees the route: one start per other keys
+    for combo in itertools.product(*_SWEEP_AXES.values()):
+        keys = dict(zip(_SWEEP_AXES, combo, strict=True))
+        values = {k: v for k, v in {**base, **keys}.items() if v is not None}
+        try:
+            # The mapper's own order (map_values.py): the mode's owner, the tunables, research
+            # mode, the route, the request bounds.
+            model_config.tool_research_config(values)
+            tunables.overrides(values)
+            model_config.require_research_mode_starts(values)
+            model_config.route_timeout(values)
+            model_config.request_overrides(values)
+            refused = ""
+        except ValueError as exc:
+            refused = str(exc)
+        own, deadline = keys["TOOL_RESEARCH_DEADLINE_S"], keys["REQUEST_DEADLINE_S"]
+        agent_keys = combo[1:]
+        if agent_keys not in started_by:
+            try:
+                Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=keys["TOOL_RESEARCH_TOOLS"],
+                         request_deadline_s=float(deadline or 270) if deadline != "0" else 0.0,
+                         tool_research_deadline_s=float(own or 0),
+                         tool_research_splunk_paced_check=keys["TOOL_RESEARCH_SPLUNK_PACED_CHECK"] == "true",
+                         tool_research_splunk_url="http://gw:8080", tool_research_splunk_secret="k" * 32,
+                         zowe_mcp_enabled=False)
+                started_by[agent_keys] = True
+            except ValidationError:
+                started_by[agent_keys] = False
+        started = started_by[agent_keys]
+        if not refused and not started:
+            one_sided.append((keys, "the mapper accepts what the agent refuses"))
+        elif refused and started and not refused.startswith(_HELD_BY_THE_MAPPER_ONLY):
+            one_sided.append((keys, refused))
+    assert one_sided == []
+
+
 def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     """Each set key is one source of the gateway's templates; an unset key is none."""
     got = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, TOOL_RESEARCH_SPLUNK_SMF14_15=SMF14_15_RAW,
