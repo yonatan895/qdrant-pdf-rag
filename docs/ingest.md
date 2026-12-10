@@ -166,7 +166,7 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
   maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
   a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
-  oversize code statement or table row is emitted whole), so the check uses
+  oversize code statement is emitted whole), so the check uses
   the longest measured real body, 4,594 chars (measured census; the worst
   real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
   plus header is about 6,520 chars, under the 6,809-char budget.
@@ -751,11 +751,12 @@ for citations and filters.
   wins), and paragraphs of two or more bar rows (`classify.is_bar_block`),
   which win over code (a cell may hold `/*` or `;`). A bar row alone in its
   paragraph takes the column rule only and is otherwise chunked as any
-  paragraph, except that a code rule that would cut a row within
-  `SECTION_MAX_CHARS` keeps it whole. Rows are
-  atomic like code statements: overflow splits at row boundaries (one line
-  is one row), the overlap backs off to whole rows, and an oversize single
-  row emits whole.
+  paragraph, except that a code rule never cuts it. Rows are atomic like
+  code statements: overflow splits at row boundaries (one line is one row)
+  and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
+  is never split; a longer one is cut by size into `SECTION_MAX_CHARS`
+  pieces, in order, as oversize prose is (a whole row over the answer
+  packing cap could never be packed).
 - Table headers (`_table_headers`): a blank line ends a table; nothing
   joins across paragraphs. Consecutive bar rows are one table whose header
   is its first row; a row alone in its paragraph (the Word tool writes a
@@ -768,8 +769,9 @@ for citations and filters.
   a table with a header that the chunk's own first item is not part of. The carried row takes the
   next row's page, so pages and the chunk key stay the rows' own. When the
   header and the overlap seed would pass
-  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`, the seed goes; an oversize row
-  is emitted alone, without it.
+  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`, the seed goes. Each piece of
+  an oversize data row opens with its table's header when the two fit that
+  bound; otherwise the piece stands alone.
 - These are ingest rules, not site settings: they decide stored chunks, so a
   change moves the rules version and every corpus re-embeds.
 - Mixed prose+JCL paragraphs (`_mixed_jcl_items`): runs of `//`
@@ -814,9 +816,9 @@ for citations and filters.
   tracked; prose-only joins stay byte-identical to the legacy path.
 - Overlap: the next chunk restarts from the blind 400-char tail **unless**
   that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize atomics are emitted whole
-  (no slicing; overlap restarts after them); oversize prose is char-sliced
-  every 3500.
+  whole trailing items, possibly empty. Oversize code atomics are emitted
+  whole (no slicing; overlap restarts after them); oversize prose and
+  oversize table rows are char-sliced every 3500.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),

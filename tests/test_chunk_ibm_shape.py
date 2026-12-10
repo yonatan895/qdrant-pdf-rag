@@ -833,13 +833,62 @@ def test_a_bar_row_holding_a_code_mark_stays_a_row_of_its_table():
         assert set(lines) == {header, *rows}
 
 
-def test_a_step_row_over_the_cap_holding_code_marks_is_cut_to_size_like_any_paragraph():
-    """Answer packing omits a whole atomic unit over its cap, so a row alone in its paragraph
-    that is longer than a chunk is char-cut, as main cuts any long paragraph."""
-    row = "| 1 | " + "step data follows; check the pool and record it " * 100 + "| /* ends it |"
-    assert len(row) > 4000
-    chunks = _chunked_pages("| Step | Action |\n\n" + row + "\n\nAfter the table.")
-    assert max(len(c.text) for c in chunks) <= 3500 + 400 + 2
+def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_answer():
+    """No table rule makes a chunk too big to pack: a row within the limit is whole; a longer row
+    is cut into SECTION_MAX_CHARS pieces in order, each piece opening a chunk that carries its
+    table's header. Rows of 3,000, 3,600, 4,100 and 9,000 characters in a headed bar table, a
+    step table (one row per paragraph, a code mark in a cell) and a headed column table (the form
+    the PDF extractor rebuilds). Every piece must be inside what answer packing takes."""
+    from mainframe_rag.agent.answer import _select_range
+    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, units_for_text
+
+    def filler(n: int, key: str) -> str:
+        words = (f"{key} keeps the archive pool count and the restart window. " * (n // 40 + 2))
+        return words[:n]
+
+    sizes = (3000, 3600, 4100, 9000)
+    bar_head = "| Name | Purpose |"
+    bar = [f"| B{n} | {filler(n - 8 - len(str(n)), f'b{n}')} |" for n in sizes]
+    step = [f"| S{n} | {filler(n - 22 - len(str(n)), f's{n}')}; then /* ends |" for n in sizes]
+    col_head = "Parameter  Default  Meaning"
+    col = [f"C{n}  {n}  {filler(n - 5 - 2 * len(str(n)), f'c{n}')}" for n in sizes]
+    assert [len(r) for r in (*bar, *step, *col)] == [*sizes] * 3
+    page = "\n\n".join(["\n".join([bar_head, *bar]), bar_head, *step, "\n".join([col_head, *col])])
+    chunks = _chunked_pages(page)
+    bound = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+    assert max(len(c.text) for c in chunks) <= bound
+    taken = []
+    for c in chunks:
+        text = c.text.strip()
+        spans = tuple(c.units) if c.units is not None else units_for_text(text)
+        selected = _select_range(text, spans, 4000, None)
+        assert selected is not None, f"chunk {c.ordinal} cannot be packed"
+        taken.append(text[selected[0] : selected[1]])
+    for head, rows in ((bar_head, bar), (None, step), (col_head, col)):
+        for row in rows:
+            pieces = [row] if len(row) <= SECTION_MAX_CHARS else [
+                row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)
+            ]
+            for piece in pieces:
+                holder = [t for t in taken if piece.strip() in t]  # packing reads stripped text
+                assert holder, f"a piece of {row[:8]!r} is not packable"
+                if head is not None and len(row) > SECTION_MAX_CHARS:
+                    assert any(t.startswith(head + "\n") for t in holder), f"{row[:8]!r} piece lacks its header"
+
+
+def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
+    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS
+
+    head = "| Name | " + "the purpose of this column, written out at length " * 10 + "|"
+    row = "| R1 | " + "keeps the archive pool count and the restart window " * 170 + "|"
+    assert len(head) > SPLIT_OVERLAP_CHARS and len(row) > 2 * SECTION_MAX_CHARS
+    chunks = _chunked_pages(f"{head}\n| R0 | short |\n{row}")
+    pieces = [row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)]
+    for piece in pieces:
+        holder = next(c for c in chunks if piece.strip() in c.text)
+        carried = holder.text.startswith(head + "\n")
+        assert carried is (len(head) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS)
+        assert len(holder.text) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
 
 
 def test_an_overlap_never_opens_a_chunk_with_rows_of_a_table_that_has_ended():
@@ -861,8 +910,12 @@ def test_an_overlap_starting_on_a_row_boundary_never_opens_a_chunk_without_its_h
     head = "Parameter  Default  Meaning"
     first = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" + "x" * (i * 2 % 5) for i in range(85)]
     second = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" for i in range(85, 145)]
+    from mainframe_rag.ingest.chunk import SPLIT_OVERLAP_CHARS
+
     chunks = _chunked_pages("\n".join([head, *first]) + "\n\n" + "\n".join([head, *second]))
     assert len(chunks) > 1
+    tail = chunks[0].text[-SPLIT_OVERLAP_CHARS:]
+    assert tail.startswith(("PRM", "\n")), "the sizes no longer put the overlap's start on a row boundary"
     for chunk in chunks:
         lines = chunk.text.split("\n")
         rows = [n for n, line in enumerate(lines) if line.startswith("PRM")]

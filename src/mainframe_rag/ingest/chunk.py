@@ -869,13 +869,13 @@ def _build_blocks(
     table_of: dict[int, int] = {}
     header_of: dict[int, str] = {}
     para_start: set[int] = set()
+    # Items that are table rows: a row within SECTION_MAX_CHARS is never cut; a longer one is.
+    row_items: set[int] = set()
     dd_data_open = False
     for page_idx, para in paras:
         # A paragraph of bar rows is a table before any code rule; a bar row standing alone in its
         # paragraph (a blank line ends a table) takes the column rule only and is otherwise chunked
-        # as any paragraph, except that a code rule that would cut a row within SECTION_MAX_CHARS
-        # keeps it whole. A longer one takes the paragraph path unchanged, so packing can still
-        # select a part of it (a whole atomic row over the packing cap would be omitted).
+        # as any paragraph, except that a code rule claims it as one row, never cut.
         lone_bar = len(lines := _nonblank_lines(para)) == 1 and is_bar_row(lines[0])
         bar_table = is_bar_block(para) and not lone_bar
         if lone_bar:
@@ -883,8 +883,9 @@ def _build_blocks(
         else:
             table_region = detect_table_region(para)
         statements = None if bar_table else _code_statements(para)
-        if lone_bar and statements is not None and len(statements) > 1 and len(para) <= SECTION_MAX_CHARS:
+        if lone_bar and statements:
             statements = [para.strip()]
+            row_items.add(len(items))
         if statements:
             items.extend((page_idx, statement, True) for statement in statements)
             dd_data_open = _is_dd_data_para(para)
@@ -900,6 +901,7 @@ def _build_blocks(
             _table_headers(rows, len(items), table_of, header_of)
             if bar_table:
                 para_start.add(len(items))
+            row_items.update(range(len(items), len(items) + len(rows)))
             items.extend((page_idx, line, True) for line in rows)
             dd_data_open = False
         elif dd_data_open and _nonblank_lines(para):
@@ -932,7 +934,7 @@ def _build_blocks(
                 span = _block_span(current)
                 blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
                 current, current_ix, current_len = [], [], 0
-            if atomic:
+            if atomic and index not in row_items:
                 # A single statement longer than the section cap is emitted
                 # whole: slicing it would be exactly the bug this module
                 # fixes, and the 4096-token embed window still covers roughly
@@ -940,8 +942,16 @@ def _build_blocks(
                 # than seeding from a sliced statement.
                 blocks.append((page_idx, page_idx, text, (UnitSpan(0, len(text), UNIT_ATOMIC),)))
             else:
+                # Prose and a table row over the cap are cut by size, as prose always was: a whole
+                # row over the packing cap could never reach an answer. Each piece of a data row
+                # opens with its table's header when the two fit the overlap-seeded bound.
+                table = table_of.get(index)
+                header = header_of[table] if table is not None and table != index else None
                 for i in range(0, len(text), SECTION_MAX_CHARS):
-                    blocks.append((page_idx, page_idx, text[i : i + SECTION_MAX_CHARS], ()))
+                    piece = text[i : i + SECTION_MAX_CHARS]
+                    if header is not None and len(header) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS:
+                        piece = f"{header}\n{piece}"
+                    blocks.append((page_idx, page_idx, piece, ()))
             continue
         if current_len + len(text) > SECTION_MAX_CHARS and current:
             joined, offsets = _join_items(current, breaks(current_ix))
