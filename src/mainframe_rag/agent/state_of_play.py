@@ -131,7 +131,16 @@ _UNMARKED_HISTORY_NOTICE = ZOS_HISTORY_NOTICE.removeprefix(ZOS_OBSERVATION_MARKE
 # then one "- " line per citation, ending the answer. After it the docs Pipe may add only its
 # image-reads block and its answer reference.
 _CITATIONS_OPEN = "**Citations:**"
-_PIPE_TAIL = re.compile(r"(?:<details>.*)?(?:\n*Answer reference: `[0-9a-f]{12}`)?\s*", re.DOTALL)
+# The docs Pipe's tail, exactly as it stores it after the list: the image-reads block
+# (docs_pipe._image_reads_block, IMAGE_READS_SUMMARY) and the answer reference (REFERENCE_LINE).
+_PIPE_READS = (
+    r"\n<details>\n<summary>What Rosetta read from your image</summary>\n"
+    r"(?:\n\*\*Image [1-9][0-9]?\*\*\n\n(`{3,})\n.*?\n\1\n)+</details>"
+)
+_PIPE_REFERENCE = r"Answer reference: `[0-9a-f]{12}`"
+_PIPE_TAIL = re.compile(
+    rf"(?:{_PIPE_READS}(?:\n\n{_PIPE_REFERENCE})?|(?:\n{_PIPE_REFERENCE})?)\s*", re.DOTALL
+)
 _FENCE = re.compile(r"[ \t]*(?:```|~~~)")
 
 

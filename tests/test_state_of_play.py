@@ -455,3 +455,28 @@ def test_only_the_validated_section_is_carried_and_each_line_is_rechecked(answer
                                 ChatMessage(role="user", content="State of play")],
                                strip_zos=False, room_tokens=10**6)
     assert (draft.citations, draft.citations_dropped) == (carried, dropped)
+
+
+def test_citations_are_carried_from_an_answer_the_pipe_stored_with_its_image_reads(monkeypatch):
+    """The docs Pipe's own output for an answer with a validated citation, an image read and the
+    answer reference: the citation is carried."""
+    from tests.test_openwebui_docs_pipe import (
+        CITE_A,
+        PNG_URL,
+        FakeAgent,
+        _image,
+        _image_turn,
+        _reads_frames,
+        run_pipe,
+    )
+
+    monkeypatch.setenv("RAG_CHAT_IMAGES", "true")
+    monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
+    stored, _ = run_pipe(FakeAgent(_reads_frames([{"index": 1, "text": "SCREEN TEXT:\nIEA500I"}])),
+                         messages=[_image_turn(_image(PNG_URL))])
+    assert "<details>" in stored and "Answer reference:" in stored
+    draft = state_of_play.plan([ChatMessage(role="user", content="q"),
+                                ChatMessage(role="assistant", content=stored),
+                                ChatMessage(role="user", content="State of play")],
+                               strip_zos=False, room_tokens=10**6)
+    assert (draft.citations, draft.citations_dropped) == ((CITE_A,), 0)
