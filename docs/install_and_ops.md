@@ -1341,6 +1341,7 @@ The unified form:
 Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
 Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
 Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+Version: <the document's version>
 English title: <one line>
 English summary: <one line>
 Property <name>: <value>
@@ -1353,23 +1354,54 @@ Footer: <running foot line>
 The fields come from `--kind`, `--area`, `--audience`, `--owner`,
 `--status`, `--reviewed`, `--review-by`, `--migrated`, `--english-title` and
 `--english-summary`, or the settings' `header_defaults`; otherwise they read
-`not stated`. Nothing in the document is inferred into them, and no output
-carries a clock value. The body adds only: `##`/`###` for sections and
+`not stated`. Owner and Version may also come from the Word document's properties
+(`header_properties`, below). Precedence, highest first: the field's option on
+the render command (the one statement made for this document alone), the first
+mapped document property, `header_defaults` (a family-wide fallback), `not
+stated`. A property never overrides the option; it does override
+`header_defaults`. Nothing in the document's body is inferred into a field,
+and no output carries a clock value.
+
+**Document properties into the header** (`header_properties` in the
+settings): per field, a list of property names, tried in order; the first
+property the document holds with a value the field check accepts wins. A
+name is a custom property's name (compared in any case, blanks collapsed; a
+carried core property such as `subject` matches by its name too) or
+`core:` and one of `creator`, `lastModifiedBy`, `revision`, `version`
+(read from the core properties, never carried as lines). A value the field
+check refuses (over 200 characters, not printable) is passed over and counted.
+The default lists are `"owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"]`
+and `"version": ["Version", "Document version", "גרסה", "גירסה", "core:version"]`;
+a field the site file names replaces that field's list, and an empty list
+turns it off. `core:creator` and `core:lastModifiedBy` name whoever made or
+last saved the file and `core:revision` is Word's save counter, so none is in
+the default list. The report's `header_from` says per field where its value
+came from (`flag`, `property`, `settings` or `none`), with the
+property's list `position`, its `kind` (`core` or `custom`) and how many
+mapped properties held a value that was passed over (`unusable`); never a
+name or a value. The render receipt repeats `from` per field. The lines file
+holds under `core_properties`, apart from the lines, only the core values
+that `header_properties` names (with the default lists, `version` alone);
+`creator` and `lastModifiedBy` are people's names and are kept only when
+mapped. Give extract and render the same settings file: a core property
+mapped only at render is not in the lines file and reads as absent. A lines
+file written by an earlier version has none, so extract again. The body adds only: `##`/`###` for sections and
 procedures, `####` for labels, the list label Word prints, `-` for a bullet,
 table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
 marks, and two image markers, `[image without text: the instruction in this
 image is not available as text]` and `[image, alternative text: ...]`.
 
 **The header block** is a contract with ingest, which stores the values of
-its three field lines and its two English lines as fields; Property, Header
+its three field lines, its Version line and its two English lines as fields; Property, Header
 and Footer lines are stored as text only. Its exact form:
 
 - It stands right after the title line (line 1, `# <title>`) and ends at the
   first empty line; the body follows.
-- Lines 2 to 6 are always written, in this order:
+- Lines 2 to 7 are always written, in this order:
   - `Document: <doc id>   Kind: <kind>   Area: <area>`
   - `Audience: <who>   Owner: <owner>   Status: <status>`
   - `Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>`
+  - `Version: <value>`
   - `English title: <value>`
   - `English summary: <value>`
 - Then optional lines, in the document's order: one `Property <name>: <value>`
@@ -1409,9 +1441,11 @@ and Footer lines are stored as text only. Its exact form:
   characters, and none but Source holding a run of three blanks; otherwise it
   stores no field for the block. The tool writes at most 200 characters a
   value. Source is also stored in its three parts, read from the right as
-  above. Then, up to the first empty line, an optional `English title:`
-  line and an optional `English summary:` line, once each and in that order
-  (one over its bound, 512 or 2,048 characters, loses only its own field),
+  above. Then, up to the first empty line, an optional `Version:` line, an
+  optional `English title:` line and an optional `English summary:` line,
+  once each and in that order (one over its bound, 512, 512 or 2,048
+  characters, loses only its own field; a block without the Version line, as
+  an earlier tool wrote it, keeps its other fields),
   and any number of lines starting `Property ` and a character that is not
   white space, `Header:` or `Footer:` (with or without a blank after the
   colon; the tool writes one), stored as text only (the tool writes property
@@ -1448,7 +1482,8 @@ Settings (`--settings site.json`; an unknown key is refused): `style_roles`
 `warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
 `typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
 `junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
-`refuse`), `near_duplicate_threshold` and `header_defaults`. Not settings:
+`refuse`), `near_duplicate_threshold`, `header_defaults` and
+`header_properties`. Not settings:
 the role list, the word check and the image markers (both define the corpus
 text), and the doc id rule (ingest and citations own it).
 
@@ -1665,7 +1700,11 @@ find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
 ```
 
 The suffix is matched in any letter case (`-iname`), as the walk matches it:
-a `NOTES.MD` is a document too.
+a `NOTES.MD` is a document too. Run the plan, and the book check, from the
+release that will ingest the files: each reads the header block as that
+release's ingest does. An earlier release reads a block holding the
+`Version:` line as `not_recognised` with `header_fields` 0, and its plan
+still prints `result` `ok`.
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. `header_block` says whether a
@@ -1676,8 +1715,8 @@ whether its Source is stored split into its three parts (`split`), only
 whole because its migration date or another part is not as the tool writes
 it (`whole`), or not at all (`none`), and `header_fields` how many
 `header_` keys each chunk would carry: 0, or the eight fields, plus the three
-parts of Source when it splits and one for each English line with a value
-(13 for a block in the tool's full form). A migrated document that reads
+parts of Source when it splits and one for the Version line and each English
+line with a value (14 for a block in the tool's full form). A migrated document that reads
 `near_form` has a stray blank in its block, and one that reads
 `not_recognised` a block out of the tool's form (or none): correct it before
 placing the file, or it is stored without fields. Exit 0 only when every file is
@@ -1688,6 +1727,66 @@ corpus fails the whole run and nothing is published; after removing or renaming 
 no longer match, so remove that build's `publish-<alias>.json` as
 [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
 run again.
+
+<a id="site-book-check"></a>
+**The site book check (read-only, before ingest).** Over a folder of unified
+documents it says which are owned, versioned and current, and whether one
+procedure is present twice. It reads the files with ingest's own reader and
+needs no service; it is never an ingest gate:
+
+```bash
+python3 -m mainframe_rag.tools.book_check /work/corpus/site/procedures \
+  --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
+```
+
+It prints one receipt of counts, never a title, name or value:
+`documents`; `form` (`in_form`, `near_form`, `not_recognised`,
+`plain_text`, `not_utf8`, as `text_check plan` reads the header block)
+and `not_in_form`; `status` (`current`, `superseded`, `unknown`, `not
+stated`, `other`); `owned` and `versioned`; `owner_from` and
+`version_from`: `property` (the Word tool's report beside the document,
+`DOC-ID.report.json`, says the value came from a document property),
+`header` (the header states it, with no such report) or `missing`;
+`in_property_line_only` (the header says `not stated` but a carried
+`Property` line named in the tool's `header_properties` holds a value:
+render again); `same_procedure_groups`, `documents_in_groups`,
+`superseded_by_version`, `same_version`, `groups_not_ordered` and
+`stated_current_but_superseded`; `possibly_same_procedure` (documents)
+and `possible_links` (pairs). The listing (JSON lines, one per document:
+path, doc id, title, owner, version, status, Source file, where each value
+came from, its group, `same_procedure_as` and `possibly_same_procedure_as`
+with what links each pair, and its `currency`) holds names and values: it
+stays on the operator's machine and must be written outside the folder
+checked.
+
+Two documents are one procedure when their titles are equal (in any case,
+blanks collapsed; a title taken from the file name counts as none). Each pair
+in a group is linked by `title`, or by `title_and_source_file` when their
+Source file names are equal too, which adds nothing to the order; equal titles
+need no chain. Only such a group is ordered: the highest version is
+`highest_version` and the others `superseded` (with `superseded_by`); two
+holding the highest are `same_version`. A version is ordered only when it
+reads as ASCII digits joined by dots (an optional leading `v`; `1.10` is
+after `1.9`, `2` equals `2.0`); any other version, or none, leaves the
+group `not_compared`. Two documents with equal Source file names and
+different titles (or one without a title) are only possibly one procedure,
+linked by `source_file` under `possibly_same_procedure_as`: a Word file
+name such as `Document1.docx` is shared by unrelated files, so such a pair
+is never ordered or superseded. Two procedures that share a title are put in
+one group, and a procedure retitled between versions is not. Every group and
+every possible pair is a finding to look at before ingest: read both
+documents and decide whether one replaces the other; the check never decides
+that for you. Exit 0 when every document is in the form, no title is present
+twice and no two documents share a Source file name, 1 on any finding, 2 on a
+refusal, 3 on an internal error (its class name only).
+
+**The site book by hand.** When the site keeps its unified documents in a
+repository: pull it into its corpus folder (or copy a clean export there),
+run the book check on that folder and fix its findings, then run the
+ordinary ingest (3. below). A new version written under the same document id
+replaces the old file, and the next ingest stores the new revision; a new
+version under a new document id leaves the old one in the corpus until it
+is removed and retired (4. below).
 
 **After ingest: is the document's text what is stored?** A read-only check,
 run in the agent pod (it has the serving Qdrant address and the read-only

@@ -4813,3 +4813,85 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
     assert with_fields == without
     assert marker not in repr(with_fields)
     assert marker not in caplog.text
+
+
+def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_stored_header(
+    monkeypatch, servable_representation_gate
+):
+    """With ANSWER_CURRENCY_LINE_ENABLED the retrieval asks for the three header fields, and a chat
+    answer (buffered and streamed) gets one code-written line per cited document with a stored
+    header, just before the citations; a cited PDF gets none."""
+    from qdrant_client import models
+
+    from mainframe_rag.ports import AsyncReaderAdapter
+    from mainframe_rag.retrieve import query as query_mod
+    from tests.fakes import EmbedderFake, QdrantFake
+
+    site = {"doc_id": "SITE-PROC-A", "title": "נוהל גיבוי", "heading_path": "Restart", "page_start": 0,
+            "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "IEA500I restart the widget",
+            "product": "site", "version": "", "message_ids": ["IEA500I"], "header_version": "3.2",
+            "header_owner": "צוות <אחסון>", "header_status": "current"}
+    pdf = {**{k: v for k, v in site.items() if not k.startswith("header_")}, "doc_id": "SA22-0000-00",
+           "title": "Synthetic Reference", "page_label": "1-6"}
+    points = [models.ScoredPoint(id=f"00000000-0000-0000-0000-00000000000{n}", version=1, score=1.0, payload=p)
+              for n, p in enumerate((site, pdf), 1)]
+    cites = [query_mod.hit_from_payload(str(p.id), p.payload, 1.0).cite for p in points]
+    listed = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in cites)
+    retrieval = QdrantFake(points, points)
+
+    async def search(_qdrant, _embedder, collection, query, **kwargs):
+        return await query_mod.async_search(
+            AsyncReaderAdapter(retrieval), EmbedderFake(), collection, query, **{**kwargs, "reranker": None})
+
+    line = "Document SITE-PROC-A: version `3.2`, owner `צוות <אחסון>`, status `current`."
+    llm = ChatStub("Restart the widget.\n\nCitations:\n" + "\n".join(f"- {c}" for c in cites))
+    chat = {"messages": [{"role": "user", "content": "IEA500I restart the widget service"}]}
+    with agent_client(monkeypatch, llm=llm, search=search,
+                      env={"ANSWER_CURRENCY_LINE_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        content = c.post("/v1/chat", json=chat).json()["choices"][0]["message"]["content"]
+        stream = c.post("/v1/chat", json={**chat, "stream": True}).text
+    assert set(query_mod.CURRENCY_PAYLOAD_FIELDS) <= set(retrieval.batch_requests[0].with_payload)
+    assert content.endswith(f"\n\n{line}{listed}")
+    assert content.count("Document ") == 1
+    frames = [json.loads(x[len("data: "):]) for x in stream.splitlines() if x.startswith("data: {")]
+    texts = [f["choices"][0]["delta"].get("content") for f in frames if f.get("choices")]
+    assert [t for t in texts if t][-2:] == [f"\n\n{line}", listed]
+
+
+def _currency_line_of(**header: str) -> str:
+    from mainframe_rag.agent.currency import currency_lines
+    from mainframe_rag.retrieve.query import hit_from_payload
+
+    payload = {"doc_id": "SITE-PROC-A", "title": "Tk backup", "heading_path": "Restart", "page_start": 0,
+               "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "Tk", "product": "site",
+               "version": "", "header_status": "current", **header}
+    hit = hit_from_payload("00000000-0000-0000-0000-000000000001", payload, 1.0)
+    (line,) = currency_lines([hit.cite], [hit])
+    return line
+
+
+def test_a_currency_value_that_looks_like_a_page_or_a_form_number_is_shown_as_stored():
+    assert _currency_line_of(header_version="p. 12", header_owner="GC28-1234 team") == (
+        "Document SITE-PROC-A: version `p. 12`, owner `GC28-1234 team`, status `current`.")
+
+
+def test_a_currency_value_is_one_code_span_and_never_markdown_math_or_a_second_line():
+    """A Word property can hold parentheses, brackets, $x$, backtick runs, a link, an image, an
+    entity, a line break or Hebrew with Latin in parentheses: each value is one inline code span
+    (its delimiter one backtick longer than its longest run, padded when it starts or ends with a
+    backtick), so nothing in it renders; outside the spans the line holds no math delimiter."""
+    cases = {
+        "Ops (night shift)": "`Ops (night shift)`",
+        "Team [A]": "`Team [A]`",
+        "cost $x$ only": "`cost $x$ only`",
+        "a ``b`` c": "```a ``b`` c```",
+        "`lead and trail`": "`` `lead and trail` ``",
+        "[x](http://h) ![i](h.png) &amp;": "`[x](http://h) ![i](h.png) &amp;`",
+        "two\nlines": "`two lines`",
+        "צוות אחסון (Night ops)": "`צוות אחסון (Night ops)`",
+    }
+    for owner, span in cases.items():
+        line = _currency_line_of(header_version="2", header_owner=owner)
+        assert line == f"Document SITE-PROC-A: version `2`, owner {span}, status `current`.", owner
+        outside = line.replace(span, "").replace("`2`", "").replace("`current`", "")
+        assert outside == "Document SITE-PROC-A: version , owner , status ."

@@ -23,7 +23,7 @@ from mainframe_rag.ports import (
     maybe_await,
 )
 from mainframe_rag.retrieve.filters import QueryIdentifiers
-from mainframe_rag.retrieve.query import SearchHit, identifier_lookup
+from mainframe_rag.retrieve.query import SearchHit, identifier_lookup, retrieve_payload_fields
 
 type SearchOutcome = tuple[list[SearchHit], str, dict[str, int]]
 # Sync doubles resolve inline; the pooled production retriever is awaited.
@@ -59,6 +59,12 @@ class AgentResources:
         version: str | None, settings: Settings,
     ) -> list[SearchHit]:
         """One exact identifier lookup in the validated physical collection (`settings`)."""
+        # The currency fields are asked for only with the currency line on: off, the call is as before.
+        if settings.answer_currency_line_enabled:
+            return await identifier_lookup(
+                self.qdrant, self.embedder, settings.qdrant_collection, identifiers, text,
+                product=product, version=version, payload_fields=retrieve_payload_fields(settings),
+            )
         return await identifier_lookup(
             self.qdrant, self.embedder, settings.qdrant_collection, identifiers, text,
             product=product, version=version,

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 from qdrant_client import models
 
 if TYPE_CHECKING:
@@ -82,6 +82,17 @@ RETRIEVE_PAYLOAD_FIELDS: tuple[str, ...] = (
     "page_start",
     "page_end",
 )
+# The stored header fields the currency line reads (docs/agent.md, "The currency line"). They
+# are asked for only with ANSWER_CURRENCY_LINE_ENABLED, so without it every Qdrant request is
+# unchanged; a hit carries them privately (never in a response, a frame or the prompt).
+CURRENCY_PAYLOAD_FIELDS: tuple[str, ...] = ("header_version", "header_owner", "header_status")
+
+
+def retrieve_payload_fields(settings: Settings | None) -> tuple[str, ...]:
+    """The payload a retrieval asks for: the fixed fields, and the currency fields when on."""
+    if settings is not None and settings.answer_currency_line_enabled:
+        return (*RETRIEVE_PAYLOAD_FIELDS, *CURRENCY_PAYLOAD_FIELDS)
+    return RETRIEVE_PAYLOAD_FIELDS
 
 
 # Stored title / heading_path / page_label are untrusted PDF metadata (/Title,
@@ -212,6 +223,17 @@ class SearchHit(BaseModel):
     # projected (legacy point or a hit built outside _to_hit).
     page_start: int | None = None
     page_end: int | None = None
+    # The chunk's stored currency header fields (CURRENCY_PAYLOAD_FIELDS), when its payload held
+    # them. Private: never dumped, so no response, frame or schema changes.
+    _header: tuple[tuple[str, str], ...] = PrivateAttr(default=())
+
+    def stored_header(self) -> dict[str, str]:
+        return dict(self._header)
+
+    def with_header_of(self, other: SearchHit) -> SearchHit:
+        """This hit carrying the other hit's stored header fields (one rebuilt from a dump)."""
+        self._header = other._header
+        return self
 
 
 def _payload_page(raw: object) -> int | None:
@@ -275,7 +297,7 @@ def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> Se
     if page_start is None or page_end is None or page_end < page_start:
         # Legacy point (no page_end) or malformed span: single page.
         page_end = page_start
-    return SearchHit(
+    hit = SearchHit(
         chunk_id=chunk_id,
         score=score,
         cite=format_citation(doc_id, title, heading, page_label, page_start, page_end),
@@ -292,6 +314,9 @@ def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> Se
         page_start=page_start,
         page_end=page_end,
     )
+    hit._header = tuple(
+        (key, value) for key in CURRENCY_PAYLOAD_FIELDS if isinstance(value := payload.get(key), str))
+    return hit
 
 
 def entry_headed(text: str, ids: Sequence[str]) -> bool:
@@ -756,6 +781,7 @@ def _build_prefetch_requests(
     flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> tuple[models.QueryRequest, models.QueryRequest]:
     dense_req = models.QueryRequest(
         query=dense_vec,
@@ -763,14 +789,14 @@ def _build_prefetch_requests(
         limit=prefetch_limit,
         filter=flt,
         params=dense_params,
-        with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+        with_payload=list(payload_fields),
     )
     sparse_req = models.QueryRequest(
         query=models.SparseVector(indices=sparse_idx, values=sparse_val),
         using="bm25",
         limit=prefetch_limit,
         filter=flt,
-        with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+        with_payload=list(payload_fields),
     )
     return dense_req, sparse_req
 
@@ -940,16 +966,17 @@ async def _prefetch_one_leg(
     fallback_flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]:
     dense_req, sparse_req = _build_prefetch_requests(
-        dense_vec, sparse_idx, sparse_val, flt, prefetch_limit, dense_params
+        dense_vec, sparse_idx, sparse_val, flt, prefetch_limit, dense_params, payload_fields
     )
     responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
     dense_points, sparse_points = responses[0].points, responses[1].points
     retried = _needs_filter_fallback(dense_points, sparse_points, flt, fallback_flt)
     if retried:
         dense_req, sparse_req = _build_prefetch_requests(
-            dense_vec, sparse_idx, sparse_val, fallback_flt, prefetch_limit, dense_params
+            dense_vec, sparse_idx, sparse_val, fallback_flt, prefetch_limit, dense_params, payload_fields
         )
         responses = await client.query_batch_points(
             collection, requests=[dense_req, sparse_req]
@@ -966,6 +993,7 @@ async def _prefetch_leg_points(
     fallback_flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]]:
     """The production prefetch, one owner for search and pool capture: per
     leg, one batched dense + BM25 query under the ORIGINAL filter (splitting
@@ -990,6 +1018,7 @@ async def _prefetch_leg_points(
                 fallback_flt,
                 prefetch_limit,
                 dense_params,
+                payload_fields,
             )
         ]
     return await _gather_fail_fast(
@@ -1004,6 +1033,7 @@ async def _prefetch_leg_points(
                 fallback_flt,
                 prefetch_limit,
                 dense_params,
+                payload_fields,
             )
             for dense_vec, sparse_idx, sparse_val in leg_vecs
         )
@@ -1111,6 +1141,7 @@ async def async_search(
                 fallback_flt,
                 prefetch_limit,
                 _dense_search_params(settings),
+                retrieve_payload_fields(settings),
             )
             leg_dense_points = [dense for dense, _, _ in prefetched]
             leg_sparse_points = [sparse for _, sparse, _ in prefetched]
@@ -1216,6 +1247,7 @@ async def identifier_lookup(
     product: str | None = None,
     version: str | None = None,
     limit: int = IDENTIFIER_LOOKUP_WINDOW,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> list[SearchHit]:
     """One exact lookup of one identifier (docs/retrieval.md section 3c); no model call.
 
@@ -1240,13 +1272,13 @@ async def identifier_lookup(
                 using="bm25",
                 limit=limit,
                 query_filter=flt,
-                with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+                with_payload=list(payload_fields),
             )
             hits = [_to_hit(point, point.score) for point in response.points]
         if not hits:
             records, _ = await client.scroll(
                 collection, scroll_filter=flt, limit=limit,
-                with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+                with_payload=list(payload_fields),
             )
             hits = [hit_from_payload(str(r.id), r.payload or {}, 0.0) for r in records]
         span.set_attribute("rag.hits", len(hits))

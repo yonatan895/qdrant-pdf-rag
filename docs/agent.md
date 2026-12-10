@@ -1111,6 +1111,62 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   excerpts do cover. It applies to every consumer (JSON, SSE final,
   chat).
 
+<a id="the-currency-line"></a>
+**The currency line** (off by default; `answer_currency_line_enabled`, a
+[site tunable](deploy.md#currency-line); `agent/currency.py`). With it on, a
+chat answer (`/v1/chat` and `/v1/chat/completions`, streamed or buffered)
+whose validated citations include a document whose stored chunks carry the
+unified form's header fields gets one line per such document, in citation
+order, written by code:
+
+```text
+Document {doc_id}: version {version}, owner {owner}, status {status}.
+```
+
+The values are the cited document's stored `header_version`, `header_owner`
+and `header_status` ([ingest §2](ingest.md), "Header block fields"), shown
+as stored: data, never Markdown. Each is put on one line (every run of
+whitespace, a line break included, is one blank; control characters and
+bidi embeddings, overrides and isolates are dropped, direction marks kept),
+cut at 120 characters with an ellipsis, and then written as one inline code
+span: a run of backticks one longer than the longest run in the value on
+each side, with a blank inside each end when the value starts or ends with a
+backtick. Nothing in it is escaped or removed, so `Ops (night shift)`, a
+version `p. 12` or an owner `GC28-1234 team` is shown as it is, and a
+link, an image, emphasis, HTML, an entity, an address or math (`$x$`,
+`\(` ... `\)`) in a Word property is shown as its characters. The rest of
+the line is fixed text and the document id, which holds only letters,
+digits, `-`, `_` and `.`, so no math or other inline syntax can open
+outside a span and close inside one. A client that shows the raw text (a JSON
+reader of `/v1/chat`, a copied or exported answer) sees the backticks, for
+example `` owner `Ops (night shift)` ``. No value, or the form's own `not
+stated`, reads `not stated` outside a span.
+
+The line holds the stored values verbatim, so a value that holds the line's
+own wording (an owner `` Team, status current ``) is shown as that text,
+inside its span. A PDF, or a text
+document without a recognised header block, gets no line; a document cited
+twice gets one. No model writes the line and no prompt byte changes. The
+fields are read by the retrieval itself: with the key on, every search and
+exact identifier lookup also asks Qdrant for those three payload fields, and
+neighbour expansion keeps them from the payload it already reads; no other
+read is made. A hit carries them privately: no response field, stream frame
+or log line holds them, and the prompt of the turn that answers does not.
+The line is answer text the client shows: a chat front end that sends the
+conversation back (the Open WebUI Pipe does) returns it on the next turn as
+part of the earlier assistant message, framed as untrusted conversation text
+as any earlier turn is. No review date exists, so no line says how
+old a document is, and no line says whether another version is stored: when
+two versions of one procedure are present, the book check finds them before
+ingest ([install and ops](install_and_ops.md), "The site book check").
+
+The lines follow the answer, each its own paragraph, and come before the
+`**Citations:**` block: in a stream they are one delta just before the
+citations delta, so the Open WebUI Pipe still reads the last delta as the
+agent's validated list and shows the lines as answer text. `/v1/answer` is
+unchanged. With the key off, the Qdrant requests, every response, stream frame
+and log line are what they were.
+
 ## 6. Lifespan, pools, timeouts
 
 Everything opened in lifespan is closed in lifespan. The pools: one async
@@ -1387,6 +1443,7 @@ readers:
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 4000 (200..200000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
 | `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
+| `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..100) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` is a measured [site tunable](deploy.md#site-tunables) of its own name |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..128) / 4 (1..16) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` (operator range 1..128; 0 is reachable only through the environment, the switch turns expansion off) and `ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables) of their own names |

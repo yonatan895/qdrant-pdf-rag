@@ -1018,6 +1018,19 @@ def test_prose_after_the_model_section_is_kept_in_order():
     assert content == "First.\nSecond.\n\nThird." + SHOWN_LIST_A
 
 
+def test_the_agents_currency_line_before_its_list_is_shown_as_answer_text():
+    """The agent sends its currency line (docs/agent.md#the-currency-line) as its own delta just
+    before the validated list: the model's own section stays hidden, the line is shown, and the
+    list is still recognised as the agent's."""
+    line = "Document SITE-PROC-A: version 3.2, owner Tk team, status current."
+    content, events = run_pipe(FakeAgent(_frames(
+        PROSE + f"\n\nCitations:\n{CITE_A}\n", f"\n\n{line}", AGENT_LIST_A)))
+    # only blank lines stand between the prose and the line (the hidden section's own blank lines)
+    assert content.startswith(PROSE) and content.endswith(f"\n\n{line}" + SHOWN_LIST_A)
+    assert content[len(PROSE):].lstrip("\n").startswith(line)
+    assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
+
+
 def test_delta_that_differs_from_the_validated_list_still_shows_the_list():
     meta = _final_meta(citations=[CITE_A, CITE_B])
     rendering = docs_pipe._validated_list(meta)

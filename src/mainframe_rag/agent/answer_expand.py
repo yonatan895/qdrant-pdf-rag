@@ -318,7 +318,7 @@ def _nearest_first(forward: list[_Stored], backward: list[_Stored], cap: int) ->
 
 def _place(
     hits: Sequence[SearchHit], found: list[list[tuple[int, _Stored]]], budget: int,
-    named: QueryIdentifiers | None,
+    named: QueryIdentifiers | None, *, keep_header: bool = False,
 ) -> tuple[list[SearchHit], int, int, int]:
     """The budget rule: slots by distance then hit rank; held chunks take none.
 
@@ -340,13 +340,12 @@ def _place(
             held.add(chunk.chunk_id)
             kept.append((rank, offset, chunk))
     kept.sort(key=lambda entry: entry[:2])
-    neighbours: list[SearchHit] = [
-        NeighbourHit(
-            **hit_from_payload(chunk.chunk_id, chunk.payload, hits[rank].score).model_dump(),
-            neighbour_of=hits[rank].chunk_id,
-        )
-        for rank, _, chunk in kept
-    ]
+    neighbours: list[SearchHit] = []
+    for rank, _, chunk in kept:
+        stored = hit_from_payload(chunk.chunk_id, chunk.payload, hits[rank].score)
+        neighbour = NeighbourHit(**stored.model_dump(), neighbour_of=hits[rank].chunk_id)
+        # the stored header the currency line reads, only when it is on
+        neighbours.append(neighbour.with_header_of(stored) if keep_header else neighbour)
     return [*hits, *neighbours], len({rank for rank, _, _ in kept}), cut, skipped
 
 
@@ -382,7 +381,9 @@ async def expand_hits(
             found.append(_nearest_first(forward, backward, cap))
             stopped += forward_stopped + backward_stopped
         named = named_identifiers(query, anchor)
-        packed, expanded, cut, skipped = _place(hits, found, settings.answer_expand_budget, named)
+        packed, expanded, cut, skipped = _place(
+            hits, found, settings.answer_expand_budget, named,
+            keep_header=settings.answer_currency_line_enabled)
     except TimeoutError:
         log.warning("neighbour expansion timed out; packing the hits unchanged")
         return hits, ExpandOutcome("fallback", reason="timeout")

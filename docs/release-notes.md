@@ -767,3 +767,40 @@ environment alone are not checked.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-10 The site book: Word properties into the header, a Version field, the book check and the currency line
+
+The Word tool (`docx_unify`) fills Owner and the new Version line from the
+Word document's properties: the settings key `header_properties` lists, per
+field, the property names to try in order (custom properties by name; `core:`
+for the core creator, lastModifiedBy, revision and version). The defaults are
+`Owner`, `Document owner` and two Hebrew names for Owner, and `Version`,
+`Document version`, two Hebrew spellings and `core:version` for Version. A
+render option still wins; a property wins over `header_defaults`. The report's
+`header_from` says where each value came from. The lines file keeps only the
+core properties the mapping names (by default the version, never who made or
+last saved the file unless mapped). Extract each document again, with the
+settings file the render uses: a lines file from an earlier release carries
+no core property values.
+
+The unified form gains a `Version:` line after the three field lines, and
+ingest stores it as `header_version` on every chunk. The extraction rules
+version changes: the next release re-embeds every corpus, as the upgrade
+across a rules change describes ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+A block without the Version line keeps its other fields. Render with this
+release's tool only for this release's ingest: an earlier ingest reads a block
+holding the Version line as out of form and stores none of its fields.
+
+`python -m mainframe_rag.tools.book_check FOLDER --listing FILE` reads a
+folder of unified documents before ingest and prints counts of owned,
+versioned and stated-status documents, of procedures present twice (equal
+titles; the highest version current, the others superseded) and of documents
+that only share a Source file name (possibly one procedure, never ordered).
+The listing names what links each pair. Read-only and never an ingest gate.
+
+Site tunable `ANSWER_CURRENCY_LINE_ENABLED` (off by default): a chat answer
+citing a document with a stored header ends with one code-written line per
+such document, its version, owner and status, each shown as stored in an
+inline code span, before the citations ([deploy](deploy.md#currency-line)).
+Unset, nothing changes.
+
+Nothing is removed from the extension surface.

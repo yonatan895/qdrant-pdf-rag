@@ -65,6 +65,11 @@ OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MARGINAL = ("property", "header", "footer", "footnote", "endnote")
 CORE_PROPERTIES = (DC + "title", DC + "subject", DC + "description", CP + "keywords", CP + "category")
 AUTHOR_PROPERTIES = (DC + "creator", CP + "lastModifiedBy")
+# Core properties never carried as lines, read only so the header mapping may name them
+# (structure.py "header_properties", as "core:" and the local name): the lines file holds, under
+# "core_properties" and apart from the lines and the census, the value of each one the settings'
+# mapping names, and of no other (creator and lastModifiedBy are people's names).
+MAPPABLE_CORE_PROPERTIES = (DC + "creator", CP + "lastModifiedBy", CP + "revision", CP + "version")
 
 # ---- the census vocabulary (closed: these names, and nothing taken from the document, reach
 # the lines file's counts and the report)
@@ -435,6 +440,8 @@ class Reader:
         self.unknown: Counter[str] = Counter()
         self.images: Counter[str] = Counter()
         self.blanks: Counter[str] = Counter()  # blanks the lines do not carry as written, by closed reason
+        self.core_values: dict[str, str] = {}  # the mapped MAPPABLE_CORE_PROPERTIES present, blanks collapsed
+        self.core_wanted: frozenset[str] = frozenset()  # local names the header mapping names
         self.links = self._relationships("word/document.xml")
         self.styles, self.default_size, self.default_vanish = self._styles()
         self.numbering = Numbering(self._part(self._linked("numbering", "word/numbering.xml")), self.styles)
@@ -1249,7 +1256,8 @@ class Reader:
 
     # ---- whole document
     def extract(self, chrome_patterns: Iterable[str], tracked_changes: str, allow_secret_like: bool,
-                junk_titles: Iterable[str]) -> dict[str, Any]:
+                junk_titles: Iterable[str], core_properties: Iterable[str] = ()) -> dict[str, Any]:
+        self.core_wanted = frozenset(core_properties)
         doc = self._part("word/document.xml")
         body = doc.find(W + "body") if doc is not None else None
         if body is None:
@@ -1312,6 +1320,7 @@ class Reader:
                        "empty_numbered_items": self.numbering.empty_items,
                        "census": census},
             "numbering": self.numbering.records,
+            "core_properties": dict(sorted(self.core_values.items())),
             "lines": lines,
         }
 
@@ -1408,6 +1417,10 @@ class Reader:
                     out.append(_marginal("property", value, tag.rsplit("}", 1)[-1]))
             self.dropped["author_properties"] += sum(
                 1 for tag in AUTHOR_PROPERTIES if (core.findtext(tag) or "").strip())
+            for tag in MAPPABLE_CORE_PROPERTIES:
+                name = tag.rsplit("}", 1)[-1]
+                if name in self.core_wanted and (value := " ".join((core.findtext(tag) or "").split())):
+                    self.core_values[name] = value
         custom = self._part("docProps/custom.xml")
         for prop in custom.findall(CUSTOM + "property") if custom is not None else ():
             # a value of several parts (a vector) has its parts joined by one blank, never run together
@@ -1615,8 +1628,10 @@ def _searchable(line: dict[str, Any]) -> str:
 
 
 def extract(path: Path, *, chrome_patterns: Iterable[str] = (), tracked_changes: str = "accept",
-            allow_secret_like: bool = False, junk_titles: Iterable[str] = ()) -> dict[str, Any]:
-    """The lines.json document for one .docx. Raises Refused."""
+            allow_secret_like: bool = False, junk_titles: Iterable[str] = (),
+            core_properties: Iterable[str] = ()) -> dict[str, Any]:
+    """The lines.json document for one .docx (core_properties: the local names of the mappable core
+    properties whose values it keeps). Raises Refused."""
     if path.suffix.lower() == ".doc":
         raise Refused(f"{shown_name(path.name)}: a .doc file, not a .docx package; save it as .docx (Word document) first")
     if not path.is_file() or path.is_symlink():
@@ -1624,7 +1639,8 @@ def extract(path: Path, *, chrome_patterns: Iterable[str] = (), tracked_changes:
     if path.stat().st_size > MAX_FILE_BYTES:
         raise Refused(f"{shown_name(path.name)}: over the size cap ({MAX_FILE_BYTES} bytes)")
     try:
-        return Reader(path).extract(chrome_patterns, tracked_changes, allow_secret_like, junk_titles)
+        return Reader(path).extract(chrome_patterns, tracked_changes, allow_secret_like, junk_titles,
+                                    core_properties)
     except RecursionError as exc:
         raise Refused(f"{shown_name(path.name)}: nested deeper than this reader follows") from exc
     except (zipfile.BadZipFile, KeyError, EOFError, ValueError, UnicodeDecodeError, NotImplementedError,
