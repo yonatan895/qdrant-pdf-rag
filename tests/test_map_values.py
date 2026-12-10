@@ -3859,6 +3859,8 @@ _LAYER_TABLE = [
     pytest.param(True, "600", None, "301", True, (True, True, True), id="paced, splunk at 301"),
     pytest.param(True, "600", None, "300", True, (False, False, False), id="paced, splunk at 300"),
     pytest.param(False, "600", "599", None, True, (False, False, False), id="unpaced, splunk at a 599 request deadline"),
+    pytest.param(True, "600", "599", None, True, (True, True, True), id="paced, splunk at a 599 request deadline"),
+    pytest.param(True, "600", "600", None, True, (False, False, True), id="paced, splunk at a request deadline at the route"),
 ]
 
 

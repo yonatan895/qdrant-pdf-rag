@@ -759,14 +759,15 @@ Docs path). Renders nothing.
 {{/*
 Whether the paced check is recorded (ADR-0017 D6), with the mode on or off: the agent gets the
 record, and the mode deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S) may then pass the schema's
-interim 299 s up to the second below route.timeoutSeconds (decided 2026-12-10). The mapper's
-route_timeout holds the same bound.
+interim 299 s (decided 2026-12-10). The operation deadline (that key, else requestDeadlineSeconds)
+must then lie below route.timeoutSeconds; the mapper's route_timeout holds the same bound.
 */}}
 {{- define "mainframe-rag.toolResearchPaced" -}}
 {{- if eq (((.Values.toolResearch | default dict).splunk | default dict).pacedCheck | toString) "true" -}}
 {{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
-{{- if ge $own (float64 .Values.route.timeoutSeconds) -}}
-{{- fail "tunables.agent.TOOL_RESEARCH_DEADLINE_S must be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true: a tool-research turn's own deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, or raise ROUTE_TIMEOUT_S" -}}
+{{- $operation := ternary $own (float64 (.Values.requestDeadlineSeconds | default 0)) (gt $own 0.0) -}}
+{{- if ge $operation (float64 .Values.route.timeoutSeconds) -}}
+{{- fail "the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true: a tool-research turn's deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S or REQUEST_DEADLINE_S, or raise ROUTE_TIMEOUT_S" -}}
 {{- end -}}
 true
 {{- end -}}

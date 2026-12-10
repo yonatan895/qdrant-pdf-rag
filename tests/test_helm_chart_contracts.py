@@ -2480,8 +2480,8 @@ def test_the_paced_check_lifts_the_mode_deadline_to_the_route_timeout():
     assert "at '/tunables/agent/TOOL_RESEARCH_DEADLINE_S': maximum: got 300, want 299" in unpaced.stderr
     at_route = _helm_template_with_values(merge_values(base_values(), _mode_deadline(600, 600, True)))
     assert at_route.returncode != 0
-    assert ("tunables.agent.TOOL_RESEARCH_DEADLINE_S must be below route.timeoutSeconds while "
-            "toolResearch.splunk.pacedCheck=true") in at_route.stderr
+    assert ("the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must "
+            "be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true") in at_route.stderr
 
 
 def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
@@ -4940,9 +4940,10 @@ def _splunk_tool_values(mode: str = "bearer", splunk_tool: dict | None = None, t
         "auditKey": {"secretName": "rag-tools-audit"},
         "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": True}
         if splunk_tool is None else {"pacedCheck": True, **splunk_tool}}
-    # ADR-0017 D6: an operation deadline above 300 s; the chart, like the agent, does not compare
-    # the request deadline with the route (the deploy mapper does).
+    # ADR-0017 D6: an operation deadline above 300 s and, with the paced-check record, below the
+    # route timeout.
     values["requestDeadlineSeconds"] = 301
+    values.setdefault("route", {})["timeoutSeconds"] = 600
     return values
 
 
