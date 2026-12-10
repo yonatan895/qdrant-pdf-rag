@@ -54,6 +54,21 @@ from typing import Union
 # (annotations are never evaluated in this module, so they keep the short form).
 Value = Union[int, float, bool, str]  # noqa: UP007
 
+
+def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
+    """An operator boolean key (not a tunable): unset/empty keeps the default; true/1/yes and
+    false/0/no (any case) are accepted. The diagnostic names the key, never the value.
+    model_config.py's checks, the values mapper and a lifted range all read the key with it."""
+    if raw == "":
+        return default
+    low = raw.lower()
+    if low in ("true", "1", "yes"):
+        return True
+    if low in ("false", "0", "no"):
+        return False
+    raise ValueError(f"{name} must be true/false")
+
+
 # Pods whose template includes the chart's "mainframe-rag.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")
 # operational: timing, sizing and switches that leave what was retrieved and answered alone.
@@ -96,8 +111,8 @@ class Tunable:
     id_chars: int = 0
     shape: str = ""
     example: str = ""
-    # A number whose range widens to `lifted_maximum` while the operator key `lifted_by` is
-    # exactly "true" (the one dependent range: ADR-0017 D6's paced check lifts the mode
+    # A number whose range widens to `lifted_maximum` while the operator boolean key `lifted_by`
+    # is true, read as every reader of that key reads it (parse_strict_bool) (the one dependent range: ADR-0017 D6's paced check lifts the mode
     # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
     lifted_by: str = ""
     lifted_maximum: int | float | None = None
@@ -133,7 +148,10 @@ class Tunable:
         """The operator's text as the typed value, or ValueError with the fixed message.
         `values` (the operator's keys) decides a lifted range; without it the range is unlifted."""
         if self.lifted_by:
-            on = values is not None and values.get(self.lifted_by, "") == "true"
+            try:
+                on = values is not None and parse_strict_bool(self.lifted_by, values.get(self.lifted_by, ""), False)
+            except ValueError:
+                on = False  # the key's own boolean check refuses that spelling, once
             held = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
                            minimum=self.minimum, maximum=self.lifted_maximum if on else self.maximum)
             try:

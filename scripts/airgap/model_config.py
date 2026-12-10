@@ -168,17 +168,8 @@ NETWORK_POLICY_NAMESPACES_KEY = "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 
 
-def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
-    """Unset/empty keeps the default; true/1/yes and false/0/no (any case)
-    are accepted. The diagnostic names the key, never the value."""
-    if raw == "":
-        return default
-    low = raw.lower()
-    if low in ("true", "1", "yes"):
-        return True
-    if low in ("false", "0", "no"):
-        return False
-    raise ValueError(f"{name} must be true/false")
+# The operator boolean keys' one reading (tunables.py, where a lifted range reads its key too).
+parse_strict_bool = tunables.parse_strict_bool
 
 
 # Keys earlier releases honoured and the current code ignores: any non-empty value refuses, so an
@@ -1703,7 +1694,8 @@ def route_timeout(values: Mapping[str, str]) -> int:
     check then). Errors name the keys, never the supplied text."""
     raw = values.get(ROUTE_TIMEOUT_KEY, "")
     # With the paced check recorded (ADR-0017 D6) the key's range passes 299, so unset is checked too.
-    if raw == "" and values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, "") != "true":
+    if raw == "" and not parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
+                                           False):
         return ROUTE_TIMEOUT_SECONDS
     minimum, maximum = ROUTE_TIMEOUT_RANGE
     if raw and (not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum):

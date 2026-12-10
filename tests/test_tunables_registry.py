@@ -398,7 +398,7 @@ def test_a_lifted_range_holds_only_while_its_key_is_true():
                 "(1 to 3599 with it)")
     assert entry.message() == unlifted
     for values, message in [({entry.name: "300"}, unlifted),
-                            ({**paced, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "TRUE", entry.name: "300"}, unlifted),
+                            ({**paced, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "TRUE", entry.name: "3600"}, lifted),
                             ({**paced, entry.name: "3599.5"}, lifted)]:
         with pytest.raises(ValueError) as caught:
             tunables.effective(values)

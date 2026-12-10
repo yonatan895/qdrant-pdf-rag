@@ -3909,6 +3909,66 @@ def test_the_layer_table_holds_at_the_mapper_the_chart_and_the_agent(monkeypatch
     assert (mapper, rendered.returncode == 0, agent) == accepted, rendered.stderr[-400:]
 
 
+# Every spelling of the paced-check record that validate accepts for a boolean key (true/1/yes or
+# false/0/no, any case) gives one verdict on the documented path (ROUTE_TIMEOUT_S 302, the mode's
+# own deadline 301, splunk_search listed) at validate, deploy, the chart that renders deploy's
+# values and the agent; a spelling validate refuses is refused everywhere. Written by hand, not
+# read from the key's parser.
+_PACED_SPELLINGS = [
+    pytest.param("true", True, id="true"),
+    pytest.param("TRUE", True, id="TRUE"),
+    pytest.param("Yes", True, id="Yes"),
+    pytest.param("1", True, id="1"),
+    pytest.param("false", False, id="false"),
+    pytest.param("NO", False, id="NO"),
+    pytest.param("0", False, id="0"),
+    pytest.param("maybe", None, id="not a boolean"),
+]
+
+
+@pytest.mark.parametrize(("spelling", "lifts"), _PACED_SPELLINGS)
+def test_every_spelling_of_the_paced_check_record_gives_one_verdict_at_every_layer(monkeypatch, mapper_env, tmp_path,
+                                                                                    capsys, spelling, lifts):
+    from pydantic import ValidationError
+    from scripts.airgap import model_config
+
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in {**_SPLUNK_TOOL, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": spelling, "ROUTE_TIMEOUT_S": "302",
+                       "TOOL_RESEARCH_DEADLINE_S": "301"}.items():
+        monkeypatch.setenv(key, value)
+    validated = model_config.main([])
+    refusal = capsys.readouterr().err
+    r, out = mapper_env()
+    try:
+        _agent_settings(monkeypatch, {}, REQUEST_DEADLINE_S="270", TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="manuals_search,splunk_search",
+                        TOOL_RESEARCH_DEADLINE_S="301", TOOL_RESEARCH_SPLUNK_PACED_CHECK=spelling,
+                        TOOL_RESEARCH_SPLUNK_URL="http://gw:8080", TOOL_RESEARCH_SPLUNK_SECRET="k" * 32,
+                        ZOWE_MCP_ENABLED="false")
+        env_only = True
+    except ValidationError:
+        env_only = False
+    if lifts is None:
+        assert (validated, r.returncode, env_only) == (1, 1, False)
+        assert "TOOL_RESEARCH_SPLUNK_PACED_CHECK must be true/false" in refusal
+        assert "TOOL_RESEARCH_SPLUNK_PACED_CHECK must be true/false" in r.stderr
+        return
+    assert (validated == 0, r.returncode == 0, env_only) == (lifts, lifts, lifts), refusal + r.stderr
+    if not lifts:
+        # Refused as the record unset is: the interim range at validate and at deploy alike.
+        assert refusal.startswith("FAIL: TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without")
+        assert "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without" in r.stderr
+        return
+    values = load_values(out)
+    assert (values["toolResearch"]["splunk"]["pacedCheck"], values["route"]["timeoutSeconds"]) == (True, 302)
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    for key in os.environ.keys() & agent.keys():
+        monkeypatch.delenv(key)
+    started = _agent_settings(monkeypatch, agent, TOOL_RESEARCH_SPLUNK_SECRET="k" * 32,
+                              TOOL_RESEARCH_ENTRY_SECRET="e" * 32)
+    assert (started.tool_research_tool_names(), started.tool_research_deadline_s) == (
+        ("manuals_search", "splunk_search"), 301.0)
+
+
 # The layer table's cross product: every combination the mapper (validate, deploy) accepts the
 # agent starts with, and every one the mapper refuses the agent refuses too, but for the rules
 # named here, which only the mapper holds. (The chart is held
