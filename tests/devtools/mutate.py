@@ -381,6 +381,8 @@ def check_mutation(mutation: dict, archive: Path, out: Path, tools: Path | None,
         if not keep:
             for side in ("baseline", "mutant", "tree", "bytecode-baseline", "bytecode-mutant"):
                 shutil.rmtree(place / side, ignore_errors=True)
+            for private in place.glob("*-env"):  # left by a run that was interrupted
+                shutil.rmtree(private, ignore_errors=True)
 
 
 def load_hazards(repo: Path, selected: list[str] | None) -> tuple[list[dict], str]:

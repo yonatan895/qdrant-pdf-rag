@@ -168,4 +168,5 @@ def test_sigterm_ends_the_test_removes_the_copies_and_reports_interrupted(repo, 
         os.kill(int(pid_file.read_text()), 0)
     assert json.loads((out / "report.json").read_text())["interrupted"] == "SIGTERM"
     assert not (out / "source.tar").exists()
-    assert not {"baseline", "mutant", "tree", "bytecode-baseline"} & {path.name for path in (out / "adhoc").iterdir()}
+    left = {path.name for path in (out / "adhoc").iterdir()}
+    assert not {"baseline", "mutant", "tree", "bytecode-baseline", "0-1-baseline-env"} & left
