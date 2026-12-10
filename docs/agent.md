@@ -1558,7 +1558,7 @@ nothing or needs its own decision.
 | `tool_research_max_steps` | 6 | 1..12 (..6) | the gateway's load: a step is one planning call with one prompt count |
 | `tool_research_max_zos_calls` | 2 | 1..6 (..2) | z/OS work under the bridge's one identity, step 0 included; the ordinary read path keeps 2 (`live_state.MAX_TOOL_CALLS`) |
 | `tool_research_max_searches` | 2 | 1..4 (..2) | the retrieval stack's load (each search is one retrieval: per path one embed and the dense and sparse legs, at most two paths) |
-| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300, not raised | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows |
+| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300; below 3600 with the paced-check record (operator key 1..299; 1..3599 with it) | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows until `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` records the paced check, and below `ROUTE_TIMEOUT_S` after it ([paced lift](#tool-research-paced-lift)) |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 | 1..200 (..50) / 200..200000 (..5000) | the window. `chat_max_body_chars` refuses a longer request first: at its ceiling, 1,048,576, about 5 turns of 200,000 characters fit, or 200 turns of about 5,000, never 200 of 200,000 |
 | `splunk_context_max_chars` | 4000 | 500..200000 (..50000) | the window; on `/v1/chat*` `chat_max_body_chars` bounds it first. No operator key: no Splunk tool is built, so only a caller's own `splunk_context` reaches it |
 | `query_max_chars` | 2000 | 200..20000, not raised | the embed input and one search's latency |
@@ -1579,11 +1579,14 @@ which the air-gap mapper keeps `REQUEST_DEADLINE_S` at least 1 s; the Open WebUI
 pod's allow-list proxy (600 s idle, or the route's timeout when that is longer);
 and the docs Pipe's read timeout (`TIMEOUT_S`, 300 s per read). Under the default
 route the largest research stage budget the start-up rule accepts is 208 s (203 s
-with rerank on); a longer route raises that bound with the deadline. The
-tool-research stage budget plus its answer reserve stays below 299 s whatever the
-route (ADR-0017 D6's interim rule keeps the operation deadline below 300 s; with
-the default 232 s reserve the stage budget can be at most 37 s under the default
-270 s deadline, 66 s under 299 s). A stream-first chat turn stays alive across
+with rerank on); a longer route raises that bound with the deadline. Until the
+paced check is recorded, the tool-research stage budget plus its answer reserve
+stays below 299 s whatever the route (ADR-0017 D6's interim rule keeps the
+operation deadline below 300 s; with the default 232 s reserve the stage budget can
+be at most 37 s under the default 270 s deadline, 66 s under 299 s). With
+`TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` the rule is lifted and the operation
+deadline, and so the sum, stays below `ROUTE_TIMEOUT_S` instead
+([paced lift](#tool-research-paced-lift)). A stream-first chat turn stays alive across
 idle hops through the agent's keepalive comment, sent after
 `KEEPALIVE_INTERVAL_S` (15 s, a constant in `agent/sse.py`, not a Setting)
 without a frame. A buffered request has none: the shortest idle limit in front
@@ -1612,10 +1615,15 @@ medium-effort record's maximum), set `REQUEST_DEADLINE_S` to at least 1222 s
 (900 + 90 + 232; 1227 s with rerank) and `ROUTE_TIMEOUT_S` to at least 1223 s
 (1228 s). The keys make a 900 s stage reachable, not a single model wait of
 900 s: each model call stays within `answer_timeout_s` (300 s).
-Tool research's 900 s ceiling is not reachable through the operator path: its
-operation deadline stays below 300 s whatever the route allows (ADR-0017 D6's
-interim rule, lifted only by the maintainer after the paced slow-model check), so
-297 s stays its largest usable budget; at 900 s, 10 steps would fit under 90 s.
+Tool research's 900 s ceiling is reachable through the operator path only with the
+paced check recorded. Until then its operation deadline stays below 300 s whatever
+the route allows (ADR-0017 D6's interim rule), so 297 s is its largest usable
+budget. With `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` ([paced lift](#tool-research-paced-lift)),
+set in one deploy `ROUTE_TIMEOUT_S` first, above 1132 s; then
+`TOOL_RESEARCH_DEADLINE_S` above 1132 s (the budget plus the default 232 s reserve)
+and below the route (for example 1134 and 1133); then
+`TOOL_RESEARCH_STAGE_BUDGET_S=900`. There 10 steps fit under
+90 s each.
 
 **At the ceilings (measured with fakes, 2026-12-09).** At a 1,048,576-token
 window with 65,536-token output and thinking reserves and a 1,024-token margin

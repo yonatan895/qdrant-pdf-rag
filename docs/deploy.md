@@ -3227,9 +3227,10 @@ release value or script output changes, whatever the keys below hold.
   operator's value when the key is set and the agent's default otherwise
   (`tunables.effective`; tests drive this rule and the agent's own with one table). Its
   refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
-  strictly below that deadline instead, and the refusal names that key. A sum of 299 s or
-  more fits under no deadline that can be set, so its refusal names the two keys of the sum
-  and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
+  strictly below that deadline instead, and the refusal names that key. A sum that reaches
+  the highest deadline that can be set (299 s, or one second below `ROUTE_TIMEOUT_S` with
+  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) fits under none, so its refusal names the two keys
+  of the sum and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
   (no request deadline), the refusal asks for a request deadline above 0; when
   `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
   names that key.

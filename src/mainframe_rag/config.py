@@ -399,8 +399,9 @@ class Settings(BaseSettings):
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the
     # qualification receipt, D8). The record names no machine-readable receipt, so the operator
-    # acknowledges the check here; splunk_search also needs an operation deadline above the
-    # route timeout (D6's interim rule), which no deadline below it can meet.
+    # acknowledges the check here. The record lifts D6's interim bound on tool_research_deadline_s
+    # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
+    # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
