@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -331,3 +333,84 @@ def test_bad_arguments_refuse_before_any_client_call(tree, args):
     assert result.returncode == 2
     assert result.stderr.startswith("FAIL: ")
     assert _calls(tree) == []
+
+
+
+def _drawn_arm_values(count: int = 8) -> list[str]:
+    """Values of the arms grammar over the registry's own key names (the keys an unquoted
+    assignment word would set if the value could act as shell text): seeded, so a failure
+    replays."""
+    import random
+
+    from scripts.airgap.operator_keys import operator_env_keys
+
+    rng = random.Random(20261210)
+    keys = sorted(operator_env_keys())
+    words = ["true", "false", "low", "xhigh", "0", "32", "016", "x1y2z3"]
+    values = ["none", "default"]
+    while len(values) < count:
+        values.append(",".join(
+            "+".join(f"{rng.choice(keys)}:{rng.choice(words)}" for _ in range(rng.randint(1, 4)))
+            for _ in range(rng.randint(1, 4))))
+    return values
+
+
+def test_an_arm_value_sourced_in_any_quoting_sets_only_its_key(tmp_path):
+    """The property that replaces any scan of airgap.env: a value of the grammar, written bare,
+    single- or double-quoted, with or without export, and sourced by dash, sets SITE_EVAL_ARMS
+    to exactly the value and nothing else (a serving key preset as a canary keeps its value,
+    no other variable appears or changes), runs nothing and creates no file."""
+    from mainframe_rag.eval import site_arms
+
+    dash = shutil.which("dash") or "sh"
+    marker = "@@SOURCED@@"
+    script = f'set; echo {marker}; . ./airgap.env; set; echo {marker}; printf "%s" "$SITE_EVAL_ARMS"'
+
+    def names(block: str) -> dict[str, str]:
+        found = {}
+        for line in block.splitlines():
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
+            if m:
+                found[m.group(1)] = m.group(2)
+        return found
+
+    for number, value in enumerate(_drawn_arm_values()):
+        assert re.fullmatch(site_arms.PATTERN, value), value
+        for prefix in ("", "export "):
+            for quote in ("", "'", '"'):
+                work = tmp_path / f"{number}-{len(prefix)}-{len(quote) and ord(quote)}"
+                work.mkdir()
+                (work / "airgap.env").write_text(f"{prefix}SITE_EVAL_ARMS={quote}{value}{quote}\n")
+                r = subprocess.run([dash, "-c", script], cwd=work, capture_output=True, text=True, check=False,
+                                   env={"PATH": "/usr/bin:/bin", "ANSWER_SELECT_ENABLED": "canary"}, timeout=5)
+                assert r.returncode == 0 and r.stderr == "", (value, prefix, quote, r.stderr)
+                before, after, seen = r.stdout.split(marker + "\n")
+                changed = {k for k, v in names(after).items() if names(before).get(k) != v}
+                assert changed == {"SITE_EVAL_ARMS"}, (value, prefix, quote, changed)
+                assert seen == value and names(after)["ANSWER_SELECT_ENABLED"] == "'canary'"
+                assert [p.name for p in work.iterdir()] == ["airgap.env"]
+
+
+def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
+    """The alphabet is letters, digits and _ : + , only, exactly what PATTERN admits: no
+    character sh treats specially in an assignment word (space, quotes, $, backquote, backslash, = ; & | # < > ( ) * ? [ ~ !,
+    a NUL, a non-ASCII space). Inserted anywhere in a valid value, any other character makes it
+    a refusal for the parser, validate and the chart schema alike, which share PATTERN."""
+    import json
+    import string
+
+    from scripts.airgap import operator_keys
+
+    from mainframe_rag.eval import site_arms
+
+    assert frozenset(string.ascii_letters + string.digits + "_:+,") == site_arms.ALPHABET
+    valid = "ANSWER_HIT_LIMIT:32+ANSWER_SELECT_ENABLED:false,RERANK_ENABLED:true"
+    assert re.fullmatch(site_arms.PATTERN, valid)
+    outside = [c for c in map(chr, [*range(256), 0x2003, 0x3000]) if c not in site_arms.ALPHABET]
+    for c in outside:
+        for at in range(len(valid) + 1):
+            assert not re.fullmatch(site_arms.PATTERN, valid[:at] + c + valid[at:]), (repr(c), at)
+    schema_path = Path(__file__).resolve().parents[1] / "charts/mainframe-rag/values.schema.json"
+    schema = json.loads(schema_path.read_text())
+    assert schema["properties"]["siteEval"]["properties"]["arms"]["pattern"] == site_arms.PATTERN
+    assert site_arms.FORM in operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_ARMS"].description

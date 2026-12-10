@@ -1377,21 +1377,53 @@ connected side from the exports and is not part of this tool.
 with `SITE_EVAL_ENABLED` ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed;
 keys, the status and rehearse commands and the claim:
 [deploy](deploy.md#scheduled-site-evaluation)). It asks generated questions of the site's
-own model twice, on the same rows, at temperature 0, over streamed `/v1/answer`, without
-an operator. It runs no arm and makes no recommendation. Decided by the maintainer on
+own model on the same rows, at temperature 0, over streamed `/v1/answer` (`/v1/chat` for a
+research-mode arm), without an operator: one arm per comparison, each against the serving
+configuration. It applies nothing; a recommendation is a line on its page. Decided by the maintainer on
 2026-12-08, and only these: unreviewed generated questions are asked and scored for
 ranking only; a result is only a candidate recommendation for a site key he applies by
 hand; he reviews the sealed check set at his next visit; and the load defaults, each a
 site key: one call at a time, a 2-second pause, 600 model calls a night, a 4-hour window
 from 01:30, stop after three failed calls in a row
-([deploy](deploy.md#scheduled-site-evaluation)). The rest of the design below is as built
-and awaits his decision.
+([deploy](deploy.md#scheduled-site-evaluation)). Two parts are built with values proposed by
+the design study and are **proposed, pending the maintainer**: the evidence a recommendation
+needs (**Verdict**, below; one constant block in `eval/site_night.py`) and the release list of
+arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
+`eval/site_arms.py`). The rest of the design below is as built and awaits his decision.
 
 - **A comparison** is one batch of generated questions under one identity: release,
   corpus build, reasoning model id, serving settings away from default, row count
   (`SITE_EVAL_ROWS`). A change of any of them closes the open comparison void. Numbers
   from two identities are never pooled.
-- **Runs.** Every row is asked twice, as run `base-1` and then run `base-2`, each in an
+- **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
+  operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual,
+  selection, neighbour expansion, reasoning effort, thinking reserve, rerank, research mode
+  and its limits; never tool research, z/OS reads, feedback or any integration), run one per
+  comparison in list order. An arm with a comparison closed under the current identity
+  (complete, or void because the rows did not show it, its candidate read back wrong, it
+  is not applicable, or it is not runnable) is not run again; when none is left nights are `idle` /
+  `idle_no_arm` and make no call. An arm this site cannot run (its value is the serving
+  value, or the configuration refuses it) is closed void `arm_not_applicable` without a
+  question or a process, and the next one runs. An arm whose candidate has asked on three
+  nights (`ARM_STALL_NIGHTS`) and answered nothing, while a baseline run of the same
+  comparison answered on any night, closes void `arm_not_runnable` and the next one runs;
+  the receipt counts them (`arms_not_runnable`). Three nights of endpoint failures that fall
+  only on the candidate's run close it the same way, until the identity changes. Unset or `none` runs no arm, as the release before
+  arms did: each comparison is the serving configuration against itself (`base-1`,
+  `base-2`), so an upgrade alone adds no load. `default` runs the release list. *Proposed,
+  pending the maintainer:* the release list: `ANSWER_HIT_LIMIT:32`; then
+  `ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32`; `ANSWER_SELECT_ENABLED:false`;
+  `RETRIEVE_MAX_CHUNKS_PER_DOC:3`; both efforts `low`; both efforts `xhigh`. An arm is
+  written `KEY:value`, `+` between the keys of one arm and `,` between arms (the grammar is
+  `PATTERN` in `eval/site_arms.py`); the ledger and the page name an arm the same way, and a
+  recommendation is printed as the `KEY=value` lines to put in the operator file.
+- **Runs.** An arm's comparison asks every row three times: `base-1`, `candidate`,
+  `base-2`, in that order, the candidate in a process started with the serving environment
+  plus exactly the arm's keys (the arm replaces a site value of the same key; nothing else
+  in the pod sees it). Its start-up list must be the baseline's with exactly the arm's keys
+  changed, or the comparison closes void `config_mismatch` and the night fails; the next
+  night runs the next arm. Without an arm every row is asked twice, as run `base-1` and
+  then run `base-2`. Each run is an
   agent process the pod starts on 127.0.0.1 with the serving environment, with
   feedback, metrics, trace export, z/OS reads and tool research off. The
   process's own start-up list of settings away from default must equal the serving list
@@ -1440,10 +1472,57 @@ and awaits his decision.
   answer cited), that passage was packed, the structural verdict, refusal. A structural
   pass on a generated row is not correctness: an unrelated answer with one valid
   citation passes.
+- **The arm must show in the rows.** Each allow-listed key names the row count that shows it:
+  excerpts packed (depth), manuals among them (chunks per manual), neighbour hits
+  (expansion), hits with a rerank score (rerank), reasoning tokens (effort), rows with a
+  follow-up search (research mode on or off; every research turn reports its first,
+  ordinary search, so only a count above one shows that it planned), searches per answer
+  (the research rounds and searches limits), excerpts packed (the research packed cap). The candidate's value must move past both baseline runs in the
+  arm's direction (for counts of rows: appear where both baselines had none, or vanish
+  where one had some), or the comparison closes void `arm_not_shown` whatever its
+  numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
+  research limits, the research packed cap) an arm that changes nothing still moves past
+  both baselines by chance in about a third of comparisons, so the gate voids little there:
+  the verdict rule, not this gate, carries the false-recommendation rate. Selection and the
+  thinking reserve have no row field: an arm of only those keys
+  is recommended on the process read-back alone (its start-up list shows the value took),
+  and the page says so.
+- **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
+  `eval/site_night.py`). Computed once, when every planned unit exists; nothing before that
+  prints or stores one. A recommendation needs, against each baseline run, the paired
+  interval of `eval.statistics` (`ci95_paired`) clear of zero on the improvement side, an
+  exact one-sided sign test at or below 0.05 and at least 10 rows that differ on the gold
+  passage cited; no guard (structural verdict, not refused, not truncated, answered) worse
+  against either run; and the arm shown in the rows. This admits about 0.5% false
+  recommendations per arm when runs flip rows independently and about 2 to 3% when an arm
+  only reshuffles which rows cite (**Size**). A candidate answer that failed counts
+  against the arm on every signal; a baseline answer that failed is no pair. The page then
+  names the keys and values to put in the operator file by hand, labelled ranking evidence
+  only, with the gold passage packed, prompt tokens and seconds beside it when the arm packs
+  more. Otherwise it says no recommendation and why: a guard is worse, or no difference was
+  shown at this size. "No difference shown" never recommends a cheaper arm.
+- **Size.** With pd the share of rows that differ and D the net gain,
+  n = (1.96 sqrt(pd) + 0.84 sqrt(pd - D^2))^2 / D^2 against one baseline run. Against both,
+  re-run under the built rule (`paired` in `eval/site_night.py`, the primary signal, 2026-12-10;
+  every run's answer on a row flips its cited/not-cited outcome independently, so a tenth of
+  the rows differ between two runs, 60% of rows cited): 96 rows find a 15-point difference
+  about 3 times in 4 (0.77 over 400 trials), 200 rows a 10-point one about 4 times in 5
+  (0.83), and a 5-point one about 1 time in 5 at 200 rows (0.22) and 2 in 5 at 320 (0.41).
+  The default is 200. False recommendations per arm with no true gain, at 200 rows, depend
+  on the noise model: with independent flips as above, 0.50% (2000 trials; one-sided 95%
+  upper bound 0.85%); when the arm only changes which rows cite (a tenth of the rows, gains
+  and losses equal) and the two baseline runs answer identically, about 2 to 3% (2.2% over 2,000
+  trials here; 2.6% pooled over 6,000 trials in an independent review, 95% interval about
+  2.2 to 3.0%), so the six arms of the release list carry about a 12 to 15% chance of at
+  least one false recommendation. The number of rows that differ varies between
+  comparisons; with exactly 20 differing rows the rate is far lower. The design study's figures (4 in 5, 9 in 10, under 0.5%) assumed the
+  first model and were not computed with the built rule. Ranking evidence only, applied by
+  hand, is the guard against the second. The page prints, for an undecided arm, the
+  difference this comparison's size and flip rate could find.
 - **When every unit exists** the comparison closes once with: rows, kept and dropped
   counts by filter, overlap bands, the rows that differ between the two runs per signal,
   refusals, truncations, token and seconds-per-call percentiles, and the smallest
-  difference a comparison of this size could find at that flip rate. Later nights are
+  difference a comparison of this size could find at that flip rate. Without arms, later nights are
   `idle` / `idle_no_arm` and make no call.
 - **A night** is a Job. Its key is the Job's name, its window is the scheduled one (a late
   start ends with it), and its call ceiling covers every pod of it, generation included.
@@ -1453,8 +1532,9 @@ and awaits his decision.
   `corpus_not_servable`, `corpus_changed`, `gold_too_small`, `config_mismatch`,
   `agent_not_started`, `idle_no_arm`, `idle_gold_too_small`, `interrupted`,
   `rehearsed`. A comparison closes `complete`, or void as `identity_changed`,
-  `corpus_changed`, `gold_too_small` or (a probe that spent its calls) `call_ceiling`;
-  `config_mismatch` and `agent_not_started` leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
+  `corpus_changed`, `gold_too_small`, (a probe that spent its calls) `call_ceiling`, or,
+  for an arm, `arm_not_applicable`, `arm_not_shown`, `arm_not_runnable` or
+  `config_mismatch` (its candidate's read-back); a baseline `config_mismatch` and `agent_not_started` leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
   `skipped`; an idle night is never counted as failed; a second process refused by the ledger lock exits 3
   and writes nothing. A unit already on file is never asked again; a second run of a
   finished night changes nothing; a night left without a terminal record is marked
@@ -1465,7 +1545,12 @@ and awaits his decision.
   built from an allow-list. A unit holds
   only: night, comparison, row id, run, settings digest, structural verdict, gold passage
   packed, gold passage cited, refused, finish reason, verification state, token counts,
-  seconds, error code, calls counted. Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
+  seconds, error code, calls counted, and the counts that show an arm (excerpts packed,
+  manuals among them, neighbour hits, reranked hits, research searches). An arm's
+  comparison record adds the arm's keys and values, the paired numbers per baseline run,
+  the guards, what showed the arm, cost percentiles per run, calls charged per answer, the
+  splits by overlap band and question class, and `recommendation` (`candidate` or
+  `none`). It never holds the words "pass rate" or "confirmed". Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
   privacy rule. No answer, excerpt or prompt text is stored anywhere. The page (stdout)
   and the receipt (the termination message) are renderings of the ledger, labelled
   `generated, unreviewed`.

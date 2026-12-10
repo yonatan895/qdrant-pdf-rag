@@ -5251,6 +5251,21 @@ def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
         v for v in _pod_spec(docs["Deployment", "rag-agent"])["volumes"] if v["name"] == "gateway-ca")
 
 
+def test_site_eval_arms_render_one_variable_only_when_set():
+    """Unset (no arm) renders the CronJob of main byte for byte; set, the pod gains
+    SITE_EVAL_ARMS as its last entry and nothing else changes: no arm key is in the pod's own
+    environment (the night applies the arm to its candidate process only), no other object
+    moves."""
+    off = run_new_template({"siteEval": {"enabled": True}})
+    unset = run_new_template({"siteEval": {"enabled": True, "arms": ""}})
+    on = run_new_template({"siteEval": {"enabled": True, "arms": "ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false"}})
+    assert unset == off
+    assert {key for key in off if on[key] != off[key]} == {("CronJob", "rag-site-eval")}
+    before = _pod_spec(off["CronJob", "rag-site-eval"])["containers"][0]["env"]
+    after = _pod_spec(on["CronJob", "rag-site-eval"])["containers"][0]["env"]
+    assert after == [*before, {"name": "SITE_EVAL_ARMS", "value": "ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false"}]
+
+
 def test_site_eval_claim_is_kept_rwo_1gi_on_the_data_class():
     """Turning the key off removes the CronJob (Helm prunes what the release no longer renders)
     and keeps the claim: helm.sh/resource-policy keep, like the chart's other data claims."""
@@ -5294,7 +5309,8 @@ def test_site_eval_never_renders_in_the_ingest_or_generations_render(tmp_path):
     {"start": "01:30:00"}, {"windowMinutes": 5}, {"windowMinutes": 29}, {"windowMinutes": 721},
     {"windowMinutes": 240.5}, {"maxCalls": 20001}, {"maxCalls": -1}, {"maxCalls": 0}, {"maxCalls": 101}, {"rows": 47}, {"rows": 401},
     {"pauseSeconds": 61}, {"pauseSeconds": -1}, {"pauseSeconds": "2"}, {"enabled": "true"},
-    {"arms": "x"}, {"storageSize": "2Gi"}, {"resources": {}},
+    {"arms": "x"}, {"arms": "ANSWER_HIT_LIMIT:32,"}, {"arms": "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true"},
+    {"storageSize": "2Gi"}, {"resources": {}},
     # An explicit null drops the value; the key must not render a zero or "<nil>".
     {"start": None}, {"windowMinutes": None}, {"maxCalls": None}, {"pauseSeconds": None}, {"rows": None},
     {"concurrency": 0}, {"concurrency": 5}, {"concurrency": 1.5}, {"concurrency": None},

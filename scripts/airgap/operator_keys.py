@@ -1159,6 +1159,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
         min_value=1, max_value=10,
     ),
+    # The release list the night runs when this is "default" (site_arms.DEFAULT_ARMS) is proposed
+    # and awaits the maintainer's decision.
+    OperatorKey(
+        "SITE_EVAL_ARMS", _SEC_SITE_EVAL, "str", "",
+        "Arms the night compares with the serving configuration, one per comparison, in order: "
+        "KEY:value pairs joined by '+', arms joined by ',' (letters, digits and _ : + , only, "
+        "so sh reads the value as one word however it is quoted). Unset or none: no arm; "
+        "default: the release list (proposed). Keys from "
+        "the allow-list in src/mainframe_rag/eval/site_arms.py, each value in its key's range "
+        "and not the serving value.",
+        _EX_CHART, helm_path="siteEval.arms", chart_env=("SITE_EVAL_ARMS",),
+    ),
 
     # --- Optional ingest ---
     OperatorKey(
