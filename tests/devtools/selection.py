@@ -537,7 +537,7 @@ def plan(index: Index, changed: list[str], recorded: tuple[dict[str, float], flo
         owner = graph.paths[ref.owner]
         tests = {owner} if ls.is_test_module(owner) else index.tests_of(index.closure(ref.owner))
         for test in tests:
-            if test not in rank and test not in ls.HARNESS_TESTS:
+            if test not in selection.tests and test not in ls.HARNESS_TESTS:
                 added.add(test)
             via = '' if test == owner else f' (via {owner})'
             offer(test, 'D', f'{ref.describe()}{via}: {hit}')
