@@ -755,6 +755,22 @@ Docs path). Renders nothing.
 {{- end -}}
 {{- end -}}
 
+{{/*
+Whether the paced check is recorded (ADR-0017 D6), with the mode on or off: the agent gets the
+record, and the mode deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S) may then pass the schema's
+interim 299 s up to the second below route.timeoutSeconds (decided 2026-12-10). The mapper's
+route_timeout holds the same bound.
+*/}}
+{{- define "mainframe-rag.toolResearchPaced" -}}
+{{- if eq (((.Values.toolResearch | default dict).splunk | default dict).pacedCheck | toString) "true" -}}
+{{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
+{{- if ge $own (float64 .Values.route.timeoutSeconds) -}}
+{{- fail "tunables.agent.TOOL_RESEARCH_DEADLINE_S must be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true: a tool-research turn's own deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, or raise ROUTE_TIMEOUT_S" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* Whether splunk_search renders: the mode is on (its guards passed) and the tool is listed. */}}
 {{- define "mainframe-rag.toolResearchSplunk" -}}
 {{- if and (include "mainframe-rag.toolResearchEnabled" .) (has "splunk_search" ((.Values.toolResearch | default dict).tools | default list)) -}}

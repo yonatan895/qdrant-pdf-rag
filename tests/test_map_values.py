@@ -3815,22 +3815,25 @@ def test_splunk_search_keeps_metrics_but_deploys_no_agent_servicemonitor(monkeyp
 
 
 def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkeypatch, mapper_env, tmp_path):
-    """Operator text -> values -> chart. The mapper writes the keys whenever they are set (the
-    tool itself cannot be listed until ADR-0017 D6's deadline can be set); rendered with the
-    tool listed and a deadline above the route timeout, the agent and the gateway reference the
-    agent's own Secret and the gateway's smf.json holds the site names as written, retention as
-    an integer."""
+    """Operator text -> values -> chart -> agent. With the paced check recorded, a route timeout
+    above 301 s and the mode's own deadline above 300 s below it (ADR-0017 D6), the tool is
+    listed; the agent and the gateway reference the agent's own Secret, the gateway's smf.json
+    holds the site names as written, retention as an integer, and the agent starts with it."""
     _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
-    for key, value in {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "manuals_search"}.items():
+    for key, value in {**_SPLUNK_TOOL, "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301"}.items():
         monkeypatch.setenv(key, value)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     values = load_values(out)
     assert values["toolResearch"]["splunk"] == {"secretName": "tools-splunk", "smf": {"smf30": SMF30_MAPPED},
                                                 "pacedCheck": True}
-    values["toolResearch"]["tools"].append("splunk_search")
-    values["requestDeadlineSeconds"] = 301
-    out.write_text(yaml.safe_dump(values), encoding="utf-8")
+    assert values["toolResearch"]["tools"] == ["manuals_search", "splunk_search"]
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    for key in os.environ.keys() & agent.keys():
+        monkeypatch.delenv(key)
+    started = _agent_settings(monkeypatch, agent, TOOL_RESEARCH_SPLUNK_SECRET="k" * 32, TOOL_RESEARCH_ENTRY_SECRET="e" * 32)
+    assert (started.tool_research_tool_names(), started.tool_research_deadline_s) == (
+        ("manuals_search", "splunk_search"), 301.0)
     ref = {"secretKeyRef": {"name": "tools-splunk", "key": "agent-secret"}}
     assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_SPLUNK_SECRET"] == ref
     rendered = subprocess.run(
@@ -3915,6 +3918,8 @@ def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, wan
     # ADR-0017 D6: every other guard holds, and no deadline above the route timeout can be set.
     pytest.param({}, SPLUNK_TOOL_D6, id="the paced check recorded, the deadline below the route timeout"),
     pytest.param({"TOOL_RESEARCH_SPLUNK_PACED_CHECK": "false"}, SPLUNK_TOOL_D6, id="the paced check not recorded"),
+    pytest.param({"ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "300"}, SPLUNK_TOOL_D6,
+                 id="the operation deadline at 300 under a raised route"),
     pytest.param({"REQUEST_DEADLINE_S": "301"}, "REQUEST_DEADLINE_S must be 0 or below the 300 s route timeout",
                  id="a request deadline above the route timeout"),
 ])
@@ -4284,6 +4289,60 @@ def test_tool_research_keeps_its_operation_deadline_below_300_under_a_raised_rou
         "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     assert model_config.tool_research_config({**raised, "TOOL_RESEARCH_DEADLINE_S": "299"}) == {
         "enabled": True, "tools": []}
+
+
+_PACED = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"}
+_PACED_RANGE = "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 3599 with TOOL_RESEARCH_SPLUNK_PACED_CHECK=true"
+
+
+# ADR-0017 D6 as decided 2026-12-10: with the paced check recorded the interim 300 s bound is
+# lifted and the route timeout's own bound is the operation deadline's. One row per boundary.
+@pytest.mark.parametrize(("env", "message"), [
+    pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "600", "REQUEST_DEADLINE_S": "599"}, None,
+                 id="request deadline the second below the route"),
+    pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "599.5"}, None,
+                 id="mode deadline below the route"),
+    pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "600"}, _MODE_DEADLINE_AT_ROUTE,
+                 id="mode deadline at the route"),
+    pytest.param({**_PACED, "TOOL_RESEARCH_DEADLINE_S": "300"}, _MODE_DEADLINE_AT_ROUTE,
+                 id="mode deadline at the unset route"),
+    pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "3600", "TOOL_RESEARCH_DEADLINE_S": "3599.5"}, _PACED_RANGE,
+                 id="mode deadline above its lifted range"),
+    pytest.param({**_PACED, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "false", "ROUTE_TIMEOUT_S": "600",
+                  "TOOL_RESEARCH_DEADLINE_S": "300"}, "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299",
+                 id="without the paced check"),
+])
+def test_the_paced_check_lifts_the_interim_bound_to_the_route_timeout(env, message):
+    from scripts.airgap import model_config
+
+    def mapped_tool_research():
+        model_config.request_overrides(env)
+        return model_config.tool_research_config(env)
+
+    if message is None:
+        assert mapped_tool_research() == {"enabled": True, "tools": [], "splunk": {"pacedCheck": True}}
+        return
+    with pytest.raises(ValueError) as exc:
+        mapped_tool_research()
+    assert str(exc.value) == message
+
+
+def test_the_paced_check_reaches_the_chart_with_the_mode_off(monkeypatch, mapper_env):
+    """The ingest and generations renders switch tool research off but keep the operator's
+    deadline keys: the paced-check record is written with the mode off, so the chart and the
+    agent hold the same lifted range as the mapper."""
+    for key, value in {"TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "ROUTE_TIMEOUT_S": "600",
+                       "TOOL_RESEARCH_DEADLINE_S": "450"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values["toolResearch"] == {"splunk": {"pacedCheck": True}}
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    assert (agent["TOOL_RESEARCH_DEADLINE_S"], agent["TOOL_RESEARCH_SPLUNK_PACED_CHECK"]) == ("450", "true")
+    for key in ("TOOL_RESEARCH_SPLUNK_PACED_CHECK", "ROUTE_TIMEOUT_S", "TOOL_RESEARCH_DEADLINE_S"):
+        monkeypatch.delenv(key)
+    assert _agent_settings(monkeypatch, agent).tool_research_deadline_s == 450.0
 
 
 def _no_request_deadline(needed, stage, reserve) -> str:

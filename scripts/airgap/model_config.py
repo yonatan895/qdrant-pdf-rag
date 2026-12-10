@@ -118,7 +118,9 @@ ROUTE_TIMEOUT_KEY = "ROUTE_TIMEOUT_S"
 ROUTE_TIMEOUT_RANGE = (1, 3600)
 # ADR-0017 D6's interim rule: a tool-research turn's operation deadline (its own deadline when
 # set, else the request deadline) stays below 300 s until the paced slow-model check over the
-# whole path and its own approval; a raised route timeout does not lift it.
+# whole path; a raised route timeout alone does not lift it. TOOL_RESEARCH_SPLUNK_PACED_CHECK=true
+# (the operator's record of the check) lifts it, and the route timeout's bound is then the
+# deadline's (decided 2026-12-10).
 OPERATION_DEADLINE_INTERIM_S = 300
 REQUEST_INTEGER_FIELDS = {
     "REQUEST_DEADLINE_S": ("requestDeadlineSeconds", 0, 3600),
@@ -1280,7 +1282,8 @@ def tool_research_starts(request_deadline_s: float, **settings: float) -> bool:
 
 
 def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `toolResearch` values, or None while the mode is off (off writes nothing).
+    """The chart's `toolResearch` values, or None while the mode is off (off writes nothing but
+    the paced-check record, which the mode deadline's lifted range needs at every layer).
     ADR-0017 D10 refuses a tool switch without the mode switch or without its render guards
     (D4); dataset_read's guards are the z/OS read's, which `zos_read_config` owns, so call
     that owner first. A name outside the closed list is refused whatever the switch says.
@@ -1323,7 +1326,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                          "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
                          "or remove dataset_read from TOOL_RESEARCH_TOOLS")
     if not enabled:
-        return None
+        # The paced-check record lifts the mode deadline's range (tunables.py) whatever the
+        # switch says, so the chart and the agent get it too: the ingest and generations
+        # renders switch the mode off and keep the deadline keys.
+        return {"splunk": {"pacedCheck": True}} if paced_check else None
     # The mode's own secret and one audit tag are what the agent takes a tool-research request
     # by (app.require_tool_research, live_state.tool_research_entry_tag), with z/OS reads on or
     # off. A z/OS tool is the only tool that also needs the read's own switch and guards, and
@@ -1364,10 +1370,11 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # refused here with its fixed message.
     held = tunables.effective(values)
     rule = {name: float(held[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}
-    # Either deadline of a tool-research turn stays below the route timeout and below
-    # ADR-0017 D6's interim 300 s, whichever is lower; at the default route both are 300.
-    ceiling = min(route_timeout(values), OPERATION_DEADLINE_INTERIM_S)
-    if rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
+    # Either deadline of a tool-research turn stays below the route timeout and, until the
+    # paced check is recorded, below ADR-0017 D6's interim 300 s, whichever is lower; the
+    # recorded check lifts the interim bound (decided 2026-12-10).
+    ceiling = route_timeout(values) if paced_check else min(route_timeout(values), OPERATION_DEADLINE_INTERIM_S)
+    if not paced_check and rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
         raise ValueError(
             f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
             "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an operation "
@@ -1406,11 +1413,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
             f"{ceiling}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     # ADR-0017 D6 and D10 step 5: no Splunk tool before the paced check and an approved
-    # operation deadline above 300 s. D6's interim rule above keeps a tool-research turn's
-    # operation deadline below 300 s whatever ROUTE_TIMEOUT_S is, so until that rule is lifted
-    # the tool cannot be listed.
+    # operation deadline above 300 s. The recorded check lifts the interim bound above, so the
+    # deadline then lies between 300 s and the route timeout (ROUTE_TIMEOUT_S of 302 or more).
     operation_deadline = rule["tool_research_deadline_s"] or deadline
-    if "splunk_search" in tools and not (paced_check and operation_deadline > ROUTE_TIMEOUT_SECONDS):
+    if "splunk_search" in tools and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
     # A Secret reference is written only when the operator names one, so a selection
     # without one writes what it did.
@@ -1693,15 +1699,16 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
 def route_timeout(values: Mapping[str, str]) -> int:
     """The route timeout the chart will render: ROUTE_TIMEOUT_S, else 300. A set key is
     refused outside its range, and while the tool-research deadline is set at or above it
-    (every accepted value of that key is below 300, so unset needs no check). Errors name
-    the keys, never the supplied text."""
+    (without the paced check every accepted value of that key is below 300, so unset needs no
+    check then). Errors name the keys, never the supplied text."""
     raw = values.get(ROUTE_TIMEOUT_KEY, "")
-    if raw == "":
+    # With the paced check recorded (ADR-0017 D6) the key's range passes 299, so unset is checked too.
+    if raw == "" and values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, "") != "true":
         return ROUTE_TIMEOUT_SECONDS
     minimum, maximum = ROUTE_TIMEOUT_RANGE
-    if not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum:
+    if raw and (not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum):
         raise ValueError(f"{ROUTE_TIMEOUT_KEY} must be an integer from {minimum} to {maximum}")
-    route = int(raw)
+    route = int(raw) if raw else ROUTE_TIMEOUT_SECONDS
     if float(tunables.effective(values)["tool_research_deadline_s"]) >= route:
         raise ValueError("TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own "
                          "deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, "
