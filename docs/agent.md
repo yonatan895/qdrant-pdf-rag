@@ -994,7 +994,7 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
   to trim). The loop gives up earlier when three consecutive trim rounds each
   count no lower than the round before (one count-source switch may raise a
   count once), and ends exactly as when its rounds run out: one confirming count,
-  then the same refusal.
+  then the same refusal (the maintainer's decision of 2026-12-10).
   Chat packing (`build_chat_messages`) uses the same discipline under one
   deterministic retention policy applied to both planning and recount:
   the system prompt, scope, active question and the most recent prior turn
@@ -1456,7 +1456,7 @@ nothing or needs its own decision.
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | 1000..2000000 (..50000) | memory of the estimator path: about half of what a 1,048,576-token window holds at 4 characters a token. No operator key: only the no-tokenizer fallback reads it |
 | `prompt_max_chunk_chars` / `_complex`, `llm_max_chunk_tokens_narrative`, `research_plan_excerpt_chars` | 4000 / 4000, 1200, 2000 | 500..10000 / 300..5000, 50..2048, 100..4000, not raised | nothing: a stored chunk is at most about 4,000 characters and 1,150 tokens (a 3,500-character section plus a prefix of at most 500), so a higher cap changes no excerpt |
 | `answer_hit_limit` / `answer_select_candidates` | 16 / 40 | 1..100 (..32) / 2..100 (..40) | what one retrieval can return: 80 without rerank (40 dense, 40 sparse), `rerank_candidates` (at most 100) with it |
-| `answer_expand_budget` / `answer_expand_per_hit` | 16 / 4 | 0..128 (..32) / 1..16 (..8) | Qdrant's load (one scroll per distinct page of the hits) and the window |
+| `answer_expand_budget` / `answer_expand_per_hit` | 16 / 4 | 0..128, operator key 1..128 (..32) / 1..16 (..8) | Qdrant's load (one scroll per distinct page of the hits) and the window |
 | `research_max_rounds` / `research_max_searches` | 2 / 3 | 1..6 (..2) / 1..7 (..3) | the gateway's load: a round is one planning call with one prompt count and at most one search, so the search ceiling is the round ceiling plus one |
 | `research_max_packed_excerpts` / `research_plan_max_excerpts` | 24 / 16 | 1..256 (..64) / 1..64 (..32) | the window (256 whole chunks are about 300,000 tokens) and the planning call's prompt |
 | `research_plan_max_tokens` / `tool_research_plan_max_tokens` | 8192 / 8192 | 32..32768 (..16384) | the gateway's load per planning call and the window |
@@ -1495,11 +1495,20 @@ of the agent cuts a buffered turn that runs longer.
 **Rounds that fit (arithmetic, not a measurement).** A research round is one
 planning call at the lowest offered effort, its prompt count and one search; a
 tool-research step is one planning call, its count and one read or search.
-Research mode: at the default 30 s budget the default 2 rounds fit when a round
-takes under 15 s, and 6 rounds when it takes under 5 s; at 208 s, 6 rounds fit
-under 34 s each; at 900 s, under 150 s each. Tool research: at the default 20 s
-budget the default 6 steps fit under 3.3 s each and 12 under 1.7 s; at 66 s, 12
-fit under 5.5 s; at 900 s, under 75 s.
+Every planning call that continues spends a read or a search and none follows
+the last, so at most 10 of the 12 tool-research planning calls are reachable (6
+reads and 4 searches; 9 when step 0 reads). Research mode: at the default 30 s
+budget the default 2 rounds fit when a round takes under 15 s, and 6 rounds when
+it takes under 5 s; at 208 s, the largest budget the operator path accepts, 6
+rounds fit under 34 s each. Tool research: at the default 20 s budget the default
+6 steps fit under 3.3 s each and 10 under 2 s; at 66 s (the default 232 s
+reserve under a 299 s deadline), 10 fit under 6.6 s; at 297 s (a 1 s reserve),
+under 29 s. The 900 s ceilings are not usable through the operator path while
+a mode is on: each mode's start-up rule needs the request deadline above the
+stage budget (above 990 s for research mode, 900 s plus one search's 90 s), and
+the mapper keeps `REQUEST_DEADLINE_S` below the 300 s route timeout, so 900 s
+needs the route timeout and the deadline raised, a decision of its own; there,
+6 rounds fit under 150 s each and 10 steps under 90 s.
 
 **At the ceilings (measured with fakes, 2026-12-09).** At a 1,048,576-token
 window with 65,536-token output and thinking reserves and a 1,024-token margin
@@ -1508,13 +1517,15 @@ rule relates the window to the reserves: a sum above the window floors the
 budget at 100 tokens and the request ends as the fixed `422
 prompt_budget_exceeded`. The trim loop is bounded at `4 + 2n` rounds for an
 answer and `8 + 2n + h` for a chat (`n` excerpts, `h` older turns), plus one
-confirming count; at the ceilings (256 packed plus 128 expanded, 384) that is
-773 counts for an answer. A count that falls as excerpts drop converges in 2
+confirming count. At the ceilings that is 461 counts for `/v1/answer` (100 hits
+plus 128 expanded, 228 excerpts; 133 before) and, on a chat turn, where research
+mode reaches 384 excerpts (256 packed plus 128 expanded), 777 counts, or 976 with
+199 older turns. A count that falls as excerpts drop converges in 2
 counts (counts 3.5 and 6 times the estimate: 311 and 173 of 384 excerpts kept);
 packing 384 whole chunks takes about 1 s and 22 MB. A count that never falls
 ends after three rounds that did not fall: 5 counts and 0.3 s of CPU at 384
 excerpts (0.6 s for a chat with 199 older turns), where the bound alone allowed
-773 counts and 165 s. Packing runs in a worker thread (`asyncio.to_thread`),
+773 counts and 165 s for 384 excerpts. Packing runs in a worker thread (`asyncio.to_thread`),
 which the request deadline does not stop. Five prior turns of about
 207,000 characters (1,034,530 in all, under the 1,048,576 body cap) are each cut
 to 200,000 with the history marker and packed with 384
