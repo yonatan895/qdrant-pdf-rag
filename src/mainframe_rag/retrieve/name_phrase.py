@@ -77,14 +77,19 @@ def dataset_names(question: str) -> list[str]:
     return names
 
 
-def phrase_filter(names: list[str]) -> models.Filter | None:
-    """A chunk whose stored text holds at least one of the names as a phrase; None when the
-    question names none."""
+def phrase_filter(names: list[str], prefixes: Sequence[str] = ()) -> models.Filter | None:
+    """A chunk whose stored text holds at least one of the names as a phrase, or one of them
+    with a listed prefix glued to its first qualifier; None when the question names none.
+    The server's word tokenizer reads a letter that touches the name and the name's first
+    qualifier as one token (a Hebrew prefix letter written straight before it), so the bare
+    phrase misses that text; each listed prefix asks for that token too. At most
+    MAX_PHRASE_NAMES x (1 + 40) conditions."""
     if not names:
         return None
+    phrases = [variant for name in names for variant in (name, *(p + name for p in prefixes))]
     return models.Filter(should=[
-        models.FieldCondition(key=PHRASE_FIELD, match=models.MatchPhrase(phrase=name))
-        for name in names
+        models.FieldCondition(key=PHRASE_FIELD, match=models.MatchPhrase(phrase=phrase))
+        for phrase in dict.fromkeys(phrases)
     ])
 
 

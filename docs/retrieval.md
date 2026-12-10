@@ -555,8 +555,8 @@ prefixed forms of its last words first. A Hebrew word adds 43 terms on average a
 question of 17 distinct Hebrew words at the worst and about 23 on average. A ceiling of 256
 cut 2,135 of the generated procedures' 3,840 sentences read as questions (all but 9 of the
 2,144 with nine or more distinct Hebrew words) and none of the measured questions (two to
-eight words, at most 249 terms); 1024 cut none of them. The BM25 encoder adds about 3 ms at 4,096 terms on a dev host; the server's cost of
-a sparse query that long is not measured.
+eight words, at most 249 terms); 1024 cut none of them. An independent review measured the BM25 encoder at about 3 ms for 4,096 added terms on a
+dev host; the server's cost of a sparse query that long is not measured.
 
 What does not change: the dense leg, the identifiers and filters, `query_kind`, the rerank
 text and `embedded_texts` (the embed-input bound is a dense-leg bound; the BM25 encoder is
@@ -607,7 +607,13 @@ manual chunk that names both.
 
 The search then runs two prefetches side by side: the ordinary one, unchanged, and one per
 leg under the query's own filter AND "the stored `text` holds one of the names as a
-phrase" (`models.MatchPhrase`). Each pool is fused, reranked when the reranker is on, and
+phrase" (`models.MatchPhrase`). Each name is also asked with every prefix of
+`QUERY_HEBREW_PREFIXES` glued to its first qualifier (`בPROD.PAY.MASTER`), whether or not the
+Hebrew variants are on: the server's word tokenizer is expected to read a letter that
+touches the name and its first qualifier as one token, so the bare phrase would miss a
+Hebrew line that writes the prefix against the name (a prefix with a hyphen is tokenized
+apart and found). At most four names times 41 phrases. Known miss: a letter written
+straight after the name (`PROD.PAY.MASTERב`), or a glued prefix not on the list. Each pool is fused, reranked when the reranker is on, and
 diversified on its own. The chunks of the phrase pool come first, in their own rank order,
 at most half of the result (`phrase_slots`: half of `limit`, rounded up, at least one);
 the ordinary result fills the rest, in its own order, without the chunks already taken. A
@@ -636,7 +642,10 @@ tokens in a row, case-insensitively, so `PROD.PAY.MASTER` would also match
 `PROD.PAY.MASTER.OLD` and `prod pay master`; without one, the server is expected to
 check each candidate's payload for the exact substring (case-sensitive, slow on a large
 collection) or to refuse, which the rule above turns into the ordinary search. The sim
-test records which as its `phrase_without_index` property. Set the agent key only after
+test records which as its `phrase_without_index` property, and whether the bare phrase
+finds a glued-prefix line as `glued_prefix_bare_phrase`. Each pool is reranked on its own,
+so with the reranker on a named question scores two pools; the phrase request has no
+time limit of its own. Set the agent key only after
 an ingest run logged `action: text_phrase_index` with `index: present`
 ([deploy](deploy.md#search-fixes-rollout)). Local mode builds no index and always uses the
 substring form.

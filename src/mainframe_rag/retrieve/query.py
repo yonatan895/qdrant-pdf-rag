@@ -686,10 +686,11 @@ def sparse_query_text(settings: Settings | None, text: str) -> str:
 
 def name_phrase_filter(settings: Settings | None, query: str) -> models.Filter | None:
     """The dotted-name phrase filter of the operator's question when that key is on and the
-    question names a data set (retrieve/name_phrase.py); else None."""
+    question names a data set (retrieve/name_phrase.py), each name also with every prefix of
+    QUERY_HEBREW_PREFIXES glued on (whether or not the Hebrew variants are on); else None."""
     if settings is None or not settings.retrieve_name_phrase_enabled:
         return None
-    return phrase_filter(dataset_names(query))
+    return phrase_filter(dataset_names(query), parse_prefixes(settings.query_hebrew_prefixes))
 
 
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:

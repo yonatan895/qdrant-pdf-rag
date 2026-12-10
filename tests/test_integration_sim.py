@@ -613,8 +613,8 @@ class _WordVectors:
 
 
 def _phrase_probe_collection(client, *, indexed: bool) -> None:
-    """Three generated JCL chunks: one holds PROD.PAY.MASTER, one holds its qualifiers
-    apart, one holds nothing of it."""
+    """Generated chunks: one holds PROD.PAY.MASTER, one holds its qualifiers apart, one
+    holds nothing of it, and a Hebrew line holds it with a prefix letter glued on."""
     from qdrant_client import models
 
     from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_FIELD, TEXT_PHRASE_INDEX
@@ -633,11 +633,12 @@ def _phrase_probe_collection(client, *, indexed: bool) -> None:
         1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
         2: "//STEP020 DD DSN=PROD.GL.MASTER,DISP=SHR\n//STEP030 DD DSN=TEST.PAY.HIST,DISP=OLD",
         3: "//STEP050 EXEC PGM=SORT\n//SORTIN DD DSN=TEST.GL.DAILY,DISP=SHR",
+        4: "מעתיקים את בPROD.PAY.MASTER לסרט",  # a Hebrew prefix letter glued to the name
     }
     client.upsert(PHRASE_PROBE, [
         models.PointStruct(
             id=pid, payload={"doc_id": f"SIM-JCL-{pid}", "text": text, "chunk_type": "narrative"},
-            vector={"dense": [1.0, 0.0] if pid == 2 else [0.6, 0.8],
+            vector={"dense": {2: [1.0, 0.0], 4: [0.0, 1.0]}.get(pid, [0.6, 0.8]),
                     "bm25": models.SparseVector(indices=_WordVectors._sparse(text)[0],
                                                 values=_WordVectors._sparse(text)[1])})
         for pid, text in texts.items()
@@ -651,7 +652,9 @@ def test_the_text_phrase_index_on_the_pinned_server(
     on the pinned server: the ingest key's carried generation holds the index as the server
     reports it back (the read-back that keeps the next run steady), a later clone keeps the
     index's parameters, a phrase matches the chunk that holds a dotted name and not the one
-    that holds its qualifiers apart, and without the index the search with the agent key on
+    that holds its qualifiers apart (and, with the prefix list glued on, the Hebrew line that
+    writes a prefix letter against the name; whether the bare phrase finds that line is
+    recorded as `glued_prefix_bare_phrase`), and without the index the search with the agent key on
     still answers (the server's own answer is recorded as the `phrase_without_index`
     property)."""
     from qdrant_client import QdrantClient
@@ -664,6 +667,7 @@ def test_the_text_phrase_index_on_the_pinned_server(
         resolve_live_collection,
         text_phrase_index_state,
     )
+    from mainframe_rag.retrieve.hebrew import parse_prefixes
     from mainframe_rag.retrieve.name_phrase import phrase_filter
     from mainframe_rag.retrieve.query import search
 
@@ -727,15 +731,20 @@ def test_the_text_phrase_index_on_the_pinned_server(
             wanted.type, wanted.tokenizer, wanted.lowercase, wanted.phrase_matching)
 
         _phrase_probe_collection(client, indexed=True)
-        found, _ = client.scroll(PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]),
-                                 limit=10)
-        assert sorted(p.id for p in found) == [1]
+        bare, _ = client.scroll(PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]),
+                                limit=10)
+        record_property("glued_prefix_bare_phrase", ",".join(sorted(str(p.id) for p in bare)))
+        assert 1 in {p.id for p in bare} and 2 not in {p.id for p in bare}
         on = Settings(_env_file=None, retrieve_name_phrase_enabled=True)
+        found, _ = client.scroll(PHRASE_PROBE, limit=10, scroll_filter=phrase_filter(
+            ["PROD.PAY.MASTER"], parse_prefixes(on.query_hebrew_prefixes)))
+        assert sorted(p.id for p in found) == [1, 4]
         hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads prod.pay.master",
                             limit=3, settings=on)
         assert hits[0].chunk_id == "1"
 
         _phrase_probe_collection(client, indexed=False)
+        unindexed = []
         try:
             unindexed, _ = client.scroll(
                 PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]), limit=10)
@@ -748,8 +757,8 @@ def test_the_text_phrase_index_on_the_pinned_server(
         hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads PROD.PAY.MASTER",
                             limit=3, settings=on)
         assert hits, answer
-        if answer.startswith("refused"):
-            assert [h.chunk_id for h in hits] == [h.chunk_id for h in off]
+        if answer.startswith("refused") or 1 not in {p.id for p in unindexed}:
+            assert [h.chunk_id for h in hits] == [h.chunk_id for h in off], answer
         else:
             assert hits[0].chunk_id == "1", answer
     finally:

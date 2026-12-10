@@ -1359,15 +1359,13 @@ def test_a_question_naming_a_data_set_keeps_its_topic_chunk_after_the_name_chunk
     """Phrase hits come first, at most half of the result; the ordinary search fills the
     rest, so a question that names a data set and asks about a procedure step gets both
     the chunk that holds the name and the procedure."""
-    texts = {
-        1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
-        2: "שלב הגיבוי: מעתיקים את הקובץ לסרט לפני הריצה",
-        3: "//STEP020 DD DSN=TEST.GL.DAILY,DISP=SHR",
-    }
-    client, embedder = _word_collection(texts, {2: [1.0, 0.0], 1: [0.0, 1.0], 3: [0.0, 1.0]})
-    hits, _, _ = search(client, embedder, "c", "מה שלב הגיבוי של PROD.PAY.MASTER", limit=3,
+    named = {pid: f"//STEP0{pid}0 DD DSN=PROD.PAY.MASTER,DISP=SHR" for pid in (1, 3, 4, 5)}
+    texts = {**named, 2: "שלב הגיבוי: מעתיקים את הקובץ לסרט לפני הריצה"}
+    client, embedder = _word_collection(texts, {2: [1.0, 0.0], **{pid: [0.0, 1.0] for pid in named}})
+    hits, _, _ = search(client, embedder, "c", "מה שלב הגיבוי של PROD.PAY.MASTER", limit=4,
                         settings=_settings(retrieve_name_phrase_enabled=True))
-    assert [h.chunk_id for h in hits][:2] == ["1", "2"]
+    ids = [h.chunk_id for h in hits]
+    assert len(ids) == 4 and "2" in ids and set(ids[:2]) <= {"1", "3", "4", "5"}
 
 
 class _PhraseFailing:
