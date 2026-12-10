@@ -411,9 +411,13 @@ Recognition is never a gate.
   characters, else no key of its own) and stored as written. A block written
   before the line existed has none and keeps its other fields. It is the
   document's own version; the payload's `version` stays the corpus layout's
-  label. An ingest release that predates the line reads a block holding it as
+  label. The value is stored as written, a run of blanks included: a
+  hand-written `Version: 3.2   Status: superseded` stores all of that text as
+  the version and sets no other field, so write the version alone on its
+  line. An ingest release that predates the line reads a block holding it as
   out of form and stores none of its fields: render with this release's tool
-  only for this release's ingest.
+  only for this release's ingest, and run `text_check plan` from the release
+  that will ingest.
 - **English lines in any documented form.** `English title: <value>`,
   `English title: ` and `English title:` (an editor trimmed the blank of an
   emptied line) are each the English title line, and likewise for the

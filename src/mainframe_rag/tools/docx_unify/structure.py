@@ -127,6 +127,12 @@ def load_settings(path: Path | None) -> dict[str, Any]:
     return settings
 
 
+def mapped_core(settings: dict[str, Any]) -> list[str]:
+    """The core properties (local names) the header mapping names: the only ones extract keeps."""
+    return sorted({name[len(CORE_PREFIX):] for names in settings["header_properties"].values()
+                   for name in names if name.startswith(CORE_PREFIX)})
+
+
 def _starts_with_label(text: str, labels: list[str]) -> str | None:
     low = text.strip().lower()
     for label in labels:

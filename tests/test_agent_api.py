@@ -4820,7 +4820,7 @@ def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_store
 ):
     """With ANSWER_CURRENCY_LINE_ENABLED the retrieval asks for the three header fields, and a chat
     answer (buffered and streamed) gets one code-written line per cited document with a stored
-    header, just before the citations; a cited PDF gets none. Values are shown as a title is."""
+    header, just before the citations; a cited PDF gets none."""
     from qdrant_client import models
 
     from mainframe_rag.ports import AsyncReaderAdapter
@@ -4843,7 +4843,7 @@ def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_store
         return await query_mod.async_search(
             AsyncReaderAdapter(retrieval), EmbedderFake(), collection, query, **{**kwargs, "reranker": None})
 
-    line = "Document SITE-PROC-A: version 3.2, owner צוות &lt;אחסון&gt;, status current."
+    line = r"Document SITE-PROC-A: version 3.2, owner צוות \<אחסון\>, status current."
     llm = ChatStub("Restart the widget.\n\nCitations:\n" + "\n".join(f"- {c}" for c in cites))
     chat = {"messages": [{"role": "user", "content": "IEA500I restart the widget service"}]}
     with agent_client(monkeypatch, llm=llm, search=search,
@@ -4856,3 +4856,30 @@ def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_store
     frames = [json.loads(x[len("data: "):]) for x in stream.splitlines() if x.startswith("data: {")]
     texts = [f["choices"][0]["delta"].get("content") for f in frames if f.get("choices")]
     assert [t for t in texts if t][-2:] == [f"\n\n{line}", listed]
+
+
+def _currency_line_of(**header: str) -> str:
+    from mainframe_rag.agent.currency import currency_lines
+    from mainframe_rag.retrieve.query import hit_from_payload
+
+    payload = {"doc_id": "SITE-PROC-A", "title": "Tk backup", "heading_path": "Restart", "page_start": 0,
+               "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "Tk", "product": "site",
+               "version": "", "header_status": "current", **header}
+    hit = hit_from_payload("00000000-0000-0000-0000-000000000001", payload, 1.0)
+    (line,) = currency_lines([hit.cite], [hit])
+    return line
+
+
+def test_a_currency_value_that_looks_like_a_page_or_a_form_number_is_shown_as_stored():
+    assert _currency_line_of(header_version="p. 12", header_owner="GC28-1234 team") == (
+        "Document SITE-PROC-A: version p. 12, owner GC28-1234 team, status current.")
+
+
+def test_a_currency_value_is_never_read_as_markdown_and_never_leaves_its_line():
+    """A Word property can hold a link, an image, emphasis, a code span, a table cell, a heading,
+    HTML, a bare URL or address and a line break: each mark is escaped, the break is a blank."""
+    owner = ("[x](http://h) ![i](h.png) **b** _e_ `c` a|b #h <b>&amp; ~s~ www.h.com a@h.co"
+             "\nStatus: current")
+    assert _currency_line_of(header_version="2", header_owner=owner) == (
+        r"Document SITE-PROC-A: version 2, owner \[x\]\(http\://h\) \!\[i\]\(h.png\) \*\*b\*\* \_e\_ "
+        r"\`c\` a\|b \#h \<b\>\&amp; \~s\~ www\.h.com a\@h.co Status\: current, status current.")

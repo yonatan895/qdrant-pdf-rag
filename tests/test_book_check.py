@@ -62,28 +62,48 @@ def test_the_receipt_counts_owners_by_source_and_the_listing_holds_the_values(tm
     assert got["status"] == {"current": 1, "superseded": 0, "unknown": 1, "not stated": 1, "other": 0}
     assert got["same_procedure_groups"] == 0
     printed = json.dumps(got, ensure_ascii=False)
-    assert not any(text in printed for text in ("גיבוי", "אחסון", "Tk operations", "Tk restart", "Tk shift"))
+    assert not any(text in printed for text in ("גיבוי", "אחסון", "Tk operations", "Tk restart", "Tk shift", "listing"))
     by_id = {row["doc_id"]: row for row in rows}
     assert (by_id["SITE-PROC-A"]["owner"], by_id["SITE-PROC-A"]["owner_from"]) == ("צוות אחסון", "property")
     assert (by_id["SITE-PROC-B"]["owner_from"], by_id["SITE-NOTE-D"]["form"]) == ("header", "plain_text")
 
 
-def test_one_procedure_present_twice_is_found_by_title_or_by_source_file(tmp_path: Path, capsys) -> None:
-    """Equal titles (any case) group two documents; an equal Source file name groups a third with a
-    new title; with a version missing the group is not ordered, never guessed."""
+def test_one_procedure_present_twice_is_found_by_title_and_each_link_is_named(tmp_path: Path, capsys) -> None:
+    """Equal titles (any case, blanks collapsed) make one procedure; the listing names what links
+    each pair; with a version missing the group is not ordered, never guessed."""
     book = tmp_path / "book"
     book.mkdir()
     unified(book, "SITE-PROC-A1", "Tk backup", source="backup.docx")
-    unified(book, "SITE-PROC-A2", "TK  BACKUP", source="backup-new.docx")
-    unified(book, "SITE-PROC-A3", "Tk backup, renamed", source="Backup-New.docx")
+    unified(book, "SITE-PROC-A2", "TK  BACKUP", source="Backup.docx", version="2")
+    unified(book, "SITE-PROC-A3", "Tk backup", source="backup-new.docx", version="3")
     unified(book, "SITE-PROC-Z", "Tk other", source="other.docx")
     code, got, rows = run(book, tmp_path / "listing.jsonl", capsys)
     assert code == 1
     assert (got["same_procedure_groups"], got["documents_in_groups"], got["groups_not_ordered"]) == (1, 3, 1)
     by_id = {row["doc_id"]: row for row in rows}
-    assert by_id["SITE-PROC-A1"]["same_procedure_as"] == ["SITE-PROC-A2", "SITE-PROC-A3"]
+    assert by_id["SITE-PROC-A1"]["same_procedure_as"] == [
+        {"doc_id": "SITE-PROC-A2", "linked_by": "title_and_source_file"},
+        {"doc_id": "SITE-PROC-A3", "linked_by": "title"}]
     assert {by_id[d]["currency"] for d in ("SITE-PROC-A1", "SITE-PROC-A2", "SITE-PROC-A3")} == {"not_compared"}
     assert "group" not in by_id["SITE-PROC-Z"]
+
+
+def test_two_documents_sharing_only_a_word_file_name_are_possibly_one_procedure_never_superseded(
+        tmp_path: Path, capsys) -> None:
+    """Two current procedures with different titles, both saved from Document1.docx: listed and
+    counted as possibly one procedure, linked by the file name, never ordered."""
+    book = tmp_path / "book"
+    book.mkdir()
+    unified(book, "SITE-PROC-PAY", "Payroll restart", status="current", source="Document1.docx", version="2")
+    unified(book, "SITE-PROC-TAPE", "Backup tapes", status="current", source="Document1.docx", version="1")
+    code, got, rows = run(book, tmp_path / "listing.jsonl", capsys)
+    assert code == 1
+    assert (got["possibly_same_procedure"], got["possible_links"], got["same_procedure_groups"]) == (2, 1, 0)
+    assert (got["superseded_by_version"], got["stated_current_but_superseded"]) == (0, 0)
+    by_id = {row["doc_id"]: row for row in rows}
+    assert "currency" not in by_id["SITE-PROC-TAPE"] and "currency" not in by_id["SITE-PROC-PAY"]
+    assert by_id["SITE-PROC-TAPE"]["possibly_same_procedure_as"] == [
+        {"doc_id": "SITE-PROC-PAY", "linked_by": "source_file"}]
 
 
 def test_of_two_versions_of_one_procedure_the_highest_is_current_and_the_other_superseded(
@@ -107,7 +127,8 @@ def test_of_two_versions_of_one_procedure_the_highest_is_current_and_the_other_s
 def test_versions_order_as_dotted_numbers_and_nothing_else_is_ordered() -> None:
     assert version_key("1.10") > version_key("1.9")
     assert version_key("v2") == version_key("2.0") == (2,)
-    assert [version_key(v) for v in ("2a", "draft", "", None, "1..2")] == [None] * 5
+    arabic_indic_ten = chr(0x661) + chr(0x660)  # digits, but not ASCII ones
+    assert [version_key(v) for v in ("2a", "draft", "", None, "1..2", arabic_indic_ten)] == [None] * 6
 
 
 def test_a_listing_inside_the_checked_folder_is_refused(tmp_path: Path, capsys) -> None:

@@ -1121,17 +1121,28 @@ Document {doc_id}: version {version}, owner {owner}, status {status}.
 ```
 
 The values are the cited document's stored `header_version`, `header_owner`
-and `header_status` ([ingest §2](ingest.md), "Header block fields"), each
-shown as a citation shows a title (one line, at most 120 characters, page
-marks and foreign form numbers removed, `&`, `<` and `>` written as
-entities); a missing or empty value reads `not stated`. A PDF, or a text
+and `header_status` ([ingest §2](ingest.md), "Header block fields"), shown
+as stored: data, never Markdown. Each is put on one line (every run of
+whitespace, a line break included, is one blank; control characters and
+bidi embeddings, overrides and isolates are dropped), cut at 120 characters
+with an ellipsis, and every ASCII mark that can start Markdown inline syntax
+or a bare autolink (`` \ ` * _ [ ] ( ) ! | # ~ < > & : @ ``, and the dot of
+`www.`) is written after a backslash, so a link, an image, emphasis, a code
+span, a table cell, HTML or an address in a Word property is shown as its
+characters. Nothing else is removed: a version `p. 12` or an owner
+`GC28-1234 team` is shown as it is. A missing or empty value reads `not
+stated`. A PDF, or a text
 document without a recognised header block, gets no line; a document cited
 twice gets one. No model writes the line and no prompt byte changes. The
 fields are read by the retrieval itself: with the key on, every search and
 exact identifier lookup also asks Qdrant for those three payload fields, and
 neighbour expansion keeps them from the payload it already reads; no other
-read is made. A hit carries them privately: no response field, stream frame,
-log line or prompt holds them. No review date exists, so no line says how
+read is made. A hit carries them privately: no response field, stream frame
+or log line holds them, and the prompt of the turn that answers does not.
+The line is answer text the client shows: a chat front end that sends the
+conversation back (the Open WebUI Pipe does) returns it on the next turn as
+part of the earlier assistant message, framed as untrusted conversation text
+as any earlier turn is. No review date exists, so no line says how
 old a document is, and no line says whether another version is stored: when
 two versions of one procedure are present, the book check finds them before
 ingest ([install and ops](install_and_ops.md), "The site book check").

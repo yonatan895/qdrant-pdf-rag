@@ -64,7 +64,7 @@ def cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
     settings = structure.load_settings(args.settings)
     doc = extract(args.src, chrome_patterns=settings["header_footer_drop_patterns"],
                   tracked_changes=settings["tracked_changes"], allow_secret_like=args.allow_secret_like,
-                  junk_titles=settings["junk_titles"])
+                  junk_titles=settings["junk_titles"], core_properties=structure.mapped_core(settings))
     state = _write(args.out, _json(doc), args.replace)
     counts = doc["counts"]
     return {"lines_file": args.out.name, "state": state, "lines": len(doc["lines"]), "images": counts["images"],

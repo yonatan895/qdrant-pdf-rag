@@ -1380,8 +1380,12 @@ came from (`flag`, `property`, `settings` or `none`), with the
 property's list `position`, its `kind` (`core` or `custom`) and how many
 mapped properties held a value that was passed over (`unusable`); never a
 name or a value. The render receipt repeats `from` per field. The lines file
-holds the four mappable core values under `core_properties`, apart from the
-lines; a lines file written by an earlier version has none, so extract again. The body adds only: `##`/`###` for sections and
+holds under `core_properties`, apart from the lines, only the core values
+that `header_properties` names (with the default lists, `version` alone);
+`creator` and `lastModifiedBy` are people's names and are kept only when
+mapped. Give extract and render the same settings file: a core property
+mapped only at render is not in the lines file and reads as absent. A lines
+file written by an earlier version has none, so extract again. The body adds only: `##`/`###` for sections and
 procedures, `####` for labels, the list label Word prints, `-` for a bullet,
 table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
 marks, and two image markers, `[image without text: the instruction in this
@@ -1696,7 +1700,11 @@ find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
 ```
 
 The suffix is matched in any letter case (`-iname`), as the walk matches it:
-a `NOTES.MD` is a document too.
+a `NOTES.MD` is a document too. Run the plan, and the book check, from the
+release that will ingest the files: each reads the header block as that
+release's ingest does. An earlier release reads a block holding the
+`Version:` line as `not_recognised` with `header_fields` 0, and its plan
+still prints `result` `ok`.
 
 `result` is `ok`, `review_secret_like_lines` (with the line numbers) or
 `refused` with the code ingest would record. `header_block` says whether a
@@ -1743,24 +1751,34 @@ stated`, `other`); `owned` and `versioned`; `owner_from` and
 `Property` line named in the tool's `header_properties` holds a value:
 render again); `same_procedure_groups`, `documents_in_groups`,
 `superseded_by_version`, `same_version`, `groups_not_ordered` and
-`stated_current_but_superseded`. The listing (JSON lines, one per document:
+`stated_current_but_superseded`; `possibly_same_procedure` (documents)
+and `possible_links` (pairs). The listing (JSON lines, one per document:
 path, doc id, title, owner, version, status, Source file, where each value
-came from, its group and its `currency`) holds names and values: it stays on
-the operator's machine and must be written outside the folder checked.
+came from, its group, `same_procedure_as` and `possibly_same_procedure_as`
+with what links each pair, and its `currency`) holds names and values: it
+stays on the operator's machine and must be written outside the folder
+checked.
 
-Two documents are taken for one procedure when their titles are equal or their
-Source file names are equal (each in any case, blanks collapsed), followed
-through. This merges two procedures that share a generic title or a Word file
-name (the listing shows the group) and misses one renamed and retitled between
-versions. When two or more documents of one procedure are present, the one with
-the highest version is `highest_version` and the others `superseded` (with
-`superseded_by`); two holding the highest are `same_version`. A version is
-ordered only when it reads as numbers joined by dots (an optional leading
-`v`; `1.10` is after `1.9`, `2` equals `2.0`); any other version, or
-none, leaves the group `not_compared`. Either way it is a finding to fix
-before ingest: keep one document per procedure. Exit 0 when every document is
-in the form and no procedure is present twice, 1 on any finding, 2 on a
-refusal.
+Two documents are one procedure when their titles are equal (in any case,
+blanks collapsed; a title taken from the file name counts as none). Each pair
+in a group is linked by `title`, or by `title_and_source_file` when their
+Source file names are equal too, which adds nothing to the order; equal titles
+need no chain. Only such a group is ordered: the highest version is
+`highest_version` and the others `superseded` (with `superseded_by`); two
+holding the highest are `same_version`. A version is ordered only when it
+reads as ASCII digits joined by dots (an optional leading `v`; `1.10` is
+after `1.9`, `2` equals `2.0`); any other version, or none, leaves the
+group `not_compared`. Two documents with equal Source file names and
+different titles (or one without a title) are only possibly one procedure,
+linked by `source_file` under `possibly_same_procedure_as`: a Word file
+name such as `Document1.docx` is shared by unrelated files, so such a pair
+is never ordered or superseded. Two procedures that share a title are put in
+one group, and a procedure retitled between versions is not. Every group and
+every possible pair is a finding to look at before ingest: read both
+documents and decide whether one replaces the other; the check never decides
+that for you. Exit 0 when every document is in the form, no title is present
+twice and no two documents share a Source file name, 1 on any finding, 2 on a
+refusal, 3 on an internal error (its class name only).
 
 **The site book by hand.** When the site keeps its unified documents in a
 repository: pull it into its corpus folder (or copy a clean export there),

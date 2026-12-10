@@ -342,6 +342,17 @@ def test_a_core_property_can_be_mapped_and_an_unusable_value_is_passed_over(tmp_
     assert rep["header_from"]["owner"] == {"from": "property", "position": 2, "kind": "core", "unusable": 1}
 
 
+def test_the_lines_file_keeps_only_the_core_properties_the_mapping_names(tmp_path: Path) -> None:
+    """Who made or last saved the file is a person's name: with the default mapping (core:version
+    only) the lines file holds the version and neither name."""
+    docx = package(tmp_path / "in.docx", p(r("Tk body")), extra={
+        "docProps/core.xml": _core_properties(creator="Tk Author", lastModifiedBy="Tk Saver", version="9")})
+    assert cli(["extract", str(docx), "--out", str(tmp_path / "l.json")]) == 0
+    lines = (tmp_path / "l.json").read_text(encoding="utf-8")
+    assert json.loads(lines)["core_properties"] == {"version": "9"}
+    assert "Tk Author" not in lines and "Tk Saver" not in lines
+
+
 def test_the_version_comes_from_the_first_mapped_property_the_document_holds(tmp_path: Path) -> None:
     """A Hebrew custom version property comes before the core version on the default list; a
     document with only the core version gets that one."""

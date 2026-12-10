@@ -11,22 +11,24 @@ Word tool's report beside the document says when a value came from a document pr
 otherwise a value the header states came from the header table; else it is missing), and its
 Source file name.
 
-The same procedure. Two documents are taken for one procedure when their titles are equal, or
-their Source file names are equal (each compared in any case with its blanks collapsed), and
-the relation is followed through (a shares a title with b, b a file name with c: one group).
-A document whose title is its file stem (no title line) is grouped by its file name only. It
-fails both ways: two procedures that share a generic title or a Word file name are put in one
-group (the listing shows the group, so a person sees it); a procedure renamed and retitled
-between versions is not. When two or more documents of one procedure are present, the one with
-the highest version is current and the others are superseded; the receipt counts them and the
-listing names them, a finding to fix before ingest. A version is ordered only when it reads as
-numbers joined by dots (an optional leading v): 1.10 is after 1.9, and 2 equals 2.0. Any other
-version, or none, leaves its group not ordered, counted, never guessed.
+The same procedure. Two documents are one procedure when their titles are equal (compared in any
+case, blanks collapsed); a title taken from the file stem (no title line) is no title. Equality
+needs no chain: every member of a group has the group's title, and the listing names, per other
+member, what links the two: "title", or "title_and_source_file" when their Source file names are
+equal too (which adds nothing to the ordering). Only such a group is version-ordered: the highest
+version is current and the others are superseded, a finding to look at before ingest. Two
+documents whose Source file names are equal while their titles differ (or one has none) are only
+POSSIBLY one procedure (a Word file name such as Document1.docx is shared by unrelated files):
+they are listed and counted apart, linked by "source_file", and never ordered, never superseded.
+A procedure retitled between versions is not grouped. A version is ordered only when it reads as
+ASCII digits joined by dots (an optional leading v): 1.10 is after 1.9, and 2 equals 2.0. Any
+other version, or none, leaves its group not ordered, counted, never guessed.
 
-Output: one JSON receipt on standard output with counts only (no title, name or value), and the
-listing FILE, one JSON object per document, which holds titles, owners and versions and stays on
-the operator's machine. Exit 0: every document is in the form and no procedure is present twice.
-Exit 1: any finding. Exit 2: refused (fixed message).
+Output: one JSON receipt on standard output with counts only (no title, name, value or path),
+and the listing FILE, one JSON object per document, which holds titles, owners and versions and
+stays on the operator's machine. Exit 0: every document is in the form, no procedure is present
+twice and no two documents share a Source file name. Exit 1: any finding. Exit 2: refused (fixed
+message). Exit 3: an internal error (its class name only).
 """
 
 from __future__ import annotations
@@ -52,7 +54,7 @@ NOT_STATED = "not stated"
 # The fields the check reads from the stored header, by the payload key ingest stores.
 FIELD_KEYS = {"owner": "header_owner", "version": "header_version"}
 STATUSES = ("current", "superseded", "unknown", NOT_STATED)
-_VERSION_RE = re.compile(r"[vV]?(\d{1,9}(?:\.\d{1,9})*)")
+_VERSION_RE = re.compile(r"[vV]?([0-9]{1,9}(?:\.[0-9]{1,9})*)")  # ASCII digits only
 _PROPERTY = "Property "
 
 
@@ -135,35 +137,27 @@ def read_document(path: Path, root: Path, mapping: dict[str, list[str]]) -> dict
     return entry
 
 
-def _groups(entries: list[dict[str, Any]]) -> list[list[int]]:
-    """Indexes of documents taken for one procedure (equal title or equal Source file name), two or more each."""
-    parent = list(range(len(entries)))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    seen: dict[tuple[str, str], int] = {}
+def _same_key(entries: list[dict[str, Any]]) -> dict[tuple[str, str], list[int]]:
+    """In-form documents by title and by Source file name (any case, blanks collapsed)."""
+    by: dict[tuple[str, str], list[int]] = {}
     for i, entry in enumerate(entries):
         if entry["form"] != "in_form":
             continue
         for kind in ("title", "source_file"):
             if entry.get(kind):
-                first = seen.setdefault((kind, _key(entry[kind])), i)
-                parent[find(i)] = find(first)
-    members: dict[int, list[int]] = {}
-    for i, entry in enumerate(entries):
-        if entry["form"] == "in_form":
-            members.setdefault(find(i), []).append(i)
-    return [group for group in members.values() if len(group) > 1]
+                by.setdefault((kind, _key(entry[kind])), []).append(i)
+    return by
 
 
 def judge(entries: list[dict[str, Any]]) -> list[list[int]]:
-    """Mark each document of a group: highest_version, superseded (with superseded_by), same_version
-    (two hold the highest) or not_compared (a version in the group is missing or not ordered)."""
-    groups = _groups(entries)
+    """Group the documents of one title and mark each: highest_version, superseded (with
+    superseded_by), same_version (two hold the highest) or not_compared (a version in the group is
+    missing or not ordered). List documents that share only a Source file name as possibly one
+    procedure, never ordered. Returns the title groups."""
+    by = _same_key(entries)
+    groups = [members for (kind, _), members in by.items() if kind == "title" and len(members) > 1]
+    same_file = {frozenset((a, b)) for (kind, _), members in by.items() if kind == "source_file"
+                 for a in members for b in members if a != b}
     for number, group in enumerate(groups, 1):
         keys = {i: version_key(entries[i]["version"]) for i in group}
         ordered = all(key is not None for key in keys.values())
@@ -171,7 +165,10 @@ def judge(entries: list[dict[str, Any]]) -> list[list[int]]:
         best = [i for i in group if keys[i] == top] if ordered else []
         for i in group:
             entries[i]["group"] = number
-            entries[i]["same_procedure_as"] = sorted(entries[j]["doc_id"] for j in group if j != i)
+            entries[i]["same_procedure_as"] = sorted(
+                ({"doc_id": entries[j]["doc_id"],
+                  "linked_by": "title_and_source_file" if frozenset((i, j)) in same_file else "title"}
+                 for j in group if j != i), key=lambda link: link["doc_id"])
             if not ordered:
                 entries[i]["currency"] = "not_compared"
             elif i in best:
@@ -179,10 +176,21 @@ def judge(entries: list[dict[str, Any]]) -> list[list[int]]:
             else:
                 entries[i]["currency"] = "superseded"
                 entries[i]["superseded_by"] = sorted(entries[j]["doc_id"] for j in best)
+    in_group = {i: n for n, group in enumerate(groups) for i in group}
+    for pair in same_file:
+        a, b = sorted(pair)
+        if a in in_group and in_group.get(b) == in_group[a]:
+            continue  # one title: already the same procedure
+        for i, j in ((a, b), (b, a)):
+            entries[i].setdefault("possibly_same_procedure_as", []).append(
+                {"doc_id": entries[j]["doc_id"], "linked_by": "source_file"})
+    for entry in entries:
+        if "possibly_same_procedure_as" in entry:
+            entry["possibly_same_procedure_as"].sort(key=lambda link: link["doc_id"])
     return groups
 
 
-def receipt(entries: list[dict[str, Any]], groups: list[list[int]], listing: str) -> dict[str, Any]:
+def receipt(entries: list[dict[str, Any]], groups: list[list[int]]) -> dict[str, Any]:
     """Counts only: never a title, a name or a value."""
     in_form = [e for e in entries if e["form"] == "in_form"]
     status = Counter(e["status"] if e["status"] in STATUSES else "other" for e in in_form)
@@ -206,9 +214,10 @@ def receipt(entries: list[dict[str, Any]], groups: list[list[int]], listing: str
         "groups_not_ordered": sum(1 for g in groups if entries[g[0]]["currency"] == "not_compared"),
         "stated_current_but_superseded": sum(
             1 for e in entries if e.get("currency") == "superseded" and e["status"] == "current"),
-        "listing": listing,
+        "possibly_same_procedure": sum(1 for e in entries if e.get("possibly_same_procedure_as")),
+        "possible_links": sum(len(e.get("possibly_same_procedure_as", ())) for e in entries) // 2,
     }
-    out["result"] = "findings" if (groups or out["not_in_form"]) else "ok"
+    out["result"] = "findings" if (groups or out["not_in_form"] or out["possibly_same_procedure"]) else "ok"
     return out
 
 
@@ -241,7 +250,7 @@ def run(folder: Path, listing: Path, settings: Path | None = None) -> dict[str, 
         raise Refused("a file under the folder cannot be read") from None
     groups = judge(entries)
     _write(listing, "".join(json.dumps(e, ensure_ascii=False, sort_keys=True) + "\n" for e in entries))
-    return receipt(entries, groups, listing.name)
+    return receipt(entries, groups)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
