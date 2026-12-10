@@ -194,6 +194,14 @@ def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
     assert "zosRead" not in (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").read_text()
     assert "rag-mcp-ftp" not in _rendered(gen_tree)
 
+def test_the_generations_render_opts_out_of_tool_research(gen_tree):
+    """Likewise for tool research listing dataset_read: the Job render switches the mode off."""
+    result = _run(gen_tree, "list", "--format", "json", extra=(
+        ("CORPUS_PVC", "my-manuals-pvc"), ("ZOS_READ_ENABLED", "true"), ("TOOL_RESEARCH_ENABLED", "true"),
+        ("TOOL_RESEARCH_TOOLS", "dataset_read,manuals_search"), ("TOOL_RESEARCH_PIPE_SECRET", "tool-research-pipe")))
+    assert result.returncode == 0, result.stderr
+    assert "toolResearch" not in (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").read_text()
+
 
 def _job(rendered):
     import yaml
