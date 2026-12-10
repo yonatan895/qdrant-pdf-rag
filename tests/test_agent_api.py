@@ -1892,6 +1892,52 @@ def test_coding_classifier_is_linear_on_a_maximal_message(message):
     assert time.process_time() - started < 1.0
 
 
+# Hebrew complexity words (QUERY_HEBREW_MARKERS_ENABLED, docs/agent.md#query-complexity): one case
+# per word family; each is simple with the key off, as before the key existed.
+_HEBREW_COMPLEX = {
+    "diagnose-root": "איך לאבחן S0C7 ב-IEFBR14?",
+    "recover-root": "איך לשחזר את ה-checkpoint של JES2?",
+    "tuning-root": "כוונון service classes ב-WLM",
+    "optimize-root": "איך לייעל buffer pools ב-DB2",
+    "tradeoff-root": "מה הטרייד-אוף של LFAREA גדול?",
+    "message-id-with-root": "אבחון IEF450I",
+    "configure-phrase": "איך להגדיר spool offload ב-JES2",
+    "versus": "JES2 לעומת JES3",
+    "facing-latin-words": "RACF מול ACF2",
+    "how-with-noun": "איך משנים את הפרמטר INTERVAL ב-SMFPRMxx?",
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HEBREW_COMPLEX))
+def test_hebrew_complexity_words_count_only_with_the_key(case):
+    from mainframe_rag.agent.answer import classify_query_complexity
+    from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
+
+    query = _HEBREW_COMPLEX[case]
+    assert classify_query_complexity(query) == "simple"
+    assert classify_query_complexity(query, DEFAULT_PREFIXES) == "complex"
+
+
+@pytest.mark.parametrize("query", ["מה המשמעות של IEF450I?", "איך עובד JES2 באופן כללי?"])
+def test_hebrew_complexity_reads_whole_words_and_keeps_message_ids_simple(query):
+    from mainframe_rag.agent.answer import classify_query_complexity
+    from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
+
+    assert classify_query_complexity(query, DEFAULT_PREFIXES) == "simple"
+
+
+def test_prompt_builder_complexity_reads_the_hebrew_key():
+    from mainframe_rag.agent.answer import SYSTEM_PROMPT_COMPLEX_EXTENSION
+
+    query = _HEBREW_COMPLEX["tuning-root"]
+    off = build_messages(query, [_hit()], settings=Settings(_env_file=None)).messages[0].content
+    on = build_messages(
+        query, [_hit()], settings=Settings(_env_file=None, query_hebrew_markers_enabled=True)
+    ).messages[0].content
+    assert SYSTEM_PROMPT_COMPLEX_EXTENSION not in off
+    assert SYSTEM_PROMPT_COMPLEX_EXTENSION in on
+
+
 def test_coding_classifier_leaves_classify_query_complexity_unchanged():
     from mainframe_rag.agent.answer import classify_query_complexity
 

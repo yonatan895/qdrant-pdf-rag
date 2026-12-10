@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, replace
 from itertools import zip_longest
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, Protocol, TypedDict
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -61,6 +61,7 @@ from mainframe_rag.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage, Tokenizer, TokenUsage
 from mainframe_rag.retrieve.filters import parse_query
+from mainframe_rag.retrieve.hebrew import marker_prefixes
 from mainframe_rag.retrieve.query import SearchHit
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
@@ -121,6 +122,12 @@ class AnswerCoreInput:
     identifier_lookups: identifier_lookups.LookupOutcome | None = None
 
 
+class ComplexityClassifier(Protocol):
+    """The complexity seam: `classify_query_complexity`'s shape."""
+
+    def __call__(self, query: str, hebrew_prefixes: tuple[str, ...] = (), /) -> str: ...
+
+
 @dataclass
 class AnswerCoreDeps:
     settings: Settings
@@ -129,11 +136,19 @@ class AnswerCoreDeps:
     tokenizer: Tokenizer | None = None
     build_messages_fn: PromptBuilder[str] | None = None
     build_chat_messages_fn: PromptBuilder[list[ChatMessage]] | None = None
-    classify_query_complexity_fn: Callable[[str], str] | None = None
+    classify_query_complexity_fn: ComplexityClassifier | None = None
     # Neighbour expansion reads (ANSWER_EXPAND_ENABLED); None: the stage falls back.
     neighbours: StoredChunkReader | None = None
     # Exact identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None: none run.
     lookup: IdentifierLookup | None = None
+
+
+def _query_complexity(deps: AnswerCoreDeps, search_text: str) -> str:
+    """The complexity class. The Hebrew words' prefixes are passed only while
+    QUERY_HEBREW_MARKERS_ENABLED is on, so with the key off the seam is called as before."""
+    classify_fn = deps.classify_query_complexity_fn or classify_query_complexity
+    prefixes = marker_prefixes(deps.settings)
+    return classify_fn(search_text, prefixes) if prefixes else classify_fn(search_text)
 
 
 def _prepare_chat_input(input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreInput:
@@ -833,12 +848,11 @@ async def execute_answer_core(
     input_data, retrieved = await _retrieve_inputs(input_data, deps, parent_span)
     hits, kind, timings = retrieved.hits, retrieved.kind, retrieved.timings
 
-    classify_fn = deps.classify_query_complexity_fn or classify_query_complexity
     search_text = _search_text(input_data, settings)
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
     coding = not spl and coding_mode_applies(mode_text, settings)
-    complexity = "complex" if (spl or coding) else classify_fn(search_text)
+    complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
     if not hits:
         # A marked chat stays marked through a no-evidence answer.
@@ -923,12 +937,11 @@ async def execute_answer_core_stream(
     input_data, retrieved = await _retrieve_inputs(input_data, deps, parent_span)
     hits, kind, timings = retrieved.hits, retrieved.kind, retrieved.timings
 
-    classify_fn = deps.classify_query_complexity_fn or classify_query_complexity
     search_text = _search_text(input_data, settings)
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
     coding = not spl and coding_mode_applies(mode_text, settings)
-    complexity = "complex" if (spl or coding) else classify_fn(search_text)
+    complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
     # Empty hits yield only the terminal record (/v1/answer's stream contract).
     if not hits:

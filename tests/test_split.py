@@ -2,6 +2,7 @@
 
 import pytest
 
+from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
 from mainframe_rag.retrieve.split import split_query, strip_identifiers
 
 
@@ -186,3 +187,51 @@ def test_single_path_shapes(query: str):
 def test_empty_and_whitespace_stay_single():
     assert _split("") == ([""], "single")
     assert _split("   ") == (["   "], "single")
+
+
+# Hebrew comparison words (QUERY_HEBREW_MARKERS_ENABLED, docs/retrieval.md section 3b): one case
+# per marker form; the legs hold the same entities as the English rules give.
+def _split_he(query: str, prefixes: tuple[str, ...] = DEFAULT_PREFIXES) -> tuple[list[str], str]:
+    return split_query(query, comparative_enabled=True, diagnostic_enabled=False, hebrew_prefixes=prefixes)
+
+
+_HEBREW_SPLIT_CASES = {
+    "versus": ("JES2 לעומת JES3 בטיפול ב-spool", ["JES2 בטיפול ב-spool", "JES3 בטיפול ב-spool"]),
+    "facing-between-entities": ("RACF מול ACF2 בפרופילי dataset", ["RACF בפרופילי dataset", "ACF2 בפרופילי dataset"]),
+    "difference-hyphen-pair": ("מה ההבדל בין CSA ל-ECSA?", ["מה ההבדל בין CSA", "מה ההבדל בין ECSA?"]),
+    "difference-word-pair": (
+        "ומה ההבדל בין SMF type 30 לבין SMF type 70?",
+        ["ומה ההבדל בין SMF type 30", "ומה ההבדל בין SMF type 70?"],
+    ),
+    "glued-entity-pair": ("מה ההבדל בין KSDS וESDS?", ["מה ההבדל בין KSDS", "מה ההבדל בין ESDS?"]),
+    "between-with-compare-word": (
+        "השוואת היתרונות בין MXT ל-MAXTASKS", ["היתרונות בין MXT", "היתרונות בין MAXTASKS"],
+    ),
+    "narrow-and": ("תשווה DFHSM ו-DFDSS לגיבויים", ["DFHSM לגיבויים", "DFDSS לגיבויים"]),
+    "narrow-or": ("תשווה zIIP או GCP לעומס הזה", ["zIIP לעומס הזה", "GCP לעומס הזה"]),
+    "mark-beside-marker": ("goal mode לעומת\u200f compatibility mode ב-WLM", ["goal mode ב-WLM", "compatibility mode ב-WLM"]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HEBREW_SPLIT_CASES))
+def test_hebrew_comparison_words_split_like_the_english_ones(case: str) -> None:
+    query, legs = _HEBREW_SPLIT_CASES[case]
+    assert _split_he(query) == (legs, "comparative")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "איך לבדוק את החיבור מול DB2",  # "מול" as "against"
+        "מה ההבדל בין גיבוי מלא לגיבוי חלקי",  # pair letter glued to a Hebrew word
+        "מה ההבדל בין IEA500I ל-IEA501I?",  # exact anchors keep the exact-code path
+    ],
+)
+def test_hebrew_forms_that_stay_single(query: str) -> None:
+    assert _split_he(query) == ([query], "single")
+
+
+def test_hebrew_words_are_read_only_with_the_key_and_its_prefix_list() -> None:
+    query = "מה ההבדל בין CSA ל-ECSA?"
+    assert _split_he(query, ()) == ([query], "single")  # key off: the English-only path
+    assert _split_he(query, ("ה", "ו")) == ([query], "single")  # ל not listed: no pair

@@ -1063,6 +1063,31 @@ async def test_core_selected_reasoning_effort_reaches_http_request(effort, sourc
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_core_passes_hebrew_prefixes_to_the_complexity_seam_only_with_the_key(stream):
+    from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
+
+    seen = []
+
+    def retrieve(_qdrant, _embedder, _collection, query, **_kwargs):
+        return [_hit()], "nl", {}
+
+    def classify(query, *prefixes):
+        seen.append(prefixes)
+        return "simple"
+
+    for enabled in (False, True):
+        deps = _deps(_settings(query_hebrew_markers_enabled=enabled), CoreFakeLLM(), retrieve)
+        deps.classify_query_complexity_fn = classify
+        source = AnswerCoreInput(query="כוונון service classes ב-WLM")
+        if stream:
+            assert [item async for item in execute_answer_core_stream(source, deps)][-1]["type"] == "final"
+        else:
+            assert (await execute_answer_core(source, deps)).finish_reason == "stop"
+    assert seen == [(), (DEFAULT_PREFIXES,)]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("stream,precomputed", [(False, False), (True, True)])
 async def test_core_normalizes_chat_for_retrieval_complexity_and_prompt(stream, precomputed):
     queries = []

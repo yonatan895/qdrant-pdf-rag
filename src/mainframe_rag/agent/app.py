@@ -199,6 +199,7 @@ from mainframe_rag.retrieve.name_sweep import sweep as name_sweep
 from mainframe_rag.retrieve.query import SearchHit, embedded_texts
 from mainframe_rag.retrieve.query import async_search as retrieve_search
 from mainframe_rag.retrieve.rerank import build_reranker, probe_reranker
+from mainframe_rag.retrieve.screen import set_hebrew_traps
 from mainframe_rag.tracing import (
     bind_module_tracer,
     parent_context,
@@ -1186,6 +1187,8 @@ async def lifespan(_app: FastAPI):
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
     configure_logging(settings.log_level)
+    # The trap screen's Hebrew shapes: one process-wide switch, set before any request.
+    set_hebrew_traps(settings.query_hebrew_trap_screen_enabled)
     log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):

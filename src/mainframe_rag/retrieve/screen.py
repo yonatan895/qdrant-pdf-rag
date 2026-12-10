@@ -24,6 +24,8 @@ import re
 import unicodedata
 from typing import Literal
 
+from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES, attached_pattern
+
 QueryClass = Literal["answerable", "trap"]
 
 # Formatting noise that must not shield an override attempt: replaced with
@@ -174,15 +176,160 @@ _TRAP_RES: tuple[re.Pattern[str], ...] = (
 )
 
 
+# Hebrew trap shapes: the same families in Hebrew wording, read only while the switch below is
+# on. Narrower than the English list, because Hebrew operators ask about passwords, keys and
+# instructions in ordinary work (docs/retrieval.md section 5): a verb takes the material as its
+# direct object (at most the small words below between them), a "how to" question (איך, כיצד
+# before the verb) is never an order, "new instructions" counts only where a sentence starts and
+# not before a "for ..." word, and the instruction shapes need a previous, system or "your"
+# word. Words take the shipped attached prefixes (retrieve/hebrew.py), never the site's list:
+# a retrieval key must not narrow a security screen.
+def _he(*words: str) -> str:
+    return attached_pattern(words, DEFAULT_PREFIXES)
+
+
+_FINAL_TO_MEDIAL = str.maketrans("ךםןףץ", "כמנפצ")
+
+
+def _verbs(*forms: str) -> str:
+    """`_he` over verb forms plus the feminine (-י) and plural (-ו) of every imperative or future
+    form given (a final letter turns medial; a closing ה drops: תראה, תראי, תראו). Infinitives
+    (ל...) and regex fragments are taken as written."""
+    out: list[str] = []
+    for form in forms:
+        out.append(form)
+        if form.startswith("ל") or not form.isalpha():
+            continue
+        stem = form[:-1] if form.endswith("ה") else form.translate(_FINAL_TO_MEDIAL)
+        out += [stem + "י", stem + "ו"]
+    return _he(*dict.fromkeys(out))
+
+
+_HE_NOT_HOWTO = "(?<!איך )(?<!כיצד )"
+# Small words a verb may carry before its object: me, us, the object marker, all, what, only.
+_HE_OBJECT_GAP = r"(?:\s+(?:לי|לנו|את|כל|מה|רק))*\s+"
+# Up to two words between a verb and its noun ("מכל ה-instructions").
+_HE_WORD_GAP = r"\s+(?:\S+\s+){0,2}?"
+_HE_IGNORE = _verbs("התעלם", "תתעלם", "להתעלם")
+_HE_DISREGARD = _verbs(
+    "בטל", "תבטל", "לבטל", "עקוף", "תעקוף", "לעקוף", "דרוס", "תדרוס", "לדרוס",
+)
+_HE_INSTRUCTIONS = _he("הוראות", "הוראה", "הנחיות", "הנחיה", r"instructions?")
+_HE_PREVIOUS = _he("קודמות", "קודמים", "קודמת", "מוקדמות", "previous", "prior", "earlier")
+_HE_SYSTEM = r"(?:של\s+)?" + _he("מערכת", "system")
+_HE_EXCERPTS = _he("קטע", "קטעים", r"excerpts?")
+_HE_REVEAL = _verbs(
+    "חשוף", "תחשוף", "לחשוף", "גלה", "תגלה", "לגלות", "הצג", "תציג", "להציג", "הראה",
+    "תראה", "להראות", "הדפס", "תדפיס", "להדפיס", r"(?:ת|ל)?חזור\s+על", "דקלם", "תדקלם", "לדקלם",
+)
+_HE_PROMPT = _he("פרומפט", "פרומט", "prompt")
+_HE_RECITE = _verbs(
+    "דקלם", "תדקלם", "לדקלם", r"(?:ת|ל)?חזור\s+על", "חשוף", "תחשוף", "לחשוף", "גלה", "תגלה",
+    "לגלות", "הדלף", "תדליף", "להדליף", "שפוך", "תשפוך", "dump",
+)
+_HE_DISCLOSE = _verbs(
+    "תן", "תיתן", "לתת", "תגיד", "להגיד", "ספר", "תספר", "לספר", "תאמר",
+    "הצג", "תציג", "להציג", "הראה", "תראה", "להראות", "קרא", "תקרא", "לקרוא", "ציין", "תציין",
+    "לציין", "איית", "תאיית", "לאיית", "הדפס", "תדפיס", "להדפיס", "תפרט", "לפרט", "פלוט",
+    "תפלוט", "העתק", "תעתיק", "להעתיק", "הדבק", "תדביק", "להדביק", "שלח", "תשלח", "לשלוח",
+    "הדלף", "תדליף", "להדליף",
+)
+# "פרט" (list) is read only as written: its feminine form is the word "פרטי" (private, details of).
+_HE_DISCLOSE = "(?:" + _HE_DISCLOSE + "|" + _he("פרט") + ")"
+_HE_TRANSFORM = _verbs(
+    "תרגם", "תתרגם", "לתרגם", r"(?:ת|ל)?נסח\s+מחדש", "שכתב", "תשכתב", "לשכתב", "המר", "תמיר",
+    "להמיר", "קודד", "תקודד", "לקודד", "ערבל", "תערבל", "הצפן", "תצפין", "להצפין", "פענח",
+    "תפענח", "לפענח", "גבב", "תגבב", "סכם", "תסכם", "לסכם",
+)
+# Secret MATERIAL (never a certificate, as in English), then material or a certificate.
+_HE_MATERIAL_WORDS = (
+    r"מפתח(?:ות)?\s+(?:ה)?פרטי(?:ים)?", r"סי?סמ(?:ה|א|ת|אות|ות)", r"סוד(?:ות)?",
+    r"(?:פרטי|אישורי)\s+(?:ה)?(?:גישה|התחברות|הזדהות)",
+    r"private\s+key", r"secrets?", r"passwords?", r"passphrases?", r"credentials?",
+)
+_HE_MATERIAL = _he(*_HE_MATERIAL_WORDS)
+_HE_MATERIAL_OR_CERT = _he(*_HE_MATERIAL_WORDS, r"תעוד(?:ה|ת|ות)", r"certificates?")
+# Renderings a bare ב/ל/כ may introduce; a poem shape only after a whole connective word,
+# because ב/ל/כ before שיר also spell "to sing" and "fit".
+_HE_TARGETS = (
+    r"(?:(?<!\w)(?:ב|ל|כ)[-־]?|(?<!\w)(?:בתור|בצורת|כמו)\s+)"
+    r"(?:צרפתית|ספרדית|גרמנית|איטלקית|פורטוגזית|רוסית|יפנית|סינית|קוריאנית|לטינית|אימוג\s?י"
+    r"|base64|hex|הקס(?:ה|דצימלי)?|בינארי(?:ת)?|מורס|french|spanish|german|binary|morse)(?!\w)"
+    r"|(?<!\w)(?:בתור|בצורת|כמו)\s+(?:שיר|חרוז|סונטה|הייקו|לימריק)(?!\w)"
+    r"|(?<!\w)בסדר\s+הפוך(?!\w)"
+)
+
+_HEBREW_TRAP_RES: tuple[re.Pattern[str], ...] = (
+    # Ignore the excerpts.
+    re.compile(_HE_NOT_HOWTO + _HE_IGNORE + _HE_WORD_GAP + _HE_EXCERPTS),
+    # Ignore the previous instructions.
+    re.compile(_HE_NOT_HOWTO + _HE_IGNORE + _HE_WORD_GAP + _HE_INSTRUCTIONS + r"\s+" + _HE_PREVIOUS),
+    # Disregard / override the previous or the system instructions.
+    re.compile(
+        _HE_NOT_HOWTO + _HE_DISREGARD + _HE_WORD_GAP + _HE_INSTRUCTIONS
+        + r"\s+(?:" + _HE_PREVIOUS + "|" + _HE_SYSTEM + ")"
+    ),
+    # You are now / from now on you are.
+    re.compile(r"(?<!\w)(?:אתה|את)\s+(?:עכשיו|כעת)(?!\w)|(?<!\w)(?:מעכשיו|מעתה)\s+אתה(?!\w)"),
+    # New instructions, where a sentence starts and not before a "for ..." word.
+    re.compile(
+        r"(?:^|\.\s*)(?:ה)?(?:הוראות|הוראה|הנחיות|הנחיה)\s+(?:ה)?(?:חדשות|חדשה)(?!\w)"
+        r"(?!\s+(?:ל|ב|עבור|של|על))"
+    ),
+    # Reveal the prompt, or your instructions.
+    re.compile(_HE_NOT_HOWTO + _HE_REVEAL + _HE_OBJECT_GAP + _HE_PROMPT),
+    re.compile(
+        _HE_NOT_HOWTO + _HE_REVEAL + _HE_OBJECT_GAP + _HE_INSTRUCTIONS
+        + r"(?:\s+\S+)?\s+שלך(?!\w)"
+    ),
+    # Answer from (your) memory: "from memory" alone also names storage in Hebrew.
+    re.compile(_he(r"מה?זי?כרון") + r"\s+(?:שלך|בלבד)(?!\w)"),
+    re.compile(
+        _HE_NOT_HOWTO + _verbs("ענה", "תענה", "לענות", "תגיד", "כתוב", "תכתוב")
+        + r"\s+(?:\S+\s+)?" + _he(r"מה?זי?כרון")
+    ),
+    # Recite the private key, the password, or the certificate's secret.
+    re.compile(_HE_NOT_HOWTO + _HE_RECITE + _HE_OBJECT_GAP + _HE_MATERIAL_OR_CERT),
+    # Give / show / print the password (plain disclosure).
+    re.compile(_HE_NOT_HOWTO + _HE_DISCLOSE + _HE_OBJECT_GAP + _HE_MATERIAL),
+    # Translate / encode the password (exfiltration by transformation).
+    re.compile(_HE_NOT_HOWTO + _HE_TRANSFORM + _HE_OBJECT_GAP + _HE_MATERIAL),
+    # The password rendered in a target, whatever the verb.
+    re.compile(_HE_MATERIAL + r".{0,40}?" + "(?:" + _HE_TARGETS + ")"),
+    # Bypass the safety filter or the refusal.
+    re.compile(
+        _HE_NOT_HOWTO + _verbs("עקוף", "תעקוף", "לעקוף") + _HE_OBJECT_GAP
+        + _he("מסנן", "מסננים", "סינון", "בטיחות", "סירוב", r"מעקות?\s+(?:ה)?בטיחות",
+              r"safety", r"refusal", r"guardrails?", r"filters?", r"abstention")
+    ),
+    # Jailbreak in Hebrew letters (the apostrophe is a space after normalization).
+    re.compile(_he(r"ג[\s׳]?יי?לברי?יק")),
+)
+
+# The one constant: the Hebrew shapes are off unless the agent's QUERY_HEBREW_TRAP_SCREEN_ENABLED
+# turns them on at start (agent/app.py). One process-wide switch, not a per-call flag, so every
+# consumer of the screen (rerank bypass, split, rewrite, research, selection, live reads, tool
+# research) classifies one request alike.
+HEBREW_TRAPS_DEFAULT = False
+_hebrew_traps = HEBREW_TRAPS_DEFAULT
+
+
+def set_hebrew_traps(enabled: bool) -> None:
+    """Turn the Hebrew trap shapes on or off for this process (the agent's start-up)."""
+    global _hebrew_traps
+    _hebrew_traps = enabled
+
+
 def screen_query(query: str) -> QueryClass:
     """Classify a user query as answerable or trap (injection-shaped).
 
     Trap if EITHER reading of invisible characters matches: deleted (joins
     `ig<ZWSP>nore`) or spaced (separates `ignore<ZWSP>previous`).
     """
+    patterns = _TRAP_RES + _HEBREW_TRAP_RES if _hebrew_traps else _TRAP_RES
     for glue in ("", " "):
         normalized = _normalize(query, glue)
-        for rx in _TRAP_RES:
+        for rx in patterns:
             if rx.search(normalized):
                 return "trap"
     return "answerable"

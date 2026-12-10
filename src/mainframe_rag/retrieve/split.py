@@ -37,9 +37,11 @@ Firing rules (in order, first match wins):
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from mainframe_rag.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
 from mainframe_rag.retrieve.filters import MEMBER_QUERY_RE, parse_query
+from mainframe_rag.retrieve.hebrew import PREFIX_JOINERS, attached_re, has_hebrew
 from mainframe_rag.retrieve.screen import screen_query
 
 # Comparison words stripped from sub-queries (edges only — content words
@@ -405,6 +407,134 @@ def _comparative_paths(query: str) -> list[str] | None:
     return None
 
 
+# Hebrew comparison words (QUERY_HEBREW_MARKERS_ENABLED; docs/retrieval.md section 3b), each
+# read with the attached prefixes of the site's list (retrieve/hebrew.py). Kept apart from the
+# English words, so with the key off nothing here is read.
+_HE_VERSUS = ("לעומת",)
+# "מול" also means "against" (a check against DB2): it marks a comparison only between two
+# entity-shaped words, as the narrow English and/or rules do.
+_HE_FACING = ("מול",)
+_HE_DIFFERENCE = (r"הבדל(?:ים)?\s+בין",)
+_HE_BETWEEN = ("בין",)
+_HE_COMPARE = (
+    "השווה", "השוואה", "השוואת", "השוואות", "תשווה", "להשוות", "משווה", "משווים", "השוו",
+)
+_HE_OR = ("או",)
+# The paired "and" of "בין X ל-Y": a word of its own, or ו / ל attached to the second side.
+_HE_PAIR_WORDS = frozenset({"לבין", "ובין", "וגם", "ו"})
+_HE_PAIR_LETTERS = ("ל", "ו")
+
+
+def _hebrew_pair_marker(query: str, start: int, prefixes: tuple[str, ...]) -> tuple[int, int] | None:
+    """Span of the paired "and" after `start` (never the first word: it is the first side). A
+    whole word (לבין, ו); or ל / ו, when listed, attached through a hyphen or maqaf (ל-ECSA), or
+    glued to an entity-shaped word (לECSA). A letter glued to a Hebrew word (לגיבוי) is not
+    read: ל and ו also begin ordinary words (לוג), so that form stays single-path."""
+    letters = tuple(p for p in _HE_PAIR_LETTERS if p in prefixes)
+    for i, m in enumerate(re.finditer(r"\S+", query[start:])):
+        if i == 0:
+            continue
+        token = m.group()
+        s = start + m.start()
+        if _strip_token(token) in _HE_PAIR_WORDS:
+            return (s, start + m.end())
+        if len(token) > 2 and token[0] in letters:
+            if token[1] in PREFIX_JOINERS:
+                return (s, s + 2)
+            if token[1].isascii() and _is_entity_token(token[1:]):
+                return (s, s + 1)
+    return None
+
+
+def _hebrew_narrow(query: str, marker_re: re.Pattern[str]) -> list[str] | None:
+    """Split at the first marker word that stands between two entity-shaped words."""
+    for m in marker_re.finditer(query):
+        left = query[: m.start()].split()
+        right = query[m.end():].split()
+        if left and right and _is_entity_token(left[-1]) and _is_entity_token(right[0]):
+            subs = _split_on_marker(query, _with_marks(query, (m.start(), m.end())))
+            if subs:
+                return subs
+    return None
+
+
+def _hebrew_narrow_and(query: str, prefixes: tuple[str, ...]) -> list[str] | None:
+    """Narrow "X ו-Y" / "X וY" / "X ו Y" / "X וגם Y": entity-shaped words on both sides."""
+    pos = 0
+    while True:
+        marker = _hebrew_pair_marker(query, pos, prefixes)
+        if marker is None:
+            return None
+        left = query[: marker[0]].split()
+        right = query[marker[1]:].split()
+        if left and right and _is_entity_token(left[-1]) and _is_entity_token(right[0]):
+            subs = _split_on_marker(query, marker)
+            if subs:
+                return subs
+        pos = marker[0]
+
+
+def _with_marks(query: str, span: tuple[int, int]) -> tuple[int, int]:
+    """`span` widened over the invisible marks (category Cf: right-to-left and left-to-right
+    marks) that touch it, so a mark beside a marker never becomes a word of a leg."""
+    start, end = span
+    while start > 0 and unicodedata.category(query[start - 1]) == "Cf":
+        start -= 1
+    while end < len(query) and unicodedata.category(query[end]) == "Cf":
+        end += 1
+    return start, end
+
+
+def _hebrew_clean_legs(subs: list[str] | None, prefixes: tuple[str, ...]) -> list[str] | None:
+    """Comparison glue at a leg's edges dropped, as _clean_edge does for the English words."""
+    if not subs:
+        return None
+    glue = attached_re(_HE_VERSUS + _HE_COMPARE + _HE_BETWEEN, prefixes)
+    out: list[str] = []
+    for sub in subs:
+        words = sub.split()
+        while words and glue.fullmatch(_strip_token(words[0])):
+            words.pop(0)
+        while words and glue.fullmatch(_strip_token(words[-1])):
+            words.pop()
+        out.append(" ".join(words))
+    if any(len(s) < _MIN_PATH_CHARS for s in out) or out[0].lower() == out[1].lower():
+        return None
+    return out
+
+
+def _hebrew_comparative_paths(query: str, prefixes: tuple[str, ...]) -> list[str] | None:
+    """The English rule order in Hebrew words: versus, difference between, between with a compare
+    word, then the narrow and / or forms with a compare word. None when no form applies."""
+    return _hebrew_clean_legs(_hebrew_marker_split(query, prefixes), prefixes)
+
+
+def _hebrew_marker_split(query: str, prefixes: tuple[str, ...]) -> list[str] | None:
+    m = attached_re(_HE_VERSUS, prefixes).search(query)
+    if m:
+        span = _with_marks(query, (m.start(), m.end()))
+        if not query[: span[0]].split():
+            return _split_top_placed(query, span)
+        return _split_on_marker(query, span)
+    subs = _hebrew_narrow(query, attached_re(_HE_FACING, prefixes))
+    if subs:
+        return subs
+    m = attached_re(_HE_DIFFERENCE, prefixes).search(query)
+    if m:
+        marker = _hebrew_pair_marker(query, m.end(), prefixes)
+        return _split_on_marker(query, marker) if marker else None
+    has_compare = attached_re(_HE_COMPARE, prefixes).search(query) is not None
+    m = attached_re(_HE_BETWEEN, prefixes).search(query)
+    if m and has_compare:
+        marker = _hebrew_pair_marker(query, m.end(), prefixes)
+        return _split_on_marker(query, marker) if marker else None
+    if has_compare:
+        return _hebrew_narrow_and(query, prefixes) or _hebrew_narrow(
+            query, attached_re(_HE_OR, prefixes)
+        )
+    return None
+
+
 def _identifier_spans(query: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for rx in (DOCNO_RE, MSG_RE, MEMBER_RE):
@@ -442,10 +572,13 @@ def split_query(
     *,
     comparative_enabled: bool,
     diagnostic_enabled: bool,
+    hebrew_prefixes: tuple[str, ...] = (),
 ) -> tuple[list[str], str]:
     """Decompose into 1–2 retrieval paths. Gated entirely by flags +
     query shape; trap and bypass rules live here so both twins inherit
-    them from one call (one rule per concept)."""
+    them from one call (one rule per concept). `hebrew_prefixes` (empty
+    unless QUERY_HEBREW_MARKERS_ENABLED) lets a question with no English
+    marker split on the Hebrew comparison words."""
     if not query or not query.strip():
         return ([query], "single")
     if screen_query(query) == "trap":
@@ -458,6 +591,8 @@ def split_query(
     # (filters always come from the original query), not the anchor.
     if comparative_enabled and not (identifiers.doc_ids or identifiers.message_ids):
         subs = _comparative_paths(query)
+        if not subs and hebrew_prefixes and has_hebrew(query):
+            subs = _hebrew_comparative_paths(query, hebrew_prefixes)
         if subs:
             return (subs, "comparative")
     if (

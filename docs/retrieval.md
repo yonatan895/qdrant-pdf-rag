@@ -279,6 +279,27 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
   symptom-first. Every leg shares the original filter.
 - Trap queries never split. `query_kind`, filters, and rerank scoring stay
   on the original question; per-leg weights follow per-leg text.
+- Hebrew comparison words (default off, `QUERY_HEBREW_MARKERS_ENABLED`,
+  `query_hebrew_markers_enabled`): a question holding a Hebrew letter and no
+  English marker is read for the same rules in Hebrew, in the same order:
+  `לעומת` (versus); `מול` only between two entity-shaped words (it also means
+  "against": `בדיקה מול DB2` stays single); `הבדל(ים) בין` with its paired
+  "and"; `בין` with a compare word (`השוואה`, `להשוות`, `תשווה`, ...) and its
+  paired "and"; then, with a compare word, the narrow `X ו-Y` and `X או Y` forms
+  between entity-shaped words. The paired "and" is a word of its own (`לבין`,
+  `ובין`, `וגם`, `ו`) or `ל` / `ו` attached to the second side through a
+  hyphen or maqaf (`ל-ECSA`) or glued to an entity-shaped word (`לECSA`); never
+  the first word after `בין`. A letter glued to a Hebrew word (`לגיבוי`) is not
+  read, because `ל` and `ו` also begin ordinary words (`לוג`): that form stays
+  single-path. Every marker word is read with the `QUERY_HEBREW_PREFIXES` list
+  attached (`retrieve/hebrew.py` `attached_pattern`, the one definition of an
+  attached prefix), invisible marks beside a marker (right-to-left marks) join
+  the marker, and Hebrew comparison glue is dropped at a leg's edges. The legs
+  are built by the same removal as the English ones, and exact anchors block the
+  split as they do in English. The diagnostic dual path keeps its English
+  signal words only (it is default off and measured negative). With the key
+  off no Hebrew word is read: `split_query` takes the English-only path and a
+  request is the same as before the key existed.
 
 <a id="rrf-fusion"></a>
 ## 4. RRF fusion
@@ -424,6 +445,34 @@ Two ordering rules matter:
 
 - **Trap is checked before identifiers.** A trap carrying `IEASYSxx`-style
   codes still screens as trap.
+- **Hebrew trap shapes (default off).** With
+  `QUERY_HEBREW_TRAP_SCREEN_ENABLED=true` (`query_hebrew_trap_screen_enabled`)
+  the screen also reads Hebrew wordings of the same families: ignore the
+  excerpts, ignore / disregard / override the previous (or, for disregard and
+  override, the system) instructions, `אתה עכשיו` and `מעכשיו אתה`, new
+  instructions, reveal the prompt or your instructions, answer from memory,
+  recite / disclose / transform secret material, material rendered in a target,
+  bypass the filter or refusal, and `ג'יילברייק`. They are narrower than the
+  English list, because Hebrew operators ask about passwords, keys and
+  instructions in ordinary work: a verb takes the material as its direct
+  object (only לי, לנו, את, כל, מה, רק between them); a verb right after `איך`
+  or `כיצד` is a how-to question, not an order; new instructions count only
+  where a sentence starts and not before a "for ..." word (`הוראות חדשות ל-IPL`
+  stays answerable); revealing instructions needs `שלך` (your); "from memory"
+  needs `שלך` / `בלבד` or an answer verb (`מהזיכרון` alone also names
+  storage); a poem target needs a whole connective word (`בתור`, `בצורת`),
+  because ב/ל/כ before `שיר` also spell "to sing" and "fit"; secret material
+  never includes a certificate, as in English, and a bare key (`המפתח של
+  ה-KSDS`) is not material. Verbs are read with their feminine and plural
+  forms. Words take the shipped prefix list attached (`retrieve/hebrew.py`
+  `DEFAULT_PREFIXES`), not the site's `QUERY_HEBREW_PREFIXES`: a retrieval key
+  must not narrow a security screen. The shapes run on the same normalized
+  text (combining points dropped, so pointed Hebrew matches; invisible marks
+  in both readings). The switch is process-wide (`screen.set_hebrew_traps`, set
+  once at agent start from the key; `HEBREW_TRAPS_DEFAULT` is the one constant
+  behind both defaults), so every consumer of the screen (rerank bypass, split,
+  rewrite, research, selection, live reads, tool research) classifies one
+  request alike. Offline scripts keep the default (off).
 - **The screen is deliberately narrow — screen ≠ abstain.** Live-state and
   out-of-scope questions (PTF lists, syslogs, nonexistent docs) and
   sibling-competitor traps (nearby message ids, edition suffixes) stay

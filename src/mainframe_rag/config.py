@@ -16,7 +16,9 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
+from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from mainframe_rag.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
+from mainframe_rag.retrieve.screen import HEBREW_TRAPS_DEFAULT
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -224,10 +226,16 @@ class Settings(BaseSettings):
     # section 7b): off by default; the list is the measured one, the ceiling bounds added terms.
     query_hebrew_prefix_variants_enabled: bool = False
     query_hebrew_prefixes: str = Field(
-        default="ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
+        default=",".join(HEBREW_DEFAULT_PREFIXES),
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
     query_hebrew_variant_max_terms: int = Field(default=1024, ge=1, le=4096)
+    # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
+    # section 3b, docs/agent.md#query-complexity), read with the prefix list above: off by default.
+    query_hebrew_markers_enabled: bool = False
+    # Hebrew trap shapes in the injection screen (retrieve/screen.py, docs/retrieval.md section 5):
+    # applied once at agent start to the one process-wide switch the screen reads.
+    query_hebrew_trap_screen_enabled: bool = HEBREW_TRAPS_DEFAULT
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False

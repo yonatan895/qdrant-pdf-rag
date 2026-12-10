@@ -41,7 +41,7 @@ from mainframe_rag.retrieve.filters import (
     parse_query,
     query_kind,
 )
-from mainframe_rag.retrieve.hebrew import parse_prefixes, sparse_variant_text
+from mainframe_rag.retrieve.hebrew import marker_prefixes, parse_prefixes, sparse_variant_text
 from mainframe_rag.retrieve.name_phrase import (
     dataset_names,
     phrase_filter,
@@ -758,6 +758,7 @@ def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], 
         query,
         comparative_enabled=settings.comparative_split_enabled,
         diagnostic_enabled=settings.diagnostic_dualpath_enabled,
+        hebrew_prefixes=marker_prefixes(settings),
     )
 
 
