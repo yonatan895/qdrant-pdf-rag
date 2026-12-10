@@ -301,6 +301,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "prompt_order": "retrieval",
     "answer_coding_mode_enabled": True,
     "answer_spl_mode_enabled": False,  # off pending maintainer sign-off
+    "state_of_play_enabled": False,
+    "state_of_play_max_tokens": 900,
+    "state_of_play_zos_strip_enabled": False,
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
@@ -339,9 +342,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "identifier_lookups_concurrency": 4,
     "identifier_lookups_budget_s": 10.0,
     "identifier_lookups_packed_excerpts": 32,
-    "state_of_play_enabled": False,
-    "state_of_play_max_tokens": 900,
-    "state_of_play_zos_strip_enabled": False,
     "research_mode_enabled": False,
     "research_max_rounds": 2,
     "research_max_searches": 3,

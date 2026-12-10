@@ -457,9 +457,13 @@ def test_only_the_validated_section_is_carried_and_each_line_is_rechecked(answer
     assert (draft.citations, draft.citations_dropped) == (carried, dropped)
 
 
-def test_citations_are_carried_from_an_answer_the_pipe_stored_with_its_image_reads(monkeypatch):
+@pytest.mark.parametrize("read", [
+    "SCREEN TEXT:\nIEA500I", "a\n~~~\nb", "```\nx\n```\n```",
+], ids=["plain", "a-tilde-line", "odd-shorter-backtick-lines"])
+def test_citations_are_carried_from_an_answer_the_pipe_stored_with_its_image_reads(monkeypatch, read):
     """The docs Pipe's own output for an answer with a validated citation, an image read and the
-    answer reference: the citation is carried."""
+    answer reference: the citation is carried, whatever fence-like lines the read text holds (the
+    Pipe's longer backtick fence is closed only by the same run)."""
     from tests.test_openwebui_docs_pipe import (
         CITE_A,
         PNG_URL,
@@ -472,7 +476,7 @@ def test_citations_are_carried_from_an_answer_the_pipe_stored_with_its_image_rea
 
     monkeypatch.setenv("RAG_CHAT_IMAGES", "true")
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
-    stored, _ = run_pipe(FakeAgent(_reads_frames([{"index": 1, "text": "SCREEN TEXT:\nIEA500I"}])),
+    stored, _ = run_pipe(FakeAgent(_reads_frames([{"index": 1, "text": read}])),
                          messages=[_image_turn(_image(PNG_URL))])
     assert "<details>" in stored and "Answer reference:" in stored
     draft = state_of_play.plan([ChatMessage(role="user", content="q"),
@@ -485,17 +489,28 @@ def test_citations_are_carried_from_an_answer_the_pipe_stored_with_its_image_rea
 _READS_OPEN = "\n\n<details>\n<summary>What Rosetta read from your image</summary>\n"
 
 
+# The largest request the size guard allows (chat_max_body_chars at most 1,048,576), filled with
+# distinct lines just under the carried-line cap in the grammar's slowest shape, then a
+# well-formed citation the grammar no longer reads.
+_VOLUME_LINES = 1_170
+_VOLUME = "".join(f"\n- DOC-1 x,{' ' * 870}{n:05d}y" for n in range(_VOLUME_LINES)) + (
+    "\n- SA22-7592-05 z/OS MVS Initialization, IEASYSxx > LFAREA, p. 1-17")
+
+
 @pytest.mark.parametrize(("tail", "dropped"), [
     (_READS_OPEN + "\n**Image 1**\n\n```\nx\n```\n" * 2_000 + "</detailsX", 0),
     (_READS_OPEN + "\n**Image 1**\n\n```\n" + "x\n" * 50_000, 0),
     (_READS_OPEN + "\n**Image 1**\n\n````\n" + "```\n`````\n" * 25_000, 0),
     ("\n- DOC-1 " + "a, " * 30_000 + "p.\n- DOC-2 x," + " " * 60_000 + "y", 2),
-], ids=["repeated-blocks-wrong-end", "unclosed-fence", "many-candidate-fences", "long-lines"])
+    (_VOLUME, _VOLUME_LINES + 1),
+], ids=["repeated-blocks-wrong-end", "unclosed-fence", "many-candidate-fences", "long-lines",
+        "volume"])
 def test_a_hostile_tail_after_the_citations_is_read_in_one_pass_and_refused(tail, dropped):
     """History is client-supplied. The tail after a validated list is read by a line scan and a
-    carried line is bounded before the citation grammar reads it: each of these, which a
-    pattern with a repeated wildcard group (or the grammar's lazy fields on an unbounded line)
-    would take minutes or more on, completes and carries nothing."""
+    carried line, and the characters the grammar reads in one request, are bounded before it
+    reads them: each of these, which a pattern with a repeated wildcard group (or the grammar's
+    lazy fields on unbounded lines) would take minutes or more on, completes, carries nothing
+    of the tail and still carries the well-formed citation that came first."""
     answer = "A.\n\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6" + tail
     draft = state_of_play.plan([ChatMessage(role="user", content="q"),
                                 ChatMessage(role="assistant", content=answer),
