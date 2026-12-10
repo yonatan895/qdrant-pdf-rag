@@ -3667,3 +3667,46 @@ async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time(
     assert [text for _, text in lookups.calls] == looked
     assert on.answer == f"{_line(looked, distinct - 24)}\n\n{off.answer}"
     assert on_s - off_s < 1.0
+
+
+class _ConfirmedCount:
+    """A server-confirmed count that always fits, so the answer request carries its cap."""
+
+    remote_confirmed = True
+
+    def count_messages(self, messages, *, reasoning_effort=None):
+        return 1000
+
+
+@pytest.mark.anyio
+async def test_at_the_defaults_an_answer_and_a_chat_follow_up_ask_what_they_asked_before_the_ceilings_rose():
+    """The ceilings were raised with every default kept (2026-12-09): an ordinary answer and a
+    chat follow-up still retrieve at the same limits, pack the same number of excerpts and send
+    the same number of model requests with the same output cap."""
+    settings = _settings()
+    limits: list[int] = []
+    pool = [agent_hit().model_copy(update={"chunk_id": f"c{n}", "page_start": n, "page_label": str(n),
+                                           "doc_id": f"SA22-{n:04d}-00"}) for n in range(1, 61)]
+
+    def retrieve(*_a, limit=8, **_k):
+        limits.append(limit)
+        return pool[:limit], "nl", {}
+
+    seen = []
+    for core_input in (
+        AnswerCoreInput(query="How is the lookaside area sized?"),
+        AnswerCoreInput(query="How do I resolve it?", is_chat=True, messages=[
+            ChatMessage(role="user", content="What does IEA500I mean?"),
+            ChatMessage(role="assistant", content="It reports a restart."),
+            ChatMessage(role="user", content="How do I resolve it?"),
+        ]),
+    ):
+        transport = _answer_transport()
+        deps = _deps(settings, HttpxLLMClient(settings, client=transport), retrieve)
+        deps.tokenizer = _ConfirmedCount()
+        limits.clear()
+        output = await execute_answer_core(core_input, deps)
+        seen.append((list(limits), len(output.hits), [b.get("max_tokens") for b in transport.stream_bodies]))
+    # Selection's 40 candidates (one leg; an anchored follow-up's two), 16 packed, and two model
+    # requests: the selection call with no cap, the answer call with 2,560 + 8,192 tokens.
+    assert seen == [([40], 16, [None, 10752]), ([40, 40], 16, [None, 10752])]

@@ -211,15 +211,19 @@
    chain with a key, not a release. **Decided 2026-12-10 (maintainer):** the
    stage budget's ceiling becomes 900 s (was 120), so that the raised steps
    are not cut off by the clock. Worst case per request
-   at the ceilings: 12 planning calls, each with one prompt count; 6 bridge
+   at the ceilings: 10 planning calls reachable of the 12 the constant allows
+   (each planning call that continues spends a read or a search, and none
+   follows the last; 9 when step 0 reads), each with one prompt count; 6 bridge
    reads under the bridge's one identity, step 0 included (was 2); 5
    retrieval calls, the first included (was 3), each with per path one embed
-   and the dense and sparse Qdrant legs, at most two paths; and the one answer
-   call. No Splunk
+   and the dense and sparse Qdrant legs, at most two paths; the one answer
+   call; and the calls any chat turn may make before the stage, one condense
+   call on a follow-up with condensation on and one image read on a turn with a
+   pasted image. No Splunk
    or GitLab call is made: neither tool is built and each keeps its ceiling of
    2, so the shared Splunk quota (G8) is untouched. The stage budget and the
-   answer reserve still bind first: at the default 20 s budget 12 steps fit
-   only if a step takes under 1.7 s.
+   answer reserve still bind first: at the default 20 s budget 10 steps fit
+   only if a step takes under 2 s.
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
