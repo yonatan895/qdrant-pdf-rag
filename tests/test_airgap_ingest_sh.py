@@ -37,6 +37,7 @@ from tests.helpers_airgap import (
     write_signed_manifest,
     write_stub,
 )
+from tests.helpers_posix_shells import fork_window_proof
 
 IMAGE_SHA = "d" * 40
 
@@ -422,6 +423,8 @@ elif 'pods' in a:
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate(timeout=5)
 
+
+@fork_window_proof
 def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(ingest_tree):
     """The Job completes at once; the log observer (and the failed-Job probe's client)
     take the launcher's stop before their first command. The launcher still exits 0
@@ -432,8 +435,6 @@ def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(ingest_tr
 
     tree, _ = ingest_tree
     preload = hold_preload(tree)
-    if preload is None:
-        pytest.skip("the fork-window preload needs a C compiler and sh being dash")
     proof = tree / "hold-proof"
     write_stub(tree / "bin/kubectl", """#!/bin/sh
 case "$*" in
@@ -458,8 +459,8 @@ exit 0
         assert proc.returncode == 0, stderr
         assert time.monotonic() - started < 15
         assert session_processes(proc.pid) == [], "a child outlived the launcher"
-        if not proof.exists():
-            pytest.skip("no stop reached a held child: the window was not placed")
+        assert proof.exists(), "no stop reached a held child: the window was not placed"
+        assert not list((tree / "dist").glob("*-stopping.*")), "the stop record outlived the launcher"
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)

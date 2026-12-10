@@ -33,6 +33,7 @@ from tests.helpers_airgap import (
     write_signed_manifest,
     write_stub,
 )
+from tests.helpers_posix_shells import fork_window_proof
 
 IMAGE_SHA = "d" * 40
 BUILD = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -1094,37 +1095,41 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
         proc.communicate(timeout=5)
 
 
-def test_a_stop_that_reaches_the_watcher_before_its_own_code_still_ends_the_launcher(site):
-    """The launcher is stopped while its Job watcher still has the launcher's handler (see
-    helpers_airgap.HOLD_NEW_CHILD_C): the watcher ends on the recorded stop, so the launcher
-    deletes its Job, restores the agent and exits 143 within seconds, leaving no process."""
+@fork_window_proof
+@pytest.mark.parametrize("held", ["watcher", "launcher"])
+def test_a_stop_while_the_watcher_starts_still_ends_the_launcher(site, held):
+    """The launcher is stopped while its Job watcher still has the launcher's handler, or
+    (launcher) before the launcher has stored the watcher's pid (see
+    helpers_airgap.HOLD_NEW_CHILD_C): the launcher still stops and waits for the watcher,
+    deletes its Job, restores the agent and exits 143 within seconds, leaving no process;
+    the next disposal runs as usual."""
     tree, _, _ = site
     preload = hold_preload(tree)
-    if preload is None:
-        pytest.skip("the fork-window preload needs a C compiler and sh being dash")
-    arm, held, proof = tree / "hold-arm", tree / "hold-started", tree / "hold-proof"
+    arm, started, proof = tree / "hold-arm", tree / "hold-started", tree / "hold-proof"
     # The launcher's first fork after the start patch is the watcher: arm the hold there.
     (tree / "bin" / "kubectl").rename(tree / "bin" / "kubectl-fake")
     write_stub(tree / "bin" / "kubectl", f"""#!/bin/sh
-"{tree / 'bin' / 'kubectl-fake'}" "$@" || exit
-case "$*" in *"patch job generations"*) : > "{arm}" ;; esac
+case "$*" in
+  *"patch job generations"*) "{tree / 'bin' / 'kubectl-fake'}" "$@" || exit; : > "{arm}" ;;
+  *) exec "{tree / 'bin' / 'kubectl-fake'}" "$@" ;;
+esac
 """)
 
     def start(script, env, cwd, args):
-        env = {**env, "LD_PRELOAD": str(preload), "HOLD_ARM": str(arm), "HOLD_STARTED": str(held),
-               "HOLD_PROOF": str(proof)}
+        env = {**env, "LD_PRELOAD": str(preload), "HOLD_ARM": str(arm), "HOLD_STARTED": str(started),
+               "HOLD_PROOF": str(proof), **({"HOLD_PARENT": "1"} if held == "launcher" else {})}
         return subprocess.Popen(["sh", str(script), *args], env=env, cwd=cwd, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
 
     proc = _dispose(tree, runner=start, JOB_OUTCOME="hang")
     try:
         deadline = time.monotonic() + 30
-        while not held.exists():
+        while not started.exists():
             if proc.poll() is not None:
                 pytest.fail(f"launcher exited before its watcher started: {proc.communicate()}")
-            assert time.monotonic() < deadline, "the watcher was not held"
+            assert time.monotonic() < deadline, f"the {held} was not held"
             time.sleep(.02)
-        time.sleep(.3)  # the launcher is in its wait for the watcher
+        time.sleep(.3)  # the launcher is in its wait for the watcher, or held itself
         proc.send_signal(signal.SIGTERM)
         try:
             stdout, stderr = proc.communicate(timeout=15)
@@ -1135,8 +1140,11 @@ case "$*" in *"patch job generations"*) : > "{arm}" ;; esac
         state = _state(tree)
         assert "generations" not in state["jobs"]
         assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
-        if not proof.exists():
-            pytest.skip("no stop reached the held watcher: the window was not placed")
+        assert proof.exists(), f"no stop reached the held {held}: the window was not placed"
+        assert not list((tree / "dist").glob("*-stopping.*")), "the stop record outlived the launcher"
+        (tree / "bin" / "kubectl-fake").replace(tree / "bin" / "kubectl")
+        again = _dispose(tree)
+        assert again.returncode == 0, again.stdout + again.stderr
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)

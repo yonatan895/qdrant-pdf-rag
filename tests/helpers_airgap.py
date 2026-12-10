@@ -859,8 +859,10 @@ def record_gap_promotion(tree: Path, identity: str, namespace: str, registry: st
 # child inside fork() until a signal has arrived (at most 5 s) and half a second
 # more, so the stop lands in that window. Which child: with HOLD_AFTER_TRAP set,
 # each shell's first child after each TERM trap; with HOLD_ARM naming a file, the
-# next child of the shell that finds the file (and removes it). HOLD_STARTED is
-# touched when a hold begins, HOLD_PROOF when a signal ended one.
+# next child of the shell that finds the file (and removes it). With HOLD_PARENT set,
+# the shell itself is held instead, after that fork and until a signal (at most 5 s):
+# its stop then lands before it has stored the child's pid. HOLD_STARTED is touched
+# when a hold begins, HOLD_PROOF when a signal ended one.
 HOLD_NEW_CHILD_C = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -903,12 +905,13 @@ pid_t fork(void) {
     if (arm && is_shell() && unlink(arm) == 0)
         hold = 1;
     pid_t pid = real();
-    if (pid == 0 && hold) {
+    int parent = getenv("HOLD_PARENT") != NULL;
+    if (hold && pid >= 0 && (pid == 0) != parent) {
         struct timespec first = {5, 0}, more = {0, 500000000};
         touch("HOLD_STARTED");
         if (nanosleep(&first, NULL) == -1 && errno == EINTR) {
             touch("HOLD_PROOF");
-            while (nanosleep(&more, &more) == -1 && errno == EINTR)
+            while (!parent && nanosleep(&more, &more) == -1 && errno == EINTR)
                 ;
         }
     }
@@ -917,13 +920,14 @@ pid_t fork(void) {
 """
 
 
-def hold_preload(directory: Path) -> Path | None:
-    """Builds HOLD_NEW_CHILD_C into `directory`; None when there is no C compiler or
-    `sh` is not dash (the only shell the hold places the window for)."""
+def hold_preload(directory: Path) -> Path:
+    """Builds HOLD_NEW_CHILD_C into `directory`. Needs a C compiler and `sh` being dash (the
+    only shell the hold places the window for); tests using it are collected only where both
+    exist and always on GitHub (helpers_posix_shells.fork_window_proof), so a missing one fails."""
     cc = shutil.which("cc")
     sh = shutil.which("sh", path=system_path())
-    if cc is None or sh is None or not os.path.realpath(sh).endswith("/dash"):
-        return None
+    assert cc is not None, "the fork-window preload needs a C compiler (cc)"
+    assert sh is not None and os.path.realpath(sh).endswith("/dash"), "the fork-window preload needs sh to be dash"
     source = directory / "hold-new-child.c"
     source.write_text(HOLD_NEW_CHILD_C)
     library = directory / "hold-new-child.so"
