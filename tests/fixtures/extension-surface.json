@@ -282,6 +282,7 @@
       "airgap:pack",
       "airgap:pipeline",
       "airgap:prove",
+      "airgap:read-whole-probe",
       "airgap:retire-legacy",
       "airgap:smoke",
       "airgap:validate",
