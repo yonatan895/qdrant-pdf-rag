@@ -205,9 +205,11 @@ class Trees:
             shutil.rmtree(target, ignore_errors=True)
             target.mkdir(parents=True)
             archive = subprocess.Popen(['git', '-C', str(ROOT), 'archive', sha, 'src', 'scripts',
-                                        'tests', 'docs/agent-workflow.md'], stdout=subprocess.PIPE)
+                                        'tests', 'docs/agent-workflow.md', 'pyproject.toml'],
+                                       stdout=subprocess.PIPE)
             subprocess.run(['tar', '-x', '-C', str(target), '--wildcards', '*.py',
-                            'docs/agent-workflow.md'], stdin=archive.stdout, check=True)
+                            'docs/agent-workflow.md', 'pyproject.toml'], stdin=archive.stdout,
+                           check=True)
             archive.wait()
             listing = git('ls-tree', '-r', '-d', '--name-only', sha).splitlines()
             started = time.perf_counter()
@@ -339,7 +341,7 @@ def _table(title: str, key: str, names: dict[str, str], views: list[tuple[str, d
     return lines
 
 
-def report(rows: list[dict], pairs: list[dict], interactions: list[dict],
+def report(rows: list[dict], pairs: list[dict], interactions: list[dict], undecided: list[dict],
            views: list[tuple[str, dict]], factor: float) -> str:
     causes: dict[str, int] = defaultdict(int)
     for row in rows:
@@ -358,9 +360,10 @@ def report(rows: list[dict], pairs: list[dict], interactions: list[dict],
     lines += _table('Budget', 'budgets', {b: b for b in BUDGETS}, views)
     lines += ['', '## Catch rate by rule class (cumulative)']
     lines += _table('Class', 'classes', CLASS_ROWS, views)
-    lines += ['', '## Misses at full (diff-caused)', '']
-    lines += [f"- {p['branch']} {p['test']} ({p['changed']} changed paths): not selected by any rule"
-              for p in pairs if not p['budgets']['full']['caught']]
+    lines += ['', '## Misses at full (every replayed pair: diff-caused, undecided, interaction)', '']
+    lines += [f"- {p['source']}: {p['branch']} {p['test']} ({p['changed']} changed paths): "
+              'not selected by any rule'
+              for p in [*pairs, *undecided, *interactions] if not p['budgets']['full']['caught']]
     lines += ['', '## Late catches (diff-caused; caught at full, not at 10m)', '']
     lines += [f"- {p['branch']} {p['test']}: class {p['rank']} at {p['at_min']} min"
               for p in pairs if p['budgets']['full']['caught'] and not p['budgets']['10m']['caught']]
@@ -423,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     undecided = replay_all(_first_failures(rows, 'unclassified', set(caused)), 'ci unclassified')
     shutil.rmtree(trees.work, ignore_errors=True)
     summary = summarise(pairs)
-    strict = summarise([p for p in pairs if not p['branch'].startswith('train/')])
+    strict = summarise([p for p in pairs if not p['source'].startswith('train ')])
     bracket = summarise(pairs + undecided)
     views = [('diff-caused', summary), ('diff-caused, non-train', strict),
              ('diff-caused + unclassified', bracket)]
@@ -431,11 +434,22 @@ def main(argv: list[str] | None = None) -> int:
         sink.writelines(json.dumps(r) + '\n' for r in rows)
     with open(args.out / 'pairs.jsonl', 'w', encoding='utf-8') as sink:
         sink.writelines(json.dumps(p) + '\n' for p in [*pairs, *interactions, *undecided])
+    dates = sorted(d for d in (git('show', '-s', '--format=%cs', sha) for sha in {*failures, *green})
+                   if d)
+    counts = {'whole_tree': sum(1 for p in pairs if p['tier'] == 'T2'),
+              'changed_test': sum(1 for p in pairs if p['rank'] == 'A' and p['tier'] != 'T2'),
+              'train_records': sum(1 for p in pairs if p['source'].startswith('train ')),
+              'ranking_rules': sum(1 for p in pairs if p['tier'] != 'T2' and p['rank'] != 'A'),
+              'ranking_rules_train': sum(1 for p in pairs if p['tier'] != 'T2' and p['rank'] != 'A'
+                                         and p['source'].startswith('train ')),
+              'interactions': len({(p['source'], p['test']) for p in interactions})}
     rates = {'generated': time.strftime('%Y-%m-%d', time.gmtime()), 'host_factor': args.host_factor,
+             'window': [dates[0], dates[-1]] if dates else None, 'pairs': counts,
              'budgets': summary['budgets'], 'classes': summary['classes'], 'non_train': strict,
              'with_unclassified': bracket}
     (args.out / 'catch-rates.json').write_text(json.dumps(rates, indent=1), encoding='utf-8')
-    (args.out / 'report.md').write_text(report(rows, pairs, interactions, views, args.host_factor),
+    (args.out / 'report.md').write_text(report(rows, pairs, interactions, undecided, views,
+                                               args.host_factor),
                                         encoding='utf-8')
     print(f"replay: {len(rows)} failed test nodes, {len(pairs)} diff-caused pairs; full catches "
           f"{summary['budgets']['full']['caught']} of {summary['budgets']['full']['of']}; "
