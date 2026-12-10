@@ -680,7 +680,18 @@
        operation deadline: the agent as a gateway caller, the ADR-0015 and
        ADR-0001 amendments and the `docs/architecture.md` update ADR-0001
        requires, the shared-quota check.
-    6. The GitLab tool, with the ADR-0014 amendment.
+    6. The GitLab tool, with the ADR-0014 amendment. *As built
+       (2026-12-10, default off):* two tools, `read_file` and
+       `read_job_log`, with exact arguments checked against the
+       gateway's listed schema and the agent's own grammar before any
+       call, no search or listing tool, D2's ceiling of 2 (a refused or
+       failed call counts), the GitLab frame declared once in
+       `prompt_frames`, answer records suppressed for chats holding them
+       (C9), the agent as the gateway's second caller (C22, C22a), and
+       scenarios in the qualification command; a tool with no scenarios
+       there cannot be listed, so the Splunk search waits for its own.
+       The ADR-0014 amendment is written there as proposed, pending the
+       maintainer ([agent](../agent.md#tool-directed-research)).
     A site turns on one tool at a time, each after its own receipt.
     *Alternative considered:* one switch for all tools (rejected: a site's
     sources are approved by different owners at different times).

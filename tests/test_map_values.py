@@ -48,7 +48,8 @@ ZOS_KEYS = (
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
-                      "TOOL_RESEARCH_SPLUNK_SMF30", "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64")
+                      "TOOL_RESEARCH_SPLUNK_SMF30", "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64",
+                      "TOOL_RESEARCH_GITLAB_SECRET")
 SITE_EVAL_KEYS = ("SITE_EVAL_ENABLED", "SITE_EVAL_START", "SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS",
                   "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS", "SITE_EVAL_ARMS")
 MAPPER_KEYS = [
@@ -3472,7 +3473,8 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
-TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); "
+TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
+                   "read_job_log (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
@@ -3754,6 +3756,28 @@ def test_tool_research_mapper_catalogue_is_the_agents():
     assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
 
 
+def test_tool_research_mapper_qualified_list_is_the_agents():
+    """The mapper's qualified list is the agent's (config.TOOL_RESEARCH_QUALIFIED_TOOLS)."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import TOOL_RESEARCH_QUALIFIED_TOOLS
+
+    assert model_config.TOOL_RESEARCH_QUALIFIED_TOOLS == TOOL_RESEARCH_QUALIFIED_TOOLS
+
+
+def test_tool_research_refuses_a_tool_without_qualification_scenarios(monkeypatch, tmp_path):
+    """ADR-0017 D8, D10: a catalogue tool with no scenarios in the site qualification command
+    cannot be listed, whatever its other guards say; the refusal names no tool."""
+    from scripts.airgap import model_config
+
+    monkeypatch.setattr(model_config, "TOOL_RESEARCH_QUALIFIED_TOOLS", ("dataset_read",))
+    with pytest.raises(ValueError) as refused:
+        _splunk_tool_config(tmp_path, TOOL_RESEARCH_TOOLS="manuals_search")
+    assert str(refused.value) == (
+        "TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command (ADR-0017 D8, D10): "
+        "it cannot be listed until its scenarios exist; tool names are not shown. Remove it from TOOL_RESEARCH_TOOLS")
+
+
 # --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D3, D4) ---
 
 # Synthetic site names, with blanks and a trailing comma as an operator may write them.
@@ -3925,6 +3949,118 @@ def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
     assert str(refused.value) == want
     for value in _SPLUNK_TOOL_SHOWN_NEVER:
         assert value not in str(refused.value), value
+
+
+# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+
+_GITLAB_TOOL = {
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
+    "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+    "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+}
+_GITLAB_REMOVE = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+_GITLAB_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
+                 f"guard (c)); change it, {_GITLAB_REMOVE}")
+GITLAB_TOOL_ROLES = (
+    "TOOL_RESEARCH_TOOLS names read_file or read_job_log: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+    "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in GITLAB_GATEWAY_APPROVED_ROLES, in either gateway auth mode "
+    "(ADR-0017 D4; ADR-0014 D4 guard (b), E4); role names are not shown. Approve the role after the premise review, "
+    + _GITLAB_REMOVE)
+_GITLAB_TOOL_SHOWN_NEVER = ("tools-gitlab", "gitlab-gw", "staff", "docs-admins", "Tools_GitLab")
+
+
+def _gitlab_tool_env() -> dict:
+    """The GitLab gateway on (bearer mode, the team group named) with every sign-in and admin role
+    approved, and the mode on with the manuals search and both GitLab reads listed."""
+    return {**OWUI_ON, "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+            "GITLAB_GATEWAY_SECRET": "gitlab-gw", "TEAM_TOOLS_GROUP_ID": TEAM_GROUP,
+            "GITLAB_GATEWAY_APPROVED_ROLES": SPLUNK_TEAM_ROLES, **_GITLAB_TOOL}
+
+
+def _gitlab_tool_config(**env):
+    """tool_research_config on _gitlab_tool_env; a None value unsets the key."""
+    from scripts.airgap import model_config
+
+    values = {**_gitlab_tool_env(), **env}
+    return model_config.tool_research_config({k: v for k, v in values.items() if v is not None})
+
+
+def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
+    """Listed, the reads pass every guard and the agent's Secret is written; unlisted, a set Secret
+    is still written (the chart renders it only while a read is listed); unset, nothing is."""
+    listed = _gitlab_tool_config()
+    assert listed["tools"] == ["manuals_search", "read_file", "read_job_log"]
+    assert listed["gitlab"] == {"secretName": "tools-gitlab"}
+    assert _gitlab_tool_config(TOOL_RESEARCH_TOOLS="manuals_search")["gitlab"] == {"secretName": "tools-gitlab"}
+    assert "gitlab" not in _gitlab_tool_config(TOOL_RESEARCH_TOOLS="manuals_search", TOOL_RESEARCH_GITLAB_SECRET=None)
+
+
+@pytest.mark.parametrize(("env", "want"), [
+    pytest.param({"GITLAB_GATEWAY_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search,read_job_log"},
+                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the tools "
+                 "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
+                 f"GITLAB_GATEWAY_ENABLED=true, {_GITLAB_REMOVE}", id="the gateway off, one read listed"),
+    pytest.param({"AGENT_NETWORK_POLICY": "false"},
+                 f"TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY=false: {_GITLAB_PATHS}",
+                 id="the agent NetworkPolicy off"),
+    pytest.param({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "staff"},
+                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES "
+                 f"set: {_GITLAB_PATHS}", id="another namespace admitted to the agent"),
+    pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": None},
+                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without TOOL_RESEARCH_GITLAB_SECRET: the agent "
+                 "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
+                 f"the Secret (key agent-secret) and set it, {_GITLAB_REMOVE}", id="no agent Secret"),
+    pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "gitlab-gw"},
+                 "TOOL_RESEARCH_GITLAB_SECRET must differ from GITLAB_GATEWAY_SECRET, TOOL_RESEARCH_SPLUNK_SECRET, "
+                 "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's "
+                 "gateway secret has its own Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
+    pytest.param({"OPENWEBUI_OIDC_ALLOWED_ROLES": " , "},
+                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed "
+                 "sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in "
+                 f"roles, {_GITLAB_REMOVE}", id="no sign-in role"),
+    # The gateway's own bearer guard passes (the team group named, the admin role approved): the
+    # agent sees no group on the Docs path, so the sign-in role must be approved too.
+    pytest.param({"GITLAB_GATEWAY_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]}, GITLAB_TOOL_ROLES,
+                 id="a sign-in role outside the approved roles despite the team group"),
+    pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_APPROVED_ROLES": None}, GITLAB_TOOL_ROLES,
+                 id="no approved role in oidc mode"),
+    pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "Tools_GitLab", "TOOL_RESEARCH_TOOLS": "manuals_search"},
+                 "TOOL_RESEARCH_GITLAB_SECRET must be a DNS-subdomain Secret name", id="a Secret name of another shape"),
+])
+def test_gitlab_reads_deploy_refusals_mirror_the_charts(env, want):
+    """ADR-0017 D4, before any change: the chart's GitLab-read render guards, by airgap.env key."""
+    with pytest.raises(ValueError) as refused:
+        _gitlab_tool_config(**env)
+    assert str(refused.value) == want
+    for value in _GITLAB_TOOL_SHOWN_NEVER:
+        assert value not in str(refused.value), value
+
+
+def test_gitlab_reads_round_trip_to_the_agent_and_the_gateway(monkeypatch, mapper_env, tmp_path):
+    """Operator text -> values -> chart: listed, the agent and the GitLab gateway reference the
+    agent's own Secret and the gateway admits agent pods; with metrics on, the deploy decision
+    deploys no agent ServiceMonitor (the caller paths are closed, ADR-0017 D4)."""
+    _gitlab_env(monkeypatch, tmp_path, GITLAB_GATEWAY_APPROVED_ROLES=SPLUNK_TEAM_ROLES)
+    for key, value in {**_GITLAB_TOOL, "METRICS_ENABLED": "true"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert load_values(out)["toolResearch"]["gitlab"] == {"secretName": "tools-gitlab"}
+    ref = {"secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
+    assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_GITLAB_SECRET"] == ref
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(out), "--namespace", "ns",
+         "--show-only", "templates/team-gateways.yaml"], capture_output=True, text=True, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    gateway = docs["Deployment", "rag-gitlab-gateway"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {"name": "GITLAB_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
+    sources = [rule["from"] for rule in docs["NetworkPolicy", "rag-gitlab-gateway"]["spec"]["ingress"]]
+    assert [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}] in sources
+    decisions = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True, text=True,
+                               cwd=REPO, check=False)
+    assert decisions.returncode == 0, decisions.stderr
+    assert "SERVICEMONITOR_DEPLOY=0" in decisions.stdout.splitlines()
 
 
 # --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---

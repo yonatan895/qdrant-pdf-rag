@@ -32,7 +32,8 @@ DATA_FRAMES: Final = (EXCERPTS_DATA,)
 # The observation frames, one per site source, named as their delimiters name them.
 ZOS: Final = "Z/OS"
 SPLUNK: Final = "SPLUNK"
-OBSERVATION_FRAMES: Final = (ZOS, SPLUNK)
+GITLAB: Final = "GITLAB"
+OBSERVATION_FRAMES: Final = (ZOS, SPLUNK, GITLAB)
 
 
 def _listed(name: str, listed: tuple[str, ...]) -> str:

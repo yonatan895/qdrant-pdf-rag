@@ -4552,8 +4552,8 @@ def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
-TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); "
-                   "tool names are not shown")
+TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
+                   "read_job_log (ADR-0017 D3); tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NEED_SECRET = (
@@ -4606,7 +4606,7 @@ def test_tool_research_off_by_default_changes_nothing(zos_chart):
         assert yaml.safe_load(f)["toolResearch"] == {
             "enabled": False, "tools": [], "pipeSecret": {"secretName": ""},
             "auditKey": {"secretName": "", "key": "audit-key"},
-            "splunk": {"secretName": "", "smf": {}, "pacedCheck": False}}
+            "splunk": {"secretName": "", "smf": {}, "pacedCheck": False}, "gitlab": {"secretName": ""}}
     named = {"pipeSecret": {"secretName": "rag-tools-pipe"}, "auditKey": {"secretName": "rag-tools-audit"}}
     for inputs in (json.loads(json.dumps(OWUI_ON)), _zos_values()):
         absent = _helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart)
@@ -4930,6 +4930,7 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     (which rolls the pod) and the agent's pods in its ingress. Nothing else changes, and the
     caller mode's own Secret and ingress stay as they were. The gateway's loader takes the
     rendered names file and the agent starts with the tool from the rendered pod."""
+    from mainframe_rag import config
     from mainframe_rag.config import Settings
     from mainframe_rag.gateways import smf
 
@@ -4973,6 +4974,9 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
                  "TOOL_RESEARCH_SPLUNK_PACED_CHECK"):
         monkeypatch.setenv(name, agent[name]["value"])
     monkeypatch.setenv("TOOL_RESEARCH_SPLUNK_SECRET", "Sa7_-" * 8)  # the Secret's value, a stand-in
+    # The agent refuses splunk_search until it has qualification scenarios (ADR-0017 D8, D10);
+    # granting them here keeps the render-to-start-up check of the rendered pod.
+    monkeypatch.setattr(config, "TOOL_RESEARCH_QUALIFIED_TOOLS", (*config.TOOL_RESEARCH_QUALIFIED_TOOLS, "splunk_search"))
     assert Settings(_env_file=None).tool_research_tool_names() == ("manuals_search", "splunk_search")
 
 
@@ -5050,6 +5054,134 @@ def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
     assert want in stderr
     shown = stderr.split("execution error")[-1]
     for value in ("rag-tools-splunk", "splunk-gw", "idx_other", "st:a", "1st", "F8", "staff", "docs-admins"):
+        assert value not in shown, value
+
+
+# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+
+GITLAB_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-gitlab", "key": "agent-secret"}}
+_GITLAB_TOOL_REMOVE = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+_GITLAB_TOOL_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; "
+                      f"ADR-0012 D3 guard (c)); change it, {_GITLAB_TOOL_REMOVE}")
+GITLAB_TOOL_ROLES = (
+    "toolResearch.tools names read_file or read_job_log: every role in openwebui.oidc.allowedRoles and "
+    "openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, in either gateway auth mode "
+    "(ADR-0017 D4; ADR-0014 D4 guard (b), E4); role names are not shown. Approve the role after the premise review "
+    f"(GITLAB_GATEWAY_APPROVED_ROLES in airgap.env), {_GITLAB_TOOL_REMOVE}")
+_GITLAB_READS = ("manuals_search", "read_file", "read_job_log")
+
+
+def _gitlab_tool_values(mode: str = "bearer", tools=_GITLAB_READS, gateway: dict | None = None,
+                        secret: str | None = "rag-tools-gitlab") -> dict:
+    """The GitLab gateway on with every sign-in and admin role approved, and the mode on with
+    `tools` listed: the entry's Secrets and the agent's own gateway Secret (none when None)."""
+    values = _gitlab_values(mode, {"approvedRoles": ["staff", *GITLAB_ADMIN_ROLES], **(gateway or {})})
+    values["toolResearch"] = {
+        "enabled": True, "tools": list(tools), "pipeSecret": {"secretName": "rag-tools-pipe"},
+        "auditKey": {"secretName": "rag-tools-audit"}, **({"gitlab": {"secretName": secret}} if secret else {})}
+    return values
+
+
+@pytest.mark.parametrize("mode", ["bearer", "oidc"])
+def test_gitlab_reads_make_the_agent_the_gateways_second_caller(owui_chart, monkeypatch, mode):
+    """In either auth mode, with a GitLab read listed the agent gets the gateway's URL and its own
+    bearer by reference, the gateway gets the same reference as GITLAB_GATEWAY_AGENT_SECRET and
+    the agent's pods in its ingress, and nothing else changes. The agent starts with the tools
+    from the rendered pod."""
+    from mainframe_rag.config import Settings
+
+    on = run_new_template(_gitlab_tool_values(mode), chart=owui_chart)
+    off = run_new_template(_gitlab_tool_values(mode, tools=("manuals_search",)), chart=owui_chart)
+    assert set(on) == set(off)
+    assert {key for key in off if on[key] != off[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-gitlab-gateway"), ("NetworkPolicy", "rag-gitlab-gateway")}
+    agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
+    assert {n: e for n, e in agent.items() if n not in agent_off} == {
+        "TOOL_RESEARCH_GITLAB_URL": {"name": "TOOL_RESEARCH_GITLAB_URL", "value": "http://rag-gitlab-gateway:8080"},
+        "TOOL_RESEARCH_GITLAB_SECRET": {"name": "TOOL_RESEARCH_GITLAB_SECRET", "valueFrom": GITLAB_AGENT_REF}}
+    env = env_map(on["Deployment", "rag-gitlab-gateway"], "gateway")
+    env_off = env_map(off["Deployment", "rag-gitlab-gateway"], "gateway")
+    assert {n: e for n, e in env.items() if n not in env_off} == {
+        "GITLAB_GATEWAY_AGENT_SECRET": {"name": "GITLAB_GATEWAY_AGENT_SECRET", "valueFrom": GITLAB_AGENT_REF}}
+    assert {n: e for n, e in env.items() if n in env_off} == env_off
+    policy = on["NetworkPolicy", "rag-gitlab-gateway"]
+    for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
+        assert policy_allows(policy, "ns", {}, 8080, labels)
+    for labels in ({"app": "rag-feedback"}, {}):
+        assert not policy_allows(policy, "ns", {}, 8080, labels)
+    assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
+    assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
+    assert not policy_allows(off["NetworkPolicy", "rag-gitlab-gateway"], "ns", {}, 8080, {"app": "rag-agent"})
+    assert policy["spec"]["egress"] == off["NetworkPolicy", "rag-gitlab-gateway"]["spec"]["egress"]
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_GITLAB_URL", "REQUEST_DEADLINE_S"):
+        monkeypatch.setenv(name, agent[name]["value"])
+    monkeypatch.setenv("TOOL_RESEARCH_GITLAB_SECRET", "Ga7_-" * 8)  # the Secret's value, a stand-in
+    assert Settings(_env_file=None).tool_research_tool_names() == _GITLAB_READS
+
+
+def test_gitlab_reads_admit_no_monitoring_namespace_and_keep_metrics(owui_chart):
+    """ADR-0017 D4 closes the caller paths of ADR-0012 D3(c) for the GitLab reads: with metrics
+    on, no monitoring namespace reaches the agent port and no agent ServiceMonitor points at it;
+    unlisting the reads restores both."""
+    on = run_new_template({**_gitlab_tool_values(), "metrics": {"enabled": True}}, chart=owui_chart)
+    assert _cross_namespace_peers(on) == [] and ("ServiceMonitor", "rag-agent") not in on
+    assert env_map(on["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == "true"
+    off = run_new_template({**_gitlab_tool_values(tools=("manuals_search",)), "metrics": {"enabled": True}},
+                           chart=owui_chart)
+    assert _cross_namespace_peers(off) != [] and ("ServiceMonitor", "rag-agent") in off
+
+
+def test_gitlab_reads_not_listed_render_their_values_nowhere(owui_chart):
+    """The agent's GitLab Secret, set while no GitLab read is listed (with the mode on or off),
+    renders the same bytes as no such value: the GitLab gateway and the agent are unchanged."""
+    for tools, enabled in ((("manuals_search",), True), ((), False)):
+        named = _gitlab_tool_values(tools=tools)
+        named["toolResearch"]["enabled"] = enabled
+        bare = _gitlab_tool_values(tools=tools, secret=None)
+        bare["toolResearch"]["enabled"] = enabled
+        named_r, bare_r = _splunk_render(owui_chart, named), _splunk_render(owui_chart, bare)
+        assert named_r.returncode == bare_r.returncode == 0, named_r.stderr + bare_r.stderr
+        assert named_r.stdout == bare_r.stdout
+        assert "rag-tools-gitlab" not in named_r.stdout and "agent-secret" not in named_r.stdout
+
+
+@pytest.mark.parametrize(("values", "want"), [
+    pytest.param(lambda: _gitlab_tool_values(tools=("read_job_log",), gateway={"enabled": False}),
+                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true: the tools "
+                 "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway "
+                 f"(GITLAB_GATEWAY_ENABLED=true in airgap.env), {_GITLAB_TOOL_REMOVE}", id="the gateway off, one read"),
+    pytest.param(lambda: {**_gitlab_tool_values(), "networkPolicy": {"enabled": False, "allowedNamespaces": []}},
+                 "toolResearch.tools names read_file or read_job_log with networkPolicy.enabled=false "
+                 f"(AGENT_NETWORK_POLICY): {_GITLAB_TOOL_PATHS}", id="the agent NetworkPolicy off"),
+    pytest.param(lambda: {**_gitlab_tool_values(), "networkPolicy": {"enabled": True, "allowedNamespaces": ["staff"]}},
+                 "toolResearch.tools names read_file or read_job_log with networkPolicy.allowedNamespaces set "
+                 f"(AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): {_GITLAB_TOOL_PATHS}",
+                 id="another namespace admitted to the agent"),
+    pytest.param(lambda: _gitlab_tool_values(secret=None),
+                 "toolResearch.tools names read_file or read_job_log without toolResearch.gitlab.secretName: the agent "
+                 "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
+                 "the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), "
+                 + _GITLAB_TOOL_REMOVE, id="no agent Secret"),
+    pytest.param(lambda: _gitlab_tool_values(secret="gitlab-gw"),
+                 "toolResearch.gitlab.secretName must differ from teamTools.gitlab.secretName, "
+                 "toolResearch.splunk.secretName, toolResearch.pipeSecret.secretName, toolResearch.auditKey.secretName "
+                 "and every zosRead Secret: the agent's gateway secret has its own Secret, rotation and readers",
+                 id="the agent Secret is Open WebUI's"),
+    # In bearer mode the gateway's own guard passes (the team group named, the admin roles
+    # approved); the agent sees no group on the Docs path, so the sign-in role must be approved.
+    pytest.param(lambda: _gitlab_tool_values(gateway={"approvedRoles": list(GITLAB_ADMIN_ROLES)}), GITLAB_TOOL_ROLES,
+                 id="a sign-in role outside the approved roles in bearer mode"),
+    pytest.param(lambda: _gitlab_tool_values("oidc", gateway={"approvedRoles": list(GITLAB_ADMIN_ROLES)}),
+                 GITLAB_TOOL_ROLES, id="a sign-in role outside the approved roles in oidc mode"),
+])
+def test_gitlab_reads_refusals_are_fixed_messages(owui_chart, values, want):
+    """ADR-0017 D4: the GitLab reads are refused without the gateway, with open caller paths,
+    without the agent's own Secret, without a sign-in role, and unless every sign-in and admin
+    role is the gateway's approved role in either auth mode. No name or value is echoed."""
+    stderr = _tools_fail(owui_chart, values())
+    assert want in stderr
+    shown = stderr.split("execution error")[-1]
+    for value in ("rag-tools-gitlab", "gitlab-gw", "staff", "docs-admins"):
         assert value not in shown, value
 
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]

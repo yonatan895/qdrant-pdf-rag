@@ -4717,8 +4717,8 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
     ({"TOOL_RESEARCH_TOOLS": "zq_write"},
-     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); tool names "
-      "are not shown")),
+     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log "
+      "(ADR-0017 D3); tool names are not shown")),
     ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
     # What an operator of the read-only selection must add: the refusal names the key and the Secret's data key.
     ({"TOOL_RESEARCH_PIPE_SECRET": ""},

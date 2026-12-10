@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 log = logging.getLogger(__name__)
 
 from mainframe_rag.agent.chat_turn import prepare_chat_turn
+from mainframe_rag.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
 from mainframe_rag.agent.images import (
     SYSTEM_PROMPT_IMAGE_EXTENSION,
     ImageChatMessage,
@@ -66,6 +67,9 @@ from mainframe_rag.ports import (
 from mainframe_rag.regexes import find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query
 from mainframe_rag.retrieve.query import SearchHit
+
+# A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
+type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
 
 FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
 # Fence tags kept as `script` instead of unwrapped; `spl` regardless of ANSWER_SPL_MODE_ENABLED.
@@ -1497,7 +1501,7 @@ def build_messages(
     search_query: str | None = None,
     coding: bool = False,
     spl: bool = False,
-    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
+    zos: ZosObservation | Sequence[SourceObservation] | None = None,
 ) -> PreparedPrompt:
     return _build_prompt(
         query,
@@ -1572,7 +1576,7 @@ def _build_prompt(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
+    zos: ZosObservation | Sequence[SourceObservation] | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
@@ -1637,6 +1641,8 @@ def _build_prompt(
             system_content += SYSTEM_PROMPT_ZOS_EXTENSION
         if any(observation.source == "splunk" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_SPLUNK_EXTENSION
+        if any(observation.source == "gitlab" for observation in zos_blocks):
+            system_content += SYSTEM_PROMPT_GITLAB_EXTENSION
         if settings is not None:
             room = (
                 settings.llm_max_model_len
@@ -2692,7 +2698,7 @@ def build_chat_messages(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
+    zos: ZosObservation | Sequence[SourceObservation] | None = None,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
     oldest-first before excerpts are trimmed; the last turn is never dropped

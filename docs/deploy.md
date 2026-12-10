@@ -3085,9 +3085,12 @@ release values, the output of validate and deploy, and every answer are unchange
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
-on, comma-separated. The catalogue is the agent's: `dataset_read` and `manuals_search`
-(`config.TOOL_RESEARCH_TOOL_NAMES`; the operator scripts and the chart each keep a copy, and tests
-fail when the three differ). One chart block
+on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
+`splunk_search`, `read_file` and `read_job_log` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
+with no scenarios in the site qualification command (ADR-0017 D8, D10;
+`config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
+validate, deploy and the agent's start-up refuse it. One chart block
 sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
 contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
 the Open WebUI pod, which makes the docs Pipe list one more entry, last:
@@ -3173,6 +3176,32 @@ release value or script output changes, whatever the keys below hold.
   gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
   the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
   the Secret, then restart the agent and the gateway.
+- **The GitLab reads (`read_file`, `read_job_log`, ADR-0017 D4; ADR-0014 D4 as amended).** The
+  agent becomes the GitLab gateway's second caller, `service:rag-agent`, served only these two
+  tools: one text file of a project by its exact path, or the end of one CI job's log. Keys:
+  `TOOL_RESEARCH_GITLAB_SECRET` (chart `toolResearch.gitlab.secretName`) names an
+  operator-created Secret with data key `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the
+  agent's own bearer at the gateway, read by the agent and the gateway pods; it is never
+  `GITLAB_GATEWAY_SECRET`, `TOOL_RESEARCH_SPLUNK_SECRET`, the mode's or a z/OS read's Secret.
+  While `read_file` or `read_job_log` is listed (and only then) the chart renders the agent's
+  `TOOL_RESEARCH_GITLAB_URL` and secret, the gateway's `GITLAB_GATEWAY_AGENT_SECRET`, and an
+  ingress rule for agent pods on the gateway's NetworkPolicy. Validate, deploy and the chart
+  refuse either tool without the GitLab gateway (`GITLAB_GATEWAY_ENABLED=true`), with
+  `AGENT_NETWORK_POLICY=false` or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set (the caller
+  paths of ADR-0012 D3 guard (c) are closed as for z/OS reads, so with a GitLab read listed no
+  agent ServiceMonitor is deployed and no monitoring namespace reaches the agent port), without
+  the Secret, with the Secret named as another of those Secrets, without
+  `OPENWEBUI_OIDC_ALLOWED_ROLES`, or unless every Open WebUI sign-in and admin role is in
+  `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
+  on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
+  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The gateway-wide caps
+  count both callers: size them for both. Validate and deploy do not read this Secret: its
+  shape is checked when the agent starts and, in bearer mode, its difference from Open WebUI's
+  bearer when the gateway starts. A Secret that does not exist, or has no `agent-secret` key,
+  leaves the one gateway pod unable to start, which takes the Team model's GitLab tools down
+  too: create it before deploying. The agent reads the tools the gateway lists for it once at
+  start-up: restart the agent after the gateway is Ready, or the mode's GitLab reads stay
+  refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;

@@ -398,7 +398,7 @@ zosRead:
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search,
-  # splunk_search.
+  # splunk_search, read_file, read_job_log.
   tools: []
   pipeSecret:
     # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
@@ -431,6 +431,15 @@ toolResearch:
     # exceeds the 300 s route timeout, which no operator key can set yet; here only
     # requestDeadlineSeconds (301 to 3600) can, and it raises the deadline of every request.
     pacedCheck: false
+  # read_file and read_job_log: the agent as the GitLab gateway's second caller
+  # (ADR-0017 D4). Rendered only while either tool is listed.
+  gitlab:
+    # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
+    # A-Za-z0-9_-); both rag-agent and rag-gitlab-gateway reference it. Never
+    # teamTools.gitlab.secretName (Open WebUI's), toolResearch.splunk.secretName,
+    # pipeSecret, auditKey or a zosRead Secret. Rotation: change it, then restart
+    # both pods.
+    secretName: ""
 
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.

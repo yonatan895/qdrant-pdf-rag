@@ -188,6 +188,17 @@
 - name: TOOL_RESEARCH_SPLUNK_PACED_CHECK
   value: "true"
 {{- end }}
+{{- if include "mainframe-rag.toolResearchGitlab" . }}
+# read_file and read_job_log (ADR-0017 D4): the agent is the GitLab gateway's
+# second caller, with a bearer of its own, never Open WebUI's.
+- name: TOOL_RESEARCH_GITLAB_URL
+  value: "http://rag-gitlab-gateway:8080"
+- name: TOOL_RESEARCH_GITLAB_SECRET
+  valueFrom:
+    secretKeyRef:
+      key: agent-secret
+      name: {{ .Values.toolResearch.gitlab.secretName }}
+{{- end }}
 {{- end }}
 {{- if .Values.gateway.caConfigMapName }}
 - name: SSL_CERT_FILE

@@ -309,6 +309,12 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",
             minimum=5, maximum=120),
+    Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
+            "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
+            minimum=1, maximum=2),
+    Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",
+            "Seconds the agent waits for one GitLab read of a tool-research turn.",
+            minimum=5, maximum=120),
     Tunable("TOOL_RESEARCH_MAX_SEARCHES", "int", 2, _AGENT, "measured",
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval "
             "(ADR-0017 D2).",

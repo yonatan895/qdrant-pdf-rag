@@ -48,7 +48,12 @@ ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # Every tool the tool-research stage can offer (ADR-0017 D3); mirrors the stage's source
 # table (pinned by test). A new name is a new decision record.
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read", "manuals_search", "splunk_search")
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = (
+    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+# The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
+# be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
+TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
+    "dataset_read", "manuals_search", "read_file", "read_job_log")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -387,6 +392,13 @@ class Settings(BaseSettings):
     # acknowledges the check here; splunk_search also needs an operation deadline above the
     # route timeout (D6's interim rule), which no deadline below it can meet.
     tool_research_splunk_paced_check: bool = False
+    # The GitLab tools read_file and read_job_log (ADR-0017 D3, D4): the agent is a second caller
+    # of the GitLab gateway, at this URL with its own secret (32+ of A-Za-z0-9_-, never Open
+    # WebUI's), and waits for one read at most this long. Required while either is listed.
+    tool_research_gitlab_url: str | None = None
+    tool_research_gitlab_secret: str | None = None
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     tool_research_deadline_s: float = Field(
@@ -613,6 +625,11 @@ class Settings(BaseSettings):
         names = self.tool_research_tool_names()
         if any(name not in TOOL_RESEARCH_TOOL_NAMES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
+        if any(name not in TOOL_RESEARCH_QUALIFIED_TOOLS for name in names):
+            raise ValueError(
+                "TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification "
+                "command (ADR-0017 D8, D10): it cannot be listed"
+            )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
         if not self.tool_research_enabled:
@@ -626,6 +643,14 @@ class Settings(BaseSettings):
             raise ValueError(
                 "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_URL and "
                 "TOOL_RESEARCH_SPLUNK_SECRET (32+ of A-Za-z0-9_-)"
+            )
+        if {"read_file", "read_job_log"} & set(names) and not (
+            (self.tool_research_gitlab_url or "").startswith(("http://", "https://"))
+            and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_gitlab_secret or "").strip())
+        ):
+            raise ValueError(
+                "the read_file and read_job_log tools require TOOL_RESEARCH_GITLAB_URL and "
+                "TOOL_RESEARCH_GITLAB_SECRET (32+ of A-Za-z0-9_-)"
             )
         operation_deadline = self.tool_research_deadline_s or self.request_deadline_s
         if "splunk_search" in names and not (

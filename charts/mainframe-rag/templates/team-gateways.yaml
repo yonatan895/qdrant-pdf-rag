@@ -8,12 +8,15 @@ NetworkPolicy renders regardless of networkPolicy.enabled and admits ingress
 only from Open WebUI pods (ADR-0014 D4 guard (a)); needs an enforcing CNI.
 While tool research lists splunk_search, the Splunk gateway also takes the agent
 as its second caller (ADR-0017 D4): the agent's own bearer Secret, the SMF site
-names file, and agent pods in its ingress. Otherwise nothing here changes.
+names file, and agent pods in its ingress. While it lists read_file or read_job_log, the
+GitLab gateway takes the agent the same way (ADR-0014 D4 as amended): the agent's own bearer
+Secret and agent pods in its ingress. Otherwise nothing here changes.
 */ -}}
 {{- range $g := (include "mainframe-rag.teamGateways" $ | fromJsonArray) }}
 {{- $name := printf "rag-%s-gateway" $g.name }}
 {{- $oidc := eq $g.authMode "oidc" }}
 {{- $agent := and (eq $g.name "splunk") (include "mainframe-rag.toolResearchSplunk" $) }}
+{{- $gitlabAgent := and (eq $g.name "gitlab") (include "mainframe-rag.toolResearchGitlab" $) }}
 {{- $smf := "" }}
 {{- $checksum := printf "%s%s" $g.config $g.caBundle }}
 {{- if $agent }}
@@ -118,6 +121,14 @@ spec:
             - name: SPLUNK_SMF_NAMES_FILE
               value: {{ printf "%s/smf.json" $g.configPath | quote }}
             {{- end }}
+            {{- if $gitlabAgent }}
+            # The agent's own bearer (ADR-0014 D4 as amended), checked beside the caller mode.
+            - name: GITLAB_GATEWAY_AGENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.toolResearch.gitlab.secretName }}
+                  key: agent-secret
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -192,7 +203,7 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
-    {{- if $agent }}
+    {{- if or $agent $gitlabAgent }}
     - from:
         - podSelector:
             matchLabels:

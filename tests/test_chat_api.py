@@ -2610,6 +2610,76 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
     assert not second.startswith("[z/OS observation]")
 
 
+@pytest.fixture
+def gitlabbing(tools, monkeypatch, tmp_path):
+    """The `tools` client with read_file and read_job_log listed beside `dataset_read`: the
+    agent's own gateway client is the real GitLab gateway app (in process, bearer mode, the agent
+    its second caller) over the gateway suite's fake GitLab; `gitlab` is that fake."""
+    import asyncio
+
+    import httpx2
+
+    from mainframe_rag.agent.gitlab_gateway import GitLabGateway
+    from mainframe_rag.gateways import gitlab as gitlab_gw
+    from tests.test_gateway_gitlab import FakeGitLab, _env
+
+    fake = FakeGitLab()
+    fake.routes["/api/v4/projects/7/repository/files/ci%2Fbuild.yml/raw"] = httpx2.Response(
+        200, content=b"build:\n  script: make PAYJOB1\n")
+    secret = "g" * 40
+    gateway = gitlab_gw.build_gateway({**_env(tmp_path), "GITLAB_GATEWAY_AGENT_SECRET": secret},
+                                      transport=fake.transport())
+    client = GitLabGateway("http://gw", secret, transport=httpx2.ASGITransport(app=gateway.app))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,read_file,read_job_log")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "read_file", "read_job_log"))
+    monkeypatch.setattr(app_mod, "gitlab_gateway", client)
+    monkeypatch.setattr(app_mod, "gitlab_schemas", asyncio.run(client.list_tools()))
+    tools.gitlab = fake
+    return tools
+
+
+def test_tool_research_reads_a_gitlab_file_through_its_gateway_as_an_untrusted_observation(gitlabbing, caplog):
+    """ADR-0017 D4, D5, D7, C9: the planner names a project and a file; the agent reads it as the
+    gateway's second caller with the turn's tag; the text reaches the answer prompt in the GitLab
+    frame under the GitLab protocol; the ledger names the target; the turn and the chat's next
+    turn are never recorded; the audit line names the tool, never the project or the path."""
+    import logging
+
+    from mainframe_rag.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION
+    from mainframe_rag.gateways import common
+
+    gitlabbing.plan(json.dumps({"tool": "read_file", "args": {"project": "team/app", "file_path": "ci/build.yml"}}),
+                    '{"done": true}')
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(gitlabbing, "What builds the app?", True, tool_research=True)
+    assert gitlabbing.gitlab.paths() == ["/api/v4/projects/team%2Fapp",
+                                         "/api/v4/projects/7/repository/files/ci%2Fbuild.yml/raw"]
+    (call,) = [json.loads(r.getMessage()) for r in caplog.records if '"gateway_call"' in r.getMessage()]
+    assert (call["sub"], call["sub_hash"]) == ("service:rag-agent", common.tag_hash(_PIPE_TAG))
+    (observation,) = final["observations"]
+    acquired = observation["acquired_at"]
+    assert observation == {
+        "source": "gitlab", "tool": "read_file", "target": "project=team/app file=ci/build.yml",
+        "acquired_at": acquired, "observed_at": None, "outcome": "complete", "code": None,
+        "truncated": False, "bytes": observation["bytes"]}
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n1. [GitLab observation] project=team/app file=ci/build.yml: read from GitLab, "
+        f"acquired_at {acquired}, outcome: complete.\n\nFollow the")
+    assert final["feedback_suppressed"] is True and gitlabbing.feedback.records == []
+    system, user = _final_prompt(gitlabbing, True)[0].content, _final_prompt(gitlabbing, True)[-1].content
+    assert system.endswith(SYSTEM_PROMPT_GITLAB_EXTENSION)
+    framed = user.index("--- BEGIN UNTRUSTED GITLAB OBSERVATION (tool=read_file) ---\nbuild:\n  script: make PAYJOB1\n")
+    assert framed < user.index("--- END UNTRUSTED GITLAB OBSERVATION ---") < user.index("Question:")
+    audits = [{k: v for k, v in a.items() if k != "request_id"} for a in _tool_audits(caplog)]
+    assert audits == [{"action": "live_fetch", "route": "live", "tools": ["read_file"], "targets": [],
+                       "bytes": observation["bytes"], "degraded": None, "audit_tag": _PIPE_TAG, "step": 1,
+                       "source": "gitlab"}]
+    assert "team/app" not in "".join(r.getMessage() for r in caplog.records if "live_fetch" in r.getMessage())
+    history = [{"role": "user", "content": "What builds the app?"}, {"role": "assistant", "content": text}]
+    _, final = _ask(gitlabbing, "And what else?", True, history=history)
+    assert final["feedback_suppressed"] is True and gitlabbing.feedback.records == []
+
+
 def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_list(tools, monkeypatch):
     """ADR-0017 D3: registered tools intersected with the operator's list; a mismatch or an
     unreadable list fails closed and the mode is refused."""
