@@ -38,8 +38,11 @@ from tests.helpers_airgap import (
 
 IMAGE_SHA = "d" * 40
 
+# A Job is never both Complete and Failed: the failed-Job probe waits (until the
+# launcher stops it) while every other call, the complete wait included, succeeds.
 STUB_BIN = """#!/bin/sh
 printf '%s\\n' "$@" >> "$KC_LOG"
+case "$*" in *--for=condition=failed*) exec sleep 60 ;; esac
 exit 0
 """
 
@@ -416,6 +419,124 @@ elif 'pods' in a:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate(timeout=5)
+
+# A stop that reaches a just-started child before it has run any of its own code:
+# the child still has its parent's caught TERM handler then, and dash drops a
+# signal taken there when it resets that handler. This preload holds a shell's
+# first child after each TERM trap inside fork(), until a signal has arrived and a
+# moment more, so the launcher's stop lands in that window; a hold that a signal
+# ended touches HOLD_PROOF.
+HOLD_NEW_CHILD_C = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char *program_invocation_short_name;
+static int armed;
+
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
+    int (*real)(int, const struct sigaction *, struct sigaction *) =
+        (int (*)(int, const struct sigaction *, struct sigaction *))dlsym(RTLD_NEXT, "sigaction");
+    const char *name = program_invocation_short_name;
+    if (sig == SIGTERM && act && act->sa_handler != SIG_DFL && act->sa_handler != SIG_IGN
+            && (!strcmp(name, "sh") || !strcmp(name, "dash") || !strcmp(name, "bash")))
+        armed = 1;
+    return real(sig, act, old);
+}
+
+pid_t fork(void) {
+    pid_t (*real)(void) = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
+    int hold = armed;
+    armed = 0;
+    pid_t pid = real();
+    if (pid == 0 && hold) {
+        struct timespec first = {5, 0}, more = {0, 500000000};
+        if (nanosleep(&first, NULL) == -1 && errno == EINTR) {
+            const char *proof = getenv("HOLD_PROOF");
+            if (proof)
+                close(open(proof, O_WRONLY | O_CREAT | O_APPEND, 0600));
+            while (nanosleep(&more, &more) == -1 && errno == EINTR)
+                ;
+        }
+    }
+    return pid;
+}
+"""
+
+
+def _session_processes(sid):
+    """Pids still in session `sid` (the launcher's), from /proc."""
+    import os
+    alive = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat") as stat:
+                fields = stat.read().rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        if int(fields[3]) == sid and fields[0] != "Z":
+            alive.append(int(entry))
+    return alive
+
+
+def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(ingest_tree):
+    """The Job completes at once; the log observer (and the failed-Job probe's client)
+    take the launcher's stop before their first command. The launcher still exits 0
+    within seconds and leaves no process behind."""
+    import os
+    import signal
+    import time
+
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("no C compiler for the fork-window preload")
+    sh = shutil.which("sh", path=system_path())
+    if sh is None or not os.path.realpath(sh).endswith("/dash"):
+        pytest.skip("the preload places the window for dash only")
+    tree, _ = ingest_tree
+    proof = tree / "hold-proof"
+    shim = tree / "hold-new-child.so"
+    (tree / "hold-new-child.c").write_text(HOLD_NEW_CHILD_C)
+    subprocess.run([cc, "-shared", "-fPIC", "-o", str(shim), str(tree / "hold-new-child.c"), "-ldl"],
+                   check=True, capture_output=True)
+    write_stub(tree / "bin/kubectl", """#!/bin/sh
+case "$*" in
+  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
+  *"wait --for=condition=failed"*) exec sleep 60 ;;
+esac
+exit 0
+""")
+
+    def start(script, env, cwd):
+        return subprocess.Popen(["sh", str(script)], env={**env, "LD_PRELOAD": str(shim), "HOLD_PROOF": str(proof)},
+                                cwd=cwd,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+
+    proc = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), runner=start)
+    try:
+        started = time.monotonic()
+        try:
+            _, stderr = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"launcher still running 15 s after the Job completed: {_session_processes(proc.pid)}")
+        assert proc.returncode == 0, stderr
+        assert time.monotonic() - started < 15
+        assert _session_processes(proc.pid) == [], "a child outlived the launcher"
+        if not proof.exists():
+            pytest.skip("no stop reached a held child: the window was not placed")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
 
 
 # --- a ResourceQuota refusal stops the wait instead of the timeout --
@@ -1231,3 +1352,4 @@ def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
     dist = ingest_tree[0] / "dist"
     assert "zosRead" not in (dist / "mainframe-rag-ingest-values.yaml").read_text()
     assert "rag-mcp-ftp" not in (dist / "ingest-rendered.yaml").read_text()
+
