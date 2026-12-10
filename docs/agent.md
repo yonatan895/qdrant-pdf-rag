@@ -47,7 +47,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   chunks, mentions, hits[{chunk_id, page_label, page_start, page_end, chunk_type,
   mentions}]}]}`: every stored chunk of the served generation whose text holds the name whole,
   grouped by document and member or section, and the code-written coverage line. No chunk
-  text: the response stays at most about 2.9 KB a chunk (retrieval §7d, bytes). No model,
+  text: the response stays up to about 3.6 KB a chunk (retrieval §7d, bytes). No model,
   embed or rerank call; serving credentials, read-only; bounded by `NAME_SWEEP_MAX_CHUNKS`,
   `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` (`cut` names the one that ended it).
   Refused without a confirmed full-text phrase index on the served generation (§2). Logs and
@@ -1398,7 +1398,7 @@ readers:
 | `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` / `query_hebrew_variant_max_terms` | `false` / the 20 measured prefixes / 1024 (1-4096) | Hebrew prefix variants on the sparse query (`retrieval.md` §7b). Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_max_pages` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 16 (1-200) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES`, `NAME_SWEEP_TIMEOUT_S` |
-| `retrieve_name_phrase_enabled` / `ingest_text_phrase_index_enabled` | `false` / `false` | dotted data set names as a phrase on stored text, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
+| `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |

@@ -133,7 +133,8 @@ def sweep_filter(
     name with one of `prefixes` written straight before it (one token with its first part),
     built by search's own phrase filter (retrieve/name_phrase.py)."""
     held = phrase_filter([name], prefixes)
-    assert held is not None  # one name always gives a filter
+    if held is None:  # phrase_filter gives None only for no names; one name always gives one
+        raise ValueError("a sweep needs one name")
     return models.Filter(must=[held] if scope is None else [scope, held])
 
 

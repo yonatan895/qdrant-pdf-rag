@@ -4287,8 +4287,10 @@ ingest run logged `action: text_phrase_index` with `index: present`. Then set
 `RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. If the generation being served has no index
 (the order skipped, or a hand re-point), a phrase request the server refuses makes the
 search the ordinary one and each such search logs a `name_phrase_fallback` warning (error
-type only); a server that scans instead answers, more slowly (expected from the client,
-proved by the sim lane, not observed on the dev host). A crash while a carried generation
+type only); a server that scans instead answers more slowly, and past
+`RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (2000 by default) the search is again the ordinary one with
+that warning (expected from the client, proved by the sim lane, not observed on the dev
+host). A crash while a carried generation
 is being copied makes the next run re-embed every document, as for any clone; remove the
 partial generation, its control collection and the publish state file before the rerun
 and it carries instead ([ingest](ingest.md#dotted-name-phrase-index)). Turning a key off is

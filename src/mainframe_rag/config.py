@@ -230,10 +230,12 @@ class Settings(BaseSettings):
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
+    # The phrase request's own time limit; on expiry the search is the ordinary one.
+    retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
     # Where-used by exact name (retrieve/name_sweep.py, docs/retrieval.md section 7d): the
     # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep
-    # (the chunk ceiling also bounds the response: at most about 2.9 KB a chunk).
+    # (the chunk ceiling also bounds the response: up to about 3.6 KB a chunk, 18 MB at 5000).
     name_sweep_enabled: bool = False
     name_sweep_max_chunks: int = Field(default=2000, ge=1, le=5000)
     name_sweep_max_pages: int = Field(default=16, ge=1, le=200)

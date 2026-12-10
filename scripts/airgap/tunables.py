@@ -253,6 +253,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "the name as a phrase first, at most half of the result, and the ordinary search fills the "
             "rest. Set it after an ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED logged the index as "
             "present (docs/retrieval.md section 7c)."),
+    Tunable("RETRIEVE_NAME_PHRASE_TIMEOUT_MS", "int", 2000, _AGENT, "measured",
+            "Milliseconds the dotted-name phrase request may take before the search falls back to the "
+            "ordinary one (one attempt). 2000 is expected to be well above an indexed filtered batch "
+            "(not measured on a server) and keeps a server that scans instead to a small delay per "
+            "named question; at most 10000, half the tool-research stage budget. Measured: it can "
+            "change what is retrieved.",
+            minimum=100, maximum=10000),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
     Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
             "The agent serves POST /v1/where-used: every stored chunk whose text holds one exact name, "
