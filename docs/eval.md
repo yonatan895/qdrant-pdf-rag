@@ -2056,8 +2056,16 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   - a feedback export;
   - a report row whose query differs from the golden query bound to its
     graded row.
+- **Graded text.** The product moves a code fence out of the answer body
+  into the report's `script` field. Both the lexical floor and the judge
+  grade the body plus that script, joined by the answers evaluation's own
+  gold rule (`answers.gold_text`: the body, a newline, the stripped
+  script; a blank or missing script adds nothing). Each record entry notes
+  whether a script was present and its character count, never its text.
+  The earlier body-only prototype numbers (0.8508 / 0.8604 / 0.6494 on the
+  first private report) are no longer the reproduction target.
 - **Lexical floor.** A point is covered when every anchor occurs in the
-  answer, case-folded and whitespace-normalised. A list anchor is any-of.
+  graded text, case-folded and whitespace-normalised. A list anchor is any-of.
   Points without anchors are not scored lexically.
 - **Judge (optional).** It calls an OpenAI-compatible
   `<url>/chat/completions` that the operator chooses, once per ungated
@@ -2067,15 +2075,15 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   - Transport: at most `--judge-concurrency` calls in flight (default 1),
     no environment proxy, no redirect, no retry.
   - The prompt (the module's `JUDGE_*` constants) holds the question, the
-    numbered points with their tier, the cues, and the answer with citation
-    markers removed. The judge replies with one
+    numbered points with their tier, the cues, and the graded text: the
+    body with citation markers removed, then the script verbatim. The judge replies with one
     `{"points":[{"kp","status","span"}]}` object.
   - Status is `covered`, `missing` or `contradicted`; there is no partial
     credit.
   - Mechanical checks, whitespace-normalised: a covered or contradicted
     point's span needs at least 8 non-space characters and at most 200
-    characters. It must also lie inside the shown answer and not be the
-    whole of it. Otherwise the point becomes `missing` and counts a fault:
+    characters. It must also lie inside the body or inside the script (never
+    across the join), and not be the whole graded text. Otherwise the point becomes `missing` and counts a fault:
     `span_too_short`, `span_too_long`, `span_not_in_answer` or
     `span_whole_answer`. Omitted and unknown points are counted faults. A
     repeated point is a `duplicate_point` fault and keeps its worst status

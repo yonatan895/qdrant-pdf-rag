@@ -66,11 +66,11 @@ def answer(rid: str, text: str, state: str = "accepted", verdict: str = "pass", 
 
 def report_rows() -> list[dict[str, Any]]:
     return [
-        answer("G-1", "Use WX7 then fooB. [1] SENTINELANS1"),
+        answer("G-1", "Use WX7 then fooB. [1] SENTINELANS1", script=None),
         answer("G-2", "Only ZZ9 here SENTINELANS2"),
         answer("G-3", "RR5 and RR6 SENTINELANS3", state="insufficient_evidence", verdict="fail"),
         answer("G-4", "TT1 is set to 5 SENTINELANS4"),
-        answer("G-5", "MM2 is the value SENTINELANS5"),
+        answer("G-5", "MM2 is the value SENTINELANS5", script="  "),
         answer("X-9", "ungraded SENTINELANS9"),
     ]
 
@@ -123,6 +123,10 @@ REPLIES = {
     "SENTINELANS4": FENCE + "json\n" + json.dumps({"points": [
         {"kp": "K1", "status": "contradicted", "span": "TT1 is set to 5"},
         {"kp": "K2", "status": "covered", "span": "TT1 is set"}]}) + "\n" + FENCE,
+    # K1's span is in the script; K2's span straddles the body-script join.
+    "SENTINELANS6": json.dumps({"points": [
+        {"kp": "K1", "status": "covered", "span": "//STEP1 EXEC PGM=QQ1"},
+        {"kp": "K2", "status": "covered", "span": "SENTINELANS6 body //STEP1"}]}),
     "SENTINELANS5": json.dumps({"points": [{"kp": "K1", "status": "covered", "span": "MM2 is the value"}]}),
 }
 
@@ -225,6 +229,9 @@ def test_grade_with_judge_scores_gates_faults_and_writes_no_text(tmp_path, judge
                                "max_tokens": 512, "reasoning_effort": "low",
                                "endpoint_host": judge.url.split("/")[2]}
     assert s["report"]["ungraded_rows"] == 1 and s["rows_not_in_report"] == []
+    # A missing, None or blank script is no script: the graded text is the body alone.
+    assert {a["id"]: a["script"] for a in json.loads(out.read_text(encoding="utf-8"))["answers"]}["G-5"] == {
+        "present": False, "chars": 0}
 
     first = judge.requests[0]
     assert len(judge.requests) == 4 and first["path"] == "/v1/chat/completions"
@@ -495,3 +502,23 @@ def test_summary_path_equal_to_the_record_is_refused(tmp_path, capsys):
     out = paths["dir"] / "g.json"
     assert kp.main(grade_argv(paths, out, out)) == 2
     assert kp.REFUSALS["output"] in capsys.readouterr().err and not out.exists()
+
+
+def test_the_graded_text_is_the_body_plus_the_extracted_script(tmp_path, judge):
+    # The product moves a code fence into "script". Lexical: ZZ9 in the body, QQ1 only in the
+    # script -> 2/2 (body-only would be 1/2). Judge: K1's span in the script passes, K2's span
+    # straddles the join and is downgraded -> 1/2.
+    script = "  //STEP1 EXEC PGM=QQ1 SENTINELSCRIPT\n"
+    row = answer("G-2", "Only ZZ9 here [2] SENTINELANS6 body", script=script)
+    paths = build(tmp_path, report={"results": [row]})
+    out = paths["dir"] / "g.json"
+    argv = grade_argv(paths, out, tmp_path / "s.json") + ["--judge-url", judge.url, "--judge-model", "m"]
+    assert kp.main(argv) == 0
+    s = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
+    assert s["lexical"]["essential"]["mean"] == 1.0
+    assert s["judge"]["essential"]["mean"] == 0.5 and s["judge"]["faults"] == {"span_not_in_answer": 1}
+    sent = judge.requests[0]["body"]["messages"][-1]["content"]
+    assert "//STEP1 EXEC PGM=QQ1 SENTINELSCRIPT" in sent and "[2]" not in sent
+    entry = json.loads(out.read_text(encoding="utf-8"))["answers"][0]
+    assert entry["script"] == {"present": True, "chars": len(script.strip())}
+    assert "SENTINELSCRIPT" not in (tmp_path / "s.json").read_text(encoding="utf-8")

@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import httpx2
 
 from mainframe_rag.eval import gold_candidates
+from mainframe_rag.eval.answers import gold_text
 from mainframe_rag.eval.datasets import (
     DEV,
     DEV_GOLDEN_PATH,
@@ -460,9 +461,17 @@ def load_report(path: Path, graded: GradedSet) -> Report:
 # --- judge --------------------------------------------------------------------------------
 
 
-def judge_answer_text(answer: str) -> str:
-    """What the judge sees and what spans are checked against: citation markers removed."""
-    return INLINE_CITE_RE.sub("", answer)
+def answer_parts(body: str, script: object) -> tuple[str, ...]:
+    """The graded text in its parts: the body, then the extracted script when there is one,
+    split from the answers evaluation's own gold_text join (no second joiner)."""
+    joined = gold_text(body, script)
+    return (body,) if joined == body else (body, joined[len(body) + 1:])
+
+
+def judge_answer_parts(answer: str, script: object) -> tuple[str, ...]:
+    """What the judge sees, and the parts a span is checked against: the body with citation
+    markers removed, then the script verbatim. The judge sees the parts joined by gold_text's rule."""
+    return answer_parts(INLINE_CITE_RE.sub("", answer), script)
 
 
 def judge_messages(row: GradedRow, answer_shown: str) -> list[dict[str, str]]:
@@ -477,11 +486,12 @@ def judge_messages(row: GradedRow, answer_shown: str) -> list[dict[str, str]]:
 
 
 def parse_judge_reply(
-    text: str, row: GradedRow, answer_shown: str
+    text: str, row: GradedRow, answer_shown: str | Sequence[str]
 ) -> tuple[dict[str, dict[str, Any]], Counter[str]]:
     """Per-point statuses from one reply (fences and prose tolerated, as for the L2 labels).
     A reply without one ``points`` list of known statuses raises JudgeError with a fixed
-    message; a span that is empty or not in the shown answer downgrades its point to missing."""
+    message; a span that fails the span rule downgrades its point to missing. The shown answer may come
+    in parts (body, script): a span must lie inside one part, never across the join."""
     match = JSON_BLOCK_RE.search(text) if isinstance(text, str) else None
     if match is None:
         raise JudgeError(UNPARSEABLE)
@@ -495,7 +505,7 @@ def parse_judge_reply(
             and (i.get("span") is None or isinstance(i.get("span"), str)) for i in items):
         raise JudgeError(UNPARSEABLE)
     known = {p.kp_id for p in row.points}
-    hay = _ws(answer_shown)
+    parts = (answer_shown,) if isinstance(answer_shown, str) else tuple(answer_shown)
     faults: Counter[str] = Counter()
     out: dict[str, dict[str, Any]] = {}
     for item in items:
@@ -504,7 +514,7 @@ def parse_judge_reply(
             faults["unknown_point"] += 1
             continue
         status, span = item["status"], item.get("span") or ""
-        fault = _span_fault(span, hay) if status != "missing" else None
+        fault = _span_fault(span, parts) if status != "missing" else None
         if fault is not None:
             status = "missing"
             faults[fault] += 1
@@ -522,16 +532,16 @@ def parse_judge_reply(
     return out, faults
 
 
-def _span_fault(span: str, hay: str) -> str | None:
+def _span_fault(span: str, parts: Sequence[str]) -> str | None:
     """Why a span cannot show its point, or None (see SPAN_MIN_NONSPACE, SPAN_MAX_CHARS)."""
     shown = _ws(span)
     if len(shown.replace(" ", "")) < SPAN_MIN_NONSPACE:
         return "span_too_short"
     if len(shown) > SPAN_MAX_CHARS:
         return "span_too_long"
-    if shown not in hay:
+    if not any(shown in _ws(part) for part in parts):
         return "span_not_in_answer"
-    if shown == hay:
+    if shown == _ws("\n".join(parts)):
         return "span_whole_answer"
     return None
 
@@ -571,12 +581,13 @@ def _judge_call(client: httpx2.Client, cfg: JudgeConfig, messages: list[dict[str
                       if isinstance(usage, dict) else None)}
 
 
-def _judge_one(client: httpx2.Client, cfg: JudgeConfig, row: GradedRow, answer: str) -> dict[str, Any]:
+def _judge_one(client: httpx2.Client, cfg: JudgeConfig, row: GradedRow, answer: str,
+               script: object) -> dict[str, Any]:
     """One answer's judge result; the raw reply stays with it for the private record only."""
-    shown = judge_answer_text(answer)
+    shown = judge_answer_parts(answer, script)
     reply: dict[str, Any] | None = None
     try:
-        reply = _judge_call(client, cfg, judge_messages(row, shown))
+        reply = _judge_call(client, cfg, judge_messages(row, "\n".join(shown)))
         if reply["finish_reason"] == "length":
             raise JudgeError(TRUNCATED)  # the output limit cut the reply
         if reply["content"] is None:
@@ -643,19 +654,23 @@ def grade(graded: GradedSet, report: Report, cfg: JudgeConfig | None,
           progress: Callable[[str], None] = lambda _line: None) -> dict[str, Any]:
     """The grade record: one entry per report answer of a graded row, then the summary."""
     answers: list[dict[str, Any]] = []
-    texts: list[str] = []
+    texts: list[tuple[str, object]] = []
     for row in report.graded:
         target = graded.rows[row["id"]]
-        text = row["answer"] if isinstance(row.get("answer"), str) else ""
+        body = row["answer"] if isinstance(row.get("answer"), str) else ""
+        parts = answer_parts(body, row.get("script"))
         gate = report_gate(row)
+        # Graded text: the body plus the extracted script, joined as the answers evaluation does.
         answers.append({"id": row["id"], "repeat": _repeat(row), "query_class": target.query_class,
-                        "report_gate": gate, "lexical": _lexical(target, text, gate), "judge": None})
-        texts.append(text)
+                        "report_gate": gate,
+                        "script": {"present": len(parts) > 1, "chars": len(parts[1]) if len(parts) > 1 else 0},
+                        "lexical": _lexical(target, "\n".join(parts), gate), "judge": None})
+        texts.append((body, row.get("script")))
     if cfg is not None:
         todo = [i for i, a in enumerate(answers) if a["report_gate"] is None]
         results: dict[int, dict[str, Any]] = {}
         with _judge_client(cfg) as client, ThreadPoolExecutor(max_workers=cfg.concurrency) as pool:
-            done = pool.map(lambda i: _judge_one(client, cfg, graded.rows[answers[i]["id"]], texts[i]), todo)
+            done = pool.map(lambda i: _judge_one(client, cfg, graded.rows[answers[i]["id"]], *texts[i]), todo)
             for n, (i, result) in enumerate(zip(todo, done, strict=True), 1):
                 results[i] = result
                 outcome = f"judge error {result['error']}" if result["error"] else "judged"
