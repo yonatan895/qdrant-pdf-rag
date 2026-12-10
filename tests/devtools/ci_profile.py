@@ -68,6 +68,7 @@ PUSH_EVENTS = frozenset({"push", "pull_request", "pull_request_target"})
 # Step classes, by case-insensitive substring of the step name; everything else is work.
 SETUP_MARKERS = (
     "set up job",
+    "check out",
     "actions/checkout",
     "actions/setup-",
     "actions/cache",
