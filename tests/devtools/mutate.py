@@ -191,6 +191,8 @@ def _process_reason(run: dict) -> str | None:
         return "collection error"
     if code == 3:
         return "pytest internal error"
+    if code == 4 and "ERROR: not found" in _log_text(run):
+        return "zero tests ran: the node id was not found"
     if code in (4, 5):
         return "zero tests ran"
     if code is None or code < 0 or code > 5:
@@ -221,7 +223,7 @@ def judge(run: dict, spec: dict, *, baseline: bool, missing_tools: list[str]) ->
     if baseline:
         if status == "baseline_pass":
             return {"status": "pass"}
-        if reason in ("collection error", "zero tests ran", "timeout"):
+        if reason in ("collection error", "timeout") or reason and reason.startswith("zero tests ran"):
             return {"status": "not a kill", "reason": "baseline " + reason}
         return {"status": "not a kill",
                 "reason": _baseline_reason(run, verdict.get("cause", status), missing_tools)}
@@ -374,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
                   "catalogue_runner_sha256": file_hash(Path(catalogue_runner.__file__)),
                   "variables_not_set": list(RUNNER_ONLY_VARIABLES), **extra,
                   **build_source(repo, archive, worktree=args.worktree), "results": []}
+        print(f"source: {report['source']} at {report['head'][:12]}; runner: {runner}", flush=True)
         tools = tools_directory(repo)
         report["tools"] = str(tools) if tools else None
         started = time.monotonic()
