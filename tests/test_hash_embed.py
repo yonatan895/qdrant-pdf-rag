@@ -404,8 +404,9 @@ def test_dense_requests_in_flight_never_exceed_the_streams_setting():
 
 
 def test_a_failed_parallel_request_starts_no_further_group_and_raises_the_first_in_input_order(caplog):
-    """The second group fails first; the first group, still in flight, then fails too. No third
-    group starts, both failures warn with their shape, and the first group's error is raised."""
+    """Three groups in flight all fail, each with its own status, finishing second, first and last
+    in input order: the first group's error is raised, neither the first nor the last to finish.
+    No fourth group starts, and every failure warns with its shape."""
     import logging
     import threading
 
@@ -413,7 +414,12 @@ def test_a_failed_parallel_request_starts_no_further_group_and_raises_the_first_
     import pytest
 
     caplog.set_level(logging.INFO, logger="embed")
-    second_failed = threading.Event()
+    second_failed, first_failed = threading.Event(), threading.Event()
+
+    class FirstFailureLogged(logging.Handler):
+        def emit(self, record):
+            if '"chars": 1,' in record.getMessage():
+                first_failed.set()
 
     def post(inputs):
         if inputs == ["a"]:
@@ -422,14 +428,22 @@ def test_a_failed_parallel_request_starts_no_further_group_and_raises_the_first_
         if inputs == ["bb"]:
             second_failed.set()
             return 504
+        if inputs == ["ccc"]:
+            assert first_failed.wait(5)
+            return 500
         return 200
 
-    embedder, seen = _streaming_vllm_embedder(post, embed_request_streams=2)
-    with pytest.raises(httpx2.HTTPStatusError) as caught:
-        embedder.dense(["a", "bb", "ccc", "dddd"])
+    handler = FirstFailureLogged()
+    logging.getLogger("embed").addHandler(handler)
+    try:
+        embedder, seen = _streaming_vllm_embedder(post, embed_request_streams=3)
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            embedder.dense(["a", "bb", "ccc", "dddd"])
+    finally:
+        logging.getLogger("embed").removeHandler(handler)
     assert caught.value.response.status_code == 502
-    assert sorted(seen["started"]) == [["a"], ["bb"]]
+    assert sorted(seen["started"]) == [["a"], ["bb"], ["ccc"]]
     warnings = _log_events(caplog, logging.WARNING)
-    assert sorted((w["status"], w["chars"]) for w in warnings) == [(502, 1), (504, 2)]
+    assert sorted((w["status"], w["chars"]) for w in warnings) == [(500, 3), (502, 1), (504, 2)]
     assert _log_events(caplog, logging.INFO) == []
 

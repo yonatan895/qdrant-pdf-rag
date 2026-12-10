@@ -1017,7 +1017,10 @@ encode documents; retrieval encodes queries only with `dense_query` and
   order whatever order the responses arrive in. A failed request fails the
   call as before: no request starts after it, the requests in flight end,
   and the error of the first failed request in input order is raised, with
-  no partial result; each request keeps its own diagnostics, and the
+  no partial result. Above 1 the failure is reported only after the
+  requests already in flight finish, and an interrupt waits for them too:
+  both waits are bounded by the request timeout (`embed_timeout_s`). Each
+  request keeps its own diagnostics, and the
   summary gains `streams` (absent at 1; `elapsed_ms` is wall time). The
   endpoint sees up to `INGEST_WORKERS` times this many requests, and fewer
   when a call has fewer requests: one upsert batch (`batch_size`, 128) at
