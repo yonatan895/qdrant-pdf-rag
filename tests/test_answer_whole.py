@@ -45,6 +45,19 @@ def _procedure() -> bytes:
     return ("# Widget restart\n\n" + "\n\n".join(steps) + "\n").encode()
 
 
+def _repeating() -> bytes:
+    """A procedure whose heading paths repeat as site procedures do: "Notes" three times (two
+    of them adjacent) and "Step 1 > Check" twice, each occurrence one or more chunks."""
+    filler = "Write the reading down and initial the line before going on. " * 30
+
+    def section(heading: str, paragraphs: int) -> str:
+        return heading + "\n\n" + "\n\n".join([filler] * paragraphs)
+
+    parts = [section("## Step 1", 1), section("### Check", 2), section("### Check", 3),
+             section("## Notes", 1), section("## Notes", 2), section("## Step 2", 1), section("## Notes", 2)]
+    return ("# Widget checks\n\n" + "\n\n".join(parts) + "\n").encode()
+
+
 @pytest.fixture(scope="module")
 def store():
     """(sync client, chunks by document) for a long procedure, a distractor procedure, a
@@ -68,7 +81,7 @@ def store():
         upsert_chunks(client, settings, parsed, chunks, [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
         docs[parsed.doc_id] = chunks
 
-    for name, raw in (("SITE-PROC-RESTART", _procedure()),
+    for name, raw in (("SITE-PROC-RESTART", _procedure()), ("SITE-PROC-REPEAT", _repeating()),
                       ("SITE-PROC-OTHER", b"# Other\n\n## Only\n\nA distractor procedure.\n"),
                       ("SITE-PROC-PARTS", b"## PARTA\n\nFirst part text.\n\n## PARTB\n\nSecond part text.\n")):
         text = text_document(raw, Path(f"{name}.md"))
@@ -81,6 +94,12 @@ def store():
     put(ParsedDoc(path=Path("SITE-PROCLIB.pdf"), sha256="8" * 64, doc_id="SITE-PROCLIB",
                   title="Site proclib", toc=((1, "MEMA", 2), (1, "MEMB", 3)), page_count=3),
         ["", *members])
+    # A library outline naming one member twice (the converter refuses that; another PDF tool
+    # need not): the member's chunks then form two runs, each numbered from 0.
+    put(ParsedDoc(path=Path("SITE-LIBREP.pdf"), sha256="9" * 64, doc_id="SITE-LIBREP",
+                  title="Site library", toc=((1, "MEMA", 2), (1, "MEMC", 3), (1, "MEMA", 4)), page_count=4),
+        ["", members[0], "//MEMC JOB\n//S EXEC PGM=IEFBR14",
+         "\n".join(f"//T{n:03d} EXEC PGM=IEFBR14" for n in range(150))])
     yield client, docs
     client.close()
 
@@ -141,15 +160,17 @@ def _line(read, found, too_long=0, unread=0, missing=0) -> str:
 
 
 class _Losing(AsyncReaderAdapter):
-    """The store loses one point: from the scroll only (`counted`), or from both reads."""
+    """The store loses one point: from the scroll only (`counted`), or from both reads; or
+    its scroll returns `instead`, a point outside the filter, in the lost one's place."""
 
-    def __init__(self, client, lost: str, counted: bool) -> None:
+    def __init__(self, client, lost: str, counted: bool, instead=None) -> None:
         super().__init__(client)
-        self.lost, self.counted = lost, counted
+        self.lost, self.counted, self.instead = lost, counted, instead
 
     async def scroll(self, *args, **kwargs):
         page, offset = await super().scroll(*args, **kwargs)
-        return [r for r in page if str(r.id) != self.lost], offset
+        kept = [r for r in page if str(r.id) != self.lost]
+        return kept + [self.instead] * (len(page) - len(kept) if self.instead else 0), offset
 
     async def count(self, *args, **kwargs):
         result = await super().count(*args, **kwargs)
@@ -218,20 +239,49 @@ async def test_a_companion_inside_a_document_already_read_is_packed_and_counted_
     assert out.answer.startswith(_line(2, 2))
 
 
+def _unit(docs, unit: str) -> list:
+    doc, _, member = unit.partition("(")
+    return [c for c in docs[doc] if not member or c.heading_path == member.rstrip(")")]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("unit,lost,counted", [
-    pytest.param("SITE-PROC-RESTART", 1, True, id="middle-lost-from-the-scroll"),
-    pytest.param("SITE-PROC-RESTART", -1, True, id="last-lost-from-the-scroll"),
-    pytest.param("MEMA", 1, False, id="middle-of-a-section-missing-from-the-store"),
+@pytest.mark.parametrize("unit", [
+    pytest.param("SITE-PROC-REPEAT", id="text-document"),
+    pytest.param("SITE-LIBREP(MEMA)", id="library-member"),
 ])
-async def test_a_document_missing_a_chunk_is_not_read_whole_and_packs_as_before(store, unit, lost, counted):
-    """The count catches a chunk the fetch lost; the unbroken ordinal run catches a section's
-    chunk the store itself lacks. A section's last chunk, or a whole section, the store lacks
-    is invisible to both (docs)."""
+async def test_a_unit_whose_heading_path_repeats_is_read_whole_in_document_order(store, unit):
+    client, docs = store
+    chunks = _ids(_unit(docs, unit))
+    hits = [_hit(client, _unit(docs, unit)[-1])]
+    out, _, _ = await _answer(client, hits, read_whole_enabled=True, read_whole_libraries="SITE-LIBREP")
+    before, _, _ = await _answer(client, hits)
+    packed = _packed(out)
+    at = packed.index(chunks[0])
+    assert packed[at:at + len(chunks)] == chunks
+    assert [i for i in packed if i not in chunks] == [i for i in _packed(before) if i not in chunks]
+    assert out.answer.startswith(_line(1, 1))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("unit,lost,counted,swap", [
+    pytest.param("SITE-PROC-RESTART", 1, True, False, id="middle-lost-from-the-scroll"),
+    pytest.param("SITE-PROC-RESTART", -1, True, False, id="last-lost-from-the-scroll"),
+    pytest.param("MEMA", 1, False, False, id="middle-of-a-section-missing-from-the-store"),
+    pytest.param("SITE-PROC-REPEAT", 4, False, False, id="middle-of-a-repeated-headings-run-missing-from-the-store"),
+    pytest.param("MEMA", -1, True, True, id="another-members-chunk-in-the-last-ones-place"),
+])
+async def test_a_document_missing_a_chunk_is_not_read_whole_and_packs_as_before(store, unit, lost, counted, swap):
+    """The count catches a chunk the fetch lost; the ordinal runs catch a section's chunk the
+    store itself lacks; the member check catches a point outside the member. A section's last
+    chunks, or a whole section, the store lacks are invisible to all three (docs)."""
     client, docs = store
     chunks = docs.get(unit) or [c for c in docs["SITE-PROCLIB"] if c.heading_path == unit]
     hits = [_hit(client, chunks[3])]
-    losing = _Losing(client, chunks[lost].chunk_id, counted)
+    instead = None
+    if swap:
+        [memb] = [c for c in docs["SITE-PROCLIB"] if c.heading_path == "MEMB"]
+        [instead] = client.retrieve(COLLECTION, ids=[memb.chunk_id], with_payload=True)
+    losing = _Losing(client, chunks[lost].chunk_id, counted, instead)
     out, _, attributes = await _answer(client, hits, losing, read_whole_enabled=True,
                                        read_whole_libraries="SITE-PROCLIB")
     before, _, _ = await _answer(client, hits, losing)

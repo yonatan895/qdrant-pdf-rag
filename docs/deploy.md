@@ -2931,7 +2931,7 @@ release values, the output of validate and deploy, and every answer are unchange
   too long: 1; not read in time: 0; not found or incomplete: 1.`
   ([agent contract](agent.md#read-whole)). A document counts as read whole only when the
   store's count of its chunks equals what was fetched and every section's chunk numbers run
-  unbroken. Manual sections are not read whole. Nothing changes at ingest; the stage needs no
+  unbroken (each occurrence of a repeated heading starts again at 0, as ingest writes it). Manual sections are not read whole. Nothing changes at ingest; the stage needs no
   re-embed, but text documents are recognised only in a generation built by a release with
   text-document ingest (an older one offers library members only).
 - **The keys, with their ranges and why the ceilings are there.**
@@ -2942,7 +2942,8 @@ release values, the output of validate and deploy, and every answer are unchange
     `LLM_MAX_MODEL_LEN` less those reserves, or the prompt's trim cuts the documents again
     (the line then counts them as too long).
   - `READ_WHOLE_MAX_DOCUMENTS` (1 to 16, default 4): documents among an answer's hits it tries,
-    companions apart; the rest count as too long and are never read. Each tried document is
+    companions apart; the rest count as too long and are never read (their length is not
+    measured). Each tried document is
     counted and then fetched only when its count is within `READ_WHOLE_MAX_CHUNKS`, so this
     bounds the store's load per answer; 16 documents at the chunk ceiling would be far past
     any window.

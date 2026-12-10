@@ -44,6 +44,7 @@ def test_one_exec_runs_the_probe_on_the_named_member_and_passes_its_receipt_and_
     assert (done.returncode, done.stdout) == (1, '{"probe": "read_whole"}\n')
 
 
-def test_a_name_that_is_not_a_stored_id_is_refused_before_any_cluster_call(tree):
-    done, calls = _run(tree, DOCUMENT="a b; id")
-    assert done.returncode != 0 and calls == [] and "a b; id" not in done.stderr
+@pytest.mark.parametrize("document", [pytest.param("a b; id", id="not-an-id"), pytest.param("A" * 129, id="too-long")])
+def test_a_name_that_is_not_a_stored_id_is_refused_before_any_cluster_call(tree, document):
+    done, calls = _run(tree, DOCUMENT=document)
+    assert done.returncode != 0 and calls == [] and document not in done.stderr

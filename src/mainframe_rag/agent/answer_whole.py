@@ -251,6 +251,12 @@ async def _fetch_whole(
 
 def _take(state: _State, unit: Unit, records: list[models.Record], best: str) -> bool:
     """Order and price one whole set; pack it when it fits what is left of the budget."""
+    if unit.heading is not None and any(
+            (r.payload or {}).get("heading_path") != unit.heading for r in records):
+        # A store that returned a point outside its own member filter.
+        state.missing += 1
+        state.incomplete += 1
+        return False
     ordered = reading_order(unit.source_rev, records)
     if ordered is None:
         state.missing += 1

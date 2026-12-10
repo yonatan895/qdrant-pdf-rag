@@ -123,6 +123,8 @@ class _Window:
         self._sections: dict[str, list[_Stored]] = {}
         self._ordinals: dict[str, dict[str, int] | None] = {}
         self._orders: dict[int, list[_Stored] | None] = {}
+        # Headings run_ordinals found in more than one occurrence (whole sets only).
+        self._repeated: set[str] = set()
         for record in records:
             payload = record.payload or {}
             heading, start = payload.get("heading_path"), _page(payload.get("page_start"))
@@ -167,20 +169,34 @@ class _Window:
         return None
 
     def run_ordinals(self, heading: str) -> dict[str, int] | None:
-        """Chunk id to ordinal for a section known to be complete: its chunks, by start page,
-        must carry exactly the ordinals 0..n-1, each page the next unbroken run. One chunk id
-        per chunk (linear); None on any gap, repeat or chunk out of place."""
+        """Chunk id to ordinal for a heading path whose stored set is known to be complete, as
+        ingest.chunk.make_chunks numbers it: each occurrence of the path (a section) numbers its
+        chunks 0..n-1 in page order, so the path's chunks form one or more runs. On each start
+        page, in page order, they must be exactly the next numbers of the current run, which
+        runs on only from the chunk-bearing page just before (sections never interleave), or a
+        new run's 0..k-1. One chunk id per chunk (linear); None on a gap, a repeated number, a
+        run not starting at 0, or a run continued past another section's page."""
         by_start: dict[int, set[str]] = {}
         for chunk in self._sections[heading]:
             by_start.setdefault(chunk.page_start, set()).add(chunk.chunk_id)
+        index = {page: at for at, page in enumerate(self.pages)}
         found: dict[str, int] = {}
+        runs, following, last = 0, 0, -1
         for start in sorted(by_start):
             ids = by_start[start]
-            for ordinal in range(len(found), len(found) + len(ids)):
+            fresh = make_chunk_id(self.source_rev, heading, start, 0) in ids
+            if not fresh and (not runs or index[start] != last + 1):
+                return None
+            first = 0 if fresh else following
+            for ordinal in range(first, first + len(ids)):
                 chunk_id = make_chunk_id(self.source_rev, heading, start, ordinal)
                 if chunk_id not in ids:
                     return None
                 found[chunk_id] = ordinal
+            runs += fresh
+            following, last = first + len(ids), index[start]
+        if runs > 1:
+            self._repeated.add(heading)
         return found
 
     def ordinal(self, chunk: _Stored) -> int | None:
@@ -208,6 +224,9 @@ class _Window:
             chunks.sort(key=lambda chunk: ordinals[chunk.chunk_id])
             (starting if ordinals[chunks[0].chunk_id] == 0 else continuing).append(heading)
         if len(continuing) > 1 or len(starting) > 2:
+            return None
+        if len(starting) == 2 and self._repeated.intersection(starting):
+            # Whether a repeated path runs on is not provable from its other occurrences.
             return None
         if len(starting) == 2:
             # Two sections start here: one must provably end here and the
