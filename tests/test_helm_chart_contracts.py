@@ -2477,7 +2477,9 @@ def test_the_paced_check_lifts_the_mode_deadline_to_the_route_timeout():
         "599.5", "true")
     unpaced = _helm_template_with_values(merge_values(base_values(), _mode_deadline(300, 600, False)))
     assert unpaced.returncode != 0
-    assert "at '/tunables/agent/TOOL_RESEARCH_DEADLINE_S': maximum: got 300, want 299" in unpaced.stderr
+    assert ("tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without "
+            "toolResearch.splunk.pacedCheck=true") in unpaced.stderr
+    assert "allOf" not in unpaced.stderr
     at_route = _helm_template_with_values(merge_values(base_values(), _mode_deadline(600, 600, True)))
     assert at_route.returncode != 0
     assert ("the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must "

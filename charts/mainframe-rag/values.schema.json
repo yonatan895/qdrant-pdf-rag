@@ -11,18 +11,6 @@
     "required": ["requestQueueWaitSeconds"],
     "properties": { "requestQueueWaitSeconds": { "exclusiveMinimum": 0 } }
   },
-  "allOf": [
-    {
-      "$comment": "ADR-0017 D6: without the paced-check record the mode deadline keeps its interim 299 s maximum; with it the tunables subtree's lifted maximum holds (scripts/airgap/tunables.py lifted_by).",
-      "if": {
-        "not": {
-          "required": ["toolResearch"],
-          "properties": { "toolResearch": { "required": ["splunk"], "properties": { "splunk": { "required": ["pacedCheck"], "properties": { "pacedCheck": { "const": true } } } } } }
-        }
-      },
-      "then": { "properties": { "tunables": { "properties": { "agent": { "properties": { "TOOL_RESEARCH_DEADLINE_S": { "maximum": 299 } } } } } } }
-    }
-  ],
   "required": ["requestMaxBodyBytes", "requestBodyBudgetBytes", "replicaCount", "images", "qdrantRelease", "models", "gateway", "tracing", "metrics", "route", "storage", "ingest", "pullSecret", "resources"],
   "definitions": {
     "nonPlaceholderString": {

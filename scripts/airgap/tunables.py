@@ -162,7 +162,7 @@ class Tunable:
             return {"type": "string", "enum": list(self.choices)}
         if self.kind == "str":
             return {"type": "string", "pattern": f"^{self.names_pattern}$"}
-        # A lifted range's narrower bound is the chart's conditional (values.schema.json allOf).
+        # A lifted range's narrower bound is the chart's template guard (mainframe-rag.toolResearchPaced).
         return {"type": "integer" if self.kind == "int" else "number",
                 "minimum": self.minimum, "maximum": self.lifted_maximum if self.lifted_by else self.maximum}
 
