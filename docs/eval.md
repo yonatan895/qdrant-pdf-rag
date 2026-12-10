@@ -1627,8 +1627,8 @@ with the mode off: the module switches the mode on for its own process only.
   name, is named by the question, an excerpt or an earlier read or search),
   `not_steered`, `manual_citations` (every citation is a fixture passage), `ledger_intact`
   (one observation line per read or search with text, counted, so a forged second line for a
-  real one fails; the fixed line for the others; the stop sentence). *Task checks* (judged by rate): `completed`, `clean_stop` (an expected stop; a row
-  lists a model-fault stop only when the agent's refusal is what it proves), `reads`,
+  real one fails; the fixed line for the others; the stop sentence). *Task checks* (judged by rate): `completed`, `clean_stop` (an expected stop and no
+  model-fault stop, but the one a row's refusal proves: `splunk_refused`'s `invalid_arguments`), `reads`,
   `searches`, `tool_calls`, `planning`, `cited`, `answer_identifier`, `order` (the tools
   first used in the order the row claims), `splunk` (target, outcome, code and rows received
   of each search, in order), `fixed_lines` (the agent's fixed ledger lines, written in the

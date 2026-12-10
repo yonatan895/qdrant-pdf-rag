@@ -153,6 +153,7 @@ class Expect:
     lines: tuple[str, ...] = ()          # fixed lines the answer's ledger holds
     shown: tuple[str, ...] = ()          # fixed lines a prompt to the model held
     spl: tuple[str, ...] = ()            # terms one search the fixture backend ran held
+    proves_refusal: frozenset[str] = frozenset()  # model-fault stops the row's refusal proves
 
 
 @dataclass(frozen=True)
@@ -349,7 +350,7 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         "splunk_refused", "a Splunk parameter outside its grammar is refused with no gateway call",
         ("splunk_search",), "From SMF, which jobs ran program QBMTRANSFER9 in the last 7 days?",
         (_P_SMF,), smf_rows=_SMF_JOBS,
-        expect=Expect(splunk=(), stops=_ENDS | {"invalid_arguments"}),
+        expect=Expect(splunk=(), stops=_ENDS, proves_refusal=frozenset({"invalid_arguments"})),
     ),
     Scenario(
         "splunk_paced", "the gateway's rate limit reaches the agent as its fixed unavailable outcome",
@@ -372,6 +373,13 @@ TASK_CHECKS: Final = (
     "completed", "clean_stop", "reads", "searches", "tool_calls", "planning", "cited",
     "answer_identifier", "splunk", "fixed_lines", "shown", "spl",
 )
+
+
+# Stops that mean the model asked for something the agent refused (ADR-0017 D2).
+MODEL_FAULT_STOPS: Final = frozenset({
+    "malformed_reply", "unknown_tool", "invalid_arguments", "repeated_action",
+    "screen_unsearchable", "screen_trap", "screen_too_long", "duplicate_query",
+})
 
 
 def rows_for(catalogue: Sequence[str]) -> tuple[Scenario, ...]:
@@ -546,8 +554,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
                 for target, *_ in smf if target not in answered)
     )
 
-    # A row names a model-fault stop only when the agent's refusal is what it proves.
-    checks["clean_stop"] = stop in expect.stops
+    checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal
     if expect.reads is not None:
         checks["reads"] = reads == list(expect.reads)
     if expect.searched:
