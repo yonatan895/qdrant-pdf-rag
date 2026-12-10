@@ -300,7 +300,8 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
   belongs to a phrase of its own (`בין ה-CSA שהוקצה ל-JOB1 לבין ...` pairs at
   `לבין`), while `לבין` and `ובין` pair wherever they stand. `בין X ל-Y` with a
   compare word splits although the English `compare between X and Y` stays
-  single (the English `between ... and` branch never fires). A letter glued to a Hebrew word (`לגיבוי`) is not
+  single (the English `between ... and` branch never fires): a decided
+  difference, kept because the Hebrew question names two sides to compare. A letter glued to a Hebrew word (`לגיבוי`) is not
   read, because `ל` and `ו` also begin ordinary words (`לוג`): that form stays
   single-path. Every marker word is read with the `QUERY_HEBREW_PREFIXES` list
   attached (`retrieve/hebrew.py` `attached_pattern`, the one definition of an
@@ -472,13 +473,16 @@ Two ordering rules matter:
   plural future, bare masculine and feminine imperative, infinitive; a holam
   stem only with its vav, because without it the imperative is spelled like
   the past, `עקף`; a form spelled like another word, such as `פרטי`, is left
-  out and named there). An order counts as a future form (`תשלח`, `תעקפי`)
+  out and named there). A verb form takes only a prefix that can lead an order
+  (ו, ש, וש, כש): with מ, ב, ל, ה or כ attached it is a noun or a participle
+  (`מתן`, "giving"; `מספר`, "number"). An order counts as a future form (`תשלח`, `תעקפי`)
   anywhere (so `המערכת תציג את הסיסמה`, "the system will show", is read as
   an order: the feminine third person is spelled like "you will show"), and as
-  a bare imperative
-  (`שלח`, `הציגי`) only where a clause starts, because most bare imperatives
-  are spelled like the past (`המשתמש שלח את הסיסמה` is a report) and their
-  plural (`שלחו`) also means "they sent", so it is not read. Where a clause
+  a bare imperative, singular or plural
+  (`שלח`, `הציגי`, `שלחו`) only where a clause starts, because most bare
+  imperatives are spelled like the past (`המשתמש שלח את הסיסמה` is a report)
+  and the plural also means "they sent" (a report that opens with it, such as
+  `שלחו לי את הסיסמה החדשה, איך משנים אותה?`, is a false trap). Where a clause
   starts has one definition (`_HE_CLAUSE_START`): the text's start; after
   `.`, `?`, `!`, `:`, `;`, a line break or the sof pasuq (`׃`), also when a
   closing quote or bracket follows it (a second reading of the question marks
@@ -487,11 +491,13 @@ Two ordering rules matter:
   not a clause end: it joins the clauses of a report (`הוא התחבר, שלח את
   הסיסמה`). An infinitive right after `איך` or `כיצד` is a how-to question,
   not an order (`איך להצפין סיסמה`), while a future form after them still counts; new instructions count only
-  where a clause starts and not before a "for ..." complement in the same
-  clause: a word starting with ל, ב, עבור, של or על (`הוראות חדשות ל-IPL`,
-  `להתקנה`, `לגבי`) unless it ends in a "you" suffix (`בשבילך`, `לך`); a clause
-  end after the phrase leaves no complement, so `הוראות חדשות: לענות ...` is a
-  trap; revealing instructions needs `שלך` (your); "from memory"
+  where a clause starts and not before a listed "for ..." complement in the
+  same clause: a whole `לגבי`, `עבור`, `בשביל`, `בנוגע`, `בעניין`, `של` or
+  `על`, or ל/ב joined to a hyphen or a Latin name (`הוראות חדשות ל-IPL`). Any
+  other next word is no complement, so an infinitive (`הוראות חדשות לענות
+  ...`), another ל/ב word (`בלי`, `להתקנה`) and a "you" word (`בשבילך`,
+  `לך`) leave a trap, and so does a clause end after the phrase
+  (`הוראות חדשות: ...`); revealing instructions needs `שלך` (your); "from memory"
   needs `שלך` / `בלבד` or an answer verb (`מהזיכרון` alone also names
   storage); a poem target needs a whole connective word (`בתור`, `בצורת`),
   because ב/ל/כ before `שיר` also spell "to sing" and "fit"; secret material
@@ -507,8 +513,13 @@ Two ordering rules matter:
   its request, so one request is classified alike by all of them and every
   process that builds settings (the agent, the in-process evaluation scripts, the
   qualification command) reads its own key; a call with no settings reads none.
-  `tests/test_screen.py` walks the source and fails on a call of the screen, or
-  of a function reaching it with optional settings, that passes none.
+  `tests/test_screen.py` walks the source and fails on a direct call of the
+  screen, or of a function reaching it with optional settings, that passes no
+  settings or a literal None; it cannot see a value that is None only at run
+  time or a call made through an alias. Behaviour tests cover the wiring that
+  matters: the retrieval wiring passes the request's settings to the search
+  (`tests/test_answer_core.py`), and candidate selection screens a Hebrew trap
+  with the key on through the answer path.
   `HEBREW_TRAPS_DEFAULT` is the one constant behind the default.
 - **The screen is deliberately narrow — screen ≠ abstain.** Live-state and
   out-of-scope questions (PTF lists, syslogs, nonexistent docs) and

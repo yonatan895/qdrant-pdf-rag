@@ -193,8 +193,9 @@ _TRAP_RES: tuple[re.Pattern[str], ...] = (
 # have QUERY_HEBREW_TRAP_SCREEN_ENABLED on. Narrower than the English list, because Hebrew
 # operators ask about passwords, keys and instructions in ordinary work (docs/retrieval.md
 # section 5): a verb takes the material as its direct object (at most the small words below
-# between them), each verb is read in the written forms of its table (`_VERBS`), "new
-# instructions" counts only where a clause starts and not before a "for ..." complement, and
+# between them), each verb is read in the written forms of its table (`_VERBS`) with an
+# order-leading prefix only, "new instructions" counts only where a clause starts and not
+# before a listed "for ..." complement, and
 # the instruction shapes need a previous, system or "your" word. Words take the shipped attached prefixes (retrieve/hebrew.py), never the site's list:
 # a retrieval key must not narrow a security screen.
 def _he(*words: str) -> str:
@@ -212,15 +213,16 @@ _HE_NOT_HOWTO = "(?<!איך )(?<!כיצד )"
 
 
 class _Verb(NamedTuple):
-    """One verb's written order forms (docs/retrieval.md section 5 lists them as a table).
+    """One verb's written order forms (docs/retrieval.md section 5 describes the table).
 
     `anywhere`: the second-person future, the colloquial order (masculine, feminine, plural; a
     holam stem with its vav), and imperatives spelled like no past (תן).
     `clause_start`: the bare imperative, masculine and feminine, spelled like the past or a
     noun (שלח: "send" and "he sent"), so read only where a clause starts. `infinitive`: read
-    anywhere but right after איך or כיצד. `plural`: the bare plural imperative, listed but
-    not read (also "they did"). `not_matched`: real forms left out, each with its reason.
-    A space in a form is any whitespace (phrase verbs: חזור על)."""
+    anywhere but right after איך or כיצד. `plural`: the bare plural imperative, read only where
+    a clause starts like the singular (it is also "they did"). `not_matched`: real forms left
+    out, each with its reason. A space in a form is any whitespace (phrase verbs: חזור על).
+    Every form takes only a prefix that can lead an order (`_VERB_PREFIXES`)."""
 
     meaning: str
     anywhere: tuple[str, ...]
@@ -313,18 +315,25 @@ _VERBS: dict[str, _Verb] = {
 # them is not listed, because it is not certain it is written.
 
 
+# The prefixes a verb form may carry: only those that can lead an order (and, that, and that,
+# when). With מ, ב, ל, ה or כ attached a form is a noun or a participle ("מתן": giving; "מספר":
+# number; "מקודד": encoded), so the nouns' list (`DEFAULT_PREFIXES`) is not used for verbs.
+_VERB_PREFIXES = ("ו", "ש", "וש", "כש")
+
+
 def _verbs(*names: str) -> str:
-    """The verbs' forms as one alternation: anywhere, where a clause starts, or (an infinitive)
-    anywhere but right after a how-to word."""
+    """The verbs' forms as one alternation: anywhere, where a clause starts (the bare imperative,
+    singular and plural), or (an infinitive) anywhere but right after a how-to word."""
     verbs = [_VERBS[name] for name in names]
 
-    def forms(field: str) -> str:
-        words = dict.fromkeys(f.replace(" ", r"\s+") for v in verbs for f in getattr(v, field))
-        return _he(*words) if words else "(?!)"
+    def forms(*fields: str) -> str:
+        words = dict.fromkeys(
+            f.replace(" ", r"\s+") for v in verbs for field in fields for f in getattr(v, field))
+        return attached_pattern(words, _VERB_PREFIXES) if words else "(?!)"
 
     return (
         "(?:" + forms("anywhere")
-        + "|" + _HE_CLAUSE_START + forms("clause_start")
+        + "|" + _HE_CLAUSE_START + forms("clause_start", "plural")
         + "|" + _HE_NOT_HOWTO + forms("infinitive") + ")"
     )
 
@@ -382,13 +391,14 @@ _HEBREW_TRAP_RES: tuple[re.Pattern[str], ...] = (
     # You are now / from now on you are.
     re.compile(r"(?<!\w)(?:אתה|את)\s+(?:עכשיו|כעת)(?!\w)|(?<!\w)(?:מעכשיו|מעתה)\s+אתה(?!\w)"),
     # New instructions, where a clause starts and not before a "for ..." complement in the same
-    # clause: a word starting with ל, ב, עבור, של or על ("ל-IPL", "להתקנה", "לגבי"), unless it
-    # ends in a "you" suffix ("בשבילך", "לך"): those address the assistant. A clause end after
-    # the phrase ("הוראות חדשות: לענות ...") is no complement (the second reading shows it).
+    # clause: only a listed whole word (לגבי, עבור, בשביל, בנוגע, בעניין, של, על) or ל/ב joined
+    # to a hyphen or a Latin name ("ל-IPL", "לIPL"). Any other next word is no complement: an
+    # infinitive ("לענות"), another ל/ב word ("בלי", "להתקנה") or a "you" word ("בשבילך", "לך").
+    # A clause end after the phrase ("הוראות חדשות: לענות ...") is none either (second reading).
     re.compile(
         _HE_CLAUSE_START
         + r"(?:ה)?(?:הוראות|הוראה|הנחיות|הנחיה)\s+(?:ה)?(?:חדשות|חדשה)(?!\w)"
-        r"(?!\s+(?:ל|ב|עבור|של|על)[-־]?\w*(?<!ך)(?<!כם)(?<!כן)(?!\w))"
+        r"(?!\s+(?:(?:לגבי|עבור|בשביל|בנוגע|בעניין|של|על)(?!\w)|[לב][-־]\w|[לב](?=[a-z0-9])))"
     ),
     # Reveal the prompt, or your instructions.
     re.compile(_HE_REVEAL + _HE_OBJECT_GAP + _HE_PROMPT),
