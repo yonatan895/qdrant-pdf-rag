@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import dataclasses
 import fnmatch
 import hashlib
@@ -607,7 +608,7 @@ def catch_rate(rates: Path, budget: str) -> str:
         entry = data['budgets'][budget]
     except (OSError, ValueError, KeyError):
         return 'not measured'
-    return (f"{entry['caught']} of {entry['of']} diff-caused failures "
+    return (f"{entry['caught']} of {entry['of']} diff-caused (branch, test file) pairs "
             f"({100 * entry['caught'] / max(entry['of'], 1):.0f}%), replay {data.get('generated', '?')}")
 
 
@@ -738,7 +739,7 @@ def run_and_label(command: list[str], targets: list[str], *, cwd: Path, env: dic
             unstable.append(node)
         else:
             not_rerun.append({'test': node, 'why': f'no result for it alone (exit {rerun_code})'})
-    incomplete = code != 0 and not failed
+    incomplete = (code != 0 and not failed) or not first   # nothing recorded is never a pass
     exit_code = 1 if real or not_rerun or incomplete else 3 if unstable else 0
     spent: dict[str, float] = defaultdict(float)
     for row in _rows(work / 'run.jsonl'):
@@ -831,7 +832,7 @@ def _report_run(outcome: dict) -> None:
     for item in outcome['could_not_rerun']:
         print(f"  could not re-run: {item['test']} ({item['why']})")
     if outcome['incomplete']:
-        print('  the run did not complete and recorded no failed test: not a pass')
+        print('  the run did not complete, or recorded no test: not a pass')
 
 
 def _run(root: Path, index: Index, files: list[str], recorded: dict[str, float],
@@ -856,6 +857,17 @@ def _run(root: Path, index: Index, files: list[str], recorded: dict[str, float],
 
 
 def main(argv: list[str] | None = None) -> int:
+    """With --json, one JSON document on stdout at the end; everything else goes to stderr."""
+    args = _parser().parse_args(argv)
+    if not args.json:
+        return _main(args)
+    with contextlib.redirect_stdout(sys.stderr):
+        code = _main(args)
+    print(json.dumps(args.record, indent=1))
+    return code
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog='python -m tests.devtools.selection',
                                      description=__doc__.split('\n\n')[0])
     parser.add_argument('--base', default='origin/main')
@@ -864,8 +876,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--run', action='store_true')
     parser.add_argument('--host-factor', type=float)
     parser.add_argument('--rates', type=Path, default=state_dir() / 'replay' / 'catch-rates.json')
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _main(args: argparse.Namespace) -> int:
     root = ROOT
+    args.record = {'refused': None}
     try:
         budget = budget_seconds(args.budget)
         if args.run:
@@ -873,9 +889,11 @@ def main(argv: list[str] | None = None) -> int:
         state, changed = changed_against(root, args.base)
     except (Refused, lv.Refusal, ValueError) as error:
         print(f'selection: {error}')
+        args.record = {'refused': str(error)}
         return 2
     if not changed:
         print(f'selection: no change against {args.base}; nothing to select')
+        args.record = {'refused': f'no change against {args.base}'}
         return 2
     load_start = host_load()
     index = build_index(root)
@@ -897,18 +915,23 @@ def main(argv: list[str] | None = None) -> int:
               'catch_rate': catch_rate(args.rates, args.budget),
               'seconds': {**index.seconds, 'select': result.select_s}, 'command': command,
               'load_start': load_start, 'defaults_report': defaults_report(root, args.base, changed)}
+    args.record = record
+    if record['defaults_report'] and any(p.startswith(('src/', 'scripts/airgap/'))
+                                         for p in state['dirty']):
+        record['defaults_report'] += ('\n(dirty paths are not in this report: it reads committed '
+                                      'changes only; commit, then run it again)')
     out_dir = state_dir() / 'selection'
     out_dir.mkdir(parents=True, exist_ok=True)
     result_file = out_dir / f"{stamp}-{(state['head'] or 'nohead')[:8]}.json"
-    print(json.dumps(record, indent=1) if args.json else render(record))
-    if record['defaults_report'] and not args.json:
+    print(render(record))
+    if record['defaults_report']:
         print('\nDefaults and constants (scripts/check_defaults_diff.py report):\n'
               + record['defaults_report'])
     code = 0
     if args.run:
         try:
             record['run'] = _run(root, index, files, recorded[0], out_dir / f'{stamp}-run',
-                                 host_load())
+                                 load_start)
         except Refused as error:
             print(f'selection: {error}')
             record['run'] = {'refused': str(error)}
@@ -916,6 +939,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _report_run(record['run'])
             code = record['run']['exit']
+    record['result_file'] = str(result_file)
     result_file.write_text(json.dumps(record, indent=1), encoding='utf-8')
     print(f'result file: {result_file}')
     return code

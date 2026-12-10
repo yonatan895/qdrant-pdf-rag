@@ -305,6 +305,10 @@ def replay_pair(sha: str, base: str, test: str, trees: Trees,
     stock_items = [s for r, s in zip(result.ranked, seconds, strict=True)
                    if r.test in result.selection.tests]
     classes['stock'] = {'caught': row['stock'], 'min': round(sum(stock_items) / 60, 2)}
+    closure = [s for r, s in zip(result.ranked, seconds, strict=True)
+               if r.test in result.selection.reasons]
+    classes['closure'] = {'caught': test in result.selection.reasons,
+                          'min': round(sum(closure) / 60, 2)}
     return row
 
 
@@ -316,47 +320,50 @@ def summarise(pairs: list[dict]) -> dict:
                 'median_min': round(statistics.median(minutes), 1) if minutes else None}
 
     return {'budgets': {b: rate(b, 'budgets') for b in BUDGETS},
-            'classes': {c: rate(c, 'classes') for c in ('A', 'B', 'C', 'stock', 'D', 'E')}}
+            'classes': {c: rate(c, 'classes') for c in CLASS_ROWS}}
 
 
-def report(rows: list[dict], pairs: list[dict], interactions: list[dict], summary: dict,
-           strict: dict, factor: float) -> str:
+CLASS_ROWS = {'A': 'A changed tests', 'B': 'A+B', 'C': 'A+B+C',
+              'closure': 'local_selection rules on the non-broad paths (no whole-tree escalation)',
+              'stock': 'local_selection as qa:local runs it (T1, or T2 when broad)',
+              'D': 'A..D (adds the repository-reference rule)', 'E': 'A..E (whole tree when broad)'}
+
+
+def _table(title: str, key: str, names: dict[str, str], views: list[tuple[str, dict]]) -> list[str]:
+    head = '| ' + title + ' | ' + ' | '.join(f'{v} | median min' for v, _ in views) + ' |'
+    lines = ['', head, '|' + '---|' * (1 + 2 * len(views))]
+    for name, label in names.items():
+        cells = [f"{s[key][name]['caught']} of {s[key][name]['of']} | {s[key][name]['median_min']}"
+                 for _, s in views]
+        lines.append(f'| {label} | ' + ' | '.join(cells) + ' |')
+    return lines
+
+
+def report(rows: list[dict], pairs: list[dict], interactions: list[dict],
+           views: list[tuple[str, dict]], factor: float) -> str:
     causes: dict[str, int] = defaultdict(int)
     for row in rows:
         causes[row['cause']] += 1
     stamp = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())
+    defects = {(p['source'], p['test']) for p in interactions}
     lines = ['# Replay of CI failures against the selection', '',
              (f'Generated {stamp}; host factor {factor:.3f}; durations: '
               'tests/unit-durations.json of the replaying tree.'), '',
              '## Failures by cause (test nodes)', '']
     lines += [f'- {cause}: {count}' for cause, count in sorted(causes.items())]
-    lines += ['', (f'Diff-caused (branch, test file) pairs: {len(pairs)}; on non-train branches: '
-                   f"{strict['budgets']['full']['of']}; interactions (not in the rate): "
-                   f'{len(interactions)}.'),
-              '', '## Catch rate by budget', '',
-              '| Budget | All diff-caused | Median min | Non-train | Median min |', '|---|---|---|---|---|']
-    for name in BUDGETS:
-        a, s = summary['budgets'][name], strict['budgets'][name]
-        lines.append(f"| {name} | {a['caught']} of {a['of']} | {a['median_min']} | "
-                     f"{s['caught']} of {s['of']} | {s['median_min']} |")
-    lines += ['', '## Catch rate by rule class (cumulative)', '',
-              '| Class | All diff-caused | Median min | Non-train | Median min |', '|---|---|---|---|---|']
-    names = {'A': 'A changed tests', 'B': 'A+B', 'C': 'A+B+C', 'stock': 'local_selection (T1/T2)',
-             'D': 'A..D (with the repository-reference rule)', 'E': 'A..E (whole tree when broad)'}
-    for key, label in names.items():
-        a, s = summary['classes'][key], strict['classes'][key]
-        lines.append(f"| {label} | {a['caught']} of {a['of']} | {a['median_min']} | "
-                     f"{s['caught']} of {s['of']} | {s['median_min']} |")
-    lines += ['', '## Misses at full', '']
-    for pair in pairs:
-        if not pair['budgets']['full']['caught']:
-            lines.append(f"- {pair['branch']} {pair['test']} ({pair['changed']} changed paths): "
-                         'not selected by any rule')
-    lines += ['', '## Late catches (caught at full, not at 10m)', '']
-    for pair in pairs:
-        if pair['budgets']['full']['caught'] and not pair['budgets']['10m']['caught']:
-            lines.append(f"- {pair['branch']} {pair['test']}: class {pair['rank']} at "
-                         f"{pair['at_min']} min")
+    lines += ['', (f'Units are (branch, test file) pairs. Diff-caused pairs: {len(pairs)}. '
+                   f'Interaction defects (two members together; not in any rate): {len(defects)} '
+                   f'({len(interactions)} member records).'),
+              '', '## Catch rate by budget']
+    lines += _table('Budget', 'budgets', {b: b for b in BUDGETS}, views)
+    lines += ['', '## Catch rate by rule class (cumulative)']
+    lines += _table('Class', 'classes', CLASS_ROWS, views)
+    lines += ['', '## Misses at full (diff-caused)', '']
+    lines += [f"- {p['branch']} {p['test']} ({p['changed']} changed paths): not selected by any rule"
+              for p in pairs if not p['budgets']['full']['caught']]
+    lines += ['', '## Late catches (diff-caused; caught at full, not at 10m)', '']
+    lines += [f"- {p['branch']} {p['test']}: class {p['rank']} at {p['at_min']} min"
+              for p in pairs if p['budgets']['full']['caught'] and not p['budgets']['10m']['caught']]
     builds = [p['build_s'] for p in pairs]
     selects = [p['select_s'] for p in pairs]
     if builds:
@@ -366,6 +373,21 @@ def report(rows: list[dict], pairs: list[dict], interactions: list[dict], summar
     lines += ['', '## Unclassified', '']
     lines += [f"- {r['branch']} {r['test']}: {r['why']}" for r in rows if r['cause'] == 'unclassified']
     return '\n'.join(lines) + '\n'
+
+
+def _first_failures(rows: list[dict], cause: str, skip: set) -> dict[tuple[str, str], str]:
+    first: dict[tuple[str, str], tuple[int, str]] = {}
+    for row in rows:
+        key = (row['branch'], row['test'].split('::', 1)[0])
+        if row['cause'] != cause or key in skip:
+            continue
+        sha = git('rev-parse', row['sha'])
+        if not sha:
+            continue
+        when = int(git('show', '-s', '--format=%ct', sha) or 0)
+        if key not in first or when < first[key][0]:
+            first[key] = (when, sha)
+    return {key: sha for key, (_, sha) in first.items()}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -383,42 +405,42 @@ def main(argv: list[str] | None = None) -> int:
     main_line = git('rev-list', '--first-parent', 'origin/main').splitlines()
     failures, green = read_rows(args.rows)
     rows = classify(failures, green, main_line, trees)
-    first: dict[tuple[str, str], dict] = {}
-    for row in rows:
-        if row['cause'] != 'diff-caused':
-            continue
-        sha = git('rev-parse', row['sha'])
-        key = (row['branch'], row['test'].split('::', 1)[0])
-        when = int(git('show', '-s', '--format=%ct', sha) or 0)
-        if key not in first or when < first[key]['when']:
-            first[key] = {'sha': sha, 'when': when}
-    pairs: list[dict] = []
+
+    def replay_all(found: dict[tuple[str, str], str], source: str) -> list[dict]:
+        return [{**replay_pair(sha, base_of(sha, main_line), test, trees, recorded,
+                               args.host_factor), 'branch': branch, 'source': source}
+                for (branch, test), sha in sorted(found.items())]
+
+    caused = _first_failures(rows, 'diff-caused', set())
+    pairs = replay_all(caused, 'ci')
     interactions: list[dict] = []
-    for (branch, test), found in sorted(first.items()):
-        pair = replay_pair(found['sha'], base_of(found['sha'], main_line), test, trees, recorded,
-                           args.host_factor)
-        pairs.append({**pair, 'branch': branch, 'source': 'ci'})
     for record in json.loads(args.trains.read_text(encoding='utf-8')) if args.trains else ():
         member = git('rev-parse', record['member'])
         base = git('merge-base', member, git('rev-parse', record['base']))
         pair = {**replay_pair(member, base, record['test'], trees, recorded, args.host_factor),
                 'branch': record['branch'], 'source': f"train {record['train']}"}
         (interactions if record['label'] == 'interaction' else pairs).append(pair)
+    undecided = replay_all(_first_failures(rows, 'unclassified', set(caused)), 'ci unclassified')
     shutil.rmtree(trees.work, ignore_errors=True)
-    strict_pairs = [p for p in pairs if not p['branch'].startswith('train/')]
-    summary, strict = summarise(pairs), summarise(strict_pairs)
+    summary = summarise(pairs)
+    strict = summarise([p for p in pairs if not p['branch'].startswith('train/')])
+    bracket = summarise(pairs + undecided)
+    views = [('diff-caused', summary), ('diff-caused, non-train', strict),
+             ('diff-caused + unclassified', bracket)]
     with open(args.out / 'failures.jsonl', 'w', encoding='utf-8') as sink:
         sink.writelines(json.dumps(r) + '\n' for r in rows)
     with open(args.out / 'pairs.jsonl', 'w', encoding='utf-8') as sink:
-        sink.writelines(json.dumps(p) + '\n' for p in [*pairs, *interactions])
+        sink.writelines(json.dumps(p) + '\n' for p in [*pairs, *interactions, *undecided])
     rates = {'generated': time.strftime('%Y-%m-%d', time.gmtime()), 'host_factor': args.host_factor,
-             'budgets': summary['budgets'], 'classes': summary['classes'], 'non_train': strict}
+             'budgets': summary['budgets'], 'classes': summary['classes'], 'non_train': strict,
+             'with_unclassified': bracket}
     (args.out / 'catch-rates.json').write_text(json.dumps(rates, indent=1), encoding='utf-8')
-    (args.out / 'report.md').write_text(report(rows, pairs, interactions, summary, strict,
-                                               args.host_factor), encoding='utf-8')
-    print(f"replay: {len(rows)} failures, {len(pairs)} diff-caused pairs; full catches "
+    (args.out / 'report.md').write_text(report(rows, pairs, interactions, views, args.host_factor),
+                                        encoding='utf-8')
+    print(f"replay: {len(rows)} failed test nodes, {len(pairs)} diff-caused pairs; full catches "
           f"{summary['budgets']['full']['caught']} of {summary['budgets']['full']['of']}; "
-          f"report {args.out / 'report.md'}")
+          f"with {len(undecided)} unclassified pairs: {bracket['budgets']['full']['caught']} of "
+          f"{bracket['budgets']['full']['of']}; report {args.out / 'report.md'}")
     return 0
 
 
