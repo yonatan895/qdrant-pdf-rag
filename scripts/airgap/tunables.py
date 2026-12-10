@@ -251,6 +251,23 @@ TUNABLES: tuple[Tunable, ...] = (
             "A question naming a data set (three or more qualifiers, no member) is searched first with "
             "the name as a phrase on stored text, then as before when no chunk holds it. Set it after an "
             "ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED has published (docs/retrieval.md section 7c)."),
+    # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
+    Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
+            "The agent serves POST /v1/where-used: every stored chunk whose text holds one exact name, "
+            "grouped by document and member, with a coverage line; no model call. It refuses until an "
+            "ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED has published."),
+    Tunable("NAME_SWEEP_MAX_CHUNKS", "int", 2000, _AGENT, "operational",
+            "Candidate chunks one name sweep reads; past it the sweep stops and its coverage line says "
+            "not all searched.",
+            minimum=1, maximum=20000),
+    Tunable("NAME_SWEEP_MAX_PAGES", "int", 16, _AGENT, "operational",
+            "Scroll pages (128 chunks each) one name sweep reads; past it the sweep stops and says "
+            "not all searched.",
+            minimum=1, maximum=200),
+    Tunable("NAME_SWEEP_TIMEOUT_S", "float", 10.0, _AGENT, "operational",
+            "Seconds one name sweep may take, the scroll in flight included; past it the sweep stops "
+            "and says not all searched.",
+            minimum=1, maximum=120),
     Tunable("INGEST_TEXT_PHRASE_INDEX_ENABLED", "bool", False, _INGEST, "operational",
             "Ingest builds a full-text phrase index on the stored text of each data generation it creates; "
             "a live generation without one gets a carried generation, with no model calls when carry applies."),

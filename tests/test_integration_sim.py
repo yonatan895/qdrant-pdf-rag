@@ -3594,3 +3594,67 @@ def test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_ch
         for proc in agents:
             _stop(proc)
         _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+
+
+def test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinned_server(qdrant_url):
+    """Premise of the name sweep (docs/retrieval.md section 7d), which local mode cannot show:
+    on the pinned server, with the full-text phrase index ingest builds, the phrase filter
+    returns every chunk the sweep's whole-name check accepts (ASCII case folded, national
+    characters, a name in parentheses or apostrophes), so no candidate is lost; the collection
+    config reads `present`; and one sweep returns exactly the chunks the check finds over
+    every stored text."""
+    import asyncio
+
+    from qdrant_client import AsyncQdrantClient, QdrantClient, models
+
+    from mainframe_rag.agent.where_used import phrase_index_state
+    from mainframe_rag.ingest.qdrant_io import collection_vector_configs, ensure_payload_indexes
+    from mainframe_rag.retrieve.name_sweep import SweepLimits, mentions, name_pattern, sweep
+
+    texts = [
+        "//IN       DD DSN=PROD.PAY.MASTER,DISP=SHR",
+        "Restore prod.pay.master from the weekly backup.",
+        "//OLD      DD DSN=PROD.PAY.MASTER.OLD,DISP=SHR",
+        "//SYM      DD DSN=&HLQ..PAY.MASTER,DISP=SHR",
+        "//S1       EXEC PGM=IEFBR14\n//* IEFBR14 ALLOCATES PROD.PAY.MASTER(+1)",
+        "//S2       EXEC PGM=XIEFBR14,PARM='IEFBR14X'",
+        "//PROCS    JCLLIB ORDER=(SYS1.PROCLIB,SYS2.PROCLIB)",
+        "//NAT      DD DSN=PAY#01.A$B.C@D(MEMBER1),DISP=SHR",
+        "//S3       EXEC PGM=HPGM01,PARM='HPGM01 PROD.PAY.MASTER'",
+        "MOUNT FILESYSTEM('OMVS.PAY.ZFS001') TYPE(ZFS)",
+    ]
+    names = ["PROD.PAY.MASTER", "IEFBR14", "SYS1.PROCLIB", "PAY#01.A$B.C@D", "HPGM01",
+             "OMVS.PAY.ZFS001", "PROCLIB"]
+    collection = f"sim-namesweep-{uuid.uuid4().hex[:8]}"
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        vectors_config, sparse_config = collection_vector_configs(4)
+        client.create_collection(collection, vectors_config=vectors_config,
+                                 sparse_vectors_config=sparse_config, on_disk_payload=True)
+        ensure_payload_indexes(client, collection, text_phrase=True)
+        client.upsert(collection, wait=True, points=[
+            models.PointStruct(id=n + 1, vector={"dense": [0.1, 0.2, 0.3, 0.4]}, payload={
+                "text": text, "doc_id": f"SITE-D{n % 3}", "heading_path": f"M{n}",
+                "page_start": 0, "page_end": 0, "chunk_type": "narrative"})
+            for n, text in enumerate(texts)
+        ])
+
+        async def run():
+            reader = AsyncQdrantClient(url=qdrant_url, timeout=30)
+            try:
+                state = await phrase_index_state(reader, collection)
+                found = {name: await sweep(reader, collection, name, SweepLimits(100, 10, 30.0))
+                         for name in names}
+            finally:
+                await reader.close()
+            return state, found
+
+        state, found = asyncio.run(run())
+        assert state == "present"
+        for name, result in found.items():
+            expected = {str(n + 1) for n, text in enumerate(texts) if mentions(name_pattern(name), text)}
+            assert expected, name
+            assert result.cut == "none", name
+            assert {m.hit.chunk_id for g in result.groups for m in g.matches} == expected, name
+    finally:
+        client.delete_collection(collection)

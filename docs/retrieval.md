@@ -631,6 +631,111 @@ built from held qualifiers in an order no chunk holds, the result equals the key
 result, and is not empty. Not measured: the server's tokenized phrase match, the index's
 memory and build time on a production-size collection, and the dense leg.
 
+<a id="name-sweep"></a>
+## 7d. Where-used by exact name: the name sweep (default off)
+
+A sweep, not a search: `retrieve/name_sweep.py` returns every stored chunk whose text holds
+one exact name, grouped by document and member, with a coverage line written by code. No
+model, embedding, rerank or score. Nothing is extracted at ingest and no graph or relation
+store is built: this is not the closed cross-reference graph (ROADMAP PR-20), and it reads
+only the stored chunk text that search already serves.
+
+**The name.** One data set name in the ADR-0012 grammar (`mainframe_rag/zos_names.py`: two
+or more qualifiers, at most 44 characters, no member), or one member, procedure or program
+name of one to eight characters (`MVS_MEMBER`). ASCII letters are folded to upper case;
+nothing is trimmed; `NAME(MEMBER)`, a generation suffix or a second name is refused.
+
+**Candidates, then the whole-name check.** `sweep` scrolls the collection with a filter
+"the stored `text` holds the name as a phrase" (`models.MatchPhrase`) within an optional
+exact scope (`product`, `version`, `doc_id`), in the server's point order (stable for a
+generation). The full-text index that `INGEST_TEXT_PHRASE_INDEX_ENABLED` builds
+([ingest.md](ingest.md) section 8) picks the candidates; code then keeps a candidate only when
+`name_pattern` finds the name whole in its text, ASCII case folded: no name character or
+`&` on either side; for a data set name also no hyphen, no dot before it and no
+dot-and-qualifier after it. So `PROD.PAY.MASTER.OLD`, `X.PROD.PAY.MASTER`,
+`&HLQ..PROD.PAY.MASTER` and `PROD.PAY.MASTER&SFX` are not it; `PROD.PAY.MASTER(+1)` and
+`DSN=prod.pay.master,` are. A member name beside a dot or hyphen counts (`PROCLIB` in
+`SYS1.PROCLIB`). The check makes the result the same whatever the candidate source: the
+server's tokenized phrase (which would also match `PROD.PAY.MASTER.OLD`) and local mode's
+substring.
+
+**Groups.** One group per document id and heading: a converted library's member
+(its bookmark), a member stored as a text document, or a manual's section. Groups are in
+(document id, heading) order, chunks in page then point-id order; each chunk and group
+counts its whole-name mentions.
+
+**Ceilings** (agent site tunables, operational): `NAME_SWEEP_MAX_CHUNKS` (default 2000,
+1-20000) candidate chunks read, `NAME_SWEEP_MAX_PAGES` (16, 1-200) scroll pages of 128,
+`NAME_SWEEP_TIMEOUT_S` (10, 1-120) seconds, the scroll in flight included. The sweep stops
+at the first one reached while more candidates remain and reports which (`cut`: `chunks`,
+`pages`, `time`); a cut is never silent. At the defaults 2000 chunks bind first (16 pages
+hold 2048). A request deadline (`REQUEST_DEADLINE_S`) shorter than the time ceiling ends the
+request first with its own 504.
+
+**The coverage line** (`COVERAGE_LINE`, one template; client text awaiting the
+maintainer's approval):
+
+> Name sweep for PROD.PAY.MASTER: chunks holding it 4, members or sections 3, documents 2;
+> every stored chunk in scope was searched. Not found by this sweep: a name built from
+> symbols, a name split across a continuation line, a name split by a chunk boundary. A
+> match is a mention, not proof of use.
+
+A cut replaces the searched clause with "not all searched, the sweep stopped at its chunk
+limit" (or page, or time limit).
+
+**No index: refused, never scanned.** Before the first scroll the caller reads the served
+generation's payload schema (`text_phrase_index_state_of`, the reading ingest uses). Only
+`present` sweeps; `absent` and `unknown` (unreadable config, no keyword indexes, a text
+index of other parameters, local mode) refuse with `name_sweep_index_missing`. A bounded scan
+was rejected: on a field without a text index the server checks each point's payload in turn
+until it fills a page, so one page of a rare name would read the whole collection and no page
+ceiling would bound it. The refusal therefore does not depend on how the pinned server
+answers `MatchPhrase` without an index, which is not proven.
+
+**Entry points.** `POST /v1/where-used` on the agent while `NAME_SWEEP_ENABLED` is on
+([agent.md](agent.md) section 1), and the read-only count check
+`python -m mainframe_rag.tools.name_sweep_count NAME [--doc-id ID] [--product P]
+[--version V]` in the agent pod, which needs no `NAME_SWEEP_ENABLED` and prints one JSON object
+of counts and states only (documents, members or sections, chunks, mentions, candidates, pages,
+cut, seconds; never the name or any text). Compare it with the same library's ISPF search
+(3.4 or 3.14, `SRCHFOR` with the word option): scope the check with `--doc-id` to the
+converted library; the ISPF member count can be higher by members that hold only a longer name
+beginning with it (`.OLD`, an absolute generation `.G0001V00`), which the whole-name rule
+excludes. The Docs chat does not use the sweep yet (a later slice adds it as a tool).
+
+**Measured on this host** (scratch probes, local mode; 2026-12-10). The parked estate-map
+branch's 114 hand-written fixture cases were the oracle: each library through the converter
+(one PDF per library) and, separately, each member as a hyphen-named text document; every
+name of 582 relation rows (program, procedure, data set, include, JCLLIB entries) swept and
+compared with the fixture's source lines, read by a separate tokenizer:
+
+| Relation rows | Converter PDF | Text documents |
+|---|---|---|
+| Found: name written whole on one line of the member that states it | 496 | 496 |
+| Not found, built from symbols | 53 | 53 |
+| Not found, split across a continuation line (apostrophes to column 71) | 1 | 1 |
+| Not found, split by a chunk boundary | 0 | 0 |
+| Not found, other | 0 | 0 |
+| Not a name by the grammar (unresolved, temporary `&&` names, refer-backs) | 32 | 32 |
+
+Every relation whose name is written whole on one line was found. Extra matches, expected:
+20 members listed for a name they hold in no relation (19 in statement text, mostly a
+procedure's own name on its `PROC` statement and symbol values set on `EXEC` or `SET`; 1 in
+an apostrophe string) and 7 `PARM` or apostrophe mentions beside a use in the same member. The fixture
+members are one chunk each, so chunk boundaries were measured on 400 generated jobs and 5
+PARMLIB members (406 chunks, 2,454 names, 6,187 name-member pairs written whole on a line):
+one pair was split by a chunk cut (a long PARMLIB paragraph cut by length), on both paths.
+
+**What local mode cannot show.** Local mode builds no index: `MatchPhrase` there is a
+case-sensitive substring test, so these numbers prove the whole-name check, the grouping and
+the ceilings, not the server's tokenizer. Not shown: that the pinned server's phrase index
+returns every chunk the check accepts (lower-case mentions, `#`, `$`, `@` in names, a name
+in apostrophes), and a name touching a Hebrew letter, which the server's word tokenizer may
+join into one token. `test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinned_server`
+in `tests/test_integration_sim.py` (the `integration` tier, `qa:sim`, pinned Qdrant in
+docker) asserts the first on the pinned server; it has not run (no containers on the build
+host). The index's memory and build time on a production-size collection are not measured.
+
 <a id="diversification"></a>
 ## 8. Diversification
 

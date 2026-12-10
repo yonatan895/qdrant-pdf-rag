@@ -207,6 +207,12 @@ def text_phrase_index_state(client: QdrantReader, collection: str) -> TextPhrase
         schema = client.get_collection(collection).payload_schema
     except Exception:  # noqa: BLE001 - an unreadable config never triggers a build
         return "unknown"
+    return text_phrase_index_state_of(schema)
+
+
+def text_phrase_index_state_of(schema: object) -> TextPhraseIndexState:
+    """`text_phrase_index_state` of a payload schema already read (the agent reads it with
+    its own async client for the name sweep)."""
     if not isinstance(schema, dict) or not set(_KEYWORD_INDEXES) <= set(schema):
         return "unknown"
     index = schema.get(TEXT_PHRASE_FIELD)

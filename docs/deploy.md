@@ -4286,6 +4286,17 @@ applies, a second generation's storage until the superseded one is disposed of),
 stays and search does not read it while the agent key is off (its memory and build time
 on a production-size collection are not measured).
 
+<a id="name-sweep-rollout"></a>
+**Where-used by exact name (default off).** `POST /v1/where-used` reads the same index
+([retrieval](retrieval.md#name-sweep) §7d): publish an ingest run with
+`INGEST_TEXT_PHRASE_INDEX_ENABLED=true` as above; without the index the route refuses with
+`name_sweep_index_missing` and scans nothing. Before turning the route on, compare counts in
+the agent pod with `python -m mainframe_rag.tools.name_sweep_count NAME --doc-id <the
+converted library>` against the operator's own ISPF search of that library (counts and states
+only; it needs no route key). Then set `NAME_SWEEP_ENABLED=true` and deploy;
+`NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
+Unsetting the key removes the route.
+
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by
 `scripts/airgap/ingest.sh` and rendered into the ingest Job args (`INGEST_RETIRE_DOCS` accepts comma- or newline-separated

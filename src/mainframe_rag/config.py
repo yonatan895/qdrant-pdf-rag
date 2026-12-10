@@ -231,6 +231,12 @@ class Settings(BaseSettings):
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
     ingest_text_phrase_index_enabled: bool = False
+    # Where-used by exact name (retrieve/name_sweep.py, docs/retrieval.md section 7d): the
+    # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep.
+    name_sweep_enabled: bool = False
+    name_sweep_max_chunks: int = Field(default=2000, ge=1, le=20000)
+    name_sweep_max_pages: int = Field(default=16, ge=1, le=200)
+    name_sweep_timeout_s: float = Field(default=10.0, gt=0.0, le=120.0)
 
     # Comparative split on (holdout 2026-09-12: comparative r@1 0.286->0.429); diagnostic
     # dual-path off (class MRR 0.655->0.643). Every leg shares the original query's filter.

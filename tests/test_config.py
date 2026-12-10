@@ -450,6 +450,10 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "context_llm_timeout_s": 30.0,
     "context_max_chars": 500,
     "context_cache_path": None,
+    "name_sweep_enabled": False,
+    "name_sweep_max_chunks": 2000,
+    "name_sweep_max_pages": 16,
+    "name_sweep_timeout_s": 10.0,
 }
 
 

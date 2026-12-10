@@ -1004,7 +1004,8 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
 - With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
   off) the same step adds a full-text index on `text` (`qdrant_io.TEXT_PHRASE_INDEX`: word
   tokenizer, lower case, phrase matching, memory `cold`), which the dotted-name phrase match
-  reads ([retrieval](retrieval.md#dotted-name-phrase)). It is built from the stored text: no
+  reads, and so does the name sweep ([retrieval](retrieval.md#dotted-name-phrase),
+  [name sweep](retrieval.md#name-sweep)). It is built from the stored text: no
   re-embed, no point or payload change, outside the manifest and the generation
   fingerprint. A data generation a run creates gets it (`ensure_collection`). A steady run
   reads live's payload schema (`text_phrase_index_state`): `absent` (readable, holds the
