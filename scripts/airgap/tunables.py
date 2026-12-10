@@ -374,7 +374,8 @@ TUNABLES: tuple[Tunable, ...] = (
             "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
             "and procedure words give a question the complex class (effort, output and excerpt "
             "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
-            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity)."),
+            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
+            "holding a Hebrew letter is also told to write the decline line in English."),
     Tunable("QUERY_HEBREW_TRAP_SCREEN_ENABLED", "bool", False, _AGENT, "measured",
             "The injection screen also reads Hebrew wordings of its trap shapes (ignore the "
             "excerpts or the previous instructions, reveal the prompt, give or encode a password or "

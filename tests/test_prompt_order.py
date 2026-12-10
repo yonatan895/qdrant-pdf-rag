@@ -799,3 +799,37 @@ def test_spl_prompt_text_reads_as_no_refusal():
     assert tail.startswith("Please answer from the retrieved manual excerpts above")
     for text in (SYSTEM_PROMPT_SPL_EXTENSION, STABLE_CACHE_INSTRUCTIONS_SPL, tail):
         assert not is_refusal(text)
+
+
+@pytest.mark.parametrize("chat", [False, True])
+@pytest.mark.parametrize("markers_on,query,sentence", [
+    (True, "מה פירוש IEA500I?", True),
+    (False, "מה פירוש IEA500I?", False),
+    (True, "What does IEA500I mean?", False),
+])
+def test_the_english_decline_sentence_joins_only_a_hebrew_question_with_the_markers_key_on(
+    chat, markers_on, query, sentence,
+):
+    """QUERY_HEBREW_MARKERS_ENABLED (docs/agent.md, the decline): a question holding a Hebrew
+    letter is told to write the decline line in English; any other prompt keeps its bytes."""
+    from mainframe_rag.agent.answer import (
+        SYSTEM_PROMPT,
+        SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION,
+        build_chat_messages,
+    )
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ports import ChatMessage
+
+    assert SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION == (
+        "\nWrite the decline line in English, exactly as given, even when the question is in Hebrew.\n")
+    settings = Settings(_env_file=None, **_MECHANICS_BUDGET, query_hebrew_markers_enabled=markers_on)
+    hits = [_hit("SA22-0000-00 Ref, Chapter 2 > IEA500I, p. 1-6", "Body.")]
+    if chat:
+        history = [ChatMessage(role="user", content="Prior?"),
+                   ChatMessage(role="assistant", content="Prior answer."),
+                   ChatMessage(role="user", content=query)]
+        prepared = build_chat_messages(history, hits, complexity="simple", settings=settings)
+    else:
+        prepared = build_messages(query, hits, complexity="simple", settings=settings)
+    system = prepared.messages[0].content
+    assert system == SYSTEM_PROMPT + (SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION if sentence else "")

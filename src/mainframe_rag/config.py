@@ -262,10 +262,11 @@ class Settings(BaseSettings):
     )
     query_hebrew_variant_max_terms: int = Field(default=1024, ge=1, le=4096)
     # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
-    # section 3b, docs/agent.md#query-complexity), read with the prefix list above: off by default.
+    # section 3b, docs/agent.md#query-complexity), read with the prefix list above, and the
+    # English-decline line for a Hebrew question (agent/answer.py): off by default.
     query_hebrew_markers_enabled: bool = False
     # Hebrew trap shapes in the injection screen (retrieve/screen.py, docs/retrieval.md section 5):
-    # applied once at agent start to the one process-wide switch the screen reads.
+    # read from the settings each caller of the screen holds (every caller passes its request's).
     query_hebrew_trap_screen_enabled: bool = HEBREW_TRAPS_DEFAULT
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).

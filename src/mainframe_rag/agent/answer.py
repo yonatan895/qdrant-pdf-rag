@@ -754,6 +754,14 @@ SYSTEM_PROMPT_COMPLEX_EXTENSION = (
     "   - You MUST end your reply with the 'Citations:' section explicitly listing each excerpt citation used.\n"
 )
 
+# The decline line in English for a Hebrew question (QUERY_HEBREW_MARKERS_ENABLED; the
+# maintainer's approved sentence, docs/agent.md decline): decline recognition reads the English
+# line only. Appended to the system prompt only while the key is on and the question holds a
+# Hebrew letter, so every other prompt keeps its bytes.
+SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION = (
+    "\nWrite the decline line in English, exactly as given, even when the question is in Hebrew.\n"
+)
+
 # Appended after the complex extension on coding turns only, so other prompts keep their bytes
 # and the shared prefix stays cacheable. States its precedence over rules 1, 2, 4, 5 and avoids
 # REFUSAL_MARKERS phrasing so an echoed VERIFY note never reads as a refusal.
@@ -1729,6 +1737,8 @@ def _build_prompt(
         system_content = SYSTEM_PROMPT + SYSTEM_PROMPT_COMPLEX_EXTENSION
     else:
         system_content = SYSTEM_PROMPT
+    if settings is not None and settings.query_hebrew_markers_enabled and has_hebrew(query):
+        system_content += SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION
     # Image turn: the image extension closes the system prompt, the transcription joins the
     # question as an escaped user-supplied block, and each image rides the final user message
     # priced at LLM_IMAGE_TOKEN_RESERVE, since every count is text-only.
