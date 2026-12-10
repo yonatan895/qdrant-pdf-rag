@@ -86,7 +86,8 @@ class Tunable:
     # A text ("str"): one to `most` comma-separated names, each matching `pattern` (written so
     # Python and the chart schema read it alike); `shape` says it in words, `example` is one.
     # `id_chars` (0: none) bounds each name's part before any "(", checked here and by the
-    # agent's Settings only: the chart's pattern engine cannot nest that bound in the list's.
+    # agent's Settings only: the chart's pattern engine refuses nested repeats whose maximum
+    # counts multiply past 1000, so `pattern`'s own bounds times `most` must stay at or below it.
     pattern: str = ""
     most: int = 0
     id_chars: int = 0

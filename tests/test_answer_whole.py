@@ -207,11 +207,14 @@ async def test_a_companion_inside_a_document_already_read_is_packed_and_counted_
     client, docs = store
     mema = [c for c in docs["SITE-PROCLIB"] if c.heading_path == "MEMA"]
     parts = docs["SITE-PROC-PARTS"]
-    out, _, _ = await _answer(
-        client, [_hit(client, mema[0]), _hit(client, parts[1])],
-        read_whole_enabled=True, read_whole_libraries="SITE-PROCLIB", answer_expand_enabled=False,
-        read_whole_companions="SITE-PROC-PARTS(PARTA)")
-    assert _packed(out) == [*_ids(mema), *_ids(parts)]
+    hits = [_hit(client, mema[0]), _hit(client, parts[1])]
+    out, _, _ = await _answer(client, hits, read_whole_enabled=True, read_whole_libraries="SITE-PROCLIB",
+                              read_whole_companions="SITE-PROC-PARTS(PARTA)")
+    before, _, _ = await _answer(client, hits)
+    # Expansion's neighbour from the next member stays, as it does with the key off.
+    [memb] = [c.chunk_id for c in docs["SITE-PROCLIB"] if c.heading_path == "MEMB"]
+    assert memb in _packed(before)
+    assert _packed(out) == [*_ids(mema), *_ids(parts), memb]
     assert out.answer.startswith(_line(2, 2))
 
 
