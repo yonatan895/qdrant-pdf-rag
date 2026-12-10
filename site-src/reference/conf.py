@@ -59,6 +59,7 @@ autodoc_mock_imports = [
     "opentelemetry",
     "prometheus_client",
     "pydantic",
+    "pydantic_core",
     "pydantic_settings",
     "pymupdf",
     "qdrant_client",
