@@ -8,20 +8,19 @@ import contextlib
 import os
 import re
 from pathlib import Path
-from typing import Literal, get_args, get_origin
+from typing import Annotated, Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
 from opentelemetry import propagate
 from pydantic import (
     Field,
-    ValidationError,
+    TypeAdapter,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
     field_validator,
     model_validator,
 )
-from pydantic_core import PydanticKnownError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
@@ -65,6 +64,9 @@ TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
 # (chart route.timeoutSeconds, ROUTE_TIMEOUT_S: at most 3600). Validate, deploy and the chart
 # hold the deadline below the route itself.
 TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S: float = 3600.0
+_TOOL_RESEARCH_DEADLINE_LIFTED: TypeAdapter[float] = TypeAdapter(
+    Annotated[float, Field(ge=0.0, lt=TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S, allow_inf_nan=False)]
+)
 CHAT_IMAGE_TYPES: tuple[str, ...] = ("png", "jpeg", "webp", "gif")
 # Symbolic depth resolved per deployment, so a client never hard-codes an effort.
 ReasoningDepth = Literal["quick", "standard", "thorough"]
@@ -402,9 +404,9 @@ class Settings(BaseSettings):
     tool_research_splunk_paced_check: bool = False
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
-    # Below 300 s until the paced check is recorded (_tool_research_deadline_ceiling).
+    # With the paced check recorded the lifted bound holds instead (_tool_research_deadline_ceiling).
     tool_research_deadline_s: float = Field(
-        default=0.0, ge=0.0, lt=TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S, allow_inf_nan=False
+        default=0.0, ge=0.0, lt=TOOL_RESEARCH_DEADLINE_CEILING_S, allow_inf_nan=False
     )
 
     # Effort per path, forwarded verbatim; the chart and air-gap mirror carry the same value
@@ -617,17 +619,11 @@ class Settings(BaseSettings):
     def _tool_research_deadline_ceiling(
         cls, value: object, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
     ) -> float:
-        """ADR-0017 D6's interim rule: below 300 s unless the paced check is recorded (the
-        field above this one), refused with the same error as a plain `lt=300` bound."""
-        paced = info.data.get("tool_research_splunk_paced_check") is True
-        try:
-            held = float(handler(value))
-        except ValidationError as exc:
-            if not paced and [error["type"] for error in exc.errors()] == ["less_than"]:
-                raise PydanticKnownError("less_than", {"lt": TOOL_RESEARCH_DEADLINE_CEILING_S}) from None
-            raise
-        if not paced and held >= TOOL_RESEARCH_DEADLINE_CEILING_S:
-            raise PydanticKnownError("less_than", {"lt": TOOL_RESEARCH_DEADLINE_CEILING_S})
+        """ADR-0017 D6: the field's own bound (below 300 s, the interim rule) until the paced
+        check is recorded (the field above this one); with it, below the route's own ceiling."""
+        if info.data.get("tool_research_splunk_paced_check") is True:
+            return _TOOL_RESEARCH_DEADLINE_LIFTED.validate_python(value)
+        held: float = handler(value)
         return held
 
     def tool_research_tool_names(self) -> tuple[str, ...]:
