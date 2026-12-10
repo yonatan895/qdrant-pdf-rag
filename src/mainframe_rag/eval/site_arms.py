@@ -86,7 +86,9 @@ PAIR_SEP = "+"
 KEY_SEP = ":"
 _PAIR = r"[A-Z][A-Z0-9_]*:[a-z0-9]+"
 _ARM = _PAIR + r"(\+" + _PAIR + r")*"
-# The whole value (empty: unset). The chart schema's siteEval.arms pattern is this string.
+# The whole value (empty: unset): its alphabet and shape. The chart schema's siteEval.arms
+# pattern is this string; parse_arms narrows further (the allow-list, each key's value words,
+# at most MAX_ARMS arms of MAX_KEYS_PER_ARM keys), and validate refuses what it refuses.
 PATTERN = r"^(|none|default|" + _ARM + r"(," + _ARM + r")*)$"
 FORM = "KEY:value pairs joined by '+', arms joined by ','"
 

@@ -890,6 +890,7 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
     for arms, extra, rule in (
         ("ANSWER_HIT_LIMIT:32,", {}, grammar),
         ("ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false", {}, grammar),        # the retired form
+        (" ANSWER_HIT_LIMIT:32", {}, grammar),                                    # the night refuses it too
         ("CANARYKEY:1", {}, "SITE_EVAL_ARMS arm 1 sets a key that is not an operator key"),
         ("ANSWER_HIT_LIMIT:32,TOOL_RESEARCH_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 2: TOOL_RESEARCH_ENABLED is not a key an arm may set"),

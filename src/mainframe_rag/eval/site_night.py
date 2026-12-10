@@ -2321,7 +2321,7 @@ def arm_plans(env: dict[str, str], settings: Any) -> tuple[ArmPlan, ...]:
     the release before arms); default, the release list (site_arms.DEFAULT_ARMS). A value
     validate would refuse raises PlanError."""
     try:
-        arms = site_arms.parse_arms(env.get("SITE_EVAL_ARMS", "").strip() or site_arms.NO_ARMS)
+        arms = site_arms.parse_arms(env.get("SITE_EVAL_ARMS", "") or site_arms.NO_ARMS)
     except site_arms.ArmError:
         raise PlanError from None
     return tuple(arm_plan(env, settings, keys) for keys in arms)

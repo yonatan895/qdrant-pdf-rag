@@ -2923,6 +2923,8 @@ def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
     assert sn.arm_plans(env, serving) == sn.arm_plans({**env, "SITE_EVAL_ARMS": "none"}, serving) == ()
     listed = sn.arm_plans({**env, "SITE_EVAL_ARMS": "default"}, serving)
     assert [a.keys for a in listed] == list(sn.site_arms.parse_arms(sn.site_arms.DEFAULT_ARMS))
+    with pytest.raises(sn.PlanError):            # padded: validate refuses it too
+        sn.arm_plans({**env, "SITE_EVAL_ARMS": " ANSWER_HIT_LIMIT:32"}, serving)
 
 
 def test_an_arm_whose_candidate_answers_nothing_on_three_nights_is_not_runnable_and_the_list_moves_on(
