@@ -185,13 +185,15 @@ def test_only_unstable_failures_exit_three_never_zero(tmp_path):
 ], ids=['all-deselected', 'skipped-whole', 'skipped-in-body'])
 def test_a_selected_file_that_ran_no_test_is_named_and_never_green(tmp_path, target, why):
     result = _label(tmp_path, ['test_ok.py', target])
-    assert (result['exit'], result['state']) == (4, 'not run here')
+    assert result['exit'] == 4
+    assert result['state'] == 'not run here'
     assert [(e['test'], e['why'].startswith(why)) for e in result['not_run_here']] == [(target, True)]
 
 
 def test_an_interrupted_run_reads_interrupted_never_unstable(tmp_path):
     result = _label(tmp_path, ['test_order.py', 'test_stop.py', 'test_ok.py'])
-    assert (result['exit'], result['state'], result['passed_alone_unstable']) == (1, 'interrupted', [])
+    assert result['exit'] == 1
+    assert (result['state'], result['passed_alone_unstable']) == ('interrupted', [])
     assert result['could_not_rerun'] == [{'test': 'test_order.py::test_needs_a_fresh_module',
                                           'why': 'the run was interrupted'}]
 

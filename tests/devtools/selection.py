@@ -1005,7 +1005,7 @@ def render(record: dict) -> str:
         return f"{sum(i['seconds'] for i in items) * factor / 60:.1f} min"
 
     lines.append(f"budget {record['budget']}: {len(inside)} files, about {minutes(inside)}"
-                 + (f" ({len(blocked)} of them cannot run here and are not in the minutes)"
+                 + (f" ({len(blocked)} cannot run here: not in the minutes)"
                     if blocked else '')
                  + f"; left out {len(outside)} files, about {minutes(outside)}")
     lines.append(f"catch rate: {record['catch_rate']}")
