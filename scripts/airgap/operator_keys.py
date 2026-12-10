@@ -1128,7 +1128,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "The operator's record that ADR-0017 D6's paced check passed at this site (\"no Splunk tool is offered "
         "before that check\": a paced stream with keepalives outlives the site router's idle limit, recorded "
         "with the qualification receipt, D8). splunk_search also needs an operation deadline above the 300 s "
-        "route timeout, which no key can set yet, so it cannot be listed until then.",
+        "route timeout, which no deadline key can set yet, so validate and deploy refuse it until then.",
         _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
     ),
 

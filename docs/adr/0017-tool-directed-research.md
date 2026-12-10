@@ -42,9 +42,13 @@
   a receipt recorded with the qualification run but no form code can read, so
   the operator's key records it) and the operation deadline exceeds the 300 s
   route timeout. Both deadline keys stay below it under D6's interim rule, so
-  the tool cannot be listed through the operator path until a deadline above
-  the route timeout can be set, an approved change of its own. No decision of
-  this record changes.
+  the tool cannot be listed through the operator path (validate and deploy)
+  until a deadline above the route timeout can be set, an approved change of
+  its own. The chart and the agent accept a request deadline of 301 to
+  3600 s, so a helm-direct or environment-only install can list the tool
+  today, with both conditions still enforced; the only setting that gets past
+  300 s there is the global request deadline, which raises it for every
+  request, not only tool-research turns. No decision of this record changes.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),

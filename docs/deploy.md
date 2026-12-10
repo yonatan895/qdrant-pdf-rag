@@ -323,7 +323,9 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
   (`python3 -I scripts/airgap/operator_keys.py --check` and
-  `tests/test_airgap_operator_config.py`). `common.sh`'s `export_operator_env`
+  `tests/test_airgap_operator_config.py`). The extension-surface check builds its chart values
+  from the mapper's output, so a value removed from `values.yaml` alone is caught by the chart
+  contract test that pins the defaults (`tests/test_helm_chart_contracts.py`), not by that check. `common.sh`'s `export_operator_env`
   exports every non-empty `OPERATOR_ENV_KEYS` entry before invoking
   `model_config.py` or `map_values.py`, so file-only `airgap.env` assignments
   cannot be dropped by a hand-maintained export list.
@@ -2960,11 +2962,17 @@ release value or script output changes, whatever the keys below hold.
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
   and an operation deadline above the 300 s route timeout. `TOOL_RESEARCH_DEADLINE_S` and
   `REQUEST_DEADLINE_S` are both refused at 300 s or more, so **`splunk_search` cannot be listed
-  yet**: the keys above can be set and are written, and render nothing, until a deadline above the
-  route timeout can be set. Field names in the SMF keys follow the gateway's one rule
+  through validate and deploy yet**: the keys above can be set and are written, and render nothing,
+  until a deadline above the route timeout can be set. The chart and the agent accept a request
+  deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or
+  environment-only install can list the tool today, with both conditions still enforced; the
+  mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that
+  gets past 300 s is the global request deadline, which raises it for every request, not only
+  tool-research turns. Field names in the SMF keys follow the gateway's one rule
   (`site_field_names` in `src/mainframe_rag/gateways/smf_templates.json`): validate and deploy
   refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
-  templates' own names except a field's own output name); the chart checks the shape only. The agent reads the
+  templates' own names except a field's own output name); the chart checks the shape only, so on a
+  helm-direct install a refused name renders and the gateway then refuses to start. The agent reads the
   gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
   the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
   the Secret, then restart the agent and the gateway.
