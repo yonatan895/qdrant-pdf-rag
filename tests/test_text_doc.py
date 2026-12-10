@@ -544,9 +544,11 @@ def test_a_paragraph_longer_than_a_chunk_is_cut_by_length_and_loses_nothing(tmp_
 # ------------------------------------------- tables the Word tool writes ---
 
 
-def _tool_table_chunks(tmp_path: Path, rows: list[list[str]], *, rtl: bool = False) -> tuple[str, list[Chunk]]:
-    """A one-table Word document written by the tool and read and chunked as ingest does:
-    (the tool's Markdown, the chunks)."""
+def _tool_table_chunks(
+    tmp_path: Path, *tables: list[list[str]], rtl: bool = False, between: str = ""
+) -> tuple[str, list[Chunk]]:
+    """A Word document of tables, `between` (raw paragraphs) parting each from the next,
+    written by the tool and read and chunked as ingest does: (the tool's Markdown, the chunks)."""
     from tests.helpers_docx_gen import package, table
     from tests.helpers_docx_oracle import run_pipeline
 
@@ -556,23 +558,42 @@ def _tool_table_chunks(tmp_path: Path, rows: list[list[str]], *, rtl: bool = Fal
         return f'<w:p>{ppr}<w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
 
     heading = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Limits</w:t></w:r></w:p>'
-    body = heading + table([[para(cell) for cell in row] for row in rows])
+    body = heading + between.join(table([[para(cell) for cell in row] for row in rows]) for rows in tables)
     run = run_pipeline(package(tmp_path / "in.docx", body, core_title="Runbook"), tmp_path / "out", "SITE-TABLE-1")
     assert run["codes"] == [0, 0, 0, 0]
     return run["markdown"], _chunks(tmp_path / "out" / "SITE-TABLE-1.md")
 
 
-def _assert_table_chunks(chunks: list[Chunk], rows: list[list[str]]) -> None:
-    """Every chunk holding a row is a table chunk, every row is stored whole, and every chunk
-    after the first that holds rows opens with the header row (expected from the rows given to
-    the generator, in the tool's documented row form)."""
+def _assert_rows_under_their_own_header(chunks: list[Chunk], *tables: list[str]) -> None:
+    """Each table given as its stored lines, header first: in every chunk, a data row's nearest
+    header line above it is its own table's header (expected from the generator's rows)."""
+    owner = {row: table[0] for table in tables for row in table[1:]}
+    headers = {table[0] for table in tables}
+    seen = 0
+    for chunk in chunks:
+        above = None
+        for line in chunk.text.split("\n"):
+            if line in headers:
+                above = line
+            elif line in owner:
+                assert above == owner[line], f"chunk {chunk.ordinal}: {line[:30]!r} under {str(above)[:30]!r}"
+                seen += 1
+    assert seen >= sum(len(table) - 1 for table in tables), "a row was lost"
+
+
+def _assert_table_chunks(chunks: list[Chunk], rows: list[list[str]], *, carried: bool = True) -> list[Chunk]:
+    """Every chunk holding a row is a table chunk and every row is stored whole (expected from
+    the rows given to the generator, in the tool's documented row form); when `carried`, every
+    chunk after the first that holds rows opens with the header row. Returns those chunks."""
     written = ["| " + " | ".join(row) + " |" for row in rows]
     holding = [c for c in chunks if any(line.startswith("|") for line in c.text.split("\n"))]
     assert len(holding) > 2, "the table must need several chunks or the test is vacuous"
     assert {c.chunk_type for c in holding} == {"table"}
     stored = [line for c in holding for line in c.text.split("\n") if line.startswith("|")]
     assert set(stored) == set(written), "a row was cut or changed"
-    assert [c.text.split("\n")[0] for c in holding[1:]] == [written[0]] * (len(holding) - 1)
+    if carried:
+        assert [c.text.split("\n")[0] for c in holding[1:]] == [written[0]] * (len(holding) - 1)
+    return holding
 
 
 def test_a_word_table_written_one_row_per_line_is_stored_as_table_rows_with_its_header(tmp_path):
@@ -583,12 +604,41 @@ def test_a_word_table_written_one_row_per_line_is_stored_as_table_rows_with_its_
     _assert_table_chunks(chunks, rows)
 
 
-def test_a_word_step_table_written_one_row_per_paragraph_keeps_its_header_in_hebrew(tmp_path):
+def test_a_word_step_table_written_one_row_per_paragraph_keeps_whole_rows_in_hebrew(tmp_path):
+    """A blank line ends a table, so each row of a step table stands alone: rows are whole, the
+    blank lines between them stay, and no header row is carried."""
     rows = [["שלב", "פעולה", "אחראי"]]
     rows += [[str(i), f"הרץ את העבודה J{i:03d} ובדוק שקוד החזרה הוא 0", "ראש המשמרת"] for i in range(1, 121)]
     markdown, chunks = _tool_table_chunks(tmp_path, rows, rtl=True)
     assert "|\n\n| 1 |" in markdown  # one row per paragraph
-    _assert_table_chunks(chunks, rows)
+    holding = _assert_table_chunks(chunks, rows, carried=False)
+    assert all("|\n|" not in c.text for c in holding)
+    assert [c.text.split("\n")[0] for c in holding[1:]].count("| " + " | ".join(rows[0]) + " |") == 0
+
+
+def test_two_word_tables_parted_by_an_empty_paragraph_keep_their_own_headers(tmp_path):
+    """The tool parts two tables with a blank line; a blank line ends a table, so the rows of
+    the second never sit under the first one's header."""
+    filler = " word" * 30
+    first = [["Dataset", "Owner", "Purpose"]] + [[f"A{i:03d}.DATA", "storage", f"row {i}{filler}"] for i in range(40)]
+    second = [["Job", "Class"]] + [[f"JOB{i:03d}", f"class {i}{filler}"] for i in range(40)]
+    markdown, chunks = _tool_table_chunks(tmp_path, first, second, between="<w:p/>")
+    written = [["| " + " | ".join(row) + " |" for row in rows] for rows in (first, second)]
+    assert f"{written[0][-1]}\n\n{written[1][0]}\n" in markdown
+    assert len(chunks) > 3, "both tables must need several chunks or the test is vacuous"
+    _assert_rows_under_their_own_header(chunks, *written)
+    opening = next(c for c in chunks if written[1][1] in c.text.split("\n"))
+    lines = opening.text.split("\n")
+    assert lines.count(written[1][0]) == 1 and lines[lines.index(written[1][1]) - 1] == written[1][0]
+    assert not any(f"{written[0][-1]}\n{written[1][0]}" in c.text for c in chunks)
+
+
+def test_a_blank_line_ends_a_hand_written_table(tmp_path):
+    volumes = ["| Volume | Pool |", "|---|---|"] + [f"| VOL{i:03d} | pool {i} holds the nightly archive copies of the batch window |" for i in range(60)]
+    jobs = ["| Job | Class |", "|:--|:--|"] + [f"| JOB{i:03d} | class {i} runs after the archive copies of the batch window |" for i in range(60)]
+    chunks = _chunks(_write(tmp_path, "SITE-TWO-1.md", "# T\n\n" + "\n".join(volumes) + "\n\n" + "\n".join(jobs) + "\n"))
+    assert len(chunks) > 2
+    _assert_rows_under_their_own_header(chunks, volumes, jobs)
 
 
 # ------------------------------------------- PDF rules that do not apply ---

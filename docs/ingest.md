@@ -748,21 +748,28 @@ for citations and filters.
 - Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code
-  wins), and bar-row blocks (`classify.is_bar_block`), which win over code
-  (a cell may hold `/*` or `;`). Rows are atomic like code statements: overflow splits at row
-  boundaries (one line is one row), the overlap backs off to whole rows,
-  and an oversize single row emits whole.
-- Table headers (`_table_headers`): a chunk that opens inside a table opens
-  with the table's header row, unless one of its lines already is that row.
-  Bar rows run on across paragraphs (the Word tool writes a step table one
-  row per paragraph) and the run's first row is its header. A column table's
-  header is its paragraph's first row when that row names two or more
-  `classify.TABLE_HEADINGS` cells (the row the PDF extractor admits a table
-  under). Any other table has none, and none is invented; two bar tables
-  with nothing between them read as one. The carried row takes the next
-  row's page, so pages and the chunk key stay the rows' own. When the header
-  and the overlap seed would pass `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`,
-  the seed goes; an oversize row is emitted alone, without it.
+  wins), and paragraphs of two or more bar rows (`classify.is_bar_block`),
+  which win over code (a cell may hold `/*` or `;`). A bar row alone in its
+  paragraph takes the column rule only and is otherwise chunked as any
+  paragraph, except that a code rule that would cut a row within
+  `SECTION_MAX_CHARS` keeps it whole. Rows are
+  atomic like code statements: overflow splits at row boundaries (one line
+  is one row), the overlap backs off to whole rows, and an oversize single
+  row emits whole.
+- Table headers (`_table_headers`): a blank line ends a table; nothing
+  joins across paragraphs. Consecutive bar rows are one table whose header
+  is its first row; a row alone in its paragraph (the Word tool writes a
+  step table one row per paragraph) carries none. A column table's header
+  is its paragraph's first row when that row names two or more
+  `classify.TABLE_HEADINGS` cells (the row the PDF extractor admits a
+  table under). Any other table has none, and none is invented. A chunk
+  that opens inside a table with a header opens with that row, unless one
+  of its lines already is it; the overlap never opens a chunk with rows of
+  a table with a header that the chunk's own first item is not part of. The carried row takes the
+  next row's page, so pages and the chunk key stay the rows' own. When the
+  header and the overlap seed would pass
+  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`, the seed goes; an oversize row
+  is emitted alone, without it.
 - These are ingest rules, not site settings: they decide stored chunks, so a
   change moves the rules version and every corpus re-embeds.
 - Mixed prose+JCL paragraphs (`_mixed_jcl_items`): runs of `//`

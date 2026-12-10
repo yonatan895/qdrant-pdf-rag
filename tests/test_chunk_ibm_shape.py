@@ -820,15 +820,53 @@ def test_a_split_column_table_opens_each_continuation_chunk_with_its_heading_row
 
 
 def test_a_bar_row_holding_a_code_mark_stays_a_row_of_its_table():
-    """A cell may hold a JCL comment card or a semicolon: the rows stay rows, in either of the
-    Word tool's forms (one paragraph of rows, one row per paragraph)."""
+    """A cell may hold a JCL comment card or a semicolon: no code rule cuts a row, in either of
+    the Word tool's forms (one paragraph of rows, with its header carried; one row per paragraph,
+    each row standing alone, where only the prose overlap opening a chunk is a part of a row)."""
     header = "| Card | Meaning |"
     rows = [f"| //S{i:03d} EXEC | step {i}; data follows and /* ends it |" for i in range(90)]
-    for page in ("\n".join([header, *rows]), "\n\n".join([header, *rows])):
+    for page, carried in (("\n".join([header, *rows]), True), ("\n\n".join([header, *rows]), False)):
         chunks = _chunked_pages(page)
         assert len(chunks) > 1
-        assert all(c.text.startswith(header + "\n") for c in chunks)
-        assert {line for c in chunks for line in c.text.splitlines()} == {header, *rows}
+        assert all(c.text.startswith(header + "\n") for c in chunks) is carried
+        lines = [line for n, c in enumerate(chunks) for line in c.text.splitlines()[1 if n and not carried else 0 :] if line]
+        assert set(lines) == {header, *rows}
+
+
+def test_a_step_row_over_the_cap_holding_code_marks_is_cut_to_size_like_any_paragraph():
+    """Answer packing omits a whole atomic unit over its cap, so a row alone in its paragraph
+    that is longer than a chunk is char-cut, as main cuts any long paragraph."""
+    row = "| 1 | " + "step data follows; check the pool and record it " * 100 + "| /* ends it |"
+    assert len(row) > 4000
+    chunks = _chunked_pages("| Step | Action |\n\n" + row + "\n\nAfter the table.")
+    assert max(len(c.text) for c in chunks) <= 3500 + 400 + 2
+
+
+def test_an_overlap_never_opens_a_chunk_with_rows_of_a_table_that_has_ended():
+    """A table, a short note, then a long paragraph: the chunk the paragraph opens does not
+    begin with the table's last rows standing without their header."""
+    header = "| Volume | Pool |"
+    rows = [f"| VOL{i:03d} | pool {i} holds the nightly archive copies of the batch window jobs |" for i in range(38)]
+    note = "Short note."
+    prose = "The archive pools rotate weekly. " * 40
+    chunks = _chunked_pages("\n".join([header, *rows]) + "\n\n" + note + "\n\n" + prose)
+    assert len(chunks) == 2 and prose.strip() in chunks[1].text
+    assert [line for line in chunks[1].text.splitlines() if line in rows] == []
+
+
+def test_an_overlap_starting_on_a_row_boundary_never_opens_a_chunk_without_its_heading_row():
+    """Two pieces of a column table, each under its heading row; the sizes put the start of the
+    400-character overlap exactly on a row of the first piece. Every row a chunk holds stands
+    under a heading row in that chunk."""
+    head = "Parameter  Default  Meaning"
+    first = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" + "x" * (i * 2 % 5) for i in range(85)]
+    second = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" for i in range(85, 145)]
+    chunks = _chunked_pages("\n".join([head, *first]) + "\n\n" + "\n".join([head, *second]))
+    assert len(chunks) > 1
+    for chunk in chunks:
+        lines = chunk.text.split("\n")
+        rows = [n for n, line in enumerate(lines) if line.startswith("PRM")]
+        assert rows and head in lines[: rows[0]], f"chunk {chunk.ordinal} opens on rows without the heading row"
 
 
 def _change_bar_pdf(path):

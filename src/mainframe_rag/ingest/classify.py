@@ -82,14 +82,15 @@ def is_bar_block(text: str) -> bool:
     return bool(lines) and sum(1 for ln in lines if is_bar_row(ln)) / len(lines) >= 0.6
 
 
-def is_table_block(text: str) -> bool:
+def is_table_block(text: str, *, bar_rows: bool = True) -> bool:
     """Column-block test shared by classify() and chunk splitting (one rule
     per concept, issue #216): ≥0.6 of the non-blank lines carry 2+-spaced
-    columns or are bar rows (`is_bar_row`). Empty text is never a table."""
+    columns or, unless `bar_rows` is False, are bar rows (`is_bar_row`).
+    Empty text is never a table."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         return False
-    columnish = sum(1 for ln in lines if _COLUMN_RE.search(ln) or is_bar_row(ln))
+    columnish = sum(1 for ln in lines if _COLUMN_RE.search(ln) or (bar_rows and is_bar_row(ln)))
     return columnish / len(lines) >= 0.6
 
 
