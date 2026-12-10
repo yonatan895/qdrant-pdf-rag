@@ -773,10 +773,39 @@ def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
         assert name in text and meaning in text
     lines = text.splitlines()
     for name, default, meaning in _TABLE_ROWS:
-        assert f"{name} {default} {meaning}" in lines
-    assert "Parameter Default Meaning" in lines
-    order = [lines.index(f"{n} {d} {m}") for n, d, m in _TABLE_ROWS]
+        assert f"{name}  {default}  {meaning}" in lines
+    assert "Parameter  Default  Meaning" in lines
+    order = [lines.index(f"{n}  {d}  {m}") for n, d, m in _TABLE_ROWS]
     assert order == sorted(order)
+
+
+def _split_table_pdf(path, rows):
+    """One column-major table, drawn column by column on a tall page, long enough to split."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(height=60 + 14 * (len(rows) + 6))
+    page.insert_text((72, 60), "Chapter 1 Limits", fontsize=12)
+    for c in range(len(rows[0])):
+        for r, row in enumerate(rows):
+            page.insert_text((72 + 140 * c, 100 + 14 * r), row[c], fontsize=10)
+    doc.set_toc([[1, "Chapter 1 Limits", 1]])
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_rebuilt_table_rows_are_typed_table_stored_whole_and_carry_their_header(tmp_path):
+    rows = [("Parameter", "Default", "Meaning")]
+    rows += [(f"PARM{i:03d}", str(10 * i), f"Meaning of value {i}") for i in range(160)]
+    chunks = _pipeline_chunks(_split_table_pdf(tmp_path / "WX10-0020-00_split.pdf", rows))
+    want = {" ".join(row) for row in rows}
+    holding = [c for c in chunks if any(ln.startswith("PARM") for ln in c.text.splitlines())]
+    assert len(holding) > 1, "the table must need several chunks or the test is vacuous"
+    assert {c.chunk_type for c in holding} == {"table"}
+    stored = {" ".join(ln.split()) for c in holding for ln in c.text.splitlines() if ln.startswith("PARM")}
+    assert stored == want - {" ".join(rows[0])}, "a row was cut or changed"
+    assert {" ".join(c.text.splitlines()[0].split()) for c in holding[1:]} == {" ".join(rows[0])}
 
 
 def test_a_split_column_table_opens_each_continuation_chunk_with_its_heading_row():
@@ -915,12 +944,12 @@ def test_column_major_wrapped_rows_and_repeated_headers(tmp_path):
     )
     (chunk,) = _pipeline_chunks(path)
     lines = chunk.text.splitlines()
-    for row in ("ALPHA 11 first note", "BETA 22 second note", "GAMMA 33 third note",
-                "DELTA 44 fourth note"):
+    for row in ("ALPHA  11  first note", "BETA  22  second note", "GAMMA  33  third note",
+                "DELTA  44  fourth note"):
         assert row in lines, row
-    assert lines.count("Name Value Note") == 2  # header + repeat, both whole rows
+    assert lines.count("Name  Value  Note") == 2  # header + repeat, both whole rows
     assert "continues here" in lines  # wrapped tail kept, directly after its row
-    assert lines.index("continues here") == lines.index("BETA 22 second note") + 1
+    assert lines.index("continues here") == lines.index("BETA  22  second note") + 1
     # The row rebuild only reorders words: none added or lost.
     import collections
 
@@ -948,9 +977,9 @@ def test_prose_beside_table_is_not_merged_into_rows(tmp_path):
 
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0014-00_side.pdf", draw))
     lines = chunk.text.splitlines()
-    for row in ("K1 7", "K2 8", "K3 9"):
+    for row in ("K1  7", "K2  8", "K3  9"):
         assert row in lines
-    prose = " ".join(ln for ln in lines if ln not in {"Key Val", "K1 7", "K2 8", "K3 9"})
+    prose = " ".join(ln for ln in lines if ln not in {"Key  Val", "K1  7", "K2  8", "K3  9"})
     assert "This sidebar paragraph explains in ordinary running prose how the" in prose
 
 
@@ -1002,7 +1031,7 @@ def test_row_major_drawn_table_cells_share_a_line(tmp_path):
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0016-00_rowmajor.pdf", draw))
     lines = chunk.text.splitlines()
     for r in rows:
-        assert " ".join(r) in lines
+        assert "  ".join(r) in lines
 
 
 def test_lone_header_pair_on_one_baseline_is_not_merged(tmp_path):
@@ -1049,9 +1078,9 @@ def test_short_prose_beside_captioned_table_keeps_associations(tmp_path):
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "caption-sidebar.pdf", draw))
     lines = chunk.text.splitlines()
     assert "Table 1. Approved limits" in lines
-    assert all(row in lines for row in ("Key Value", "K1 7", "K2 8", "K3 9"))
+    assert all(row in lines for row in ("Key  Value", "K1  7", "K2  8", "K3  9"))
     assert "\n".join(sidebar) in chunk.text
-    assert lines.index("Table 1. Approved limits") < lines.index("Key Value")
+    assert lines.index("Table 1. Approved limits") < lines.index("Key  Value")
 
 
 def test_centered_multiword_headings_keep_wrapped_row_associations(tmp_path):
@@ -1074,10 +1103,10 @@ def test_centered_multiword_headings_keep_wrapped_row_associations(tmp_path):
 
     (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "centered-heading-table.pdf", draw))
     lines = chunk.text.splitlines()
-    for expected in ["MAXJOBS 200 Maximum queued jobs.", "RESVBUF 64 Reserved buffers", "DYNALLOC 32 Allocation slots."]:
+    for expected in ["MAXJOBS  200  Maximum queued jobs.", "RESVBUF  64  Reserved buffers", "DYNALLOC  32  Allocation slots."]:
         assert expected in lines
-    assert lines.index("continues here.") == lines.index("RESVBUF 64 Reserved buffers") + 1
-    assert chunk.text.index("Table 1. Original example") < chunk.text.index("MAXJOBS 200")
+    assert lines.index("continues here.") == lines.index("RESVBUF  64  Reserved buffers") + 1
+    assert chunk.text.index("Table 1. Original example") < chunk.text.index("MAXJOBS  200")
     assert "Keep this note.\nRead before use.\nThen proceed." in chunk.text
 
 
@@ -1140,9 +1169,9 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
         assert stored.id == hit.id == chunks[0].chunk_id
         assert stored.payload == hit.payload
         lines = hit.payload["text"].splitlines()
-        assert "Parameter Default Meaning" in lines
+        assert "Parameter  Default  Meaning" in lines
         for name, default, meaning in _TABLE_ROWS:
-            assert f"{name} {default} {meaning}" in lines
+            assert f"{name}  {default}  {meaning}" in lines
         assert hit.payload["page_start"] == hit.payload["page_end"] == 0
 
 

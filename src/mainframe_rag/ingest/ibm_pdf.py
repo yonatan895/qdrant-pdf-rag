@@ -272,6 +272,10 @@ _MIN_TABLE_ROWS = 3
 # many line heights of the set's vertical extent (MuPDF splits a column into
 # several blocks wherever a wrapped row opens a larger gap).
 _MAX_GAP_LINES = 1.5
+# A rebuilt row's cells are parted by two blanks and its rows stand as a paragraph of their own,
+# so the chunker reads them as the column table they are (classify.is_table_block): typed
+# `table`, split only between rows, and its heading row carried onto continuation chunks.
+ROW_CELL_SEPARATOR = "  "
 _COMPACT_VALUE = re.compile(r"(?:[A-Z][A-Z0-9_./-]*|[+-]?\d+(?:\.\d+)?%?)\Z")
 _COLUMN_TOLERANCE = 3.0
 
@@ -421,7 +425,7 @@ def _table_rows(
     table = [r for r in table if r]
     if sum(len(r) >= 2 for r in table) < _MIN_TABLE_ROWS:
         return None
-    return [" ".join(c[4] for c in sorted(r, key=lambda c: c[2])) for r in table], selected
+    return [ROW_CELL_SEPARATOR.join(c[4] for c in sorted(r, key=lambda c: c[2])) for r in table], selected
 
 
 def extract_page_text(page: pymupdf.Page) -> str:
@@ -497,7 +501,8 @@ def extract_page_text(page: pymupdf.Page) -> str:
                 if e[0] not in selected:
                     out.append(e[2])
                 elif not emitted:
-                    out.append("\n".join(rows) + "\n")
+                    # Blank lines part the rows from the text around them (ROW_CELL_SEPARATOR).
+                    out.append(("\n" if out else "") + "\n".join(rows) + "\n\n")
                     emitted = True
         cursor = end
     out.extend(e[2] for e in entries[cursor:])

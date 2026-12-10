@@ -583,8 +583,9 @@ collections need a re-ingest.**
   data: repeated data starts beneath each heading's horizontal span establish
   distinct ordered column alignment; headings that infer the same data column
   keep stream order. Only blocks aligned to those columns become row lines,
-  cells ordered by x and joined by a single space; a wrapped continuation
-  follows its row. Captions and adjacent prose retain their original block
+  cells ordered by x and joined by two blanks, the rows a paragraph of their
+  own (a blank line before and after), so the chunker reads them as a column
+  table (section 4, table regions); a wrapped continuation follows its row. Captions and adjacent prose retain their original block
   positions. Short independent procedures alone do not establish a table.
   Ambiguous regions and pages whose blocks do not exactly reproduce plain text
   stay in stream order, including whitespace-only blocks.
