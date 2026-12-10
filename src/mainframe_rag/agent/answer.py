@@ -1644,8 +1644,8 @@ def _build_prompt(
     if context_bits:
         context_entries.append(f"{SYSPLEX_LABEL} " + ", ".join(context_bits))
     if splunk_context:
-        # Third-party text (the caller's telemetry), neutralised before the cap so a rewrite
-        # never grows it past the cap.
+        # Third-party text (the caller's telemetry), neutralised before the cap; only the join
+        # pass after the observation blocks below can lengthen it, by at most one marker.
         splunk_text = neutralize_frames(splunk_context.strip())
         # Cap caller telemetry like chunk text so one huge Splunk dump cannot starve excerpts.
         if len(splunk_text) > splunk_context_max_chars:
