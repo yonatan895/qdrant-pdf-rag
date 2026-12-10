@@ -665,8 +665,9 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation "
-                "deadline above the 300 s route timeout (ADR-0017 D6, D10 step 5): no Splunk tool is "
-                "offered before the paced check and an approved operation deadline"
+                "deadline above 300 s (TOOL_RESEARCH_DEADLINE_S, else REQUEST_DEADLINE_S), below the route "
+                "timeout (ADR-0017 D6, D10 step 5): no Splunk tool is offered before the paced check and an "
+                "approved operation deadline"
             )
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")

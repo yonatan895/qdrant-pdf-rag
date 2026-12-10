@@ -752,7 +752,7 @@ Docs path). Renders nothing.
 {{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
 {{- $operation := ternary $own (float64 (.Values.requestDeadlineSeconds | default 0)) (gt $own 0.0) -}}
 {{- if not (and (eq ($s.pacedCheck | toString) "true") (gt $operation 300.0)) -}}
-{{- fail "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered before the paced check and an approved operation deadline (D10 step 5). It needs toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced check passed) and an operation deadline above the 300 s route timeout; remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered before the paced check and an approved operation deadline (D10 step 5). It needs toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced check passed) and an operation deadline above 300 s and below route.timeoutSeconds: set route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- end -}}
 

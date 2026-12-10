@@ -1171,9 +1171,9 @@ TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
 TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
     "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
     "before the paced check and an approved operation deadline (D10 step 5). It needs "
-    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline above the 300 s route timeout; "
-    "TOOL_RESEARCH_DEADLINE_S and REQUEST_DEADLINE_S are both refused at 300 s or more, so splunk_search cannot "
-    "be listed until a deadline above it can be set. Remove splunk_search from TOOL_RESEARCH_TOOLS")
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (the operator's record that the paced check passed) and an operation "
+    "deadline above 300 s and below ROUTE_TIMEOUT_S: set ROUTE_TIMEOUT_S to 302 or more and "
+    "TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 
 
 def _tool_research_splunk(values: Mapping[str, str], secret: str,

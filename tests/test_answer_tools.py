@@ -837,7 +837,8 @@ def test_the_splunk_search_starts_only_after_the_paced_check_and_a_deadline_abov
         assert _settings(**settings).tool_research_tool_names() == ("splunk_search",)
         return
     with pytest.raises(ValidationError, match=r"TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline "
-                                              r"above the 300 s route timeout \(ADR-0017 D6, D10 step 5\)"):
+                                              r"above 300 s \(TOOL_RESEARCH_DEADLINE_S, else REQUEST_DEADLINE_S\), "
+                                              r"below the route timeout \(ADR-0017 D6, D10 step 5\)"):
         _settings(**settings)
 
 

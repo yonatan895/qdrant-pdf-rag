@@ -4897,8 +4897,9 @@ SPLUNK_TOOL_D6 = (
     "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
     "before the paced check and an approved operation deadline (D10 step 5). It needs "
     "toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced "
-    "check passed) and an operation deadline above the 300 s route timeout; remove splunk_search from "
-    "TOOL_RESEARCH_TOOLS")
+    "check passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
+    "route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 "
+    "and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_GATEWAY_OFF = (
     "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the "
     "Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true "
