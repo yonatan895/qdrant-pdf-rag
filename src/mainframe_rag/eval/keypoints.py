@@ -45,6 +45,9 @@ COMPARE_KIND = "keypoint-grade-compare"
 TIERS = ("essential", "supporting")
 STATUSES = ("covered", "missing", "contradicted")
 RELEASE_ID_PREFIX = "REL-"
+# Served verification states (agent/answer.py VERIFICATION_STATES) that gate a row.
+GENERATION_INCOMPLETE = "generation_incomplete"
+INSUFFICIENT_EVIDENCE = "insufficient_evidence"
 DEFAULT_USER_AGENT = "keypoint-grader/1"
 UNPARSEABLE = "judge_reply_unparseable"
 UNCALIBRATED = (
@@ -97,8 +100,13 @@ JUDGE_USER_TEMPLATE = (
     "QUESTION:\n{question}\n\nKEY POINTS:\n{points}\n\nCONTRADICTION CUES:\n{cues}\n\nANSWER:\n{answer}"
 )
 JUDGE_POINT_TEMPLATE = "{kp_id} [{tier}] {text}"
+JUDGE_CUE_TEMPLATE = "- {cue}"
+JUDGE_POINT_CUE_TEMPLATE = "{kp_id}: {cue}"
+JUDGE_NO_CUES = "none"
+# Every literal byte of the prompt is in the hash, so the judge identity changes with any of them.
 PROMPT_SHA256 = hashlib.sha256(json.dumps(
-    [JUDGE_SYSTEM, JUDGE_USER_TEMPLATE, JUDGE_POINT_TEMPLATE]).encode("utf-8")).hexdigest()
+    [JUDGE_SYSTEM, JUDGE_USER_TEMPLATE, JUDGE_POINT_TEMPLATE, JUDGE_CUE_TEMPLATE,
+     JUDGE_POINT_CUE_TEMPLATE, JUDGE_NO_CUES]).encode("utf-8")).hexdigest()
 
 _PIN_RE = re.compile(r"([0-9a-fA-F]{64}) [ *]([^\r\n]+)\n?")
 _HEX64_RE = re.compile(r"[0-9a-fA-F]{64}")
@@ -220,9 +228,9 @@ def report_gate(row: dict[str, Any]) -> str | None:
     """Row gate from the report: error, incomplete generation, or a false refusal."""
     if row.get("verdict") == "error":
         return "error"
-    if row.get("verification_state") == "generation_incomplete":
+    if row.get("verification_state") == GENERATION_INCOMPLETE:
         return "incomplete_generation"
-    if row.get("expected_behavior") == "answer" and row.get("verification_state") == "insufficient_evidence":
+    if row.get("expected_behavior") == "answer" and row.get("verification_state") == INSUFFICIENT_EVIDENCE:
         return "false_refusal"
     return None
 
@@ -432,10 +440,11 @@ def judge_answer_text(answer: str) -> str:
 def judge_messages(row: GradedRow, answer_shown: str) -> list[dict[str, str]]:
     points = "\n".join(JUDGE_POINT_TEMPLATE.format(kp_id=p.kp_id, tier=p.tier, text=p.text)
                        for p in row.points)
-    cues = [*row.cues, *(f"{p.kp_id}: {c}" for p in row.points for c in p.cues)]
-    user = JUDGE_USER_TEMPLATE.format(question=row.question, points=points,
-                                      cues="\n".join(f"- {c}" for c in cues) or "none",
-                                      answer=answer_shown)
+    cues = [*row.cues, *(JUDGE_POINT_CUE_TEMPLATE.format(kp_id=p.kp_id, cue=c)
+                         for p in row.points for c in p.cues)]
+    user = JUDGE_USER_TEMPLATE.format(
+        question=row.question, points=points, answer=answer_shown,
+        cues="\n".join(JUDGE_CUE_TEMPLATE.format(cue=c) for c in cues) or JUDGE_NO_CUES)
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
 

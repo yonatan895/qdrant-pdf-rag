@@ -2031,7 +2031,8 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   (`golden_row_sha256` is the line's sha256 without its newline;
   `--golden` defaults to `evals/golden.jsonl` and is read as dev-only).
   The loader refuses an anchor that occurs in the row's question
-  (case-folded, whitespace-normalised). Rows of origin `new` have no
+  (case-folded, whitespace-normalised). Every row needs at least one key
+  point (abstain rows are not graded yet). Rows of origin `new` have no
   binding yet and are refused.
 - **Refusals** (exit 2, a fixed message with ids or a line number, before
   any judge call):

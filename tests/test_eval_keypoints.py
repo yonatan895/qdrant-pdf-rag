@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from mainframe_rag.agent.answer import VERIFICATION_STATES
 from mainframe_rag.eval import keypoints as kp
 from mainframe_rag.eval.judging import JudgeError
 
@@ -233,6 +234,23 @@ def test_grade_with_judge_scores_gates_faults_and_writes_no_text(tmp_path, judge
     assert "fooB. SENTINELANS1" in record and KEY not in record  # spans stay in the private record
 
 
+def test_error_and_incomplete_rows_score_zero_without_a_judge_call(tmp_path, judge):
+    # Producer shapes: an error row keeps the entry fields and has no answer; an incomplete row
+    # has text that would cover every point. G-1 0, G-2 0, G-5 1/1 -> 1/3; one call (G-5).
+    assert {kp.GENERATION_INCOMPLETE, kp.INSUFFICIENT_EVIDENCE} <= VERIFICATION_STATES
+    error_row = {"id": "G-1", "query": GOLDEN[0]["query"], "query_class": "alpha",
+                 "expected_behavior": "answer", "verdict": "error", "failures": ["request error: X"]}
+    rows = [error_row, answer("G-2", "ZZ9 QQ1 SENTINELANS2", state=kp.GENERATION_INCOMPLETE),
+            answer("G-5", "MM2 is the value SENTINELANS5")]
+    paths = build(tmp_path, report={"results": rows})
+    argv = grade_argv(paths, paths["dir"] / "g.json", tmp_path / "s.json")
+    assert kp.main(argv + ["--judge-url", judge.url, "--judge-model", "m"]) == 0
+    s = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
+    assert (s["lexical"]["essential"]["n"], s["lexical"]["essential"]["mean"]) == (3, 0.3333)
+    assert s["lexical"]["gates"] == {"error": 1, "incomplete_generation": 1}
+    assert s["judge"]["calls"] == 1 and len(judge.requests) == 1
+
+
 def test_lexical_rule_casefolds_normalises_whitespace_and_reads_lists_as_any_of():
     text = "Set the  VALUE\nTwo words here"
     assert kp.lexical_covered((("value",), ("two words",)), text) is True
@@ -371,6 +389,27 @@ def test_compare_pairs_rows_and_reports_the_seeded_interval(tmp_path, capsys):
     assert lex["by_class"] == {"alpha": {"n": 2, "mean_delta": 0.5}, "beta": {"n": 1, "mean_delta": 1.0}}
     assert c["metrics"]["judge"] is None and "improv" not in text
     assert_text_free(text, capsys.readouterr().out)
+
+
+def test_compare_with_a_judge_and_refusal_of_another_judge_identity(tmp_path, judge, capsys):
+    key_file = tmp_path / "key"
+    key_file.write_text(KEY, encoding="utf-8")
+    recs = {}
+    for name, seed in (("a", "7"), ("b", "7"), ("c", "8")):
+        (tmp_path / name).mkdir()
+        paths = build(tmp_path / name)
+        recs[name] = paths["dir"] / "g.json"
+        argv = judge_argv(judge.url, key_file)
+        argv[argv.index("--judge-seed") + 1] = seed
+        kp.main(grade_argv(paths, recs[name]) + argv)
+    out = tmp_path / "cmp.json"
+    assert kp.main(["compare", "--a", str(recs["a"]), "--b", str(recs["b"]), "--summary", str(out)]) == 0
+    jdg = json.loads(out.read_text(encoding="utf-8"))["metrics"]["judge"]
+    # The stand-in replies alike, so all five rows pair with a zero difference.
+    assert (jdg["pairs"], jdg["mean_delta"], jdg["ci95"], jdg["ties"]) == (5, 0.0, [0.0, 0.0], 5)
+    capsys.readouterr()
+    assert kp.main(["compare", "--a", str(recs["a"]), "--b", str(recs["c"])]) == 2
+    assert kp.REFUSALS["compare_identity"] in capsys.readouterr().err
 
 
 def test_compare_refuses_records_of_different_graded_sets(tmp_path, capsys):
