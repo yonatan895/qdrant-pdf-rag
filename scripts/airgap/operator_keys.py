@@ -439,7 +439,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "REQUEST_DEADLINE_S", _SEC_INFERENCE, "int", 270,
-        "Total per-request agent deadline in seconds (0 disables; nonzero must be < 300 s route timeout).",
+        "Total per-request agent deadline in seconds (0 disables; nonzero must be < ROUTE_TIMEOUT_S, 300 s unset).",
         _EX_CHART, helm_path="requestDeadlineSeconds", chart_env=("REQUEST_DEADLINE_S",),
         min_value=0, max_value=3600,
     ),
@@ -460,6 +460,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Max seconds a queued request may wait before 503 (0..300; > 0 while concurrency > 0).",
         _EX_CHART, helm_path="requestQueueWaitSeconds", chart_env=("REQUEST_QUEUE_WAIT_S",),
         min_value=0.0, max_value=300.0,
+    ),
+    OperatorKey(
+        "ROUTE_TIMEOUT_S", _SEC_INFERENCE, "int", 300,
+        "Open WebUI Route timeout in seconds (1..3600; above the request deadline; the proxy's 600 s follows above 600).",
+        _EX_MAP, helm_path="route.timeoutSeconds",
+        min_value=1, max_value=3600,
     ),
     OperatorKey(
         "REQUEST_MAX_BODY_BYTES", _SEC_INFERENCE, "int", 25165824,

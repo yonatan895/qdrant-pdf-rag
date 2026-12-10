@@ -68,7 +68,7 @@ MAPPER_KEYS = [
     "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES",
     "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED",
     "REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S",
-    "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES",
+    "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES", "ROUTE_TIMEOUT_S",
     "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_MODEL", "RERANK_ENDPOINT_ORDER",
     "GATEWAY_API_KEY_SECRET", "GATEWAY_API_KEY_SECRET_KEY", "GATEWAY_CA_CONFIGMAP", "PULL_SECRET",
     "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_ENDPOINT_RESOLVED", "OTEL_TRACING_ENABLED",
@@ -3976,6 +3976,79 @@ def test_no_deadline_key_takes_more_than_the_second_below_the_route_timeout():
     assert model_config.request_overrides({"REQUEST_DEADLINE_S": str(highest)}) == {"requestDeadlineSeconds": highest}
     with pytest.raises(ValueError, match="REQUEST_DEADLINE_S must be 0 or below the 300 s route timeout"):
         model_config.request_overrides({"REQUEST_DEADLINE_S": str(highest + 1)})
+
+
+def test_a_raised_route_timeout_carries_the_deadline_and_the_900_s_research_budget(monkeypatch, mapper_env):
+    """ROUTE_TIMEOUT_S is the Route's timeout and the request deadline's bound: the second
+    below it is accepted, with research mode's stage budget at its 900 s ceiling under it."""
+    for key, value in {"ROUTE_TIMEOUT_S": "1000", "REQUEST_DEADLINE_S": "999",
+                       "RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "900"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values["route"]["timeoutSeconds"] == 1000
+    assert values["requestDeadlineSeconds"] == 999
+    assert values["tunables"]["agent"]["RESEARCH_STAGE_BUDGET_S"] == 900
+    # The agent starts with what the pod gets: the 900 s budget plus one search under 999 s.
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    for key in ("ROUTE_TIMEOUT_S", "REQUEST_DEADLINE_S", "RESEARCH_MODE_ENABLED", "RESEARCH_STAGE_BUDGET_S"):
+        monkeypatch.delenv(key)
+    started = _agent_settings(monkeypatch, agent)
+    assert (started.research_mode_enabled, started.request_deadline_s, started.research_stage_budget_s) == (
+        True, 999.0, 900.0)
+    # One second above the chart's deadline is the lowest route timeout with the deadline unset.
+    from scripts.airgap import model_config
+
+    assert model_config.request_overrides({"ROUTE_TIMEOUT_S": "271"}) == {}
+
+
+_ROUTE_UNDER_CHART_DEADLINE = (
+    "ROUTE_TIMEOUT_S must be above 270 while REQUEST_DEADLINE_S is unset: the agent gets the chart's 270 s "
+    "request deadline, which must end before the route cut. Raise ROUTE_TIMEOUT_S, or set REQUEST_DEADLINE_S "
+    "below it")
+_MODE_DEADLINE_AT_ROUTE = (
+    "TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own deadline must end "
+    "before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, or raise ROUTE_TIMEOUT_S")
+
+
+# One row per refusal of the chain, each at its boundary; the message names keys, never the text given.
+@pytest.mark.parametrize(("env", "message"), [
+    ({"ROUTE_TIMEOUT_S": "1000", "REQUEST_DEADLINE_S": "1000"},
+     "REQUEST_DEADLINE_S must be 0 or below the 1000 s route timeout"),
+    ({"ROUTE_TIMEOUT_S": "270"}, _ROUTE_UNDER_CHART_DEADLINE),
+    ({"ROUTE_TIMEOUT_S": "250", "REQUEST_DEADLINE_S": "200", "TOOL_RESEARCH_DEADLINE_S": "250"},
+     _MODE_DEADLINE_AT_ROUTE),
+    ({"ROUTE_TIMEOUT_S": "100", "REQUEST_DEADLINE_S": "90", "REQUEST_QUEUE_WAIT_S": "100.5"},
+     "REQUEST_QUEUE_WAIT_S must not be above ROUTE_TIMEOUT_S: a request waiting for body bytes waits that long "
+     "before its 503, which must come before the route cut. Lower REQUEST_QUEUE_WAIT_S, or raise ROUTE_TIMEOUT_S"),
+    ({"ROUTE_TIMEOUT_S": "3601"}, "ROUTE_TIMEOUT_S must be an integer from 1 to 3600"),
+], ids=["deadline-at-route", "route-at-chart-deadline", "mode-deadline-at-route", "queue-wait-above-route",
+        "above-range"])
+def test_a_wait_that_reaches_the_route_timeout_is_refused(env, message):
+    from scripts.airgap import model_config
+
+    with pytest.raises(ValueError) as exc:
+        model_config.request_overrides(env)
+    assert str(exc.value) == message
+
+
+def test_tool_research_keeps_its_operation_deadline_below_300_under_a_raised_route():
+    """ADR-0017 D6's interim rule outlives a raised route: with its own deadline unset a
+    tool-research turn runs under the request deadline, which is refused from 300 s; its own
+    deadline below 300 is the way to run it beside a longer request deadline."""
+    from scripts.airgap import model_config
+
+    raised = {"TOOL_RESEARCH_ENABLED": "true", "ROUTE_TIMEOUT_S": "1000", "REQUEST_DEADLINE_S": "300"}
+    with pytest.raises(ValueError) as exc:
+        model_config.tool_research_config(raised)
+    assert str(exc.value) == (
+        "TOOL_RESEARCH_ENABLED=true needs an operation deadline below 300: with TOOL_RESEARCH_DEADLINE_S unset a "
+        "tool-research turn runs under REQUEST_DEADLINE_S, and an operation deadline of 300 s or more waits for the "
+        "paced slow-model check and its own approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower "
+        "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+    assert model_config.tool_research_config({**raised, "TOOL_RESEARCH_DEADLINE_S": "299"}) == {
+        "enabled": True, "tools": []}
 
 
 def _no_request_deadline(needed, stage, reserve) -> str:

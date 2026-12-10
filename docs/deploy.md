@@ -230,8 +230,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   on the agent pod, so every air-gap render carries it (the mapper emits no
   override). `Settings` keeps 0 for local/CI. 270 s is strictly below the route
   `timeoutSeconds`, client and `answer_timeout_s` (300 each); a test pins this. Probes are never admitted or limited.
-  Operator keys `REQUEST_DEADLINE_S` (0..3600; nonzero must be below the 300 s
-  route timeout), `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX` (0..1000) and
+  Operator keys `REQUEST_DEADLINE_S` (0..3600; nonzero must be below the route
+  timeout, 300 s unless `ROUTE_TIMEOUT_S` sets it), `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX` (0..1000) and
   `REQUEST_QUEUE_WAIT_S` (0..300) override or select the chart values
   `requestDeadlineSeconds`, `requestMaxConcurrent`, `requestQueueMax` and
   `requestQueueWaitSeconds` via `model_config.request_overrides` (preflight and
@@ -262,6 +262,34 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `REQUEST_DEADLINE_S=0` leaves stalled uploads unbounded: each holds its body
   bytes (and on `/v1/chat*` its admission slot) until the client disconnects,
   so a few stalled clients can refuse every other body with 503.
+- <a id="route-timeout"></a>Route timeout: `ROUTE_TIMEOUT_S` (1..3600, unset 300, the
+  chart's `route.timeoutSeconds`) is the HAProxy timeout annotation of the Open WebUI
+  Route, the outermost wait on an answer that this repository sets. Unset, every render is
+  byte-identical to a deployment without the key. Validate and the mapper keep every wait
+  inside it below it, each refusal a fixed message naming keys: a nonzero
+  `REQUEST_DEADLINE_S` at least 1 s below it; with `REQUEST_DEADLINE_S` unset, the
+  chart's 270 s below it (so the key is refused at 270 or less); `TOOL_RESEARCH_DEADLINE_S`
+  below it; `REQUEST_QUEUE_WAIT_S` (30 s unset) not above it, since a body waiting for
+  budget bytes outside `/v1/chat*` waits the whole queue wait, uncapped by the deadline,
+  before its 503; and each mode's start-up rule against the deadline it then allows. Above
+  600 s the allow-list proxy's read and send idle limits (600 s,
+  `files/openwebui/proxy.nginx.conf`) render at the same value, so the proxy never cuts a
+  wait the Route allows; at 600 s or less the proxy config is unchanged. The ceiling is the
+  request deadline's own (3600 s): a longer Route only holds a silent connection that no
+  agent deadline ends. A tool-research turn keeps its operation deadline below 300 s
+  whatever the Route allows (ADR-0017 D6's interim rule): with `TOOL_RESEARCH_DEADLINE_S`
+  unset, `TOOL_RESEARCH_ENABLED=true` is refused with a `REQUEST_DEADLINE_S` of 300 or
+  more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it beside a longer request
+  deadline. To raise the chain, set the keys together in one `airgap.env` change and one
+  deploy: `ROUTE_TIMEOUT_S` first, then `REQUEST_DEADLINE_S` below it, then the stage
+  budget below the deadline ([rounds that fit](agent.md#rounds-that-fit)). Before raising
+  it above 300 s, check what this repository cannot see, read-only: the ingress
+  controller's own timeouts, which a namespace admin may not be able to read
+  (`oc get ingresscontroller default -n openshift-ingress-operator -o jsonpath='{.spec.tuningOptions}'`;
+  otherwise ask the platform team), whether a load balancer in front of the router has an
+  idle timeout of its own (the platform team), and the annotations the Route carries
+  after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
+  The paced slow-model check over the whole path is what shows a long wait survives them.
 - Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
   it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
   `chat_template`, `none`) follow the same precedence/export path into
@@ -2822,8 +2850,10 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
   30 s Qdrant timeouts, and its 5 s rerank timeout with `RERANK_ENABLED` on; none has a key
   for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
-  `REQUEST_DEADLINE_S` above 120 (125 with rerank), the highest budget (120 s) one above 210
-  (215 with rerank), and every budget starts at the chart's 270 s.
+  `REQUEST_DEADLINE_S` above 120 (125 with rerank), and the 900 s ceiling one above 990
+  (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
+  deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s
+  with rerank), and every budget below 180 s (175 s with rerank) starts at the chart's 270 s.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no

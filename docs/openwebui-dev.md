@@ -192,8 +192,8 @@ proxy images come from the bundle through `airgap:load`. It follows the
 
   | Hop | Limit | Where |
   |---|---|---|
-  | Router (Route) | 300 s idle (HAProxy `timeout`; the stand-in nginx reads it from the stored Route) | `templates/openwebui-route.yaml:18`, `values.yaml` `route.timeoutSeconds` |
-  | Allow-list proxy | 600 s read and send idle | `files/openwebui/proxy.nginx.conf:85-86` |
+  | Router (Route) | 300 s idle (HAProxy `timeout`; the stand-in nginx reads it from the stored Route); a site sets it with `ROUTE_TIMEOUT_S` | `templates/openwebui-route.yaml:14`, `values.yaml` `route.timeoutSeconds` |
+  | Allow-list proxy | 600 s read and send idle, or the Route's timeout when that is longer | `files/openwebui/proxy.nginx.conf:116-117,140-141`, `templates/_helpers.tpl` `openwebuiProxyConf` |
   | Open WebUI v0.13.4 | none on a Function's stream; `AIOHTTP_CLIENT_TIMEOUT` serves the disabled OpenAI/Ollama connections; the socket pings every 25 s | image `open_webui/env.py:509-513,598-602` |
   | docs Pipe to agent | 300 s per read (`TIMEOUT_S`), 10 s connect | `files/openwebui/docs_pipe.py:472,535` |
   | Agent request | 270 s total (`REQUEST_DEADLINE_S`): the binding limit; past it the stream ends with a fixed error frame | `values.yaml` `requestDeadlineSeconds`, `agent/app.py:494,514` |

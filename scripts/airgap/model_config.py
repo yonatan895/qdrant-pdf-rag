@@ -109,8 +109,17 @@ REASONING_ENV_KEYS = (*REASONING_INTEGER_FIELDS, *REASONING_EFFORT_FIELDS, "LLM_
 # Request admission and total deadline. Empty keeps the chart default
 # (deadline 270; admission 4/4/30; body cap/budget 24/128 MiB); zero is an
 # explicit selection. Limits match config.Settings and the chart schema. The
-# route timeout is the mapper's fixed 300 s.
+# route timeout (the Open WebUI Route's HAProxy timeout, chart route.timeoutSeconds) is
+# ROUTE_TIMEOUT_S, 300 s while unset; a nonzero request deadline stays at least 1 s below it.
+# Its range is the chart schema's: no agent deadline can use a route timeout above 3600 s
+# (the request deadline's own ceiling), which would only hold a silent connection open.
 ROUTE_TIMEOUT_SECONDS = 300
+ROUTE_TIMEOUT_KEY = "ROUTE_TIMEOUT_S"
+ROUTE_TIMEOUT_RANGE = (1, 3600)
+# ADR-0017 D6's interim rule: a tool-research turn's operation deadline (its own deadline when
+# set, else the request deadline) stays below 300 s until the paced slow-model check over the
+# whole path and its own approval; a raised route timeout does not lift it.
+OPERATION_DEADLINE_INTERIM_S = 300
 REQUEST_INTEGER_FIELDS = {
     "REQUEST_DEADLINE_S": ("requestDeadlineSeconds", 0, 3600),
     "REQUEST_MAX_CONCURRENT": ("requestMaxConcurrent", 0, 1000),
@@ -122,8 +131,10 @@ REQUEST_INTEGER_FIELDS = {
 # Chart defaults (charts/mainframe-rag/values.yaml, a test pins them) that the
 # budget >= cap rule compares an empty side against.
 REQUEST_BODY_DEFAULTS = {"requestMaxBodyBytes": 25165824, "requestBodyBudgetBytes": 134217728}
+# The chart's requestQueueWaitSeconds, which the agent gets while REQUEST_QUEUE_WAIT_S is unset.
+REQUEST_QUEUE_WAIT_DEFAULT_S = 30
 REQUEST_WAIT_KEY = "REQUEST_QUEUE_WAIT_S"  # chart requestQueueWaitSeconds, 0..300, decimal
-REQUEST_ENV_KEYS = (*REQUEST_INTEGER_FIELDS, REQUEST_WAIT_KEY)
+REQUEST_ENV_KEYS = (*REQUEST_INTEGER_FIELDS, REQUEST_WAIT_KEY, ROUTE_TIMEOUT_KEY)
 
 MODEL_CONFIG_KEYS = (
     "GATEWAY_BASE_URL", "EMBED_BASE_URL", "EMBED_MODEL",
@@ -1167,14 +1178,24 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # refused here with its fixed message.
     held = tunables.effective(values)
     rule = {name: float(held[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}
+    # Either deadline of a tool-research turn stays below the route timeout and below
+    # ADR-0017 D6's interim 300 s, whichever is lower; at the default route both are 300.
+    ceiling = min(route_timeout(values), OPERATION_DEADLINE_INTERIM_S)
+    if rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
+        raise ValueError(
+            f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
+            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an operation "
+            f"deadline of {OPERATION_DEADLINE_INTERIM_S} s or more waits for the paced slow-model check and its own "
+            "approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower REQUEST_DEADLINE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false")
     if not tool_research_starts(deadline, **rule):
         stage, reserve = rule["tool_research_stage_budget_s"], rule["tool_research_answer_reserve_s"]
         needed = tool_research_needed_s(**rule)
         own = rule["tool_research_deadline_s"]
         # The highest deadline either key takes: REQUEST_DEADLINE_S is whole seconds below the
-        # route timeout, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum that
+        # ceiling, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum that
         # reaches it fits under no deadline, so the refusal names the sum's keys instead.
-        highest = ROUTE_TIMEOUT_SECONDS - 1
+        highest = ceiling - 1
         if needed >= highest:
             raise ValueError(
                 "TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S "
@@ -1197,7 +1218,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
             f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
             f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
-            f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+            f"{ceiling}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     # A Secret reference is written only when the operator names one, so a selection
     # without one writes what it did.
     return {
@@ -1253,7 +1274,7 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
             f"{RESEARCH_MODE_KEY}=true needs REQUEST_DEADLINE_S above {stage + overrun:g}: the agent refuses to "
             f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search ({overrun:g} s) "
             "is strictly below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below "
-            f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set {RESEARCH_MODE_KEY}=false")
+            f"{route_timeout(values)}. Set REQUEST_DEADLINE_S, or set {RESEARCH_MODE_KEY}=false")
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
@@ -1464,9 +1485,29 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     return result
 
 
+def route_timeout(values: Mapping[str, str]) -> int:
+    """The route timeout the chart will render: ROUTE_TIMEOUT_S, else 300. A set key is
+    refused outside its range, and while the tool-research deadline is set at or above it
+    (every accepted value of that key is below 300, so unset needs no check). Errors name
+    the keys, never the supplied text."""
+    raw = values.get(ROUTE_TIMEOUT_KEY, "")
+    if raw == "":
+        return ROUTE_TIMEOUT_SECONDS
+    minimum, maximum = ROUTE_TIMEOUT_RANGE
+    if not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum:
+        raise ValueError(f"{ROUTE_TIMEOUT_KEY} must be an integer from {minimum} to {maximum}")
+    route = int(raw)
+    if float(tunables.effective(values)["tool_research_deadline_s"]) >= route:
+        raise ValueError("TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own "
+                         "deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, "
+                         "or raise ROUTE_TIMEOUT_S")
+    return route
+
+
 def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
     """Explicit request-bound selections as chart values; empty is omitted. A nonzero deadline stays
-    below the route timeout so the agent's 504 fires before the route cut. Errors name the field."""
+    below the route timeout so the agent's 504 fires before the route cut; with the deadline key
+    unset, the chart's deadline must. Errors name the field."""
     result: dict[str, int | float] = {}
     for name, (field, minimum, maximum) in REQUEST_INTEGER_FIELDS.items():
         raw = values.get(name, "")
@@ -1475,9 +1516,14 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
         if not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum:
             raise ValueError(f"{name} must be an integer from {minimum} to {maximum}")
         result[field] = int(raw)
-    deadline = result.get("requestDeadlineSeconds", 0)
-    if deadline >= ROUTE_TIMEOUT_SECONDS:
-        raise ValueError(f"REQUEST_DEADLINE_S must be 0 or below the {ROUTE_TIMEOUT_SECONDS} s route timeout")
+    route = route_timeout(values)
+    deadline = result.get("requestDeadlineSeconds")
+    if deadline is not None and deadline >= route:
+        raise ValueError(f"REQUEST_DEADLINE_S must be 0 or below the {route} s route timeout")
+    if deadline is None and route <= REQUEST_DEADLINE_DEFAULT_S:
+        raise ValueError(f"ROUTE_TIMEOUT_S must be above {REQUEST_DEADLINE_DEFAULT_S} while REQUEST_DEADLINE_S is "
+                         f"unset: the agent gets the chart's {REQUEST_DEADLINE_DEFAULT_S} s request deadline, which "
+                         "must end before the route cut. Raise ROUTE_TIMEOUT_S, or set REQUEST_DEADLINE_S below it")
     body = {**REQUEST_BODY_DEFAULTS, **{k: v for k, v in result.items() if k in REQUEST_BODY_DEFAULTS}}
     if body["requestBodyBudgetBytes"] < body["requestMaxBodyBytes"]:
         raise ValueError("REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES")
@@ -1486,6 +1532,12 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
         if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3})?", raw) or float(raw) > 300:
             raise ValueError(f"{REQUEST_WAIT_KEY} must be a number from 0 to 300")
         result["requestQueueWaitSeconds"] = float(raw) if "." in raw else int(raw)
+    # A body waiting for budget bytes outside /v1/chat* waits the full queue wait, not
+    # capped by the deadline, before its fixed 503: the route must not cut it first.
+    if result.get("requestQueueWaitSeconds", REQUEST_QUEUE_WAIT_DEFAULT_S) > route:
+        raise ValueError(f"{REQUEST_WAIT_KEY} must not be above ROUTE_TIMEOUT_S: a request waiting for body "
+                         "bytes waits that long before its 503, which must come before the route cut. Lower "
+                         f"{REQUEST_WAIT_KEY}, or raise ROUTE_TIMEOUT_S")
     return result
 
 

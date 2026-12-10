@@ -2160,6 +2160,22 @@ def test_openwebui_proxy_images_off_render_is_the_pinned_file():
 IMAGES_ON = {"models": {"reasoning": {"chatImagesEnabled": True}}}
 
 
+@pytest.mark.parametrize("route", [600, 601])
+def test_openwebui_proxy_idle_limits_follow_the_route_timeout_only_above_600(owui_chart, route):
+    """ROUTE_TIMEOUT_S's seam in the proxy: up to 600 s (the shipped 300 included) the config
+    is the repository file byte for byte; above it the read and send idle limits of both
+    locations take the Route's value, so the proxy never cuts a wait the Route allows."""
+    docs = _owui(owui_chart, {**RATINGS_ON, **IMAGES_ON, "route": {"timeoutSeconds": route}})
+    want = _proxy_conf()
+    if route > 600:
+        for name in ("proxy_read_timeout", "proxy_send_timeout"):
+            assert want.count(f"{name} 600s;") == 2
+            want = want.replace(f"{name} 600s;", f"{name} {route}s;")
+    assert docs["ConfigMap", "rag-openwebui-proxy"]["data"] == {"nginx.conf": want}
+    assert docs["Route", "rag-openwebui"]["metadata"]["annotations"] == {
+        "haproxy.router.openshift.io/timeout": f"{route}s"}
+
+
 @pytest.mark.parametrize("images", [False, True], ids=["images-off", "images-on"])
 @pytest.mark.parametrize("ratings", [False, True], ids=["ratings-off", "ratings-on"])
 def test_openwebui_proxy_configmap_carries_the_repository_config(owui_chart, ratings, images):
