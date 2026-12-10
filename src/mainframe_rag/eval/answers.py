@@ -2395,7 +2395,8 @@ def main(argv: list[str] | None = None) -> int:
 
             i = 0
             for pass_number in range(1, args.repeats + 1):
-                # A pass ends before the next starts, so a row is never in flight twice.
+                # A pass ends before the next starts, so a row's own opener (or session) is never
+                # in flight twice; a switch follow-up may still ask another row's question.
                 units = [unit for unit in passes if unit[0] == pass_number]
                 for (number, entry), session in zip(
                         units, _in_row_order(units, ask, args.concurrency), strict=True):

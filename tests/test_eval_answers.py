@@ -2132,6 +2132,115 @@ def test_rows_in_flight_need_an_http_agent(monkeypatch, capsys):
     assert "--concurrency above 1 needs --agent-url" in capsys.readouterr().err
 
 
+def test_repeats_passes_never_overlap_in_flight(http_answer_eval):
+    """Each pass ends before the next starts: rows of one pass are in flight together, the same
+    row's two passes never are."""
+    import threading
+    import time
+
+    import httpx2
+
+    lock = threading.Lock()
+    in_flight: list[str] = []
+    peak = [0]
+    overlap = [False]
+
+    def respond(request):
+        if request.url.path == "/healthz":
+            return httpx2.Response(200, json=_HEALTH)
+        if request.url.path == "/v1/search":
+            return httpx2.Response(200, json={"hits": []})
+        query = json.loads(request.content)["query"]
+        with lock:
+            overlap[0] |= query in in_flight
+            in_flight.append(query)
+            peak[0] = max(peak[0], len(in_flight))
+        time.sleep(0.1)
+        with lock:
+            in_flight.remove(query)
+        return httpx2.Response(200, json=_answer_payload())
+
+    entries = [_entry(id="ROW-1", query="first"), _entry(id="ROW-2", query="second")]
+    status, report, _, _ = http_answer_eval(respond, entries,
+                                            extra=("--concurrency", "4", "--repeats", "2"))
+    assert status == 0
+    assert (peak[0], overlap[0]) == (2, False)
+    assert [(r["id"], r["repeat"]) for r in report["results"]] == [
+        ("ROW-1", 1), ("ROW-2", 1), ("ROW-1", 2), ("ROW-2", 2)]
+
+
+def test_an_interrupted_process_exits_without_waiting_for_rows_in_flight(tmp_path):
+    """Ctrl-C on the real CLI process while the agent holds every row: the process exits
+    promptly and writes nothing; the held requests are abandoned."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+
+    from mainframe_rag.eval import answers
+
+    arrived = threading.Semaphore(0)
+    released = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, body):
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.reply(_HEALTH)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/v1/search":
+                self.reply({"hits": []})
+                return
+            arrived.release()
+            released.wait(timeout=30)
+            self.reply(_answer_payload())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    golden = tmp_path / "original.jsonl"
+    golden.write_text("".join(json.dumps(_entry(id=f"ROW-{n}", query=f"question {n}")) + "\n"
+                              for n in range(3)))
+    src = str(Path(answers.__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": src, "ORT_DISABLE_TELEMETRY": "1"}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "mainframe_rag.eval.answers", "--agent-url",
+         f"http://127.0.0.1:{server.server_port}", "--golden", str(golden), "--all",
+         "--concurrency", "2", "--out", str(tmp_path / "report.json")],
+        cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
+    try:
+        assert arrived.acquire(timeout=20) and arrived.acquire(timeout=20)  # two rows held
+        process.send_signal(signal.SIGINT)
+        returncode = process.wait(timeout=5)
+    finally:
+        released.set()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=2)
+    assert returncode != 0
+    assert not (tmp_path / "report.json").exists()
+    assert not (tmp_path / "evals/runs/eval_answers_runs.jsonl").exists()
+
+
 @pytest.mark.parametrize("value", ["0", "17", "two"])
 def test_rows_in_flight_outside_the_declared_range_are_refused(value):
     from mainframe_rag.eval import answers
