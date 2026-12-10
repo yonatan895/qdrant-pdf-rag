@@ -288,7 +288,8 @@ def check_mutation(mutation: dict, archive: Path, out: Path, tools: Path | None,
         return result
     finally:
         result["seconds"] = round(time.monotonic() - started, 3)
-        if not keep:
+        # A run that raised (an undrained process group) keeps its copies for inspection.
+        if not keep and "verdict" in result:
             for copy in (baseline_copy, mutant_copy):
                 shutil.rmtree(copy, ignore_errors=True)
 
