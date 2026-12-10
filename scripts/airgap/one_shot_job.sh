@@ -8,6 +8,12 @@
 #   created (from its create call); without it the uid is read by name. Returns 0 on
 #   completion, exits non-zero otherwise. Cleanup never touches the cluster Job, except a
 #   refused one, and that only by a delete conditional on its uid.
+#
+# Stops are recorded before they are signalled (one_shot_stop_requested below). Known
+# limit: a TERM sent to the whole process group reaches an observer's own just-started
+# client at the same moment as the observer; that client can drop it before any record
+# exists, and the observer's stop of it can be dropped too, so the launcher then waits
+# for that client to end by itself.
 
 # The API path of job/$1 in NAMESPACE, for a delete with DeleteOptions.
 job_api_path() {
@@ -93,6 +99,29 @@ reap_owned_child() {
     unset _reap_rc
 }
 
+# A child of a shell that traps TERM starts with that shell's handler, and a TERM
+# taken before the child has reset it is dropped (dash nearly always when the kill
+# follows the fork at once; bash seldom): a stop sent by signal alone can be lost.
+# So the watch records its stop (OSJ_STOP_RECORD, this launcher's own) before it
+# signals anything, and each child it may stop reads the record once its own
+# handlers are in place, before anything that blocks. The record is written with
+# `command :` and removed with `|| true`: a dist/ that cannot be written then costs
+# only this protection, never the shell (a failed redirection on the special builtin
+# `:` would end it) or the exit code (a failed removal under set -e would).
+# Named only by one_shot_stop_init, never taken from the environment.
+OSJ_STOP_RECORD=""
+one_shot_stop_requested() {
+    [ -e "$OSJ_STOP_RECORD" ]
+}
+
+# one_shot_stop_init JOB: names this launcher's stop record for job/JOB and clears it.
+# A launcher that runs the watch in a child calls it before the fork, so a stop it
+# records while the child starts is never cleared by the child.
+one_shot_stop_init() {
+    OSJ_STOP_RECORD=dist/$1-stopping.$$
+    rm -f "$OSJ_STOP_RECORD"
+}
+
 watch_one_shot_job() {
     _osj_job=$1
     _osj_timeout=$2
@@ -110,12 +139,16 @@ watch_one_shot_job() {
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
     rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
+    [ -n "$OSJ_STOP_RECORD" ] || one_shot_stop_init "$_osj_job"
     OSJ_JOB_UID=${5:-}
     if [ -z "$OSJ_JOB_UID" ]; then
         OSJ_JOB_UID=$($KC -n "$NAMESPACE" get job "$_osj_job" -o jsonpath='{.metadata.uid}' 2>/dev/null) || OSJ_JOB_UID=""
     fi
     stop_job_observers() {
         trap '' TERM INT
+        if [ -n "$WAIT_PID$LOGS_PID$QUOTA_PID$FAILED_PID" ]; then
+            command : 2>/dev/null > "$OSJ_STOP_RECORD" || true
+        fi
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
             [ -n "$observer_pid" ] || continue
             kill "$observer_pid" 2>/dev/null || true
@@ -128,8 +161,13 @@ watch_one_shot_job() {
         LOGS_PID=""
         QUOTA_PID=""
         FAILED_PID=""
+        rm -f "$OSJ_STOP_RECORD" 2>/dev/null || true
     }
     exit_if_cancelled() {
+        # A stop recorded by the launcher that runs this watch in a child is its TERM.
+        if [ "$cancelled" -eq 0 ] && one_shot_stop_requested; then
+            cancelled=143
+        fi
         [ "$cancelled" -ne 0 ] || return 0
         echo "::warning::observer cancelled; job/$_osj_job in namespace $NAMESPACE may still be running. Reconcile it explicitly before replacing the writer." >&2
         exit "$cancelled"
@@ -139,6 +177,7 @@ watch_one_shot_job() {
     # The handler also stops the observers: a trap between the last check and `wait`
     # would otherwise block until the Job wait ends, losing the operator's Ctrl-C.
     interrupt_job_observers() {
+        command : 2>/dev/null > "$OSJ_STOP_RECORD" || true
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
             [ -n "$observer_pid" ] || continue
             kill "$observer_pid" 2>/dev/null || true
@@ -147,6 +186,7 @@ watch_one_shot_job() {
     trap 'cancelled=143; interrupt_job_observers' TERM
     trap 'cancelled=130; interrupt_job_observers' INT
     trap stop_job_observers 0
+    exit_if_cancelled
     # Follow each pod once, including a replacement after a Job retry. The
     # Job wait remains authoritative; this is only a log overlay. A short
     # Job (mode collect) is not followed: its log is printed once at the end.
@@ -161,12 +201,14 @@ watch_one_shot_job() {
         # check and `wait` also ends the blocking stream.
         trap 'stopping=true; if [ -n "$stream_pid" ]; then kill "$stream_pid" 2>/dev/null || true; fi' TERM INT
         trap 'trap "" TERM INT; if [ -n "$stream_pid" ]; then reap_owned_child "$stream_pid"; fi; if [ -n "$pod_rows_file" ]; then rm -f "$pod_rows_file"; fi' 0
+        ! one_shot_stop_requested || exit 0
         pod_rows_file=$(mktemp)
         followed_pods=" "
-        while [ "$stopping" = false ]; do
-            $KC -n "$NAMESPACE" get pods -l "job-name=$_osj_job" \
+        while [ "$stopping" = false ] && ! one_shot_stop_requested; do
+            ( ! one_shot_stop_requested || exit 1
+              exec $KC -n "$NAMESPACE" get pods -l "job-name=$_osj_job" \
                 --sort-by=.metadata.creationTimestamp \
-                -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' > "$pod_rows_file" 2>/dev/null &
+                -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' ) > "$pod_rows_file" 2>/dev/null &
             stream_pid=$!
             [ "$stopping" = false ] || break
             wait "$stream_pid" || true
@@ -177,7 +219,7 @@ watch_one_shot_job() {
                 [ -n "$pod_name" ] || continue
                 case "$followed_pods" in *" $pod_name "*) continue ;; esac
                 case "$pod_phase" in Running|Succeeded|Failed) ;; *) continue ;; esac
-                $KC -n "$NAMESPACE" logs -f "$pod_name" 2>/dev/null &
+                ( ! one_shot_stop_requested || exit 1; exec $KC -n "$NAMESPACE" logs -f "$pod_name" ) 2>/dev/null &
                 stream_pid=$!
                 [ "$stopping" = false ] || break
                 wait "$stream_pid" || true
@@ -186,7 +228,7 @@ watch_one_shot_job() {
                 followed_pods="$followed_pods$pod_name "
             done < "$pod_rows_file"
             [ "$stopping" = false ] || break
-            sleep 2 &
+            ( ! one_shot_stop_requested || exit 1; exec sleep 2 ) &
             stream_pid=$!
             [ "$stopping" = false ] || break
             wait "$stream_pid" || true
@@ -197,7 +239,8 @@ watch_one_shot_job() {
     LOGS_PID=$!
     exit_if_cancelled
     fi
-    $KC -n "$NAMESPACE" wait --for=condition=complete "job/$_osj_job" --timeout="${_osj_timeout}s" &
+    ( ! one_shot_stop_requested || exit 1
+      exec $KC -n "$NAMESPACE" wait --for=condition=complete "job/$_osj_job" --timeout="${_osj_timeout}s" ) &
     WAIT_PID=$!
     exit_if_cancelled
     # A failed Job never becomes complete, so the wait above would run to the
@@ -209,7 +252,10 @@ watch_one_shot_job() {
         probe_pid=""
         trap 'stopping=true; if [ -n "$probe_pid" ]; then kill "$probe_pid" 2>/dev/null || true; fi' TERM INT
         trap 'trap "" TERM INT; if [ -n "$probe_pid" ]; then reap_owned_child "$probe_pid"; fi' 0
-        $KC -n "$NAMESPACE" wait --for=condition=failed "job/$_osj_job" --timeout="${_osj_timeout}s" >/dev/null 2>&1 &
+        ! one_shot_stop_requested || exit 0
+        # A stopped probe exits 1: only the client's 0 means the Job failed.
+        ( ! one_shot_stop_requested || exit 1
+          exec $KC -n "$NAMESPACE" wait --for=condition=failed "job/$_osj_job" --timeout="${_osj_timeout}s" ) >/dev/null 2>&1 &
         probe_pid=$!
         [ "$stopping" = false ] || exit 0
         probe_result=0
@@ -239,11 +285,13 @@ watch_one_shot_job() {
             probe_file=""
             trap 'stopping=true; if [ -n "$probe_pid" ]; then kill "$probe_pid" 2>/dev/null || true; fi' TERM INT
             trap 'trap "" TERM INT; if [ -n "$probe_pid" ]; then reap_owned_child "$probe_pid"; fi; if [ -n "$probe_file" ]; then rm -f "$probe_file"; fi' 0
+            ! one_shot_stop_requested || exit 0
             probe_file=$(mktemp)
-            while [ "$stopping" = false ]; do
-                $KC -n "$NAMESPACE" get events \
+            while [ "$stopping" = false ] && ! one_shot_stop_requested; do
+                ( ! one_shot_stop_requested || exit 1
+                  exec $KC -n "$NAMESPACE" get events \
                     --field-selector "involvedObject.uid=$OSJ_JOB_UID,reason=FailedCreate" \
-                    -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' > "$probe_file" 2>/dev/null &
+                    -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' ) > "$probe_file" 2>/dev/null &
                 probe_pid=$!
                 [ "$stopping" = false ] || break
                 wait "$probe_pid" || : > "$probe_file"
@@ -256,8 +304,9 @@ watch_one_shot_job() {
                     # pod list misses pods already removed. Any read failure
                     # counts as "a pod may exist".
                     pods_seen=""
-                    $KC -n "$NAMESPACE" get job "$_osj_job" \
-                        -o jsonpath='{.status.active}{" "}{.status.succeeded}{" "}{.status.failed}{" "}{.status.uncountedTerminatedPods}' > "$probe_file" 2>/dev/null &
+                    ( ! one_shot_stop_requested || exit 1
+                      exec $KC -n "$NAMESPACE" get job "$_osj_job" \
+                        -o jsonpath='{.status.active}{" "}{.status.succeeded}{" "}{.status.failed}{" "}{.status.uncountedTerminatedPods}' ) > "$probe_file" 2>/dev/null &
                     probe_pid=$!
                     [ "$stopping" = false ] || break
                     if wait "$probe_pid"; then
@@ -270,8 +319,9 @@ watch_one_shot_job() {
                     # The pod list is read last: it is the freshest view, so
                     # only a pod created between it and the kill can be missed.
                     if [ -z "$pods_seen" ]; then
-                        $KC -n "$NAMESPACE" get pods -l "batch.kubernetes.io/controller-uid=$OSJ_JOB_UID" \
-                            -o name > "$probe_file" 2>/dev/null &
+                        ( ! one_shot_stop_requested || exit 1
+                          exec $KC -n "$NAMESPACE" get pods -l "batch.kubernetes.io/controller-uid=$OSJ_JOB_UID" \
+                            -o name ) > "$probe_file" 2>/dev/null &
                         probe_pid=$!
                         [ "$stopping" = false ] || break
                         if wait "$probe_pid"; then
@@ -288,7 +338,7 @@ watch_one_shot_job() {
                         break
                     fi
                 fi
-                sleep 5 &
+                ( ! one_shot_stop_requested || exit 1; exec sleep 5 ) &
                 probe_pid=$!
                 [ "$stopping" = false ] || break
                 wait "$probe_pid" || true
@@ -326,6 +376,7 @@ watch_one_shot_job() {
         trap 'interrupt_refused_job_delete 130' INT
         delete_result=1
         if _osj_opts=$(job_delete_options "$_osj_job" "$OSJ_JOB_UID"); then
+            # A stop this client drops is bounded by its timeouts (up to 30 s).
             $KC delete --raw "$(job_api_path "$_osj_job")" -f "$_osj_opts" --request-timeout=30s >/dev/null 2>&1 &
             DELETE_PID=$!
             delete_result=0
@@ -333,6 +384,7 @@ watch_one_shot_job() {
             DELETE_PID=""
         fi
         if [ "$delete_result" -eq 0 ]; then
+            # A stop this client drops is bounded by its timeouts (up to 300 s).
             $KC -n "$NAMESPACE" wait --for=delete "job/$_osj_job" --timeout=300s --request-timeout=30s >/dev/null 2>&1 &
             DELETE_PID=$!
             wait "$DELETE_PID" || delete_result=$?

@@ -32,7 +32,7 @@ from scripts.gitlab_lanes import (
 )
 from scripts.review_tooling import ALL_KNOWN_LANES
 
-from tests.helpers_posix_shells import posix_shells
+from tests.helpers_posix_shells import fork_window_proofs, posix_shells
 
 ROOT = Path(__file__).resolve().parents[1]
 GITLAB = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())
@@ -1371,6 +1371,20 @@ def test_dash_cases_are_collected_where_dash_exists_and_always_on_github(github,
     environ = {} if github is None else {'GITHUB_ACTIONS': github}
     assert posix_shells(environ, lambda name: dash if name == 'dash' else f'/usr/bin/{name}') == expected
     assert set(expected) <= JOB_SHELLS.keys()
+
+
+@pytest.mark.parametrize(('github', 'cc', 'sh', 'expected'), [
+    (None, '/usr/bin/cc', '/usr/bin/dash', True),
+    # A GitHub runner without the prerequisites still collects the proofs, which then fail.
+    ('true', None, '/usr/bin/bash', True),
+    (None, None, '/usr/bin/dash', False),
+    (None, '/usr/bin/cc', '/usr/bin/bash', False),
+    ('', None, '/usr/bin/bash', False),
+], ids=['cc-and-dash', 'github-without-them', 'no-cc', 'sh-is-bash', 'kit'])
+def test_fork_window_proofs_are_collected_where_they_can_run_and_always_on_github(github, cc, sh, expected):
+    environ = {} if github is None else {'GITHUB_ACTIONS': github}
+    tools = {'cc': cc, 'sh': '/usr/bin/sh'}
+    assert fork_window_proofs(environ, tools.get, lambda path: sh if path == '/usr/bin/sh' else path) is expected
 
 
 def shell_run(tmp_path, shell, script, env, cwd):

@@ -18,7 +18,7 @@ import struct
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
@@ -2490,6 +2490,24 @@ def _zos(outcome: object, **extra: Any) -> dict[str, Any]:
             "truncated": outcome == "truncated", "bytes": 53, **extra}
 
 
+def _read(outcome: str, **extra: Any) -> dict[str, Any]:
+    """One z/OS entry of a tool-research turn's `observations`."""
+    return {"source": "zos", "tool": "dataset_read", **_zos(outcome, **extra)}
+
+
+def _splunk(outcome: str, code: str | None = None) -> dict[str, Any]:
+    """One Splunk entry of a tool-research turn's `observations`, as the agent's ledger writes it."""
+    from mainframe_rag.agent.answer_tools import ToolLedger
+    from mainframe_rag.agent.splunk_tool import SplunkObservation
+
+    rows = "JOB1\nJOB2\n" if outcome in ("complete", "truncated") else ""
+    search = SplunkObservation(target="smf30 JOBNAME=PAYROLL", days=1, outcome=outcome, code=code,
+                               acquired_at="2026-11-27T21:00:00Z", body=rows,
+                               byte_count=len(rows), rows=2 if rows else 0, received=2 if rows else 0)
+    (entry,) = ToolLedger(observations=(search,), stop_reason="model_done", steps=1).facts()
+    return entry
+
+
 @pytest.mark.parametrize(("meta", "expected"), [
     ({"zos_observation": _zos("complete")}, f"Source-matched · 1 citation · {ZOS_NOTE}"),
     ({"zos_observation": _zos("truncated")}, f"Source-matched · 1 citation · {ZOS_NOTE}"),
@@ -2506,10 +2524,57 @@ def _zos(outcome: object, **extra: Any) -> dict[str, Any]:
     ({"zos_observation": "complete"}, "Source-matched · 1 citation"),
     ({"zos_observation": {"outcome": ["complete"]}}, "Source-matched · 1 citation"),
     ({"zos_observation": None, "feedback_suppressed": True}, "Source-matched · 1 citation"),
+    # A tool-research turn: one part for every source whose text reached the prompt, from
+    # `observations` (ADR-0017 D7), in the order the ledger names them.
+    ({"observations": [_splunk("complete")]},
+     "Source-matched · 1 citation · Includes a Splunk observation — live text, not a manual citation"),
+    ({"observations": [_splunk("truncated")], "verification_state": "unverified_draft",
+      "citations": []},
+     ("Unverified draft — no eligible citation · "
+      "Includes a Splunk observation — live text, not a manual citation")),
+    ({"zos_observation": _zos("complete"),
+      "observations": [_read("complete"), _splunk("complete")]},
+     ("Source-matched · 1 citation · "
+      "Includes a z/OS observation and a Splunk observation — live text, not manual citations")),
+    ({"zos_observation": _zos("complete"),
+      "observations": [_read("complete"), _read("denied", code="denied"), _read("truncated")]},
+     "Source-matched · 1 citation · Includes 2 z/OS observations — live text, not manual citations"),
+    # Calls that brought no text add nothing; the ledger states them.
+    ({"zos_observation": _zos("denied", code="denied"),
+      "observations": [_read("denied", code="denied"), _splunk("unavailable", code="timeout")],
+      "verification_state": "insufficient_evidence", "citations": []},
+     "Insufficient evidence — not operational guidance"),
+    # A source the Pipe has no label for still shows, under the generic label.
+    ({"observations": [{**_splunk("complete"), "source": "unlabelled", "tool": "x"}]},
+     "Source-matched · 1 citation · Includes a live observation — live text, not a manual citation"),
+    # The two fields disagreeing never hides the z/OS read the single field names.
+    ({"zos_observation": _zos("complete"), "observations": []},
+     f"Source-matched · 1 citation · {ZOS_NOTE}"),
 ])
 def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expected):
     _, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(**meta))))
     assert _final_status(events) == expected
+
+
+def test_every_observation_source_the_agent_has_shows_its_own_status_part():
+    """ADR-0017 G7 for every observation kind the agent has, read from the agent and never
+    listed here: an observation that reached the prompt changes the final status, and a source
+    shows under its own label, not the one a source the Pipe does not know gets."""
+    from mainframe_rag.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS, Observation
+
+    def status(observations: list[dict[str, Any]]) -> str:
+        meta = _final_meta(observations=observations)
+        return _final_status(run_pipe(FakeAgent(_frames("Answer.", meta=meta)))[1])
+
+    kinds = get_args(Observation.__value__)
+    assert {kind.source for kind in kinds} == set(SOURCE_CALL_CEILINGS)
+    empty = status([])
+    unknown = status([{"source": "unlabelled-source", "tool": "x", "outcome": "complete"}])
+    for kind in kinds:
+        assert SOURCE_TOOLS[kind.tool] == kind.source
+        shown = status([{"source": kind.source, "tool": kind.tool, "outcome": "complete"}])
+        assert shown != empty, kind.source
+        assert shown != unknown, kind.source
 
 
 # --- Tool-directed research (ADR-0017 D10) -----------------------------------
