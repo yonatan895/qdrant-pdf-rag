@@ -17,6 +17,11 @@ from mainframe_rag.agent.cites import extract_body_and_citations, is_citation_sh
 from mainframe_rag.agent.live_state import ZOS_HISTORY_NOTICE, ZOS_OBSERVATION_MARKER
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.ports import ChatMessage
+from mainframe_rag.retrieve.query import (
+    CITE_HEADING_MAX_CHARS,
+    CITE_LABEL_MAX_CHARS,
+    CITE_TITLE_MAX_CHARS,
+)
 
 # The system message as the maintainer approved it (2026-12-10). A changed byte, a comma
 # included, is a new version and a new rehearsal on both lanes; a test pins its digest.
@@ -139,11 +144,23 @@ _READS_HEAD = ["<details>", "<summary>What Rosetta read from your image</summary
 _READS_END = "</details>"
 _IMAGE_LINES = frozenset(f"**Image {n}**" for n in range(1, 100))
 _REFERENCE = re.compile(r"Answer reference: `[0-9a-f]{12}`")
-# A carried line longer than this is dropped and counted before the citation grammar reads it:
-# that grammar's lazy fields cost the square of a line's length, and a real citation (doc id,
-# title, heading path, page) is far shorter.
-_CITATION_MAX_CHARS = 512
-_FENCE = re.compile(r"[ \t]*(?:```|~~~)")
+# A carried line longer than the longest citation the agent can write is dropped and counted
+# before the citation grammar reads it (that grammar's lazy fields cost the square of a line's
+# length). The longest: "<doc id> <title>, <heading>, p. <page>" with the formatter's bounds
+# (retrieve.query.format_citation: CITE_TITLE_MAX_CHARS 200, CITE_HEADING_MAX_CHARS 400,
+# CITE_LABEL_MAX_CHARS 32, which also covers the "PDF n-m" form). A doc id has no bound of its
+# own for a PDF (its file stem); assumed at most 255, a file name's limit on the hosts that
+# ingest (a text document's id is at most 100).
+_DOC_ID_MAX_CHARS = 255
+_CITATION_MAX_CHARS = (
+    _DOC_ID_MAX_CHARS + len(" ") + CITE_TITLE_MAX_CHARS + len(", ") + CITE_HEADING_MAX_CHARS
+    + len(", p. ") + CITE_LABEL_MAX_CHARS
+)  # 895
+# The characters the grammar reads in one request, whatever the history's size: past it, every
+# further new line is dropped and counted. About 27 lines at the cap, about 0.1 s of grammar at
+# worst on the event loop (docs/agent.md#state-of-play); a chat of a dozen answers with a handful
+# of citations each (about 140 characters) reads under 10,000.
+_CITATIONS_CHECKED_MAX_CHARS = 24_000
 
 
 class ObservationChat(Exception):
@@ -230,14 +247,19 @@ def _validated_section(content: str) -> list[str]:
     outside any code fence, after a blank line, ending the answer (but for the docs Pipe's
     tail). Anything else, a fenced or quoted list among them, yields nothing."""
     lines = content.split("\n")
-    fenced = False
+    opened: tuple[str, int] | None = None
     start = None
     for index, line in enumerate(lines):
-        if _FENCE.match(line):
-            fenced = not fenced
-        elif not fenced and line == _CITATIONS_OPEN and index > 0 and lines[index - 1] == "":
+        fence = _fence(line)
+        if opened is None and fence is not None:
+            opened = (fence[0], fence[1])
+        elif opened is not None:
+            if (fence is not None and fence[0] == opened[0] and fence[1] >= opened[1]
+                    and not fence[2].strip()):
+                opened = None
+        elif line == _CITATIONS_OPEN and index > 0 and lines[index - 1] == "":
             start = index
-    if start is None or fenced:
+    if start is None or opened is not None:
         return []
     items: list[str] = []
     end = start + 1
@@ -247,6 +269,20 @@ def _validated_section(content: str) -> list[str]:
     if not _is_pipe_tail(lines[end:]):
         return []
     return items
+
+
+def _fence(line: str) -> tuple[str, int, str] | None:
+    """A code-fence line: any indent of blanks, then a run of three or more backticks or tildes,
+    then the rest of the line; (the character, the run's length, the rest), else None. Read
+    loosely, so a doubtful line fences more of an answer and carries less, never more. A fence
+    closes only on a line of the same character, a run at least as long and nothing else but
+    blanks, as in CommonMark and the docs Pipe's own fences."""
+    text = line.lstrip(" \t")
+    if not text or text[0] not in "`~":
+        return None
+    rest = text.lstrip(text[0])
+    run = len(text) - len(rest)
+    return (text[0], run, rest) if run >= 3 else None
 
 
 def _is_pipe_tail(lines: list[str]) -> bool:
@@ -290,7 +326,7 @@ def _is_pipe_tail(lines: list[str]) -> bool:
 def _well_formed(citation: str) -> bool:
     """A manual citation line as the agent's validator accepts one, its doc id being the
     leading token: "<doc id> <title>, <heading>, p. <page>"."""
-    if len(citation) > _CITATION_MAX_CHARS or citation != citation.strip():
+    if citation != citation.strip():
         return False
     return is_citation_shaped(citation, frozenset({citation.split(" ", 1)[0]}))
 
@@ -300,10 +336,21 @@ def _carried_citations(answers: Sequence[ChatMessage]) -> tuple[tuple[str, ...],
     each; how many lines were dropped as not well-formed)."""
     seen: dict[str, None] = {}
     dropped = 0
+    budget = _CITATIONS_CHECKED_MAX_CHARS
     for message in answers:
         for citation in _validated_section(message.content):
+            if citation in seen:
+                continue
+            if len(citation) > _CITATION_MAX_CHARS:
+                dropped += 1
+                continue
+            if len(citation) > budget:
+                budget = 0  # spent: every further line is dropped too
+                dropped += 1
+                continue
+            budget -= len(citation)
             if _well_formed(citation):
-                seen.setdefault(citation, None)
+                seen[citation] = None
             else:
                 dropped += 1
     return tuple(seen), dropped

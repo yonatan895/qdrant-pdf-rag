@@ -301,6 +301,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "prompt_order": "retrieval",
     "answer_coding_mode_enabled": True,
     "answer_spl_mode_enabled": False,  # off pending maintainer sign-off
+    "state_of_play_enabled": False,
+    "state_of_play_max_tokens": 900,
+    "state_of_play_zos_strip_enabled": False,
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
