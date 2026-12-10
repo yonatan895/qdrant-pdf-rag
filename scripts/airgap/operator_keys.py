@@ -1083,7 +1083,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
-        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search (ADR-0017 D10).",
+        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
     ),
     OperatorKey(
@@ -1100,6 +1100,41 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_AUDIT_SECRET_KEY", _SEC_TOOL_RESEARCH, "str", "audit-key",
         "Data key of the audit-tag key in TOOL_RESEARCH_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="toolResearch.auditKey.key",
+    ),
+    # splunk_search (ADR-0017 D4): the agent as the Splunk gateway's second caller, and the site
+    # names of the gateway's fixed SMF templates. No default: unset, a source's templates are
+    # not offered; the names are site facts, so no refusal shows them.
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
+        "Operator-created Secret with data key agent-secret (the agent's own bearer to the Splunk gateway; "
+        "required with splunk_search listed), read by the agent and the gateway; never SPLUNK_GATEWAY_SECRET.",
+        _EX_MAP, helm_path="toolResearch.splunk.secretName",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SMF30", _SEC_TOOL_RESEARCH, "str", "",
+        "Site names of the SMF 30 records for splunk_search, comma-separated name=value: index, sourcetype, "
+        "retention_days, job, step, procstep, program, completion, abend, subtype (unset: no SMF 30 templates).",
+        _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
+        "Site names of the SMF 14 and 15 records for splunk_search, comma-separated name=value: index, "
+        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 14/15 templates).",
+        _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
+        "Site names of the SMF 62 and 64 records for splunk_search, comma-separated name=value: index, "
+        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 62/64 templates).",
+        _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
+        "The operator's record that ADR-0017 D6's paced check passed at this site (\"no Splunk tool is offered "
+        "before that check\": a paced stream with keepalives outlives the site router's idle limit, recorded "
+        "with the qualification receipt, D8). splunk_search also needs an operation deadline above the 300 s "
+        "route timeout, which no deadline key can set yet, so validate and deploy refuse it until then.",
+        _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
     ),
 
     # --- Scheduled site evaluation (default OFF) ---

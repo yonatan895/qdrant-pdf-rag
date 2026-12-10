@@ -323,7 +323,9 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
   (`python3 -I scripts/airgap/operator_keys.py --check` and
-  `tests/test_airgap_operator_config.py`). `common.sh`'s `export_operator_env`
+  `tests/test_airgap_operator_config.py`). The extension-surface check builds its chart values
+  from the mapper's output, so a value removed from `values.yaml` alone is caught by the chart
+  contract test that pins the defaults (`tests/test_helm_chart_contracts.py`), not by that check. `common.sh`'s `export_operator_env`
   exports every non-empty `OPERATOR_ENV_KEYS` entry before invoking
   `model_config.py` or `map_values.py`, so file-only `airgap.env` assignments
   cannot be dropped by a hand-maintained export list.
@@ -3091,6 +3093,54 @@ release value or script output changes, whatever the keys below hold.
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
   `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
   header.
+- **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
+  second caller, `service:rag-agent`, and runs only the gateway's four fixed SMF templates
+  ([team tools](team-tools.md#splunk-agent-caller)). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
+  `toolResearch.splunk.secretName`) names an operator-created Secret with data key
+  `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the agent's own bearer at the gateway, read
+  by the agent and the gateway pods; it is never `SPLUNK_GATEWAY_SECRET`, the mode's or a z/OS
+  read's Secret. `TOOL_RESEARCH_SPLUNK_SMF30`, `TOOL_RESEARCH_SPLUNK_SMF14_15` and
+  `TOOL_RESEARCH_SPLUNK_SMF62_64` (chart `toolResearch.splunk.smf.*`) are the site's names for
+  each SMF source, comma-separated `name=value`: `index` (one of the gateway's
+  `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job`, and for SMF 30
+  `step`, `procstep`, `program`, `completion`, `abend`, `subtype`, for the others `dataset`
+  and `record_type`. There is no default: a source left unset offers none of its templates, and
+  at least one is required. While `splunk_search` is listed (and only then) the chart renders
+  the agent's `TOOL_RESEARCH_SPLUNK_URL` and secret, the gateway's `SPLUNK_GATEWAY_AGENT_SECRET`,
+  its `smf.json` names file, and an ingress rule for agent pods on the gateway's
+  NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
+  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
+  or values fall outside those rules or an index the gateway may not search, or unless every
+  Open WebUI sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES` (either gateway mode:
+  the agent sees no group on the Docs path), or with `AGENT_NETWORK_POLICY=false` or
+  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
+  are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
+  deployed and no monitoring namespace reaches the agent port (metrics stay on in-namespace).
+  Whenever `TOOL_RESEARCH_SPLUNK_SECRET` is set, listed or not, validate and deploy
+  also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
+  mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
+  site name is shown. The call ceiling and timeout are site tunables
+  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
+  count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
+  check and an approved operation deadline, and validate, deploy, the chart and the agent's
+  start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
+  `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
+  and an operation deadline above the 300 s route timeout. `TOOL_RESEARCH_DEADLINE_S` and
+  `REQUEST_DEADLINE_S` are both refused at 300 s or more, so **`splunk_search` cannot be listed
+  through validate and deploy yet**: the keys above can be set and are written, and render nothing,
+  until a deadline above the route timeout can be set. The chart and the agent accept a request
+  deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or
+  environment-only install can list the tool today, with both conditions still enforced; the
+  mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that
+  gets past 300 s is the global request deadline, which raises it for every request, not only
+  tool-research turns. Field names in the SMF keys follow the gateway's one rule
+  (`site_field_names` in `src/mainframe_rag/gateways/smf_templates.json`): validate and deploy
+  refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
+  templates' own names except a field's own output name); the chart checks the shape only, so on a
+  helm-direct install a refused name renders and the gateway then refuses to start. The agent reads the
+  gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
+  the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
+  the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;

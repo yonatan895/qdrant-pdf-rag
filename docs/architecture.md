@@ -15,6 +15,7 @@ Build a **citation-first expert mainframe agent** that answers operational quest
 | Layer | System | Job |
 |---|---|---|
 | Live state (caller-supplied) | Splunk (existing) | Events, jobs, messages *now* (context in, not crawl — ADR-0001) |
+| Live state (agent-fetched, Splunk) | Splunk gateway (ADR-0015), one caller of the agent (ADR-0017) | Default-off: tool-directed research may run four fixed SMF templates (jobs by program, job steps, failed steps, jobs by data set) through the template gateway as the caller `service:rag-agent`; the model picks a template and validated parameters, never SPL. Rows are untrusted observations for one answer, never cached, indexed or stored, so Splunk stays the system of record and nothing is crawled ([agent.md](agent.md#tool-directed-research)) |
 | Live state (agent-fetched) | Zowe MCP server, read-only (ADR-0003) | Authorized typed read-only observations; only exact-target `job_status` is approved; a read-only pilot (`dataset_read` default, opt-in `job_status` and DD-scoped `jes_spool_read`) is proposed (ADR-0012); `uss_read` unapproved; bounded, audited, default-off; the Docs routes plan the pilot's `dataset_read` when enabled (see [agent.md](agent.md#source-observations)) |
 | Knowledge | Qdrant (self-hosted) | Manuals, precedent, "what does this mean / how is this supposed to work" |
 | Reasoning | Internal vLLM / LiteLLM (platform team) | Thinking model for citation + solution / script generation |
@@ -216,7 +217,9 @@ uses the configured reasoning model; citation eligibility alone is not semantic
 support or script validation. ADR-0003 live-state routing/fetch helpers exist
 behind a default-off flag, but endpoint prompt wiring is still required
 (ROADMAP: agent-initiated live-state retrieval and read-only ops tool-calling).
-Splunk remains caller-supplied context.
+Splunk remains caller-supplied context, except the default-off tool-research Splunk
+search: fixed SMF templates through the Splunk gateway, rows read for one answer and
+kept nowhere (ADR-0001 as amended by ADR-0017 C4).
 
 ### 4.5 Outbound HTTP, Agent Lifespan & API Contracts
 

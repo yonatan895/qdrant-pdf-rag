@@ -2343,17 +2343,23 @@ exit 0
 """
 
 
-def _splunk_validate(tree, **env):
+def _splunk_validate(tree, kubectl=SPLUNK_KUBECTL, indexes=(), **env):
     import base64
     import json
 
     _openwebui_tree(tree)
+    # The gateway's data file, whose site field-name rule the mapper reads from the checkout.
+    data = tree / "src" / "mainframe_rag" / "gateways"
+    data.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "src" / "mainframe_rag" / "gateways" / "smf_templates.json", data)
     config = tree / "site-splunk-gateway.json"
-    config.write_text(json.dumps({"gateway": "splunk", "backend": {
-        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+    backend = {"ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}
+    if indexes:
+        backend["allowed_indexes"] = list(indexes)
+    config.write_text(json.dumps({"gateway": "splunk", "backend": backend}))
     ca = tree / "site-splunk-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
-    write_stub(tree / "bin" / "kubectl", SPLUNK_KUBECTL)
+    write_stub(tree / "bin" / "kubectl", kubectl)
     selected = {
         **OWUI_OPERATOR_ENV, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
         "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(config),
@@ -3183,7 +3189,8 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
-     "TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); tool names are not shown"),
+     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); tool names "
+      "are not shown")),
     ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
     # What an operator of the read-only selection must add: validate names the key and the Secret's data key.
     ({"TOOL_RESEARCH_PIPE_SECRET": ""},
@@ -3260,6 +3267,57 @@ def test_validate_live_tool_research_secret_problems_fail(tree, env, message):
     assert message in r.stderr
     out = r.stdout + r.stderr
     assert TOOLS_GOOD_ENTRY not in out and "short-entry-7731" not in out
+
+
+# splunk_search (ADR-0017 D4): the agent's own bearer at the Splunk gateway, in its own Secret.
+TOOLS_GOOD_AGENT = "Sa7_-" * 8
+_SPLUNK_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jsonpath='*)""", """  *'get secret tools-pipe '*'jsonpath='*) printf '%s' "${ENTRY_B64:-}" ;;
+  *'get secret tools-splunk '*'jsonpath='*) printf '%s' "${AGENT_B64:-}" ;;
+  *'get secret tools-splunk'*)
+    case "${TS_SECRET:-ok}" in
+      notfound) echo 'Error from server (NotFound): secrets "tools-splunk" not found' >&2; exit 1 ;;
+    esac ;;
+  *'get secret splunk-gw '*'jsonpath='*)""")
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({}, None),
+    # Not named: nothing of it is read.
+    ({"TOOL_RESEARCH_SPLUNK_SECRET": "", "TS_SECRET": "notfound", "MISSING_KEY": "agent-secret"}, None),
+    ({"TS_SECRET": "notfound"}, ("Secret 'tools-splunk' not found in namespace 'mainframe-rag' — create it (key "
+                                 "agent-secret), or unset TOOL_RESEARCH_SPLUNK_SECRET")),
+    ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
+    # Listed, with the paced check recorded: refused, since no deadline key can exceed the route
+    # timeout yet (ADR-0017 D6, D10 step 5).
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search,splunk_search", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"},
+     "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds"),
+    ({"AGENT_B64": _b64(b"short-agent-7731")},
+     ("E_TOOL_RESEARCH_SPLUNK_SECRET: Secret tools-splunk key agent-secret must be at least 32 characters, each A-Z, "
+      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
+    ({"AGENT_B64": _b64(SPLUNK_GOOD_BEARER.encode())},
+     ("E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED: Secret tools-splunk key agent-secret holds the value of Secret splunk-gw "
+      "key bearer-secret: the agent's bearer at the Splunk gateway is its own, never Open WebUI's (ADR-0017 D4); "
+      "neither value is shown")),
+])
+def test_validate_live_checks_the_agents_splunk_secret_whenever_it_is_named(tree, env, message):
+    """With the agent's gateway Secret named validate reads it before any change: it exists, has
+    its key, has the accepted shape and is not Open WebUI's bearer. No value is shown. The tool is
+    not listed: the mapper refuses the listing until ADR-0017 D6's deadline can be set, and a
+    site prepares the Secret first."""
+    r = _splunk_validate(tree, _SPLUNK_TOOL_KUBECTL, ("idx_a",), AIRGAP_DRYRUN="0", **{
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
+        "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+        "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
+        "TOOL_RESEARCH_SPLUNK_SMF30": ("index=idx_a,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
+                                       "program=F2,completion=F2,abend=F2,subtype=F2"),
+        "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), "AGENT_B64": _b64(TOOLS_GOOD_AGENT.encode()), **env})
+    out = r.stdout + r.stderr
+    if message is None:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and message in r.stderr
+    for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, "short-agent-7731", "idx_a"):
+        assert value not in out, value
 
 
 def test_validate_live_refuses_one_value_in_both_pipe_secrets(tree):

@@ -2163,7 +2163,11 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
                  answer_tools.ManualsSearch(after=1, outcome="unavailable")):
         assert made.ledger_line().startswith(names["_PLAN_SEARCH_MADE"])
     assert probe.LEDGER_HEADER == answer_tools.LEDGER_HEADER
-    assert checks.TOOL_RESEARCH_TOOLS == config.TOOL_RESEARCH_TOOL_NAMES
+    # The lane lists every tool of the catalogue but one, named here: the operator path the lane
+    # deploys through refuses splunk_search until ADR-0017 D6's precondition holds (the paced check
+    # and an operation deadline above the 300 s route timeout, which no deadline key can set yet).
+    lane_cannot_list = ("splunk_search",)
+    assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
     entry = docs_pipe.TOOL_RESEARCH
     assert (f"{client.DOCS_FUNCTION}.{entry.id}", entry.name) == client.TOOL_RESEARCH_MODEL
