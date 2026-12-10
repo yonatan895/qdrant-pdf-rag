@@ -36,6 +36,7 @@ try:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        route_timeout,
         site_eval_config,
         team_tools_config,
         tool_research_config,
@@ -67,6 +68,7 @@ except ModuleNotFoundError:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        route_timeout,
         site_eval_config,
         team_tools_config,
         tool_research_config,
@@ -343,6 +345,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     except ValueError as exc:
         die(str(exc))
 
+    # The Open WebUI Route's timeout: ROUTE_TIMEOUT_S, else 300 (request_overrides holds the
+    # deadline below it; this call refuses a tool-research deadline that is not).
+    try:
+        route_timeout_s = route_timeout(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
     route_ca = ""
     # The namespace service CA is the destination CA of the Open WebUI reencrypt Route.
     if openwebui:
@@ -575,7 +584,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
         "route": {
-            "timeoutSeconds": 300,
+            "timeoutSeconds": route_timeout_s,
             "destinationCA": route_ca,
         },
         "storage": {"className": storage_class},

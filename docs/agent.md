@@ -1393,6 +1393,9 @@ immediate 503 (row in `docs/eval.md` section 10).
   The Setting is refused at 300 s or more (`config.TOOL_RESEARCH_DEADLINE_CEILING_S`,
   exclusive, pinned against the chart's `route.timeoutSeconds`): a value above the
   route timeout waits for the recorded paced slow-model check and its own approval.
+  A site that sets [`ROUTE_TIMEOUT_S`](deploy.md#route-timeout) has validate refuse this
+  key at or above it, and, with this key unset, a request deadline of 300 s or more while
+  the mode is on (ADR-0017 D6's interim rule is not lifted by a longer route).
   Owner: `app._RequestSpan.rebound`. Operator key `TOOL_RESEARCH_DEADLINE_S`, a
   [site tunable](deploy.md#site-tunables) from 1 to 299 (unset keeps the request deadline).
 - **Embed-input bound** (`embed_max_input_chars` > 0, characters of the exact
@@ -1551,7 +1554,7 @@ nothing or needs its own decision.
 | `tool_research_max_steps` | 6 | 1..12 (..6) | the gateway's load: a step is one planning call with one prompt count |
 | `tool_research_max_zos_calls` | 2 | 1..6 (..2) | z/OS work under the bridge's one identity, step 0 included; the ordinary read path keeps 2 (`live_state.MAX_TOOL_CALLS`) |
 | `tool_research_max_searches` | 2 | 1..4 (..2) | the retrieval stack's load (each search is one retrieval: per path one embed and the dense and sparse legs, at most two paths) |
-| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300, not raised | the answer call's time / the route timeout (ADR-0017 D6); with the mode's own deadline unset the request deadline governs, so the stage ceiling does not need them raised |
+| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300, not raised | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 | 1..200 (..50) / 200..200000 (..5000) | the window. `chat_max_body_chars` refuses a longer request first: at its ceiling, 1,048,576, about 5 turns of 200,000 characters fit, or 200 turns of about 5,000, never 200 of 200,000 |
 | `splunk_context_max_chars` | 4000 | 500..200000 (..50000) | the window; on `/v1/chat*` `chat_max_body_chars` bounds it first. No operator key: no Splunk tool is built, so only a caller's own `splunk_context` reaches it |
 | `query_max_chars` | 2000 | 200..20000, not raised | the embed input and one search's latency |
@@ -1563,39 +1566,52 @@ nothing or needs its own decision.
 | `llm_tokenize_timeout_s` | 5 | up to 60, not raised | one prompt count; a count that runs out answers from the estimator. A completion-usage count is a prefill: a 900,000-token prompt in 60 s needs about 15,000 tokens a second, so at that size expect the estimator's count |
 | `embed_timeout_s` / `qdrant_timeout_s` / `rerank_timeout_s` | 60 / 30 / 5 | no key / no key / 0.5..30, not raised | one search: at most 90 s, 95 s with rerank |
 | `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes`, `evidence_timeout_s` / `evidence_max_bytes` | 15 / 262144, 10 / 65536 | up to 120 / 1000000, 60 / 1048576, not raised | the bridge's own limits (z/OS load, memory); the evidence route |
-| `request_deadline_s` | 0 (the chart renders 270) | 0..3600; operator key below 300, not raised | the route timeout (below) |
+| `request_deadline_s` | 0 (the chart renders 270) | 0..3600; operator key below the route timeout (`ROUTE_TIMEOUT_S`, 300 s unset, at most 3600), not raised | the route timeout (below) |
 
 **What bounds a turn.** The request deadline and the idle limits of the hops in
-front of the agent: the OpenShift route's timeout (`route.timeoutSeconds`, 300 s),
-under which the air-gap mapper keeps `REQUEST_DEADLINE_S`, and the docs Pipe's
-read timeout (`TIMEOUT_S`, 300 s). Through the mapper the largest research
-stage budget the start-up rule accepts is 208 s (203 s with rerank on), and the
-tool-research stage budget plus its answer reserve stays below 299 s (with the
-default 232 s reserve the stage budget can be at most 37 s under the default
-270 s deadline, 66 s under 299 s). A budget above that needs the route timeout
-raised, which is its own decision. A stream-first chat turn stays alive across
+front of the agent: the OpenShift route's timeout (`route.timeoutSeconds`, the
+operator key [`ROUTE_TIMEOUT_S`](deploy.md#route-timeout), 300 s unset), under
+which the air-gap mapper keeps `REQUEST_DEADLINE_S` at least 1 s; the Open WebUI
+pod's allow-list proxy (600 s idle, or the route's timeout when that is longer);
+and the docs Pipe's read timeout (`TIMEOUT_S`, 300 s per read). Under the default
+route the largest research stage budget the start-up rule accepts is 208 s (203 s
+with rerank on); a longer route raises that bound with the deadline. The
+tool-research stage budget plus its answer reserve stays below 299 s whatever the
+route (ADR-0017 D6's interim rule keeps the operation deadline below 300 s; with
+the default 232 s reserve the stage budget can be at most 37 s under the default
+270 s deadline, 66 s under 299 s). A stream-first chat turn stays alive across
 idle hops through the agent's keepalive comment, sent after
 `KEEPALIVE_INTERVAL_S` (15 s, a constant in `agent/sse.py`, not a Setting)
 without a frame. A buffered request has none: the shortest idle limit in front
 of the agent cuts a buffered turn that runs longer.
 
-**Rounds that fit (arithmetic, not a measurement).** A research round is one
+<a id="rounds-that-fit"></a>**Rounds that fit (arithmetic, not a measurement).** A research round is one
 planning call at the lowest offered effort, its prompt count and one search; a
 tool-research step is one planning call, its count and one read or search.
 Every planning call that continues spends a read or a search and none follows
 the last, so at most 10 of the 12 tool-research planning calls are reachable (6
 reads and 4 searches; 9 when step 0 reads). Research mode: at the default 30 s
 budget the default 2 rounds fit when a round takes under 15 s, and 6 rounds when
-it takes under 5 s; at 208 s, the largest budget the operator path accepts, 6
+it takes under 5 s; at 208 s, the largest budget under the default route, 6
 rounds fit under 34 s each. Tool research: at the default 20 s budget the default
 6 steps fit under 3.3 s each and 10 under 2 s; at 66 s (the default 232 s
 reserve under a 299 s deadline), 10 fit under 6.6 s; at 297 s (a 1 s reserve),
-under 29 s. The 900 s ceilings are not usable through the operator path while
-a mode is on: each mode's start-up rule needs the request deadline above the
-stage budget (above 990 s for research mode, 900 s plus one search's 90 s), and
-the mapper keeps `REQUEST_DEADLINE_S` below the 300 s route timeout, so 900 s
-needs the route timeout and the deadline raised, a decision of its own; there,
-6 rounds fit under 150 s each and 10 steps under 90 s.
+under 29 s. Research mode's 900 s ceiling is reachable with keys, set together
+in one deploy: `ROUTE_TIMEOUT_S` first, at least 992 s (997 s with rerank on);
+then `REQUEST_DEADLINE_S` below it and above 990 s (995 s), the budget plus one
+search's timeouts; then `RESEARCH_STAGE_BUDGET_S=900`
+([route timeout](deploy.md#route-timeout)). There 6 rounds fit under 150 s each.
+The answer then runs in what the deadline leaves after the stage: at a 991 s
+deadline 91 s, and as little as 1 s when a search is still in flight at the
+budget's end. To leave the answer the 232 s of the shipped envelope (the
+medium-effort record's maximum), set `REQUEST_DEADLINE_S` to at least 1222 s
+(900 + 90 + 232; 1227 s with rerank) and `ROUTE_TIMEOUT_S` to at least 1223 s
+(1228 s). The keys make a 900 s stage reachable, not a single model wait of
+900 s: each model call stays within `answer_timeout_s` (300 s).
+Tool research's 900 s ceiling is not reachable through the operator path: its
+operation deadline stays below 300 s whatever the route allows (ADR-0017 D6's
+interim rule, lifted only by the maintainer after the paced slow-model check), so
+297 s stays its largest usable budget; at 900 s, 10 steps would fit under 90 s.
 
 **At the ceilings (measured with fakes, 2026-12-09).** At a 1,048,576-token
 window with 65,536-token output and thinking reserves and a 1,024-token margin

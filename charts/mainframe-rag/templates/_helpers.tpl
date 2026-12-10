@@ -171,6 +171,13 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- if not (include "mainframe-rag.chatImages" .) -}}
 {{- $conf = replace (include "mainframe-rag.openwebuiChatImagesLocation" .) "" $conf -}}
 {{- end -}}
+{{- /* The proxy's 600 s idle limits never undercut the Route's timeout (ROUTE_TIMEOUT_S):
+     above 600 s both take its value, after the removals above, whose text holds them too. */ -}}
+{{- $route := int .Values.route.timeoutSeconds -}}
+{{- if gt $route 600 -}}
+{{- $conf = replace "proxy_read_timeout 600s;" (printf "proxy_read_timeout %ds;" $route) $conf -}}
+{{- $conf = replace "proxy_send_timeout 600s;" (printf "proxy_send_timeout %ds;" $route) $conf -}}
+{{- end -}}
 {{- $conf -}}
 {{- end -}}
 
