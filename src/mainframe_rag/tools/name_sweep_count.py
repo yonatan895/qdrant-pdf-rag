@@ -9,8 +9,9 @@ It sweeps the served generation as POST /v1/where-used would, with the same ceil
 NAME_SWEEP_ENABLED: it writes nothing and serves nothing. It prints one JSON object of counts
 and states only: never the name, a chunk's text, a document id or a heading.
 
-Exit codes: 0 swept (complete or cut, see `cut`), 2 not one exact name, 3 no confirmed
-phrase index, 4 the served generation is not available or could not be read.
+Exit codes: 0 swept (complete or cut, see `cut`), 2 a usage error (argparse), 3 no phrase
+index as ingest builds it, 4 the served generation or its index state is not available or
+could not be read, 5 not one exact name.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import sys
 from typing import Any
 
 from mainframe_rag.agent.serving import ServingGate
-from mainframe_rag.agent.where_used import phrase_index_state, sweep_limits
+from mainframe_rag.agent.where_used import phrase_index_state, sweep_limits, sweep_prefixes
 from mainframe_rag.config import Settings, load_settings, qdrant_pool_limits
 from mainframe_rag.ingest.rules_version import extraction_rules_version
 from mainframe_rag.logs import error_type
@@ -39,11 +40,13 @@ async def counts(
     if not generation.servable:
         return 4, {"outcome": "not_servable"}
     index = await phrase_index_state(client, generation.physical)
+    if index == "unreadable":
+        return 4, {"outcome": "index_unreadable"}
     if index != "present":
         return 3, {"outcome": "no_phrase_index", "index": index}
     result = await sweep(
         client, generation.physical, name, sweep_limits(settings),
-        scope=scope_filter(product, version, doc_id),
+        scope=scope_filter(product, version, doc_id), prefixes=sweep_prefixes(settings),
     )
     return 0, {
         "outcome": "swept",
@@ -83,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     name = sweep_name(args.name)
     if name is None:
-        code, out = 2, {"outcome": "invalid_name"}
+        code, out = 5, {"outcome": "invalid_name"}
     else:
         try:
             code, out = asyncio.run(_run(args, name))

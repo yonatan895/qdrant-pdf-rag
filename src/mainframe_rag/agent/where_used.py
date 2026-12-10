@@ -9,12 +9,18 @@ generation the serving gate validated.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from qdrant_client import models
 
 from mainframe_rag.agent.request_text import BoundedRequestText
-from mainframe_rag.ingest.qdrant_io import TextPhraseIndexState, text_phrase_index_state_of
+from mainframe_rag.ingest.qdrant_io import (
+    TEXT_PHRASE_FIELD,
+    TEXT_PHRASE_INDEX,
+    text_phrase_index_state_of,
+)
+from mainframe_rag.retrieve.hebrew import parse_prefixes
 from mainframe_rag.retrieve.name_sweep import (
     Cut,
     SweepLimits,
@@ -28,12 +34,19 @@ if TYPE_CHECKING:
     from mainframe_rag.ports import AsyncQdrantReader
 
 PATH = "/v1/where-used"
-# The refusal without a confirmed phrase index (client text: the maintainer approves it).
+# The refusals before any scroll (client text: the maintainer approves it): the served
+# generation has no phrase index as ingest builds it, or its config could not be read.
 NO_INDEX_CODE = "name_sweep_index_missing"
 NO_INDEX_MESSAGE = (
-    "the name sweep needs the full-text phrase index: publish an ingest run with "
-    "INGEST_TEXT_PHRASE_INDEX_ENABLED=true"
+    "the name sweep needs the full-text phrase index as ingest builds it: publish an ingest "
+    "run with INGEST_TEXT_PHRASE_INDEX_ENABLED=true"
 )
+UNREADABLE_INDEX_CODE = "name_sweep_index_unreadable"
+UNREADABLE_INDEX_MESSAGE = "the name sweep could not read the index state; retry later"
+
+# `present`: the phrase index as ingest builds it; `absent`: none; `other`: an index of other
+# parameters or a schema not as ingest writes it; `unreadable`: the config read failed.
+SweepIndex = Literal["present", "absent", "other", "unreadable"]
 
 
 class WhereUsedRequest(BoundedRequestText):
@@ -55,14 +68,14 @@ class WhereUsedRequest(BoundedRequestText):
 
 
 class WhereUsedChunk(BaseModel):
+    """One matched chunk's location, without its text (docs/agent.md section 1)."""
+
     chunk_id: str
-    cite: str
     page_label: str
     page_start: int | None
     page_end: int | None
     chunk_type: str
     mentions: int
-    text: str
 
 
 class WhereUsedGroup(BaseModel):
@@ -92,14 +105,44 @@ def sweep_limits(settings: Settings) -> SweepLimits:
     )
 
 
-async def phrase_index_state(qdrant: AsyncQdrantReader, collection: str) -> TextPhraseIndexState:
-    """The phrase index of the physical collection as its server config reports it; an
-    unreadable config reads `unknown`. Only `present` lets a sweep run."""
+def sweep_prefixes(settings: Settings) -> tuple[str, ...]:
+    """The Hebrew prefixes a sweep also asks for written straight before the name: the
+    QUERY_HEBREW_PREFIXES list search's prefix variants use (retrieve/hebrew.py)."""
+    return parse_prefixes(settings.query_hebrew_prefixes)
+
+
+def _as_ingest_builds(params: object) -> bool:
+    """The text index splits and folds as ingest's TEXT_PHRASE_INDEX does: word tokenizer,
+    lower case, no stemming, stop words or token-length bounds. Another tokenizer or case
+    would leave out chunks the whole-name check accepts."""
+    want = TEXT_PHRASE_INDEX
+    return (
+        isinstance(params, models.TextIndexParams)
+        and params.tokenizer == want.tokenizer
+        and params.lowercase is not False
+        and bool(params.phrase_matching)
+        and params.stemmer is None
+        and params.stopwords is None
+        and params.min_token_len is None
+        and params.max_token_len is None
+    )
+
+
+async def phrase_index_state(qdrant: AsyncQdrantReader, collection: str) -> SweepIndex:
+    """The phrase index of the physical collection as its server config reports it. Only
+    `present` lets a sweep run."""
     try:
         info = await qdrant.get_collection(collection)
     except Exception:  # noqa: BLE001 - an unreadable config refuses, never scans
-        return "unknown"
-    return text_phrase_index_state_of(getattr(info, "payload_schema", None))
+        return "unreadable"
+    schema = getattr(info, "payload_schema", None)
+    state = text_phrase_index_state_of(schema)
+    if state == "absent":
+        return "absent"
+    index = schema.get(TEXT_PHRASE_FIELD) if isinstance(schema, dict) else None
+    if state == "present" and _as_ingest_builds(getattr(index, "params", None)):
+        return "present"
+    return "other"
 
 
 def response(request_id: str, result: SweepResult) -> WhereUsedResponse:
@@ -118,9 +161,8 @@ def response(request_id: str, result: SweepResult) -> WhereUsedResponse:
                 chunks=len(group.matches), mentions=group.mentions,
                 hits=[
                     WhereUsedChunk(
-                        chunk_id=m.hit.chunk_id, cite=m.hit.cite, page_label=m.hit.page_label,
-                        page_start=m.hit.page_start, page_end=m.hit.page_end,
-                        chunk_type=m.hit.chunk_type, mentions=m.mentions, text=m.hit.text,
+                        chunk_id=m.chunk_id, page_label=m.page_label, page_start=m.page_start,
+                        page_end=m.page_end, chunk_type=m.chunk_type, mentions=m.mentions,
                     )
                     for m in group.matches
                 ],

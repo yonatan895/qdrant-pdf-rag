@@ -232,9 +232,10 @@ class Settings(BaseSettings):
     retrieve_name_phrase_enabled: bool = False
     ingest_text_phrase_index_enabled: bool = False
     # Where-used by exact name (retrieve/name_sweep.py, docs/retrieval.md section 7d): the
-    # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep.
+    # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep
+    # (the chunk ceiling also bounds the response: at most about 2.9 KB a chunk).
     name_sweep_enabled: bool = False
-    name_sweep_max_chunks: int = Field(default=2000, ge=1, le=20000)
+    name_sweep_max_chunks: int = Field(default=2000, ge=1, le=5000)
     name_sweep_max_pages: int = Field(default=16, ge=1, le=200)
     name_sweep_timeout_s: float = Field(default=10.0, gt=0.0, le=120.0)
 

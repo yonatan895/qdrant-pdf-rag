@@ -643,21 +643,30 @@ only the stored chunk text that search already serves.
 **The name.** One data set name in the ADR-0012 grammar (`mainframe_rag/zos_names.py`: two
 or more qualifiers, at most 44 characters, no member), or one member, procedure or program
 name of one to eight characters (`MVS_MEMBER`). ASCII letters are folded to upper case;
-nothing is trimmed; `NAME(MEMBER)`, a generation suffix or a second name is refused.
+nothing is trimmed; `NAME(MEMBER)`, a generation suffix or a second name is refused, and so
+is a name with no letter or digit (`$$$$`): the index holds no token of it.
 
 **Candidates, then the whole-name check.** `sweep` scrolls the collection with a filter
 "the stored `text` holds the name as a phrase" (`models.MatchPhrase`) within an optional
 exact scope (`product`, `version`, `doc_id`), in the server's point order (stable for a
 generation). The full-text index that `INGEST_TEXT_PHRASE_INDEX_ENABLED` builds
-([ingest.md](ingest.md) section 8) picks the candidates; code then keeps a candidate only when
-`name_pattern` finds the name whole in its text, ASCII case folded: no name character or
-`&` on either side; for a data set name also no hyphen, no dot before it and no
-dot-and-qualifier after it. So `PROD.PAY.MASTER.OLD`, `X.PROD.PAY.MASTER`,
-`&HLQ..PROD.PAY.MASTER` and `PROD.PAY.MASTER&SFX` are not it; `PROD.PAY.MASTER(+1)` and
-`DSN=prod.pay.master,` are. A member name beside a dot or hyphen counts (`PROCLIB` in
-`SYS1.PROCLIB`). The check makes the result the same whatever the candidate source: the
-server's tokenized phrase (which would also match `PROD.PAY.MASTER.OLD`) and local mode's
-substring.
+([ingest.md](ingest.md) section 8) picks the candidates. Its word tokenizer splits at every
+character that is not a letter or digit of any script, so a Hebrew prefix written straight
+onto the name (`בPROD.PAY.MASTER`) is one token with the name's first part: the same filter
+therefore also holds the name with each prefix of `QUERY_HEBREW_PREFIXES` written before it
+(the list search's prefix variants use, §7b; 20 by default, at most 40), as alternatives of
+one condition, so they add no scroll and share the ceilings. Code then keeps a candidate only
+when `name_pattern` finds the name whole in its text, ASCII case folded: no ASCII name
+character or `&` on either side (a Hebrew letter does not lengthen the name); for a data set
+name also no dot before it, no name character and hyphen before it, and no hyphen or dot
+followed by a name character after it. So `PROD.PAY.MASTER.OLD`, `PROD.PAY.MASTER-X`,
+`X.PROD.PAY.MASTER`, `X-PROD.PAY.MASTER`, `&HLQ..PROD.PAY.MASTER` and
+`PROD.PAY.MASTER&SFX` are not it; `PROD.PAY.MASTER(+1)`, `DSN=prod.pay.master,`,
+`בPROD.PAY.MASTER` and `ה-PROD.PAY.MASTER` are, and `PROD.PAY.MASTER.&SFX` counts as a
+mention of `PROD.PAY.MASTER`. A member name beside a dot or hyphen counts (`PROCLIB` in
+`SYS1.PROCLIB`). The check only narrows what the index returns: it drops the index's wider
+matches (the tokenized phrase also matches `PROD.PAY.MASTER.OLD`) but cannot restore a chunk
+the index left out, so what the index cannot see is named in the coverage line.
 
 **Groups.** One group per document id and heading: a converted library's member
 (its bookmark), a member stored as a text document, or a manual's section. Groups are in
@@ -665,28 +674,47 @@ substring.
 counts its whole-name mentions.
 
 **Ceilings** (agent site tunables, operational): `NAME_SWEEP_MAX_CHUNKS` (default 2000,
-1-20000) candidate chunks read, `NAME_SWEEP_MAX_PAGES` (16, 1-200) scroll pages of 128,
+1-5000) candidate chunks read, `NAME_SWEEP_MAX_PAGES` (16, 1-200) scroll pages of 128,
 `NAME_SWEEP_TIMEOUT_S` (10, 1-120) seconds, the scroll in flight included. The sweep stops
 at the first one reached while more candidates remain and reports which (`cut`: `chunks`,
 `pages`, `time`); a cut is never silent. At the defaults 2000 chunks bind first (16 pages
-hold 2048). A request deadline (`REQUEST_DEADLINE_S`) shorter than the time ceiling ends the
-request first with its own 504.
+hold 2048). One scroll per page, so a sweep makes at most `NAME_SWEEP_MAX_PAGES` scrolls
+(the prefix phrases ride in the same filter). A request deadline (`REQUEST_DEADLINE_S`)
+shorter than the time ceiling ends the request first with its own 504.
+
+**Bytes.** A sweep keeps no chunk text: each kept chunk is its id, page fields, type and
+mention count, grouped under the document id, title and heading, whose served lengths
+`hit_from_payload` already bounds (title 200 and heading 400 characters; a document id is
+a file stem). So the response is at most about 2.9 KB a chunk (every chunk its own group,
+every title and heading character four bytes), 14.3 MB at the 5000-chunk maximum; measured
+170 bytes a chunk for library members (0.34 MB at the default 2000). The text the check reads
+is held one scroll page at a time (at most 128 chunks). Read a chunk's text with search or
+evidence; the Docs chat slice will pack it within its own evidence budget.
 
 **The coverage line** (`COVERAGE_LINE`, one template; client text awaiting the
 maintainer's approval):
 
 > Name sweep for PROD.PAY.MASTER: chunks holding it 4, members or sections 3, documents 2;
 > every stored chunk in scope was searched. Not found by this sweep: a name built from
-> symbols, a name split across a continuation line, a name split by a chunk boundary. A
-> match is a mention, not proof of use.
+> symbols, a name split across a continuation line, a name split by a chunk boundary, a name
+> written against a letter or digit outside A to Z and 0 to 9 (a listed Hebrew prefix
+> before it is found). A match is a mention, not proof of use.
 
 A cut replaces the searched clause with "not all searched, the sweep stopped at its chunk
-limit" (or page, or time limit).
+limit" (or page, or time limit). The fourth class is what the word tokenizer joins: a letter
+or digit of another script after the name (`PROD.PAY.MASTERים`), before it unless it is one
+listed prefix (`ושPROD.PAY.MASTER` with `וש` not listed), or an accented Latin letter on
+either side. A hyphen, a maqaf or a space between them splits the words, and the name is
+found.
 
 **No index: refused, never scanned.** Before the first scroll the caller reads the served
-generation's payload schema (`text_phrase_index_state_of`, the reading ingest uses). Only
-`present` sweeps; `absent` and `unknown` (unreadable config, no keyword indexes, a text
-index of other parameters, local mode) refuse with `name_sweep_index_missing`. A bounded scan
+generation's payload schema (`agent/where_used.phrase_index_state`, on top of
+`text_phrase_index_state_of`, the reading ingest uses). Only an index as ingest builds it
+sweeps: a text index with phrase matching, the word tokenizer, lower case, and no stemmer,
+stop words or token-length bounds (another tokenizer or case would leave out chunks the check
+accepts). No index, a text index of other parameters, or a schema not as ingest writes it
+(no keyword indexes, local mode) refuse with `name_sweep_index_missing` (422); a config read
+that fails refuses with `name_sweep_index_unreadable` (503, retry later). A bounded scan
 was rejected: on a field without a text index the server checks each point's payload in turn
 until it fills a page, so one page of a rare name would read the whole collection and no page
 ceiling would bound it. The refusal therefore does not depend on how the pinned server
@@ -697,7 +725,9 @@ answers `MatchPhrase` without an index, which is not proven.
 `python -m mainframe_rag.tools.name_sweep_count NAME [--doc-id ID] [--product P]
 [--version V]` in the agent pod, which needs no `NAME_SWEEP_ENABLED` and prints one JSON object
 of counts and states only (documents, members or sections, chunks, mentions, candidates, pages,
-cut, seconds; never the name or any text). Compare it with the same library's ISPF search
+cut, seconds; never the name or any text). Exit codes: 0 swept (complete or cut, see `cut`),
+2 a usage error, 3 no phrase index as ingest builds it, 4 the served generation or its index
+state is not available or could not be read, 5 not one exact name. Compare it with the same library's ISPF search
 (3.4 or 3.14, `SRCHFOR` with the word option): scope the check with `--doc-id` to the
 converted library; the ISPF member count can be higher by members that hold only a longer name
 beginning with it (`.OLD`, an absolute generation `.G0001V00`), which the whole-name rule
@@ -728,13 +758,15 @@ one pair was split by a chunk cut (a long PARMLIB paragraph cut by length), on b
 
 **What local mode cannot show.** Local mode builds no index: `MatchPhrase` there is a
 case-sensitive substring test, so these numbers prove the whole-name check, the grouping and
-the ceilings, not the server's tokenizer. Not shown: that the pinned server's phrase index
-returns every chunk the check accepts (lower-case mentions, `#`, `$`, `@` in names, a name
-in apostrophes), and a name touching a Hebrew letter, which the server's word tokenizer may
-join into one token. `test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinned_server`
+the ceilings, not the server's tokenizer; the fixtures hold no Hebrew. The fourth class and
+the prefix phrases rest on the pinned server's word tokenizer as read from its source (split
+at every character that is not alphanumeric) and on a unit-test fake of that rule
+(`tests/test_name_sweep.py`). `test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinned_server`
 in `tests/test_integration_sim.py` (the `integration` tier, `qa:sim`, pinned Qdrant in
-docker) asserts the first on the pinned server; it has not run (no containers on the build
-host). The index's memory and build time on a production-size collection are not measured.
+docker) asserts the exact chunk set per name on the pinned server: lower-case mentions, `#`,
+`$`, `@` in names, a name in apostrophes, a listed prefix glued to a data set and to a member
+name, a prefix with a hyphen, and a Hebrew suffix glued to the name not returned; a subset
+fails it. It has not run (no containers on the build host). The index's memory and build time on a production-size collection are not measured.
 
 <a id="diversification"></a>
 ## 8. Diversification

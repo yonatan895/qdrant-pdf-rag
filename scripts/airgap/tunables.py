@@ -259,7 +259,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("NAME_SWEEP_MAX_CHUNKS", "int", 2000, _AGENT, "operational",
             "Candidate chunks one name sweep reads; past it the sweep stops and its coverage line says "
             "not all searched.",
-            minimum=1, maximum=20000),
+            minimum=1, maximum=5000),
     Tunable("NAME_SWEEP_MAX_PAGES", "int", 16, _AGENT, "operational",
             "Scroll pages (128 chunks each) one name sweep reads; past it the sweep stops and says "
             "not all searched.",

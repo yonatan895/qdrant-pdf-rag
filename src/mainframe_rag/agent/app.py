@@ -2144,6 +2144,9 @@ async def _where_used_response(owner, req):
     request_id, started = owner.request.state.request_id, owner.started
     physical = bound_settings(await serving_generation()).qdrant_collection
     index = await where_used.phrase_index_state(qdrant, physical)
+    if index == "unreadable":
+        log.warning(json_log(request_id, "where_used", outcome="index_unreadable"))
+        raise AppError(503, where_used.UNREADABLE_INDEX_CODE, where_used.UNREADABLE_INDEX_MESSAGE)
     if index != "present":
         log.warning(json_log(request_id, "where_used", outcome="no_phrase_index", index=index))
         raise AppError(422, where_used.NO_INDEX_CODE, where_used.NO_INDEX_MESSAGE)
@@ -2151,6 +2154,7 @@ async def _where_used_response(owner, req):
         result = await name_sweep(
             qdrant, physical, req.name, where_used.sweep_limits(settings),
             scope=sweep_scope(req.product, req.version, req.doc_id),
+            prefixes=where_used.sweep_prefixes(settings),
         )
     except Exception as exc:
         _span_error(owner.span, exc)

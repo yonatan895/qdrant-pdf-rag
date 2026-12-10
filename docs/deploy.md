@@ -4293,7 +4293,8 @@ on a production-size collection are not measured).
 `name_sweep_index_missing` and scans nothing. Before turning the route on, compare counts in
 the agent pod with `python -m mainframe_rag.tools.name_sweep_count NAME --doc-id <the
 converted library>` against the operator's own ISPF search of that library (counts and states
-only; it needs no route key). Then set `NAME_SWEEP_ENABLED=true` and deploy;
+only; it needs no route key; exit codes in retrieval §7d). The sweep also finds each
+`QUERY_HEBREW_PREFIXES` prefix written straight onto the name. Then set `NAME_SWEEP_ENABLED=true` and deploy;
 `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
 Unsetting the key removes the route.
 
