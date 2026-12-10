@@ -1200,6 +1200,40 @@ def test_app_images_read_the_wheelhouse_in_one_build_step_that_an_empty_one_fail
     assert refused.stderr == "dependency-lock: wheelhouse has missing or unselected distributions\n"
 
 
+@pytest.mark.parametrize("recipe", ["images/Containerfile.agent", "images/Containerfile.ingest"])
+def test_app_image_user_step_writes_the_same_shadow_file_on_any_build_day(recipe, tmp_path):
+    """useradd records the day it runs as the account's last password change (field 3 of
+    /etc/shadow, days since 1970-01-01), so two builds on either side of midnight UTC differed.
+    The recipe's own user step, run on two consecutive days, leaves the same /etc/shadow, with
+    the base's other accounts untouched."""
+    repo = Path(__file__).resolve().parents[1]
+    steps = [line for line in (repo / recipe).read_text().replace("\\\n", " ").splitlines()
+             if line.startswith("RUN ") and "useradd" in line]
+    assert len(steps) == 1
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    # useradd as shadow-utils writes this account on the pinned base: locked password,
+    # login.defs ageing 0/99999/7. chown: this host has no rag account to resolve.
+    (stubs / "useradd").write_text('#!/bin/sh\nprintf \'rag:!!:%s:0:99999:7:::\\n\' "$BUILD_DAY" >> "$ROOT/etc/shadow"\n')
+    (stubs / "chown").write_text("#!/bin/sh\nexit 0\n")
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    base_account = "default:!!:19500:0:99999:7:::\n"
+    written = []
+    for day in ("20431", "20432"):
+        root = tmp_path / day
+        (root / "etc").mkdir(parents=True)
+        (root / "opt/bm25").mkdir(parents=True)
+        (root / "etc/shadow").write_text(base_account)
+        chain = re.sub(r"(?<=\s)/(etc/shadow|opt/bm25|work)\b", lambda m, root=root: f"{root}{m.group(0)}",
+                       steps[0].removeprefix("RUN "))
+        result = subprocess.run(["sh", "-c", chain], capture_output=True, text=True, timeout=30, check=False,
+                                env={"PATH": f"{stubs}:/usr/bin:/bin", "BUILD_DAY": day, "ROOT": str(root)})
+        assert result.returncode == 0, result.stderr
+        written.append((root / "etc/shadow").read_text())
+    assert written == [base_account + "rag:!!:20797:0:99999:7:::\n"] * 2
+
+
 # dev:setup alone accepts a wheelhouse that also holds unselected wheels.
 EXTRA_WHEEL = 'stale-0.9-py3-none-any.whl'
 

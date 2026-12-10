@@ -8,7 +8,8 @@ two builds of unchanged inputs show them, and only in this exact form:
 
 - a ".pyc" file whose only differing bytes are 8 to 12, the recorded source time of a
   time-checked bytecode file (the flag word is zero);
-- "etc/shadow" lines whose only differing field is the third, the day of the last change.
+- "etc/shadow" lines whose only differing field is the third, the day of the last change
+  (an image built before the user step wrote a fixed day there holds its build day).
 
 Usage: python3 -I tests/helpers_image_tree.py BASELINE CANDIDATE [--removed PATH]... [--skip PATH]...
 
