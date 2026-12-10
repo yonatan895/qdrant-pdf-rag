@@ -799,7 +799,8 @@ The listing names what links each pair. Read-only and never an ingest gate.
 
 Site tunable `ANSWER_CURRENCY_LINE_ENABLED` (off by default): a chat answer
 citing a document with a stored header ends with one code-written line per
-such document, its version, owner and status, before the citations
-([deploy](deploy.md#currency-line)). Unset, nothing changes.
+such document, its version, owner and status, each shown as stored in an
+inline code span, before the citations ([deploy](deploy.md#currency-line)).
+Unset, nothing changes.
 
 Nothing is removed from the extension surface.

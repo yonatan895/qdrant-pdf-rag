@@ -16,32 +16,39 @@ from collections.abc import Sequence
 from mainframe_rag.retrieve.query import SearchHit
 
 # The line's text: the maintainer's to approve. {doc_id} is the citation's document id; each value
-# is the stored header value, shown as stored (see _shown).
+# is the stored header value, shown as stored in an inline code span (see _shown).
 CURRENCY_LINE = "Document {doc_id}: version {version}, owner {owner}, status {status}."
 NOT_STATED = "not stated"
 CURRENCY_VALUE_MAX_CHARS = 120
 _ELLIPSIS = chr(0x2026)
 # Bidi embeddings, overrides and isolates: they could reorder the rest of the line on screen.
 _BIDI_CONTROLS = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
-# Every ASCII mark that can start Markdown inline syntax (a link, an image, emphasis, a code span,
-# a table cell, a heading, strikethrough, inline HTML, an entity) or a bare autolink (a scheme's
-# colon, an e-mail's at sign): each is written after a backslash, which Markdown shows as the mark.
-_MARKDOWN_MARKS = re.compile(r"([\\`*_\[\]()!|#~<>&:@])")
-_WWW_DOT = re.compile(r"(?i)(?<![0-9a-z])(www)\.")
+_TICKS = re.compile("`+")
+
+
+def _code_span(text: str) -> str:
+    """text as one inline code span: delimited by a run of backticks one longer than the longest
+    run in it, with a blank inside each end when it starts or ends with a backtick (CommonMark).
+    A code span shows its content literally: no link, image, emphasis, HTML, entity, autolink or
+    math forms inside it, and nothing in it is escaped."""
+    fence = "`" * (max((len(run) for run in _TICKS.findall(text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
 
 
 def _shown(value: str | None) -> str:
-    """A stored value as data: shown as stored, on one line, at most CURRENCY_VALUE_MAX_CHARS
-    characters (an ellipsis marks the cut), and never read as Markdown. Control characters and bidi
-    controls are dropped and every run of whitespace (a line break included) is one blank; nothing
-    else is removed or rewritten. Empty reads "not stated"."""
+    """A stored value as data: on one line (every run of whitespace, a line break included, is one
+    blank; control characters and bidi controls are dropped, direction marks kept), cut at
+    CURRENCY_VALUE_MAX_CHARS characters with an ellipsis, then shown as one inline code span.
+    Nothing else is removed or rewritten. No value, or the form's own "not stated", reads not
+    stated, outside a span."""
     text = " ".join((value or "").split())  # a line break or a tab is a blank
     text = " ".join("".join(ch for ch in text if unicodedata.category(ch) != "Cc" and ch not in _BIDI_CONTROLS).split())
-    if not text:
+    if not text or text == NOT_STATED:
         return NOT_STATED
     if len(text) > CURRENCY_VALUE_MAX_CHARS:
         text = text[: CURRENCY_VALUE_MAX_CHARS - 1].rstrip() + _ELLIPSIS
-    return _WWW_DOT.sub(r"\1\\.", _MARKDOWN_MARKS.sub(r"\\\1", text))
+    return _code_span(text)
 
 
 def currency_lines(citations: Sequence[str], hits: Sequence[SearchHit]) -> list[str]:

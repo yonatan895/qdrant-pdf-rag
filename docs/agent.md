@@ -1124,14 +1124,24 @@ The values are the cited document's stored `header_version`, `header_owner`
 and `header_status` ([ingest §2](ingest.md), "Header block fields"), shown
 as stored: data, never Markdown. Each is put on one line (every run of
 whitespace, a line break included, is one blank; control characters and
-bidi embeddings, overrides and isolates are dropped), cut at 120 characters
-with an ellipsis, and every ASCII mark that can start Markdown inline syntax
-or a bare autolink (`` \ ` * _ [ ] ( ) ! | # ~ < > & : @ ``, and the dot of
-`www.`) is written after a backslash, so a link, an image, emphasis, a code
-span, a table cell, HTML or an address in a Word property is shown as its
-characters. Nothing else is removed: a version `p. 12` or an owner
-`GC28-1234 team` is shown as it is. A missing or empty value reads `not
-stated`. A PDF, or a text
+bidi embeddings, overrides and isolates are dropped, direction marks kept),
+cut at 120 characters with an ellipsis, and then written as one inline code
+span: a run of backticks one longer than the longest run in the value on
+each side, with a blank inside each end when the value starts or ends with a
+backtick. Nothing in it is escaped or removed, so `Ops (night shift)`, a
+version `p. 12` or an owner `GC28-1234 team` is shown as it is, and a
+link, an image, emphasis, HTML, an entity, an address or math (`$x$`,
+`\(` ... `\)`) in a Word property is shown as its characters. The rest of
+the line is fixed text and the document id, which holds only letters,
+digits, `-`, `_` and `.`, so no math or other inline syntax can open
+outside a span and close inside one. A client that shows the raw text (a JSON
+reader of `/v1/chat`, a copied or exported answer) sees the backticks, for
+example `` owner `Ops (night shift)` ``. No value, or the form's own `not
+stated`, reads `not stated` outside a span.
+
+The line holds the stored values verbatim, so a value that holds the line's
+own wording (an owner `` Team, status current ``) is shown as that text,
+inside its span. A PDF, or a text
 document without a recognised header block, gets no line; a document cited
 twice gets one. No model writes the line and no prompt byte changes. The
 fields are read by the retrieval itself: with the key on, every search and

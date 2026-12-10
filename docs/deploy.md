@@ -2926,8 +2926,9 @@ and every answer are unchanged.
 (`true`/`false`). Unset renders no variable: manifests, release values, the
 output of validate and deploy, and every answer are unchanged. With it on, a
 chat answer that cites a document whose stored chunks carry the unified
-form's header ends with one line per such document, such as `Document
-SITE-PROC-BACKUP-2026: version 3.2, owner Storage team, status current.`
+form's header ends with one line per such document, such as ``Document
+SITE-PROC-BACKUP-2026: version `3.2`, owner `Storage team`, status `current`.``
+(each value an inline code span)
 ([agent contract](agent.md#the-currency-line)). The values come from the
 cited chunks' own stored header; no model call or other read is added. The
 line is only as good as the header: run the book check before ingest
