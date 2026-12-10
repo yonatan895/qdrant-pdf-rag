@@ -23,9 +23,10 @@ SPREAD = "spread"           # manuals among the packed excerpts move against the
 NEIGHBOURS = "neighbours"   # neighbour hits appear (expansion on) or disappear (off)
 RERANKED = "reranked"       # hits carry a rerank score (rerank on) or none do (off)
 EFFORT = "effort"           # reasoning tokens move in the arm's direction
-RESEARCH = "research"       # research turns appear, disappear, or are present (its tunables)
+RESEARCH = "research"       # follow-up searches (beyond the first) appear (mode on) or vanish (off)
+RESEARCH_LIMIT = "research_limit"   # searches per answer move in the arm's direction
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
-KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, UNSEEN)
+KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, UNSEEN)
 
 # The release's allow-list of keys an arm may set, and the kind that shows each.
 ARM_KEYS: dict[str, str] = {
@@ -39,16 +40,17 @@ ARM_KEYS: dict[str, str] = {
     "LLM_THINKING_RESERVE_TOKENS_COMPLEX": UNSEEN,
     "RERANK_ENABLED": RERANKED,
     "RESEARCH_MODE_ENABLED": RESEARCH,
-    "RESEARCH_MAX_ROUNDS": RESEARCH,
-    "RESEARCH_MAX_SEARCHES": RESEARCH,
-    "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH,
+    "RESEARCH_MAX_ROUNDS": RESEARCH_LIMIT,
+    "RESEARCH_MAX_SEARCHES": RESEARCH_LIMIT,
+    "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH_LIMIT,
 }
 # The keys whose arm asks on the chat route with research mode (the only route that runs it).
 RESEARCH_SWITCH = "RESEARCH_MODE_ENABLED"
 EFFORT_ORDER = ("low", "medium", "high", "xhigh")
 
 # PROPOSED, PENDING THE MAINTAINER (which arms run unattended, and in what order): the release
-# list the night runs while SITE_EVAL_ARMS is unset. Depth 32; neighbour expansion against its
+# list the night runs when SITE_EVAL_ARMS is the word RELEASE_LIST. Unset runs no arm, so an
+# upgrade alone never adds load to a site that already runs the night. Depth 32; neighbour expansion against its
 # control (expansion off at the same total, 16 hits + a budget of 16 at the defaults); selection
 # off; three chunks per manual; then the lowest and the highest effort, each void unless the
 # reasoning tokens move. An arm this site cannot run (equal to its serving value, or a value
@@ -61,8 +63,11 @@ DEFAULT_ARMS = (
     "LLM_REASONING_EFFORT_COMPLEX=low,LLM_REASONING_EFFORT_SIMPLE=low;"
     "LLM_REASONING_EFFORT_COMPLEX=xhigh,LLM_REASONING_EFFORT_SIMPLE=xhigh"
 )
-# The word for no arm: the night compares the serving configuration with itself only.
+# The word for no arm (unset means the same): the night compares the serving configuration
+# with itself only.
 NO_ARMS = "none"
+# The word for the release list, DEFAULT_ARMS.
+RELEASE_LIST = "default"
 MAX_ARMS = 12
 MAX_KEYS_PER_ARM = 4
 
@@ -70,7 +75,7 @@ _KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # Every value an allow-listed key can take is digits or a closed word: nothing else is read.
 _VALUE = re.compile(r"[0-9]{1,6}|true|false|low|medium|high|xhigh")
 
-GRAMMAR = ("SITE_EVAL_ARMS must be none, or arms separated by ';', each one to four "
+GRAMMAR = ("SITE_EVAL_ARMS must be none, default, or arms separated by ';', each one to four "
            "KEY=value pairs separated by ','")
 
 # A runtime alias: builtin generics evaluate on 3.9.
@@ -89,6 +94,8 @@ def parse_arms(text: str, operator_keys: Collection[str] | None = None) -> tuple
     key, as one an arm may not set. Raises ArmError."""
     if text == NO_ARMS:
         return ()
+    if text == RELEASE_LIST:
+        return parse_arms(DEFAULT_ARMS, operator_keys)
     if not text:
         raise ArmError(GRAMMAR)
     arms = text.split(";")
@@ -129,4 +136,4 @@ def label(arm: Arm) -> str:
 
 def research_arm(arm: Arm) -> bool:
     """Whether the arm is asked on the chat route with research mode (any research key)."""
-    return any(ARM_KEYS[key] == RESEARCH for key, _ in arm)
+    return any(ARM_KEYS[key] in (RESEARCH, RESEARCH_LIMIT) for key, _ in arm)

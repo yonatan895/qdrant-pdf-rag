@@ -885,7 +885,7 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
     def site_errors(values):
         return [e for e in check_config(values)[0] if "SITE_EVAL" in e]
 
-    grammar = ("SITE_EVAL_ARMS must be none, or arms separated by ';', each one to four KEY=value pairs "
+    grammar = ("SITE_EVAL_ARMS must be none, default, or arms separated by ';', each one to four KEY=value pairs "
                "separated by ','")
     for arms, extra, rule in (
         ("ANSWER_HIT_LIMIT=32;", {}, grammar),
@@ -911,6 +911,7 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT=032,ANSWER_EXPAND_ENABLED=false"}) == {
         "arms": "ANSWER_EXPAND_ENABLED=false,ANSWER_HIT_LIMIT=32"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "none"}) == {"arms": "none"}
+    assert model_config.site_eval_config({"SITE_EVAL_ARMS": "default"}) == {"arms": "default"}
     assert site_errors({"SITE_EVAL_ARMS": "RERANK_ENABLED=true", "RERANK_BASE_URL": "http://rerank.invalid"}) == []
     assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MAX_ROUNDS=1", "RESEARCH_MODE_ENABLED": "TRUE",
                         "REQUEST_DEADLINE_S": "270"}) == []

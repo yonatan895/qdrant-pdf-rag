@@ -2477,6 +2477,8 @@ class ArmAgent(FakeAgent):
 
     def ask(self, row: dict[str, Any]) -> dict[str, Any]:
         answer = super().ask(row)
+        if self.effect.get("fail"):              # the candidate's own process answers nothing
+            return {"error": "invalid_request", "seconds": 1.0}
         if answer.get("error") is not None:
             return answer
         answer.update(BASE_COUNTS, **self.effect.get("counts", {}))
@@ -2887,3 +2889,45 @@ def test_the_real_launcher_starts_the_candidate_with_exactly_the_arm_and_the_bas
         for agent in (candidate, baseline):
             if agent is not None:
                 agent.stop()
+
+
+
+@pytest.mark.parametrize(("searches", "shown"), [(1, False), (2, True)], ids=["first search only", "a follow-up"])
+def test_a_research_arm_is_shown_only_by_a_follow_up_search(searches: int, shown: bool) -> None:
+    """Every research turn reports its first, ordinary search: a candidate whose turns never
+    searched again did not plan anything, and closes void however much better it cites."""
+    rows, have, _ = _verdict_rows(200, (19, 19), (4, 4))
+    arm = make_arm(("RESEARCH_MODE_ENABLED", "true"), kinds=((sn.site_arms.RESEARCH, 1),))
+    for (_, run), unit in have.items():
+        unit["research"] = searches if run == sn.CANDIDATE else 0
+    got = sn.arm_numbers(rows, have, arm)
+    assert (got["shown"], got["recommendation"]) == (shown, "candidate" if shown else "none")
+
+
+def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
+    """An upgrade alone adds no arm to a site that already runs the night."""
+    from mainframe_rag.config import Settings
+
+    env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
+           "LLM_MODEL_REASONING": "m"}
+    with sn._environ(sn.child_env(env)):
+        serving = Settings()
+    assert sn.arm_plans(env, serving) == sn.arm_plans({**env, "SITE_EVAL_ARMS": "none"}, serving) == ()
+    listed = sn.arm_plans({**env, "SITE_EVAL_ARMS": "default"}, serving)
+    assert [a.keys for a in listed] == list(sn.site_arms.parse_arms(sn.site_arms.DEFAULT_ARMS))
+
+
+def test_an_arm_whose_candidate_answers_nothing_on_three_nights_is_not_runnable_and_the_list_moves_on(
+        tmp_path: Path) -> None:
+    world = World()
+    agents = ArmAgents(world, ARM_PLAN, {"ANSWER_HIT_LIMIT=32": {"fail": True},
+                                         "RETRIEVE_MAX_CHUNKS_PER_DOC=3": {"counts": {"docs": 9}}})
+    assert arm_run(tmp_path, world, job(0), ARM_PLAN, agents) == 0
+    for day in range(1, 1 + sn.ARM_STALL_NIGHTS):
+        arm_run(tmp_path, world, job(day), ARM_PLAN, agents)
+        assert last(tmp_path)["reason"] == "endpoint_pressure" and comparisons(tmp_path) == []
+    assert arm_run(tmp_path, world, job(1 + sn.ARM_STALL_NIGHTS), ARM_PLAN, agents) == 0
+    stalled, moved_on = comparisons(tmp_path)
+    assert (stalled["state"], stalled["reason"], stalled["arm"]) == ("void", "arm_not_runnable", "ANSWER_HIT_LIMIT=32")
+    assert (moved_on["reason"], moved_on["arm"]) == ("complete", "RETRIEVE_MAX_CHUNKS_PER_DOC=3")
+    assert json.loads(sn.receipt(tmp_path))["arms_not_runnable"] == 1

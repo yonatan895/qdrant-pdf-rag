@@ -98,13 +98,18 @@
      counts comparisons only. With arms (`SITE_EVAL_ARMS`) each comparison is one arm,
      run `base-1`, `candidate`, `base-2` on the same rows; an arm the rows do not show
      closes void (`arm_not_shown`), one the site cannot run is skipped
-     (`arm_not_applicable`), and an arm is not run twice under one identity.
+     (`arm_not_applicable`), one whose candidate answered nothing on three nights closes
+     void (`arm_not_runnable`), and an arm is not run twice under one identity. Unset or
+     `none` runs no arm, as the release before arms did; `default` runs the release list.
      *Proposed, pending the maintainer* (built with the design study's values, each in one
      place): the evidence a recommendation needs (`VERDICT_*` and `GUARDS` in
      `eval/site_night.py`: the paired interval of `eval.statistics` clear of zero against
      both baseline runs, an exact one-sided sign test at or below 0.05, at least 10 rows
-     that differ, no guard worse against either run, the arm shown in the rows), and the
-     release list run while the key is unset (`DEFAULT_ARMS` in `eval/site_arms.py`:
+     that differ, no guard worse against either run, the arm shown in the rows; false
+     recommendations per arm with no true gain, simulated at 200 rows: 0.50%, upper bound
+     0.85%, when each run flips rows independently, and 2.2%, upper bound 2.8%, when the arm
+     only reshuffles which rows cite and the two baselines agree), and the
+     release list run when the key is `default` (`DEFAULT_ARMS` in `eval/site_arms.py`:
      depth 32; expansion off at depth 32; selection off; three chunks per manual; both
      efforts low; both efforts xhigh).
   10. **Confirmed needs a named reviewer** *(not built)*. Decided by the maintainer,

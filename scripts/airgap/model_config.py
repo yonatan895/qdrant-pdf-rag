@@ -395,6 +395,9 @@ def site_eval_arms(values: Mapping[str, str], text: str) -> str:
     except ModuleNotFoundError:
         import operator_keys  # type: ignore[no-redef]
     arms_module: Any = _site_arms()
+    if text in (arms_module.NO_ARMS, arms_module.RELEASE_LIST):
+        # The release list's arms a site cannot run are skipped by the night, not refused.
+        return text
     registry = operator_keys.OPERATOR_KEYS_BY_NAME
     try:
         arms = arms_module.parse_arms(text, operator_keys=registry)

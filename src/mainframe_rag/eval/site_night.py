@@ -70,6 +70,7 @@ REASONS = (
     "model_not_listed", "corpus_not_servable", "corpus_changed", "gold_too_small",
     "config_mismatch", "agent_not_started", "idle_no_arm", "idle_gold_too_small",
     "identity_changed", "interrupted", "rehearsed", "arm_not_applicable", "arm_not_shown",
+    "arm_not_runnable",
 )
 # The receipt of a process that found the ledger held by another: it wrote nothing.
 LOCK_HELD = "lock_held"
@@ -164,13 +165,23 @@ UNIT_FIELDS = (
 # clear of zero on the improvement side, the exact one-sided sign test at or below
 # VERDICT_SIGN_ALPHA and at least VERDICT_MIN_DIFFERING rows that differ; no guard worse
 # (its interval clear of zero on the harmful side) against either run; the arm shown in the
-# rows. Measured for this rule: at most 0.5% false recommendations per arm.
+# rows. False recommendations per arm with no true gain, simulated at 200 rows against this
+# rule: 0.50% (upper bound 0.85%) when every run flips each row's outcome independently (a
+# tenth of the rows differing between runs); 2.2% (upper bound 2.8%) when the arm only
+# changes which rows cite, gains equal to losses, and the two baseline runs agree. The second
+# is why a recommendation is ranking evidence applied by hand (docs/eval.md Size).
 VERDICT_SIGN_ALPHA = 0.05
 VERDICT_MIN_DIFFERING = 10
 GUARDS = ("verdict", "not_refused", "not_truncated", "answered")
 # A comparison closed for one of these reasons is its arm's, under that identity: the arm is
 # not run again. Too small, a spent probe and a changed identity say nothing about the arm.
-ARM_DONE = ("complete", "arm_not_shown", "config_mismatch", "arm_not_applicable")
+ARM_DONE = ("complete", "arm_not_shown", "config_mismatch", "arm_not_applicable", "arm_not_runnable")
+# Nights an arm's candidate may ask and answer nothing, while a baseline run of the same
+# comparison has answered, before the comparison closes void (arm_not_runnable) and the list
+# moves on. One or two such nights can be the endpoint's own bad nights; a third in a row
+# without a single candidate answer is the arm's process. Without it a candidate that fails
+# every answer holds the list for about rows / SITE_EVAL_STOP_AFTER_FAILURES nights.
+ARM_STALL_NIGHTS = 3
 
 
 # A comparison closed for one of these reasons ends the night that closed it, with this record.
@@ -881,6 +892,10 @@ class Night:
             # A changed identity, or an open comparison whose arm the plan no longer holds.
             self._close_comparison(current["comparison"], "void", "identity_changed")
             current = None
+        if current is not None and self._stalled(int(current["comparison"])):
+            self._close_comparison(current["comparison"], "void", "arm_not_runnable")
+            current = None
+            opened, closed = self._comparisons()
         if self.by_hand or not any(
                 r.get("kind") == "night" and r.get("reason") == "rehearsed"
                 and r.get("release") == ident.release_digest for r in self.records()):
@@ -914,6 +929,17 @@ class Night:
         arm_now = self._arm_of(current)
         return self._compare(int(current["comparison"]), ident, probe=current.get("probe") is True,
                              arm=arm_now if isinstance(arm_now, ArmPlan) else None)
+
+    def _stalled(self, comparison: int) -> bool:
+        """An arm's candidate that has asked on ARM_STALL_NIGHTS nights and answered nothing,
+        while a baseline run of the same comparison has answered (the endpoint answers)."""
+        units = list(self._units(comparison).values())
+        candidate = [u for u in units if u.get("run") == CANDIDATE]
+        if not candidate or any(u.get("error") is None for u in candidate):
+            return False
+        if not any(u.get("run") != CANDIDATE and u.get("error") is None for u in units):
+            return False
+        return len({u.get("night") for u in candidate}) >= ARM_STALL_NIGHTS
 
     def _open(self, ident: Identity, digest: str, arm: ArmPlan | None) -> dict[str, Any]:
         """A comparison's open record (not yet written): its number, identity and digests."""
@@ -1420,15 +1446,19 @@ def _median(values: Sequence[float]) -> float | None:
 _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", "mean"),
                site_arms.NEIGHBOURS: ("neighbours", "rows"), site_arms.RERANKED: ("reranked", "rows"),
                site_arms.EFFORT: ("reasoning_tokens", "median"),
-               site_arms.RESEARCH: ("research", "rows")}
+               # The first search of a research turn is the ordinary one: only rows with a
+               # follow-up search (a count above 1) show that research mode planned anything.
+               site_arms.RESEARCH: ("research", "followups"),
+               site_arms.RESEARCH_LIMIT: ("research", "mean")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
               run: str, field: str, how: str) -> float | None:
     counts = [have[(r["id"], run)].get(field) for r in rows]
     known = [float(v) for v in counts if type(v) is int]
-    if how == "rows":
-        return float(sum(1 for v in known if v > 0)) if known else None
+    if how in ("rows", "followups"):
+        floor = 1 if how == "followups" else 0
+        return float(sum(1 for v in known if v > floor)) if known else None
     return _mean(known) if how == "mean" else _median(known)
 
 
@@ -1438,7 +1468,8 @@ def arm_shown(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[s
     keys (the process read-back alone shows it). Otherwise shown when one of its kinds moved in
     the arm's direction past both baseline runs (direction 0: either way past both); a kind
     read from rows with a count is shown by rows appearing where both baselines had none, or
-    by none left where a baseline had some."""
+    by none left where a baseline had some. Research mode counts only rows with a follow-up
+    search: every research turn reports its first, ordinary search."""
     seen: dict[str, dict[str, float | None]] = {}
     results = []
     for kind, direction in arm.kinds:
@@ -1448,12 +1479,10 @@ def arm_shown(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[s
         c, b1, b2 = stat[CANDIDATE], stat["base-1"], stat["base-2"]
         if c is None or b1 is None or b2 is None:
             results.append(False)
-        elif how == "rows" and direction > 0:
+        elif how != "mean" and how != "median" and direction > 0:
             results.append(c > 0 and b1 == 0 and b2 == 0)
-        elif how == "rows" and direction < 0:
+        elif how != "mean" and how != "median" and direction < 0:
             results.append(c == 0 and max(b1, b2) > 0)
-        elif how == "rows":
-            results.append(c > 0)
         elif direction > 0:
             results.append(c > max(b1, b2))
         elif direction < 0:
@@ -1537,6 +1566,8 @@ def receipt(root: Path) -> str:
         "errors": last.get("errors") or {}, "rate": last.get("rate"), "nights": len(nights),
         "recommendations": sum(1 for r in records if r.get("kind") == "comparison"
                                and r.get("recommendation") == "candidate"),
+        "arms_not_runnable": sum(1 for r in records if r.get("kind") == "comparison"
+                                 and r.get("reason") == "arm_not_runnable"),
         **{f"{state}_nights": sum(1 for n in nights if n.get("state") == state)
            for state in STATES},
         "torn": torn,
@@ -2232,11 +2263,8 @@ def _bounded(env: dict[str, str], name: str, low: float, high: float, default: f
 def _direction(kind: str, serving: Any, value: str) -> int | None:
     """Which way an arm's value moves its kind's row number from the serving value: +1, -1, or
     0 for either way (a research tunable); None when it does not move it (equal)."""
-    if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED) or (
-            kind == site_arms.RESEARCH and value in ("true", "false")):
+    if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH):
         return 1 if value == "true" else -1
-    if kind == site_arms.RESEARCH:
-        return 0
     if kind == site_arms.EFFORT:
         order = site_arms.EFFORT_ORDER
         step = order.index(value) - (order.index(serving) if serving in order else order.index(value))
@@ -2270,7 +2298,7 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
     for key, value in keys:
         kind = site_arms.ARM_KEYS[key]
         if kind == site_arms.UNSEEN or (
-                kind == site_arms.RESEARCH and switch is not None and key != site_arms.RESEARCH_SWITCH):
+                kind == site_arms.RESEARCH_LIMIT and switch is not None):
             continue                                   # the research switch decides its kind
         direction = _direction(kind, getattr(settings, key.lower(), None), value)
         if direction is not None:
@@ -2285,10 +2313,11 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
 
 
 def arm_plans(env: dict[str, str], settings: Any) -> tuple[ArmPlan, ...]:
-    """The arms of SITE_EVAL_ARMS (unset: the release list, site_arms.DEFAULT_ARMS; none: no
-    arm) as this pod can run them. A value validate would refuse raises PlanError."""
+    """The arms of SITE_EVAL_ARMS as this pod can run them: unset or none, no arm (the night of
+    the release before arms); default, the release list (site_arms.DEFAULT_ARMS). A value
+    validate would refuse raises PlanError."""
     try:
-        arms = site_arms.parse_arms(env.get("SITE_EVAL_ARMS", "").strip() or site_arms.DEFAULT_ARMS)
+        arms = site_arms.parse_arms(env.get("SITE_EVAL_ARMS", "").strip() or site_arms.NO_ARMS)
     except site_arms.ArmError:
         raise PlanError from None
     return tuple(arm_plan(env, settings, keys) for keys in arms)

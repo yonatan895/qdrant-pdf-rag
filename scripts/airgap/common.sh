@@ -78,16 +78,24 @@ _scan_env_file_roles() {
     fi
     unset _rk
 }
-# SITE_EVAL_ARMS separates its arms with ';', which ends a shell command: unquoted, the text
-# after it would run as an assignment of a serving key. A line holding ';' must be one quoted
-# value. The value is never printed.
+# SITE_EVAL_ARMS holds '=', ',' and ';', and sh reads it when the file is sourced: anything
+# but one value read as data would run part of it as a serving setting (after a space, ';',
+# '&', '|' or a backslash that joins the next line) or run a command. So every line that
+# assigns it, outside a comment, must be exactly SITE_EVAL_ARMS=<value> (export allowed), the
+# value single-quoted, double-quoted without '$', a backquote or a backslash, or bare of
+# anything but letters, digits and _ = , . : / + @ % -. Checked before sourcing; validate then
+# reads the grammar. The value is never printed.
 _scan_env_file_arms() {
     [ -s "$1" ] || return 0
-    if grep -E "(^|[;&|({[:space:]])SITE_EVAL_ARMS\+?=" "$1" | grep -Ev "^[[:space:]]*#" |
-        grep -F ';' |
-        grep -Evq "^[[:space:]]*(export[[:space:]]+)?SITE_EVAL_ARMS=('[^']*'|\"[^\"]*\")[[:space:]]*(#.*)?\$"; then
-        die "SITE_EVAL_ARMS in $1 holds ';' outside quotes; sh would end the assignment there and run the rest as a setting. Quote the whole value, for example SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'"
+    _av='[A-Za-z0-9_=,.:/+@%-]*'
+    _as="'[^']*'"
+    _ad='"[^"$`\]*"'
+    if sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]]#.*$//' "$1" |
+        grep -E '(^|[^A-Za-z0-9_])SITE_EVAL_ARMS\+?=' |
+        grep -Evq "^[[:space:]]*(export[[:space:]]+)?SITE_EVAL_ARMS=(${_av}|${_as}|${_ad})[[:space:]]*\$"; then
+        die "SITE_EVAL_ARMS in $1 must be one value on a line of its own, quoted, or bare of spaces and shell characters (sh would run text after a space, ';', '&', '|' or a trailing backslash as a setting). For example SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'"
     fi
+    unset _av _as _ad
 }
 _check_sourced_keys() {
     for _k in $_GATEWAY_KEY_VARS; do

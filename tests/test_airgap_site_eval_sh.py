@@ -334,17 +334,30 @@ def test_bad_arguments_refuse_before_any_client_call(tree, args):
 
 
 
-def test_an_unquoted_arm_list_in_airgap_env_refuses_before_any_client_call(tree):
-    """sh ends an assignment at ';': unquoted, the second arm would run as a setting of a
-    serving key. The file is refused with a fixed text, no client call, nothing echoed; the
-    same list quoted loads, and rehearse still makes exactly one create of a Job."""
+@pytest.mark.parametrize("line", [
+    "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=" + CANARY,
+    "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32 ANSWER_SELECT_ENABLED=" + CANARY,
+    "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32\\\n;ANSWER_SELECT_ENABLED=" + CANARY,
+    "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32&ANSWER_SELECT_ENABLED=" + CANARY,
+], ids=["semicolon", "space", "trailing backslash", "ampersand"])
+def test_an_arm_list_sh_would_split_refuses_before_any_client_call(tree, line):
+    """sourced, each form would run its second arm as a serving setting: refused with one
+    fixed text before any client call, nothing echoed."""
     _state(tree, cronjob=[_cronjob()], jobs=[])
-    (tree / "airgap.env").write_text("SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=" + CANARY + "\n")
+    (tree / "airgap.env").write_text(line + "\n")
     result = _run(tree, "rehearse")
-    assert result.returncode != 0 and "SITE_EVAL_ARMS in airgap.env holds ';' outside quotes" in result.stderr
+    assert result.returncode != 0 and "SITE_EVAL_ARMS in airgap.env must be one value on a line of its own" in result.stderr
     assert _calls(tree) == []
     _no_free_text(result)
-    (tree / "airgap.env").write_text("SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'\n")
+
+
+@pytest.mark.parametrize("text", [
+    "SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'\n",
+    "ANSWER_HIT_LIMIT=16 # SITE_EVAL_ARMS=a;b\n",               # valid on the release before arms
+], ids=["quoted list", "another key's comment"])
+def test_an_arm_list_read_as_data_loads_and_rehearse_still_creates_one_job(tree, text):
+    _state(tree, cronjob=[_cronjob()], jobs=[])
+    (tree / "airgap.env").write_text(text)
     result = _run(tree, "rehearse")
     assert result.returncode == 0, result.stderr
     assert [call[2:4] for call in _calls(tree) if call[2] not in ("get", "logs")] == [["create", "job"]]

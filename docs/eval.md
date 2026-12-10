@@ -1388,7 +1388,7 @@ from 01:30, stop after three failed calls in a row
 ([deploy](deploy.md#scheduled-site-evaluation)). Two parts are built with values proposed by
 the design study and are **proposed, pending the maintainer**: the evidence a recommendation
 needs (**Verdict**, below; one constant block in `eval/site_night.py`) and the release list of
-arms run while `SITE_EVAL_ARMS` is unset (**Arms**, below; `DEFAULT_ARMS` in
+arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
 `eval/site_arms.py`). The rest of the design below is as built and awaits his decision.
 
 - **A comparison** is one batch of generated questions under one identity: release,
@@ -1400,13 +1400,17 @@ arms run while `SITE_EVAL_ARMS` is unset (**Arms**, below; `DEFAULT_ARMS` in
   selection, neighbour expansion, reasoning effort, thinking reserve, rerank, research mode
   and its limits; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
-  (complete, or void because the rows did not show it, its candidate read back wrong, or it
-  is not applicable) is not run again; when none is left nights are `idle` /
+  (complete, or void because the rows did not show it, its candidate read back wrong, it
+  is not applicable, or it is not runnable) is not run again; when none is left nights are `idle` /
   `idle_no_arm` and make no call. An arm this site cannot run (its value is the serving
   value, or the configuration refuses it) is closed void `arm_not_applicable` without a
-  question or a process, and the next one runs. `none` runs no arm: each comparison is the
-  serving configuration against itself (`base-1`, `base-2`). *Proposed, pending the
-  maintainer:* the release list while the key is unset: `ANSWER_HIT_LIMIT=32`; then
+  question or a process, and the next one runs. An arm whose candidate has asked on three
+  nights (`ARM_STALL_NIGHTS`) and answered nothing, while a baseline run of the same
+  comparison answered, closes void `arm_not_runnable` and the next one runs; the receipt
+  counts them (`arms_not_runnable`). Unset or `none` runs no arm, as the release before
+  arms did: each comparison is the serving configuration against itself (`base-1`,
+  `base-2`), so an upgrade alone adds no load. `default` runs the release list. *Proposed,
+  pending the maintainer:* the release list: `ANSWER_HIT_LIMIT=32`; then
   `ANSWER_EXPAND_ENABLED=false,ANSWER_HIT_LIMIT=32`; `ANSWER_SELECT_ENABLED=false`;
   `RETRIEVE_MAX_CHUNKS_PER_DOC=3`; both efforts `low`; both efforts `xhigh`.
 - **Runs.** An arm's comparison asks every row three times: `base-1`, `candidate`,
@@ -1466,19 +1470,24 @@ arms run while `SITE_EVAL_ARMS` is unset (**Arms**, below; `DEFAULT_ARMS` in
   citation passes.
 - **The arm must show in the rows.** Each allow-listed key names the row count that shows it:
   excerpts packed (depth), manuals among them (chunks per manual), neighbour hits
-  (expansion), hits with a rerank score (rerank), reasoning tokens (effort), research
-  searches (research mode). The candidate's value must move past both baseline runs in the
-  arm's direction (for counts of rows with a hit: appear where both baselines had none, or
-  vanish where one had some), or the comparison closes void `arm_not_shown` whatever its
-  numbers. Selection and the thinking reserve have no row field; the process read-back
-  alone shows them, and the page says so.
+  (expansion), hits with a rerank score (rerank), reasoning tokens (effort), rows with a
+  follow-up search (research mode on or off; every research turn reports its first,
+  ordinary search, so only a count above one shows that it planned), searches per answer
+  (the research limits). The candidate's value must move past both baseline runs in the
+  arm's direction (for counts of rows: appear where both baselines had none, or vanish
+  where one had some), or the comparison closes void `arm_not_shown` whatever its
+  numbers. Selection and the thinking reserve have no row field: an arm of only those keys
+  is recommended on the process read-back alone (its start-up list shows the value took),
+  and the page says so.
 - **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
   `eval/site_night.py`). Computed once, when every planned unit exists; nothing before that
   prints or stores one. A recommendation needs, against each baseline run, the paired
   interval of `eval.statistics` (`ci95_paired`) clear of zero on the improvement side, an
   exact one-sided sign test at or below 0.05 and at least 10 rows that differ on the gold
   passage cited; no guard (structural verdict, not refused, not truncated, answered) worse
-  against either run; and the arm shown in the rows. A candidate answer that failed counts
+  against either run; and the arm shown in the rows. This admits about 0.5% false
+  recommendations per arm when runs flip rows independently and about 2.2% when an arm
+  only reshuffles which rows cite (**Size**). A candidate answer that failed counts
   against the arm on every signal; a baseline answer that failed is no pair. The page then
   names the keys and values to put in the operator file by hand, labelled ranking evidence
   only, with the gold passage packed, prompt tokens and seconds beside it when the arm packs
@@ -1486,10 +1495,20 @@ arms run while `SITE_EVAL_ARMS` is unset (**Arms**, below; `DEFAULT_ARMS` in
   shown at this size. "No difference shown" never recommends a cheaper arm.
 - **Size.** With pd the share of rows that differ and D the net gain,
   n = (1.96 sqrt(pd) + 0.84 sqrt(pd - D^2))^2 / D^2 against one baseline run. Against both,
-  by simulation with a tenth of the rows flipping between runs: 96 rows find a 15-point
-  difference 4 times in 5, 200 rows find a 10-point one 9 times in 10, and a 5-point one is
-  found less than half the time below 320 rows. The default is 200. The page prints, for an
-  undecided arm, the difference this comparison's size and flip rate could find.
+  re-run under the built rule (`paired` in `eval/site_night.py`, the primary signal, 2026-12-10;
+  every run's answer on a row flips its cited/not-cited outcome independently, so a tenth of
+  the rows differ between two runs, 60% of rows cited): 96 rows find a 15-point difference
+  about 3 times in 4 (0.77 over 400 trials), 200 rows a 10-point one about 4 times in 5
+  (0.83), and a 5-point one about 1 time in 5 at 200 rows (0.22) and 2 in 5 at 320 (0.41).
+  The default is 200. False recommendations per arm with no true gain, at 200 rows, depend
+  on the noise model: with independent flips as above, 0.50% (2000 trials; one-sided 95%
+  upper bound 0.85%); when the arm only changes which rows cite (a tenth of the rows, gains
+  and losses equal) and the two baseline runs answer identically, 2.2% (upper bound 2.8%),
+  so the six arms of the release list carry about a 12% chance of at least one false
+  recommendation. The design study's figures (4 in 5, 9 in 10, under 0.5%) assumed the
+  first model and were not computed with the built rule. Ranking evidence only, applied by
+  hand, is the guard against the second. The page prints, for an undecided arm, the
+  difference this comparison's size and flip rate could find.
 - **When every unit exists** the comparison closes once with: rows, kept and dropped
   counts by filter, overlap bands, the rows that differ between the two runs per signal,
   refusals, truncations, token and seconds-per-call percentiles, and the smallest
@@ -1504,8 +1523,8 @@ arms run while `SITE_EVAL_ARMS` is unset (**Arms**, below; `DEFAULT_ARMS` in
   `agent_not_started`, `idle_no_arm`, `idle_gold_too_small`, `interrupted`,
   `rehearsed`. A comparison closes `complete`, or void as `identity_changed`,
   `corpus_changed`, `gold_too_small`, (a probe that spent its calls) `call_ceiling`, or,
-  for an arm, `arm_not_applicable`, `arm_not_shown` or `config_mismatch` (its candidate's
-  read-back); a baseline `config_mismatch` and `agent_not_started` leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
+  for an arm, `arm_not_applicable`, `arm_not_shown`, `arm_not_runnable` or
+  `config_mismatch` (its candidate's read-back); a baseline `config_mismatch` and `agent_not_started` leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
   `skipped`; an idle night is never counted as failed; a second process refused by the ledger lock exits 3
   and writes nothing. A unit already on file is never asked again; a second run of a
   finished night changes nothing; a night left without a terminal record is marked
