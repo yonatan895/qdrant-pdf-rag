@@ -3155,10 +3155,12 @@ release value or script output changes, whatever the keys below hold.
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
-  and an operation deadline above the 300 s route timeout. `TOOL_RESEARCH_DEADLINE_S` and
-  `REQUEST_DEADLINE_S` are both refused at 300 s or more, so **`splunk_search` cannot be listed
-  through validate and deploy yet**: the keys above can be set and are written, and render nothing,
-  until a deadline above the route timeout can be set. The chart and the agent accept a request
+  and an operation deadline above 300 s. Validate and deploy keep a tool-research turn's
+  operation deadline below 300 s whatever `ROUTE_TIMEOUT_S` is (ADR-0017 D6's interim rule:
+  `TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a `REQUEST_DEADLINE_S` of 300 s
+  or more is refused with the mode on), so **`splunk_search` cannot be listed through validate
+  and deploy yet**: the keys above can be set and are written, and render nothing, until that rule
+  is lifted. The chart and the agent accept a request
   deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or
   environment-only install can list the tool today, with both conditions still enforced; the
   mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that

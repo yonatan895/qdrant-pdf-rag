@@ -49,11 +49,13 @@
   code: the agent's start-up, the chart and validate/deploy refuse
   `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK` is true (D8 names
   a receipt recorded with the qualification run but no form code can read, so
-  the operator's key records it) and the operation deadline exceeds the 300 s
-  route timeout. Both deadline keys stay below it under D6's interim rule, so
-  the tool cannot be listed through the operator path (validate and deploy)
-  until a deadline above the route timeout can be set, an approved change of
-  its own. The chart and the agent accept a request deadline of 301 to
+  the operator's key records it) and the operation deadline exceeds 300 s.
+  Under D6's interim rule validate and deploy keep a tool-research turn's
+  operation deadline below 300 s whatever `ROUTE_TIMEOUT_S` is
+  (`TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a
+  `REQUEST_DEADLINE_S` of 300 s or more is refused with the mode on), so
+  the tool cannot be listed through the operator path until that rule is
+  lifted, an approved change of its own. The chart and the agent accept a request deadline of 301 to
   3600 s, so a helm-direct or environment-only install can list the tool
   today, with both conditions still enforced; the only setting that gets past
   300 s there is the global request deadline, which raises it for every

@@ -2313,11 +2313,12 @@ lane's tool list names it as its one exception). ADR-0017 D6 offers no Splunk to
 paced check and an approved operation deadline, and the build enforces it: the agent's start-up,
 the chart and validate/deploy refuse `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK`
 is true (the operator's record that the paced check passed: D8 names a receipt recorded with the
-qualification run, but no key or form code can read) and the operation deadline exceeds the
-300 s route timeout. `TOOL_RESEARCH_DEADLINE_S` and `REQUEST_DEADLINE_S` are both refused at
-300 s or more, so **the tool cannot be listed through the operator path (validate and deploy)
-until a deadline above the route timeout can be set** (that cap becoming a site key is its own
-approved change). The chart and the agent accept a request deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or environment-only install can list the tool today, with both conditions still enforced; the mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that gets past 300 s is the global request deadline, which raises it for every request, not only tool-research turns.
+qualification run, but no key or form code can read) and the operation deadline exceeds
+300 s. Validate and deploy keep a tool-research turn's operation deadline below 300 s whatever
+`ROUTE_TIMEOUT_S` is (ADR-0017 D6's interim rule: `TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and
+while it is unset a `REQUEST_DEADLINE_S` of 300 s or more is refused with the mode on), so **the
+tool cannot be listed through the operator path (validate and deploy) until that rule is lifted**
+(its own approved change). The chart and the agent accept a request deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or environment-only install can list the tool today, with both conditions still enforced; the mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that gets past 300 s is the global request deadline, which raises it for every request, not only tool-research turns.
 **Decision owners:** `agent/answer_tools.py` (source table, ceilings, strict
 action parser, validation, planning prompt, loop, ledger),
 `live_state` (name grammar `exact_dataset_name`, the audited read
