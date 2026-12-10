@@ -77,6 +77,7 @@ class Calls:
         self.counts = dict.fromkeys(KINDS, 0)
         self.ops: dict[str, int] = {}
         self.waited_ms: dict[str, float] = {}
+        self.intervals: list[tuple[str, float, float]] = []
 
     def _note(self, kind: str, op: str) -> float:
         delay = self.delays.get(op, self.delays.get(kind, 0.0))
@@ -89,12 +90,16 @@ class Calls:
     def sync(self, kind: str, op: str) -> None:
         delay = self._note(kind, op)
         if delay:
+            started = time.perf_counter()
             time.sleep(delay)
+            self.intervals.append((op, started, time.perf_counter()))
 
     async def wait(self, kind: str, op: str) -> None:
         delay = self._note(kind, op)
         if delay:
+            started = time.perf_counter()
             await asyncio.sleep(delay)
+            self.intervals.append((op, started, time.perf_counter()))
 
 
 class CountingEmbedder:
@@ -274,6 +279,21 @@ CPU_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # Stages whose work runs inside a timed leg (embed_ms, qdrant_ms, rerank_ms, llm_ms): all other
 # local CPU lands in unattributed_ms.
 TIMED_STAGES = ("retrieval", "fakes (not product)")
+# Outbound operations no stage timer covers: the excerpt-selection model call (llm_ms times the
+# answer call only), the token counts of the prompt build, and excerpt expansion's reads.
+UNTIMED_OPS = ("model.select", "tokenize.messages", "tokenize.text", "qdrant.retrieve",
+               "qdrant.scroll", "qdrant.count")
+
+
+def _union_ms(intervals: list[tuple[float, float]]) -> float:
+    """Wall time covered by intervals, overlaps counted once."""
+    total, end = 0.0, float("-inf")
+    for start, stop in sorted(intervals):
+        if stop <= end:
+            continue
+        total += stop - max(start, end)
+        end = stop
+    return total * 1000
 
 
 def _stage_of(path: str) -> str:
@@ -300,8 +320,8 @@ def cpu_by_stage(stats: dict) -> dict[str, float]:
 
 
 def top_untimed(stats: dict, n: int = 10) -> list[dict]:
-    """The functions with the most own CPU outside the timed legs: the code behind
-    unattributed_ms."""
+    """The functions with the most own CPU outside the timed legs: the CPU part of
+    unattributed_ms only (waits are in unattributed_split)."""
     rows = []
     for (path, line, name), (_cc, nc, tt, ct, _callers) in stats.items():
         if path == "~" or _stage_of(path) in TIMED_STAGES:
@@ -425,6 +445,7 @@ async def _one_config(cfg: dict) -> dict:
                     if hasattr(app_mod.tokenizer, "_n"):
                         app_mod.tokenizer._n = 0
                     profile = cProfile.Profile(time.process_time) if mode == "cprofile" else None
+                    cpu = time.process_time()
                     started = time.perf_counter()
                     if profile is not None:
                         profile.enable()
@@ -434,7 +455,8 @@ async def _one_config(cfg: dict) -> dict:
                         if profile is not None:
                             profile.disable()
                     wall_ms = (time.perf_counter() - started) * 1000
-                    runs[mode] = _measure(resp, capture, calls, wall_ms, profile)
+                    cpu_ms = (time.process_time() - cpu) * 1000
+                    runs[mode] = _measure(resp, capture, calls, wall_ms, cpu_ms, profile)
             applied = {name: getattr(settings, name) for name in SWEPT}
     finally:
         root.handlers, root.level = saved_handlers, saved_level
@@ -458,7 +480,8 @@ def _server_timing(header: str | None) -> dict[str, int]:
     return out
 
 
-def _measure(resp, capture: _LogCapture, calls: Calls, wall_ms: float, profile) -> dict:
+def _measure(resp, capture: _LogCapture, calls: Calls, wall_ms: float, cpu_ms: float,
+             profile) -> dict:
     line = capture.lines[-1] if capture.lines else {}
     stages = {k: line.get(k) for k in ("embed_ms", "qdrant_ms", "rerank_ms", "llm_ms", "ttft_ms")}
     elapsed = line.get("elapsed_ms")
@@ -471,10 +494,17 @@ def _measure(resp, capture: _LogCapture, calls: Calls, wall_ms: float, profile) 
             "evidence", "units_omitted", "verification_state", "budget_verified")},
         "client_wall_ms": round(wall_ms, 2),
         "unattributed_ms": (elapsed - timed) if isinstance(elapsed, int) else None,
+        "request_cpu_ms": round(cpu_ms, 1),
         "outbound_calls": dict(calls.counts),
         "outbound_ops": dict(sorted(calls.ops.items())),
         "fake_wait_ms": {k: round(v, 1) for k, v in sorted(calls.waited_ms.items())},
     }
+    if isinstance(elapsed, int):
+        waits = _union_ms([(a, b) for op, a, b in calls.intervals if op in UNTIMED_OPS])
+        out["unattributed_split"] = {
+            "fake_waits_outside_timed_legs_ms": round(waits, 1),
+            "local_work_and_other_ms": round(out["unattributed_ms"] - waits, 1),
+        }
     if profile is not None:
         stats = _stats(profile)
         out["local_cpu_s_by_stage"] = cpu_by_stage(stats)
@@ -540,8 +570,14 @@ LIMITS = (
         "given, not a model's or a server's."
     ),
     (
-        "Local CPU is measured under cProfile with a CPU timer, which inflates call-heavy code; "
-        "compare stages within one run, and use the plain request's timings for wall time."
+        "unattributed_ms is elapsed less the stage timings: it holds waits as well as CPU. Its split "
+        "takes the fake waits of operations no stage timer covers (UNTIMED_OPS; overlapping waits "
+        "counted once) and leaves the rest as local work and other; a blocking call in product code "
+        "lands in that rest."
+    ),
+    (
+        "Local CPU by stage and the untimed functions are CPU only, under cProfile with a CPU timer, "
+        "which inflates call-heavy code; use them to name code, and the plain request for time."
     ),
     (
         "The token counter answers with the estimator (or the whole window when stuck): a real "
@@ -551,9 +587,7 @@ LIMITS = (
         "The corpus is generated text of fixed chunk size; sparse query vectors are a fake, so the "
         "local BM25 query encoding is not in the figures."
     ),
-    (
-        "One shared host: figures carry the load average beside them."
-    ),
+    ("One shared host: figures carry the load average beside them."),
 )
 
 
@@ -565,6 +599,17 @@ def _parse_delay(value: str) -> tuple[str, float]:
     return key, float(ms)
 
 
+def _failed(row: dict) -> str | None:
+    """Why a row's request failed, or None. The never-falling count's refusal (422 at the trim
+    bound) is that row's expected outcome, not a failure."""
+    for mode in ("plain", "cprofile"):
+        status = row[mode]["status"]
+        if status == 200 or (status == 422 and row["config"]["count_stuck"] == -1):
+            continue
+        return f"{row['config']['route']} {row['config']['level']}: {mode} request status {status}"
+    return None
+
+
 def profile(args: argparse.Namespace) -> dict:
     out: Path = args.out
     resolved = out.resolve()
@@ -573,7 +618,16 @@ def profile(args: argparse.Namespace) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     args.delay = dict(args.delay or [])
     start = host_sample()
-    results = [asyncio.run(_one_config(cfg)) for cfg in rows_for(args)]
+    rows, errors = [], []
+    for cfg in rows_for(args):
+        row = asyncio.run(_one_config(cfg))
+        error = _failed(row)
+        if error is not None:
+            errors.append(error)
+            row = {"config": row["config"], "error": error}  # no figures from a failed request
+        else:
+            row["expected_refusal"] = row["plain"]["status"] == 422
+        rows.append(row)
     end = host_sample()
     import mainframe_rag
 
@@ -583,26 +637,57 @@ def profile(args: argparse.Namespace) -> dict:
         "host": {"cpus": cpus, "start": start, "end": end,
                  "under_load": max(start["loadavg"][0], end["loadavg"][0]) > cpus / 2,
                  "python": sys.version.split()[0], "mainframe_rag": mainframe_rag.__file__},
-        "rows": results,
+        "rows": rows,
+        "errors": errors,
         "cpu_stage_mapping": {stage: list(markers) for stage, markers in CPU_STAGES},
         "timed_stages": TIMED_STAGES,
+        "untimed_ops": UNTIMED_OPS,
         "limits": LIMITS,
     }
     (out / "report.json").write_text(json.dumps(report, indent=2))
     return report
 
 
-def _brief(row: dict) -> dict:
-    plain = row["plain"]
-    return {"route": row["config"]["route"], "level": row["config"]["level"],
-            "count_stuck": row["config"]["count_stuck"], "status": plain["status"],
-            "outbound_calls": plain["outbound_calls"], "unattributed_ms": plain["unattributed_ms"],
-            "log_line": plain["log_line"],
-            "local_cpu_s_untimed": row["cprofile"].get("local_cpu_s_untimed")}
+def render(report: dict, path: Path) -> str:
+    host = report["host"]
+    lines = ["profile_answer", "limits:", *(f"  - {limit}" for limit in report["limits"]),
+             (f"host: load {host['start']['loadavg']} at start, {host['end']['loadavg']} at end, "
+              f"{host['cpus']} CPUs" + (" -- UNDER LOAD" if host["under_load"] else "")),
+             f"report: {path}", ""]
+    for row in report["rows"]:
+        cfg = row["config"]
+        head = (f"{cfg['route']} {cfg['level']} prior_turns={cfg['prior_turns']} "
+                f"excerpts={cfg['excerpts']} count_stuck={cfg['count_stuck']}")
+        if "error" in row:
+            lines.append(f"{head}: ERROR {row['error']} (no figures)")
+            continue
+        plain = row["plain"]
+        log = plain["log_line"]
+        refusal = " (the expected refusal at the trim bound)" if row["expected_refusal"] else ""
+        lines += [f"{head}: status {plain['status']}{refusal}",
+                  "  outbound calls: " + ", ".join(f"{k} {v}" for k, v in
+                                                   plain["outbound_calls"].items())]
+        if plain["unattributed_ms"] is not None:
+            split = plain["unattributed_split"]
+            lines.append(
+                f"  elapsed {log['elapsed_ms']} ms = embed {log['embed_ms']} + qdrant "
+                f"{log['qdrant_ms']} + rerank {log['rerank_ms']} + llm {log['llm_ms']} + "
+                f"unattributed {plain['unattributed_ms']} (fake waits outside the timed legs "
+                f"{split['fake_waits_outside_timed_legs_ms']}, local work and other "
+                f"{split['local_work_and_other_ms']})")
+        top = row["cprofile"].get("top_untimed_functions", [])[:3]
+        lines.append(f"  untimed CPU under cProfile {row['cprofile'].get('local_cpu_s_untimed')} s"
+                     " (CPU only): " + ", ".join(f"{f['function']} {f['self_ms']} ms" for f in top))
+    for error in report["errors"]:
+        lines.append(f"error: {error}")
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n\n")[0],
+        epilog="limits:\n" + "\n".join(f"  - {limit}" for limit in LIMITS),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--route", default="/v1/chat", choices=("/v1/chat", "/v1/answer"))
     parser.add_argument("--prior-turns", type=int, default=None)
     parser.add_argument("--excerpts", type=int, default=None)
@@ -616,9 +701,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     report = profile(args)
-    print(json.dumps({"report": str(args.out / "report.json"),
-                      "rows": [_brief(r) for r in report["rows"]]}, indent=2))
-    return 0
+    print(render(report, args.out / "report.json"))
+    return 1 if report["errors"] else 0
 
 
 if __name__ == "__main__":

@@ -1,15 +1,20 @@
 """Where an ingest run spends its time outside the embedding calls, on generated documents.
 
     python -m tests.devtools.profile_ingest --docs N --pages P [--gateway-delay-ms D]
-        [--workers W] [--bm25-cache DIR] --out DIR
+        [--workers W] [--bm25-cache DIR] [--passes plain,timers,cprofile,tracemalloc] --out DIR
 
 Generates N original documents of P pages, then runs the real ingest control path
-(run_ingest.main, not --dry-run) three times over them, each into a fresh store and inventory:
+(run_ingest.main, not --dry-run) once per pass, each into a fresh store and inventory:
 
 1. plain: no instrumentation; wall seconds and pages per second come from this pass.
-2. cprofile: each parse worker runs its documents under cProfile and dumps its stats after every
-   document; the merged worker stats give the stage table through ROW_ROOTS below.
-3. tracemalloc: each worker traces the Python heap and records the peak of every stage.
+2. timers: a perf_counter frame around every STAGE_MAP entry in each worker; the stage table and
+   its shares come from this pass (its overhead is about 1x).
+3. cprofile: each worker runs its documents under cProfile; used only to name the functions
+   inside a row, beside each row's inflation over the timers pass.
+4. tracemalloc: each worker traces the Python heap and records the peak of every stage.
+
+Every pass also accounts for the parent's main thread by wall clock, so its rows add up to the
+pass's wall time, with what no span holds shown as "in no row".
 
 The dense embedder is the product's own HTTP client pointed at scripts/mock_vllm.py, served from
 a child process; --gateway-delay-ms is the stand-in's added delay per embed request. Sparse
@@ -17,7 +22,8 @@ vectors are the product's local BM25 (the pinned weights; nothing is downloaded)
 in-memory double of the Qdrant client, or a real server when QDRANT_SIM_URL is set.
 
 report.json carries ids, counts, digests and timings only; the generated corpus stays under --out,
-which must be outside the repository. Nothing here ships: tests/ is in no image.
+which must be a new or empty directory outside the repository. Nothing here ships: tests/ is in
+no image.
 """
 
 from __future__ import annotations
@@ -25,9 +31,11 @@ from __future__ import annotations
 import argparse
 import cProfile
 import hashlib
+import importlib
 import importlib.util
 import json
 import logging
+import marshal
 import os
 import pstats
 import random
@@ -39,7 +47,7 @@ import threading
 import time
 import tracemalloc
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,36 +57,35 @@ MOCK_PATH = REPO_ROOT / "scripts" / "mock_vllm.py"
 COLLECTION = "profile_ingest"
 
 # ---------------------------------------------------------------------------------------------
-# Stage mapping: function -> stage. A key is (path suffix, function name); "~" is a C built-in.
-# A row's seconds are the time spent inside its roots, counted from the calls that enter the
-# root set from outside it (pstats caller records), minus the rows nested inside it.
+# Stage mapping, one list for both passes. An entry names a live object (module, attribute path).
+# The timers pass wraps that object wherever a mainframe_rag module holds it; the cProfile pass
+# finds the same function by its code object (file, first line, name), so a function that moves
+# to another file stays in its row. A row's seconds are the time spent inside its roots, counted
+# on the calls that enter the root set from outside it, less the rows nested inside it.
 # ---------------------------------------------------------------------------------------------
-_SOCKET = tuple(
-    ("~", f"<method '{name}' of '_socket.socket' objects>")
-    for name in ("recv_into", "recv", "sendall", "send", "connect", "connect_ex")
-) + (("~", "<built-in method _socket.getaddrinfo>"),)
-
-ROW_ROOTS: dict[str, tuple[tuple[str, str], ...]] = {
-    "parse": (
-        ("mainframe_rag/ingest/run_ingest.py", "parse_walked"),
-        ("mainframe_rag/ingest/run_ingest.py", "read_walked_text"),
-        ("mainframe_rag/ingest/ibm_pdf.py", "_extract_page_texts"),
-        ("mainframe_rag/ingest/chrome.py", "strip_chrome"),
-        ("mainframe_rag/ingest/text_doc.py", "read_header"),
-        ("mainframe_rag/ingest/corpus_scan.py", "private_verified_copy"),
-    ),
-    "classify": (
-        ("mainframe_rag/ingest/classify.py", "classify"),
-        ("mainframe_rag/ingest/classify.py", "is_table_block"),
-    ),
-    "chunk": (("mainframe_rag/ingest/chunk.py", "make_chunks"),),
-    "sparse vectors": (("mainframe_rag/ingest/embed.py", "sparse"),),
-    "first use: BM25 model load": (("mainframe_rag/ingest/embed.py", "_bm25_model"),),
-    "waiting on the gateway": _SOCKET,
-    "dense request client work": (("mainframe_rag/ingest/embed.py", "dense"),),
-    "embed text and batch prep": (("mainframe_rag/ingest/embed.py", "embed_batch"),),
-    "worker other": (("mainframe_rag/ingest/run_ingest.py", "_parse_one"),),
-}
+STAGE_MAP: tuple[tuple[str, str, str], ...] = (
+    ("parse", "mainframe_rag.ingest.run_ingest", "parse_walked"),
+    ("parse", "mainframe_rag.ingest.run_ingest", "read_walked_text"),
+    ("parse", "mainframe_rag.ingest.run_ingest", "_extract_page_texts"),
+    ("parse", "mainframe_rag.ingest.run_ingest", "strip_chrome"),
+    ("parse", "mainframe_rag.ingest.run_ingest", "read_header"),
+    ("parse", "mainframe_rag.ingest.run_ingest", "private_verified_copy"),
+    ("classify", "mainframe_rag.ingest.chunk", "classify"),
+    ("classify", "mainframe_rag.ingest.chunk", "is_table_block"),
+    ("chunk", "mainframe_rag.ingest.run_ingest", "make_chunks"),
+    ("sparse vectors", "mainframe_rag.ingest.embed", "VllmEmbedder.sparse"),
+    ("first use: BM25 model load", "mainframe_rag.ingest.embed", "_bm25_model"),
+    ("waiting on the gateway", "httpx2", "Client.post"),
+    ("dense request client work", "mainframe_rag.ingest.embed", "VllmEmbedder.dense"),
+    ("embed text and batch prep", "mainframe_rag.ingest.run_ingest", "embed_batch"),
+    ("worker other", "mainframe_rag.ingest.run_ingest", "_parse_one"),
+)
+# Entries only text documents reach: idle on a PDF corpus, so not reported as stale.
+IDLE_ON_PDF = frozenset({"read_walked_text", "read_header"})
+# Rows that are a cost paid once per worker process: never ranked as a local hot spot.
+ONE_TIME = ("first use: BM25 model load",)
+# Rows that are waiting, not local work.
+NOT_LOCAL = ("waiting on the gateway",)
 # row -> rows whose time sits inside it and is reported on their own line.
 NESTED: dict[str, tuple[str, ...]] = {
     "chunk": ("classify",),
@@ -87,10 +94,10 @@ NESTED: dict[str, tuple[str, ...]] = {
     "embed text and batch prep": ("dense request client work", "sparse vectors"),
     "worker other": ("parse", "chunk", "embed text and batch prep"),
 }
-WORKER_ROWS = tuple(ROW_ROOTS)
-# Report rows. The worker rows come from the merged worker profiles; "upsert call" is the
-# product's own upsert timer (summed over upsert streams) less the store double's own time;
-# the parent's main-thread CPU covers planning, completion checks and publication.
+WORKER_ROWS = tuple(dict.fromkeys(row for row, _module, _attr in STAGE_MAP))
+# Report rows. The worker rows come from the timers pass; "upsert call" is a timer around the
+# product's upsert (summed over upsert streams) less the store double's own time; the parent's
+# main-thread CPU covers planning, completion checks and publication.
 TABLE_ROWS = (
     "parse",
     "classify",
@@ -109,39 +116,110 @@ EVERYTHING_ELSE = (
     "parent main thread CPU, other",
     "store double",
 )
+UNMAPPED_SHARE = 0.01
+
+Key = tuple[str, int, str]
 
 
-def _match(key: tuple[str, int, str], roots: Iterable[tuple[str, str]]) -> bool:
-    path, _line, name = key
-    return any(name == want and (path == "~" if suffix == "~" else path.endswith(suffix))
-               for suffix, want in roots)
+def _resolve(module: str, attr: str) -> tuple[object, str, object]:
+    """(owner, name, object) for a mapping entry; ImportError or AttributeError when gone."""
+    owner: object = importlib.import_module(module)
+    obj = owner
+    for part in attr.split("."):
+        owner, obj = obj, getattr(obj, part)
+    return owner, attr.rsplit(".", 1)[-1], obj
 
 
-def entered_seconds(stats: dict, roots: Iterable[tuple[str, str]]) -> float:
-    """Seconds inside the root set, counted on entry from outside it (no double count when one
-    root calls another). A root with no recorded caller started the profile: its own total."""
-    roots = tuple(roots)
-    members = {key for key in stats if _match(key, roots)}
-    total = 0.0
-    for key in members:
-        _cc, _nc, _tt, cum, callers = stats[key]
-        if not callers:
-            total += cum
+def unresolved(mapping=STAGE_MAP) -> list[str]:
+    """The entries that no longer name a live object."""
+    gone = []
+    for _row, module, attr in mapping:
+        try:
+            _resolve(module, attr)
+        except (ImportError, AttributeError):
+            gone.append(f"{module}.{attr} (no such name)")
+    return gone
+
+
+def stale_mapping(mapping, gone: list[str], calls_by_pass: dict[str, dict[str, int]]) -> dict:
+    """Entries that no longer resolve, and entries a pass that ran never called (the product no
+    longer goes through the wrapped name). Text-only entries idle on a PDF corpus are listed
+    apart."""
+    stale = list(gone)
+    idle = []
+    for _row, module, attr in mapping:
+        label = f"{module}.{attr}"
+        if any(g.startswith(label + " ") for g in gone) or not calls_by_pass:
             continue
-        total += sum(record[3] for caller, record in callers.items() if caller not in members)
-    return total
+        missing = [name for name, calls in calls_by_pass.items() if not calls.get(label, 0)]
+        if not missing:
+            continue
+        if attr in IDLE_ON_PDF and len(missing) == len(calls_by_pass):
+            idle.append(label)
+            continue
+        stale.append(f"{label} (no call in the {', '.join(missing)} pass)")
+    return {"stale": stale, "idle_on_this_corpus": idle}
 
 
-def exclusive_rows(stats: dict) -> dict[str, float]:
-    """Each ROW_ROOTS row less the rows NESTED inside it."""
-    raw = {row: entered_seconds(stats, roots) for row, roots in ROW_ROOTS.items()}
-    return {row: max(0.0, raw[row] - sum(raw[n] for n in NESTED.get(row, ()))) for row in raw}
+def _local_rows(row_seconds: dict[str, float]) -> list[str]:
+    """Rows that are local work, largest first: one-time loads and waits are left out."""
+    return sorted((r for r in row_seconds if r not in ONE_TIME + NOT_LOCAL),
+                  key=lambda r: row_seconds[r], reverse=True)
+
+
+def functions_by_row(stats_by_row: dict[str, dict], row_seconds: dict[str, float], *,
+                     per_row: int = 3) -> list[dict]:
+    """Local rows in the order of row_seconds (the timers pass), each with the functions that hold
+    most of its own profile's self time. A row's profile runs only while that row is the
+    innermost one, so a function is named in the row that called it."""
+    out = []
+    for row in _local_rows(row_seconds):
+        stats = stats_by_row.get(row, {})
+        ranked = sorted(stats.items(), key=lambda kv: kv[1][2], reverse=True)
+        out.append({"row": row, "row_seconds": round(row_seconds[row], 4), "functions": [
+            {"function": _label(key), "self_s_cprofile": round(value[2], 4)}
+            for key, value in ranked[:per_row] if value[2] > 0]})
+    return out
+
+
+def top_local_functions(ranked: list[dict], n: int = 3) -> list[dict]:
+    """The leading function of each of the n largest local rows."""
+    return [{"row": r["row"], **r["functions"][0]} for r in ranked if r["functions"]][:n]
+
+
+def top_functions(stats_by_row: dict[str, dict], n: int = 15) -> list[dict]:
+    """Self time over the local rows' profiles (cumulative time stops at row boundaries, so it
+    is not ranked here); one-time loads and waits left out."""
+    rows = []
+    for row, stats in stats_by_row.items():
+        if row in ONE_TIME + NOT_LOCAL:
+            continue
+        rows += [(value[2], value[1], row, key) for key, value in stats.items()]
+    rows.sort(reverse=True)
+    return [{"function": _label(key), "row": row, "calls": nc, "self_s_cprofile": round(tt, 4)}
+            for tt, nc, row, key in rows[:n]]
+
+
+def unmapped_functions(stats_by_row: dict[str, dict], total_s: float,
+                       mapping=STAGE_MAP) -> list[dict]:
+    """Functions that ran in no named row ("worker other" was the innermost frame) and hold more
+    than UNMAPPED_SHARE of the pass's worker time, with the caller they were most called from."""
+    roots = {attr.rsplit(".", 1)[-1] for row, _m, attr in mapping if row == "worker other"}
+    out = []
+    for key, value in stats_by_row.get("worker other", {}).items():
+        tt, callers = value[2], value[4]
+        if key[2] in roots or not total_s or tt / total_s <= UNMAPPED_SHARE:
+            continue
+        top = max(callers.items(), key=lambda kv: kv[1][2])[0] if callers else None
+        out.append({"function": _label(key), "self_s_cprofile": round(tt, 4),
+                    "called_from": _label(top) if top else None})
+    return sorted(out, key=lambda r: r["self_s_cprofile"], reverse=True)
 
 
 def stage_table(worker_rows: dict[str, float], *, upsert_s: float, store_s: float,
                 parent_cpu_s: float, seal_cpu_s: float = 0.0) -> dict:
-    """The fixed table from exclusive worker rows (a profile's or the timers'): seconds, share
-    of the summed work and the everything-else breakdown."""
+    """The fixed table from the timers pass's exclusive worker rows: seconds, share of the
+    summed work and the everything-else breakdown."""
     other = {
         "dense request client work": worker_rows["dense request client work"],
         "embed text and batch prep": worker_rows["embed text and batch prep"],
@@ -172,23 +250,25 @@ def stage_table(worker_rows: dict[str, float], *, upsert_s: float, store_s: floa
             "local_s": round(local, 4)}
 
 
-def top_functions(stats: dict, n: int = 15) -> list[dict]:
-    ranked = sorted(stats.items(), key=lambda item: item[1][3], reverse=True)
-    return [
-        {"function": f"{_short(path)}:{line}:{name}", "calls": nc, "cum_s": round(cum, 4),
-         "self_s": round(tt, 4)}
-        for (path, line, name), (_cc, nc, tt, cum, _callers) in ranked[:n]
-    ]
+def parent_wall_account(wall_s: float, *, before_pool_s: float, pool_wall_s: float,
+                        pool_cpu_s: float, seal_wall_s: float) -> dict:
+    """The parent's main thread by wall clock: named spans, then what no span holds."""
+    rows = {
+        "start-up before the parse pool (settings, scan, plan)": before_pool_s,
+        "parse pool phase: parent CPU (submit, collect, inventory)": pool_cpu_s,
+        "parse pool phase: parent waiting on workers and upsert streams":
+            max(0.0, pool_wall_s - pool_cpu_s),
+        "publication: content seal": seal_wall_s,
+    }
+    named = sum(rows.values())
+    rows["in no row"] = wall_s - named
+    return {"wall_s": round(wall_s, 4), "rows_sum_s": round(named, 4),
+            "rows": [{"row": k, "seconds": round(v, 4)} for k, v in rows.items()]}
 
 
-def top_local_functions(stats: dict, n: int = 3) -> list[dict]:
-    """By self time, leaving out the gateway's socket waits and the profiler's own wrapper."""
-    ranked = sorted(
-        ((key, value) for key, value in stats.items()
-         if not _match(key, _SOCKET) and "disable' of '_lsprof" not in key[2]),
-        key=lambda item: item[1][2], reverse=True)
-    return [{"function": f"{_short(k[0])}:{k[1]}:{k[2]}", "self_s": round(v[2], 4),
-             "cum_s": round(v[3], 4)} for k, v in ranked[:n]]
+def _label(key: Key) -> str:
+    path, line, name = key
+    return f"{_short(path)}:{line}:{name}"
 
 
 def _short(path: str) -> str:
@@ -431,15 +511,18 @@ def _original_parse_one():
 
 
 class _StageFrames:
-    """Exclusive seconds per stage (a frame's time less its child frames'), and with memory the
-    Python-heap peak per stage under tracemalloc (a nested peak also counts for its callers).
-    The frames wrap the same functions ROW_ROOTS names, so both passes share one mapping."""
+    """Exclusive seconds per stage (a frame's time less its child frames'), calls per mapping
+    entry, and optionally the Python-heap peak per stage under tracemalloc (a nested peak also
+    counts for its callers) or one cProfile profile per stage, switched on only while that stage
+    is the innermost frame. The frames wrap the STAGE_MAP entries: one mapping for every pass."""
 
-    def __init__(self, memory: bool) -> None:
+    def __init__(self, memory: bool = False, profiles: bool = False) -> None:
         self.memory = memory
+        self.profiles: dict[str, cProfile.Profile] | None = {} if profiles else None
         self.open: list[list] = []  # [stage, started, child_seconds, heap_at_start, heap_peak]
         self.seconds: dict[str, float] = {}
         self.peaks: dict[str, int] = {}
+        self.calls: dict[str, int] = {}
 
     def _fold(self) -> None:
         peak = tracemalloc.get_traced_memory()[1]
@@ -447,8 +530,20 @@ class _StageFrames:
             frame[4] = max(frame[4], peak)
         tracemalloc.reset_peak()
 
-    def wrap(self, stage: str, fn: Callable) -> Callable:
+    def _switch(self, leave: str | None, enter: str | None) -> None:
+        if self.profiles is None:
+            return
+        if leave is not None:
+            self.profiles[leave].disable()
+        if enter is not None:
+            self.profiles.setdefault(enter, cProfile.Profile()).enable()
+
+    def wrap(self, stage: str, fn: Callable, label: str | None = None) -> Callable:
         def wrapper(*args, **kwargs):
+            if label is not None:
+                self.calls[label] = self.calls.get(label, 0) + 1
+            outer = self.open[-1][0] if self.open else None
+            self._switch(outer, stage)
             if self.memory:
                 self._fold()
             heap = tracemalloc.get_traced_memory()[0] if self.memory else 0
@@ -457,48 +552,59 @@ class _StageFrames:
             try:
                 return fn(*args, **kwargs)
             finally:
+                elapsed = time.perf_counter() - frame[1]
                 if self.memory:
                     self._fold()
                     self.peaks[stage] = max(self.peaks.get(stage, 0), frame[4] - frame[3])
                 self.open.pop()
-                elapsed = time.perf_counter() - frame[1]
                 self.seconds[stage] = self.seconds.get(stage, 0.0) + elapsed - frame[2]
                 if self.open:
                     self.open[-1][2] += elapsed
+                self._switch(stage, outer)
+        wrapper.__wrapped__ = fn  # type: ignore[attr-defined]
         return wrapper
 
+    def dump(self, out: Path, pid: int) -> None:
+        for stage, prof in (self.profiles or {}).items():
+            prof.dump_stats(out / f"worker-{pid}-{_slug(stage)}.prof")
 
-def _install_frames(memory: bool) -> tuple[_StageFrames, Callable[[], None]]:
-    """Wrap the ROW_ROOTS functions in this process; returns the frames and an undo."""
-    import httpx2
 
-    from mainframe_rag.ingest import chunk as chunk_mod
-    from mainframe_rag.ingest import embed as embed_mod
-    from mainframe_rag.ingest import run_ingest
+def _slug(stage: str) -> str:
+    return "".join(c if c.isalnum() else "-" for c in stage)
 
-    frames = _StageFrames(memory)
-    targets = [
-        *((run_ingest, name, "parse") for name in (
-            "parse_walked", "read_walked_text", "strip_chrome", "_extract_page_texts",
-            "read_header", "private_verified_copy")),
-        (run_ingest, "make_chunks", "chunk"),
-        (run_ingest, "embed_batch", "embed text and batch prep"),
-        (chunk_mod, "classify", "classify"),
-        (chunk_mod, "is_table_block", "classify"),
-        (embed_mod.VllmEmbedder, "sparse", "sparse vectors"),
-        (embed_mod, "_bm25_model", "first use: BM25 model load"),
-        (embed_mod.VllmEmbedder, "dense", "dense request client work"),
-        (httpx2.Client, "post", "waiting on the gateway"),
-    ]
-    undo = [(owner, name, owner.__dict__[name]) for owner, name, _stage in targets]
-    for owner, name, stage in targets:
-        setattr(owner, name, frames.wrap(stage, owner.__dict__[name]))
+
+def _install_frames(memory: bool = False, profiles: bool = False,
+                    mapping=STAGE_MAP) -> tuple[_StageFrames, Callable[[], None]]:
+    """Wrap every mapping entry in this process (a worker-other root is wrapped per call by
+    _profiled_parse_one): on its class for a method, and for a function in every loaded module of
+    the entry's package that holds it, so each import site goes through the frame. Returns the
+    frames and an undo. An entry that no longer resolves is skipped (the parent reports it)."""
+    frames = _StageFrames(memory, profiles)
+    undo: list[tuple[object, str, object]] = []
+    for stage, module, attr in mapping:
+        if stage == "worker other":
+            continue
+        try:
+            owner, name, obj = _resolve(module, attr)
+        except (ImportError, AttributeError):
+            continue
+        wrapper = frames.wrap(stage, obj, f"{module}.{attr}")  # type: ignore[arg-type]
+        if isinstance(owner, type):
+            sites: list[tuple[object, str]] = [(owner, name)]
+        else:
+            package = module.split(".")[0]
+            sites = [(mod, key) for mod_name, mod in list(sys.modules.items())
+                     if mod is not None and mod_name.split(".")[0] == package
+                     for key, value in list(vars(mod).items()) if value is obj]
+        for site, key in sites:
+            undo.append((site, key, getattr(site, key)))
+            setattr(site, key, wrapper)
     if memory:
         tracemalloc.start()
 
     def restore() -> None:
-        for owner, name, original in undo:
-            setattr(owner, name, original)
+        for site, key, original in reversed(undo):
+            setattr(site, key, original)
         if memory:
             tracemalloc.stop()
 
@@ -510,30 +616,23 @@ def _profiled_parse_one(task):
     out = Path(os.environ[_ENV_DIR])
     original = _original_parse_one()
     pid = os.getpid()
-    state = _worker.setdefault("state", {"docs": 0, "seconds": []})
-    if mode in ("timers", "tracemalloc") and "frames" not in _worker:
-        _worker["frames"] = _install_frames(memory=mode == "tracemalloc")[0]
+    state = _worker.setdefault("state", {"docs": 0, "seconds": [], "first_call_epoch": time.time()})
+    if mode != "plain" and "frames" not in _worker:
+        _worker["frames"] = _install_frames(memory=mode == "tracemalloc",
+                                            profiles=mode == "cprofile")[0]
     frames = _worker.get("frames")
     if frames is not None:
-        original = frames.wrap("worker other", original)
-    profile = _worker.get("profile")
-    if mode == "cprofile" and profile is None:
-        profile = _worker["profile"] = cProfile.Profile()
+        original = frames.wrap("worker other", original,
+                               "mainframe_rag.ingest.run_ingest._parse_one")
     started = time.perf_counter()
     try:
-        if profile is not None:
-            profile.enable()
-        try:
-            return original(task)
-        finally:
-            if profile is not None:
-                profile.disable()
+        return original(task)
     finally:
         state["docs"] += 1
         state["seconds"].append(round(time.perf_counter() - started, 4))
         # A worker may be stopped without an exit hook: write after every document.
-        if profile is not None:
-            profile.dump_stats(out / f"worker-{pid}.prof")
+        if frames is not None:
+            frames.dump(out, pid)
         record = {
             "pid": pid,
             "docs": state["docs"],
@@ -541,6 +640,9 @@ def _profiled_parse_one(task):
             "maxrss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
             "stage_peak_bytes": dict(frames.peaks) if frames else {},
             "stage_seconds": dict(frames.seconds) if frames else {},
+            "stage_calls": dict(frames.calls) if frames else {},
+            "first_call_epoch": state["first_call_epoch"],
+            "last_end_epoch": time.time(),
         }
         (out / f"worker-{pid}.json").write_text(json.dumps(record))
 
@@ -584,6 +686,7 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
              gateway_url: str, parse_in_threads: bool = False) -> dict:
     """One real ingest of the corpus into a fresh store and inventory, instrumented by mode."""
     from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest import seal as seal_mod
 
     # The importable module, not __main__: spawned workers resolve the patched name by module.
     this = importlib.import_module("tests.devtools.profile_ingest")
@@ -597,21 +700,36 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
     store = None if real_server else make_store(store_dim)
     saved = {name_: getattr(run_ingest, name_) for name_ in
              ("_parse_one", "_upsert_one", "_get_qdrant", "_worker_qdrant", "_worker_embedder",
-              "_worker_settings", "ProcessPoolExecutor")}
-    from mainframe_rag.ingest import seal as seal_mod
-
+              "_worker_settings", "ProcessPoolExecutor", "_execute")}
     saved_digest = seal_mod._collection_digest
-    seal_timer = {"cpu_s": 0.0}
+    # Parent main thread, by wall clock: the parse-pool phase (run_ingest._execute) and the
+    # publication's content seal, which reads and hashes every stored point.
+    marks: dict = {"pool": [], "seal_wall_s": 0.0, "seal_cpu_s": 0.0, "in_pool": False}
 
     def timed_digest(*args, **kwargs):
-        # The publication's content seal reads and hashes every stored point on the main thread.
-        cpu = time.thread_time()
+        wall, cpu = time.perf_counter(), time.thread_time()
         try:
             return saved_digest(*args, **kwargs)
         finally:
-            seal_timer["cpu_s"] += time.thread_time() - cpu
+            if not marks["in_pool"]:
+                marks["seal_wall_s"] += time.perf_counter() - wall
+                marks["seal_cpu_s"] += time.thread_time() - cpu
+
+    def timed_execute(*args, **kwargs):
+        mark = {"start": time.perf_counter(), "start_epoch": time.time(),
+                "cpu": time.thread_time()}
+        marks["in_pool"] = True
+        try:
+            return saved["_execute"](*args, **kwargs)
+        finally:
+            marks["in_pool"] = False
+            mark["end"] = time.perf_counter()
+            mark["end_epoch"] = time.time()
+            mark["cpu"] = time.thread_time() - mark["cpu"]
+            marks["pool"].append(mark)
 
     seal_mod._collection_digest = timed_digest
+    run_ingest._execute = timed_execute
     upsert_timer = {"seconds": 0.0, "calls": 0}
     upsert_lock = threading.Lock()
     original_upsert = saved["_upsert_one"]
@@ -667,12 +785,30 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
     gw_after = gateway_stats(gateway_url)
     records = [json.loads(line) for line in progress.read_text().splitlines() if line.strip()]
     stored = _stored_points(store) if store is not None else None
+    workers_seen = [json.loads(p.read_text()) for p in sorted(workdir.glob("worker-*.json"))]
+    pool = marks["pool"]
+    account = parent_wall_account(
+        wall,
+        before_pool_s=(pool[0]["start"] - started) if pool else 0.0,
+        pool_wall_s=sum(m["end"] - m["start"] for m in pool),
+        pool_cpu_s=sum(m["cpu"] for m in pool),
+        seal_wall_s=marks["seal_wall_s"])
+    if pool and workers_seen:
+        first = min(w["first_call_epoch"] for w in workers_seen)
+        last = max(w["last_end_epoch"] for w in workers_seen)
+        account["pool_phase_detail"] = {
+            "of which: until the first document starts in a worker (spawn, imports)":
+                round(first - pool[0]["start_epoch"], 4),
+            "of which: after the last document ends (upserts left, pool shutdown)":
+                round(pool[-1]["end_epoch"] - last, 4),
+        }
     result = {
         "mode": mode,
         "rc": rc,
         "wall_s": round(wall, 3),
+        "parent_wall_account": account,
         "parent_main_thread_cpu_s": round(parent_cpu, 3),
-        "parent_content_seal_cpu_s": round(seal_timer["cpu_s"], 3),
+        "parent_content_seal_cpu_s": round(marks["seal_cpu_s"], 3),
         "product": capture.done,
         "documents": len(records),
         "statuses": sorted({r.get("status") for r in records}),
@@ -688,30 +824,47 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
             "stand_in_cpu_s": round(gw_after["cpu_s"] - gw_before["cpu_s"], 3),
         },
         "doc_seconds_product": [r.get("seconds") for r in records],
-        "workers": [json.loads(p.read_text()) for p in sorted(workdir.glob("worker-*.json"))],
+        "workers": workers_seen,
     }
     result["pages_per_s"] = round(result["pages"] / wall, 2) if wall else 0.0
     _require_complete(result)
-    if mode == "cprofile":
-        profiles = sorted(str(p) for p in workdir.glob("worker-*.prof"))
-        stats = pstats.Stats(*profiles).stats if profiles else {}
-        result["stage_table"] = stage_table(
-            exclusive_rows(stats), upsert_s=upsert_timer["seconds"],
-            store_s=store.seconds if store is not None else 0.0, parent_cpu_s=parent_cpu,
-            seal_cpu_s=seal_timer["cpu_s"])
-        result["top_functions"] = top_functions(stats)
-        result["top_local_self_time"] = top_local_functions(stats)
-        result["worker_profiles"] = len(profiles)
+    summed = dict.fromkeys(WORKER_ROWS, 0.0)
+    calls: dict[str, int] = {}
+    for worker in workers_seen:
+        for row, seconds in worker["stage_seconds"].items():
+            summed[row] += seconds
+        for label, count in worker["stage_calls"].items():
+            calls[label] = calls.get(label, 0) + count
+    if mode != "plain":
+        result["worker_rows_s"] = {row: round(s, 4) for row, s in summed.items()}
+        result["mapping_calls"] = calls
     if mode == "timers":
-        summed = dict.fromkeys(WORKER_ROWS, 0.0)
-        for worker in result["workers"]:
-            for row, seconds in worker["stage_seconds"].items():
-                summed[row] += seconds
         result["stage_table"] = stage_table(
             summed, upsert_s=upsert_timer["seconds"],
             store_s=store.seconds if store is not None else 0.0, parent_cpu_s=parent_cpu,
-            seal_cpu_s=seal_timer["cpu_s"])
+            seal_cpu_s=marks["seal_cpu_s"])
+    if mode == "cprofile":
+        stats_by_row = _merge_profiles(workdir)
+        result["unmapped"] = unmapped_functions(stats_by_row, sum(summed.values()))
+        result["top_functions_self"] = top_functions(stats_by_row)
+        result["_stats_by_row"] = stats_by_row  # used by the report, not written
     return result
+
+
+def _merge_profiles(workdir: Path) -> dict[str, dict]:
+    """Each row's profiles from every worker, merged: row -> pstats entries."""
+    slugs = {_slug(row): row for row in WORKER_ROWS}
+    merged: dict[str, pstats.Stats] = {}
+    for path in sorted(workdir.glob("worker-*-*.prof")):
+        stage = slugs.get(path.stem.split("-", 2)[2])
+        with path.open("rb") as handle:
+            if stage is None or not marshal.load(handle):
+                continue
+        if stage in merged:
+            merged[stage].add(str(path))
+        else:
+            merged[stage] = pstats.Stats(str(path))
+    return {stage: stats.stats for stage, stats in merged.items()}  # type: ignore[attr-defined]
 
 
 def _stored_points(store) -> int:
@@ -750,24 +903,30 @@ def host_sample() -> dict:
 
 LIMITS = (
     (
-        "Generated documents are not manual-shaped: stage shares transfer, absolute pages per second "
-        "do not."
+        "Generated documents are not manuals: absolute pages per second do not transfer, and stage "
+        "shares hold at this document shape and size only (fixed first-use costs weigh more in a "
+        "small run: parse was 0.37 of the work at 10x5 and 0.52 at 40x25)."
     ),
     (
         "The store is a double unless QDRANT_SIM_URL is set: the upsert row is the client's work "
-        "only, not a server's; a real-server run is a later addition."
+        "against the double, not a server's; a real-server run is a later addition."
     ),
     (
-        "The stand-in gateway's delay is fixed, not a model's; it returns one fixed vector, so its "
-        "own work is small and the delay-0 gateway row is local transport plus the stand-in."
+        "The stand-in gateway's delay is fixed, not a model's; it returns one fixed vector, so the "
+        "delay-0 gateway row is local HTTP client framing and transport plus the stand-in."
     ),
     (
-        "One shared host: compare figures only with the load average recorded beside them; a figure "
-        "taken above a load of half the CPU count is marked under_load."
+        "One shared host: compare figures only with the load average beside them; a run whose load "
+        "exceeded half the CPU count is marked under load."
     ),
     (
-        "Stage seconds are summed over worker processes (process-seconds of work), not wall time; "
-        "the cprofile pass runs slower than the plain one (overhead factor in the report)."
+        "Stage rows are process-seconds summed over workers, not wall time. The parent's wall-clock "
+        "account is the table that adds up to wall time; what no span holds is its 'in no row'."
+    ),
+    (
+        "Shares come from the timers pass (overhead about 1x). cProfile inflates call-heavy code "
+        "unevenly (each row's factor is printed): it only names functions inside a row, and one-time "
+        "loads are not ranked."
     ),
     (
         "Parent-side figures are timers, not a profile: cProfile on CPython 3.14 misattributes "
@@ -782,19 +941,29 @@ LIMITS = (
 
 def _mapping_for_report() -> dict:
     return {
-        "roots": {row: [f"{s}:{n}" for s, n in roots] for row, roots in ROW_ROOTS.items()},
+        "entries": [{"row": row, "object": f"{module}.{attr}"} for row, module, attr in STAGE_MAP],
         "nested": NESTED,
         "table_rows": TABLE_ROWS,
         "everything_else": EVERYTHING_ELSE,
-        "rule": ("row seconds = time inside the row's roots entered from outside them, less "
-                 "the rows nested in it; upsert call = a timer around run_ingest._upsert_one (the "
-                 "product's upsert span, summed over streams) less the store double's own time; "
-                 "parent rows = main-thread CPU of run_ingest.main, the content seal "
-                 "(seal._collection_digest) on a line of its own"),
-        "timers": ("the timers pass wraps the same roots with a perf_counter frame (a frame's "
-                   "time less its child frames'); its gateway row wraps httpx2.Client.post, so "
-                   "it holds the client's HTTP framing as well as the socket wait the profile "
-                   "row holds"),
+        "one_time_rows": ONE_TIME,
+        "rule": ("one mapping for every pass: each entry's object is wrapped in a frame wherever "
+                 "the product holds it; a row's seconds are its frames' time less the frames "
+                 "nested in them (timers pass); in the cProfile pass each row has its own "
+                 "profile, on only while the row is the innermost frame, so a function is named "
+                 "in the row that called it; upsert call = a timer around run_ingest._upsert_one "
+                 "(summed over streams) less the store double's own time; parent CPU rows = "
+                 "main-thread CPU of run_ingest.main with the content seal "
+                 "(seal._collection_digest) on its own line"),
+        "parent_wall_account": ("parent main thread by wall clock: before the parse pool (start "
+                                "of run_ingest.main to run_ingest._execute), the pool phase "
+                                "split into the parent's CPU and its waiting, the content seal, "
+                                "and 'in no row' = wall less those spans (completion checks, "
+                                "publication other than the seal, the summary)"),
+        "unmapped": (f"a function in no named row holding more than {UNMAPPED_SHARE:.0%} of the "
+                     "profiled worker time"),
+        "stale": ("an entry that no longer resolves, or that a pass which ran never called; "
+                  f"entries only text documents reach ({', '.join(sorted(IDLE_ON_PDF))}) are "
+                  "listed as idle on this corpus instead"),
     }
 
 
@@ -812,6 +981,12 @@ def _refuse_inside_repo(out: Path) -> None:
         raise SystemExit(f"--out must be outside the repository ({REPO_ROOT})")
 
 
+def _refuse_used_out(out: Path) -> None:
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"--out {out} is not empty (an earlier or interrupted run): "
+                         "give a new directory")
+
+
 def _default_bm25() -> str | None:
     for name in ("BM25_CACHE_DIR", "SIM_BM25_CACHE_DIR"):
         if os.environ.get(name):
@@ -823,14 +998,15 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
             passes: tuple[str, ...] = PASSES) -> dict:
     out: Path = args.out
     _refuse_inside_repo(out)
-    out.mkdir(parents=True, exist_ok=True)
-    host_start = host_sample()
-    corpus = out / "corpus"
-    paths = generate_corpus(corpus, args.docs, args.pages, seed=args.seed)
+    _refuse_used_out(out)
     bm25 = args.bm25_cache or _default_bm25()
     if not bm25:
         raise SystemExit("--bm25-cache (or BM25_CACHE_DIR / SIM_BM25_CACHE_DIR) is required: "
                          "sparse vectors use the pinned local weights, nothing is downloaded")
+    out.mkdir(parents=True, exist_ok=True)
+    host_start = host_sample()
+    corpus = out / "corpus"
+    paths = generate_corpus(corpus, args.docs, args.pages, seed=args.seed)
     server: ThreadingHTTPServer | None = None
     child: subprocess.Popen | None = None
     if parse_in_threads:
@@ -839,7 +1015,6 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
         url = f"http://127.0.0.1:{server.server_address[1]}"
     else:
         port_file = out / "gateway.port"
-        port_file.unlink(missing_ok=True)
         child = subprocess.Popen(
             [sys.executable, "-m", "tests.devtools.profile_ingest", "--serve-gateway",
              "--gateway-delay-ms", str(args.gateway_delay_ms), "--dense-dim", str(args.dense_dim),
@@ -875,6 +1050,7 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
     host_end = host_sample()
     import mainframe_rag
 
+    check = _cross_pass(results)
     cpus = os.cpu_count() or 1
     under_load = max(host_start["loadavg"][0], host_end["loadavg"][0]) > cpus / 2
     report = {
@@ -888,11 +1064,35 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
                  "python": sys.version.split()[0], "mainframe_rag": mainframe_rag.__file__},
         "passes": results,
         "summary": _summary(results),
+        "mapping_check": check,
         "stage_mapping": _mapping_for_report(),
         "limits": LIMITS,
     }
     (out / "report.json").write_text(json.dumps(report, indent=2))
     return report
+
+
+def _cross_pass(results: dict) -> dict:
+    """What needs two passes: each cProfile row's inflation over the timers row, the functions
+    named inside the timers pass's largest rows, and the mapping check over every pass."""
+    timers, prof = results.get("timers"), results.get("cprofile")
+    stats_by_row = prof.pop("_stats_by_row", {}) if prof else {}
+    if prof:
+        timer_rows = timers["worker_rows_s"] if timers else {}
+        prof["rows_vs_timers"] = [
+            {"row": row, "cprofile_s": seconds, "timers_s": timer_rows.get(row),
+             "inflation": round(seconds / timer_rows[row], 2) if timer_rows.get(row) else None,
+             "one_time": row in ONE_TIME}
+            for row, seconds in prof["worker_rows_s"].items()]
+        prof["functions_by_row"] = functions_by_row(stats_by_row,
+                                                    timer_rows or prof["worker_rows_s"])
+        prof["top_local_functions"] = top_local_functions(prof["functions_by_row"])
+        prof["ranked_by"] = "timers pass" if timer_rows else "cprofile pass (no timers pass ran)"
+    calls_by_pass = {name: r["mapping_calls"] for name, r in results.items()
+                     if "mapping_calls" in r}
+    check = stale_mapping(STAGE_MAP, unresolved(), calls_by_pass)
+    check["unmapped"] = prof["unmapped"] if prof else None
+    return check
 
 
 def _summary(results: dict) -> dict:
@@ -903,15 +1103,14 @@ def _summary(results: dict) -> dict:
         summary["wall_s"] = plain["wall_s"]
         summary["embed_requests"] = plain["gateway"]["embed_requests"]
         summary["chunks"] = plain["chunks"]
+    timers = results.get("timers")
+    if timers:
+        table = timers["stage_table"]
+        summary["stage_share"] = {r["stage"]: r["share"] for r in table["rows"]}
+        summary["local_ms_per_page"] = round(1000 * table["local_s"] / max(1, timers["pages"]), 3)
     for name in ("timers", "cprofile"):
         measured = results.get(name)
-        if not measured:
-            continue
-        table = measured["stage_table"]
-        summary[f"stage_share_{name}"] = {r["stage"]: r["share"] for r in table["rows"]}
-        summary[f"local_ms_per_page_{name}"] = round(
-            1000 * table["local_s"] / max(1, measured["pages"]), 3)
-        if plain:
+        if measured and plain:
             summary[f"overhead_factor_{name}"] = round(measured["wall_s"] / plain["wall_s"], 2)
     peaks = [w["maxrss_kb"] for r in results.values() for w in r["workers"]]
     if peaks:
@@ -928,8 +1127,75 @@ def _summary(results: dict) -> dict:
     return summary
 
 
+def render(report: dict, path: Path) -> str:
+    """The printed report: limits first, then the tables that add up, then the rankings."""
+    s, host, results = report["settings"], report["host"], report["passes"]
+    lines = [(f"profile_ingest: {s['docs']} documents x {s['pages']} pages, {s['workers']} "
+              f"worker(s), gateway delay {s['gateway_delay_ms']:g} ms, store {s['store']}"),
+             "limits:", *(f"  - {limit}" for limit in report["limits"]),
+             (f"host: load {host['start']['loadavg']} at start, {host['end']['loadavg']} at end, "
+              f"{host['cpus']} CPUs" + (" -- UNDER LOAD" if host["under_load"] else "")),
+             f"report: {path}", "",
+             ("parent main thread, wall clock (s): the rows add up to the pass's wall time")]
+    passes = [p for p in PASSES if p in results]
+    accounts = {p: results[p]["parent_wall_account"] for p in passes}
+    names = [r["row"] for r in accounts[passes[0]]["rows"]]
+    details = list(accounts[passes[0]].get("pool_phase_detail", {}))
+    width = max(len(n) for n in ["wall", *names, *(f"  {d}" for d in details)]) + 2
+    lines.append(f"  {'':{width}}" + "".join(f"{p:>12}" for p in passes))
+    lines.append(f"  {'wall':{width}}" + "".join(f"{accounts[p]['wall_s']:>12.3f}" for p in passes))
+    for i, name in enumerate(names):
+        lines.append(f"  {name:{width}}" + "".join(
+            f"{accounts[p]['rows'][i]['seconds']:>12.3f}" for p in passes))
+        if name.startswith("parse pool phase: parent waiting"):
+            for label in details:
+                lines.append(f"  {'  ' + label:{width}}" + "".join(
+                    f"{accounts[p].get('pool_phase_detail', {}).get(label, 0.0):>12.3f}"
+                    for p in passes))
+    timers = results.get("timers")
+    if timers:
+        table = timers["stage_table"]
+        lines += ["", ("work by stage, timers pass (process-seconds over all workers; shares at "
+                       "this shape only)")]
+        lines += [f"  {r['stage']:28}{r['seconds']:>9.3f} s{r['share']:>8.1%}"
+                  for r in table["rows"]]
+        lines += [f"    everything else: {e['row']:40}{e['seconds']:>9.3f} s"
+                  for e in table["everything_else"]]
+        lines.append(f"  {'sum of the rows':28}{table['total_s']:>9.3f} s")
+    summary = report["summary"]
+    if "pages_per_s" in summary:
+        lines.append(f"  pages per second (plain pass, wall): {summary['pages_per_s']}")
+    prof = results.get("cprofile")
+    if prof:
+        lines += ["", ("cProfile pass: rows against the timers pass (it ranks functions inside "
+                       "a row; it is not a measure of their cost)")]
+        for r in prof["rows_vs_timers"]:
+            factor = f"x{r['inflation']}" if r["inflation"] is not None else "-"
+            note = "  one-time, not ranked" if r["one_time"] else ""
+            lines.append(f"  {r['row']:28}{r['cprofile_s']:>9.3f} s  {factor:>7}{note}")
+        lines.append(f"top local functions (rows ranked by the {prof['ranked_by']}; each named "
+                     "inside its row by cProfile)")
+        for i, f in enumerate(prof["top_local_functions"], 1):
+            lines.append(f"  {i}. {f['row']}: {f['function']} (self {f['self_s_cprofile']} s "
+                         "under cProfile)")
+    check = report["mapping_check"]
+    lines += ["", "mapping check:",
+              "  unmapped: " + (", ".join(f"{u['function']} {u['self_s_cprofile']} s (from "
+                                          f"{u['called_from']})" for u in check.get("unmapped")
+                                          or []) or "none"),
+              *(f"  stale mapping: {name}" for name in check.get("stale", [])),
+              "  idle on this corpus: " + (", ".join(check.get("idle_on_this_corpus", []))
+                                          or "none")]
+    if not check.get("stale"):
+        lines.append("  stale mapping: none")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n\n")[0],
+        epilog="limits:\n" + "\n".join(f"  - {limit}" for limit in LIMITS),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--docs", type=int, default=2)
     parser.add_argument("--pages", type=int, default=1)
     parser.add_argument("--workers", type=int, default=1)
@@ -938,7 +1204,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="vector size the stand-in returns (default: the shipped DENSE_DIM)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--bm25-cache", default=None)
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--out", type=Path, help="a new or empty directory outside the repository")
     parser.add_argument("--passes", default=",".join(PASSES))
     parser.add_argument("--serve-gateway", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port-file", type=Path, help=argparse.SUPPRESS)
@@ -949,8 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is None:
         parser.error("--out is required")
     report = profile(args, passes=tuple(p for p in args.passes.split(",") if p))
-    print(json.dumps({"report": str(args.out / "report.json"), "summary": report["summary"]},
-                     indent=2))
+    print(render(report, args.out / "report.json"))
     return 0
 
 
