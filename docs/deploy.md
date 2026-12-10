@@ -4353,7 +4353,8 @@ addresses and paths are never shown):
 
 Shapes are checked even while the switch is off, so a typo does not wait for
 the day reads are enabled. The ingest and generations renders force
-`ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway.
+`ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway,
+and turn tool research off with its tool list cleared.
 
 **Site procedure** (ADR-0012 D8). Steps 1 to 3 do not contact z/OS. Step 4's
 probes do: `--probe` connects without a logon, `--site-probe` logs on once.
