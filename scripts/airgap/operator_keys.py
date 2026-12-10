@@ -1159,7 +1159,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "SITE_EVAL_ARMS", _SEC_SITE_EVAL, "str", "",
         "Arms the night compares with the serving configuration, one per comparison, in order: "
-        "KEY:value pairs joined by '+', arms joined by ',' (letters, digits and _ . : , + - only, "
+        "KEY:value pairs joined by '+', arms joined by ',' (letters, digits and _ : + , only, "
         "so sh reads the value as one word however it is quoted). Unset or none: no arm; "
         "default: the release list (proposed). Keys from "
         "the allow-list in src/mainframe_rag/eval/site_arms.py, each value in its key's range "

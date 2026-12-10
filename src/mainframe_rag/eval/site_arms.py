@@ -77,10 +77,11 @@ MAX_KEYS_PER_ARM = 4
 # with parse_arms; the chart schema's pattern and the registry description mirror PATTERN and
 # FORM, and tests/test_airgap_site_eval_sh.py holds both to it. One arm is KEY:value pairs
 # joined by '+'; arms are joined by ','; or one of the words none and default. The value lives
-# in airgap.env, which sh sources: ALPHABET holds no character sh treats specially in an
+# in airgap.env, which sh sources: ALPHABET (letters, digits and _ : + , exactly the characters
+# PATTERN admits) holds no character sh treats specially in an
 # assignment word, so however the line is quoted the value is one word that sets this key
 # and nothing else, runs nothing and expands nothing.
-ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:,+-")
+ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:+,")
 ARM_SEP = ","
 PAIR_SEP = "+"
 KEY_SEP = ":"

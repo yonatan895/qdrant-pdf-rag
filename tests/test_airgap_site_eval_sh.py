@@ -392,8 +392,8 @@ def test_an_arm_value_sourced_in_any_quoting_sets_only_its_key(tmp_path):
 
 
 def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
-    """The alphabet is letters, digits and _ . : , + - only: no character sh treats specially
-    in an assignment word (space, quotes, $, backquote, backslash, = ; & | # < > ( ) * ? [ ~ !,
+    """The alphabet is letters, digits and _ : + , only, exactly what PATTERN admits: no
+    character sh treats specially in an assignment word (space, quotes, $, backquote, backslash, = ; & | # < > ( ) * ? [ ~ !,
     a NUL, a non-ASCII space). Inserted anywhere in a valid value, any other character makes it
     a refusal for the parser, validate and the chart schema alike, which share PATTERN."""
     import json
@@ -403,7 +403,7 @@ def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
 
     from mainframe_rag.eval import site_arms
 
-    assert frozenset(string.ascii_letters + string.digits + "_.:,+-") == site_arms.ALPHABET
+    assert frozenset(string.ascii_letters + string.digits + "_:+,") == site_arms.ALPHABET
     valid = "ANSWER_HIT_LIMIT:32+ANSWER_SELECT_ENABLED:false,RERANK_ENABLED:true"
     assert re.fullmatch(site_arms.PATTERN, valid)
     outside = [c for c in map(chr, [*range(256), 0x2003, 0x3000]) if c not in site_arms.ALPHABET]
