@@ -255,9 +255,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "present (docs/retrieval.md section 7c)."),
     Tunable("RETRIEVE_NAME_PHRASE_TIMEOUT_MS", "int", 2000, _AGENT, "measured",
             "Milliseconds the dotted-name phrase request may take before the search falls back to the "
-            "ordinary one (one attempt). 2000 is well above an indexed filtered batch and keeps a "
-            "server that scans instead to a small delay per named question; at most 10000, half the "
-            "tool-research stage budget.",
+            "ordinary one (one attempt). 2000 is expected to be well above an indexed filtered batch "
+            "(not measured on a server) and keeps a server that scans instead to a small delay per "
+            "named question; at most 10000, half the tool-research stage budget. Measured: it can "
+            "change what is retrieved.",
             minimum=100, maximum=10000),
     Tunable("INGEST_TEXT_PHRASE_INDEX_ENABLED", "bool", False, _INGEST, "operational",
             "Ingest builds a full-text phrase index on the stored text of each data generation it creates; "
