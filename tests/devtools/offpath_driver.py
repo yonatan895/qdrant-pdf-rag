@@ -47,34 +47,18 @@ HERMETIC_ENV = {
 
 # Values replaced (never dropped) before comparison, by exact name. Each replacement is
 # counted per surface, and the counts are compared like any other item.
+# Applied to responses and logs only: outbound requests and Qdrant calls carry no volatile
+# value through the fakes, so nothing there is masked.
 MASKED_KEYS = {
     "request_id": "request id",
     "created": "timestamp",
-    "timestamp": "timestamp",
     "ts": "timestamp",
-    "time": "timestamp",
-    "asctime": "timestamp",
-    "timing_ms": "durations",
     "elapsed_ms": "durations",
-    "duration_ms": "durations",
-    "latency_ms": "durations",
     "ttft_ms": "durations",
     "embed_ms": "durations",
     "qdrant_ms": "durations",
     "rerank_ms": "durations",
-    "total_ms": "durations",
-    "max_request_ms": "durations",
-    "wait_ms": "durations",
-    "queue_ms": "durations",
-    "model_ms": "durations",
     "llm_ms": "durations",
-    "retrieval_ms": "durations",
-    "generation_ms": "durations",
-    "process": "process id",
-    "thread": "thread id",
-    "threadName": "thread id",
-    "taskName": "thread id",
-    "port": "port",
 }
 MASKED_HEADERS = {
     "date": "timestamp",
@@ -623,7 +607,7 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
     app = app_mod.app
     table = route_table(app)
     responses: dict[str, Any] = {}
-    counts: dict[str, dict[str, int]] = {"responses": {}, "outbound": {}, "qdrant": {}, "logs": {}}
+    counts: dict[str, dict[str, int]] = {"responses": {}, "logs": {}}
     ctx: dict[str, Any] = {"cite": cite}
     exercised: list[str] = []
     with TestClient(app, raise_server_exceptions=False) as client:
@@ -658,9 +642,12 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
         return _refuse(capture_path, "side imports another tree's source", modules=foreign[:20],
                        tree=tree)
     not_exercised = sorted({f"{r['method']} {r['path']}" for r in table} - set(exercised))
-
-    def masked(surface: str, buckets: dict[str, list]) -> dict[str, Any]:
-        return {k: mask(canon(v), counts[surface]) for k, v in buckets.items()}
+    answered: dict[str, list[int]] = {}
+    for key, item in responses.items():
+        method, path, _name = key.split(" ", 2)
+        answered.setdefault(f"{method} {path}", []).append(item["status"])
+    refusal_only = sorted(route for route, codes in answered.items()
+                          if route in exercised and all(code >= 400 for code in codes))
 
     capture = {
         "tree": tree,
@@ -671,13 +658,13 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
         "settings_away_from_default": startup_settings,
         "routes": table,
         "not_exercised": not_exercised,
+        "refusal_only": refusal_only,
         "surfaces": {
             "routes": {f"{r['method']} {r['path']}": r for r in table},
             "responses": responses,
-            "outbound": masked("outbound", CAP.outbound),
-            "qdrant": {**masked("qdrant", CAP.qdrant),
-                       "client construction": mask(canon(constructed), counts["qdrant"])},
-            "logs": masked("logs", CAP.logs),
+            "outbound": canon(CAP.outbound),
+            "qdrant": {**canon(CAP.qdrant), "client construction": canon(constructed)},
+            "logs": {k: mask(canon(v), counts["logs"]) for k, v in CAP.logs.items()},
             "openapi": openapi_items(openapi),
         },
     }

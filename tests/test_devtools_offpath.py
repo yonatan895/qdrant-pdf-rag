@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.devtools import offpath
-from tests.devtools.offpath_driver import mask
+from tests.devtools.offpath_driver import mask, route_table
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -54,6 +54,21 @@ def test_a_masked_value_is_replaced_and_counted_never_dropped():
     assert masked == {"request_id": "<request id>", "limit": 25,
                       "note": {"__json__": {"elapsed_ms": "<durations>"}}}
     assert counts == {"request id": 1, "durations": 1}
+
+
+def test_a_route_on_an_included_router_is_in_the_route_table():
+    from fastapi import APIRouter, FastAPI
+
+    router = APIRouter(prefix="/ui")
+
+    @router.post("/chat")
+    def chat() -> dict:
+        return {}
+
+    app = FastAPI()
+    app.include_router(router)
+    assert {"method": "POST", "path": "/ui/chat"} in [
+        {"method": row["method"], "path": row["path"]} for row in route_table(app)]
 
 
 def test_a_side_that_imports_another_trees_source_is_refused(tmp_path):

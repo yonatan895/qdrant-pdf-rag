@@ -22,11 +22,14 @@ All inputs are synthetic. Exit 0 identical, 1 differs, 2 could not run or a surf
 unavailable (a refused side, a missing Helm client, a seam an older tree lacks).
 
 Limits: this proves "identical through the fakes and the Helm render". It does not prove a
-real server's responses, a route without a recipe (listed under not_exercised), behaviour with
-a key on (unless --set turns it on for both sides), or the other FastAPI apps (the feedback
-service and the two MCP servers are not exercised). The serving gate runs for real but with a
-cache that never lapses mid-run. A fake that differs between the sides can cause or hide a
-difference; the report names any differing fake.
+real server's responses, a route without a recipe (listed under not_exercised), a route whose
+recipes reach only a refusal (listed under refusal_only), behaviour with a key on (unless --set
+turns it on for both sides), the ingest path, or the other FastAPI apps (the feedback service
+and the two MCP servers). Items are compared as parsed, key-sorted JSON: a change only in key
+order, whitespace or escaping of a body, frame or log line is not seen. The chart renders three
+profiles (the chart's defaults, each ci/ values file, the suites' operator values), not every
+feature combination. The serving gate runs for real but with a cache that never lapses mid-run.
+A fake that differs between the sides can cause or hide a difference; the report names it.
 """
 
 from __future__ import annotations
@@ -64,8 +67,12 @@ SNIPPET = 60
 LIMITS = [
     "identical through the fakes and the Helm render only; a real server's responses are not proved",
     "a route without a recipe is listed under not_exercised and not compared beyond its route-table entry",
+    "a route whose recipes reach only a refusal is listed under refusal_only",
     "behaviour with a key on is not proved unless --set turns it on for both sides",
+    "the ingest path is not exercised",
     "the feedback service and the two MCP server apps are not exercised",
+    "items are compared as parsed, key-sorted JSON: key order, whitespace and escaping changes are not seen",
+    "the chart renders the defaults, each ci/ values file and the suites' operator values, not every combination",
     "the serving gate runs for real, with a cache that does not lapse during the run",
     "a fake that differs between the sides can cause or hide a difference (see fakes_differ)",
 ]
@@ -419,6 +426,7 @@ def build_report(base_side: dict, head_side: dict, captures: dict[str, dict],
         "sides": {"base": base_side, "head": head_side},
         "surfaces": surfaces,
         "not_exercised": {"base": base_cap.get("not_exercised"), "head": head_cap.get("not_exercised")},
+        "refusal_only": {"base": base_cap.get("refusal_only"), "head": head_cap.get("refusal_only")},
         "routes": {"base": counts(base_cap), "head": counts(head_cap)},
         "settings_away_from_default": {"base": base_cap.get("settings_away_from_default"),
                                        "head": head_cap.get("settings_away_from_default")},
@@ -463,6 +471,9 @@ def summary(report: dict) -> str:
         routes = report["routes"][side]
         lines.append(f"  {side} routes: {routes['route_table']} in the table, {routes['exercised']} "
                      f"exercised, {len(nx)} not exercised" + (f": {', '.join(nx)}" if nx else ""))
+    refused = report["refusal_only"].get("head") or []
+    if refused:
+        lines.append(f"  head routes reached only as a refusal: {', '.join(refused)}")
     failed = report.get("chart_profiles_failing_on_both_sides") or []
     if failed:
         lines.append(f"  chart profiles failing on both sides (not evidence): {', '.join(failed)}")
@@ -704,7 +715,8 @@ def self_check(head: Path, out: Path, sets: dict[str, str]) -> int:
            f"exit {cap['exit']}, {'refused' if 'refused' in cap else 'NOT refused'}",
            time.monotonic() - t)
     passed = all(r["pass"] for r in rows)
-    result = {"head": str(head), "commit": _git(head, "rev-parse", "HEAD"), "checks": rows,
+    result = {"head": str(head), "commit": _git(head, "rev-parse", "HEAD"),
+              "dirty": bool(_git(head, "status", "--porcelain", "--untracked-files=no")), "checks": rows,
               "pass": passed, "wall_s": round(time.monotonic() - started, 1)}
     (out / "self-check.json").write_text(json.dumps(result, indent=1))
     print(f"self-check: {'PASS' if passed else 'FAIL'} ({sum(r['pass'] for r in rows)}/{len(rows)}) "
