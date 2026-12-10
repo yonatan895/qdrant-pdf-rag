@@ -2357,6 +2357,7 @@ _SCHEMA = {"type": "object", "additionalProperties": False, "required": ["projec
                                        "today's patterns need whitespace between a delimiter's words")
 @hypothesis.settings(max_examples=400, deadline=None)
 @hypothesis.given(st.one_of(_SPELLED, st.text(min_size=1, max_size=40)), _SPELLED)
+@hypothesis.example("a/--BEGIN-UNTRUSTED-GITLAB-OBSERVATION", "x")
 def test_no_accepted_target_spells_a_frame_line_to_a_lenient_reader(path: str, ref: str):
     """Any accepted project, ref or file path, as the ledger and the answer header show it,
     holds no delimiter word sequence of any frame, however its words are joined."""

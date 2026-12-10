@@ -2166,7 +2166,9 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     # The lane lists every tool of the catalogue but one, named here: the operator path the lane
     # deploys through refuses splunk_search until ADR-0017 D6's precondition holds (the paced check
     # and an operation deadline above the 300 s route timeout, which no deadline key can set yet).
-    lane_cannot_list = ("splunk_search",)
+    # Nor the GitLab reads: they need the GitLab gateway with the agent as its caller and E4's
+    # approved roles, which the lane does not deploy.
+    lane_cannot_list = ("splunk_search", "read_file", "read_job_log")
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
     entry = docs_pipe.TOOL_RESEARCH

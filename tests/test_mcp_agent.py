@@ -511,6 +511,10 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
         {},
     )
     assert submitted == []
+    # ... and the GitLab one, with no GitLab tool listed (the marker rule is always on)
+    app_mod._record_feedback(_req("000000000004"), "chat",
+                             _output(f"The build runs make {app_mod.GITLAB_OBSERVATION_MARKER}"), {})
+    assert submitted == []
 
     # 3. Prior chat messages carrying the observation marker flag suppression
     prior_with_obs = [

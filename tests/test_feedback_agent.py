@@ -171,6 +171,19 @@ def test_splunk_observation_history_suppresses_feedback_with_the_tool_unlisted(f
     assert _records() == []
 
 
+def test_gitlab_observation_history_suppresses_feedback_with_the_tools_unlisted(feedback_client):
+    """As the Splunk marker: a chat whose history carries a GitLab observation stays out of the
+    store whatever the tool switch says; here no GitLab tool is listed."""
+    assert app_mod.gitlab_gateway is None
+    messages = [
+        {"role": "user", "content": "What builds the app?"},
+        {"role": "assistant", "content": f"{app_mod.GITLAB_OBSERVATION_MARKER} project=team/app file=ci/build.yml"},
+        {"role": "user", "content": QUERY},
+    ]
+    assert feedback_client.post("/v1/chat", json={"messages": messages}).status_code == 200
+    assert _records() == []
+
+
 def test_a_failing_feedback_client_never_changes_the_answer(feedback_client, monkeypatch):
     baseline = feedback_client.post("/v1/answer", json={"query": QUERY}).json()
 
