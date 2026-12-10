@@ -748,7 +748,8 @@ for citations and filters.
 - Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code
-  wins). Rows are atomic like code statements: overflow splits at row
+  wins), and bar-row blocks (`classify.is_bar_block`), which win over code
+  (a cell may hold `/*` or `;`). Rows are atomic like code statements: overflow splits at row
   boundaries (one line is one row), the overlap backs off to whole rows,
   and an oversize single row emits whole.
 - Table headers (`_table_headers`): a chunk that opens inside a table opens

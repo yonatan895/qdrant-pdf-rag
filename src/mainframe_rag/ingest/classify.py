@@ -74,6 +74,14 @@ def is_heading_row(line: str) -> bool:
     return sum(1 for cell in cells if cell.casefold() in TABLE_HEADINGS) >= 2
 
 
+def is_bar_block(text: str) -> bool:
+    """≥0.6 of the non-blank lines are bar rows (`is_bar_row`): a table of bars, read as rows
+    before any code rule, since a cell may hold a JCL comment card or a semicolon. Empty text is
+    never one."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return bool(lines) and sum(1 for ln in lines if is_bar_row(ln)) / len(lines) >= 0.6
+
+
 def is_table_block(text: str) -> bool:
     """Column-block test shared by classify() and chunk splitting (one rule
     per concept, issue #216): ≥0.6 of the non-blank lines carry 2+-spaced

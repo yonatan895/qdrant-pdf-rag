@@ -819,6 +819,18 @@ def test_a_split_column_table_opens_each_continuation_chunk_with_its_heading_row
     assert later and not any(c.text.startswith(first + "\n") for c in later)
 
 
+def test_a_bar_row_holding_a_code_mark_stays_a_row_of_its_table():
+    """A cell may hold a JCL comment card or a semicolon: the rows stay rows, in either of the
+    Word tool's forms (one paragraph of rows, one row per paragraph)."""
+    header = "| Card | Meaning |"
+    rows = [f"| //S{i:03d} EXEC | step {i}; data follows and /* ends it |" for i in range(90)]
+    for page in ("\n".join([header, *rows]), "\n\n".join([header, *rows])):
+        chunks = _chunked_pages(page)
+        assert len(chunks) > 1
+        assert all(c.text.startswith(header + "\n") for c in chunks)
+        assert {line for c in chunks for line in c.text.splitlines()} == {header, *rows}
+
+
 def _change_bar_pdf(path):
     import pymupdf
 

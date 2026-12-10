@@ -14,7 +14,13 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from mainframe_rag.ingest.classify import classify, is_bar_row, is_heading_row, is_table_block
+from mainframe_rag.ingest.classify import (
+    classify,
+    is_bar_block,
+    is_bar_row,
+    is_heading_row,
+    is_table_block,
+)
 from mainframe_rag.ingest.identity import parsed_source_rev
 from mainframe_rag.regexes import (
     FRONT_MATTER_RE,
@@ -164,7 +170,10 @@ def detect_table_region(text: str) -> bool:
     """Column-block test for atomic row splitting (issue #216): a table
     block only when it is NOT code (JCL continuations carry wide indents
     that read as columns) and the shared classify helper agrees. One rule
-    per concept: the 0.6 column heuristic lives in classify.is_table_block."""
+    per concept: the 0.6 column heuristic lives in classify.is_table_block.
+    A block of bar rows is a table before any code rule (classify.is_bar_block)."""
+    if is_bar_block(text):
+        return True
     if detect_code_region(text) is not None:
         return False
     return is_table_block(text)
@@ -819,7 +828,7 @@ def units_for_text(text: str) -> tuple[UnitSpan, ...]:
     stripped = text.strip()
     if not stripped:
         return ()
-    statements = _code_statements(stripped)
+    statements = None if is_bar_block(stripped) else _code_statements(stripped)
     if statements:
         return _locate_parts(stripped, [(s, UNIT_ATOMIC) for s in statements]) or ()
     if detect_table_region(stripped):
@@ -858,11 +867,12 @@ def _build_blocks(
     for page_idx, para in paras:
         if not detect_table_region(para):
             bar_header = None
-        statements = _code_statements(para)
+        bar_table = is_bar_block(para)
+        statements = None if bar_table else _code_statements(para)
         if statements:
             items.extend((page_idx, statement, True) for statement in statements)
             dd_data_open = _is_dd_data_para(para)
-        elif code_section and (code_items := _code_entries(para)) is not None:
+        elif not bar_table and code_section and (code_items := _code_entries(para)) is not None:
             items.extend((page_idx, text, atomic) for text, atomic in code_items)
             dd_data_open = False
         elif detect_table_region(para):

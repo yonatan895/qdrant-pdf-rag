@@ -506,7 +506,8 @@ def test_chunks_hold_the_document_in_order_with_nothing_added_lost_or_moved(tmp_
     """Over generated documents (prose, lists, tables, JCL, sections longer than one chunk):
     the chunks, read in order, cover every non-blank character of the source once in source
     order (a chunk may begin by repeating the end of the one before it, the chunker's
-    overlap); a paragraph of words is stored whole, with its inner spacing; a paragraph
+    overlap; its tables never split, so no chunk opens with a carried header row); a
+    paragraph of words is stored whole, with its inner spacing; a paragraph
     the chunker keeps line by line (a listing, a table, JCL) has each line stored whole."""
     markdown, stored_lines, prose, units = _generated_document(seed)
     chunks = _chunks(_write(tmp_path, f"SITE-GEN-{seed}.md", markdown))
