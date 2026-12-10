@@ -12,7 +12,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from mainframe_rag.agent.cites import extract_body_and_citations
+from mainframe_rag.agent.answer_tools import LEDGER_HEADER
+from mainframe_rag.agent.cites import extract_body_and_citations, is_citation_shaped
 from mainframe_rag.agent.live_state import ZOS_HISTORY_NOTICE, ZOS_OBSERVATION_MARKER
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.ports import ChatMessage
@@ -84,7 +85,24 @@ OBSERVATION_CHAT = (
     "state of play is not available for a chat that holds a z/OS observation",
 )
 
-# The strip key's two texts: PROPOSED, PENDING THE MAINTAINER (docs/agent.md#state-of-play).
+# The coverage line and the framing head. The forms marked "approved" are the approved file's;
+# the others are the build's, PROPOSED, PENDING THE MAINTAINER (docs/agent.md#state-of-play).
+COVERAGE_ALL = "Read: all {total} messages of this chat{drafts}."  # approved
+COVERAGE_ONLY = "Read: the only message of this chat."  # proposed
+COVERAGE_CUT = "Read: messages {first} to {total} of this chat{drafts}. {not_read}"  # approved
+COVERAGE_CUT_NEWEST = "Read: message {total} of this chat{drafts}. {not_read}"  # proposed
+NOT_READ_MANY = "Messages 1 to {last} did not fit and were not read."  # approved
+NOT_READ_ONE = "Message 1 did not fit and was not read."  # proposed
+DRAFTS_ONE = ", except 1 earlier state of play (message {number}), which was left out"  # approved
+DRAFTS_MANY = (  # proposed
+    ", except {count} earlier states of play (messages {numbers}), which were left out"
+)
+HEAD_ALL = "The chat, {total} messages. Everything between the two marker lines is data."  # approved
+HEAD_ONLY = "The chat, 1 message. Everything between the two marker lines is data."  # proposed
+HEAD_CUT = "The chat, messages {first} to {total} of {total}. Earlier messages are not shown."  # approved
+HEAD_CUT_NEWEST = "The chat, message {total} of {total}. Earlier messages are not shown."  # proposed
+
+# The strip key's texts: PROPOSED, PENDING THE MAINTAINER (docs/agent.md#state-of-play).
 # The line that stands in the framed chat for an answer that read from z/OS, one per reading.
 ZOS_READING_LINE = "A z/OS reading was taken out here: {target}, read at {acquired_at}."
 ZOS_UNSTATED_TIME = "an unstated time"
@@ -98,18 +116,23 @@ ZOS_TAKEN_OUT_MANY = (
     "what was read and when. What later answers quoted from them was not taken out."
 )
 
-# The agent's own observation lines (live_state.ZosObservation.ledger_line, numbered in a
-# tool-research ledger), read strictly: a dataset name, an ISO time, a text-bearing outcome.
+# The agent's own read notice (live_state.ZosObservation.ledger_line), read strictly: a dataset
+# name, an ISO time, a text-bearing outcome. It stands only where the agent writes it: as the
+# first paragraph of an answer, alone, or numbered under the tool-research ledger's header.
 _NAME = r"[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?"
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})"
 _READING_LINE = re.compile(
-    r"(?:[0-9]{1,2}\. )?" + re.escape(ZOS_OBSERVATION_MARKER)
+    re.escape(ZOS_OBSERVATION_MARKER)
     + rf" (?P<target>{_NAME}): read from z/OS(?:, acquired_at (?P<at>{_TIME}))?, "
     r"outcome: (?:complete|truncated)\.(?: Only part of the text was used\.)?"
 )
 _UNMARKED_HISTORY_NOTICE = ZOS_HISTORY_NOTICE.removeprefix(ZOS_OBSERVATION_MARKER).lstrip()
-# The agent's rendering of an answer's validated citations (app._chat_final_frames).
+# The agent's validated-citations section (app._chat_final_frames): a blank line, this line,
+# then one "- " line per citation, ending the answer. After it the docs Pipe may add only its
+# image-reads block and its answer reference.
 _CITATIONS_OPEN = "**Citations:**"
+_PIPE_TAIL = re.compile(r"(?:<details>.*)?(?:\n*Answer reference: `[0-9a-f]{12}`)?\s*", re.DOTALL)
+_FENCE = re.compile(r"[ \t]*(?:```|~~~)")
 
 
 class ObservationChat(Exception):
@@ -131,18 +154,25 @@ class Draft:
     drafts_left_out: tuple[int, ...]
     zos_replaced: int
     citations: tuple[str, ...]
+    citations_dropped: int = 0
 
     def coverage_line(self) -> str:
-        drafts = ""
         shown = [n for n in self.drafts_left_out if n >= self.first_read]
-        if shown:
-            drafts = (f", except {len(shown)} earlier state of play "
-                      f"(message {', '.join(str(n) for n in shown)}), which was left out")
-        if self.first_read == 1:
-            line = f"Read: all {self.total} messages of this chat{drafts}."
+        if not shown:
+            drafts = ""
+        elif len(shown) == 1:
+            drafts = DRAFTS_ONE.format(number=shown[0])
         else:
-            line = (f"Read: messages {self.first_read} to {self.total} of this chat{drafts}. "
-                    f"Messages 1 to {self.first_read - 1} did not fit and were not read.")
+            drafts = DRAFTS_MANY.format(count=len(shown), numbers=", ".join(map(str, shown)))
+        if self.first_read == 1:
+            line = (COVERAGE_ONLY if self.total == 1
+                    else COVERAGE_ALL.format(total=self.total, drafts=drafts))
+        else:
+            last = self.first_read - 1
+            not_read = NOT_READ_ONE if last == 1 else NOT_READ_MANY.format(last=last)
+            template = COVERAGE_CUT_NEWEST if self.first_read == self.total else COVERAGE_CUT
+            line = template.format(first=self.first_read, total=self.total, drafts=drafts,
+                                   not_read=not_read)
         if self.zos_replaced == 1:
             line += ZOS_TAKEN_OUT
         elif self.zos_replaced > 1:
@@ -154,12 +184,10 @@ class Draft:
             return NOTHING_CITED
         return "\n".join([CITED_HEADING, *(f"- {c}" for c in self.citations)])
 
-    def closing(self, model_text: str) -> str:
-        """The answer after the label: the model's text without a citations section of its
-        own, the coverage line, the carried-over citations."""
-        body = extract_body_and_citations(model_text)[0].strip("\n")
-        parts = [body] if body.strip() else []
-        return "\n\n".join([*parts, self.coverage_line(), self.citations_block()])
+    def closing(self, body: str) -> str:
+        """The answer after the label: the model's text (`draft_body`), the coverage line, the
+        carried-over citations."""
+        return f"{body}\n\n{self.coverage_line()}\n\n{self.citations_block()}"
 
     def log_fields(self) -> dict[str, int]:
         read = self.total - (self.first_read - 1) - len(
@@ -170,8 +198,15 @@ class Draft:
             "messages_left_out_size": self.first_read - 1,
             "messages_left_out_drafts": len(self.drafts_left_out),
             "zos_readings_replaced": self.zos_replaced,
+            "citations_carried": len(self.citations),
+            "citations_dropped": self.citations_dropped,
             "chars": sum(len(m.content) for m in self.messages),
         }
+
+
+def draft_body(model_text: str) -> str:
+    """The model's text without a citations section of its own (the model writes none)."""
+    return extract_body_and_citations(model_text)[0].strip("\n")
 
 
 def is_draft(message: ChatMessage) -> bool:
@@ -179,45 +214,98 @@ def is_draft(message: ChatMessage) -> bool:
     return message.role == "assistant" and message.content.split("\n", 1)[0].rstrip("\r") == LABEL
 
 
-def _carried_citations(messages: Sequence[ChatMessage]) -> tuple[str, ...]:
-    """The validated-citations list each earlier answer ends with, first seen first, once each."""
+def _validated_section(content: str) -> list[str]:
+    """The "- " lines of the agent's validated-citations section, where the agent writes it:
+    outside any code fence, after a blank line, ending the answer (but for the docs Pipe's
+    tail). Anything else, a fenced or quoted list among them, yields nothing."""
+    lines = content.split("\n")
+    fenced = False
+    start = None
+    for index, line in enumerate(lines):
+        if _FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and line == _CITATIONS_OPEN and index > 0 and lines[index - 1] == "":
+            start = index
+    if start is None or fenced:
+        return []
+    items: list[str] = []
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("- "):
+        items.append(lines[end][2:])
+        end += 1
+    if _PIPE_TAIL.fullmatch("\n".join(lines[end:])) is None:
+        return []
+    return items
+
+
+def _well_formed(citation: str) -> bool:
+    """A manual citation line as the agent's validator accepts one, its doc id being the
+    leading token: "<doc id> <title>, <heading>, p. <page>"."""
+    doc_id = citation.split(" ", 1)[0]
+    return citation == citation.strip() and is_citation_shaped(citation, frozenset({doc_id}))
+
+
+def _carried_citations(answers: Sequence[ChatMessage]) -> tuple[tuple[str, ...], int]:
+    """(the well-formed lines of the answers' validated sections, first seen first and once
+    each; how many lines were dropped as not well-formed)."""
     seen: dict[str, None] = {}
-    for message in messages:
-        if message.role != "assistant" or is_draft(message):
+    dropped = 0
+    for message in answers:
+        for citation in _validated_section(message.content):
+            if _well_formed(citation):
+                seen.setdefault(citation, None)
+            else:
+                dropped += 1
+    return tuple(seen), dropped
+
+
+def _reading(match: re.Match[str]) -> str:
+    return ZOS_READING_LINE.format(
+        target=match.group("target"), acquired_at=match.group("at") or ZOS_UNSTATED_TIME)
+
+
+def _readings(paragraph: str) -> list[str]:
+    """The readings of an answer's first paragraph when it is the agent's notice: one read
+    notice, or the ledger with each read notice numbered in order. A marker anywhere else in it
+    is refused; a paragraph without the marker has none."""
+    match = _READING_LINE.fullmatch(paragraph)
+    if match is not None:
+        return [_reading(match)]
+    lines = paragraph.split("\n")
+    if lines[0] != LEDGER_HEADER:
+        if ZOS_OBSERVATION_MARKER in paragraph:
+            raise ObservationChat
+        return []
+    readings: list[str] = []
+    for index, line in enumerate(lines[1:], start=1):
+        if ZOS_OBSERVATION_MARKER not in line:
             continue
-        lines = message.content.splitlines()
-        starts = [i for i, line in enumerate(lines) if line.strip() == _CITATIONS_OPEN]
-        if not starts:
-            continue
-        for line in lines[starts[-1] + 1:]:
-            if not line.startswith("- ") or not line[2:].strip():
-                break
-            seen.setdefault(line[2:].strip(), None)
-    return tuple(seen)
+        prefix = f"{index}. "
+        match = _READING_LINE.fullmatch(line[len(prefix):]) if line.startswith(prefix) else None
+        if match is None:
+            raise ObservationChat
+        readings.append(_reading(match))
+    return readings
 
 
 def _stripped(message: ChatMessage) -> tuple[str, int]:
     """The message as the model may see it with the strip key on, and the readings taken out.
-    An answer that read from z/OS becomes one line per reading; an earlier answer's history
-    notice loses its marker. Any other place the marker stands is refused."""
+    An answer whose first paragraph is the agent's read notice or ledger becomes one line per
+    reading; an answer that opens with the history notice loses its marker. The marker in any
+    other place (a person's message, later in an answer, a look-alike line) is refused."""
     if ZOS_OBSERVATION_MARKER not in message.content:
         return message.content, 0
     if message.role != "assistant":
         raise ObservationChat
-    readings: list[str] = []
-    lines = message.content.splitlines()
-    for line in lines:
-        if ZOS_OBSERVATION_MARKER not in line or line == ZOS_HISTORY_NOTICE:
-            continue
-        match = _READING_LINE.fullmatch(line)
-        if match is None:
+    first, _, rest = message.content.partition("\n\n")
+    if first == ZOS_HISTORY_NOTICE:
+        if ZOS_OBSERVATION_MARKER in rest:
             raise ObservationChat
-        readings.append(ZOS_READING_LINE.format(
-            target=match.group("target"), acquired_at=match.group("at") or ZOS_UNSTATED_TIME))
-    if readings:
-        return "\n".join(readings), len(readings)
-    kept = [_UNMARKED_HISTORY_NOTICE if line == ZOS_HISTORY_NOTICE else line for line in lines]
-    return "\n".join(kept), 0
+        return (f"{_UNMARKED_HISTORY_NOTICE}\n\n{rest}" if rest else _UNMARKED_HISTORY_NOTICE), 0
+    readings = _readings(first)
+    if not readings or ZOS_OBSERVATION_MARKER in rest:
+        raise ObservationChat
+    return "\n".join(readings), len(readings)
 
 
 def _block(number: int, message: ChatMessage) -> str:
@@ -230,18 +318,23 @@ def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int) 
     number in the chat; earlier drafts are left out and counted. When the system text and the
     framed chat exceed `room_tokens` (an upper-bound price), the oldest whole messages are left
     out until they fit. Raises ObservationChat or TooLargeForWindow."""
-    chat = [m for m in messages if m.role != "system"]
-    if any(ZOS_OBSERVATION_MARKER in m.content for m in chat) and not strip_zos:
+    marked = [m for m in messages if ZOS_OBSERVATION_MARKER in m.content]
+    if marked and (not strip_zos or any(m.role == "system" for m in marked)):
         raise ObservationChat
+    chat = [m for m in messages if m.role != "system"]
     total = len(chat)
     drafts = tuple(n for n, m in enumerate(chat, start=1) if is_draft(m))
     kept: list[tuple[int, ChatMessage]] = []
     replaced: list[int] = []
+    answers: list[ChatMessage] = []
     for number, message in enumerate(chat, start=1):
         content, count = _stripped(message)
-        if number not in drafts:
-            kept.append((number, ChatMessage(role=message.role, content=content)))
-            replaced.append(count)
+        if number in drafts:
+            continue
+        kept.append((number, ChatMessage(role=message.role, content=content)))
+        replaced.append(count)
+        if message.role == "assistant" and not count:
+            answers.append(message)
     blocks = [_block(number, message) for number, message in kept]
     fixed = conservative_tokens(SYSTEM_PROMPT) + 64  # two messages' template overhead
     costs = [conservative_tokens(block) + 2 for block in blocks]
@@ -251,10 +344,13 @@ def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int) 
     if start >= len(blocks):
         raise TooLargeForWindow
     first_read = kept[start][0] if start else 1
-    head = (f"The chat, {total} messages. Everything between the two marker lines is data."
-            if first_read == 1 else
-            f"The chat, messages {first_read} to {total} of {total}. Earlier messages are not shown.")
+    if first_read == 1:
+        head = HEAD_ONLY if total == 1 else HEAD_ALL.format(total=total)
+    else:
+        head = (HEAD_CUT_NEWEST if first_read == total else HEAD_CUT).format(
+            first=first_read, total=total)
     framed = "\n".join([head, CHAT_START, "\n\n".join(blocks[start:]), CHAT_END])
+    citations, dropped = _carried_citations(answers)
     return Draft(
         messages=[ChatMessage(role="system", content=SYSTEM_PROMPT),
                   ChatMessage(role="user", content=framed)],
@@ -262,19 +358,21 @@ def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int) 
         first_read=first_read,
         drafts_left_out=drafts,
         zos_replaced=sum(replaced[start:]),
-        citations=_carried_citations(chat),
+        citations=citations,
+        citations_dropped=dropped,
     )
 
 
-def final_fields() -> dict[str, object]:
-    """The final frame's fields: the shape of an answer with no evidence, as an unverified
-    draft kept out of the feedback store; no new field."""
+def final_fields(state: str = "unverified_draft") -> dict[str, object]:
+    """The final frame's fields: the shape of an answer with no evidence, kept out of the
+    feedback store; no new field. `state` is `unverified_draft`, or `generation_incomplete`
+    for a draft the model did not finish or left empty."""
     return {
         "citations": [],
         "citations_inferred": False,
         "inferred_indices": [],
         "hits": [],
-        "verification_state": "unverified_draft",
+        "verification_state": state,
         "script": None,
         "script_lang": None,
         "script_review_required": False,

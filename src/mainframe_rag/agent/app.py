@@ -1487,11 +1487,19 @@ class ChatRequest(BoundedRequestText):
     # boolean is the same fixed 422 while the mode is off or the request lacks the docs
     # Pipe's secret and audit tag.
     tool_research: StrictBool | None = None
-    # State of play opt-in (docs/agent.md#state-of-play, streaming /v1/chat* only); null is
-    # absent; any boolean while STATE_OF_PLAY_ENABLED is off is a 422 before any model call.
+    # State of play opt-in (docs/agent.md#state-of-play, streaming /v1/chat* only); absent is
+    # an ordinary turn, an explicit null the fixed 422 a body without the field had for it, and
+    # any boolean while STATE_OF_PLAY_ENABLED is off a 422 before any model call.
     state_of_play: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
+
+    @field_validator("state_of_play", mode="before")
+    @classmethod
+    def _state_of_play_not_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("state_of_play must be a boolean")
+        return value
 
     @model_validator(mode="wrap")
     @classmethod
@@ -3496,12 +3504,18 @@ async def _state_of_play_stream(
         await bounded.aclose()
         await events.aclose()
     owner.stream_terminal = True
-    yield format_openai_chunk(chat_id, llm_model, delta_content=draft.closing("".join(parts)))
+    body = state_of_play.draft_body("".join(parts))
+    # A draft the model did not finish, or left empty, is marked as an ordinary answer cut the
+    # same way is; an empty one gets no coverage or citations, so it never reads as a draft.
+    state = ("unverified_draft" if finish == "stop" and body.strip()
+             else "generation_incomplete")
+    if body.strip():
+        yield format_openai_chunk(chat_id, llm_model, delta_content=draft.closing(body))
     _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0, ttft_ms=ttft_ms,
-                     llm_model=llm_model, verification_state="unverified_draft")
+                     llm_model=llm_model, verification_state=state)
     log.info(json_log(request_id, "chat", mode="state_of_play", stream=True,
-                      finish_reason=finish, **draft.log_fields()))
+                      finish_reason=finish, verification_state=state, **draft.log_fields()))
     yield format_openai_chunk(
-        chat_id, llm_model, finish_reason=finish, extra=state_of_play.final_fields()
+        chat_id, llm_model, finish_reason=finish, extra=state_of_play.final_fields(state)
     )
     yield format_openai_done()

@@ -31,7 +31,10 @@ restated in model_config.py, which refuses those combinations first too.
 Rules an entry keeps (the same test file holds each for every entry):
 - the operator range lies inside the Setting's Field range, and holds the default unless
   `unset_means` says what the default does;
-- no value in the range means "no limit" or switches a guard off;
+- no value in the range means "no limit" or switches a guard off; one exception, by the
+  maintainer's decision of 2026-12-10: STATE_OF_PLAY_ZOS_STRIP_ENABLED, which lets a chat holding
+  a z/OS reading be written up with each reading replaced, while every reader of the site
+  repository may read the allowlisted libraries (docs/deploy.md#state-of-play);
 - unset renders nothing, so a deployment without the key is unchanged byte for byte;
 - a refusal names the key and its range, never the supplied text.
 """

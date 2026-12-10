@@ -4356,7 +4356,8 @@ else follows from the entry.
   `KEY is a site tunable, which the task command line does not carry: set it in the operator file (airgap.env) or the environment`.
 - **Operator range.** It lies inside the Setting's own range and is listed beside the key in
   the generated block of `airgap.env.example`. No value in it switches a guard off or means
-  "no limit"; where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
+  "no limit" (one exception, by the maintainer's decision of 2026-12-10:
+  `STATE_OF_PLAY_ZOS_STRIP_ENABLED`, under its premise, [state of play](#state-of-play)); where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
   request deadline), the key has no spelling for it and unset keeps it.
 - **What validate and deploy print.** With any tunable set, one line
   `Site tunables set: KEY=value, ...`. An entry's class is `operational` (a timeout, retry

@@ -561,6 +561,7 @@ def test_the_zos_read_timeout_never_goes_below_the_bridges_copy():
 # new row); a Setting that gets a key or an entry loses its name here.
 #   wiring      set by the chart or a Secret reference, never typed by an operator as a value
 #   not viable  a key would change stored data, hold unbounded text or switch a guard off
+#               (one exception, tunables.py: STATE_OF_PLAY_ZOS_STRIP_ENABLED)
 #   pending     viable and not keyed yet; the row says its class
 UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
