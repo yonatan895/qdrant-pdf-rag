@@ -2949,8 +2949,8 @@ release value or script output changes, whatever the keys below hold.
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
   are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
   deployed and no monitoring namespace reaches the agent port (metrics stay on in-namespace).
-  Validate and deploy also refuse a missing Secret or
-  key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
+  Whenever `TOOL_RESEARCH_SPLUNK_SECRET` is set, listed or not, validate and deploy
+  also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
