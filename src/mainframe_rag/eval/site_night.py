@@ -177,10 +177,11 @@ GUARDS = ("verdict", "not_refused", "not_truncated", "answered")
 # not run again. Too small, a spent probe and a changed identity say nothing about the arm.
 ARM_DONE = ("complete", "arm_not_shown", "config_mismatch", "arm_not_applicable", "arm_not_runnable")
 # Nights an arm's candidate may ask and answer nothing, while a baseline run of the same
-# comparison has answered, before the comparison closes void (arm_not_runnable) and the list
-# moves on. One or two such nights can be the endpoint's own bad nights; a third in a row
-# without a single candidate answer is the arm's process. Without it a candidate that fails
-# every answer holds the list for about rows / SITE_EVAL_STOP_AFTER_FAILURES nights.
+# comparison has answered (on any night), before the comparison closes void (arm_not_runnable)
+# and the list moves on. Without it a candidate that fails every answer holds the list for
+# about rows / SITE_EVAL_STOP_AFTER_FAILURES nights. Three nights because one or two can be the
+# endpoint's own bad nights; three nights on which the endpoint failed only while the candidate
+# ran also close the arm, and it is not run again until the identity changes.
 ARM_STALL_NIGHTS = 3
 
 
@@ -1449,7 +1450,8 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                # The first search of a research turn is the ordinary one: only rows with a
                # follow-up search (a count above 1) show that research mode planned anything.
                site_arms.RESEARCH: ("research", "followups"),
-               site_arms.RESEARCH_LIMIT: ("research", "mean")}
+               site_arms.RESEARCH_LIMIT: ("research", "mean"),
+               site_arms.RESEARCH_PACKED: ("packed", "mean")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
@@ -2261,8 +2263,8 @@ def _bounded(env: dict[str, str], name: str, low: float, high: float, default: f
 
 
 def _direction(kind: str, serving: Any, value: str) -> int | None:
-    """Which way an arm's value moves its kind's row number from the serving value: +1, -1, or
-    0 for either way (a research tunable); None when it does not move it (equal)."""
+    """Which way an arm's value moves its kind's row number from the serving value: +1 or -1;
+    None when it does not move it (equal)."""
     if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH):
         return 1 if value == "true" else -1
     if kind == site_arms.EFFORT:
@@ -2298,7 +2300,7 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
     for key, value in keys:
         kind = site_arms.ARM_KEYS[key]
         if kind == site_arms.UNSEEN or (
-                kind == site_arms.RESEARCH_LIMIT and switch is not None):
+                kind in (site_arms.RESEARCH_LIMIT, site_arms.RESEARCH_PACKED) and switch is not None):
             continue                                   # the research switch decides its kind
         direction = _direction(kind, getattr(settings, key.lower(), None), value)
         if direction is not None:

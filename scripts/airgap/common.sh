@@ -80,22 +80,26 @@ _scan_env_file_roles() {
 }
 # SITE_EVAL_ARMS holds '=', ',' and ';', and sh reads it when the file is sourced: anything
 # but one value read as data would run part of it as a serving setting (after a space, ';',
-# '&', '|' or a backslash that joins the next line) or run a command. So every line that
-# assigns it, outside a comment, must be exactly SITE_EVAL_ARMS=<value> (export allowed), the
-# value single-quoted, double-quoted without '$', a backquote or a backslash, or bare of
-# anything but letters, digits and _ = , . : / + @ % -. Checked before sourcing; validate then
-# reads the grammar. The value is never printed.
+# '&', '|' or a backslash that joins the next line) or run a command. So every line that names
+# it, outside a comment, must be exactly SITE_EVAL_ARMS=<value> (export and a trailing comment
+# allowed), the value single-quoted, double-quoted without '$', a backquote or a backslash, or
+# bare of anything but letters, digits and _ = , . : / + @ % -. A line's comment is dropped
+# first only where sh would read it as one: after whitespace, past only plain text and whole
+# quoted strings (no backslash, '$', backquote, ';', '&', '|' or parenthesis before it).
+# Checked before sourcing; validate then reads the grammar. The value is never printed.
 _scan_env_file_arms() {
     [ -s "$1" ] || return 0
+    _q="'"
+    _g="(([^${_q}\"\\\\;&|\`\$()#]|${_q}[^${_q}]*${_q}|\"[^\"\\\\\$\`]*\")*)"
     _av='[A-Za-z0-9_=,.:/+@%-]*'
     _as="'[^']*'"
     _ad='"[^"$`\]*"'
-    if sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]]#.*$//' "$1" |
-        grep -E '(^|[^A-Za-z0-9_])SITE_EVAL_ARMS\+?=' |
-        grep -Evq "^[[:space:]]*(export[[:space:]]+)?SITE_EVAL_ARMS=(${_av}|${_as}|${_ad})[[:space:]]*\$"; then
+    if sed -E -e 's/^[[:space:]]*#.*$//' -e "s/^${_g}[[:space:]]#.*\$/\\1/" "$1" |
+        grep -E '(^|[^A-Za-z0-9_])SITE_EVAL_ARMS([^A-Za-z0-9_]|$)' |
+        grep -Evq "^[[:space:]]*(export[[:space:]]+)?SITE_EVAL_ARMS=(${_av}|${_as}|${_ad})([[:space:]]+#.*)?[[:space:]]*\$"; then
         die "SITE_EVAL_ARMS in $1 must be one value on a line of its own, quoted, or bare of spaces and shell characters (sh would run text after a space, ';', '&', '|' or a trailing backslash as a setting). For example SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'"
     fi
-    unset _av _as _ad
+    unset _q _g _av _as _ad
 }
 _check_sourced_keys() {
     for _k in $_GATEWAY_KEY_VARS; do

@@ -1406,8 +1406,9 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   value, or the configuration refuses it) is closed void `arm_not_applicable` without a
   question or a process, and the next one runs. An arm whose candidate has asked on three
   nights (`ARM_STALL_NIGHTS`) and answered nothing, while a baseline run of the same
-  comparison answered, closes void `arm_not_runnable` and the next one runs; the receipt
-  counts them (`arms_not_runnable`). Unset or `none` runs no arm, as the release before
+  comparison answered on any night, closes void `arm_not_runnable` and the next one runs;
+  the receipt counts them (`arms_not_runnable`). Three nights of endpoint failures that fall
+  only on the candidate's run close it the same way, until the identity changes. Unset or `none` runs no arm, as the release before
   arms did: each comparison is the serving configuration against itself (`base-1`,
   `base-2`), so an upgrade alone adds no load. `default` runs the release list. *Proposed,
   pending the maintainer:* the release list: `ANSWER_HIT_LIMIT=32`; then
@@ -1473,7 +1474,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   (expansion), hits with a rerank score (rerank), reasoning tokens (effort), rows with a
   follow-up search (research mode on or off; every research turn reports its first,
   ordinary search, so only a count above one shows that it planned), searches per answer
-  (the research limits). The candidate's value must move past both baseline runs in the
+  (the research rounds and searches limits), excerpts packed (the research packed cap). The candidate's value must move past both baseline runs in the
   arm's direction (for counts of rows: appear where both baselines had none, or vanish
   where one had some), or the comparison closes void `arm_not_shown` whatever its
   numbers. Selection and the thinking reserve have no row field: an arm of only those keys

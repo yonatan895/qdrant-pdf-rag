@@ -339,7 +339,8 @@ def test_bad_arguments_refuse_before_any_client_call(tree, args):
     "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32 ANSWER_SELECT_ENABLED=" + CANARY,
     "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32\\\n;ANSWER_SELECT_ENABLED=" + CANARY,
     "SITE_EVAL_ARMS=ANSWER_HIT_LIMIT=32&ANSWER_SELECT_ENABLED=" + CANARY,
-], ids=["semicolon", "space", "trailing backslash", "ampersand"])
+    "FOO='a #';SITE_EVAL_ARMS=x ANSWER_SELECT_ENABLED=" + CANARY,
+], ids=["semicolon", "space", "trailing backslash", "ampersand", "after a quoted hash"])
 def test_an_arm_list_sh_would_split_refuses_before_any_client_call(tree, line):
     """sourced, each form would run its second arm as a serving setting: refused with one
     fixed text before any client call, nothing echoed."""
@@ -354,7 +355,8 @@ def test_an_arm_list_sh_would_split_refuses_before_any_client_call(tree, line):
 @pytest.mark.parametrize("text", [
     "SITE_EVAL_ARMS='ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false'\n",
     "ANSWER_HIT_LIMIT=16 # SITE_EVAL_ARMS=a;b\n",               # valid on the release before arms
-], ids=["quoted list", "another key's comment"])
+    "OPENWEBUI_OIDC_SCOPES='openid email' # SITE_EVAL_ARMS=a b\n",
+], ids=["quoted list", "another key's comment", "after another key's quoted value"])
 def test_an_arm_list_read_as_data_loads_and_rehearse_still_creates_one_job(tree, text):
     _state(tree, cronjob=[_cronjob()], jobs=[])
     (tree / "airgap.env").write_text(text)

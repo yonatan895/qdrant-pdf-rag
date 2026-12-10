@@ -5218,7 +5218,7 @@ def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
 
 
 def test_site_eval_arms_render_one_variable_only_when_set():
-    """Unset (the release list) renders the CronJob of main byte for byte; set, the pod gains
+    """Unset (no arm) renders the CronJob of main byte for byte; set, the pod gains
     SITE_EVAL_ARMS as its last entry and nothing else changes: no arm key is in the pod's own
     environment (the night applies the arm to its candidate process only), no other object
     moves."""

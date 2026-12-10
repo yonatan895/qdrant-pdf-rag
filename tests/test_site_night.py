@@ -2904,6 +2904,14 @@ def test_a_research_arm_is_shown_only_by_a_follow_up_search(searches: int, shown
     assert (got["shown"], got["recommendation"]) == (shown, "candidate" if shown else "none")
 
 
+def test_a_lower_research_search_limit_is_shown_by_fewer_searches_than_both_baselines() -> None:
+    rows, have, _ = _verdict_rows(200, (19, 19), (4, 4))
+    arm = make_arm(("RESEARCH_MAX_SEARCHES", "2"), kinds=((sn.site_arms.RESEARCH_LIMIT, -1),))
+    for (_, run), unit in have.items():
+        unit["research"] = 2 if run == sn.CANDIDATE else 3
+    assert sn.arm_numbers(rows, have, arm)["shown"] is True
+
+
 def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
     """An upgrade alone adds no arm to a site that already runs the night."""
     from mainframe_rag.config import Settings

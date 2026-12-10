@@ -25,8 +25,10 @@ RERANKED = "reranked"       # hits carry a rerank score (rerank on) or none do (
 EFFORT = "effort"           # reasoning tokens move in the arm's direction
 RESEARCH = "research"       # follow-up searches (beyond the first) appear (mode on) or vanish (off)
 RESEARCH_LIMIT = "research_limit"   # searches per answer move in the arm's direction
+RESEARCH_PACKED = "research_packed"  # research mode's packed cap: excerpts packed move with it
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
-KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, UNSEEN)
+KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED,
+         UNSEEN)
 
 # The release's allow-list of keys an arm may set, and the kind that shows each.
 ARM_KEYS: dict[str, str] = {
@@ -42,7 +44,7 @@ ARM_KEYS: dict[str, str] = {
     "RESEARCH_MODE_ENABLED": RESEARCH,
     "RESEARCH_MAX_ROUNDS": RESEARCH_LIMIT,
     "RESEARCH_MAX_SEARCHES": RESEARCH_LIMIT,
-    "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH_LIMIT,
+    "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH_PACKED,
 }
 # The keys whose arm asks on the chat route with research mode (the only route that runs it).
 RESEARCH_SWITCH = "RESEARCH_MODE_ENABLED"
@@ -136,4 +138,4 @@ def label(arm: Arm) -> str:
 
 def research_arm(arm: Arm) -> bool:
     """Whether the arm is asked on the chat route with research mode (any research key)."""
-    return any(ARM_KEYS[key] in (RESEARCH, RESEARCH_LIMIT) for key, _ in arm)
+    return any(ARM_KEYS[key] in (RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED) for key, _ in arm)
