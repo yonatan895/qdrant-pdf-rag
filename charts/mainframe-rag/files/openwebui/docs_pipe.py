@@ -245,9 +245,17 @@ ZOS_PIPE_SECRET_HEADER = "X-Zos-Pipe-Secret"
 _PIPE_SECRET = re.compile(r"[A-Za-z0-9_-]{32,}")
 AUDIT_UNAVAILABLE = ("Rosetta cannot answer in this deployment: its z/OS audit setup is "
                      "incomplete. Contact the operators.")
-# Banner part for an answer whose prompt held text read from z/OS.
-ZOS_OBSERVATION_NOTE = "Includes a z/OS observation — live text, not a manual citation"
-_ZOS_TEXT_OUTCOMES = ("complete", "truncated")
+# Status part for an answer whose prompt held live observation text (ADR-0017 D7): one part
+# counting the observations of each source, in the order the agent's `observations` first
+# names them; its single `zos_observation` counts as one z/OS read when the list holds none.
+# The one z/OS read text is unchanged from before; the rest is proposed wording. A source missing from the label table shows under the generic label.
+OBSERVATION_LABELS: dict[str, str] = {"zos": "z/OS", "splunk": "Splunk"}
+OBSERVATION_GENERIC_LABEL = "live"
+OBSERVATION_ONE = "a {label} observation"
+OBSERVATION_MANY = "{count} {label} observations"
+OBSERVATION_NOTE_ONE = "Includes {observations} — live text, not a manual citation"
+OBSERVATION_NOTE_MANY = "Includes {observations} — live text, not manual citations"
+_TEXT_OUTCOMES = ("complete", "truncated")
 
 
 def audit_tag(key: bytes, user_id: str) -> str:
@@ -633,14 +641,39 @@ def _status_text(final: dict[str, Any]) -> str:
     else:
         parts = [STATE_LABELS.get(state, UNKNOWN_STATE) if isinstance(state, str)
                  else UNKNOWN_STATE]
-    observation = final.get("zos_observation")
-    if isinstance(observation, dict) and observation.get("outcome") in _ZOS_TEXT_OUTCOMES:
-        parts.append(ZOS_OBSERVATION_NOTE)
+    if note := _observation_note(final):
+        parts.append(note)
     if final.get("citations_inferred") is True:
         parts.append(INFERRED)
     if final.get("script_review_required") is True:
         parts.append(SCRIPT_REVIEW)
     return " · ".join(parts)
+
+
+def _observation_note(final: dict[str, Any]) -> str | None:
+    """The live-observation part: every entry of `observations` whose text reached the prompt,
+    counted per source label; the single `zos_observation` counts as one z/OS read when the list
+    holds none. None when no observation text was in the prompt."""
+    counts: dict[str, int] = {}
+    entries = final.get("observations")
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and entry.get("outcome") in _TEXT_OUTCOMES:
+            source = entry.get("source")
+            label = (OBSERVATION_LABELS.get(source, OBSERVATION_GENERIC_LABEL)
+                     if isinstance(source, str) else OBSERVATION_GENERIC_LABEL)
+            counts[label] = counts.get(label, 0) + 1
+    single = final.get("zos_observation")
+    zos = OBSERVATION_LABELS["zos"]
+    if isinstance(single, dict) and single.get("outcome") in _TEXT_OUTCOMES and zos not in counts:
+        counts = {zos: 1, **counts}
+    if not counts:
+        return None
+    named = [OBSERVATION_ONE.format(label=label) if count == 1
+             else OBSERVATION_MANY.format(count=count, label=label)
+             for label, count in counts.items()]
+    listed = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"
+    note = OBSERVATION_NOTE_ONE if sum(counts.values()) == 1 else OBSERVATION_NOTE_MANY
+    return note.format(observations=listed)
 
 
 def _validated_list(final: dict[str, Any]) -> str | None:
