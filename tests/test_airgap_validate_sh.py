@@ -3155,6 +3155,10 @@ _SPLUNK_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jso
     ({"TS_SECRET": "notfound"}, ("Secret 'tools-splunk' not found in namespace 'mainframe-rag' — create it (key "
                                  "agent-secret), or unset TOOL_RESEARCH_SPLUNK_SECRET")),
     ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
+    # Listed, with the paced check recorded: refused, since no deadline key can exceed the route
+    # timeout yet (ADR-0017 D6, D10 step 5).
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search,splunk_search", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"},
+     "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds"),
     ({"AGENT_B64": _b64(b"short-agent-7731")},
      ("E_TOOL_RESEARCH_SPLUNK_SECRET: Secret tools-splunk key agent-secret must be at least 32 characters, each A-Z, "
       "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
