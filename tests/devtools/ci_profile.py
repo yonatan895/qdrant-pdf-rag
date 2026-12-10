@@ -42,6 +42,7 @@ Saving the inputs (read-only GET requests; set R, SINCE and D first):
     d=0
     while [ "$d" -lt "$DAYS" ]; do
       day=$(date -u -d "$SINCE + $d day" +%F)
+      [ -f "$D/runs/$wf-$day.jsonl" ] && { d=$((d + 1)); continue; }
       gh api --paginate "repos/$R/actions/workflows/$wf/runs?per_page=100&created=$day" \
         --jq '.total_count as $t | .workflow_runs[] | {id, workflow_id, name, path, event, head_branch, head_sha, run_attempt, status, conclusion, created_at, run_started_at, updated_at, listed_of: $t}' \
         > "$D/runs/$wf-$day.part" && mv "$D/runs/$wf-$day.part" "$D/runs/$wf-$day.jsonl"
@@ -51,11 +52,17 @@ Saving the inputs (read-only GET requests; set R, SINCE and D first):
   # Jobs with their steps, every attempt, for each completed run that was not skipped.
   cat "$D"/runs/*.jsonl | jq -r 'select(.status == "completed" and .conclusion != "skipped") | .id' |
   while read -r id; do
+    [ -f "$D/jobs/$id.jsonl" ] && continue
+    # The hourly API limit is shared: wait while fewer than 1,500 calls remain, and keep to about 20 a minute.
+    while [ "$(gh api rate_limit --jq .resources.core.remaining)" -lt 1500 ]; do sleep 300; done
+    sleep 3
     gh api --paginate "repos/$R/actions/runs/$id/jobs?per_page=100&filter=all" \
       --jq '.jobs[] | {id, run_id, run_attempt, name, status, conclusion, created_at, started_at, completed_at, labels, steps: [.steps[]? | {name, number, status, conclusion, started_at, completed_at}]}' \
       > "$D/jobs/$id.part" && mv "$D/jobs/$id.part" "$D/jobs/$id.jsonl"
   done
 
+The jobs step costs one call per run (thousands for a month). A workflow with very many short runs can be
+sampled instead (fetch every Nth run) and left out of the per-head figures with --exclude-workflow.
 A completed run without a jobs file is reported as incomplete: fetch it or state the gap.
 The --jq filters keep no commit message and no account detail.
 """
