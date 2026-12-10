@@ -143,8 +143,10 @@ def new_http_client(timeout: float, connect_retries: int) -> httpx2.Client:
 # scripts/airgap/tunables.py. A document id is letters and digits joined by single - _ or .
 # (a text document's or converted library's file stem); a member is a PDS member name. A
 # library is named by its document id; a companion is a text document's id or LIBRARY(MEMBER).
-# A document id: letters and digits, single '-', '_' or '.' between them, at most 128 of them.
-READ_WHOLE_DOC_ID = r"[A-Za-z0-9](?:[-_.]?[A-Za-z0-9]){0,127}"
+READ_WHOLE_DOC_ID = r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*"
+# Characters of one document id in the name keys (checked per name; a chart pattern cannot
+# nest the bound inside the list's own repeat).
+READ_WHOLE_DOC_ID_MAX_CHARS = 128
 READ_WHOLE_MEMBER = r"[A-Z@#$][A-Z0-9@#$]{0,7}"
 READ_WHOLE_MAX_LIBRARIES = 64
 READ_WHOLE_MAX_COMPANIONS = 16
@@ -641,7 +643,8 @@ class Settings(BaseSettings):
     def _read_whole_names(cls, value: str, info: ValidationInfo) -> str:
         """Empty, or the comma-separated names its grammar takes (READ_WHOLE_NAME_RULES)."""
         pattern, _ = READ_WHOLE_NAME_RULES[str(info.field_name)]
-        if value and not pattern.fullmatch(value):
+        if value and (not pattern.fullmatch(value) or any(
+                len(name.partition("(")[0]) > READ_WHOLE_DOC_ID_MAX_CHARS for name in value.split(","))):
             raise ValueError(f"{str(info.field_name).upper()} is not a list of names it takes")
         return value
 

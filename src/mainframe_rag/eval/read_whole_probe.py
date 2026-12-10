@@ -166,14 +166,18 @@ async def _main(document: str, member: str | None) -> Receipt:  # pragma: no cov
 
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - site only
-    from mainframe_rag.config import READ_WHOLE_DOC_ID, READ_WHOLE_MEMBER
+    from mainframe_rag.config import (
+        READ_WHOLE_DOC_ID,
+        READ_WHOLE_DOC_ID_MAX_CHARS,
+        READ_WHOLE_MEMBER,
+    )
 
     parser = argparse.ArgumentParser(description="Read one document whole and print a text-free receipt.")
     parser.add_argument("--document", required=True)
     parser.add_argument("--member")
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args(argv)
-    if not re.fullmatch(READ_WHOLE_DOC_ID, args.document) or (
+    if not re.fullmatch(READ_WHOLE_DOC_ID, args.document) or len(args.document) > READ_WHOLE_DOC_ID_MAX_CHARS or (
             args.member is not None and not re.fullmatch(READ_WHOLE_MEMBER, args.member)):
         print("read_whole_probe: --document must be a document id and --member a member name",
               file=sys.stderr)

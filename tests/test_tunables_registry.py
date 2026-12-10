@@ -87,9 +87,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
     if entry.kind == "enum":
         return {choice: choice for choice in entry.choices}, [*words, "true", "1"]
     if entry.kind == "str":
-        return {low: low, high: high}, [  # type: ignore[dict-item]
+        longest = ["A" * entry.id_chars] if entry.id_chars else []
+        return {low: low, high: high, **{text: text for text in longest}}, [  # type: ignore[dict-item]
             supplied(entry), " ", f"{low},", f",{low}", f"{low},,{low}", f"{low}, {low}", f"{low};{low}",
-            f" {low}", f"{low} ", f"{low}\n", ",".join([str(low)] * (entry.most + 1))]
+            f" {low}", f"{low} ", f"{low}\n", ",".join([str(low)] * (entry.most + 1)),
+            *[f"{text}A" for text in longest]]
     accepted: dict[str, tunables.Value] = {}
     refused = [*words, "true", "first", "1_0", "1e1", "0x10", ".5", "٣", "NaN", "inf", "--1", "9" * 19,
                tunables.shown(low - 1), tunables.shown(high + 1)]  # type: ignore[operator]

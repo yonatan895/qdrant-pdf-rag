@@ -85,8 +85,11 @@ class Tunable:
     unset_means: str = ""
     # A text ("str"): one to `most` comma-separated names, each matching `pattern` (written so
     # Python and the chart schema read it alike); `shape` says it in words, `example` is one.
+    # `id_chars` (0: none) bounds each name's part before any "(", checked here and by the
+    # agent's Settings only: the chart's pattern engine cannot nest that bound in the list's.
     pattern: str = ""
     most: int = 0
+    id_chars: int = 0
     shape: str = ""
     example: str = ""
 
@@ -124,7 +127,8 @@ class Tunable:
             if raw in self.choices:
                 return raw
         elif self.kind == "str":
-            if re.fullmatch(self.names_pattern, raw):
+            if re.fullmatch(self.names_pattern, raw) and not (self.id_chars and any(
+                    len(name.partition("(")[0]) > self.id_chars for name in raw.split(","))):
                 return raw
         else:
             pattern, convert = (_INTEGER, int) if self.kind == "int" else (_NUMBER, float)
@@ -247,14 +251,17 @@ TUNABLES: tuple[Tunable, ...] = (
             "a hit in one is read whole as its member. A manual listed here is read by top-level "
             "section, which the line still calls a document.",
             unset_means="names no library",
-            pattern=r"[A-Za-z0-9](?:[-_.]?[A-Za-z0-9]){0,127}", most=64,
-            shape="at most 64 document ids, comma-separated", example="SITE-PROCLIB-SYSA"),
+            pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*", most=64, id_chars=128,
+            shape="at most 64 document ids of at most 128 characters, comma-separated",
+            example="SITE-PROCLIB-SYSA"),
     Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
             "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
             "documents when an answer read a library member whole, from the budget left, each once.",
             unset_means="names none",
-            pattern=r"[A-Za-z0-9](?:[-_.]?[A-Za-z0-9]){0,127}(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?", most=16,
-            shape="at most 16 text document ids or LIBRARY(MEMBER) names, comma-separated",
+            pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*(?:\([A-Z@#$][A-Z0-9@#$]{0,7}\))?", most=16,
+            id_chars=128,
+            shape="at most 16 text document ids or LIBRARY(MEMBER) names, ids of at most 128 "
+                  "characters, comma-separated",
             example="SITE-PARMLIB-SYSA(IEASYM00)"),
     Tunable("CHAT_STREAM_PROGRESS_ENABLED", "bool", False, _AGENT, "operational",
             "Progress frames on streaming chat turns that are not tool research; the keepalive comment "
