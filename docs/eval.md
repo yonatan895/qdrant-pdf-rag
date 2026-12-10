@@ -468,6 +468,22 @@ Requests are single-shot, without retries. For long generations (for example
 client timeout alone leaves the agent generating, while expiry cancels its model
 leg and frees the slot ([§6a](agent.md#6a-request-admission-total-deadline-and-embed-input-bound)).
 
+`--concurrency N` (HTTP mode only, 1–16, default 1: one row at a time) keeps up to N
+units in flight against the target. A unit is one row with its follow-ups
+(`--turns 2`) or one session (`--sessions`), asked in turn order; each
+`--repeats` pass ends before the next starts, so a row is never in flight twice.
+Progress lines, report, export and trend manifest keep the one-at-a-time row
+order and content, and each row's counts, finish reason and timings come from
+its own response. Timings include the load, so `params.concurrency` records N
+above 1; compare hardware-dependent timings only at the same N. Keep N at or
+below the target's request admission (`REQUEST_MAX_CONCURRENT`, §6a above): a
+refused answer request is an `HTTP 503 (overloaded)` error row, never retried,
+and a refused sibling `/v1/search` leaves its row without the pool join, so
+outside the `answer_completeness` denominator. The
+in-process client refuses N above 1, because it joins answer log lines through
+one shared handler. An interrupt or an uncaught exception writes no report,
+summary, export or manifest, as at 1, and does not wait for units in flight.
+
 Before scoring, HTTP mode reads the target's actual `/healthz` response and
 requires HTTP 200, `status=ok`, Qdrant ready, no failed embedding/rerank leg,
 and the serving owner's `compatible` or `record_only_drift` representation.
@@ -659,7 +675,8 @@ identity:
 3. Window 32k, 64k and 128k, each with and without more evidence.
 4. Concurrency, raised until the cache or latency breaks.
 
-Rows run sequentially, so the eval itself measures single-request behaviour;
+At the default `--concurrency 1` rows run one at a time, so the eval itself
+measures single-request behaviour (a run above 1 times its rows under that load);
 the concurrency step varies the served `--max-num-seqs` and drives load with
 the load tools (§8), reading this eval's hardware-independent group for the
 quality side. This protocol has no recorded run; one is required before it
