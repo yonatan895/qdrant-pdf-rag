@@ -123,8 +123,10 @@ class _Window:
         self._sections: dict[str, list[_Stored]] = {}
         self._ordinals: dict[str, dict[str, int] | None] = {}
         self._orders: dict[int, list[_Stored] | None] = {}
-        # Headings run_ordinals found in more than one occurrence (whole sets only).
+        # Headings run_ordinals found in more than one occurrence, and the position of each
+        # chunk-bearing page (whole sets only; built once, on first use).
         self._repeated: set[str] = set()
+        self._page_at: dict[int, int] | None = None
         for record in records:
             payload = record.payload or {}
             heading, start = payload.get("heading_path"), _page(payload.get("page_start"))
@@ -173,13 +175,17 @@ class _Window:
         ingest.chunk.make_chunks numbers it: each occurrence of the path (a section) numbers its
         chunks 0..n-1 in page order, so the path's chunks form one or more runs. On each start
         page, in page order, they must be exactly the next numbers of the current run, which
-        runs on only from the chunk-bearing page just before (sections never interleave), or a
-        new run's 0..k-1. One chunk id per chunk (linear); None on a gap, a repeated number, a
-        run not starting at 0, or a run continued past another section's page."""
+        runs on only from the chunk-bearing page of this set just before (sections never
+        interleave, so in a whole document another section's page ends a run; a member's set
+        holds no other section, so there any two of its pages are adjacent), or a new run's
+        0..k-1. Linear in the set; None on a gap, a repeated number, a run not starting at 0,
+        or a run continued past another section's page."""
         by_start: dict[int, set[str]] = {}
         for chunk in self._sections[heading]:
             by_start.setdefault(chunk.page_start, set()).add(chunk.chunk_id)
-        index = {page: at for at, page in enumerate(self.pages)}
+        if self._page_at is None:
+            self._page_at = {page: at for at, page in enumerate(self.pages)}
+        index = self._page_at
         found: dict[str, int] = {}
         runs, following, last = 0, 0, -1
         for start in sorted(by_start):
